@@ -215,8 +215,21 @@ jobs:
 
       # Clippy type-checks the recorder tests but does not run them, so a recorder
       # logic regression could pass every required check while its tests fail.
+      # The count check rejects a filter that has gone coarse: the same substring
+      # also matches the two builder tests, so removing the five recorder tests
+      # would otherwise leave a green run.
       - name: Run coordinated-drop trace recorder tests
-        run: cargo nextest run --profile ci -p fortress-rollback --lib --features hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census coordinated_drop_trace
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected=7
+          cargo nextest list --profile ci -p fortress-rollback --lib --features hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census coordinated_drop_trace > target/coordinated-drop-trace-tests.txt
+          actual=$(grep -c '^    ' target/coordinated-drop-trace-tests.txt || true)
+          if [ "$actual" -ne "$expected" ]; then
+            echo "error: expected $expected coordinated_drop_trace tests, found $actual" >&2
+            exit 1
+          fi
+          cargo nextest run --profile ci --no-tests=fail -p fortress-rollback --lib --features hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census coordinated_drop_trace
 
   # Miri undefined behavior check (cross-platform, optimized)
   #

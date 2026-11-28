@@ -551,11 +551,30 @@ def test_hot_join_runs_trace_validation_recorder_tests() -> None:
         if step.get("name") == "Run coordinated-drop trace recorder tests"
     )
     commands = _shell_commands(trace_step)
+    listed_commands = [
+        command for command in commands if command[:3] == ["cargo", "nextest", "list"]
+    ]
+    run_commands = [
+        command for command in commands if command[:3] == ["cargo", "nextest", "run"]
+    ]
 
-    assert len(commands) == 1
-    command = commands[0]
-    assert command[:3] == ["cargo", "nextest", "run"]
+    # The substring filter also matches the two builder tests, so an exact count
+    # is required to prove the five recorder tests are still present.
+    assert len(listed_commands) == 1
+    listed = listed_commands[0]
+    assert _option_values(listed, "--profile") == ["ci"]
+    assert (
+        _option_values(listed, "-p") + _option_values(listed, "--package")
+        == ["fortress-rollback"]
+    )
+    assert listed.count("--lib") == 1
+    assert _feature_set(listed) == HOT_JOIN_FEATURES
+    assert "coordinated_drop_trace" in listed
+
+    assert len(run_commands) == 1
+    command = run_commands[0]
     assert _option_values(command, "--profile") == ["ci"]
+    assert _option_values(command, "--no-tests") == ["fail"]
     assert (
         _option_values(command, "-p") + _option_values(command, "--package")
         == ["fortress-rollback"]
@@ -563,6 +582,13 @@ def test_hot_join_runs_trace_validation_recorder_tests() -> None:
     assert command.count("--lib") == 1
     assert _feature_set(command) == HOT_JOIN_FEATURES
     assert command[-1] == "coordinated_drop_trace"
+
+    # A count guard only holds if the step cannot disable execution or empty runs.
+    assert "expected=7" in trace_step["run"]
+    assert "grep -c '^    '" in trace_step["run"]
+    assert "--no-run" not in trace_step["run"]
+    assert "--no-tests=pass" not in trace_step["run"]
+    assert commands.index(listed) < commands.index(command)
 
 
 def test_wasm_job_rejects_browser_dependencies_only_on_emscripten() -> None:
