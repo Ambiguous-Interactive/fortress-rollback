@@ -585,7 +585,8 @@ def test_hot_join_runs_trace_validation_recorder_tests() -> None:
 
     # A count guard only holds if the step cannot disable execution or empty runs.
     assert "expected=7" in trace_step["run"]
-    assert "grep -c '^    '" in trace_step["run"]
+    assert "CARGO_TERM_COLOR=never" in trace_step["run"]
+    assert "grep -Ec '^(    |fortress-rollback )'" in trace_step["run"]
     assert "--no-run" not in trace_step["run"]
     assert "--no-tests=pass" not in trace_step["run"]
     assert commands.index(listed) < commands.index(command)
