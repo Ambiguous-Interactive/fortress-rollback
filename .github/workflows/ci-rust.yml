@@ -213,6 +213,11 @@ jobs:
       - name: Run hot-join clippy
         run: cargo clippy --workspace --all-targets --features hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census -- -D warnings
 
+      # Clippy type-checks the recorder tests but does not run them, so a recorder
+      # logic regression could pass every required check while its tests fail.
+      - name: Run coordinated-drop trace recorder tests
+        run: cargo nextest run --profile ci -p fortress-rollback --lib --features hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census coordinated_drop_trace
+
   # Miri undefined behavior check (cross-platform, optimized)
   #
   # OPTIMIZATION STRATEGY (January 2026):
