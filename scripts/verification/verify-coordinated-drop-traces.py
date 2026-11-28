@@ -28,6 +28,33 @@ MAX_CUT = 3
 MAX_BACKFILL = 8
 TRACE_FILES = ("runtime-drop.ndjson",)
 HEADER_KEYS = {"schema", "trace", "expect", "description"}
+U16_MAX = 2**16 - 1
+U32_MAX = 2**32 - 1
+U64_MAX = 2**64 - 1
+FRAME_MAX = 2**31 - 1
+OPERATION_KEYS = {
+    "coordinator",
+    "coordinatorGeneration",
+    "sequence",
+    "targetSetDigest",
+    "participantSetDigest",
+    "terminalEpoch",
+}
+ACTION_KEYS = {
+    "Activated": {"kind"},
+    "PrepareAdmitted": {"kind", "operation", "participants", "targets"},
+    "PrepareRejected": {"kind", "operation", "targets"},
+    "PhaseChanged": {"kind", "phase"},
+    "CutSelected": {"kind", "cut"},
+    "DigestLocked": {"kind", "cut", "digest"},
+    "ReadyCounted": {"kind", "participant", "cut", "digest", "authority"},
+    "ReadyProvisional": {"kind", "participant", "cut", "digest"},
+    "ReadyDiscarded": {"kind", "participant"},
+    "BackfillInstalled": {"kind", "installed"},
+    "CommitApplied": {"kind", "cut", "digest"},
+    "TargetFrozen": {"kind", "handle", "cut"},
+    "AttemptCleared": {"kind"},
+}
 STATE_KEYS = {
     "active",
     "phase",
@@ -87,6 +114,81 @@ def require_bool_list(value: Any, label: str, minimum: int) -> None:
         raise fail(f"{label} must be a list of at least {minimum} booleans")
 
 
+def validate_operation(value: Any, label: str) -> None:
+    """Reject malformed operation identity before normalization indexes it."""
+    if not isinstance(value, dict) or set(value) != OPERATION_KEYS:
+        raise fail(f"{label}: operation keys must be {sorted(OPERATION_KEYS)}")
+    require_int(value["coordinator"], f"{label}: coordinator", 0, U16_MAX)
+    require_int(
+        value["coordinatorGeneration"],
+        f"{label}: coordinatorGeneration",
+        0,
+        U16_MAX,
+    )
+    require_int(value["sequence"], f"{label}: sequence", 0, U32_MAX)
+    require_int(value["targetSetDigest"], f"{label}: targetSetDigest", 0, U64_MAX)
+    require_int(
+        value["participantSetDigest"],
+        f"{label}: participantSetDigest",
+        0,
+        U64_MAX,
+    )
+    require_int(value["terminalEpoch"], f"{label}: terminalEpoch", 0, U32_MAX)
+
+
+def validate_action(action: dict[str, Any], label: str) -> None:
+    """Reject malformed action metadata before normalization indexes it."""
+    kind = action.get("kind")
+    if not isinstance(kind, str):
+        raise fail(f"{label}: kind must be a string")
+    expected = ACTION_KEYS.get(kind)
+    if expected is None:
+        raise fail(f"{label}: unsupported action kind {kind!r}")
+    if set(action) != expected:
+        raise fail(f"{label}: {kind} keys must be {sorted(expected)}")
+    if kind in ("PrepareAdmitted", "PrepareRejected"):
+        validate_operation(action["operation"], f"{label}: operation")
+        if kind == "PrepareAdmitted":
+            require_int(
+                action["participants"], f"{label}: participants", 0, U16_MAX
+            )
+        require_int(action["targets"], f"{label}: targets", 0, U16_MAX)
+    elif kind == "PhaseChanged":
+        if action["phase"] not in PHASES[1:]:
+            raise fail(f"{label}: phase must be one of {PHASES[1:]}")
+    elif kind == "CutSelected":
+        require_int(action["cut"], f"{label}: cut", 0, FRAME_MAX)
+    elif kind == "DigestLocked":
+        require_int(action["cut"], f"{label}: cut", 0, FRAME_MAX)
+        require_int(action["digest"], f"{label}: digest", 0, U64_MAX)
+    elif kind in ("ReadyCounted", "ReadyProvisional"):
+        require_int(
+            action["participant"],
+            f"{label}: participant",
+            0,
+            max(PARTICIPANTS),
+        )
+        require_int(action["cut"], f"{label}: cut", 0, FRAME_MAX)
+        require_int(action["digest"], f"{label}: digest", 0, U64_MAX)
+        if kind == "ReadyCounted" and type(action["authority"]) is not bool:
+            raise fail(f"{label}: authority must be a boolean")
+    elif kind == "ReadyDiscarded":
+        require_int(
+            action["participant"],
+            f"{label}: participant",
+            0,
+            max(PARTICIPANTS),
+        )
+    elif kind == "BackfillInstalled":
+        require_int(action["installed"], f"{label}: installed", 0, U16_MAX)
+    elif kind == "CommitApplied":
+        require_int(action["cut"], f"{label}: cut", 0, FRAME_MAX)
+        require_int(action["digest"], f"{label}: digest", 0, U64_MAX)
+    elif kind == "TargetFrozen":
+        require_int(action["handle"], f"{label}: handle", 0, U16_MAX)
+        require_int(action["cut"], f"{label}: cut", 0, FRAME_MAX)
+
+
 def validate_state_values(state: dict[str, Any], label: str) -> None:
     """Reject malformed state values before any projection indexes them."""
     if type(state["active"]) is not bool:
@@ -124,7 +226,7 @@ def validate_state_values(state: dict[str, Any], label: str) -> None:
 def load_trace(path: Path) -> TraceCase:
     try:
         raw_lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError as error:
+    except (OSError, UnicodeDecodeError) as error:
         raise fail(f"{path}: unable to read trace: {error}") from error
     records: list[dict[str, Any]] = []
     for line_number, raw in enumerate(raw_lines, start=1):
@@ -152,6 +254,7 @@ def load_trace(path: Path) -> TraceCase:
             raise fail(f"{path}:{index + 2}: step must equal {index}")
         if not isinstance(row.get("action"), dict) or not isinstance(row.get("state"), dict):
             raise fail(f"{path}:{index + 2}: action and state must be objects")
+        validate_action(row["action"], f"{path}:{index + 2}")
         if set(row["state"]) != STATE_KEYS:
             raise fail(f"{path}:{index + 2}: state keys do not match the schema")
         validate_state_values(row["state"], f"{path}:{index + 2}")

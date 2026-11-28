@@ -88,7 +88,8 @@ under `FIX_MODE = "AuthorityLocked"`, and accepts the same mutation under the pr
 `FIX_MODE = "ProvisionalCounts"` control. The control is the red check that proves the mutation has
 teeth: the trace contract is not merely rejecting every mutation. It also rejects a derived clear
 whose participant never applied the commit; `ClearAttempt` requires an applied commit, so removing
-that precondition makes the control accept. The wrapper validates the trace state schema before any
-projection indexes it, so a malformed value fails closed with `TraceError` instead of a Python
-traceback. The fail-closed wrapper unit tests run from
+that precondition makes the control accept. The wrapper validates the trace state schema and each
+action kind's required metadata before any projection indexes them, and reads non-UTF-8 input as a
+trace error, so a malformed value fails closed with `TraceError` instead of a Python traceback. The
+fail-closed wrapper unit tests run from
 `scripts/tests/test_verify_coordinated_drop_traces.py` in the script test lane.

@@ -987,3 +987,297 @@ def test_normalize_rejects_a_cut_selection_mismatch() -> None:
     ]
     with pytest.raises(trace_verifier.TraceError, match="cut projection mismatch"):
         trace_verifier.normalize(_case(rows), {7: 0})
+
+
+def _accepted_rows() -> list[dict[str, Any]]:
+    """Minimal trace that passes validation and normalization."""
+
+    def ready(
+        session: int,
+        participant: int,
+        counted: list[bool],
+        *,
+        authority: bool = False,
+    ) -> dict[str, Any]:
+        return _row(
+            session,
+            {
+                "kind": "ReadyCounted",
+                "participant": participant,
+                "cut": 3,
+                "digest": 7,
+                "authority": authority,
+            },
+            active=True,
+            phase="Ready",
+            localParticipant=session,
+            cut=3,
+            digest=7,
+            counted=counted,
+        )
+
+    def commit(session: int, counted: list[bool]) -> dict[str, Any]:
+        return _row(
+            session,
+            {"kind": "CommitApplied", "cut": 3, "digest": 7},
+            active=True,
+            phase="Committed",
+            localParticipant=session,
+            cut=3,
+            digest=7,
+            counted=counted,
+            committed=True,
+            frozen=[False, False, False, True],
+        )
+
+    cleared = {
+        "quorum": 0,
+        "participantCount": 0,
+        "targetCount": 0,
+        "frozen": [False, False, False, True],
+    }
+    return [
+        _row(
+            0,
+            _prepare_action(),
+            active=True,
+            phase="Inventory",
+            localParticipant=0,
+            participantCount=3,
+            targetCount=1,
+        ),
+        _row(
+            0,
+            {"kind": "PhaseChanged", "phase": "Ready"},
+            active=True,
+            phase="Ready",
+            localParticipant=0,
+        ),
+        _row(
+            0,
+            {"kind": "CutSelected", "cut": 3},
+            active=True,
+            phase="Ready",
+            localParticipant=0,
+            cut=3,
+        ),
+        _row(
+            0,
+            {"kind": "DigestLocked", "cut": 3, "digest": 7},
+            active=True,
+            phase="Ready",
+            localParticipant=0,
+            cut=3,
+            digest=7,
+        ),
+        ready(0, 0, [True, False, False, False], authority=True),
+        ready(1, 1, [False, True, False, False]),
+        ready(0, 1, [True, True, False, False]),
+        ready(2, 2, [False, False, True, False]),
+        ready(0, 2, [True, True, True, False]),
+        ready(1, 0, [True, True, False, False], authority=True),
+        ready(2, 0, [True, False, True, False], authority=True),
+        _row(
+            0,
+            {"kind": "PhaseChanged", "phase": "Committed"},
+            active=True,
+            phase="Committed",
+            cut=3,
+            digest=7,
+            localParticipant=0,
+            counted=[True, True, True, False],
+        ),
+        commit(0, [True, True, True, False]),
+        _row(
+            0,
+            {"kind": "TargetFrozen", "handle": 3, "cut": 3},
+            active=True,
+            phase="Committed",
+            localParticipant=0,
+            cut=3,
+            digest=7,
+            counted=[True, True, True, False],
+            committed=True,
+            frozen=[False, False, False, True],
+        ),
+        commit(1, [True, True, False, False]),
+        commit(2, [True, False, True, False]),
+        _row(0, {"kind": "AttemptCleared"}, **cleared),
+        _row(1, {"kind": "AttemptCleared"}, **cleared),
+        _row(2, {"kind": "AttemptCleared"}, **cleared),
+    ]
+
+
+def test_normalize_accepts_the_contract_trace() -> None:
+    rows = trace_verifier.normalize(_case(_accepted_rows()), {7: 0})
+    trace_verifier.validate_runtime_traces(
+        {"runtime-drop.ndjson": _case(_accepted_rows())}
+    )
+    assert rows[-1]["action"] == "AttemptCleared"
+
+
+def test_load_trace_rejects_a_missing_prepare_coordinator(tmp_path: Path) -> None:
+    rows = _accepted_rows()
+    del rows[0]["action"]["operation"]["coordinator"]
+    path = tmp_path / "runtime-drop-p1.ndjson"
+    _write_trace(path, rows)
+    with pytest.raises(trace_verifier.TraceError, match="operation keys"):
+        trace_verifier.load_trace(path)
+
+
+def test_load_trace_rejects_a_mistyped_action_field(tmp_path: Path) -> None:
+    rows = _accepted_rows()
+    rows[0]["action"]["participants"] = "3"
+    path = tmp_path / "runtime-drop-p1.ndjson"
+    _write_trace(path, rows)
+    with pytest.raises(
+        trace_verifier.TraceError, match="participants must be an integer"
+    ):
+        trace_verifier.load_trace(path)
+
+
+def test_load_trace_rejects_an_unknown_action_kind(tmp_path: Path) -> None:
+    rows = _accepted_rows()
+    rows[1]["action"] = {"kind": "Teleported"}
+    path = tmp_path / "runtime-drop-p1.ndjson"
+    _write_trace(path, rows)
+    with pytest.raises(
+        trace_verifier.TraceError, match="unsupported action kind"
+    ):
+        trace_verifier.load_trace(path)
+
+
+def test_load_trace_rejects_a_non_utf8_trace(tmp_path: Path) -> None:
+    path = tmp_path / "runtime-drop-p1.ndjson"
+    path.write_bytes(b'{"schema": 1}\n\xff\n')
+    with pytest.raises(trace_verifier.TraceError, match="unable to read trace"):
+        trace_verifier.load_trace(path)
+
+
+_VALID_ACTIONS = [
+    {"kind": "Activated"},
+    {
+        "kind": "PrepareAdmitted",
+        "operation": _operation(),
+        "participants": 3,
+        "targets": 1,
+    },
+    {"kind": "PrepareRejected", "operation": _operation(), "targets": 1},
+    {"kind": "PhaseChanged", "phase": "Ready"},
+    {"kind": "CutSelected", "cut": 3},
+    {"kind": "DigestLocked", "cut": 3, "digest": 7},
+    {
+        "kind": "ReadyCounted",
+        "participant": 1,
+        "cut": 3,
+        "digest": 7,
+        "authority": False,
+    },
+    {
+        "kind": "ReadyProvisional",
+        "participant": 1,
+        "cut": 3,
+        "digest": 7,
+    },
+    {"kind": "ReadyDiscarded", "participant": 1},
+    {"kind": "BackfillInstalled", "installed": 1},
+    {"kind": "CommitApplied", "cut": 3, "digest": 7},
+    {"kind": "TargetFrozen", "handle": 3, "cut": 3},
+    {"kind": "AttemptCleared"},
+]
+
+
+@pytest.mark.parametrize("action", _VALID_ACTIONS)
+def test_load_trace_accepts_every_produced_action_kind(
+    tmp_path: Path, action: dict[str, Any]
+) -> None:
+    path = tmp_path / "runtime-drop-p1.ndjson"
+    _write_trace(path, [{"action": action, "state": _state()}])
+    case = trace_verifier.load_trace(path)
+    assert case.rows[0]["action"] == action
+
+
+@pytest.mark.parametrize(
+    ("kind", "field", "value", "message"),
+    [
+        ("PrepareAdmitted", "operation", [], "operation keys"),
+        ("PrepareRejected", "targets", -1, "targets must be an integer"),
+        ("PhaseChanged", "phase", "Nope", "phase must be one of"),
+        ("CutSelected", "cut", -1, "cut must be an integer"),
+        ("DigestLocked", "digest", -1, "digest must be an integer"),
+        ("ReadyCounted", "participant", 3, "participant must be an integer"),
+        ("ReadyCounted", "authority", 0, "authority must be a boolean"),
+        ("ReadyProvisional", "digest", "7", "digest must be an integer"),
+        ("ReadyDiscarded", "participant", -1, "participant must be an integer"),
+        ("BackfillInstalled", "installed", -1, "installed must be an integer"),
+        ("CommitApplied", "digest", 2**64, "digest must be an integer"),
+        ("TargetFrozen", "handle", -1, "handle must be an integer"),
+    ],
+)
+def test_load_trace_rejects_every_mistyped_action_metadata(
+    tmp_path: Path, kind: str, field: str, value: object, message: str
+) -> None:
+    action = dict(next(item for item in _VALID_ACTIONS if item["kind"] == kind))
+    action[field] = value
+    path = tmp_path / "runtime-drop-p1.ndjson"
+    _write_trace(path, [{"action": action, "state": _state()}])
+    with pytest.raises(trace_verifier.TraceError, match=message):
+        trace_verifier.load_trace(path)
+
+
+def _run_main_with_trace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    trace_bytes: bytes,
+) -> int:
+    trace_dir = tmp_path / "traces"
+    trace_dir.mkdir()
+    (trace_dir / "runtime-drop.ndjson").write_bytes(trace_bytes)
+    jar = tmp_path / "tla2tools.jar"
+    jar.write_bytes(b"")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "verify-coordinated-drop-traces.py",
+            "--no-produce",
+            "--trace-dir",
+            str(trace_dir),
+            "--jar",
+            str(jar),
+        ],
+    )
+    return trace_verifier.main()
+
+
+@pytest.mark.parametrize("missing", ["coordinator", "phase"])
+def test_main_reports_malformed_action_metadata_without_a_traceback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    missing: str,
+) -> None:
+    rows = _accepted_rows()
+    if missing == "coordinator":
+        del rows[0]["action"]["operation"]["coordinator"]
+    else:
+        del rows[1]["action"]["phase"]
+    source = tmp_path / "source.ndjson"
+    _write_trace(source, rows)
+    assert _run_main_with_trace(tmp_path, monkeypatch, source.read_bytes()) == 1
+    captured = capsys.readouterr()
+    assert "error:" in captured.err
+    assert missing in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_main_reports_non_utf8_input_without_a_traceback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _run_main_with_trace(tmp_path, monkeypatch, b"\xff\xfe\n") == 1
+    captured = capsys.readouterr()
+    assert "error:" in captured.err
+    assert "unable to read trace" in captured.err
+    assert "Traceback" not in captured.err
