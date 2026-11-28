@@ -226,7 +226,12 @@ def _validate_network(value: Any, path: Path, line: int, label: str) -> None:
             or message["kind"] not in {"SyncRequest", "SyncReply"}
         ):
             raise _fail(path, line, f"{item_label}.kind is invalid")
-        if message["from"] not in PEERS or message["to"] not in PEERS:
+        if (
+            not isinstance(message["from"], str)
+            or message["from"] not in PEERS
+            or not isinstance(message["to"], str)
+            or message["to"] not in PEERS
+        ):
             raise _fail(path, line, f"{item_label} endpoints must be p1 or p2")
         if message["from"] == message["to"]:
             raise _fail(path, line, f"{item_label} endpoints must differ")
@@ -349,7 +354,7 @@ def load_trace(path: Path) -> TraceCase:
             or mutation["variable"] not in PEER_MAPPED_VARIABLES
         ):
             raise _fail(path, 1, "mutation.variable must name a peer-mapped variable")
-        if mutation["peer"] not in PEERS:
+        if not isinstance(mutation["peer"], str) or mutation["peer"] not in PEERS:
             raise _fail(path, 1, "mutation.peer must be p1 or p2")
         if mutation["from"] == mutation["to"]:
             raise _fail(path, 1, "mutation.from and mutation.to must differ")
@@ -381,7 +386,7 @@ def load_trace(path: Path) -> TraceCase:
             action = row["action"]
             if not isinstance(action, str) or action not in ACTION_UPDATES:
                 raise _fail(path, line_number, f"unknown action {action!r}")
-            if row["peer"] not in PEERS:
+            if not isinstance(row["peer"], str) or row["peer"] not in PEERS:
                 raise _fail(path, line_number, "peer must be p1 or p2")
             if not isinstance(row["updates"], dict):
                 raise _fail(path, line_number, "updates must be an object")

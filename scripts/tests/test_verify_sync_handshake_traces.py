@@ -110,7 +110,11 @@ UNHASHABLE_POSITIONS = (
     ("reasonField", r"reasonField\.p1 must be one of"),
     ("action", "unknown action"),
     ("network[].kind", r"network\[0\]\.kind is invalid"),
+    ("network[].from", r"network\[0\] endpoints must be p1 or p2"),
+    ("network[].to", r"network\[0\] endpoints must be p1 or p2"),
     ("mutation.variable", "peer-mapped variable"),
+    ("mutation.peer", "mutation.peer must be p1 or p2"),
+    ("row.peer", "peer must be p1 or p2"),
 )
 
 
@@ -128,6 +132,12 @@ def _trace_with_unhashable_scalar(
         rows[1]["action"] = value
     elif position == "network[].kind":
         rows[1]["updates"]["network"][0]["kind"] = value
+    elif position == "network[].from":
+        rows[1]["updates"]["network"][0]["from"] = value
+    elif position == "network[].to":
+        rows[1]["updates"]["network"][0]["to"] = value
+    elif position == "row.peer":
+        rows[1]["peer"] = value
     elif position == "mutation.variable":
         header.update(
             {
@@ -137,6 +147,21 @@ def _trace_with_unhashable_scalar(
                     "step": 9,
                     "variable": value,
                     "peer": "p1",
+                    "from": 1,
+                    "to": 0,
+                },
+            }
+        )
+        rows = []
+    elif position == "mutation.peer":
+        header.update(
+            {
+                "expect": "reject",
+                "derived_from": "matching.ndjson",
+                "mutation": {
+                    "step": 9,
+                    "variable": "syncRemaining",
+                    "peer": value,
                     "from": 1,
                     "to": 0,
                 },
