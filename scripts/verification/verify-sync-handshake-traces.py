@@ -172,7 +172,10 @@ def _validate_peer_map(
 
 def _enum_validator(allowed: set[Any]) -> Any:
     def validate(value: Any, path: Path, line: int, label: str) -> None:
-        if value not in allowed or isinstance(value, (dict, list)):
+        # Guard unhashable JSON values before the set membership test; a
+        # membership-first check raises TypeError out of main() instead of a
+        # fail-closed TraceError.
+        if isinstance(value, (dict, list)) or value not in allowed:
             raise _fail(path, line, f"{label} must be one of {sorted(allowed, key=str)}")
 
     return validate
@@ -218,9 +221,17 @@ def _validate_network(value: Any, path: Path, line: int, label: str) -> None:
         _require_exact_keys(
             message, {"kind", "from", "to", "token", "config"}, path, line, item_label
         )
-        if message["kind"] not in {"SyncRequest", "SyncReply"}:
+        if (
+            not isinstance(message["kind"], str)
+            or message["kind"] not in {"SyncRequest", "SyncReply"}
+        ):
             raise _fail(path, line, f"{item_label}.kind is invalid")
-        if message["from"] not in PEERS or message["to"] not in PEERS:
+        if (
+            not isinstance(message["from"], str)
+            or message["from"] not in PEERS
+            or not isinstance(message["to"], str)
+            or message["to"] not in PEERS
+        ):
             raise _fail(path, line, f"{item_label} endpoints must be p1 or p2")
         if message["from"] == message["to"]:
             raise _fail(path, line, f"{item_label} endpoints must differ")
@@ -320,7 +331,10 @@ def load_trace(path: Path) -> TraceCase:
         raise _fail(path, 1, "schema must equal 1")
     if not isinstance(header["trace"], str) or not TRACE_NAME_RE.fullmatch(header["trace"]):
         raise _fail(path, 1, "trace must be a lowercase hyphenated name")
-    if header["expect"] not in {"accept", "reject"}:
+    if (
+        not isinstance(header["expect"], str)
+        or header["expect"] not in {"accept", "reject"}
+    ):
         raise _fail(path, 1, "expect must be 'accept' or 'reject'")
     if not isinstance(header["description"], str) or not header["description"].strip():
         raise _fail(path, 1, "description must be a non-empty string")
@@ -335,9 +349,12 @@ def load_trace(path: Path) -> TraceCase:
         _require_exact_keys(mutation, {"step", "variable", "peer", "from", "to"}, path, 1, "mutation")
         if type(mutation["step"]) is not int or mutation["step"] <= 0:
             raise _fail(path, 1, "mutation.step must be a positive integer")
-        if mutation["variable"] not in PEER_MAPPED_VARIABLES:
+        if (
+            not isinstance(mutation["variable"], str)
+            or mutation["variable"] not in PEER_MAPPED_VARIABLES
+        ):
             raise _fail(path, 1, "mutation.variable must name a peer-mapped variable")
-        if mutation["peer"] not in PEERS:
+        if not isinstance(mutation["peer"], str) or mutation["peer"] not in PEERS:
             raise _fail(path, 1, "mutation.peer must be p1 or p2")
         if mutation["from"] == mutation["to"]:
             raise _fail(path, 1, "mutation.from and mutation.to must differ")
@@ -367,9 +384,9 @@ def load_trace(path: Path) -> TraceCase:
                 row, {"step", "action", "peer", "updates"}, path, line_number, "action row"
             )
             action = row["action"]
-            if action not in ACTION_UPDATES:
+            if not isinstance(action, str) or action not in ACTION_UPDATES:
                 raise _fail(path, line_number, f"unknown action {action!r}")
-            if row["peer"] not in PEERS:
+            if not isinstance(row["peer"], str) or row["peer"] not in PEERS:
                 raise _fail(path, line_number, "peer must be p1 or p2")
             if not isinstance(row["updates"], dict):
                 raise _fail(path, line_number, "updates must be an object")

@@ -100,6 +100,127 @@ def test_schema_rejects_non_integer_json_types(tmp_path: Path, schema: object) -
         trace_verifier.load_trace(path)
 
 
+MATCHING_TRACE = ROOT / "specs" / "tla" / "traces" / "sync-handshake-v1" / "matching.ndjson"
+UNHASHABLE_VALUES = ([], {})
+UNHASHABLE_IDS = ("list", "object")
+UNHASHABLE_POSITIONS = (
+    ("expect", "expect must be 'accept' or 'reject'"),
+    ("phase", r"phase\.p1 must be one of"),
+    ("learnedFrom", r"learnedFrom\.p1 must be one of"),
+    ("reasonField", r"reasonField\.p1 must be one of"),
+    ("action", "unknown action"),
+    ("network[].kind", r"network\[0\]\.kind is invalid"),
+    ("network[].from", r"network\[0\] endpoints must be p1 or p2"),
+    ("network[].to", r"network\[0\] endpoints must be p1 or p2"),
+    ("mutation.variable", "peer-mapped variable"),
+    ("mutation.peer", "mutation.peer must be p1 or p2"),
+    ("row.peer", "peer must be p1 or p2"),
+)
+
+
+def _trace_with_unhashable_scalar(
+    position: str, value: object
+) -> tuple[dict[str, object], list[dict[str, object]]]:
+    lines = MATCHING_TRACE.read_text(encoding="utf-8").splitlines()
+    header = json.loads(lines[0])
+    rows = [json.loads(line) for line in lines[1:]]
+    if position == "expect":
+        header["expect"] = value
+    elif position in {"phase", "learnedFrom", "reasonField"}:
+        rows[0]["state"][position]["p1"] = value
+    elif position == "action":
+        rows[1]["action"] = value
+    elif position == "network[].kind":
+        rows[1]["updates"]["network"][0]["kind"] = value
+    elif position == "network[].from":
+        rows[1]["updates"]["network"][0]["from"] = value
+    elif position == "network[].to":
+        rows[1]["updates"]["network"][0]["to"] = value
+    elif position == "row.peer":
+        rows[1]["peer"] = value
+    elif position == "mutation.variable":
+        header.update(
+            {
+                "expect": "reject",
+                "derived_from": "matching.ndjson",
+                "mutation": {
+                    "step": 9,
+                    "variable": value,
+                    "peer": "p1",
+                    "from": 1,
+                    "to": 0,
+                },
+            }
+        )
+        rows = []
+    elif position == "mutation.peer":
+        header.update(
+            {
+                "expect": "reject",
+                "derived_from": "matching.ndjson",
+                "mutation": {
+                    "step": 9,
+                    "variable": "syncRemaining",
+                    "peer": value,
+                    "from": 1,
+                    "to": 0,
+                },
+            }
+        )
+        rows = []
+    else:
+        raise AssertionError(f"unknown schema position {position!r}")
+    return header, rows
+
+
+def _write_ndjson(
+    path: Path, header: dict[str, object], rows: list[dict[str, object]]
+) -> None:
+    records = [header, *rows]
+    path.write_text(
+        "\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize("value", UNHASHABLE_VALUES, ids=UNHASHABLE_IDS)
+@pytest.mark.parametrize(
+    ("position", "message"),
+    UNHASHABLE_POSITIONS,
+    ids=[position for position, _ in UNHASHABLE_POSITIONS],
+)
+def test_unhashable_scalar_schema_values_fail_closed(
+    tmp_path: Path, position: str, message: str, value: object
+) -> None:
+    header, rows = _trace_with_unhashable_scalar(position, value)
+    path = tmp_path / "unhashable.ndjson"
+    _write_ndjson(path, header, rows)
+
+    with pytest.raises(trace_verifier.TraceError, match=message):
+        trace_verifier.load_trace(path)
+
+
+@pytest.mark.parametrize(
+    "position",
+    [position for position, _ in UNHASHABLE_POSITIONS],
+    ids=[position for position, _ in UNHASHABLE_POSITIONS],
+)
+def test_main_reports_unhashable_schema_values_without_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], position: str
+) -> None:
+    header, rows = _trace_with_unhashable_scalar(position, [])
+    path = tmp_path / "unhashable.ndjson"
+    _write_ndjson(path, header, rows)
+    jar = tmp_path / "tla2tools.jar"
+    jar.write_bytes(b"stub")
+
+    assert trace_verifier.main(["--jar", str(jar), str(path)]) == 1
+
+    captured = capsys.readouterr()
+    assert "error:" in captured.err
+    assert "Traceback" not in captured.err
+    assert "TypeError" not in captured.err
+
+
 def test_unknown_header_key_fails_closed(tmp_path: Path) -> None:
     path = tmp_path / "bad.ndjson"
     path.write_text(

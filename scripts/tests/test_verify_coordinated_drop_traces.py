@@ -155,6 +155,28 @@ def test_load_trace_rejects_an_unknown_phase(tmp_path: Path) -> None:
         trace_verifier.load_trace(path)
 
 
+@pytest.mark.parametrize("value", [[], {}], ids=["list", "object"])
+def test_load_trace_rejects_unhashable_phase_values(
+    tmp_path: Path, value: object
+) -> None:
+    path = tmp_path / "runtime-drop-p1.ndjson"
+    _write_one_row(path, phase=value)
+    with pytest.raises(trace_verifier.TraceError, match="phase must be null or one of"):
+        trace_verifier.load_trace(path)
+
+    _write_trace(
+        path,
+        [
+            {
+                "action": {"kind": "PhaseChanged", "phase": value},
+                "state": _state(),
+            }
+        ],
+    )
+    with pytest.raises(trace_verifier.TraceError, match="phase must be one of"):
+        trace_verifier.load_trace(path)
+
+
 def test_load_trace_rejects_a_negative_digest(tmp_path: Path) -> None:
     path = tmp_path / "runtime-drop-p1.ndjson"
     _write_one_row(path, digest=-1)
