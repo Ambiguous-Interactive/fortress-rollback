@@ -217,14 +217,18 @@ jobs:
       # logic regression could pass every required check while its tests fail.
       # The count check rejects a filter that has gone coarse: the same substring
       # also matches the two builder tests, so removing the five recorder tests
-      # would otherwise leave a green run.
+      # would otherwise leave a green run. nextest 0.9.151 prints
+      # "package test-id" while 0.9.114 prints "package:" plus indented IDs, and
+      # CARGO_TERM_COLOR=always would prefix ANSI codes, so disable color and
+      # accept both layouts.
       - name: Run coordinated-drop trace recorder tests
         shell: bash
         run: |
           set -euo pipefail
           expected=7
+          export CARGO_TERM_COLOR=never
           cargo nextest list --profile ci -p fortress-rollback --lib --features hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census coordinated_drop_trace > target/coordinated-drop-trace-tests.txt
-          actual=$(grep -c '^    ' target/coordinated-drop-trace-tests.txt || true)
+          actual=$(grep -Ec '^(    |fortress-rollback )' target/coordinated-drop-trace-tests.txt || true)
           if [ "$actual" -ne "$expected" ]; then
             echo "error: expected $expected coordinated_drop_trace tests, found $actual" >&2
             exit 1
