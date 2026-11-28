@@ -1024,6 +1024,9 @@ def main() -> int:
     if not args.jar.is_file():
         print(f"error: missing TLA tools jar at {args.jar}", file=sys.stderr)
         return 1
+    # TLC runs with cwd=TLA_DIR, so a relative jar path must be resolved
+    # against the caller's working directory first.
+    jar = args.jar.resolve()
 
     try:
         if args.no_produce:
@@ -1042,12 +1045,12 @@ def main() -> int:
             name: normalize(case, digests) for name, case in cases.items()
         }
         for name, rows in normalized.items():
-            run_tlc(name, rows, args.jar, "AuthorityLocked", args.timeout, True)
+            run_tlc(name, rows, jar, "AuthorityLocked", args.timeout, True)
             reject = derive_digest_mutation(rows)
             run_tlc(
                 f"{name}-digest-mutation",
                 reject,
-                args.jar,
+                jar,
                 "AuthorityLocked",
                 args.timeout,
                 False,
@@ -1055,7 +1058,7 @@ def main() -> int:
             run_tlc(
                 f"{name}-digest-mutation-control",
                 reject,
-                args.jar,
+                jar,
                 "ProvisionalCounts",
                 args.timeout,
                 True,
@@ -1066,7 +1069,7 @@ def main() -> int:
             run_tlc(
                 f"{name}-uncommitted-clear-mutation",
                 uncommitted_clear,
-                args.jar,
+                jar,
                 "AuthorityLocked",
                 args.timeout,
                 False,
