@@ -974,9 +974,10 @@ derived non-authority Ready counted without a locked digest under
 mutation is not rejected merely because it differs from the runtime trace. It
 also rejects a derived clear whose participant never applied the commit;
 `ClearAttempt` requires a committed attempt, so removing that precondition
-makes the control accept. The wrapper validates the trace state schema before
-any projection indexes it, so a malformed value fails closed with `TraceError`
-instead of a Python traceback.
+makes the control accept. The wrapper validates the trace state schema and each
+action kind's required metadata before any projection indexes them, and reads
+non-UTF-8 input as a trace error, so a malformed value fails closed with
+`TraceError` instead of a Python traceback.
 Known gaps: one successful operation through its committed clear, no
 backfill-forcing loss, no failover, abort, or repeated-operation trace, and
 retransmission/poll order are not modeled. See
