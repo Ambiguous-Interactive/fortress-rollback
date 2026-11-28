@@ -162,6 +162,27 @@ def test_load_trace_rejects_a_negative_digest(tmp_path: Path) -> None:
         trace_verifier.load_trace(path)
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("active", "false", "active must be a boolean"),
+        ("committed", 0, "committed must be a boolean"),
+        ("authority", 3, "authority must be an integer"),
+        ("quorum", 4, "quorum must be an integer"),
+        ("participantCount", -1, "participantCount must be an integer"),
+        ("targetCount", 2**16, "targetCount must be an integer"),
+        ("cut", -1, "cut must be an integer"),
+    ],
+)
+def test_load_trace_rejects_a_malformed_scalar(
+    tmp_path: Path, field: str, value: object, message: str
+) -> None:
+    path = tmp_path / "runtime-drop-p1.ndjson"
+    _write_one_row(path, **{field: value})
+    with pytest.raises(trace_verifier.TraceError, match=message):
+        trace_verifier.load_trace(path)
+
+
 def test_main_reports_a_malformed_trace_without_a_traceback(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -278,6 +299,36 @@ def test_run_tlc_fails_on_exit_code_drift(monkeypatch: pytest.MonkeyPatch) -> No
     with pytest.raises(trace_verifier.TraceError, match="expected exit 13"):
         trace_verifier.run_tlc(
             "drift", rows, Path("missing.jar"), "AuthorityLocked", 1, False
+        )
+
+
+def test_run_tlc_fails_on_a_stall_index_drift(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        trace_verifier.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=13,
+            stdout=(
+                "Error: Temporal property EventuallyTraceConsumed was violated.\n"
+                "/\\ traceIndex = 7\n"
+            ),
+            stderr="",
+        ),
+    )
+    rows = [{"action": "Init", "state": trace_verifier.initial_model()}]
+    with pytest.raises(
+        trace_verifier.TraceError, match="expected the trace to stall"
+    ):
+        trace_verifier.run_tlc(
+            "stall",
+            rows,
+            Path("missing.jar"),
+            "AuthorityLocked",
+            1,
+            False,
+            expected_stall=9,
         )
 
 
@@ -819,12 +870,13 @@ def test_derive_uncommitted_clear_mutation_drops_the_accept() -> None:
             "state": {"committed": {0: 0, 1: None, 2: None}},
         },
     ]
-    mutated = trace_verifier.derive_uncommitted_clear_mutation(rows)
+    mutated, clear_index = trace_verifier.derive_uncommitted_clear_mutation(rows)
     assert [row["action"] for row in mutated] == [
         "Init",
         "PhaseChanged",
         "AttemptCleared",
     ]
+    assert clear_index == 2
     assert mutated[1]["state"]["committed"][1] is None
     assert mutated[-1]["state"]["committed"][1] is None
 

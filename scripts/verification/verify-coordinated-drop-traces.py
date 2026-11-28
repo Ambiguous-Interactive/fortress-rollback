@@ -678,6 +678,7 @@ def run_tlc(
     fix_mode: str,
     timeout: int,
     expected_accept: bool,
+    expected_stall: int | None = None,
 ) -> None:
     safe_name = re.sub(r"[^A-Za-z0-9_]", "_", name)
     fd, module_raw = tempfile.mkstemp(
@@ -761,6 +762,15 @@ def run_tlc(
             f"violation (exit {result.returncode})\n"
             + output[-4000:]
         )
+    if expected_stall is not None:
+        stalls = re.findall(r"traceIndex = (\d+)", output)
+        actual_stall = int(stalls[-1]) if stalls else None
+        if actual_stall != expected_stall:
+            raise fail(
+                f"{name} [{fix_mode}]: expected the trace to stall at "
+                f"traceIndex {expected_stall}, found {actual_stall}\n"
+                + output[-4000:]
+            )
     print(f"  {name} [{fix_mode}] {'accepted' if expected_accept else 'rejected'} "
           f"in {duration:.2f}s")
 
@@ -814,13 +824,14 @@ def derive_digest_mutation(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def derive_uncommitted_clear_mutation(
     rows: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], int]:
     """Clear a participant without its applied commit.
 
     The trace contract requires every clear to follow a committed attempt. This
     mutation drops the participant's ``Accept`` row and rewrites every later
-    committed projection so the clear is the only disabled action; TLC must
-    then stall before consuming it.
+    committed projection so the clear is the only disabled action. The caller
+    asserts TLC stalls at the returned clear index, so the control cannot pass
+    because of an earlier mismatch.
     """
     for index in range(len(rows) - 1, -1, -1):
         clear = rows[index]
@@ -846,7 +857,12 @@ def derive_uncommitted_clear_mutation(
                 continue
             row["state"]["committed"][peer] = None
             mutated.append(row)
-        return mutated
+        clear_index = max(
+            offset
+            for offset, row in enumerate(mutated)
+            if row["action"] == "AttemptCleared" and row.get("peer") == peer
+        )
+        return mutated, clear_index
     raise fail("runtime trace has no committed non-authority clear to mutate")
 
 
@@ -928,13 +944,17 @@ def main() -> int:
                 args.timeout,
                 True,
             )
+            uncommitted_clear, clear_index = derive_uncommitted_clear_mutation(
+                rows
+            )
             run_tlc(
                 f"{name}-uncommitted-clear-mutation",
-                derive_uncommitted_clear_mutation(rows),
+                uncommitted_clear,
                 args.jar,
                 "AuthorityLocked",
                 args.timeout,
                 False,
+                expected_stall=clear_index,
             )
     except TraceError as error:
         print(f"error: {error}", file=sys.stderr)
