@@ -56,6 +56,17 @@ GODOT_CACHE_PATHS = {
     ),
 }
 MATRIX_TARGET_EXPRESSION = "${{ matrix.target }}"
+HOT_JOIN_FEATURES = frozenset(
+    {
+        "hot-join",
+        "tokio",
+        "json",
+        "sync-send",
+        "paranoid",
+        "trace-validation",
+        "violation-census",
+    }
+)
 CARGO_HEAVY_WORKFLOWS_WITH_PATH_FILTERS = (
     REPO_ROOT / ".github" / "workflows" / "ci-benchmarks.yml",
     CI_COVERAGE_WORKFLOW,
@@ -527,17 +538,32 @@ def test_hot_join_clippy_covers_supported_feature_composition() -> None:
     assert len(commands) == 1
     assert "--workspace" in commands[0]
     assert "--all-targets" in commands[0]
-    assert _feature_set(commands[0]) == frozenset(
-        {
-            "hot-join",
-            "tokio",
-            "json",
-            "sync-send",
-            "paranoid",
-            "trace-validation",
-            "violation-census",
-        }
+    assert _feature_set(commands[0]) == HOT_JOIN_FEATURES
+
+
+def test_hot_join_runs_trace_validation_recorder_tests() -> None:
+    """Recorder unit tests must execute, not only type-check under clippy."""
+    workflow = _load_ci_rust_workflow()
+    steps = workflow["jobs"]["hot-join"]["steps"]
+    trace_step = next(
+        step
+        for step in steps
+        if step.get("name") == "Run coordinated-drop trace recorder tests"
     )
+    commands = _shell_commands(trace_step)
+
+    assert len(commands) == 1
+    command = commands[0]
+    assert command[:3] == ["cargo", "nextest", "run"]
+    assert _option_values(command, "--profile") == ["ci"]
+    assert (
+        _option_values(command, "-p") + _option_values(command, "--package")
+        == ["fortress-rollback"]
+    )
+    assert command.count("--lib") == 1
+    assert _feature_set(command) == HOT_JOIN_FEATURES
+    assert command[-1] == "coordinated_drop_trace"
+
 
 def test_wasm_job_rejects_browser_dependencies_only_on_emscripten() -> None:
     """The JS bridge ban must not reject legitimate browser dependencies."""
