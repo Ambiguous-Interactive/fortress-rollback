@@ -101,6 +101,95 @@ def test_load_trace_rejects_unknown_state_key(tmp_path: Path) -> None:
         trace_verifier.load_trace(path)
 
 
+def _write_one_row(path: Path, **state: object) -> None:
+    _write_trace(
+        path,
+        [
+            {
+                "action": {
+                    "kind": "PrepareAdmitted",
+                    "operation": _operation(),
+                    "participants": 3,
+                    "targets": 1,
+                },
+                "state": _state(**state),
+            }
+        ],
+    )
+
+
+def test_load_trace_rejects_a_null_frozen_state(tmp_path: Path) -> None:
+    path = tmp_path / "runtime-drop-p1.ndjson"
+    _write_one_row(path, frozen=None)
+    with pytest.raises(trace_verifier.TraceError, match="frozen must be a list"):
+        trace_verifier.load_trace(path)
+
+
+def test_load_trace_rejects_a_short_counted_state(tmp_path: Path) -> None:
+    path = tmp_path / "runtime-drop-p1.ndjson"
+    _write_one_row(path, counted=[True, False])
+    with pytest.raises(trace_verifier.TraceError, match="counted must be a list"):
+        trace_verifier.load_trace(path)
+
+
+def test_load_trace_rejects_a_non_boolean_provisional_state(tmp_path: Path) -> None:
+    path = tmp_path / "runtime-drop-p1.ndjson"
+    _write_one_row(path, provisional=[False, 1, False, False])
+    with pytest.raises(trace_verifier.TraceError, match="provisional must be a list"):
+        trace_verifier.load_trace(path)
+
+
+def test_load_trace_rejects_a_non_integer_local_participant(tmp_path: Path) -> None:
+    path = tmp_path / "runtime-drop-p1.ndjson"
+    _write_one_row(path, localParticipant="0")
+    with pytest.raises(
+        trace_verifier.TraceError, match="localParticipant must be an integer"
+    ):
+        trace_verifier.load_trace(path)
+
+
+def test_load_trace_rejects_an_unknown_phase(tmp_path: Path) -> None:
+    path = tmp_path / "runtime-drop-p1.ndjson"
+    _write_one_row(path, phase="Committed!")
+    with pytest.raises(trace_verifier.TraceError, match="phase must be null or one of"):
+        trace_verifier.load_trace(path)
+
+
+def test_load_trace_rejects_a_negative_digest(tmp_path: Path) -> None:
+    path = tmp_path / "runtime-drop-p1.ndjson"
+    _write_one_row(path, digest=-1)
+    with pytest.raises(trace_verifier.TraceError, match="digest must be null or a u64"):
+        trace_verifier.load_trace(path)
+
+
+def test_main_reports_a_malformed_trace_without_a_traceback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    trace_dir = tmp_path / "traces"
+    trace_dir.mkdir()
+    _write_one_row(trace_dir / "runtime-drop.ndjson", frozen=None)
+    jar = tmp_path / "tla2tools.jar"
+    jar.write_bytes(b"")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "verify-coordinated-drop-traces.py",
+            "--no-produce",
+            "--trace-dir",
+            str(trace_dir),
+            "--jar",
+            str(jar),
+        ],
+    )
+    assert trace_verifier.main() == 1
+    captured = capsys.readouterr()
+    assert "frozen must be a list" in captured.err
+    assert "Traceback" not in captured.err
+
+
 def test_normalize_rejects_provisional_after_lock() -> None:
     rows: list[dict[str, Any]] = [
         {
@@ -704,6 +793,51 @@ def test_normalize_rejects_a_clear_without_a_producing_session() -> None:
         trace_verifier.TraceError, match="must carry its producing session"
     ):
         trace_verifier.normalize(_case(rows), {})
+
+
+def test_derive_uncommitted_clear_mutation_drops_the_accept() -> None:
+    rows = [
+        {"action": "Init", "state": {"committed": {0: 0, 1: None, 2: None}}},
+        {
+            "action": "Accept",
+            "peer": 1,
+            "state": {"committed": {0: 0, 1: 0, 2: None}},
+        },
+        {
+            "action": "TargetFrozen",
+            "peer": 1,
+            "state": {"committed": {0: 0, 1: 0, 2: None}},
+        },
+        {
+            "action": "PhaseChanged",
+            "peer": 1,
+            "state": {"committed": {0: 0, 1: 0, 2: None}},
+        },
+        {
+            "action": "AttemptCleared",
+            "peer": 1,
+            "state": {"committed": {0: 0, 1: None, 2: None}},
+        },
+    ]
+    mutated = trace_verifier.derive_uncommitted_clear_mutation(rows)
+    assert [row["action"] for row in mutated] == [
+        "Init",
+        "PhaseChanged",
+        "AttemptCleared",
+    ]
+    assert mutated[1]["state"]["committed"][1] is None
+    assert mutated[-1]["state"]["committed"][1] is None
+
+
+def test_derive_uncommitted_clear_mutation_requires_a_participant_clear() -> None:
+    rows = [
+        {"action": "Certify", "peer": 0, "state": {}},
+        {"action": "AttemptCleared", "peer": 0, "state": {}},
+    ]
+    with pytest.raises(
+        trace_verifier.TraceError, match="no committed non-authority clear"
+    ):
+        trace_verifier.derive_uncommitted_clear_mutation(rows)
 
 
 def test_validate_runtime_traces_requires_the_committed_clear() -> None:
