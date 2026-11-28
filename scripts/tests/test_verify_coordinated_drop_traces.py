@@ -1402,3 +1402,39 @@ def test_main_reports_non_utf8_input_without_a_traceback(
     assert "error:" in captured.err
     assert "unable to read trace" in captured.err
     assert "Traceback" not in captured.err
+
+
+def test_main_resolves_a_relative_jar_path_for_tlc(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    trace_dir = tmp_path / "traces"
+    trace_dir.mkdir()
+    _write_trace(trace_dir / "runtime-drop.ndjson", _accepted_rows())
+    jar = tmp_path / "tools" / "tla2tools.jar"
+    jar.parent.mkdir()
+    jar.write_bytes(b"stub")
+    seen: list[Path] = []
+    monkeypatch.setattr(
+        trace_verifier,
+        "run_tlc",
+        lambda *arguments, **keywords: seen.append(arguments[2]),
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "verify-coordinated-drop-traces.py",
+            "--no-produce",
+            "--trace-dir",
+            "traces",
+            "--jar",
+            "tools/tla2tools.jar",
+        ],
+    )
+
+    assert trace_verifier.main() == 0
+    assert seen
+    assert set(seen) == {jar}
+    assert all(path.is_absolute() for path in seen)
