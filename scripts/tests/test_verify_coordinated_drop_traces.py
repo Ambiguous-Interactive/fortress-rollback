@@ -211,6 +211,105 @@ def test_main_reports_a_malformed_trace_without_a_traceback(
     assert "Traceback" not in captured.err
 
 
+HUGGING_INTEGER = "9" * 5000
+DEEP_NESTING = "[" * 10_000 + "]" * 10_000
+
+
+def _write_raw_row(path: Path, row: str) -> None:
+    header = json.dumps(
+        {
+            "schema": 1,
+            "trace": "runtime-drop-p1",
+            "expect": "accept",
+            "description": "test",
+        }
+    )
+    path.write_text(f"{header}\n{row}\n", encoding="utf-8")
+
+
+def _prepare_row(operation: str) -> str:
+    return (
+        '{"step": 0, "action": {"kind": "PrepareAdmitted", "operation": '
+        + operation
+        + ', "participants": 3, "targets": 1}, "state": '
+        + json.dumps(_state())
+        + "}"
+    )
+
+
+def _huge_integer_operation() -> str:
+    return '{"coordinator": ' + HUGGING_INTEGER + "}"
+
+
+def _digit_limit_enforced() -> bool:
+    """Whether this interpreter rejects integers over the conversion digit limit."""
+    return sys.version_info >= (3, 11) and sys.get_int_max_str_digits() > 0
+
+
+def test_load_trace_rejects_an_integer_over_the_digit_limit(
+    tmp_path: Path,
+) -> None:
+    if not _digit_limit_enforced():
+        pytest.skip("the interpreter's int-conversion digit limit is disabled")
+    path = tmp_path / "runtime-drop-p1.ndjson"
+    _write_raw_row(path, _prepare_row(_huge_integer_operation()))
+    with pytest.raises(trace_verifier.TraceError, match="Exceeds the limit"):
+        trace_verifier.load_trace(path)
+
+
+def test_load_trace_rejects_deeply_nested_json(tmp_path: Path) -> None:
+    path = tmp_path / "runtime-drop-p1.ndjson"
+    _write_raw_row(path, _prepare_row(DEEP_NESTING))
+    with pytest.raises(trace_verifier.TraceError, match="nesting too deep"):
+        trace_verifier.load_trace(path)
+
+
+@pytest.mark.parametrize(
+    ("operation", "message"),
+    [
+        pytest.param(
+            _huge_integer_operation(),
+            "Exceeds the limit",
+            id="digit-limit",
+            marks=pytest.mark.skipif(
+                not _digit_limit_enforced(),
+                reason="the interpreter's int-conversion digit limit is disabled",
+            ),
+        ),
+        pytest.param(DEEP_NESTING, "nesting too deep", id="deep-nesting"),
+    ],
+)
+def test_main_reports_parser_limit_failures_without_a_traceback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    operation: str,
+    message: str,
+) -> None:
+    trace_dir = tmp_path / "traces"
+    trace_dir.mkdir()
+    _write_raw_row(trace_dir / "runtime-drop.ndjson", _prepare_row(operation))
+    jar = tmp_path / "tla2tools.jar"
+    jar.write_bytes(b"")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "verify-coordinated-drop-traces.py",
+            "--no-produce",
+            "--trace-dir",
+            str(trace_dir),
+            "--jar",
+            str(jar),
+        ],
+    )
+    assert trace_verifier.main() == 1
+    captured = capsys.readouterr()
+    assert "error:" in captured.err
+    assert message in captured.err
+    assert "Traceback" not in captured.err
+
+
 def test_normalize_rejects_provisional_after_lock() -> None:
     rows: list[dict[str, Any]] = [
         {
