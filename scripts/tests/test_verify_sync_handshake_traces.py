@@ -129,8 +129,7 @@ def test_blank_ndjson_line_fails_closed(tmp_path: Path) -> None:
         trace_verifier.load_trace(path)
 
 
-HUGGING_INTEGER = "9" * 5000
-DEEP_NESTING = "[" * 10_000 + "]" * 10_000
+DEEP_NESTING = "[" * 100_000 + "]" * 100_000
 SYNC_HEADER = (
     b'{"schema": 1, "trace": "parser-limit", "expect": "accept", '
     b'"description": "test"}\n'
@@ -146,11 +145,27 @@ def _digit_limit_enforced() -> bool:
     return sys.version_info >= (3, 11) and sys.get_int_max_str_digits() > 0
 
 
+def _integer_over_the_digit_limit_row() -> bytes:
+    """One row whose integer literal exceeds this interpreter's active digit limit."""
+    digits = "9" * (sys.get_int_max_str_digits() + 1)
+    return ('{"step": 0, "v": ' + digits + "}").encode()
+
+
+def _parser_limit_row(kind: str) -> bytes:
+    if kind == "digit-limit":
+        return _integer_over_the_digit_limit_row()
+    if kind == "deep-nesting":
+        return ('{"step": 0, "v": ' + DEEP_NESTING + "}").encode()
+    if kind == "non-utf8":
+        return b'{"step": 0, "v": "\xff\xfe"}'
+    raise AssertionError(f"unknown parser-limit shape {kind!r}")
+
+
 def test_load_trace_rejects_an_integer_over_the_digit_limit(tmp_path: Path) -> None:
     if not _digit_limit_enforced():
         pytest.skip("the interpreter's int-conversion digit limit is disabled")
     path = tmp_path / "parser-limit.ndjson"
-    _write_raw_row(path, ('{"step": 0, "v": ' + HUGGING_INTEGER + "}").encode())
+    _write_raw_row(path, _integer_over_the_digit_limit_row())
     with pytest.raises(trace_verifier.TraceError, match="Exceeds the limit"):
         trace_verifier.load_trace(path)
 
@@ -170,33 +185,28 @@ def test_load_trace_rejects_non_utf8_input(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("row", "message"),
+    ("kind", "message"),
     [
         pytest.param(
-            ('{"step": 0, "v": ' + HUGGING_INTEGER + "}").encode(),
+            "digit-limit",
             "Exceeds the limit",
-            id="digit-limit",
             marks=pytest.mark.skipif(
                 not _digit_limit_enforced(),
                 reason="the interpreter's int-conversion digit limit is disabled",
             ),
         ),
-        pytest.param(
-            ('{"step": 0, "v": ' + DEEP_NESTING + "}").encode(),
-            "nesting too deep",
-            id="deep-nesting",
-        ),
-        pytest.param(b'{"step": 0, "v": "\xff\xfe"}', "unable to read trace", id="non-utf8"),
+        pytest.param("deep-nesting", "nesting too deep"),
+        pytest.param("non-utf8", "unable to read trace"),
     ],
 )
 def test_main_reports_parser_limit_failures_without_a_traceback(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
-    row: bytes,
+    kind: str,
     message: str,
 ) -> None:
     path = tmp_path / "parser-limit.ndjson"
-    _write_raw_row(path, row)
+    _write_raw_row(path, _parser_limit_row(kind))
     jar = tmp_path / "tla2tools.jar"
     jar.write_bytes(b"stub")
 
