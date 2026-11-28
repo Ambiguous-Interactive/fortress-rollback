@@ -279,7 +279,7 @@ def load_trace(path: Path) -> TraceCase:
     records: list[dict[str, Any]] = []
     try:
         raw_lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError as error:
+    except (OSError, UnicodeDecodeError) as error:
         raise TraceError(f"{path}: unable to read trace: {error}") from error
 
     for line_number, raw in enumerate(raw_lines, start=1):
@@ -287,8 +287,21 @@ def load_trace(path: Path) -> TraceCase:
             raise _fail(path, line_number, "blank lines are not allowed in NDJSON traces")
         try:
             value = json.loads(raw)
-        except json.JSONDecodeError as error:
-            raise _fail(path, line_number, f"invalid JSON: {error.msg}") from error
+        except TraceError:
+            # ``TraceError`` is a ``ValueError`` subclass; never relabel one as
+            # a JSON syntax error if the guarded block grows.
+            raise
+        except ValueError as error:
+            # ``json.loads`` raises ``JSONDecodeError`` (a ``ValueError``
+            # subclass) for syntax errors, and a plain ``ValueError`` for
+            # inputs its decoder refuses, such as an integer literal longer
+            # than the interpreter's int-conversion digit limit. Both must
+            # fail closed with the wrapper's diagnostic, not a traceback.
+            message = error.msg if isinstance(error, json.JSONDecodeError) else error
+            raise _fail(path, line_number, f"invalid JSON: {message}") from error
+        except RecursionError as error:
+            # Deeply nested input exhausts the decoder's recursion limit.
+            raise _fail(path, line_number, "invalid JSON: nesting too deep") from error
         if not isinstance(value, dict):
             raise _fail(path, line_number, "each NDJSON record must be an object")
         records.append(value)
