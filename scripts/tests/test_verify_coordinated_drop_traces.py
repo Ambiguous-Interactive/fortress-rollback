@@ -211,6 +211,98 @@ def test_main_reports_a_malformed_trace_without_a_traceback(
     assert "Traceback" not in captured.err
 
 
+HUGGING_INTEGER = "9" * 5000
+DEEP_NESTING = "[" * 10_000 + "]" * 10_000
+
+
+def _write_raw_row(path: Path, row: str) -> None:
+    header = json.dumps(
+        {
+            "schema": 1,
+            "trace": "runtime-drop-p1",
+            "expect": "accept",
+            "description": "test",
+        }
+    )
+    path.write_text(f"{header}\n{row}\n", encoding="utf-8")
+
+
+def _prepare_row(operation: str) -> str:
+    return (
+        '{"step": 0, "action": {"kind": "PrepareAdmitted", "operation": '
+        + operation
+        + ', "participants": 3, "targets": 1}, "state": '
+        + json.dumps(_state())
+        + "}"
+    )
+
+
+def _huge_integer_operation() -> str:
+    return '{"coordinator": ' + HUGGING_INTEGER + "}"
+
+
+def test_load_trace_rejects_an_integer_over_the_digit_limit(
+    tmp_path: Path,
+) -> None:
+    if sys.version_info < (3, 11):
+        pytest.skip("the int-conversion digit limit was added in Python 3.11")
+    path = tmp_path / "runtime-drop-p1.ndjson"
+    _write_raw_row(path, _prepare_row(_huge_integer_operation()))
+    with pytest.raises(trace_verifier.TraceError, match="invalid JSON"):
+        trace_verifier.load_trace(path)
+
+
+def test_load_trace_rejects_deeply_nested_json(tmp_path: Path) -> None:
+    path = tmp_path / "runtime-drop-p1.ndjson"
+    _write_raw_row(path, _prepare_row(DEEP_NESTING))
+    with pytest.raises(trace_verifier.TraceError, match="nesting too deep"):
+        trace_verifier.load_trace(path)
+
+
+@pytest.mark.parametrize(
+    ("operation", "message"),
+    [
+        pytest.param(
+            _huge_integer_operation(),
+            "invalid JSON",
+            marks=pytest.mark.skipif(
+                sys.version_info < (3, 11),
+                reason="the int-conversion digit limit was added in Python 3.11",
+            ),
+        ),
+        pytest.param(DEEP_NESTING, "nesting too deep"),
+    ],
+)
+def test_main_reports_parser_limit_failures_without_a_traceback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    operation: str,
+    message: str,
+) -> None:
+    trace_dir = tmp_path / "traces"
+    trace_dir.mkdir()
+    _write_raw_row(trace_dir / "runtime-drop.ndjson", _prepare_row(operation))
+    jar = tmp_path / "tla2tools.jar"
+    jar.write_bytes(b"")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "verify-coordinated-drop-traces.py",
+            "--no-produce",
+            "--trace-dir",
+            str(trace_dir),
+            "--jar",
+            str(jar),
+        ],
+    )
+    assert trace_verifier.main() == 1
+    captured = capsys.readouterr()
+    assert message in captured.err
+    assert "Traceback" not in captured.err
+
+
 def test_normalize_rejects_provisional_after_lock() -> None:
     rows: list[dict[str, Any]] = [
         {
