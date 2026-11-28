@@ -241,14 +241,19 @@ def _huge_integer_operation() -> str:
     return '{"coordinator": ' + HUGGING_INTEGER + "}"
 
 
+def _digit_limit_enforced() -> bool:
+    """Whether this interpreter rejects integers over the conversion digit limit."""
+    return sys.version_info >= (3, 11) and sys.get_int_max_str_digits() > 0
+
+
 def test_load_trace_rejects_an_integer_over_the_digit_limit(
     tmp_path: Path,
 ) -> None:
-    if sys.version_info < (3, 11):
-        pytest.skip("the int-conversion digit limit was added in Python 3.11")
+    if not _digit_limit_enforced():
+        pytest.skip("the interpreter's int-conversion digit limit is disabled")
     path = tmp_path / "runtime-drop-p1.ndjson"
     _write_raw_row(path, _prepare_row(_huge_integer_operation()))
-    with pytest.raises(trace_verifier.TraceError, match="invalid JSON"):
+    with pytest.raises(trace_verifier.TraceError, match="Exceeds the limit"):
         trace_verifier.load_trace(path)
 
 
@@ -264,13 +269,14 @@ def test_load_trace_rejects_deeply_nested_json(tmp_path: Path) -> None:
     [
         pytest.param(
             _huge_integer_operation(),
-            "invalid JSON",
+            "Exceeds the limit",
+            id="digit-limit",
             marks=pytest.mark.skipif(
-                sys.version_info < (3, 11),
-                reason="the int-conversion digit limit was added in Python 3.11",
+                not _digit_limit_enforced(),
+                reason="the interpreter's int-conversion digit limit is disabled",
             ),
         ),
-        pytest.param(DEEP_NESTING, "nesting too deep"),
+        pytest.param(DEEP_NESTING, "nesting too deep", id="deep-nesting"),
     ],
 )
 def test_main_reports_parser_limit_failures_without_a_traceback(
@@ -299,6 +305,7 @@ def test_main_reports_parser_limit_failures_without_a_traceback(
     )
     assert trace_verifier.main() == 1
     captured = capsys.readouterr()
+    assert "error:" in captured.err
     assert message in captured.err
     assert "Traceback" not in captured.err
 

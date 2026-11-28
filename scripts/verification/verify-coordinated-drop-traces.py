@@ -234,6 +234,10 @@ def load_trace(path: Path) -> TraceCase:
             raise fail(f"{path}:{line_number}: blank NDJSON line")
         try:
             record = json.loads(raw)
+        except TraceError:
+            # ``TraceError`` is a ``ValueError`` subclass; never relabel one as
+            # a JSON syntax error if the guarded block grows.
+            raise
         except ValueError as error:
             # ``json.loads`` raises ``JSONDecodeError`` (a ``ValueError``
             # subclass) for syntax errors, and a plain ``ValueError`` for
