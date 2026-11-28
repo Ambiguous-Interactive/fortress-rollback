@@ -43,13 +43,7 @@ STATE_KEYS = {
     "committed",
     "frozen",
 }
-PHASES = {
-    None: "None",
-    "Inventory": "Inventory",
-    "Backfill": "Backfill",
-    "Ready": "Ready",
-    "Committed": "Committed",
-}
+PHASES = (None, "Inventory", "Backfill", "Ready", "Committed")
 
 
 class TraceError(ValueError):
@@ -75,6 +69,56 @@ def require_int(value: Any, label: str, low: int, high: int) -> int:
     if type(value) is not int or not low <= value <= high:
         raise fail(f"{label} must be an integer in {low}..{high}")
     return value
+
+
+def require_optional_u64(value: Any, label: str) -> None:
+    if value is not None and (
+        type(value) is not int or not 0 <= value <= 2**64 - 1
+    ):
+        raise fail(f"{label} must be null or a u64")
+
+
+def require_bool_list(value: Any, label: str, minimum: int) -> None:
+    if (
+        not isinstance(value, list)
+        or len(value) < minimum
+        or any(type(flag) is not bool for flag in value)
+    ):
+        raise fail(f"{label} must be a list of at least {minimum} booleans")
+
+
+def validate_state_values(state: dict[str, Any], label: str) -> None:
+    """Reject malformed state values before any projection indexes them."""
+    if type(state["active"]) is not bool:
+        raise fail(f"{label}: active must be a boolean")
+    if state["phase"] not in PHASES:
+        raise fail(f"{label}: phase must be null or one of {PHASES[1:]}")
+    require_int(
+        state["localParticipant"],
+        f"{label}: localParticipant",
+        0,
+        max(PARTICIPANTS),
+    )
+    require_int(
+        state["authority"], f"{label}: authority", 0, max(PARTICIPANTS)
+    )
+    require_int(state["quorum"], f"{label}: quorum", 0, len(PARTICIPANTS))
+    require_int(
+        state["participantCount"],
+        f"{label}: participantCount",
+        0,
+        2**16 - 1,
+    )
+    require_int(
+        state["targetCount"], f"{label}: targetCount", 0, 2**16 - 1
+    )
+    if state["cut"] is not None:
+        require_int(state["cut"], f"{label}: cut", 0, 2**31 - 1)
+    require_optional_u64(state["digest"], f"{label}: digest")
+    if type(state["committed"]) is not bool:
+        raise fail(f"{label}: committed must be a boolean")
+    for key in ("counted", "provisional", "frozen"):
+        require_bool_list(state[key], f"{label}: {key}", len(PARTICIPANTS))
 
 
 def load_trace(path: Path) -> TraceCase:
@@ -110,6 +154,7 @@ def load_trace(path: Path) -> TraceCase:
             raise fail(f"{path}:{index + 2}: action and state must be objects")
         if set(row["state"]) != STATE_KEYS:
             raise fail(f"{path}:{index + 2}: state keys do not match the schema")
+        validate_state_values(row["state"], f"{path}:{index + 2}")
     return TraceCase(path=path, header=header, rows=tuple(rows))
 
 
@@ -436,17 +481,8 @@ def normalize(case: TraceCase, digests: dict[int, int]) -> list[dict[str, Any]]:
         {"action": "Init", "state": copy.deepcopy(model)}
     ]
 
-    def snapshot(trace_state: dict[str, Any] | None = None) -> dict[str, Any]:
-        state = copy.deepcopy(model)
-        if trace_state is not None:
-            state["dropPhase"] = PHASES[trace_state["phase"]]
-            if trace_state["cut"] is not None:
-                state["traceCut"] = trace_state["cut"]
-            state["backfilled"] = trace_state["backfilled"]
-            state["frozen"] = [
-                index for index, frozen in enumerate(trace_state["frozen"]) if frozen
-            ]
-        return state
+    def snapshot() -> dict[str, Any]:
+        return copy.deepcopy(model)
 
     def push(action: str, peer: int | None = None, **extra: Any) -> None:
         row: dict[str, Any] = {"action": action}
@@ -642,6 +678,7 @@ def run_tlc(
     fix_mode: str,
     timeout: int,
     expected_accept: bool,
+    expected_stall: int | None = None,
 ) -> None:
     safe_name = re.sub(r"[^A-Za-z0-9_]", "_", name)
     fd, module_raw = tempfile.mkstemp(
@@ -725,6 +762,15 @@ def run_tlc(
             f"violation (exit {result.returncode})\n"
             + output[-4000:]
         )
+    if expected_stall is not None:
+        stalls = re.findall(r"traceIndex = (\d+)", output)
+        actual_stall = int(stalls[-1]) if stalls else None
+        if actual_stall != expected_stall:
+            raise fail(
+                f"{name} [{fix_mode}]: expected the trace to stall at "
+                f"traceIndex {expected_stall}, found {actual_stall}\n"
+                + output[-4000:]
+            )
     print(f"  {name} [{fix_mode}] {'accepted' if expected_accept else 'rejected'} "
           f"in {duration:.2f}s")
 
@@ -774,6 +820,50 @@ def derive_digest_mutation(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     state["provisional"][1][2] = NONE
 
     return copy.deepcopy(prefix) + [mark, send, deliver]
+
+
+def derive_uncommitted_clear_mutation(
+    rows: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], int]:
+    """Clear a participant without its applied commit.
+
+    The trace contract requires every clear to follow a committed attempt. This
+    mutation drops the participant's ``Accept`` row and rewrites every later
+    committed projection so the clear is the only disabled action. The caller
+    asserts TLC stalls at the returned clear index, so the control cannot pass
+    because of an earlier mismatch.
+    """
+    for index in range(len(rows) - 1, -1, -1):
+        clear = rows[index]
+        if clear["action"] != "AttemptCleared":
+            continue
+        peer = clear.get("peer")
+        if peer == AUTHORITY:
+            continue
+        accept = next(
+            (
+                offset
+                for offset in range(index - 1, -1, -1)
+                if rows[offset]["action"] == "Accept"
+                and rows[offset].get("peer") == peer
+            ),
+            None,
+        )
+        if accept is None:
+            continue
+        mutated = copy.deepcopy(rows[:accept])
+        for row in copy.deepcopy(rows[accept + 1 :]):
+            if row["action"] == "TargetFrozen" and row.get("peer") == peer:
+                continue
+            row["state"]["committed"][peer] = None
+            mutated.append(row)
+        clear_index = max(
+            offset
+            for offset, row in enumerate(mutated)
+            if row["action"] == "AttemptCleared" and row.get("peer") == peer
+        )
+        return mutated, clear_index
+    raise fail("runtime trace has no committed non-authority clear to mutate")
 
 
 def produce_runtime_traces(output_dir: Path) -> None:
@@ -853,6 +943,18 @@ def main() -> int:
                 "ProvisionalCounts",
                 args.timeout,
                 True,
+            )
+            uncommitted_clear, clear_index = derive_uncommitted_clear_mutation(
+                rows
+            )
+            run_tlc(
+                f"{name}-uncommitted-clear-mutation",
+                uncommitted_clear,
+                args.jar,
+                "AuthorityLocked",
+                args.timeout,
+                False,
+                expected_stall=clear_index,
             )
     except TraceError as error:
         print(f"error: {error}", file=sys.stderr)

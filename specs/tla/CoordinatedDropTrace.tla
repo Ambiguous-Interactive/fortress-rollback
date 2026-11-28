@@ -76,10 +76,13 @@ FreezeTarget(p) ==
     /\ UNCHANGED <<localDigest, cutDigest, provisional, transcript, committed,
                      network, witness>>
 
-\* A committed attempt is terminal and the session later clears it. The
-\* recorder resets every attempt-local projection field; the network is not
-\* observable and the session-global frozen target set survives.
+\* A committed attempt is terminal and the session later clears it. The clear
+\* requires an applied commit, so a trace cannot bypass the commit gate by
+\* clearing an uncommitted attempt. The recorder resets every attempt-local
+\* projection field; the network is not observable and the session-global
+\* frozen target set survives.
 ClearAttempt(p) ==
+    /\ committed[p] # NONE
     /\ cutDigest' = [cutDigest EXCEPT ![p] = NONE]
     /\ provisional' = [provisional EXCEPT ![p] = [q \in PARTICIPANTS |-> NONE]]
     /\ transcript' = [transcript EXCEPT ![p] = [q \in PARTICIPANTS |-> NONE]]

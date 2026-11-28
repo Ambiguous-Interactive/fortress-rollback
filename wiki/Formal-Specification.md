@@ -971,7 +971,12 @@ digest-gate slice while keeping the session-global frozen targets. The wrapper
 derived non-authority Ready counted without a locked digest under
 `AuthorityLocked`, and accepts the same mutation under the pre-#530
 `ProvisionalCounts` control. That control is the red evidence that the
-mutation is not rejected merely because it differs from the runtime trace.
+mutation is not rejected merely because it differs from the runtime trace. It
+also rejects a derived clear whose participant never applied the commit;
+`ClearAttempt` requires a committed attempt, so removing that precondition
+makes the control accept. The wrapper validates the trace state schema before
+any projection indexes it, so a malformed value fails closed with `TraceError`
+instead of a Python traceback.
 Known gaps: one successful operation through its committed clear, no
 backfill-forcing loss, no failover, abort, or repeated-operation trace, and
 retransmission/poll order are not modeled. See
@@ -1031,7 +1036,7 @@ that residual.
 | Production state transitions | Rust tests | ✅ Implemented (`src/network/protocol/mod.rs`) |
 | Bounded config-handshake safety and fair-delivery convergence | TLA+ | ✅ Implemented (`SyncHandshakeV1.tla`, `SyncHandshakeV1Fair.tla`, and `SyncHandshakeV1Mismatch.tla`) |
 | Hand-authored and runtime config-handshake trace contract | TLA+ / NDJSON | ✅ Bounded runtime-to-model refinement and mutation controls; documented fields excluded (`specs/tla/traces/sync-handshake-v1/`) |
-| Runtime coordinated-drop trace contract | TLA+ / NDJSON | ✅ Three-survivor runtime traces, digest-gate mutation, and pre-#530 control; documented gaps (`specs/tla/traces/coordinated-drop-v1/`) |
+| Runtime coordinated-drop trace contract | TLA+ / NDJSON | ✅ Three-survivor runtime traces, digest-gate and uncommitted-clear mutations, and pre-#530 control; documented gaps (`specs/tla/traces/coordinated-drop-v1/`) |
 | SAFE-4 (rollback consistency) | TLA+ | ✅ Implemented (`specs/tla/Rollback.tla`)         |
 | Frame arithmetic              | Z3   | ✅ Model only (`tests/verification/z3.rs`; classified in `verification-manifest.toml`) |
 | Queue index math              | Z3   | ✅ Model only (`tests/verification/z3.rs`; classified in `verification-manifest.toml`) |
