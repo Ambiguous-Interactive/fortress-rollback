@@ -1586,6 +1586,44 @@ def test_main_rejects_a_jar_with_the_wrong_main_class(
     )
 
 
+def test_jar_guard_accepts_a_relocated_manifest_main_class(tmp_path: Path) -> None:
+    """A version bump may move the main class; the manifest must decide it."""
+    jar = tmp_path / "tla2tools.jar"
+    with zipfile.ZipFile(jar, "w") as archive:
+        archive.writestr(
+            "META-INF/MANIFEST.MF",
+            "Main-Class: tlc2.v2.RelocatedTLC\n",
+        )
+        archive.writestr("tlc2/v2/RelocatedTLC.class", b"\xca\xfe\xba\xbe")
+    assert trace_verifier.jar_problem(jar) is None
+
+
+@pytest.mark.parametrize(
+    "main_class",
+    [
+        pytest.param("../escape", id="traversal"),
+        pytest.param("tlc2/../TLC", id="embedded-traversal"),
+        pytest.param("", id="empty"),
+        pytest.param("1tlc2.TLC", id="leading-digit"),
+        pytest.param("tlc2.TLC;", id="punctuation"),
+    ],
+)
+def test_main_rejects_an_unsafe_manifest_main_class(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    main_class: str,
+) -> None:
+    jar = tmp_path / "tla2tools.jar"
+    with zipfile.ZipFile(jar, "w") as archive:
+        archive.writestr("META-INF/MANIFEST.MF", f"Main-Class: {main_class}\n")
+        archive.writestr("tlc2/TLC.class", b"\xca\xfe\xba\xbe")
+    assert _reject_unusable_jar(monkeypatch, capsys, jar) == (
+        f"error: invalid TLA tools jar at {jar}; "
+        "delete it so verify-tla.sh downloads a fresh copy"
+    )
+
+
 def test_main_rejects_a_jar_with_an_oversized_manifest(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

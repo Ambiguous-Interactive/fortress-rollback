@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -29,6 +30,8 @@ DEVCONTAINER_BUILD_WORKFLOW = (
     REPO_ROOT / ".github" / "workflows" / "devcontainer-build.yml"
 )
 TLA_VERSION_FILE = REPO_ROOT / ".tla-tools-version"
+TLA_DIGEST_FILE = REPO_ROOT / ".tla-tools-digest"
+SETUP_TLA_TOOLS = REPO_ROOT / ".devcontainer" / "setup-tla-tools.sh"
 CODEX_CONFIG = REPO_ROOT / ".codex" / "config.toml"
 OPENCODE_PLUGIN = REPO_ROOT / ".opencode" / "plugins" / "bounded-network-retries.js"
 DEPENDABOT_CONFIG = REPO_ROOT / ".github" / "dependabot.yml"
@@ -265,6 +268,79 @@ class TestCodexDevcontainerConfiguration:
         assert ".devcontainer/setup-tla-tools.sh" in devcontainer
         assert f"releases/download/v{version}/tla2tools.jar" not in dockerfile
         assert f"releases/download/v{version}/tla2tools.jar" not in devcontainer
+
+    def test_tla_tools_digest_pin_is_consumed(self) -> None:
+        """The image build and setup hook must verify the pinned digest."""
+        digest = TLA_DIGEST_FILE.read_text(encoding="utf-8").strip()
+        assert len(digest) == 64
+        assert all(character in "0123456789abcdef" for character in digest)
+        dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+        setup = SETUP_TLA_TOOLS.read_text(encoding="utf-8")
+        assert "COPY .tla-tools-digest" in dockerfile
+        assert digest not in dockerfile
+        assert "sha256sum -c -" in dockerfile
+        assert ".tla-tools-digest" in setup
+        assert "digest mismatch" in setup
+
+    def test_setup_tla_tools_verifies_a_downloaded_jar(self, tmp_path: Path) -> None:
+        """Setup downloads must fail closed on a mismatch and pass on a match."""
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / ".tla-tools-version").write_text("9.9.9\n", encoding="utf-8")
+        fixture = tmp_path / "upstream.jar"
+        fixture.write_bytes(b"pinned jar fixture")
+        digest = hashlib.sha256(fixture.read_bytes()).hexdigest()
+        digest_file = project / ".tla-tools-digest"
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        curl = bin_dir / "curl"
+        curl.write_text(
+            "#!/bin/bash\n"
+            "out=''\n"
+            'while [ "$#" -gt 0 ]; do\n'
+            '  case "$1" in\n'
+            '    -o) out="$2"; shift 2 ;;\n'
+            '    *) shift ;;\n'
+            '  esac\n'
+            "done\n"
+            'cp "$FETCH_FIXTURE" "$out"\n',
+            encoding="utf-8",
+        )
+        curl.chmod(0o755)
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+        env["FETCH_FIXTURE"] = str(fixture)
+        env["TLA_TOOLS_IMAGE_TOOLS_DIR"] = str(tmp_path / "absent-image")
+        env.pop("TLA_TOOLS_VERSION", None)
+        env.pop("TLA_TOOLS_DIGEST", None)
+        env.pop("TLA_TOOLS_JAR", None)
+
+        digest_file.write_text("0" * 64 + "\n", encoding="utf-8")
+        rejected = subprocess.run(
+            ["bash", str(SETUP_TLA_TOOLS), str(project)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert rejected.returncode == 1
+        assert len(rejected.stderr.splitlines()) == 1, rejected.stderr
+        assert "digest mismatch" in rejected.stderr
+        assert not (project / ".tla-tools" / "tla2tools.jar").exists()
+
+        digest_file.write_text(digest + "\n", encoding="utf-8")
+        accepted = subprocess.run(
+            ["bash", str(SETUP_TLA_TOOLS), str(project)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert accepted.returncode == 0, accepted.stdout + accepted.stderr
+        assert (project / ".tla-tools" / "tla2tools.jar").read_bytes() == fixture.read_bytes()
+        assert (project / ".tla-tools" / ".version").read_text(
+            encoding="utf-8"
+        ).split() == ["9.9.9", digest]
 
     def test_agent_guidance_makes_gh_an_absolute_fallback(self) -> None:
         """Every agent entrypoint must prefer VS Code connectors and Git."""

@@ -99,6 +99,7 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
         ".github/actions/",
         ".github/workflows/",
         ".tla-tools-version",
+        ".tla-tools-digest",
         "rust-toolchain.toml",
         "scripts/tests/test_ci_toolchains.py",
     ),
