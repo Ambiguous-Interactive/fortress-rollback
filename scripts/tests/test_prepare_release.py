@@ -614,7 +614,7 @@ def test_refresh_finalizes_the_current_manifest_version(
     assert "## [0.14.0] - 2026-07-12" in text
     assert "## [0.14.0] - 2026-08-27" not in text
     assert "### Added\n\n- A feature." in text
-    assert f'version = "0.14.0"' in cargo.read_text(encoding="utf-8")
+    assert 'version = "0.14.0"' in cargo.read_text(encoding="utf-8")
 
 
 def test_auto_rejects_a_version_gap_above_the_changelog_floor(
