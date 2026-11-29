@@ -61,6 +61,7 @@ docs/*.md --> sync-wiki.py
   +-- Add SYNC comment header
   +-- Generate _Sidebar.md
 --> wiki/*.md
+```
 
 Local enforcement for docs/wiki changes:
 
@@ -70,7 +71,6 @@ Local enforcement for docs/wiki changes:
 4. `check-sync-headers` validates reciprocal `<!-- SYNC: ... -->` headers.
 
 CI's `Script Tests & Wiki Dry-Run` job runs the same regeneration, validation, and comparison. This prevents committing stale or manually-edited wiki mirrors.
-```
 
 ## MkDocs Conversion Patterns
 

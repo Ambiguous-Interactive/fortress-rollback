@@ -1662,9 +1662,15 @@ def execute_checks(
                         return_code = 0
                         auto_fixed = True
                         if cache_dir is not None:
-                            store_cached_result(
-                                cache_dir, cache_keys[check.check_id], check
+                            # The fix rewrote a cache input, so key the success
+                            # from the post-fix tree; the pre-fix key is stale.
+                            post_fix_key = check_cache_key(
+                                repo_root,
+                                check,
+                                cache_input_paths(repo_root, paths),
                             )
+                            cache_keys[check.check_id] = post_fix_key
+                            store_cached_result(cache_dir, post_fix_key, check)
                         if not quiet:
                             print(f"[PASS] {check.check_id} (auto-fixed)")
 

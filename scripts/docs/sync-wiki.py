@@ -989,7 +989,7 @@ def write_file_safe(path: Path, content: str, dry_run: bool = False) -> bool:
 
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(normalized_content, encoding="utf-8")
+        path.write_text(normalized_content, encoding="utf-8", newline="\n")
         return True
     except OSError as e:
         logger.error(f"Error writing {path}: {e}")

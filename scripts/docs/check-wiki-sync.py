@@ -29,6 +29,8 @@ from pathlib import Path
 # preflight captures this output in its own report.
 MAX_DIFF_LINES = 240
 MAX_DIFF_FILES = 5
+# Cap each missing/stale/unexpected path list so a large drift stays readable.
+MAX_LISTED_PATHS = 20
 # Generator/validator logs can be long; show only the tail on failure.
 MAX_CAPTURED_LINES = 40
 
@@ -104,6 +106,14 @@ def _decode(data: bytes) -> list[str]:
     return data.decode("utf-8", errors="replace").splitlines(keepends=True)
 
 
+def _append_path_list(lines: list[str], label: str, paths: tuple[str, ...]) -> None:
+    for path in paths[:MAX_LISTED_PATHS]:
+        lines.append(f"  {label}: wiki/{path}")
+    remaining = len(paths) - MAX_LISTED_PATHS
+    if remaining > 0:
+        lines.append(f"  ... and {remaining} more {label}")
+
+
 def format_diff(committed: Path, generated: Path, diff: TreeDiff) -> str:
     """Render a bounded, human-readable report of a tree difference."""
     lines: list[str] = [
@@ -111,12 +121,9 @@ def format_diff(committed: Path, generated: Path, diff: TreeDiff) -> str:
         f"({len(diff.stale)} stale, {len(diff.missing)} missing, "
         f"{len(diff.extra)} unexpected):"
     ]
-    for path in diff.stale:
-        lines.append(f"  stale: wiki/{path}")
-    for path in diff.missing:
-        lines.append(f"  missing: wiki/{path}")
-    for path in diff.extra:
-        lines.append(f"  unexpected: wiki/{path}")
+    _append_path_list(lines, "stale", diff.stale)
+    _append_path_list(lines, "missing", diff.missing)
+    _append_path_list(lines, "unexpected", diff.extra)
 
     remaining = MAX_DIFF_LINES
     truncated = len(diff.stale) > MAX_DIFF_FILES
@@ -138,6 +145,8 @@ def format_diff(committed: Path, generated: Path, diff: TreeDiff) -> str:
                 n=2,
             )
         )
+        if len(chunk) > remaining:
+            truncated = True
         lines.extend(line.rstrip("\n") for line in chunk[:remaining])
         remaining -= min(len(chunk), remaining)
 

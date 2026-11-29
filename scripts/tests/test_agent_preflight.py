@@ -69,8 +69,10 @@ CHECK_TRIGGER_CASES: list[tuple[str, str]] = [
     ("wire-golden-immutable", "src/lib.rs"),
     ("vale-advisory", "docs/index.md"),
     ("wiki-sync", "docs/index.md"),
+    ("wiki-sync", "docs/assets/logo.svg"),
     ("wiki-sync", "wiki/Home.md"),
     ("wiki-sync", "scripts/docs/sync-wiki.py"),
+    ("wiki-sync", "scripts/docs/validate-wiki-output.py"),
     ("wiki-sync", "scripts/docs/check-wiki-sync.py"),
     ("link-check", "README.md"),
     ("doc-claims", "tests/common/channel_socket.rs"),
@@ -847,6 +849,56 @@ def test_wiki_sync_cache_key_changes_for_ignored_docs_file(
     second = agent_preflight.check_cache_key(tmp_path, check, [])
 
     assert first != second
+
+
+def test_execute_checks_rekeys_auto_fixed_success(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """An auto-fix rewrites a cache input; the pass must key the fixed tree."""
+    source = tmp_path / "input.txt"
+    source.write_text("stale\n", encoding="utf-8")
+    check = PlannedCheck(
+        check_id="fixed-check",
+        description="auto-fixable",
+        command=["tool", "check"],
+        fix_command=["tool", "fix"],
+    )
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(_repo_root: Path, command: list[str]) -> tuple[int, str]:
+        calls.append(tuple(command))
+        if command == ["tool", "fix"]:
+            source.write_text("fixed\n", encoding="utf-8")
+            return 0, ""
+        return (0 if source.read_text(encoding="utf-8") == "fixed\n" else 1), ""
+
+    monkeypatch.setattr(agent_preflight, "run_check_command_captured", fake_run)
+    cache_dir = tmp_path / "cache"
+
+    fixed = execute_checks(
+        tmp_path,
+        [check],
+        auto_fix=True,
+        cache_dir=cache_dir,
+        paths=["input.txt"],
+    )
+    assert fixed == 0
+    assert calls == [("tool", "check"), ("tool", "fix"), ("tool", "check")]
+
+    # Restore the stale content: the cached pass is for the fixed tree only.
+    source.write_text("stale\n", encoding="utf-8")
+    calls.clear()
+    stale = execute_checks(
+        tmp_path,
+        [check],
+        auto_fix=False,
+        cache_dir=cache_dir,
+        paths=["input.txt"],
+    )
+
+    assert stale == 1
+    assert calls == [("tool", "check")]
 
 
 def test_execute_checks_does_not_cache_failures(

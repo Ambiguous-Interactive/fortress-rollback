@@ -182,6 +182,33 @@ class TestCompareTrees:
 
         assert "diff truncated" in report
 
+    def test_format_diff_marks_a_single_huge_file_truncated(
+        self, tmp_path: Path
+    ) -> None:
+        committed = tmp_path / "committed"
+        generated = tmp_path / "generated"
+        _write(committed / "Home.md", "".join(f"old {i}\n" for i in range(1_000)))
+        _write(generated / "Home.md", "".join(f"new {i}\n" for i in range(1_000)))
+
+        diff = check_wiki_sync.compare_trees(committed, generated)
+        report = check_wiki_sync.format_diff(committed, generated, diff)
+
+        assert "diff truncated" in report
+        assert len(report.splitlines()) <= check_wiki_sync.MAX_DIFF_LINES + 10
+
+    def test_format_diff_caps_path_lists(self, tmp_path: Path) -> None:
+        committed = tmp_path / "committed"
+        generated = tmp_path / "generated"
+        generated.mkdir()
+        for index in range(50):
+            _write(committed / f"Extra-{index}.md", "x\n")
+
+        diff = check_wiki_sync.compare_trees(committed, generated)
+        report = check_wiki_sync.format_diff(committed, generated, diff)
+
+        assert "and 30 more unexpected" in report
+        assert len(report.splitlines()) < 30
+
 
 class TestCheckWikiSync:
     """End-to-end tests for the check entry point."""
