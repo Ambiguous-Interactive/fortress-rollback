@@ -15,7 +15,10 @@ python3 scripts/verification/verify-coordinated-drop-traces.py
 
 `verify-tla.sh CoordinatedDropTraceContract` and the full TLA suite run the same gate. The wrapper
 generates the runtime trace into a temporary directory on every run, validates its exact manifest,
-renders the generated TLA trace module, and runs TLC. To inspect the producer alone:
+renders the generated TLA trace module, and runs TLC. Before producing anything, it rejects a
+missing, empty, truncated, corrupt, or non-tool `--jar` with one `error:` line that names the path;
+jar problems exit 1 here, while `verify-sync-handshake-traces.py` returns its historical exit 2 only
+for a missing or empty jar. To inspect the producer alone:
 
 ```bash
 FORTRESS_COORDINATED_DROP_TRACE_DIR=/tmp/coordinated-drop-traces \
