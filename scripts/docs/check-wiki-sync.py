@@ -151,7 +151,7 @@ def _tail(text: str) -> str:
 
 def run_command(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     """Run one helper command and capture its output."""
-    return subprocess.run(
+    return subprocess.run(  # noqa: S603 - fixed helper path, no shell
         command,
         cwd=cwd,
         check=False,
