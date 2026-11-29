@@ -324,9 +324,13 @@ def merge_pr(
             "refusing to publish"
         )
 
-    result = _run(["git", "-C", str(repo_root), "fetch", "--no-tags", "origin", "main"])
+    result = _run(
+        ["git", "-C", str(repo_root), "fetch", "--no-tags", "origin", default_branch]
+    )
     if result.returncode != 0:
-        raise DeliveryError(f"could not fetch main: {result.stderr.strip()}")
+        raise DeliveryError(
+            f"could not fetch {default_branch}: {result.stderr.strip()}"
+        )
     ancestry = _run(
         [
             "git",
@@ -335,11 +339,13 @@ def merge_pr(
             "merge-base",
             "--is-ancestor",
             merged_sha,
-            "origin/main",
+            f"origin/{default_branch}",
         ]
     )
     if ancestry.returncode != 0:
-        raise DeliveryError(f"merged commit {merged_sha} is not on origin/main")
+        raise DeliveryError(
+            f"merged commit {merged_sha} is not on origin/{default_branch}"
+        )
     return merged_sha
 
 

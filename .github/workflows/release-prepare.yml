@@ -351,6 +351,7 @@ jobs:
           # shellcheck disable=SC2016
           git config --local credential.helper '!f() { echo "password=${GH_TOKEN}"; }; f'
           git config --local credential.https://github.com.username "x-access-token"
+          head_sha=""
           if [ "${BRANCH_EXISTS}" != "true" ]; then
             # Catch main moving while generation and validation were running.
             python3 scripts/release/release_branch.py verify-default \
