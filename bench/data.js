@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795973388250,
+  "lastUpdate": 1795975089034,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "f756decdd54f268fc5b252aac628257123fe3eaa",
-          "message": "test: pin announced-donor installation and recover closed drop commits (#491)\n\n## Summary\n\nCloses #488 and resolves the still-valid review findings from the\nrecently merged coordinated-drop PRs.\n\n- **#488 — announced-donor installation end-to-end.** Adds generated\nlossy lifecycle row `(seed 43, n=3, Mild)` to\n`lossy_graceful_removal_rows_keep_one_history_and_recover`, asserts that\nan announced chunk actually installs (not merely that the announcement\nis accepted), pins the inventory-donor chunk path too, and verifies a\nserialize/deserialize replay produces the same trace hash and\nannounced-install counters.\n- **#489 follow-up — disconnected-target certificates.**\n`coordinated_drop_apply_commit` now accepts a target that is already\ndisconnected at the exact committed generation, closes a\nnot-yet-reopened reactivation without restoring/re-freezing the queue\nthe drop is about to freeze, and installs the membership fence.\nRegression drives the full commit path.\n- **#458 follow-up — commit recovery after quorum close.** Recently\napplied certificates are retained in a bounded per-player journal. A\nparticipant that missed the commit burst and retries `Ready` after every\nsurvivor closed the operation now receives the certificate again instead\nof timing out. A mismatched digest never replays it.\n- **Test adaptation.** The commit responder changes coordinated-drop\ncompletion timing, so the PCT lagging-survivor regression now uses a\nseed that preserves the required interleaving and re-pins its exact\nconfirmed vector.\n\n`PLAN.md` is empty after closing #488. No public API change; changelog\nentries describe the two pre-existing liveness fixes.\n\n## Validation\n\n- `cargo nextest run` — 3286 passed, 76 skipped\n- `cargo nextest run --features hot-join` — 3587 passed, 77 skipped\n- `cargo clippy --workspace --all-targets --features\ntokio,json,hot-join`\n- `cargo fmt --check`\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`",
-          "timestamp": "2026-11-19T17:39:15Z",
-          "tree_id": "725a2831f2773f1c5eecf9bd076497a0b751efeb",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/f756decdd54f268fc5b252aac628257123fe3eaa"
-        },
-        "date": 1795110724653,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 46543,
-            "range": "± 2686",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 25526,
-            "range": "± 233",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 682,
-            "range": "± 75",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 871,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 7021,
-            "range": "± 351",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 7395,
             "range": "± 193",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3947b43d6924e4df47fb73ae32453e78a76c8969",
+          "message": "test: witness the allocation-contract settle poll (#666) (#675)\n\n## Description\n\nFollow-up to #673 / #666 from the fresh-context review of `018d4edd`\n(Minor finding 1).\n\nThe #666 regression compares a 400 ms settled measurement with the\nunsettled baseline, but nothing\nproved that the settle branch actually ran. Deleting `if\n!settle.is_zero()` left the comparison\ngreen (`steady_state == settled`) and silently dropped the scenario the\nregression exists to guard.\n\nThis change returns the settle-poll count from the measurement helper\nand asserts:\n\n- `0` for the unsettled baseline, and\n- `1` for the settled run.\n\nThe mutant that removes the branch now fails at the witness instead of\npassing vacuously.\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or that my\nfeature works\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] Documentation — not needed, test-only change\n- [ ] `CHANGELOG.md` — not needed, tests are excluded by policy\n- [ ] Examples — not applicable\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests modified:**\n\n- `warmed_networked_p2p_send_settled_stats` returns `(Stats, usize)`\nwhere `usize` counts settle\n  polls.\n- The regression asserts `unsettled_polls == 0` and `settle_polls == 1`\nbefore comparing stats.\n\n**Mutation evidence** (settle branch replaced with `let settle_polls =\n0; let _ = settle;`):\n\n```text\nassertion `left == right` failed: the regression must exercise exactly one settle poll\n  left: 0\n right: 1\n```\n\nRestored tree: `cargo nextest run --test allocation_contract` PASS (0.43\ns).\n\n**Full validation:**\n\n- `cargo fmt --all -- --check`, `cargo c`: clean, zero warnings.\n- `cargo tfull`: **3821 passed, 77 skipped** (34.9 s).\n- `cargo test --doc`: **160 passed, 52 ignored**.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items`: exit 0.\n- `.venv/bin/python scripts/ci/agent-preflight.py --full --auto-fix`:\n**All agent preflight checks passed.**\n\n## Risks and Rollback\n\n**Risks:** none beyond the test file; the helper's shape changed but all\ncallers are in the same\ntest. The receive/spectator clock injection still relies on the\nexact-repetition loops rather than a\nsettled witness; that is recorded as accepted residual risk in the\nsession log.\n\n**Rollback:** revert this single commit; the #666 regression returns to\nthe previous (vacuous)\ncomparison with no production impact.\n\n## Related Issues\n\nRelates to #666 and #673.",
+          "timestamp": "2026-11-29T17:45:23Z",
+          "tree_id": "ab44883902af034ee15f4dbe4185c4deffffbf61",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/3947b43d6924e4df47fb73ae32453e78a76c8969"
+        },
+        "date": 1795975087112,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 43026,
+            "range": "± 734",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 26109,
+            "range": "± 160",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 682,
+            "range": "± 69",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 872,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 6802,
+            "range": "± 160",
             "unit": "ns/iter"
           }
         ]
