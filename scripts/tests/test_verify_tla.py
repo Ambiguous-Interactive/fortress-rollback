@@ -399,3 +399,25 @@ def test_relative_managed_jar_path_still_verifies_the_digest(
     assert result.returncode == 1
     assert "digest mismatch" in result.stderr
     assert not java_calls.exists()
+
+
+def test_dotted_relative_managed_path_still_verifies_the_digest(
+    tmp_path: Path,
+) -> None:
+    """Dot segments may not launder a managed path into a custom override."""
+    script, _, java_calls, env = _verify_tla_workspace(tmp_path)
+    (tmp_path / ".tla-tools-digest").write_text("0" * 64 + "\n", encoding="utf-8")
+    env["TLA_TOOLS_JAR"] = "nested/../.tla-tools/tla2tools.jar"
+
+    result = subprocess.run(
+        ["bash", str(script), "--quick", "InputQueue"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 1
+    assert "digest mismatch" in result.stderr
+    assert not java_calls.exists()

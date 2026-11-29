@@ -375,6 +375,31 @@ class TestCodexDevcontainerConfiguration:
             digest,
         ]
 
+    def test_setup_tla_tools_fails_closed_on_a_tampered_cache(
+        self, tmp_path: Path
+    ) -> None:
+        """A matching sentinel with wrong bytes must not silently redownload."""
+        project, fixture, digest, env = _tla_setup_workspace(tmp_path)
+        tools = project / ".tla-tools"
+        tools.mkdir()
+        (tools / "tla2tools.jar").write_bytes(b"tampered")
+        (tools / ".version").write_text(f"9.9.9 {digest}\n", encoding="utf-8")
+
+        result = subprocess.run(
+            ["bash", str(SETUP_TLA_TOOLS), str(project)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        assert result.returncode == 1
+        assert len(result.stderr.splitlines()) == 1, result.stderr
+        assert "digest mismatch" in result.stderr
+        assert not (tools / "tla2tools.jar").exists()
+        assert not (tools / ".version").exists()
+        assert not Path(env["FETCH_CALLS"]).exists()
+
     def test_setup_tla_tools_leaves_a_custom_override_untouched(
         self, tmp_path: Path
     ) -> None:

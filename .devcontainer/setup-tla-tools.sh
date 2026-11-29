@@ -101,9 +101,14 @@ if [ -s "${TLA_TOOLS_JAR}" ] && [ -f "${workspace_version_file}" ]; then
     cached_sentinel="$(tr -s '[:space:]' ' ' < "${workspace_version_file}")"
     cached_sentinel="${cached_sentinel# }"
     cached_sentinel="${cached_sentinel% }"
-    if [ "${cached_sentinel}" = "${sentinel}" ] && digest_matches "${TLA_TOOLS_JAR}"; then
-        echo "TLA+ tools v${TLA_TOOLS_VERSION} already present (version and digest verified)."
-        exit 0
+    if [ "${cached_sentinel}" = "${sentinel}" ]; then
+        if digest_matches "${TLA_TOOLS_JAR}"; then
+            echo "TLA+ tools v${TLA_TOOLS_VERSION} already present (version and digest verified)."
+            exit 0
+        fi
+        actual="$(sha256_of "${TLA_TOOLS_JAR}")"
+        rm -f "${TLA_TOOLS_JAR}" "${workspace_version_file}"
+        fail "TLA+ tools jar digest mismatch at ${TLA_TOOLS_JAR} (expected ${TLA_TOOLS_DIGEST}, got ${actual}); removed it so the next run retries"
     fi
 fi
 rm -f "${TLA_TOOLS_JAR}" "${workspace_version_file}"
