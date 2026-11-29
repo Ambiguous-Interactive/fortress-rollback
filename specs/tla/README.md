@@ -1040,6 +1040,61 @@ x' \in 0..MAX_VALUE
 - Use `-workers auto` for parallel checking
 - Add state constraints to limit exploration
 
+## TLAPS pilot decision (2026-11-29)
+
+The `#578` pilot attempted the first unbounded proof for the coordinated-drop
+barrier: `CoordinatorFailover!AtMostOneCommittedCut` under the
+`CoordinatorFailoverCompeting` configuration. It closed negative at the model
+boundary, before the invariant proof could be checked.
+
+Pinned tool: TLAPS 1.5.0 (release `202210041448`,
+`tlaps-1.5.0-x86_64-linux-gnu-inst.bin`, SHA-256
+`ebb7a3f271bdb564f74cb0a2767ef7b9ff7045621a9be7c50d363a03c2e6f08a`).
+The installer was run with `-d <dir>`; `tlapm --version` reports `1.5.0`.
+The version is tracked in `.tlaps-version`. It is not wired into the
+devcontainer or CI because the pilot did not adopt the tool.
+
+**Failed obligation.** `CoordinatorFailover.tla` assumes
+`Cardinality(PEERS) = 4`. The quorum-intersection step needs
+`FiniteSetTheorems!FS_MajoritiesIntersect`, whose first premise is
+`IsFiniteSet(PEERS)`. TLAPS 1.5.0 cannot derive that premise:
+
+```tla
+THEOREM Finite ==
+    ASSUME Cardinality(S) = 4
+    PROVE  IsFiniteSet(S)
+BY DEF IsFiniteSet, Cardinality
+```
+
+`tlapm` reports `1/1 obligation failed`; Zenon exhausts its search space and
+the SMT backend also fails. The model therefore needs an explicit
+`ASSUME IsFiniteSet(PEERS)` (or a checked finite-set library lemma) before the
+majority argument can be applied. `Cardinality` is only meaningful on finite
+sets, but TLAPS does not encode that semantic side condition.
+
+**What is otherwise sound.** With `IsFiniteSet(PEERS)` supplied as a
+hypothesis, the core argument checks: the two quorum ready-sets are disjoint
+subsets of `PEERS`, their cardinalities sum to more than four, and
+`FS_MajoritiesIntersect` yields a peer whose single `readyCut` value would
+have to equal two different cuts. The conditional proof of
+`AtMostOneFromQuorum` (including `QuorumSetsIntersect`) passes `tlapm` with
+**63 obligations proved**. This pins the invariant shape:
+`TypeInvariant /\ SingleReadyTranscript /\ CommittedMatchesReady /\
+CommittedHasQuorum`; `CommittedHasQuorum` is required because
+`AtMostOneCommittedCut` is not inductive by itself.
+
+**Decision.** Do not adopt TLAPS for a PR gate or nightly job in this pilot.
+No devcontainer/CI dependency is added, and the `CoordinatorFailover` model is
+unchanged. The negative result is the missing finiteness premise, not a flaw
+in `AtMostOneCommittedCut` or the ready-transcript invariant.
+
+**Next concrete step.** With maintainer approval, add
+`ASSUME IsFiniteSet(PEERS)` to `CoordinatorFailover.tla` (and audit the other
+specs that use `Cardinality` without an explicit finiteness assumption), then
+rerun the conditional proof as an unconditional proof. If it passes, add a
+manual `scripts/verification/verify-tlaps.sh` lane; keep it out of the PR gate
+until it is stable and inside the job budget. Follow-up: #658.
+
 ## References
 
 - [TLA+ Resources](https://lamport.azurewebsites.net/tla/tla.html)
