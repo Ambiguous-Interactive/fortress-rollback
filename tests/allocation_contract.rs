@@ -120,7 +120,8 @@ fn measure<T>(operation: impl FnOnce() -> T) -> (T, Stats) {
     (result, stats)
 }
 
-/// A protocol configuration whose clock never advances.
+/// A protocol configuration whose clock never advances, plus a counter of how
+/// often the protocol read that injected clock.
 ///
 /// Quality reports, keepalives, and disconnect timers are gated by
 /// `Instant::now()`. On a loaded runner the wall clock can cross a report or
@@ -130,12 +131,50 @@ fn measure<T>(operation: impl FnOnce() -> T) -> (T, Stats) {
 /// repetition assertion flake in the merge queue (#666). A frozen clock keeps
 /// periodic protocol work out of every measured region without changing the
 /// measured exchange, its ceilings, or any production code.
-fn frozen_protocol_config() -> ProtocolConfig {
-    let frozen_instant = web_time::Instant::now();
-    ProtocolConfig {
-        clock: Some(Arc::new(move || frozen_instant)),
+///
+/// The counter is the deterministic witness that the fixture actually applied
+/// the configuration (#676). Deleting `.with_protocol_config(...)` falls back to
+/// `Instant::now()`, so the counter stays zero and the fixture fails on every
+/// run instead of only when runner load happens to cross a timer boundary.
+fn frozen_protocol_config() -> (ProtocolConfig, Arc<AtomicUsize>) {
+    frozen_protocol_config_at(web_time::Instant::now())
+}
+
+/// Builds a frozen clock at `frozen_instant` with its own read counter.
+///
+/// A fixture with two sessions needs one counter per builder: a shared counter
+/// stays nonzero when only the peer's or spectator's `.with_protocol_config(...)`
+/// call is deleted, and that peer then keeps the real clock that can emit the
+/// periodic traffic #666 fixed into a measured region under load.
+fn frozen_protocol_config_at(
+    frozen_instant: web_time::Instant,
+) -> (ProtocolConfig, Arc<AtomicUsize>) {
+    let clock_reads = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&clock_reads);
+    let config = ProtocolConfig {
+        clock: Some(Arc::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            frozen_instant
+        })),
         ..ProtocolConfig::default()
-    }
+    };
+    (config, clock_reads)
+}
+
+/// Asserts that a fixture's injected protocol clock was read.
+///
+/// The exact-repetition and allocation assertions cannot distinguish an
+/// injected clock from the platform clock on an idle machine: both keep periodic
+/// traffic out of the measured region most of the time. The counter can, so a
+/// measured session, or a peer/spectator endpoint inside the fixture, that loses
+/// its injection fails deterministically.
+#[track_caller]
+fn assert_injected_clock_read(label: &str, clock_reads: usize) {
+    assert!(
+        clock_reads > 0,
+        "{label} did not read the injected protocol clock; \
+         the fixture lost its frozen-clock injection (#676)"
+    );
 }
 
 #[track_caller]
@@ -286,7 +325,9 @@ fn warmed_networked_p2p_send_settled_stats(num_players: usize, settle: Duration)
     let addr_a = socket_a.local_addr;
     let addr_b = socket_b.local_addr;
     let remote_handle = PlayerHandle::new(num_players.saturating_sub(1));
-    let protocol_config = frozen_protocol_config();
+    // The send fixture's witness is the settle-poll comparison below, not the
+    // clock counter: a settle poll must produce the same measured frame.
+    let (protocol_config, _clock_reads) = frozen_protocol_config();
 
     let mut builder_a = SessionBuilder::new()
         .with_num_players(num_players)
@@ -441,22 +482,31 @@ fn warmed_networked_p2p_send_settled_stats(num_players: usize, settle: Duration)
     (stats, settle_polls)
 }
 
-fn warmed_networked_p2p_receive_stats(num_players: usize) -> Stats {
+/// Returns the measured stats and how many times the protocol read the injected
+/// clock. The count is the witness that the fixture's frozen clock is applied:
+/// without the injection the protocol uses `Instant::now()` and the count stays
+/// zero, which fails deterministically instead of waiting for runner load to
+/// cross a periodic boundary. The peer keeps its own counter so losing only the
+/// peer's injection is caught here rather than as an intermittent ceiling
+/// failure.
+fn warmed_networked_p2p_receive_stats(num_players: usize) -> (Stats, usize) {
     let (socket_a, socket_b, _drop_a, _sends_a) = switchable_socket_pair();
     let addr_a = socket_a.local_addr;
     let addr_b = socket_b.local_addr;
     let remote_handle = PlayerHandle::new(num_players.saturating_sub(1));
 
-    let protocol_config = frozen_protocol_config();
+    let frozen_instant = web_time::Instant::now();
+    let (protocol_config, clock_reads) = frozen_protocol_config_at(frozen_instant);
+    let (peer_protocol_config, peer_clock_reads) = frozen_protocol_config_at(frozen_instant);
     let mut builder_a = SessionBuilder::new()
         .with_num_players(num_players)
         .expect("configure receive-contract player count")
-        .with_protocol_config(protocol_config.clone())
+        .with_protocol_config(protocol_config)
         .with_desync_detection_mode(DesyncDetection::Off);
     let mut builder_b = SessionBuilder::new()
         .with_num_players(num_players)
         .expect("configure receive-contract player count")
-        .with_protocol_config(protocol_config)
+        .with_protocol_config(peer_protocol_config)
         .with_desync_detection_mode(DesyncDetection::Off);
     for player in 0..num_players {
         if player + 1 == num_players {
@@ -519,6 +569,15 @@ fn warmed_networked_p2p_receive_stats(num_players: usize) -> Stats {
         }
     }
 
+    // The peer runs its own injected clock. Without this witness, deleting only
+    // builder B's injection leaves the measured-session counter nonzero and the
+    // peer's real 200 ms quality reports can land in the measured drain under
+    // load instead of failing here.
+    assert_injected_clock_read(
+        "networked P2P receive peer B",
+        peer_clock_reads.load(Ordering::Relaxed),
+    );
+
     // Stage exactly one B -> A Input packet outside the measured region.
     session_b
         .add_local_input(remote_handle, 0)
@@ -528,14 +587,18 @@ fn warmed_networked_p2p_receive_stats(num_players: usize) -> Stats {
             .advance_frame()
             .expect("advance receive-contract measured frame on B"),
     );
+    let reads_before = clock_reads.load(Ordering::Relaxed);
     let ((), stats) = measure(|| {
         session_a.poll_remote_clients();
         black_box(());
     });
-    stats
+    let measured_reads = clock_reads
+        .load(Ordering::Relaxed)
+        .saturating_sub(reads_before);
+    (stats, measured_reads)
 }
 
-fn warmed_spectator_poll_stats(num_hosts: usize) -> Stats {
+fn warmed_spectator_poll_stats(num_hosts: usize) -> (Stats, usize) {
     let hosts: Vec<_> = (0..num_hosts)
         .map(|index| {
             let port = 32_001_u16
@@ -544,33 +607,41 @@ fn warmed_spectator_poll_stats(num_hosts: usize) -> Stats {
             SocketAddr::from(([127, 0, 0, 1], port))
         })
         .collect();
+    let (protocol_config, clock_reads) = frozen_protocol_config();
     let mut session = SessionBuilder::<AllocationConfig>::new()
         .with_num_players(2)
         .expect("configure allocation-contract spectator player count")
-        .with_protocol_config(frozen_protocol_config())
+        .with_protocol_config(protocol_config)
         .start_spectator_session_multi(&hosts, AllocationSocket)
         .expect("construct allocation-contract spectator session");
 
     session.poll_remote_clients();
+    let reads_before = clock_reads.load(Ordering::Relaxed);
     let ((), stats) = measure(|| {
         session.poll_remote_clients();
         black_box(())
     });
-    stats
+    let measured_reads = clock_reads
+        .load(Ordering::Relaxed)
+        .saturating_sub(reads_before);
+    (stats, measured_reads)
 }
 
-fn warmed_spectator_host_frame_stats() -> [Stats; 2] {
+fn warmed_spectator_host_frame_stats() -> ([Stats; 2], usize) {
     use fortress_rollback::PlayerType;
 
     let (host_socket, spectator_socket, _drop, _sends) = switchable_socket_pair();
     let host_addr = host_socket.local_addr;
     let spectator_addr = spectator_socket.local_addr;
 
-    let protocol_config = frozen_protocol_config();
+    let frozen_instant = web_time::Instant::now();
+    let (protocol_config, clock_reads) = frozen_protocol_config_at(frozen_instant);
+    let (spectator_protocol_config, spectator_clock_reads) =
+        frozen_protocol_config_at(frozen_instant);
     let mut host: P2PSession<AllocationConfig> = SessionBuilder::new()
         .with_num_players(1)
         .expect("configure allocation-contract host player count")
-        .with_protocol_config(protocol_config.clone())
+        .with_protocol_config(protocol_config)
         .with_desync_detection_mode(DesyncDetection::Off)
         .add_player(PlayerType::Local, PlayerHandle::new(0))
         .expect("add allocation-contract host player")
@@ -581,7 +652,7 @@ fn warmed_spectator_host_frame_stats() -> [Stats; 2] {
     let mut spectator = SessionBuilder::<AllocationConfig>::new()
         .with_num_players(1)
         .expect("configure allocation-contract spectator player count")
-        .with_protocol_config(protocol_config)
+        .with_protocol_config(spectator_protocol_config)
         .with_desync_detection_mode(DesyncDetection::Off)
         .start_spectator_session(host_addr, spectator_socket)
         .expect("construct allocation-contract spectator session");
@@ -601,6 +672,13 @@ fn warmed_spectator_host_frame_stats() -> [Stats; 2] {
         SessionState::Running,
         "spectator synced"
     );
+    // The spectator runs its own injected clock. Without this witness, deleting
+    // only the spectator builder's injection leaves the host counter nonzero and
+    // the spectator's real timers live during the measured frames.
+    assert_injected_clock_read(
+        "spectator-host peer spectator",
+        spectator_clock_reads.load(Ordering::Relaxed),
+    );
 
     for _ in 0..2 {
         host.add_local_input(PlayerHandle::new(0), 0)
@@ -615,7 +693,8 @@ fn warmed_spectator_host_frame_stats() -> [Stats; 2] {
         }
     }
 
-    std::array::from_fn(|_| {
+    let mut measured_clock_reads = 0;
+    let frames = std::array::from_fn(|_| {
         host.add_local_input(PlayerHandle::new(0), 0)
             .expect("add spectator-host measured input");
         let inputs_before = host
@@ -623,12 +702,16 @@ fn warmed_spectator_host_frame_stats() -> [Stats; 2] {
             .expect("read spectator peer metrics before measurement")
             .messages_sent_by_kind
             .get(MessageKind::Input);
+        let reads_before = clock_reads.load(Ordering::Relaxed);
         let (requests, stats) = measure(|| {
             black_box(
                 host.advance_frame()
                     .expect("advance spectator-host measured frame"),
             )
         });
+        measured_clock_reads += clock_reads
+            .load(Ordering::Relaxed)
+            .saturating_sub(reads_before);
         let inputs_after = host
             .peer_metrics(PlayerHandle::new(1))
             .expect("read spectator peer metrics after measurement")
@@ -645,7 +728,8 @@ fn warmed_spectator_host_frame_stats() -> [Stats; 2] {
             spectator.poll_remote_clients();
         }
         stats
-    })
+    });
+    (frames, measured_clock_reads)
 }
 
 fn input_event_snapshot_clone_stats(num_players: usize) -> Stats {
@@ -855,11 +939,19 @@ fn warmed_hot_paths_obey_allocation_contracts() {
     // Baseline before that change: 8 operations / 1408 bytes at N=2.
     for players in [2, 4, 16] {
         black_box(warmed_networked_p2p_receive_stats(players));
-        let first = warmed_networked_p2p_receive_stats(players);
+        let (first, clock_reads) = warmed_networked_p2p_receive_stats(players);
+        assert_injected_clock_read(
+            &format!("warmed {players}-player networked P2P receive"),
+            clock_reads,
+        );
         for repetition in 1..3 {
+            let (stats, repeated_reads) = warmed_networked_p2p_receive_stats(players);
+            assert_injected_clock_read(
+                &format!("warmed {players}-player networked P2P receive repetition {repetition}"),
+                repeated_reads,
+            );
             assert_eq!(
-                warmed_networked_p2p_receive_stats(players),
-                first,
+                stats, first,
                 "warmed {players}-player networked P2P receive repetition {repetition}"
             );
         }
@@ -876,11 +968,16 @@ fn warmed_hot_paths_obey_allocation_contracts() {
     // retain and reuse the bounded storage instead of allocating per poll.
     for hosts in [1, 4] {
         black_box(warmed_spectator_poll_stats(hosts));
-        let first = warmed_spectator_poll_stats(hosts);
+        let (first, clock_reads) = warmed_spectator_poll_stats(hosts);
+        assert_injected_clock_read(&format!("warmed {hosts}-host spectator poll"), clock_reads);
         for repetition in 1..3 {
+            let (stats, repeated_reads) = warmed_spectator_poll_stats(hosts);
+            assert_injected_clock_read(
+                &format!("warmed {hosts}-host spectator poll repetition {repetition}"),
+                repeated_reads,
+            );
             assert_eq!(
-                warmed_spectator_poll_stats(hosts),
-                first,
+                stats, first,
                 "warmed {hosts}-host spectator poll repetition {repetition}"
             );
         }
@@ -903,7 +1000,8 @@ fn warmed_hot_paths_obey_allocation_contracts() {
     // per-frame handle map (the byte ceiling is the map-regression guard;
     // operations keep a little headroom for allocator/compression growth).
     black_box(warmed_spectator_host_frame_stats());
-    let spectator_host_frames = warmed_spectator_host_frame_stats();
+    let (spectator_host_frames, spectator_host_clock_reads) = warmed_spectator_host_frame_stats();
+    assert_injected_clock_read("warmed spectator-host frame", spectator_host_clock_reads);
     for (repetition, stats) in spectator_host_frames.iter().enumerate() {
         assert_allocation_ceiling(
             &format!("warmed spectator-host frame repetition {repetition}"),
