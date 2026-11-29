@@ -142,6 +142,13 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
         "scripts/hooks/check-wire-golden-immutable.py",
     ),
     "vale-advisory": ("docs/", ".vale/", ".vale.ini"),
+    "wiki-sync": (
+        "docs/",
+        "wiki/",
+        "scripts/docs/sync-wiki.py",
+        "scripts/docs/validate-wiki-output.py",
+        "scripts/docs/check-wiki-sync.py",
+    ),
     "link-check": ("docs/", "wiki/", "src/", "tests/", "README.md"),
     "rustdoc-links": (
         "src/",
@@ -520,6 +527,20 @@ def is_docs_markdown_file(path: str) -> bool:
     return path.startswith("docs/") and path.endswith(".md")
 
 
+def is_wiki_sync_surface_file(path: str) -> bool:
+    """Return True for files that can change docs/ to wiki/ mirror output.
+
+    Any docs/ file (Markdown or asset) is regenerated into wiki/, the committed
+    mirror itself is compared, and the generator/validator/check scripts define
+    the produced tree.
+    """
+    return path.startswith(("docs/", "wiki/")) or path in {
+        "scripts/docs/check-wiki-sync.py",
+        "scripts/docs/sync-wiki.py",
+        "scripts/docs/validate-wiki-output.py",
+    }
+
+
 def is_changelog_file(path: str) -> bool:
     """Return True for the top-level CHANGELOG.md file."""
     return path == "CHANGELOG.md"
@@ -769,6 +790,9 @@ def plan_checks(
         is_advisory_disposition_surface_file(path) for path in changed_files
     )
     docs_files = sorted(path for path in extant_files if is_docs_markdown_file(path))
+    wiki_sync_changed = any(
+        is_wiki_sync_surface_file(path) for path in changed_files
+    )
     rust_changed = any(is_rust_file(path) for path in changed_files)
     rust_files = sorted(path for path in extant_files if is_rust_file(path))
     rust_source_changed = any(
@@ -1022,6 +1046,29 @@ def plan_checks(
                     "monitor->watch, terminate->end. Drop weasel words "
                     "(very, extremely, several, usually, significantly)."
                 ),
+            )
+        )
+
+    if run_all or wiki_sync_changed:
+        checks.append(
+            PlannedCheck(
+                check_id="wiki-sync",
+                description=(
+                    "regenerate docs/ into a temporary wiki and fail when the "
+                    "committed wiki/ mirror drifts"
+                ),
+                command=[
+                    PYTHON_EXECUTABLE,
+                    "scripts/docs/check-wiki-sync.py",
+                ],
+                fix_hint=(
+                    "Run 'python scripts/docs/sync-wiki.py' and commit the "
+                    "regenerated wiki/."
+                ),
+                fix_command=[
+                    PYTHON_EXECUTABLE,
+                    "scripts/docs/sync-wiki.py",
+                ],
             )
         )
 
@@ -1349,10 +1396,24 @@ def _run_check_timed(
     return return_code, output, round(time.monotonic() - started, 3)
 
 
-def tracked_paths(repo_root: Path) -> list[str]:
-    """Return tracked repository paths in stable order."""
+def repository_paths(repo_root: Path) -> list[str]:
+    """Return tracked and untracked (non-ignored) paths in stable order.
+
+    Cache keys must cover every working-tree file a check can read. Tracked-only
+    keys let a new untracked docs/ page reuse a cached pass even though the
+    regenerated wiki tree changed.
+    """
     result = subprocess.run(  # noqa: S603 - fixed executable, no shell
-        ["git", "-C", str(repo_root), "ls-files", "-z"],  # noqa: S607
+        [  # noqa: S607
+            "git",
+            "-C",
+            str(repo_root),
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ],
         capture_output=True,
         check=False,
     )
@@ -1475,12 +1536,12 @@ def execute_checks(
     cache_keys: dict[str, str] = {}
     pending: list[PlannedCheck] = []
 
-    tracked = paths if paths is not None else tracked_paths(repo_root)
+    input_paths = paths if paths is not None else repository_paths(repo_root)
     for check in checks:
         if cache_dir is None:
             pending.append(check)
             continue
-        key = check_cache_key(repo_root, check, tracked)
+        key = check_cache_key(repo_root, check, input_paths)
         cache_keys[check.check_id] = key
         cached = load_cached_result(cache_dir, key, check)
         if cached is None:

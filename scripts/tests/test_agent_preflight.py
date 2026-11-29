@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -67,6 +68,10 @@ CHECK_TRIGGER_CASES: list[tuple[str, str]] = [
     ("wire-golden-immutable", "src/serialization_golden_bincode_2_0_1.rs"),
     ("wire-golden-immutable", "src/lib.rs"),
     ("vale-advisory", "docs/index.md"),
+    ("wiki-sync", "docs/index.md"),
+    ("wiki-sync", "wiki/Home.md"),
+    ("wiki-sync", "scripts/docs/sync-wiki.py"),
+    ("wiki-sync", "scripts/docs/check-wiki-sync.py"),
     ("link-check", "README.md"),
     ("doc-claims", "tests/common/channel_socket.rs"),
     ("advance-frame-error-handling", "tests/sessions/spectator.rs"),
@@ -113,12 +118,13 @@ def test_plan_checks_runs_sync_version_for_version_surface_files() -> None:
     assert _ids(checks) == ["sync-version-check", "link-check", "typos"]
 
 
-def test_plan_checks_docs_markdown_triggers_both_sync_and_vale() -> None:
-    """A docs/*.md file is a sync-version, vale, link-check, AND spell-check surface."""
+def test_plan_checks_docs_markdown_triggers_sync_vale_wiki_and_link() -> None:
+    """A docs/*.md file triggers version, vale, wiki-sync, link, and spell checks."""
     checks = plan_checks({"docs/index.md"})
     assert _ids(checks) == [
         "sync-version-check",
         "vale-advisory",
+        "wiki-sync",
         "link-check",
         "typos",
     ]
@@ -421,6 +427,46 @@ def test_plan_checks_runs_vale_advisory_for_docs_files() -> None:
 def test_plan_checks_skips_vale_advisory_when_no_docs_files() -> None:
     checks = plan_checks({"src/lib.rs"})
     assert "vale-advisory" not in _ids(checks)
+
+
+def test_plan_checks_runs_wiki_sync_for_docs_and_wiki_changes() -> None:
+    """Docs edits and mirror edits both run the docs/ -> wiki/ drift check."""
+    checks = plan_checks({"docs/user-guide.md", "wiki/User-Guide.md"})
+    wiki_check = next(c for c in checks if c.check_id == "wiki-sync")
+    assert wiki_check.command == [
+        PYTHON_EXECUTABLE,
+        "scripts/docs/check-wiki-sync.py",
+    ]
+    # Regenerating the mirror is the documented remedy, so it is a safe auto-fix.
+    assert wiki_check.fix_command == [
+        PYTHON_EXECUTABLE,
+        "scripts/docs/sync-wiki.py",
+    ]
+    assert "sync-wiki.py" in (wiki_check.fix_hint or "")
+    assert "wiki-sync" not in _ids(plan_checks({"src/lib.rs"}))
+
+
+def test_wiki_sync_cache_covers_both_tree_sides_and_generators() -> None:
+    """Docs, the mirror, and the generator/validator must invalidate the cache."""
+    paths = agent_preflight._check_input_paths(
+        "wiki-sync",
+        [
+            "docs/user-guide.md",
+            "docs/assets/logo.svg",
+            "wiki/User-Guide.md",
+            "scripts/docs/sync-wiki.py",
+            "scripts/docs/validate-wiki-output.py",
+            "scripts/docs/check-wiki-sync.py",
+            "src/lib.rs",
+        ],
+    )
+    assert "docs/user-guide.md" in paths
+    assert "docs/assets/logo.svg" in paths
+    assert "wiki/User-Guide.md" in paths
+    assert "scripts/docs/sync-wiki.py" in paths
+    assert "scripts/docs/validate-wiki-output.py" in paths
+    assert "scripts/docs/check-wiki-sync.py" in paths
+    assert "src/lib.rs" not in paths
 
 
 def test_plan_checks_runs_link_check_for_markdown_files() -> None:
@@ -748,6 +794,25 @@ def test_execute_checks_reuses_content_addressed_success(
     assert first_results[0].cached is False
     assert second_results[0].cached is True
     assert "(cached)" in capsys.readouterr().out
+
+
+def test_repository_paths_include_untracked_non_ignored_files(tmp_path: Path) -> None:
+    """Cache inputs must cover new untracked files, but not gitignored ones."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "tracked.txt").write_text("tracked\n", encoding="utf-8")
+    (tmp_path / "untracked.txt").write_text("untracked\n", encoding="utf-8")
+    (tmp_path / "ignored.txt").write_text("ignored\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text("ignored.txt\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "add", "tracked.txt", ".gitignore"],
+        check=True,
+    )
+
+    paths = agent_preflight.repository_paths(tmp_path)
+
+    assert "tracked.txt" in paths
+    assert "untracked.txt" in paths
+    assert "ignored.txt" not in paths
 
 
 def test_execute_checks_does_not_cache_failures(

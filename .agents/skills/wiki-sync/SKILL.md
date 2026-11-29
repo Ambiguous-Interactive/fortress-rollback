@@ -62,13 +62,14 @@ docs/*.md --> sync-wiki.py
   +-- Generate _Sidebar.md
 --> wiki/*.md
 
-Pre-commit enforcement now runs this sequence for docs/wiki changes:
+Local enforcement for docs/wiki changes:
 
-1. `sync-wiki` regenerates `wiki/*.md` from `docs/`
-2. `wiki-consistency` validates links/sidebar/mapping integrity
-3. `check-sync-headers` validates reciprocal `<!-- SYNC: ... -->` headers
+1. Agent preflight's `wiki-sync` check regenerates `docs/` into a temporary directory, runs `validate-wiki-output.py`, and byte-compares the result with the committed `wiki/`; drift fails with the regeneration command.
+2. The manual-stage `sync-wiki` hook regenerates `wiki/*.md` from `docs/`.
+3. `wiki-consistency` validates links/sidebar/mapping integrity.
+4. `check-sync-headers` validates reciprocal `<!-- SYNC: ... -->` headers.
 
-This prevents committing stale or manually-edited wiki mirrors.
+CI's `Script Tests & Wiki Dry-Run` job runs the same regeneration, validation, and comparison. This prevents committing stale or manually-edited wiki mirrors.
 ```
 
 ## MkDocs Conversion Patterns
@@ -124,6 +125,7 @@ Avoid special characters: `--` (double hyphen), `+`, spaces, `@`, `#`, `&`.
 
 ```bash
 python3 scripts/docs/sync-wiki.py                 # Generate wiki
+python3 scripts/docs/check-wiki-sync.py           # Fail on docs/wiki drift
 python3 scripts/docs/check-wiki-consistency.py    # Cross-validate pipeline
 python3 scripts/docs/validate-wiki-output.py      # Check rendering issues
 python3 scripts/docs/check-links.py               # Link validation
