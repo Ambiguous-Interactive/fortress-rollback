@@ -82,16 +82,21 @@ def read_bytes(path: Path) -> bytes | None:
 
 
 def compare_trees(committed: Path, generated: Path) -> TreeDiff:
-    """Return path- and content-level differences between two trees."""
+    """Return path- and content-level differences between two trees.
+
+    A file that cannot be read in either tree counts as stale: an unreadable
+    mirror must never be reported as in sync.
+    """
     committed_files = relative_files(committed)
     generated_files = relative_files(generated)
     missing = sorted(generated_files - committed_files)
     extra = sorted(committed_files - generated_files)
-    stale = sorted(
-        path
-        for path in committed_files & generated_files
-        if read_bytes(committed / path) != read_bytes(generated / path)
-    )
+    stale: list[str] = []
+    for path in sorted(committed_files & generated_files):
+        before = read_bytes(committed / path)
+        after = read_bytes(generated / path)
+        if before is None or after is None or before != after:
+            stale.append(path)
     return TreeDiff(missing=tuple(missing), extra=tuple(extra), stale=tuple(stale))
 
 
@@ -150,15 +155,23 @@ def _tail(text: str) -> str:
 
 
 def run_command(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    """Run one helper command and capture its output."""
-    return subprocess.run(  # noqa: S603 - fixed helper path, no shell
-        command,
-        cwd=cwd,
-        check=False,
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    """Run one helper command and capture its output, never raising OSError."""
+    try:
+        return subprocess.run(  # noqa: S603 - fixed helper path, no shell
+            command,
+            cwd=cwd,
+            check=False,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except OSError as exc:
+        return subprocess.CompletedProcess[str](
+            args=command,
+            returncode=1,
+            stdout="",
+            stderr=f"cannot run {command[0]}: {type(exc).__name__}",
+        )
 
 
 def check_wiki_sync(

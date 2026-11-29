@@ -63,6 +63,16 @@ def _run_check(
     )
 
 
+def test_run_command_reports_missing_executable(tmp_path: Path) -> None:
+    """A missing helper must become a diagnostic, not a traceback."""
+    completed = check_wiki_sync.run_command(
+        ["definitely-not-a-real-executable"], tmp_path
+    )
+
+    assert completed.returncode == 1
+    assert "cannot run definitely-not-a-real-executable" in completed.stderr
+
+
 class TestCompareTrees:
     """Tests for the committed/generated tree comparison."""
 
@@ -121,6 +131,18 @@ class TestCompareTrees:
         diff = check_wiki_sync.compare_trees(committed, generated)
 
         assert diff.missing == ("assets/extra.svg",)
+
+    def test_unreadable_file_is_stale(self, tmp_path: Path, monkeypatch) -> None:
+        committed = tmp_path / "committed"
+        generated = tmp_path / "generated"
+        _write(committed / "Home.md", "same\n")
+        _write(generated / "Home.md", "same\n")
+        monkeypatch.setattr(check_wiki_sync, "read_bytes", lambda path: None)
+
+        diff = check_wiki_sync.compare_trees(committed, generated)
+
+        assert diff.stale == ("Home.md",)
+        assert diff.has_drift is True
 
     def test_git_metadata_is_ignored(self, tmp_path: Path) -> None:
         committed = tmp_path / "committed"
