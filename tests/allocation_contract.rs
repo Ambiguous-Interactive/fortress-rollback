@@ -17,12 +17,13 @@ use std::hint::black_box;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 
 use fortress_rollback::__internal::{ConnectionStatus, Event, PlayerInput};
 use fortress_rollback::network::codec;
 use fortress_rollback::{
     Config, DesyncDetection, FortressRequest, Frame, Message, MessageKind, NonBlockingSocket,
-    P2PSession, PlayerHandle, SessionBuilder, SessionState, SyncTestSession,
+    P2PSession, PlayerHandle, ProtocolConfig, SessionBuilder, SessionState, SyncTestSession,
 };
 use stats_alloc::{Region, Stats, StatsAlloc, INSTRUMENTED_SYSTEM};
 
@@ -117,6 +118,24 @@ fn measure<T>(operation: impl FnOnce() -> T) -> (T, Stats) {
     let result = operation();
     let stats = region.change();
     (result, stats)
+}
+
+/// A protocol configuration whose clock never advances.
+///
+/// Quality reports, keepalives, and disconnect timers are gated by
+/// `Instant::now()`. On a loaded runner the wall clock can cross a report or
+/// keepalive boundary between the fixture's warm-up polls and the measured
+/// frame, so the peer's already-queued periodic message is drained inside the
+/// measurement. That is not per-frame work; it is what made the exact
+/// repetition assertion flake in the merge queue (#666). A frozen clock keeps
+/// periodic protocol work out of every measured region without changing the
+/// measured exchange, its ceilings, or any production code.
+fn frozen_protocol_config() -> ProtocolConfig {
+    let frozen_instant = web_time::Instant::now();
+    ProtocolConfig {
+        clock: Some(Arc::new(move || frozen_instant)),
+        ..ProtocolConfig::default()
+    }
 }
 
 #[track_caller]
@@ -252,18 +271,28 @@ fn fulfill_save_requests(requests: fortress_rollback::RequestVec<AllocationConfi
 }
 
 fn warmed_networked_p2p_send_stats(num_players: usize) -> Stats {
+    warmed_networked_p2p_send_stats_after(num_players, Duration::ZERO)
+}
+
+/// Measures the same warmed send path after optionally letting wall-clock time
+/// pass and polling the peer once. Periodic protocol traffic is suppressed by
+/// [`frozen_protocol_config`], so the settle delay must not change the stats.
+fn warmed_networked_p2p_send_stats_after(num_players: usize, settle: Duration) -> Stats {
     let (socket_a, socket_b, drop_a, sends_a) = switchable_socket_pair();
     let addr_a = socket_a.local_addr;
     let addr_b = socket_b.local_addr;
     let remote_handle = PlayerHandle::new(num_players.saturating_sub(1));
+    let protocol_config = frozen_protocol_config();
 
     let mut builder_a = SessionBuilder::new()
         .with_num_players(num_players)
         .expect("configure networked allocation-contract player count")
+        .with_protocol_config(protocol_config.clone())
         .with_desync_detection_mode(DesyncDetection::Off);
     let mut builder_b = SessionBuilder::new()
         .with_num_players(num_players)
         .expect("configure networked allocation-contract player count")
+        .with_protocol_config(protocol_config)
         .with_desync_detection_mode(DesyncDetection::Off);
     for player in 0..num_players {
         if player + 1 == num_players {
@@ -332,6 +361,15 @@ fn warmed_networked_p2p_send_stats(num_players: usize) -> Stats {
             0,
             "warm-up input {warm_up_frame} must be acknowledged before measuring"
         );
+    }
+
+    // Simulate the runner descheduling this thread between the warm-up polls
+    // and the measured frame. With a real clock the peer would emit a quality
+    // report or keepalive here and the measured frame would drain it; the
+    // frozen protocol clock must suppress that periodic traffic.
+    if !settle.is_zero() {
+        std::thread::sleep(settle);
+        session_b.poll_remote_clients();
     }
 
     drop_a.store(true, Ordering::Relaxed);
@@ -403,13 +441,16 @@ fn warmed_networked_p2p_receive_stats(num_players: usize) -> Stats {
     let addr_b = socket_b.local_addr;
     let remote_handle = PlayerHandle::new(num_players.saturating_sub(1));
 
+    let protocol_config = frozen_protocol_config();
     let mut builder_a = SessionBuilder::new()
         .with_num_players(num_players)
         .expect("configure receive-contract player count")
+        .with_protocol_config(protocol_config.clone())
         .with_desync_detection_mode(DesyncDetection::Off);
     let mut builder_b = SessionBuilder::new()
         .with_num_players(num_players)
         .expect("configure receive-contract player count")
+        .with_protocol_config(protocol_config)
         .with_desync_detection_mode(DesyncDetection::Off);
     for player in 0..num_players {
         if player + 1 == num_players {
@@ -500,6 +541,7 @@ fn warmed_spectator_poll_stats(num_hosts: usize) -> Stats {
     let mut session = SessionBuilder::<AllocationConfig>::new()
         .with_num_players(2)
         .expect("configure allocation-contract spectator player count")
+        .with_protocol_config(frozen_protocol_config())
         .start_spectator_session_multi(&hosts, AllocationSocket)
         .expect("construct allocation-contract spectator session");
 
@@ -518,9 +560,11 @@ fn warmed_spectator_host_frame_stats() -> [Stats; 2] {
     let host_addr = host_socket.local_addr;
     let spectator_addr = spectator_socket.local_addr;
 
+    let protocol_config = frozen_protocol_config();
     let mut host: P2PSession<AllocationConfig> = SessionBuilder::new()
         .with_num_players(1)
         .expect("configure allocation-contract host player count")
+        .with_protocol_config(protocol_config.clone())
         .with_desync_detection_mode(DesyncDetection::Off)
         .add_player(PlayerType::Local, PlayerHandle::new(0))
         .expect("add allocation-contract host player")
@@ -531,6 +575,7 @@ fn warmed_spectator_host_frame_stats() -> [Stats; 2] {
     let mut spectator = SessionBuilder::<AllocationConfig>::new()
         .with_num_players(1)
         .expect("configure allocation-contract spectator player count")
+        .with_protocol_config(protocol_config)
         .with_desync_detection_mode(DesyncDetection::Off)
         .start_spectator_session(host_addr, spectator_socket)
         .expect("construct allocation-contract spectator session");
@@ -771,6 +816,21 @@ fn warmed_hot_paths_obey_allocation_contracts() {
             byte_ceiling,
         );
     }
+
+    // #666 regression: a loaded runner can deschedule this thread between the
+    // warm-up polls and the measured frame. With a real clock the peer then
+    // emits a quality report or keepalive, and the measured `advance_frame`
+    // drains it, charging non-per-frame work to the contract (the merge queue
+    // observed 7 allocations / 958 bytes against the steady-state 3 / 58).
+    // The frozen protocol clock must keep the settled and unsettled
+    // measurements identical at the documented ceiling.
+    let steady_state = warmed_networked_p2p_send_stats(2);
+    let settled = warmed_networked_p2p_send_stats_after(2, Duration::from_millis(400));
+    assert_eq!(
+        settled, steady_state,
+        "a 400 ms peer settle must not add periodic protocol work to the measured frame"
+    );
+    assert_allocation_ceiling("settled 2-player networked P2P send", settled, 3, 64);
 
     // A warmed receive poll that consumes one remote Input packet must not
     // allocate per-frame staging containers: the decode staging frame and its
