@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795849729095,
+  "lastUpdate": 1795973388250,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "73100949072af6bfd9c58c2204753d181b7d9d3c",
-          "message": "test: close coordinated-drop mutation gaps from #486 (#490)\n\n## Description\n\nFollow-up to #486/#489. The post-merge diff-scoped mutation gate on\n#486's tree reported 10 missed mutants in the coordinated-drop donor and\nunseen-commit paths. The diff gate requires **zero** misses, so this PR\nadds the missing tests and two small guard simplifications.\n\n### Production changes\n\n- The unseen-evidence source set no longer has a redundant `len <\nnum_players` guard. The journal is already bounded by `num_players` and\nthe set holds transport-attributed handles.\n- The stale-commit check now distinguishes known from unknown operations\nwith an explicit branch. A delayed duplicate stays rejected even when\nrepeated by a second endpoint, while known operations keep their normal\nordering rules.\n\n### Tests added\n\n- `announced_donor_must_cover_the_required_start`: a lower-handle\nannouncement that does not cover the required start cannot displace the\ncovering donor.\n- `a_locked_grid_rejects_a_second_announced_donor`: each of the four\nlocked-grid components (`backfill_donor`, `expected_backfill_chunks`,\n`backfill_chunks`, `backfill_grid_source`) rejects another announced\ndonor's chunk.\n- `announced_donor_wrong_chunk_count_is_discarded`: a mismatched chunk\ncount is discarded at the announced-grid shape check, not failed closed\nlater.\n-\n`locked_grid_rejects_an_announced_fallback_for_a_non_selected_inventory_donor`:\nthe inventory branch's no-grid-locked fallback cannot override a locked\ngrid.\n- `committed_fence_mismatches_are_rejected_or_ignored_correctly`:\nsame-operation/different-cut is a conflict; different-operation/same-cut\nis not an exact duplicate.\n- `closed_operation_commit_is_ignored_without_halting`: a corroborated\ncommit for an operation already in the closed journal stays a no-op.\n- `partial_commit_mismatch_fails_closed_and_stages_a_matching_commit`: a\ndiffering cut alone conflicts, and a matching commit is staged on a\nnon-committed attempt.\n- Assertions pin the replay watermark's single-entry/max-cut behavior,\nthe corroborated-evidence cleanup, and the total installed-backfill\ncounter.\n\n### Verification\n\n- `cargo nextest run --workspace --features\ntokio,json,hot-join,violation-census --no-fail-fast` -> **3638 passed, 0\nfailed**, 77 skipped.\n- `cargo clippy --workspace --all-targets --features\ntokio,json,hot-join,violation-census -- -D warnings` -> clean.\n- Targeted `cargo mutants --file src/sessions/p2p_session.rs --re\n'coordinated_drop_accept_backfill|unseen_commit_corroborated|record_closed_cut|coordinated_drop_accept_commit'\n--in-place --timeout 300 -- --lib` -> **79 mutants: 70 caught, 9\nunviable, 0 missed** (29m).\n- The earlier full diff run selected 171 mutants; the tests here cover\nall 10 reported misses (the four locked-grid `&&` sites, announced\nshape/count, inventory fallback, unseen source guard, journal retain,\nwatermark update, stale predicate, and the diagnostic counter).\n\n## Type of Change\n\n- [x] Test (adding or updating tests)\n- [x] Bug fix (non-breaking guard simplification)\n\n## Checklist\n\n- [x] Zero-panic policy preserved\n- [x] `cargo fmt && cargo clippy ... -D warnings` clean\n- [x] `cargo nextest run` passes\n- [x] No public API change; diagnostics stay `#[doc(hidden)]`\n\n## Related Issues\n\nFollow-up to #486, #489. Relates to #488.",
-          "timestamp": "2026-11-19T10:20:53Z",
-          "tree_id": "8264ed561c54dd3577d74da6a981332ddb6363bf",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/73100949072af6bfd9c58c2204753d181b7d9d3c"
-        },
-        "date": 1795084441416,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 62499,
-            "range": "± 8527",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 33073,
-            "range": "± 222",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1862,
-            "range": "± 112",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1558,
-            "range": "± 76",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3029,
-            "range": "± 190",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 6660,
             "range": "± 100",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "018d4edd589dcc000a634e4a402c0a8a6dcbf752",
+          "message": "test: freeze the allocation-contract protocol clock (#666) (#673)\n\n## Description\n\n\n`tests/allocation_contract.rs::warmed_hot_paths_obey_allocation_contracts`\nhas flaked on the merge\nqueue twice (`Fast Gate (Linux)`, merge-group run 46223734695, and the\nearlier mutation baseline).\nThe failing assertion was the exact repetition check for the warmed\n2-player networked P2P send:\n\n```text\nleft:  Stats { allocations: 3, deallocations: 2, reallocations: 0, bytes_allocated: 58, ... }\nright: Stats { allocations: 7, deallocations: 2, reallocations: 0, bytes_allocated: 958, ... }\n```\n\n### Root cause\n\nThe fixture measures a real `P2PSession::advance_frame`, which begins\nwith `poll_remote_clients`\n(`src/sessions/p2p_session.rs:6128`). Quality reports and keepalives are\ngated by\n`Instant::now()` against the default 200 ms intervals\n(`src/network/protocol/mod.rs:1764-1776`).\nOn a loaded runner the wall clock can cross one of those boundaries\nbetween the fixture's warm-up\npolls and the measured frame. The peer's report is then queued and\n**processed inside** the\nmeasured frame, charging periodic, non-per-frame work to the contract.\n\nThis is reproducible deterministically by letting 400 ms of wall time\npass after the warm-up polls\nand polling the peer once before measuring. With the old fixture:\n\n```text\nsteady state: Stats { allocations: 3, bytes_allocated: 58 }   sends_delta=1\nsettled:      Stats { allocations: 4, bytes_allocated: 1018 } sends_delta=3\n```\n\nThe 960-byte step is one quality report; it matches the magnitude of the\nmerge-queue failure.\nIt is not a lazy global: `stats_alloc` 0.1.10 counts through\nprocess-global atomics.\n\n### Fix\n\nThe networked P2P send/receive, spectator-host, and idle spectator\nfixtures now inject a\n`ProtocolConfig::clock` frozen at construction. Periodic protocol\ntraffic is not part of the\nper-frame allocation contract and can no longer land inside a measured\nregion regardless of runner\nload. The measured exchange, the documented ceilings, and every\nproduction path are unchanged.\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly — not needed,\ntest-only change\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes —\nnot needed, tests are excluded by policy\n- [ ] I have updated relevant examples in the `examples/` directory —\nnot applicable\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `warmed_networked_p2p_send_stats_after(players, settle)` lets the\nfixture simulate a descheduled\n  runner: sleep, then poll the peer once before the measured frame.\n- New regression in `warmed_hot_paths_obey_allocation_contracts`: a 400\nms settled measurement must\nequal the unsettled measurement and satisfy the existing `3 operations /\n64 bytes` ceiling.\n\n**Red evidence** (clock injection reverted, default intervals):\n\n```text\nPROBE settle=0ns   stats=Stats { allocations: 3, bytes_allocated: 58 }   sends_delta=1\nPROBE settle=400ms stats=Stats { allocations: 4, bytes_allocated: 1018 } sends_delta=3\nassertion `left == right` failed: measured frame must exercise one endpoint send\n  left: 17\n right: 15\n```\n\n**Green evidence:**\n\n- `cargo nextest run --test allocation_contract`: 20/20 sequential runs\npass (0.42 s each).\n- 8/8 concurrent runs pass with eight busy-loop CPU saturators on an\n8-core devcontainer.\n- `cargo tfull`: **3821 passed, 77 skipped** (62.0 s).\n- `cargo test --doc`: **160 passed, 52 ignored**.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items`: clean.\n- `.venv/bin/python scripts/ci/agent-preflight.py --full --auto-fix`:\n**All agent preflight checks passed.**\n- `cargo fmt --all -- --check`, `cargo c`: clean, zero warnings.\n\nBase: `4a3e59df` (`main`, 96 success / 4 skipped / 0 failed check runs).\n\n## Risks and Rollback\n\n**Risks**\n\n- The fixtures no longer exercise allocations on the periodic\nquality-report/keepalive path. That\npath was never part of the documented per-frame contract, and none of\nthe published ceilings\nchanged. If a periodic-path allocation bound is wanted, it needs its own\nclock-advanced fixture.\n- `web_time` is already a production dependency; the test now uses it\ndirectly to capture the\n  frozen instant.\n\n**Rollback:** revert this single commit. The test returns to the\nprevious fixture (and the previous\nmerge-queue flake); no production code or data is affected.\n\n## Related Issues\n\nFixes #666",
+          "timestamp": "2026-11-29T17:18:44Z",
+          "tree_id": "4f5a49449aa23a8904ab8319e19e5207214b87de",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/018d4edd589dcc000a634e4a402c0a8a6dcbf752"
+        },
+        "date": 1795973386861,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39447,
+            "range": "± 722",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 26468,
+            "range": "± 716",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 746,
+            "range": "± 83",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 932,
+            "range": "± 25",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 7395,
+            "range": "± 193",
             "unit": "ns/iter"
           }
         ]
