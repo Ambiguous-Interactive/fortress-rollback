@@ -8,7 +8,7 @@
 
 ## In progress
 
-- [ ] Clear the seven python CodeQL results that turned `main` red in run 46225272808 without weakening the tests. Claimed: session-ses_dda51fe71ffe360eS9GZHY1XwI 2026-11-29T05:05:00Z. Expires: 2026-11-29T08:00:00Z. Exit: a dispatched `CI - CodeQL` run on the branch head reports no python findings.
+_None._
 
 ## Future
 
