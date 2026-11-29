@@ -2,8 +2,11 @@ name: CI - CodeQL
 
 # Two tiers:
 # - Pull requests and main pushes that touch scripts/** or .github/** analyze
-#   only the cheap actions/python languages, so a test-only finding fails
-#   before it can merge and turn main red days later.
+#   only the cheap actions/python languages, so a test-only finding surfaces on
+#   the pull request instead of only on the next weekly schedule. These PR
+#   checks are visible but not required by the Main Protection ruleset yet; a
+#   finding that merges anyway fails the push run's `Fail on CodeQL findings`
+#   gate within minutes. #670 tracks making them blocking.
 # - The weekly schedule and manual dispatch analyze every language, including
 #   rust, whose analysis compiles the crate.
 #
