@@ -13,6 +13,7 @@
 - [Desync Playbook](Desync-Playbook)
 - [Disconnect and Rejoin](Reconnect-Playbook)
 - [Architecture](Architecture)
+- [Release Automation](Release-Automation)
 - [Threat Model](Threat-Model)
 - [Migration](Migration)
 

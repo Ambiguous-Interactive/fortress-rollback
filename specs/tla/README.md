@@ -737,7 +737,7 @@ convergence-scope model.
 
 ### ChecksumBasis.tla
 
-Focused protocol-v6 checksum-basis companion. One frozen slot, two peers, two
+Focused protocol-v3 checksum-basis companion. One frozen slot, two peers, two
 frames. `FIX_MODE = "Basis"` keeps one term per converged boundary and proves
 `NoPermanentFalseNegative` (same converged history, same token),
 `NoFalseLatchAcrossBasis` (a latch is only created on an equal-token

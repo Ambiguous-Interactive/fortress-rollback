@@ -16,9 +16,11 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+import protocol_baseline
 import workspace_locks
 from release_policy import (
     ReleasePolicyError,
+    minimum_bump,
     parse_stable_version,
     validate_requested_bump,
 )
@@ -72,6 +74,63 @@ def bump_version(current: str, bump: str) -> str:
     raise PreparationError(f"unsupported bump kind {bump!r}")
 
 
+def default_previous_version(repo_root: Path, current: str) -> str:
+    """Use the latest release tag, or the current manifest version without tags."""
+    return protocol_baseline.latest_release_version(repo_root) or current
+
+
+def resolve_release_plan(
+    current: str,
+    previous: str,
+    bump: str,
+    changelog: str,
+) -> tuple[str, str]:
+    """Resolve the target version and the effective semantic bump."""
+    current_parsed = parse_version(current)
+    previous_parsed = parse_version(previous)
+    if current_parsed < previous_parsed:
+        raise PreparationError(
+            f"Cargo.toml version {current} is older than the last release {previous}"
+        )
+    try:
+        required = minimum_bump(changelog, previous)
+    except ReleasePolicyError as error:
+        raise PreparationError(str(error)) from error
+
+    if bump == "refresh":
+        if current_parsed == previous_parsed:
+            raise PreparationError(
+                f"refresh requires a new version above the last release {previous}"
+            )
+        target = current
+        effective = required
+    elif bump == "auto":
+        if current_parsed == previous_parsed:
+            target = bump_version(previous, required)
+        else:
+            target = current
+        effective = required
+    else:
+        try:
+            validate_requested_bump(changelog, previous, bump)
+        except ReleasePolicyError as error:
+            raise PreparationError(str(error)) from error
+        effective = bump
+        target = (
+            current
+            if current_parsed > previous_parsed
+            else bump_version(previous, bump)
+        )
+
+    expected = bump_version(previous, effective)
+    if target != expected:
+        raise PreparationError(
+            f"Cargo.toml version {target} is not the {effective} bump from "
+            f"the last release {previous}; expected {expected}"
+        )
+    return target, effective
+
+
 def load_text(path: Path) -> str:
     """Read a required UTF-8 release file with a concise failure."""
     try:
@@ -102,42 +161,124 @@ def rewrite_manifest(path: Path, content: str, target: str) -> tuple[str, str]:
         package_block.group(0),
     )
     if count != 1:
-        raise PreparationError("Cargo.toml [package] must contain exactly one version assignment")
-    rewritten = content[: package_block.start()] + rewritten_block + content[package_block.end() :]
+        raise PreparationError(
+            "Cargo.toml [package] must contain exactly one version assignment"
+        )
+    rewritten = (
+        content[: package_block.start()]
+        + rewritten_block
+        + content[package_block.end() :]
+    )
     return current, rewritten
 
 
-def rewrite_changelog(content: str, current: str, target: str, release_date: str) -> str:
-    """Rotate Unreleased notes into a dated release and add its compare link."""
+_SECTION_ORDER = ("Added", "Changed", "Deprecated", "Removed", "Fixed", "Security")
+
+
+def _merge_release_notes(*bodies: str) -> str:
+    """Merge release-note bodies without duplicating Keep a Changelog sections."""
+    sections: dict[str, list[str]] = {}
+    current: str | None = None
+    for body in bodies:
+        for line in body.splitlines():
+            if line.startswith("### "):
+                name = line[4:].strip()
+                if name not in _SECTION_ORDER:
+                    raise PreparationError(
+                        f"CHANGELOG.md release notes use unsupported section {name!r}"
+                    )
+                current = name
+                sections.setdefault(name, [])
+                continue
+            if current is None:
+                if line.strip():
+                    raise PreparationError(
+                        "CHANGELOG.md release notes must be categorized under "
+                        "a Keep a Changelog subsection"
+                    )
+                continue
+            sections[current].append(line)
+
+    rendered: list[str] = []
+    for name in _SECTION_ORDER:
+        section_lines = sections.get(name)
+        if section_lines is None:
+            continue
+        text = "\n".join(section_lines).strip()
+        if not text:
+            continue
+        rendered.append(f"### {name}\n\n{text}")
+    if not rendered:
+        raise PreparationError("CHANGELOG.md Unreleased section has no release notes")
+    return "\n\n".join(rendered)
+
+
+def rewrite_changelog(
+    content: str, previous: str, target: str, release_date: str
+) -> str:
+    """Finalize the target release, merging any existing target notes.
+
+    A refresh may find an empty or partially prepared target section from an
+    abandoned release attempt. Merge it with the current Unreleased notes and
+    normalize the section headings instead of rejecting the target.
+    """
     if len(re.findall(r"(?m)^## \[Unreleased\]\s*$", content)) != 1:
-        raise PreparationError("CHANGELOG.md must contain exactly one Unreleased heading")
-    target_heading = re.compile(rf"(?m)^## \[{re.escape(target)}\](?:\s|$)")
-    if target_heading.search(content):
-        raise PreparationError(f"CHANGELOG.md already contains a {target} release heading")
-    if re.search(rf"(?m)^\[{re.escape(target)}\]:", content):
-        raise PreparationError(f"CHANGELOG.md already contains a {target} link footer")
+        raise PreparationError(
+            "CHANGELOG.md must contain exactly one Unreleased heading"
+        )
 
     unreleased = re.search(
-        r"(?ms)^## \[Unreleased\]\s*\n(?P<notes>.*?)(?=^## \[)", content
+        r"(?ms)^## \[Unreleased\]\s*\n(?P<notes>.*?)(?=^## \[|\Z)", content
     )
     if unreleased is None:
-        raise PreparationError("CHANGELOG.md Unreleased section has no following release heading")
-    if not unreleased.group("notes").strip():
-        raise PreparationError("CHANGELOG.md Unreleased section has no release notes")
+        raise PreparationError(
+            "CHANGELOG.md Unreleased section has no following release heading"
+        )
+    unreleased_notes = unreleased.group("notes").strip()
 
-    rewritten = content.replace(
-        "## [Unreleased]", f"## [Unreleased]\n\n## [{target}] - {release_date}", 1
+    target_pattern = re.compile(
+        rf"(?ms)^## \[{re.escape(target)}\](?: - [^\n]*)?\s*\n"
+        r"(?P<body>.*?)(?=^## \[|\Z)"
     )
+    target_matches = list(target_pattern.finditer(content))
+    if len(target_matches) > 1:
+        raise PreparationError(
+            f"CHANGELOG.md contains more than one {target} release heading"
+        )
+    existing_target_notes = (
+        target_matches[0].group("body").strip() if target_matches else ""
+    )
+    merged_notes = _merge_release_notes(
+        existing_target_notes,
+        unreleased_notes,
+    )
+    content_without_target = target_pattern.sub("", content, count=1)
+    replacement = (
+        f"## [Unreleased]\n\n## [{target}] - {release_date}\n\n{merged_notes}\n\n"
+    )
+    rewritten, replaced = re.subn(
+        r"(?ms)^## \[Unreleased\]\s*\n.*?(?=^## \[|\Z)",
+        replacement,
+        content_without_target,
+        count=1,
+    )
+    if replaced != 1:
+        raise PreparationError("CHANGELOG.md Unreleased section could not be rotated")
+
     unreleased_link_pattern = re.compile(r"(?m)^\[Unreleased\]:.*$")
     if len(unreleased_link_pattern.findall(rewritten)) != 1:
-        raise PreparationError("CHANGELOG.md must contain exactly one Unreleased link footer")
+        raise PreparationError(
+            "CHANGELOG.md must contain exactly one Unreleased link footer"
+        )
+    release_link_pattern = re.compile(rf"(?m)^\[{re.escape(target)}\]:.*$\n?")
+    rewritten = release_link_pattern.sub("", rewritten)
     unreleased_link = (
         "[Unreleased]: https://github.com/wallstop/fortress-rollback/compare/"
         f"v{target}...HEAD"
     )
     release_link = (
         f"[{target}]: https://github.com/wallstop/fortress-rollback/compare/"
-        f"v{current}...v{target}"
+        f"v{previous}...v{target}"
     )
     return unreleased_link_pattern.sub(
         lambda _match: f"{unreleased_link}\n{release_link}", rewritten
@@ -224,7 +365,9 @@ def _run_version_sync(sandbox: Path, release_date: str, *, check: bool) -> None:
             check=False,
         )
     except (OSError, UnicodeError) as error:
-        raise PreparationError(f"version synchronization could not start: {error}") from error
+        raise PreparationError(
+            f"version synchronization could not start: {error}"
+        ) from error
     if result.returncode != 0:
         details = (result.stderr or result.stdout).strip().replace(str(sandbox), ".")
         mode = "check" if check else "update"
@@ -291,8 +434,11 @@ def apply_prepared(prepared_files: list[PreparedFile]) -> None:
 
 
 def prepare(
-    repo_root: Path, bump: str, release_date: str
-) -> tuple[str, str, list[PreparedFile], tuple[Path, ...]]:
+    repo_root: Path,
+    bump: str,
+    release_date: str,
+    previous_version: str | None = None,
+) -> tuple[str, str, str, list[PreparedFile], tuple[Path, ...]]:
     """Calculate and validate the complete release rewrite in a sandbox."""
     try:
         date.fromisoformat(release_date)
@@ -306,7 +452,9 @@ def prepare(
         try:
             precheck_roots = workspace_locks.check(sandbox)
         except workspace_locks.WorkspaceLockError as error:
-            raise PreparationError(f"workspace-lock precheck failed: {error}") from error
+            raise PreparationError(
+                f"workspace-lock precheck failed: {error}"
+            ) from error
 
         manifest_path = sandbox / "Cargo.toml"
         changelog_path = sandbox / "CHANGELOG.md"
@@ -317,17 +465,24 @@ def prepare(
         current = package.get("version") if isinstance(package, dict) else None
         if not isinstance(current, str):
             raise PreparationError("Cargo.toml [package].version is missing")
-        target = bump_version(current, bump)
-        validated_current, manifest_after = rewrite_manifest(
+        previous = (
+            previous_version
+            if previous_version is not None
+            else default_previous_version(repo_root, current)
+        )
+        target, effective_bump = resolve_release_plan(
+            current, previous, bump, changelog_before
+        )
+        _validated_cargo_version, manifest_after = rewrite_manifest(
             manifest_path, manifest_before, target
         )
         changelog_after = rewrite_changelog(
-            changelog_before, validated_current, target, release_date
+            changelog_before, previous, target, release_date
         )
-        try:
-            validate_requested_bump(changelog_before, validated_current, bump)
-        except ReleasePolicyError as error:
-            raise PreparationError(str(error)) from error
+        if effective_bump not in {"major", "minor", "patch"}:
+            raise PreparationError(
+                f"resolved bump {effective_bump!r} is not releasable"
+            )
         try:
             manifest_path.write_text(manifest_after, encoding="utf-8")
             changelog_path.write_text(changelog_after, encoding="utf-8")
@@ -340,14 +495,12 @@ def prepare(
             workspace_locks.check(sandbox)
             _run_version_sync(sandbox, release_date, check=True)
         except workspace_locks.WorkspaceLockError as error:
-            raise PreparationError(f"workspace-lock validation failed: {error}") from error
+            raise PreparationError(
+                f"workspace-lock validation failed: {error}"
+            ) from error
 
-        synchronized_roots = {
-            root.lock.relative_to(sandbox) for root in roots
-        }
-        prechecked_roots = {
-            root.lock.relative_to(sandbox) for root in precheck_roots
-        }
+        synchronized_roots = {root.lock.relative_to(sandbox) for root in roots}
+        prechecked_roots = {root.lock.relative_to(sandbox) for root in precheck_roots}
         if synchronized_roots != prechecked_roots:
             raise PreparationError(
                 "workspace topology changed during release preparation"
@@ -360,7 +513,9 @@ def prepare(
         deleted = sorted(Path(raw) for raw in deleted_output.split("\0") if raw)
         if deleted:
             rendered = ", ".join(path.as_posix() for path in deleted)
-            raise PreparationError(f"release preparation deleted tracked files: {rendered}")
+            raise PreparationError(
+                f"release preparation deleted tracked files: {rendered}"
+            )
         untracked_output = _run_git(
             sandbox,
             ["ls-files", "--others", "--exclude-standard", "-z", "--"],
@@ -384,7 +539,9 @@ def prepare(
         unexpected = [relative for relative in changed if relative not in tracked_files]
         if unexpected:
             rendered = ", ".join(path.as_posix() for path in unexpected)
-            raise PreparationError(f"release preparation changed untracked files: {rendered}")
+            raise PreparationError(
+                f"release preparation changed untracked files: {rendered}"
+            )
         changed_symlinks = [
             relative for relative in changed if (repo_root / relative).is_symlink()
         ]
@@ -408,21 +565,31 @@ def prepare(
         workspace_roots = tuple(
             root.manifest.parent.relative_to(sandbox) for root in roots
         )
-        return current, target, prepared_files, workspace_roots
+        return previous, target, effective_bump, prepared_files, workspace_roots
 
 
 def main() -> int:
     """CLI entry point."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
-    parser.add_argument("--bump", choices=("major", "minor", "patch"), required=True)
+    parser.add_argument(
+        "--repo-root", type=Path, default=Path(__file__).resolve().parents[2]
+    )
+    parser.add_argument(
+        "--bump",
+        choices=("auto", "major", "minor", "patch", "refresh"),
+        required=True,
+    )
+    parser.add_argument("--previous-version")
     parser.add_argument("--date", default=datetime.now(timezone.utc).date().isoformat())
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
     try:
-        current, target, prepared_files, workspace_roots = prepare(
-            args.repo_root.resolve(), args.bump, args.date
+        current, target, effective_bump, prepared_files, workspace_roots = prepare(
+            args.repo_root.resolve(),
+            args.bump,
+            args.date,
+            args.previous_version,
         )
     except (PreparationError, tomllib.TOMLDecodeError) as error:
         print(f"prepare-release: error: {error}", file=sys.stderr)
@@ -450,6 +617,7 @@ def main() -> int:
         return 1
     print(f"current_version={current}")
     print(f"prepared_version={target}")
+    print(f"bump={effective_bump}")
     for workspace_root in workspace_roots:
         print(
             "workspace_root="

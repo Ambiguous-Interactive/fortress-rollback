@@ -55,6 +55,37 @@ def _add_v2_suite(repo: Path) -> None:
     )
 
 
+def _add_versioned_suite(repo: Path, version: int) -> None:
+    _write(
+        repo,
+        f"src/network/wire_golden_v{version}.rs",
+        f"const WIRE_GOLDEN_VERSION: u8 = {version};\n"
+        "fn expected(body: &MessageBody) -> &'static [u8] {\n"
+        f"    match body {{ MessageBody::KeepAlive => &[{version}] }}\n"
+        "}\n"
+        "fn fixtures() -> Vec<(&'static str, Message)> {\n"
+        "    MessageKind::ALL.into_iter().map(fixture_for_kind).collect()\n"
+        "}\n"
+        "#[test]\n"
+        f"fn every_protocol_v{version}_variant_has_immutable_exact_bytes() {{\n"
+        "    super::assert_wire_golden_suite(WIRE_GOLDEN_VERSION, fixtures(), expected);\n"
+        "}\n",
+    )
+    _write(
+        repo,
+        "src/network/codec.rs",
+        f'#[cfg(test)]\n#[path = "wire_golden_v{version}.rs"]\n'
+        f"mod wire_golden_v{version};\n",
+    )
+
+
+def _tag_protocol(repo: Path, tag: str, version: int) -> None:
+    _write(repo, "src/lib.rs", f"pub const PROTOCOL_VERSION: u8 = {version};\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", f"protocol {version}")
+    _git(repo, "tag", "-a", tag, "-m", tag)
+
+
 def _install_serialization_golden(repo: Path) -> None:
     _write(
         repo,
@@ -806,3 +837,88 @@ def test_local_amend_of_unreleased_active_golden_passes_against_branch_point(
     _write(repo, "src/network/wire_golden_v1.rs", "changed\n")
     _git(repo, "add", "src/network/wire_golden_v1.rs")
     assert not HOOK.check_local(repo)
+
+
+def test_released_baseline_rejects_protocol_number_overreach(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _tag_protocol(repo, "v0.13.0", 2)
+    _write(repo, "src/lib.rs", "pub const PROTOCOL_VERSION: u8 = 6;\n")
+    _add_versioned_suite(repo, 6)
+
+    assert not HOOK.check_diff(repo)
+    assert "more than one version" in capsys.readouterr().err
+
+
+def test_released_baseline_allows_unreleased_collapse_to_single_successor(
+    repo: Path,
+) -> None:
+    _tag_protocol(repo, "v0.13.0", 2)
+    _write(repo, "src/lib.rs", "pub const PROTOCOL_VERSION: u8 = 6;\n")
+    for version in range(3, 7):
+        _add_versioned_suite(repo, version)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "development protocol 6")
+
+    _write(repo, "src/lib.rs", "pub const PROTOCOL_VERSION: u8 = 3;\n")
+    for version in (3, 4, 5, 6):
+        (repo / f"src/network/wire_golden_v{version}.rs").unlink()
+    _add_versioned_suite(repo, 3)
+
+    assert HOOK.check_diff(repo)
+
+
+def test_released_baseline_protects_released_fixture(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(repo, "src/network/wire_golden_v2.rs", "const V2: &[u8] = &[2];\n")
+    _tag_protocol(repo, "v0.13.0", 2)
+    _write(repo, "src/network/wire_golden_v2.rs", "changed\n")
+    _write(repo, "src/lib.rs", "pub const PROTOCOL_VERSION: u8 = 3;\n")
+    _add_versioned_suite(repo, 3)
+
+    assert not HOOK.check_diff(repo)
+    error = capsys.readouterr().err
+    assert "wire_golden_v2.rs" in error
+    assert "released fixtures are immutable" in error
+
+
+def test_released_baseline_rejects_more_than_one_successor_suite(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _tag_protocol(repo, "v0.13.0", 2)
+    _write(repo, "src/lib.rs", "pub const PROTOCOL_VERSION: u8 = 4;\n")
+    _add_versioned_suite(repo, 4)
+
+    assert not HOOK.check_diff(repo)
+    assert "more than one version" in capsys.readouterr().err
+
+
+def test_unreleased_active_suite_can_be_edited_before_release(repo: Path) -> None:
+    _tag_protocol(repo, "v0.13.0", 2)
+    _write(repo, "src/lib.rs", "pub const PROTOCOL_VERSION: u8 = 3;\n")
+    _add_versioned_suite(repo, 3)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "unreleased protocol 3")
+
+    suite = repo / "src/network/wire_golden_v3.rs"
+    suite.write_text(
+        suite.read_text(encoding="utf-8").replace("&[3]", "&[9]"),
+        encoding="utf-8",
+    )
+    _git(repo, "add", "src/network/wire_golden_v3.rs")
+
+    assert HOOK.check_diff(repo, cached=True)
+
+
+def test_active_suite_is_immutable_after_its_release_tag(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(repo, "src/lib.rs", "pub const PROTOCOL_VERSION: u8 = 3;\n")
+    _add_versioned_suite(repo, 3)
+    _tag_protocol(repo, "v0.14.0", 3)
+
+    _write(repo, "src/network/wire_golden_v3.rs", "changed\n")
+
+    assert not HOOK.check_diff(repo)
+    assert "released fixtures are immutable" in capsys.readouterr().err

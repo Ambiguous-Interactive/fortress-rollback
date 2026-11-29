@@ -1,6 +1,6 @@
 //! Authority-scoped terminal-attempt epoch table for coordinated drops.
 //!
-//! Protocol v5 carries a monotone terminal epoch in every coordinated-drop
+//! Protocol v3 carries a monotone terminal epoch in every coordinated-drop
 //! operation identity. The authority admits only the epoch it expects next for
 //! one canonical target handle set; a participant follows the authority and
 //! discards an epoch below its own next value as a terminal replay. Admission

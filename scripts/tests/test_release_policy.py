@@ -62,6 +62,16 @@ def _changelog(notes: str) -> str:
             "major",
         ),
         (
+            "0.10.0",
+            "### Removed\n\n- **Breaking:** Removed an old API.\n",
+            "minor",
+        ),
+        (
+            "1.2.3",
+            "### Removed\n\n- **Breaking:** Removed an old API.\n",
+            "major",
+        ),
+        (
             "1.2.3",
             "### Added\n\n- A feature with a wrapped\n  description.\n",
             "minor",
@@ -160,7 +170,7 @@ def test_minimum_bump_rejects_unclassifiable_notes(notes: str, message: str) -> 
         ),
         (
             "### Fixed\n\n- **Breaking:** Not a fix.\n",
-            r"\*\*Breaking:\*\* entries are allowed only under Changed",
+            r"\*\*Breaking:\*\* entries are allowed only under Changed or Removed",
         ),
         (
             "### Changed\n\n- **Breaking:**\n",

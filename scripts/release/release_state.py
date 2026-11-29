@@ -646,7 +646,7 @@ def _verify_reconstructed_candidate(
             prepare_release._copy_tracked_sandbox(  # noqa: SLF001 - canonical copier
                 trusted_base_root, expected_root
             )
-            current, target, prepared_files, _workspace_roots = (
+            current, target, _effective_bump, prepared_files, _workspace_roots = (
                 prepare_release.prepare(
                     expected_root,
                     candidate_state.bump,

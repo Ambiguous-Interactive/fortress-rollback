@@ -135,10 +135,10 @@ def minimum_bump(changelog: str, current_version: str) -> str:
                     "list entry"
                 )
             if text.startswith(_BREAKING_PREFIX):
-                if current_section != "Changed":
+                if current_section not in {"Changed", "Removed"}:
                     raise ReleasePolicyError(
                         "CHANGELOG.md Unreleased **Breaking:** entries are allowed "
-                        "only under Changed"
+                        "only under Changed or Removed"
                     )
                 if not text.removeprefix(_BREAKING_PREFIX).strip():
                     raise ReleasePolicyError(

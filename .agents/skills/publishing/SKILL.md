@@ -150,39 +150,48 @@ my-crate/
 
 ## Release Workflow
 
-Fortress Rollback has one reviewed release path:
+Fortress Rollback has one reviewed release state machine with two entry points:
 
-1. Dispatch **Release - Prepare PR** from `main`. Use its dry-run input first
-   when inspecting the generated manifest, changelog, and every authoritative
-   workspace lock. Dry-run mutates only the ephemeral runner checkout and runs
-   the same offline issue metadata generation, prepared-state verification,
-   package validation, and complete diff as a real preparation; it suppresses
-   only branch and pull-request writes.
-2. Review the generated PR and require green CI before merge. Release
-   preparation discovers workspace roots dynamically and synchronizes locks
-   with Cargo; do not hand-edit locks. The PR also finalizes its release date,
-   issue-template version, semantic-version classification, and prepared-source
-   digest so the reviewed tree is the tree that will be tagged and published.
-   Protect `main` with the repository ruleset in
-   `.github/rulesets/main-protection.json`. Its stable **Verify prepared release
-   state** check must remain required, bound to the GitHub Actions integration,
-   and configured with strict up-to-date checking. This is the supported policy
-   for this repository; do not require or recommend a merge queue. The
-   workflow's `merge_group` support is forward-compatible defense in depth, not
-   an enforcement dependency. A release PR combined with another change
-   intentionally fails and must be regenerated from current `main`.
-3. Merge the prepared PR to `main`.
-4. Dispatch **Release - Publish Crate** from `main` with the exact committed
-   version. This is the sole manual publication entrypoint. It checks locks,
-   resolves or atomically creates the annotated release tag as an immutable
-   checkpoint after a successful package/checksum preflight, publishes, and
-   creates or updates the GitHub release. A retry always checks out the requested
-   tag before verification and packaging, even when `main` has advanced.
+1. **Weekly (zero-touch):** `Release - Weekly Conductor` runs Sunday at 09:17
+   UTC or by dispatch. It uses `scripts/release/weekly_release.py decide` to
+   classify durable state as `skip`, `prepare`, `resume`, `publish`, or
+   `blocked`; `prepare` uses the same reviewed release PR; `full` mode waits for
+   `CI Gate` and `Verify prepared release state`, merges through the queue, and
+   dispatches `publish.yml` with the exact merged SHA. Use
+   `RELEASE_AUTOMATION_MODE=shadow|prepare|full` and
+   `RELEASE_AUTOMATION_ENABLED=false` as rollout and kill switches.
+2. **Manual:** dispatch **Release - Prepare PR** from `main` with `auto`,
+   `refresh`, or an explicit bump, then dispatch **Release - Publish Crate** with
+   the exact version after the PR has green CI. Manual publication remains the recovery path.
+
+Preparation discovers workspace roots dynamically and synchronizes locks with
+Cargo; do not hand-edit locks. The PR finalizes the release date, issue-template
+version, semantic-version classification, and prepared-source digest so the
+reviewed tree is the tree that will be tagged and published. Protect `main` with
+`.github/rulesets/main-protection.json`; its stable **Verify prepared release
+state** and **CI Gate** checks are required, bound to the GitHub Actions integration, with
+strict up-to-date checking. A
+release PR must merge alone through the merge queue; a mixed merge group
+intentionally fails the prospective release reconstruction and must be
+regenerated from current `main`.
+
+Publication checks locks, resolves or atomically creates the annotated release
+tag as an immutable checkpoint after a successful package/checksum preflight,
+publishes, attests the packaged `.crate`, and creates or updates the GitHub
+release. It authenticates with crates.io trusted publishing (OIDC); the
+long-lived `CRATES_IO_TOKEN` is not a release path. The `release` environment,
+trusted-publisher entry, and `v*` tag ruleset are required setup. A retry always
+checks out the requested tag before verification and packaging, even when
+`main` has advanced.
 
 Never publish from a generated release branch, push a release tag manually, or
 add another workflow trigger that can race publication. If a generator or
 release-workflow defect is repaired on a generated release branch, land the
 same fix on `main`; closing a release PR must not strand generator fixes.
+The changelog is a curated user-facing delta, not a commit log: a release PR is
+blocked when `[Unreleased]` exceeds the release-ready budget or contains
+duplicate/misplaced sections. Protocol versions are collapsed to one
+unreleased compatibility boundary; `protocol_baseline.py` is the oracle.
 
 Preparation reruns reuse only a release branch whose single preparation commit
 is based on the dispatched `main` commit and whose immutable release state

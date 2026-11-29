@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline invariants for release preparation and publishing workflows."""
 
+import json
 import re
 from pathlib import Path
 
@@ -103,7 +104,7 @@ def test_release_workflows_pin_external_actions_and_rust_compiler() -> None:
         r"(?m)^\s+uses:\s+(?!\./)(?P<action>[^@\s]+)@(?P<ref>[^\s#]+)"
     )
 
-    for workflow in (PREPARE, PUBLISH, SYNC_ISSUE_TEMPLATE, RELEASE_STATE_CI):
+    for workflow in (PREPARE, PUBLISH, SYNC_ISSUE_TEMPLATE, RELEASE_STATE_CI, WEEKLY):
         text = workflow.read_text(encoding="utf-8")
         uses = list(external_use.finditer(text))
         assert uses, f"{workflow.name} has no external action references"
@@ -178,13 +179,15 @@ def test_prepare_uses_exact_python_and_hash_locked_test_dependencies() -> None:
 
 
 def test_required_release_workflows_pin_python_runtime() -> None:
-    for workflow in (PREPARE, PUBLISH, RELEASE_STATE_CI):
+    for workflow in (PREPARE, PUBLISH, RELEASE_STATE_CI, WEEKLY):
         text = workflow.read_text(encoding="utf-8")
         assert (
             len(re.findall(r"actions/setup-python@[0-9a-f]{40} # v[0-9]", text))
-            == 1
+            >= 1
         )
-        assert text.count('python-version: "3.13.5"') == 1
+        assert text.count('python-version: "3.13.5"') == text.count(
+            "actions/setup-python@"
+        )
 
 
 def test_release_workflows_pin_a_runner_image_supporting_the_pinned_python() -> None:
@@ -194,7 +197,7 @@ def test_release_workflows_pin_a_runner_image_supporting_the_pinned_python() -> 
     ``ubuntu-latest`` now resolves to, so these release gates must pin the
     Ubuntu 24.04 image to keep the exact interpreter available.
     """
-    for workflow in (PREPARE, PUBLISH, RELEASE_STATE_CI):
+    for workflow in (PREPARE, PUBLISH, RELEASE_STATE_CI, WEEKLY):
         text = workflow.read_text(encoding="utf-8")
         assert "runs-on: ubuntu-24.04" in text
         assert "runs-on: ubuntu-latest" not in text
@@ -285,7 +288,8 @@ def test_publishing_guidance_uses_supported_strict_ruleset_policy() -> None:
     text = PUBLISHING_SKILL.read_text(encoding="utf-8")
 
     assert ".github/rulesets/main-protection.json" in text
-    assert "do not require or recommend a merge queue" in text
+    assert "merge queue" in text
+    assert "release PR must merge alone" in text
     assert "bound to the GitHub Actions integration" in text
     assert "main_ruleset.py check --repo wallstop/fortress-rollback" in text
     assert "merge queue (preferred)" not in text
@@ -321,7 +325,9 @@ def test_publish_workflow_is_safe_to_retry_after_crates_io_publish() -> None:
 
     assert "scripts/release/publish_state.py" in text
     assert "--checksum \"${LOCAL_CHECKSUM}\"" in text
-    assert "CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}" in text
+    assert "CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}" in text
+    assert "rust-lang/crates-io-auth-action@" in text
+    assert "secrets.CRATES_IO_TOKEN" not in text
     assert text.index("Create immutable release checkpoint") < text.index(
         "scripts/release/publish_state.py"
     )
@@ -397,7 +403,7 @@ def test_publish_separates_trusted_helpers_from_candidate_source() -> None:
     assert "ref: ${{ github.sha }}" in text
     assert "path: trusted" in text
     assert "persist-credentials: false" in text
-    assert "TRUSTED_DISPATCH_SHA: ${{ github.sha }}" in text
+    assert "TRUSTED_DISPATCH_SHA: ${{ github.event.inputs.expected_source_revision || github.sha }}" in text
     assert "--candidate \"${GITHUB_WORKSPACE}/candidate\"" in text
     assert "python3 trusted/scripts/release/release_state.py" in text
     assert "python3 trusted/scripts/release/workspace_locks.py" in text
@@ -414,7 +420,7 @@ def test_publish_revalidates_exact_checkpoint_at_irreversible_boundaries() -> No
     assert text_order(text, pre_publish, "Publish or reconcile crates.io state")
     assert text_order(text, pre_release, "Create or update GitHub Release")
     assert "verify\n\n      - name: Publish or reconcile crates.io state" in text
-    assert "verify\n\n      - name: Create or update GitHub Release" in text
+    assert "verify\n\n      - name: Attest packaged crate provenance" in text
 
 
 def test_publish_is_explicitly_bound_to_crates_io() -> None:
@@ -508,3 +514,74 @@ def test_publishing_skill_matches_reviewed_workflow_contract() -> None:
     assert "green CI" in skill
     assert "sole manual publication entrypoint" in skill
     assert "workspace_locks.py check" in skill
+
+
+WEEKLY = REPO_ROOT / ".github" / "workflows" / "release-weekly.yml"
+RELEASE_TAGS_RULESET = REPO_ROOT / ".github" / "rulesets" / "release-tags.json"
+
+
+def test_weekly_conductor_is_scheduled_and_serialized() -> None:
+    text = WEEKLY.read_text(encoding="utf-8")
+
+    assert 'cron: "17 9 * * 0"' in text
+    assert "workflow_dispatch:" in text
+    assert "group: release-pipeline" in text
+    assert "cancel-in-progress: false" in text
+    assert "uses: ./.github/workflows/release-prepare.yml" in text
+    assert "weekly_release.py decide" in text
+    assert "weekly_delivery.py wait" in text
+    assert "weekly_delivery.py merge" in text
+    assert "weekly_delivery.py dispatch" in text
+    assert "RELEASE_AUTOMATION_MODE" in text
+    assert "pull_request_target" not in text
+    assert "push:" not in text
+
+
+def test_weekly_conductor_dispatches_publication_after_verified_merge() -> None:
+    text = WEEKLY.read_text(encoding="utf-8")
+
+    assert "--workflow publish.yml" in text
+    assert "--source \"${SOURCE}\"" in text
+    assert "--version \"${VERSION}\"" in text
+    assert "permission-actions: write" in text
+    assert "needs.merge.outputs.source_sha" in text
+    assert "GH_TOKEN: ${{ steps.app-token.outputs.token }}" in text
+
+
+def test_publish_uses_oidc_and_exact_dispatch_source() -> None:
+    text = PUBLISH.read_text(encoding="utf-8")
+
+    assert "environment: release" in text
+    assert "id-token: write" in text
+    assert "attestations: write" in text
+    assert "expected_source_revision" in text
+    assert "rust-lang/crates-io-auth-action@" in text
+    assert "attest-build-provenance@" in text
+    assert "secrets.CRATES_IO_TOKEN" not in text
+
+
+def test_prepare_workflow_supports_auto_refresh_and_effective_bump() -> None:
+    text = PREPARE.read_text(encoding="utf-8")
+
+    assert "workflow_call:" in text
+    assert "automated:" in text
+    assert "- auto" in text
+    assert "- refresh" in text
+    assert "--previous-version" in text
+    assert 'resolved_bump="$(sed -n' in text
+    assert '"bump=${resolved_bump}"' in text
+    assert "BUMP: ${{ steps.plan.outputs.bump }}" in text
+    assert "pr_number:" in text
+
+
+def test_release_tags_ruleset_protects_immutable_tags() -> None:
+    document = json.loads(RELEASE_TAGS_RULESET.read_text(encoding="utf-8"))
+
+    assert document["target"] == "tag"
+    assert document["enforcement"] == "active"
+    assert document["conditions"]["ref_name"]["include"] == ["refs/tags/v*"]
+    assert {rule["type"] for rule in document["rules"]} >= {
+        "deletion",
+        "non_fast_forward",
+        "update",
+    }

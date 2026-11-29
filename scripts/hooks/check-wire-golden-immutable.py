@@ -9,6 +9,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+_SCRIPT_ROOT = Path(__file__).resolve().parents[1]
+if str(_SCRIPT_ROOT / "release") not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_ROOT / "release"))
+
+import protocol_baseline  # noqa: E402
+
 _VERSION_RE = re.compile(r"^pub const PROTOCOL_VERSION: u8 = (\d+);$", re.MULTILINE)
 _VERSIONED_GOLDEN_RE = re.compile(
     r"^(?:src|tests)/network/wire_golden_v\d+\.rs$"
@@ -32,6 +38,12 @@ def protected_path(path: str) -> bool:
         or path in _IMMUTABLE_SERIALIZATION_PATHS
         or _VERSIONED_GOLDEN_RE.fullmatch(path) is not None
     )
+
+
+def _golden_version(path: str) -> int | None:
+    """Return the protocol number encoded by a versioned golden path."""
+    match = re.fullmatch(r"(?:src|tests)/network/wire_golden_v(\d+)\.rs", path)
+    return int(match.group(1)) if match is not None else None
 
 
 def parse_protocol_version(text: str) -> int:
@@ -523,8 +535,6 @@ def check_diff(
         changed = _changed_existing_goldens(
             repo_root, cached, base_ref, candidate_head
         )
-        if not changed:
-            return True
         immutable_serialization = sorted(
             set(changed).intersection(_IMMUTABLE_SERIALIZATION_PATHS)
         )
@@ -548,10 +558,97 @@ def check_diff(
             else _candidate_version_text(repo_root, cached)
         )
         candidate_version = parse_protocol_version(candidate_text)
-    except (OSError, UnicodeError, ValueError, RuntimeError) as error:
-        print(f"{_VERSION_PATH}:0: cannot verify wire-golden immutability: {error}", file=sys.stderr)
+        released = protocol_baseline.resolve(repo_root)
+    except (
+        OSError,
+        UnicodeError,
+        ValueError,
+        RuntimeError,
+        protocol_baseline.ProtocolBaselineError,
+    ) as error:
+        print(
+            f"{_VERSION_PATH}:0: cannot verify wire-golden immutability: {error}",
+            file=sys.stderr,
+        )
         return False
 
+    immutable_nonversioned = sorted(
+        set(changed).intersection(_LEGACY_PATHS | _IMMUTABLE_SERIALIZATION_PATHS)
+    )
+    if immutable_nonversioned:
+        for path in immutable_nonversioned:
+            print(f"{path}:0: released wire golden is immutable", file=sys.stderr)
+        print(
+            "  remedy: restore the historical fixture; released legacy and "
+            "serialization fixtures never change",
+            file=sys.stderr,
+        )
+        return False
+
+    if released is not None:
+        released_version = released.protocol_version
+        if candidate_version < released_version:
+            print(
+                f"{_VERSION_PATH}:0: protocol {candidate_version} is older than "
+                f"released protocol {released_version} ({released.tag})",
+                file=sys.stderr,
+            )
+            return False
+        if candidate_version > released.maximum_protocol_version:
+            print(
+                f"{_VERSION_PATH}:0: protocol {candidate_version} exceeds released "
+                f"protocol {released_version} ({released.tag}) by more than one "
+                "version; collapse unreleased protocol revisions before release",
+                file=sys.stderr,
+            )
+            return False
+
+        released_changes = [
+            path
+            for path in changed
+            if (version := _golden_version(path)) is not None
+            and version <= released_version
+        ]
+        if released_changes:
+            for path in released_changes:
+                print(
+                    f"{path}:0: released wire golden v{_golden_version(path)} "
+                    f"changed after {released.tag}; released fixtures are immutable",
+                    file=sys.stderr,
+                )
+            print(
+                "  remedy: restore the released fixture and put the change in "
+                "the single unreleased successor suite",
+                file=sys.stderr,
+            )
+            return False
+
+        if candidate_version == released_version:
+            # No protocol change and no released fixture changed.
+            return True
+        if _candidate_has_version_suite(
+            repo_root, candidate_version, cached, candidate_head
+        ):
+            return True
+        for path in changed:
+            print(
+                f"{path}:0: unreleased wire golden changed but protocol "
+                f"v{candidate_version} has no exact active suite",
+                file=sys.stderr,
+            )
+        print(
+            "  remedy: replace the active versioned registration with its "
+            f"matching wire_golden_v{candidate_version}.rs suite",
+            file=sys.stderr,
+        )
+        return False
+
+    if not changed:
+        return True
+
+    # Local fixtures without release tags retain the historical behavior: a
+    # numeric bump plus a complete successor suite is enough to prove that the
+    # currently active (unreleased) fixture was intentionally replaced.
     if candidate_version > base_version and _candidate_has_version_suite(
         repo_root, candidate_version, cached, candidate_head
     ):

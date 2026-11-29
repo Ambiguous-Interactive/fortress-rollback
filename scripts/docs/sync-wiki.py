@@ -80,6 +80,7 @@ WIKI_STRUCTURE = {
     "getting-started.md": "Getting-Started",
     "user-guide.md": "User-Guide",
     "architecture.md": "Architecture",
+    "release-automation.md": "Release-Automation",
     "threat-model.md": "Threat-Model",
     "migration.md": "Migration",
     "changelog.md": "Changelog",
@@ -1119,6 +1120,7 @@ def generate_sidebar(wiki_structure: dict[str, str]) -> str:
 - [Desync Playbook](Desync-Playbook)
 - [Disconnect and Rejoin](Reconnect-Playbook)
 - [Architecture](Architecture)
+- [Release Automation](Release-Automation)
 - [Threat Model](Threat-Model)
 - [Migration](Migration)
 

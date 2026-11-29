@@ -450,7 +450,7 @@ def test_big_endian_runtime_lane_is_narrow_and_uses_s390x_qemu() -> None:
     )
     for expected in (
         "wire_codec_digest_is_pinned",
-        "wire_golden_v6",
+        "wire_golden_v3",
         "wire_codec_hot_join_digest_is_pinned",
         "serialization_golden_",
         "integer_writers_match_fixed_width_little_endian_bytes",

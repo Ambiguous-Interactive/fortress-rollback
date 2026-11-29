@@ -222,6 +222,7 @@ nav:
       - Overview: architecture.md
       - Threat Model: threat-model.md
       - Fortress vs GGRS: fortress-vs-ggrs.md
+      - Release Automation: release-automation.md
   - Specifications:
       - specs/README.md
       - Formal Specification: specs/formal-spec.md

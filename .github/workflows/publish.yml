@@ -6,6 +6,10 @@ on:
       release_version:
         description: "Version to publish (must match reviewed release state)"
         required: true
+      expected_source_revision:
+        description: "Exact reviewed commit to publish (defaults to the dispatch commit)"
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -21,8 +25,12 @@ jobs:
   publish:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    environment: release
     permissions:
       contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
 
     steps:
       - name: Require default branch dispatch
@@ -52,7 +60,7 @@ jobs:
         id: checkpoint
         env:
           INPUT_VERSION: ${{ github.event.inputs.release_version }}
-          TRUSTED_DISPATCH_SHA: ${{ github.sha }}
+          TRUSTED_DISPATCH_SHA: ${{ github.event.inputs.expected_source_revision || github.sha }}
         run: |
           set -euo pipefail
           python3 trusted/scripts/release/release_checkpoint.py \
@@ -164,6 +172,10 @@ jobs:
             ${{ steps.package.outputs.path }}.sha256
           if-no-files-found: error
 
+      - name: Authenticate to crates.io with trusted publishing
+        id: crates-auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
       - name: Create immutable release checkpoint
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -198,7 +210,7 @@ jobs:
 
       - name: Publish or reconcile crates.io state
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
           CRATE_NAME: ${{ steps.package.outputs.crate_name }}
           CARGO_VERSION: ${{ steps.package.outputs.version }}
           LOCAL_CHECKSUM: ${{ steps.package.outputs.checksum }}
@@ -241,6 +253,11 @@ jobs:
             --candidate "${GITHUB_WORKSPACE}/candidate" \
             --state-file "${RUNNER_TEMP}/release-checkpoint.json" \
             verify
+
+      - name: Attest packaged crate provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.package.outputs.path }}
 
       - name: Create or update GitHub Release
         env:
