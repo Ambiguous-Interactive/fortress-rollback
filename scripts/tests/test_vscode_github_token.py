@@ -624,7 +624,9 @@ def test_main_askpass_rejects_a_non_github_prompt_without_resolving(
     captured = capsys.readouterr()
     assert exit_code == 1
     assert captured.out == ""
-    assert "https://github.com" in captured.err
+    assert captured.err == (
+        "error: askpass refuses a prompt that is not for https://github.com\n"
+    )
     assert resolved == []
 
 
@@ -693,7 +695,9 @@ def test_main_askpass_rejects_a_malformed_url(
     captured = capsys.readouterr()
     assert exit_code == 1
     assert captured.out == ""
-    assert "https://github.com" in captured.err
+    assert captured.err == (
+        "error: askpass refuses a prompt that is not for https://github.com\n"
+    )
 
 
 def test_main_exec_injects_the_token_into_the_child_environment(
