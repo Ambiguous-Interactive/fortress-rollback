@@ -64,6 +64,11 @@ states.dot
 # `.tla-tools/` causes drift between the sentinel and the actual cached jar.
 .tla-tools/
 
+# TLAPS proof-checker cache: `.tlacache/` holds generated Isabelle theories and
+# fingerprints next to the checked module; it is a local cache, not a source
+# artifact.
+.tlacache/
+
 loom-tests/target/**
 mutants.out*/
 progress/**
