@@ -922,3 +922,30 @@ def test_active_suite_is_immutable_after_its_release_tag(
 
     assert not HOOK.check_diff(repo)
     assert "released fixtures are immutable" in capsys.readouterr().err
+
+
+def test_released_fixture_is_compared_to_the_tag_even_when_base_predates_it(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    _add_versioned_suite(repo, 2)
+    _write(repo, "src/lib.rs", "pub const PROTOCOL_VERSION: u8 = 2;\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "release protocol 2")
+    _git(repo, "tag", "-a", "v0.13.0", "-m", "v0.13.0")
+
+    suite = repo / "src/network/wire_golden_v2.rs"
+    suite.write_text(
+        suite.read_text(encoding="utf-8").replace("&[2]", "&[9]"),
+        encoding="utf-8",
+    )
+    _git(repo, "add", "src/network/wire_golden_v2.rs")
+    _git(repo, "commit", "-qm", "rewrite released fixture")
+
+    assert not HOOK.check_diff(repo, base_ref=base)
+    assert "released fixtures are immutable" in capsys.readouterr().err

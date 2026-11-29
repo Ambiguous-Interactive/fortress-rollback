@@ -651,6 +651,7 @@ def _verify_reconstructed_candidate(
                     expected_root,
                     candidate_state.bump,
                     candidate_state.release_date,
+                    candidate_state.previous_version,
                 )
             )
             if current != candidate_state.previous_version:

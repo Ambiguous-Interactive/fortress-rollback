@@ -641,3 +641,38 @@ def test_auto_rejects_a_version_gap_above_the_changelog_floor(
 
     assert result.returncode != 0
     assert "is not the patch bump from the last release 0.13.0" in result.stderr
+
+
+def test_refresh_classifies_existing_target_notes_with_unreleased_notes(
+    tmp_path: Path,
+) -> None:
+    repo = _write_fixture(
+        tmp_path,
+        notes="### Fixed\n\n- A fix.\n",
+        current_version="1.2.3",
+    )
+    _commit_and_tag(repo, "v1.2.3")
+    cargo = repo / "Cargo.toml"
+    cargo.write_text(
+        cargo.read_text(encoding="utf-8").replace(
+            'version = "1.2.3"', 'version = "1.3.0"'
+        ),
+        encoding="utf-8",
+    )
+    (repo / "README.md").write_text('fortress-rollback = "1.3"\n', encoding="utf-8")
+    changelog = repo / "CHANGELOG.md"
+    changelog.write_text(
+        changelog.read_text(encoding="utf-8").replace(
+            "## [1.2.3] - 2026-01-01",
+            "## [1.3.0] - 2026-08-27\n\n### Added\n\n- An existing feature.\n\n"
+            "## [1.2.3] - 2026-01-01",
+        ),
+        encoding="utf-8",
+    )
+    prepare_release.workspace_locks.sync(repo)
+
+    result = _run(repo, "refresh")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "prepared_version=1.3.0" in result.stdout
+    assert "bump=minor" in result.stdout

@@ -16,9 +16,7 @@ if str(_SCRIPT_ROOT / "release") not in sys.path:
 import protocol_baseline  # noqa: E402
 
 _VERSION_RE = re.compile(r"^pub const PROTOCOL_VERSION: u8 = (\d+);$", re.MULTILINE)
-_VERSIONED_GOLDEN_RE = re.compile(
-    r"^(?:src|tests)/network/wire_golden_v\d+\.rs$"
-)
+_VERSIONED_GOLDEN_RE = re.compile(r"^(?:src|tests)/network/wire_golden_v\d+\.rs$")
 _LEGACY_PATHS = {
     "src/network/wire_golden_legacy_0_9.rs",
     "tests/network/wire_golden_legacy_0_9.rs",
@@ -69,6 +67,8 @@ def _changed_existing_goldens(
     cached: bool,
     base_ref: str | None,
     candidate_head: bool = False,
+    *,
+    include_added: bool = False,
 ) -> list[str]:
     args = ["diff", "--name-status", "--find-renames", "--find-copies-harder", "-z"]
     if cached:
@@ -99,7 +99,7 @@ def _changed_existing_goldens(
         else:
             path = fields[index].decode("utf-8", errors="strict")
             index += 1
-            if status[0] != "A" and protected_path(path):
+            if protected_path(path) and (include_added or status[0] != "A"):
                 changed.add(path)
     return sorted(changed)
 
@@ -131,7 +131,9 @@ def _candidate_has_path(
 ) -> bool:
     """Return whether the candidate tree contains `path`."""
     if candidate_head:
-        return bool(_git(repo_root, ["ls-tree", "-z", "--name-only", "HEAD", "--", path]))
+        return bool(
+            _git(repo_root, ["ls-tree", "-z", "--name-only", "HEAD", "--", path])
+        )
     if cached:
         try:
             _git(repo_root, ["show", f":{path}"])
@@ -205,7 +207,9 @@ def _rust_code_only(text: str) -> str:
             end = len(text) if end == -1 else end + len(closing)
             literal = text[index:end]
             output.extend(
-                char if char == "\n" or char.isalnum() or char in {'"', "_", "."} else " "
+                char
+                if char == "\n" or char.isalnum() or char in {'"', "_", "."}
+                else " "
                 for char in literal
             )
             index = end
@@ -226,7 +230,9 @@ def _rust_code_only(text: str) -> str:
                     break
             literal = text[index:end]
             output.extend(
-                char if char == "\n" or char.isalnum() or char in {'"', "_", "."} else " "
+                char
+                if char == "\n" or char.isalnum() or char in {'"', "_", "."}
+                else " "
                 for char in literal
             )
             index = end
@@ -310,9 +316,7 @@ def _has_registered_test_module(codec: str, version: int) -> bool:
     return any(
         line.strip() == declaration
         and index in top_level
-        and _attributes_before(
-            codec, offsets[index] + len(line) - len(line.lstrip())
-        )
+        and _attributes_before(codec, offsets[index] + len(line) - len(line.lstrip()))
         == expected_attributes
         for index, line in enumerate(lines)
     )
@@ -332,9 +336,7 @@ def _has_serialization_golden_registration(lib: str) -> bool:
     return any(
         line.strip() == declaration
         and index in top_level
-        and _attributes_before(
-            lib, offsets[index] + len(line) - len(line.lstrip())
-        )
+        and _attributes_before(lib, offsets[index] + len(line) - len(line.lstrip()))
         == expected_attributes
         for index, line in enumerate(lines)
     )
@@ -356,9 +358,7 @@ def _golden_test_body(suite: str, version: int) -> str | None:
     lines = suite.splitlines()
     offsets = _line_offsets(suite)
     top_level = _top_level_lines(suite)
-    declaration = (
-        f"fn every_protocol_v{version}_variant_has_immutable_exact_bytes() {{"
-    )
+    declaration = f"fn every_protocol_v{version}_variant_has_immutable_exact_bytes() {{"
     for index, line in enumerate(lines):
         if (
             line.strip() != declaration
@@ -462,9 +462,9 @@ def _suite_has_required_structure(suite: str, codec: str, version: int) -> bool:
     """Require a registered successor suite with load-bearing wire assertions."""
     suite = _rust_code_only(suite)
     codec = _rust_code_only(codec)
-    if _has_top_level_disabling_inner_attribute(suite) or _has_top_level_disabling_inner_attribute(
-        codec
-    ):
+    if _has_top_level_disabling_inner_attribute(
+        suite
+    ) or _has_top_level_disabling_inner_attribute(codec):
         return False
     suite_lines = suite.splitlines()
     suite_top_level = _top_level_lines(suite)
@@ -488,6 +488,30 @@ def _suite_has_required_structure(suite: str, codec: str, version: int) -> bool:
         "super::assert_wire_golden_suite(WIRE_GOLDEN_VERSION,fixtures(),expected);"
     )
     return compact_body == required_call and _expected_match_is_exhaustive(suite)
+
+
+def _released_fixture_changes(
+    repo_root: Path,
+    tag: str,
+    paths: set[str],
+    cached: bool,
+    candidate_head: bool,
+) -> list[str]:
+    """Compare candidate-touched released fixtures against the release tag."""
+    changed: list[str] = []
+    for path in sorted(paths):
+        try:
+            tagged = _git(repo_root, ["show", f"{tag}:{path}"]).decode("utf-8")
+        except RuntimeError:
+            continue
+        try:
+            candidate = _candidate_file_text(repo_root, path, cached, candidate_head)
+        except (OSError, UnicodeError, RuntimeError):
+            changed.append(path)
+            continue
+        if candidate != tagged:
+            changed.append(path)
+    return changed
 
 
 def _candidate_has_version_suite(
@@ -532,9 +556,7 @@ def check_diff(
                     file=sys.stderr,
                 )
                 return False
-        changed = _changed_existing_goldens(
-            repo_root, cached, base_ref, candidate_head
-        )
+        changed = _changed_existing_goldens(repo_root, cached, base_ref, candidate_head)
         immutable_serialization = sorted(
             set(changed).intersection(_IMMUTABLE_SERIALIZATION_PATHS)
         )
@@ -603,14 +625,34 @@ def check_diff(
             )
             return False
 
-        released_changes = [
+        candidate_protected = set(changed)
+        candidate_protected.update(
+            _changed_existing_goldens(
+                repo_root,
+                cached,
+                base_ref,
+                candidate_head,
+                include_added=True,
+            )
+        )
+        released_changes = set(
             path
-            for path in changed
+            for path in candidate_protected
             if (version := _golden_version(path)) is not None
             and version <= released_version
-        ]
-        if released_changes:
-            for path in released_changes:
+        )
+        released_changes.update(
+            _released_fixture_changes(
+                repo_root,
+                released.tag,
+                released_changes,
+                cached,
+                candidate_head,
+            )
+        )
+        released_paths = sorted(released_changes)
+        if released_paths:
+            for path in released_paths:
                 print(
                     f"{path}:0: released wire golden v{_golden_version(path)} "
                     f"changed after {released.tag}; released fixtures are immutable",
@@ -670,11 +712,7 @@ def _local_base_ref(repo_root: Path) -> str | None:
     """Return the branch point with the upstream/main when available."""
     for ref in ("@{upstream}", "origin/main", "main"):
         try:
-            return (
-                _git(repo_root, ["merge-base", "HEAD", ref])
-                .decode("utf-8")
-                .strip()
-            )
+            return _git(repo_root, ["merge-base", "HEAD", ref]).decode("utf-8").strip()
         except RuntimeError:
             continue
     return None
@@ -697,7 +735,9 @@ def check_local(repo_root: Path) -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cached", action="store_true", help="compare HEAD with the index")
+    parser.add_argument(
+        "--cached", action="store_true", help="compare HEAD with the index"
+    )
     parser.add_argument(
         "--local", action="store_true", help="check both worktree and index views"
     )

@@ -65,6 +65,15 @@ def test_misplaced_breaking_marker_is_rejected() -> None:
         )
 
 
+def test_entries_are_counted_across_subsection_boundaries() -> None:
+    metrics = CHECK.check(
+        _changelog("### Added\n\n- One API.\n\n### Fixed\n\n- One fix.\n"),
+        "0.13.0",
+    )
+    assert metrics.entries == 2
+    assert metrics.words == 4
+
+
 def test_entry_budget_is_enforced() -> None:
     notes = "### Fixed\n\n" + "".join(f"- Fix {index}.\n" for index in range(5))
     with pytest.raises(CHECK.ChangelogReadyError, match="exceeds the release budget"):

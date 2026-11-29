@@ -59,8 +59,10 @@ def _entries(body: str) -> list[str]:
     for line in body.splitlines():
         subsection = _SUBSECTION.fullmatch(line)
         if subsection is not None:
+            if current is not None:
+                entries.append("\n".join(current))
+                current = None
             in_section = True
-            current = None
             continue
         if not in_section:
             continue

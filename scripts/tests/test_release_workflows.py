@@ -326,6 +326,9 @@ def test_publish_workflow_is_safe_to_retry_after_crates_io_publish() -> None:
     assert "scripts/release/publish_state.py" in text
     assert "--checksum \"${LOCAL_CHECKSUM}\"" in text
     assert "CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}" in text
+    assert "startsWith(github.head_ref, 'release/v')" in (
+        REPO_ROOT / ".github" / "workflows" / "ci-changelog.yml"
+    ).read_text(encoding="utf-8")
     assert "rust-lang/crates-io-auth-action@" in text
     assert "secrets.CRATES_IO_TOKEN" not in text
     assert text.index("Create immutable release checkpoint") < text.index(
@@ -403,7 +406,9 @@ def test_publish_separates_trusted_helpers_from_candidate_source() -> None:
     assert "ref: ${{ github.sha }}" in text
     assert "path: trusted" in text
     assert "persist-credentials: false" in text
-    assert "TRUSTED_DISPATCH_SHA: ${{ github.event.inputs.expected_source_revision || github.sha }}" in text
+    assert "TRUSTED_DISPATCH_SHA: ${{ github.sha }}" in text
+    assert "Require the exact expected source revision" in text
+    assert "steps.checkpoint.outputs.candidate_sha" in text
     assert "--candidate \"${GITHUB_WORKSPACE}/candidate\"" in text
     assert "python3 trusted/scripts/release/release_state.py" in text
     assert "python3 trusted/scripts/release/workspace_locks.py" in text
@@ -544,6 +549,10 @@ def test_weekly_conductor_dispatches_publication_after_verified_merge() -> None:
     assert "--source \"${SOURCE}\"" in text
     assert "--version \"${VERSION}\"" in text
     assert "permission-actions: write" in text
+    assert "permission-checks: read" in text
+    assert "permission-statuses: read" in text
+    assert "checks: read" in text
+    assert "statuses: read" in text
     assert "needs.merge.outputs.source_sha" in text
     assert "needs.merge.outputs.version" in text
     assert "needs.merge.result == 'success'" in text

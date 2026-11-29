@@ -20,6 +20,7 @@ except ImportError:  # pragma: no cover - Python 3.10 fallback
 
 import protocol_baseline
 from prepare_release import bump_version, parse_version
+from prepare_release import synthetic_unreleased_for_bump
 from release_policy import ReleasePolicyError, minimum_bump
 
 STRICT_SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -447,8 +448,20 @@ def collect(
         )
     try:
         changelog = (repo_root / "CHANGELOG.md").read_text(encoding="utf-8")
-        required = _required_bump(changelog, baseline.release_version)
         unreleased_entries, target_notes = _changelog_counts(changelog, current)
+        if unreleased_entries == 0 and not target_notes:
+            # A completed release or a publication recovery has no new notes;
+            # decide() classifies it before any bump is needed.
+            required = "patch"
+        elif parse_version(current) > parse_version(baseline.release_version):
+            required = _required_bump(
+                synthetic_unreleased_for_bump(
+                    changelog, current, baseline.release_version
+                ),
+                baseline.release_version,
+            )
+        else:
+            required = _required_bump(changelog, baseline.release_version)
     except OSError as error:
         raise WeeklyReleaseError(f"cannot read CHANGELOG.md: {error}") from error
     tag_type = _git(repo_root, ["cat-file", "-t", f"refs/tags/{baseline.tag}"])

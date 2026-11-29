@@ -165,7 +165,7 @@ before merge.
 
 ## Release automation
 
-Releases use two manually dispatched GitHub Actions workflows:
+Releases use the weekly conductor with manual recovery workflows:
 
 1. The default path is **Release - Weekly Conductor**, scheduled Sunday at
    09:17 UTC. It decides whether a release is needed, prepares the reviewed
@@ -174,8 +174,9 @@ Releases use two manually dispatched GitHub Actions workflows:
    Repository variables `RELEASE_AUTOMATION_MODE` (`shadow`, `prepare`, `full`)
    and `RELEASE_AUTOMATION_ENABLED` are the rollout and kill switches.
 2. For manual recovery, run **Release - Prepare PR** from the default branch
-   with `auto`, `refresh`, or an explicit bump, then run **Release - Publish
-   Crate** with the exact `X.Y.Z` version after the pull request is green.
+   with `auto`, `refresh`, or an explicit bump, merge the pull request to the
+   default branch, then run **Release - Publish Crate** with the exact `X.Y.Z`
+   version.
 3. Publication packages and checksums the crate, authenticates with crates.io
    trusted publishing (OIDC), creates the matching annotated tag and GitHub
    release, attests the `.crate`, and attaches the checksum file.

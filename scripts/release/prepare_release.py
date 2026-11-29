@@ -92,8 +92,14 @@ def resolve_release_plan(
         raise PreparationError(
             f"Cargo.toml version {current} is older than the last release {previous}"
         )
+    target_for_notes = current if current_parsed > previous_parsed else ""
     try:
-        required = minimum_bump(changelog, previous)
+        notes = (
+            synthetic_unreleased_for_bump(changelog, target_for_notes, previous)
+            if target_for_notes
+            else changelog
+        )
+        required = minimum_bump(notes, previous)
     except ReleasePolicyError as error:
         raise PreparationError(str(error)) from error
 
@@ -225,6 +231,31 @@ def _merge_release_notes(*bodies: str) -> str:
     if not rendered:
         raise PreparationError("CHANGELOG.md Unreleased section has no release notes")
     return "\n\n".join(rendered)
+
+
+def _target_notes(changelog: str, target: str) -> str:
+    """Return the body of an existing target release section, if any."""
+    match = re.search(
+        rf"(?ms)^## \[{re.escape(target)}\](?: - [^\n]*)?\s*\n"
+        r"(?P<body>.*?)(?=^## \[|\Z)",
+        changelog,
+    )
+    return match.group("body") if match is not None else ""
+
+
+def synthetic_unreleased_for_bump(changelog: str, target: str, previous: str) -> str:
+    """Classify the exact notes a refresh will finalize."""
+    unreleased = re.search(
+        r"(?ms)^## \[Unreleased\]\s*\n(?P<notes>.*?)(?=^## \[|\Z)",
+        changelog,
+    )
+    if unreleased is None:
+        raise PreparationError("CHANGELOG.md has no bounded Unreleased section")
+    merged = _merge_release_notes(
+        _target_notes(changelog, target),
+        unreleased.group("notes"),
+    )
+    return f"## [Unreleased]\n\n{merged}\n\n## [{previous}] - 1970-01-01\n"
 
 
 def rewrite_changelog(

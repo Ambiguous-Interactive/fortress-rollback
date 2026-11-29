@@ -60,7 +60,7 @@ jobs:
         id: checkpoint
         env:
           INPUT_VERSION: ${{ github.event.inputs.release_version }}
-          TRUSTED_DISPATCH_SHA: ${{ github.event.inputs.expected_source_revision || github.sha }}
+          TRUSTED_DISPATCH_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           python3 trusted/scripts/release/release_checkpoint.py \
@@ -70,6 +70,22 @@ jobs:
             resolve \
             --version "$INPUT_VERSION" \
             --trusted-sha "$TRUSTED_DISPATCH_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Require the exact expected source revision
+        if: ${{ github.event.inputs.expected_source_revision != '' }}
+        env:
+          EXPECTED_SOURCE: ${{ github.event.inputs.expected_source_revision }}
+          CANDIDATE_SOURCE: ${{ steps.checkpoint.outputs.candidate_sha }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s\n' "${EXPECTED_SOURCE}" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::expected_source_revision must be a full lowercase commit SHA."
+            exit 1
+          fi
+          if [ "${EXPECTED_SOURCE}" != "${CANDIDATE_SOURCE}" ]; then
+            echo "::error::Resolved release candidate ${CANDIDATE_SOURCE} does not match expected ${EXPECTED_SOURCE}."
+            exit 1
+          fi
 
       - name: Install pinned release Rust
         id: release-rust
