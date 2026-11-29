@@ -8,7 +8,7 @@
 
 ## In progress
 
-_None._
+- [ ] #658 Add `ASSUME IsFiniteSet(PEERS)` and prove `AtMostOneCommittedCut` unboundedly. Claimed: ses_ddb6a0bc2ffetFTzilZu7iY1b8 2026-11-29T00:46Z. Expires: 2026-11-29T03:46Z. Exit: `tlapm` verifies `Spec => []AtMostOneCommittedCut` with no omitted obligations, a targeted revert fails, and the full TLA suite passes; no PR-gate dependency is added.
 
 ## Future
 
