@@ -455,6 +455,19 @@ def test_codeql_pull_requests_analyze_cheap_languages() -> None:
     }
 
 
+def test_codeql_change_runs_cannot_cancel_the_full_matrix() -> None:
+    workflow = _load_workflow(CODEQL_WORKFLOW)
+    concurrency = workflow["concurrency"]
+    # A push to main shares refs/heads/main with the weekly schedule. Grouping
+    # by event tier keeps cheap runs cancelling cheap runs while a full-
+    # matrix (Rust-covering) run proceeds.
+    assert concurrency["group"] == (
+        "codeql-${{ (github.event_name == 'pull_request' || "
+        "github.event_name == 'push') && 'changes' || 'full' }}-${{ github.ref }}"
+    )
+    assert concurrency["cancel-in-progress"] is True
+
+
 def test_codeql_pull_request_analysis_skips_sarif_upload() -> None:
     workflow = _load_workflow(CODEQL_WORKFLOW)
     analyze = _step_by_name(_steps(workflow, "analyze"), "Analyze")
