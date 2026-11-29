@@ -6,12 +6,15 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import lzma
 import os
 import re
 import subprocess
 import sys
 import tempfile
 import time
+import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,6 +24,9 @@ ROOT = Path(__file__).resolve().parents[2]
 TLA_DIR = ROOT / "specs" / "tla"
 DEFAULT_TRACE_DIR = TLA_DIR / "traces" / "coordinated-drop-v1"
 DEFAULT_JAR = ROOT / ".tla-tools" / "tla2tools.jar"
+# Jars only need a small manifest for the main-class check; cap the read so a
+# crafted entry cannot materialize an unbounded buffer before the guard fails.
+MAX_JAR_MANIFEST_BYTES = 64 * 1024
 PARTICIPANTS = (0, 1, 2)
 AUTHORITY = 0
 NONE = 2
@@ -1012,6 +1018,86 @@ def produce_runtime_traces(output_dir: Path) -> None:
         )
 
 
+def jar_problem(jar: Path) -> str | None:
+    """Return the one-line diagnostic for an unusable TLA tools jar.
+
+    The runtime traces are expensive to produce, so a missing, empty, truncated,
+    corrupt, or non-tool jar is rejected before the producer or TLC runs. A jar
+    is a ZIP archive: opening it checks the central directory, `testzip` reads
+    every entry in chunks, and the pinned `tlc2/TLC.class` header and
+    `Main-Class` manifest value are checked with bounded reads so a crafted
+    entry cannot exhaust memory.
+    `verify-tla.sh` skips the download when the cache sentinel matches, so the
+    recovery text says to delete the bad file first. The sync-handshake wrapper
+    returns 2 for a missing or empty jar; this wrapper keeps its existing exit 1
+    for the missing-file contract (a documented, tested difference).
+    """
+    try:
+        if not jar.is_file():
+            return f"error: missing TLA tools jar at {jar}"
+        if jar.stat().st_size == 0:
+            return (
+                f"error: empty TLA tools jar at {jar}; "
+                "delete it so verify-tla.sh downloads a fresh copy"
+            )
+        with zipfile.ZipFile(jar) as archive:
+            if archive.testzip() is not None:
+                return (
+                    f"error: corrupt TLA tools jar at {jar}; "
+                    "delete it so verify-tla.sh downloads a fresh copy"
+                )
+            try:
+                with archive.open("tlc2/TLC.class") as handle:
+                    class_header = handle.read(4)
+                with archive.open("META-INF/MANIFEST.MF") as handle:
+                    manifest_bytes = handle.read(MAX_JAR_MANIFEST_BYTES + 1)
+            except KeyError:
+                return (
+                    f"error: invalid TLA tools jar at {jar}; "
+                    "delete it so verify-tla.sh downloads a fresh copy"
+                )
+            if len(manifest_bytes) > MAX_JAR_MANIFEST_BYTES:
+                return (
+                    f"error: invalid TLA tools jar at {jar}; "
+                    "delete it so verify-tla.sh downloads a fresh copy"
+                )
+            try:
+                manifest = manifest_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                return (
+                    f"error: invalid TLA tools jar at {jar}; "
+                    "delete it so verify-tla.sh downloads a fresh copy"
+                )
+            main_class = next(
+                (
+                    line.split(":", 1)[1].strip()
+                    for line in manifest.splitlines()
+                    if line.lower().startswith("main-class:")
+                ),
+                None,
+            )
+            if class_header != b"\xca\xfe\xba\xbe" or main_class != "tlc2.TLC":
+                return (
+                    f"error: invalid TLA tools jar at {jar}; "
+                    "delete it so verify-tla.sh downloads a fresh copy"
+                )
+    except OSError:
+        return f"error: cannot read TLA tools jar at {jar}; check its permissions"
+    except (
+        RuntimeError,
+        NotImplementedError,
+        EOFError,
+        zlib.error,
+        lzma.LZMAError,
+        zipfile.BadZipFile,
+    ):
+        return (
+            f"error: invalid TLA tools jar at {jar}; "
+            "delete it so verify-tla.sh downloads a fresh copy"
+        )
+    return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--jar", type=Path, default=DEFAULT_JAR)
@@ -1021,8 +1107,9 @@ def main() -> int:
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
-    if not args.jar.is_file():
-        print(f"error: missing TLA tools jar at {args.jar}", file=sys.stderr)
+    problem = jar_problem(args.jar)
+    if problem is not None:
+        print(problem, file=sys.stderr)
         return 1
     # TLC runs with cwd=TLA_DIR, so a relative jar path must be resolved
     # against the caller's working directory first.

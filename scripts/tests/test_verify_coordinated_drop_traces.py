@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import lzma
 import sys
+import zipfile
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -64,6 +67,16 @@ def _case(rows: list[dict[str, Any]]) -> Any:
         },
         rows=tuple(rows),
     )
+
+
+def _write_stub_jar(path: Path) -> None:
+    """Write a minimal TLA-tools ZIP so the jar guard accepts it."""
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(
+            "META-INF/MANIFEST.MF",
+            "Manifest-Version: 1.0\nMain-Class: tlc2.TLC\n",
+        )
+        archive.writestr("tlc2/TLC.class", b"\xca\xfe\xba\xbe")
 
 
 def _write_trace(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -214,7 +227,7 @@ def test_main_reports_a_malformed_trace_without_a_traceback(
     trace_dir.mkdir()
     _write_one_row(trace_dir / "runtime-drop.ndjson", frozen=None)
     jar = tmp_path / "tla2tools.jar"
-    jar.write_bytes(b"")
+    _write_stub_jar(jar)
     monkeypatch.setattr(
         sys,
         "argv",
@@ -312,7 +325,7 @@ def test_main_reports_parser_limit_failures_without_a_traceback(
     trace_dir.mkdir()
     _write_raw_row(trace_dir / "runtime-drop.ndjson", _prepare_row(operation))
     jar = tmp_path / "tla2tools.jar"
-    jar.write_bytes(b"")
+    _write_stub_jar(jar)
     monkeypatch.setattr(
         sys,
         "argv",
@@ -1355,7 +1368,7 @@ def _run_main_with_trace(
     trace_dir.mkdir()
     (trace_dir / "runtime-drop.ndjson").write_bytes(trace_bytes)
     jar = tmp_path / "tla2tools.jar"
-    jar.write_bytes(b"")
+    _write_stub_jar(jar)
     monkeypatch.setattr(
         sys,
         "argv",
@@ -1413,7 +1426,7 @@ def test_main_resolves_a_relative_jar_path_for_tlc(
     _write_trace(trace_dir / "runtime-drop.ndjson", _accepted_rows())
     jar = tmp_path / "tools" / "tla2tools.jar"
     jar.parent.mkdir()
-    jar.write_bytes(b"stub")
+    _write_stub_jar(jar)
     seen: list[Path] = []
     monkeypatch.setattr(
         trace_verifier,
@@ -1438,3 +1451,211 @@ def test_main_resolves_a_relative_jar_path_for_tlc(
     assert seen
     assert set(seen) == {jar}
     assert all(path.is_absolute() for path in seen)
+
+
+def _run_main_with_jar(
+    monkeypatch: pytest.MonkeyPatch,
+    jar: Path,
+    *,
+    produce: bool,
+) -> int:
+    argv = ["verify-coordinated-drop-traces.py", "--jar", str(jar)]
+    if not produce:
+        argv.append("--no-produce")
+    monkeypatch.setattr(sys, "argv", argv)
+    return trace_verifier.main()
+
+
+def _reject_unusable_jar(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    jar: Path,
+) -> str:
+    produced: list[Path] = []
+    monkeypatch.setattr(
+        trace_verifier, "produce_runtime_traces", lambda path: produced.append(path)
+    )
+    assert _run_main_with_jar(monkeypatch, jar, produce=True) == 1
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.err
+    assert produced == []
+    return captured.err.strip()
+
+
+def test_main_rejects_an_empty_jar_before_trace_production(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    jar = tmp_path / "empty.jar"
+    jar.write_bytes(b"")
+    assert _reject_unusable_jar(monkeypatch, capsys, jar) == (
+        f"error: empty TLA tools jar at {jar}; "
+        "delete it so verify-tla.sh downloads a fresh copy"
+    )
+
+
+def test_main_rejects_a_non_jar_file_before_trace_production(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    jar = tmp_path / "tla2tools.jar"
+    jar.write_bytes(b"not a zip archive")
+    assert _reject_unusable_jar(monkeypatch, capsys, jar) == (
+        f"error: invalid TLA tools jar at {jar}; "
+        "delete it so verify-tla.sh downloads a fresh copy"
+    )
+
+
+def test_main_rejects_a_truncated_jar_before_trace_production(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    jar = tmp_path / "tla2tools.jar"
+    _write_stub_jar(jar)
+    contents = jar.read_bytes()
+    jar.write_bytes(contents[: len(contents) // 2])
+    assert _reject_unusable_jar(monkeypatch, capsys, jar) == (
+        f"error: invalid TLA tools jar at {jar}; "
+        "delete it so verify-tla.sh downloads a fresh copy"
+    )
+
+
+def test_main_rejects_a_corrupt_jar_before_trace_production(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    jar = tmp_path / "tla2tools.jar"
+    with zipfile.ZipFile(jar, "w", zipfile.ZIP_STORED) as archive:
+        archive.writestr("payload", b"A" * 64)
+    contents = bytearray(jar.read_bytes())
+    payload = contents.find(b"A" * 64)
+    assert payload >= 0
+    contents[payload] ^= 0xFF
+    jar.write_bytes(bytes(contents))
+    assert _reject_unusable_jar(monkeypatch, capsys, jar) == (
+        f"error: corrupt TLA tools jar at {jar}; "
+        "delete it so verify-tla.sh downloads a fresh copy"
+    )
+
+
+def test_main_rejects_a_zip_without_the_tla_tools_entry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    jar = tmp_path / "tla2tools.jar"
+    with zipfile.ZipFile(jar, "w") as archive:
+        archive.writestr("other/payload.txt", "stub")
+    assert _reject_unusable_jar(monkeypatch, capsys, jar) == (
+        f"error: invalid TLA tools jar at {jar}; "
+        "delete it so verify-tla.sh downloads a fresh copy"
+    )
+
+
+def test_main_rejects_a_fake_tla_tools_class(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    jar = tmp_path / "tla2tools.jar"
+    with zipfile.ZipFile(jar, "w") as archive:
+        archive.writestr("META-INF/MANIFEST.MF", "Main-Class: tlc2.TLC\n")
+        archive.writestr("tlc2/TLC.class", "not a class file")
+    assert _reject_unusable_jar(monkeypatch, capsys, jar) == (
+        f"error: invalid TLA tools jar at {jar}; "
+        "delete it so verify-tla.sh downloads a fresh copy"
+    )
+
+
+def test_main_rejects_a_jar_with_the_wrong_main_class(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    jar = tmp_path / "tla2tools.jar"
+    with zipfile.ZipFile(jar, "w") as archive:
+        archive.writestr("META-INF/MANIFEST.MF", "Main-Class: other.Main\n")
+        archive.writestr("tlc2/TLC.class", b"\xca\xfe\xba\xbe")
+    assert _reject_unusable_jar(monkeypatch, capsys, jar) == (
+        f"error: invalid TLA tools jar at {jar}; "
+        "delete it so verify-tla.sh downloads a fresh copy"
+    )
+
+
+def test_main_rejects_a_jar_with_an_oversized_manifest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    jar = tmp_path / "tla2tools.jar"
+    with zipfile.ZipFile(jar, "w") as archive:
+        archive.writestr(
+            "META-INF/MANIFEST.MF",
+            "Main-Class: tlc2.TLC\n" + "x" * (64 * 1024),
+        )
+        archive.writestr("tlc2/TLC.class", b"\xca\xfe\xba\xbe")
+    assert _reject_unusable_jar(monkeypatch, capsys, jar) == (
+        f"error: invalid TLA tools jar at {jar}; "
+        "delete it so verify-tla.sh downloads a fresh copy"
+    )
+
+
+class _RaisingArchive:
+    """A ZIP-like context manager whose entry check raises the given error."""
+
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    def __enter__(self) -> _RaisingArchive:
+        return self
+
+    def __exit__(self, *exc_info: object) -> bool:
+        return False
+
+    def testzip(self) -> str | None:
+        raise self._error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(zlib.error("bad deflate stream"), id="deflate"),
+        pytest.param(lzma.LZMAError("bad lzma stream"), id="lzma"),
+    ],
+)
+def test_main_rejects_a_jar_with_a_corrupt_compressed_stream(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: Exception,
+) -> None:
+    jar = tmp_path / "tla2tools.jar"
+    _write_stub_jar(jar)
+    monkeypatch.setattr(
+        trace_verifier.zipfile, "ZipFile", lambda _path: _RaisingArchive(error)
+    )
+    assert _reject_unusable_jar(monkeypatch, capsys, jar) == (
+        f"error: invalid TLA tools jar at {jar}; "
+        "delete it so verify-tla.sh downloads a fresh copy"
+    )
+
+
+def test_main_reports_an_unreadable_jar_before_trace_production(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    jar = tmp_path / "tla2tools.jar"
+    _write_stub_jar(jar)
+
+    def deny(_path: Path) -> None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(trace_verifier.zipfile, "ZipFile", deny)
+    assert _reject_unusable_jar(monkeypatch, capsys, jar) == (
+        f"error: cannot read TLA tools jar at {jar}; check its permissions"
+    )
