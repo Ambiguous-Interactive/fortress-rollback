@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -20,9 +21,13 @@ spec.loader.exec_module(agent_preflight)
 
 PlannedCheck = agent_preflight.PlannedCheck
 PYTHON_EXECUTABLE = agent_preflight.PYTHON_EXECUTABLE
+PytestEnvironment = agent_preflight.PytestEnvironment
+PytestInterpreter = agent_preflight.PytestInterpreter
 execute_checks = agent_preflight.execute_checks
 normalize_paths = agent_preflight.normalize_paths
 plan_checks = agent_preflight.plan_checks
+resolve_pytest_environment = agent_preflight.resolve_pytest_environment
+venv_python = agent_preflight.venv_python
 
 
 def _ids(checks: list[PlannedCheck]) -> list[str]:
@@ -783,3 +788,452 @@ def test_execute_checks_does_not_cache_failures(
     assert first == 1
     assert second == 1
     assert calls == [("tool", "check"), ("tool", "check")]
+
+
+def _fake_interpreter(
+    executable: str,
+    origin: str,
+    has_pytest: bool,
+    *,
+    version: str | None = None,
+    detail: str | None = None,
+) -> PytestInterpreter:
+    return PytestInterpreter(
+        executable=executable,
+        origin=origin,
+        has_pytest=has_pytest,
+        version=version,
+        detail=detail,
+    )
+
+
+def test_resolve_pytest_environment_prefers_current_interpreter(tmp_path: Path) -> None:
+    calls: list[tuple[str, str]] = []
+
+    def probe(executable: str, origin: str) -> PytestInterpreter:
+        calls.append((executable, origin))
+        return _fake_interpreter(executable, origin, True, version="9.0.3")
+
+    environment = resolve_pytest_environment(
+        tmp_path,
+        current_executable="/usr/bin/python3",
+        environ={"VIRTUAL_ENV": "/opt/venv"},
+        probe=probe,
+    )
+
+    assert environment.selected is not None
+    assert environment.selected.executable == "/usr/bin/python3"
+    assert calls == [("/usr/bin/python3", "current interpreter")]
+    assert environment.describe_selection() == "/usr/bin/python3 (pytest 9.0.3)"
+
+
+def test_resolve_pytest_environment_falls_back_to_virtual_env(tmp_path: Path) -> None:
+    activated_venv = tmp_path / "activated-venv"
+    activated_python = venv_python(activated_venv)
+    activated_python.parent.mkdir(parents=True)
+    activated_python.write_text("", encoding="utf-8")
+    calls: list[str] = []
+
+    def probe(executable: str, origin: str) -> PytestInterpreter:
+        calls.append(executable)
+        if executable == str(activated_python):
+            return _fake_interpreter(executable, origin, True, version="9.0.3")
+        return _fake_interpreter(executable, origin, False, detail="pytest missing")
+
+    environment = resolve_pytest_environment(
+        tmp_path,
+        current_executable="/usr/bin/python3",
+        environ={"VIRTUAL_ENV": str(activated_venv)},
+        probe=probe,
+    )
+
+    assert environment.selected is not None
+    assert environment.selected.executable == str(activated_python)
+    assert calls == ["/usr/bin/python3", str(activated_python)]
+    assert "auto-selected" in environment.describe_selection()
+    assert "/usr/bin/python3 (pytest missing)" in environment.describe_selection()
+
+
+def test_resolve_pytest_environment_falls_back_to_repository_venv(
+    tmp_path: Path,
+) -> None:
+    repository_python = venv_python(tmp_path / ".venv")
+    repository_python.parent.mkdir(parents=True)
+    repository_python.write_text("", encoding="utf-8")
+    probed: list[str] = []
+
+    def probe(executable: str, origin: str) -> PytestInterpreter:
+        probed.append(executable)
+        if executable == str(repository_python):
+            return _fake_interpreter(executable, origin, True, version="9.0.3")
+        return _fake_interpreter(executable, origin, False, detail="pytest missing")
+
+    environment = resolve_pytest_environment(
+        tmp_path,
+        current_executable="/usr/bin/python3",
+        environ={},
+        probe=probe,
+    )
+
+    assert environment.selected is not None
+    assert environment.selected.executable == str(repository_python)
+    assert probed == ["/usr/bin/python3", str(repository_python)]
+
+
+def test_resolve_pytest_environment_reports_missing_pytest_once(
+    tmp_path: Path,
+) -> None:
+    repository_python = venv_python(tmp_path / ".venv")
+    repository_python.parent.mkdir(parents=True)
+    repository_python.write_text("", encoding="utf-8")
+
+    def probe(executable: str, origin: str) -> PytestInterpreter:
+        return _fake_interpreter(executable, origin, False, detail="pytest missing")
+
+    environment = resolve_pytest_environment(
+        tmp_path,
+        current_executable="/usr/bin/python3",
+        environ={},
+        probe=probe,
+    )
+
+    assert environment.selected is None
+    assert environment.available is False
+    assert environment.describe_selection().startswith("no interpreter with pytest and PyYAML")
+    missing = environment.describe_missing()
+    assert "/usr/bin/python3" in missing
+    assert str(repository_python) in missing
+    assert "pytest missing" in missing
+
+
+def test_resolve_pytest_environment_skips_missing_venv_without_probing(
+    tmp_path: Path,
+) -> None:
+    probed: list[str] = []
+
+    def probe(executable: str, origin: str) -> PytestInterpreter:
+        probed.append(executable)
+        return _fake_interpreter(executable, origin, False, detail="pytest missing")
+
+    environment = resolve_pytest_environment(
+        tmp_path,
+        current_executable="/usr/bin/python3",
+        environ={},
+        probe=probe,
+    )
+
+    assert probed == ["/usr/bin/python3"]
+    assert str(venv_python(tmp_path / ".venv")) in environment.describe_missing()
+    assert "not found" in environment.describe_missing()
+
+
+def test_plan_checks_uses_selected_pytest_interpreter() -> None:
+    environment = PytestEnvironment(
+        (
+            _fake_interpreter(
+                "/opt/venv/bin/python",
+                "repository .venv",
+                True,
+                version="9.0.3",
+            ),
+        )
+    )
+
+    checks = plan_checks(
+        {"scripts/release/release_state.py"},
+        pytest_environment=environment,
+    )
+    release_check = next(
+        check for check in checks if check.check_id == "release-automation-tests"
+    )
+
+    assert release_check.command[:4] == [
+        "/opt/venv/bin/python",
+        "-m",
+        "pytest",
+        "scripts/tests/test_workspace_locks.py",
+    ]
+
+
+def test_plan_checks_fails_closed_once_when_no_interpreter_has_pytest() -> None:
+    environment = PytestEnvironment(
+        (
+            _fake_interpreter(
+                "/usr/bin/python3",
+                "current interpreter",
+                False,
+                detail="pytest missing",
+            ),
+        )
+    )
+
+    checks = plan_checks(
+        {
+            "scripts/release/release_state.py",
+            ".github/workflows/ci-rust.yml",
+            "AGENTS.md",
+        },
+        pytest_environment=environment,
+    )
+    check_ids = _ids(checks)
+
+    assert check_ids.count("python-test-environment") == 1
+    for suppressed in (
+        "release-automation-tests",
+        "ci-toolchain-contract",
+        "vscode-github-credential",
+    ):
+        assert suppressed not in check_ids
+
+    environment_check = next(
+        check for check in checks if check.check_id == "python-test-environment"
+    )
+    assert "sys.exit(1)" in " ".join(environment_check.command)
+    assert environment_check.fix_hint is not None
+    assert "/usr/bin/python3 (current interpreter; pytest missing)" in (
+        environment_check.fix_hint
+    )
+    assert ".venv" in environment_check.fix_hint
+    assert "pyyaml" in environment_check.fix_hint
+    assert "--break-system-packages" in environment_check.fix_hint
+
+
+def test_plan_checks_does_not_probe_for_non_pytest_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_resolution() -> PytestEnvironment:
+        raise AssertionError("preflight must not resolve pytest for a docs-only change")
+
+    monkeypatch.setattr(agent_preflight, "get_pytest_environment", fail_resolution)
+
+    checks = plan_checks({"README.md"})
+
+    assert "python-test-environment" not in _ids(checks)
+    assert all("pytest" not in check.command for check in checks)
+
+
+def test_main_prints_selected_pytest_interpreter(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    environment = PytestEnvironment(
+        (
+            _fake_interpreter(
+                "/usr/bin/python3",
+                "current interpreter",
+                True,
+                version="9.0.3",
+            ),
+        )
+    )
+    toy_check = PlannedCheck(
+        check_id="toy",
+        description="toy check",
+        command=["python3", "-m", "pytest", "--version"],
+    )
+    monkeypatch.setattr(agent_preflight, "get_pytest_environment", lambda: environment)
+    monkeypatch.setattr(agent_preflight, "plan_checks", lambda *_a, **_k: [toy_check])
+    monkeypatch.setattr(agent_preflight, "execute_checks", lambda *_a, **_k: 0)
+
+    code = agent_preflight.main(["--files", "README.md", "--no-cache"])
+
+    assert code == 0
+    assert "Python: /usr/bin/python3 (pytest 9.0.3)" in capsys.readouterr().out
+
+
+def test_probe_pytest_reports_the_current_interpreter_version() -> None:
+    interpreter = agent_preflight.probe_pytest(sys.executable, "current interpreter")
+
+    assert interpreter.has_pytest is True
+    assert interpreter.version
+
+
+def test_probe_pytest_reports_a_missing_executable_without_raising(
+    tmp_path: Path,
+) -> None:
+    interpreter = agent_preflight.probe_pytest(
+        str(tmp_path / "missing-python"), "test"
+    )
+
+    assert interpreter.has_pytest is False
+    assert interpreter.detail is not None
+    assert "cannot run" in interpreter.detail
+
+
+def test_execute_checks_prints_the_python_environment_remedy(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    check = PlannedCheck(
+        check_id="python-test-environment",
+        description="run pytest-backed checks with an interpreter that can import pytest and PyYAML",
+        command=[PYTHON_EXECUTABLE, "-m", "pytest", "--version"],
+        fix_hint=(
+            "No interpreter with pytest and PyYAML was found. Checked: /usr/bin/python3 (pytest missing)."
+        ),
+    )
+
+    def fake_run(_repo_root: Path, _command: list[str]) -> tuple[int, str]:
+        return 1, ""
+
+    monkeypatch.setattr(agent_preflight, "run_check_command_captured", fake_run)
+
+    code = execute_checks(Path("/repo"), [check], auto_fix=False, cache_dir=None)
+
+    assert code == 1
+    captured = capsys.readouterr()
+    assert captured.err.count("[FAIL] python-test-environment") == 1
+    assert "manual-fix: No interpreter with pytest and PyYAML was found." in captured.err
+
+
+def test_main_json_includes_the_selected_pytest_interpreter(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    environment = PytestEnvironment(
+        (
+            _fake_interpreter(
+                "/usr/bin/python3",
+                "current interpreter",
+                False,
+                detail="pytest missing",
+            ),
+            _fake_interpreter(
+                "/opt/venv/bin/python",
+                "repository .venv",
+                True,
+                version="9.0.3",
+            ),
+        )
+    )
+    toy_check = PlannedCheck(
+        check_id="toy",
+        description="toy check",
+        command=["python3", "-m", "pytest", "--version"],
+    )
+    monkeypatch.setattr(agent_preflight, "get_pytest_environment", lambda: environment)
+    monkeypatch.setattr(agent_preflight, "plan_checks", lambda *_a, **_k: [toy_check])
+    monkeypatch.setattr(agent_preflight, "execute_checks", lambda *_a, **_k: 0)
+
+    code = agent_preflight.main(["--files", "README.md", "--no-cache", "--json"])
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "Python:" not in captured.out
+    payload = json.loads(captured.out.strip().splitlines()[-1])
+    assert payload["pytest"] == {
+        "executable": "/opt/venv/bin/python",
+        "origin": "repository .venv",
+        "version": "9.0.3",
+        "selection": (
+            "/opt/venv/bin/python (repository .venv; pytest 9.0.3) "
+            "[auto-selected; /usr/bin/python3 (pytest missing)]"
+        ),
+    }
+
+
+def test_plan_checks_keeps_launching_interpreter_for_non_pytest_checks() -> None:
+    environment = PytestEnvironment(
+        (
+            _fake_interpreter(
+                "/opt/venv/bin/python",
+                "repository .venv",
+                True,
+                version="9.0.3",
+            ),
+        )
+    )
+
+    checks = plan_checks({"README.md"}, pytest_environment=environment)
+
+    assert checks
+    assert all(check.command[0] != "/opt/venv/bin/python" for check in checks)
+
+
+def test_probe_pytest_reports_a_nonzero_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(agent_preflight, "PYTEST_PROBE_COMMAND", "raise SystemExit(2)")
+
+    interpreter = agent_preflight.probe_pytest(sys.executable, "test")
+
+    assert interpreter.has_pytest is False
+    assert interpreter.detail == "pytest probe exited 2"
+
+
+def test_probe_pytest_reports_a_missing_pytest_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        agent_preflight,
+        "PYTEST_PROBE_COMMAND",
+        "raise ModuleNotFoundError(\"No module named 'pytest'\")",
+    )
+
+    interpreter = agent_preflight.probe_pytest(sys.executable, "test")
+
+    assert interpreter.has_pytest is False
+    assert interpreter.detail == "pytest missing"
+
+
+def test_probe_pytest_reports_a_missing_pyyaml(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        agent_preflight,
+        "PYTEST_PROBE_COMMAND",
+        "raise ModuleNotFoundError(\"No module named 'yaml'\")",
+    )
+
+    interpreter = agent_preflight.probe_pytest(sys.executable, "test")
+
+    assert interpreter.has_pytest is False
+    assert interpreter.detail == "PyYAML missing"
+
+
+def test_main_reports_the_failed_pytest_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    environment = PytestEnvironment(
+        (
+            _fake_interpreter(
+                "/usr/bin/python3",
+                "current interpreter",
+                False,
+                detail="pytest missing",
+            ),
+        )
+    )
+    environment_check = PlannedCheck(
+        check_id="python-test-environment",
+        description="run pytest-backed checks with an interpreter that can import pytest and PyYAML",
+        command=[
+            PYTHON_EXECUTABLE,
+            "-c",
+            "import sys; print('no interpreter with pytest and PyYAML'); sys.exit(1)",
+        ],
+        fix_hint="No interpreter with pytest and PyYAML was found.",
+    )
+    monkeypatch.setattr(agent_preflight, "get_pytest_environment", lambda: environment)
+    monkeypatch.setattr(
+        agent_preflight, "plan_checks", lambda *_a, **_k: [environment_check]
+    )
+    monkeypatch.setattr(agent_preflight, "execute_checks", lambda *_a, **_k: 1)
+
+    code = agent_preflight.main(["--files", "README.md", "--no-cache", "--json"])
+
+    captured = capsys.readouterr()
+    assert code == 1
+    payload = json.loads(captured.out.strip().splitlines()[-1])
+    assert payload["pytest"] is not None
+    assert payload["pytest"]["executable"] is None
+    assert payload["pytest"]["selection"].startswith(
+        "no interpreter with pytest and PyYAML"
+    )
+
+    human_code = agent_preflight.main(["--files", "README.md", "--no-cache"])
+
+    human = capsys.readouterr()
+    assert human_code == 1
+    assert "Python: no interpreter with pytest and PyYAML" in human.out

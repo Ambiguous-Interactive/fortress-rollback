@@ -147,7 +147,12 @@ for the normal queue:
 3. Run the full local tier before merge: `cargo fmt --all -- --check`, `cargo tfull`,
    `cargo test --doc`, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --features
    hot-join,tokio,json,sync-send --document-private-items`, and
-   `python3 scripts/ci/agent-preflight.py --full --auto-fix`. If the change is
+   `python3 scripts/ci/agent-preflight.py --full --auto-fix`. The devcontainer image installs pytest and
+   PyYAML for the system interpreter, so the documented command runs there. In another environment,
+   when a pytest-backed check is planned, the preflight prints the `Python:` interpreter it uses,
+   falls back to an activated `VIRTUAL_ENV` or the repository `.venv` only to an interpreter that can
+   import pytest and PyYAML, and a missing-dependency setup fails once with a
+   `python-test-environment` message. If the change is
    portability-sensitive, also run the two `wasm32-unknown-unknown` checks from the
    review-readiness skill; if it touches proofs or protocol invariants, run the deep lane.
 4. Get one reviewer other than the implementer. A fast-tier self-review is not sufficient.

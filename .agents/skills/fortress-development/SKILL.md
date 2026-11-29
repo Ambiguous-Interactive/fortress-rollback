@@ -276,7 +276,7 @@ oracle. Generator fixes made on release branches must also land on `main`.
 - **After workflow changes:** `actionlint` (no exceptions)
 - **After doc changes:** `cargo doc --no-deps`
 - **After markdown changes:** `npx markdownlint 'file.md' --config .markdownlint.json --fix`
-- **Before finalizing agent work:** `python3 scripts/ci/agent-preflight.py --auto-fix` (changed-file-aware early checks; if output includes `Falling back to --all checks.`, resolve git-state issues and rerun)
+- **Before finalizing agent work:** `python3 scripts/ci/agent-preflight.py --auto-fix` (changed-file-aware early checks; if output includes `Falling back to --all checks.`, resolve git-state issues and rerun). When a pytest-backed check is planned, the devcontainer image's system interpreter already has pytest and PyYAML; if it cannot import them, the preflight falls back to an activated `VIRTUAL_ENV` or the repository `.venv`, prints the `Python:` selection, and fails once with one actionable `python-test-environment` message when neither candidate has both. Runs with no pytest-backed checks do not probe.
 - **After shell-script changes:** `bash scripts/ci/check-shell-portability.sh`
 - **Hook policy:** `pre-commit`/`pre-push` target <10s; slow full-repo checks belong in manual hooks, agent preflight, or CI.
 - **After Agent Skills changes:** Run `python scripts/hooks/validate-agent-skills.py`; every `SKILL.md` must stay within the 500-line open-format recommendation
