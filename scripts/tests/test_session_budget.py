@@ -28,6 +28,13 @@ spec.loader.exec_module(session_budget)
 
 START = datetime(2026, 11, 23, 12, 0, tzinfo=timezone.utc)
 
+# Production always opens the lock owner with 0o600. The `os.open` fakes below
+# default to the same non-world-writable mode; their only two-argument call
+# opens an existing directory, where the mode argument is ignored. Keeping the
+# fallback at the stdlib 0o777 makes CodeQL's overly-permissive-file query model
+# the forwarding call as creating a world-writable file.
+OPEN_FALLBACK_MODE = 0o600
+
 
 def test_start_writes_state_and_expiry(tmp_path: Path) -> None:
     path = tmp_path / "budget.json"
@@ -279,7 +286,7 @@ def test_lock_retries_when_a_reaper_moves_the_directory_before_owner_publication
     def reaping_open(
         target: str | os.PathLike[str],
         flags: int,
-        mode: int = 0o777,
+        mode: int = OPEN_FALLBACK_MODE,
         *,
         dir_fd: int | None = None,
     ) -> int:
@@ -317,7 +324,7 @@ def test_lock_owner_publication_retry_is_deadline_bounded(
     def always_reaped_open(
         target: str | os.PathLike[str],
         flags: int,
-        mode: int = 0o777,
+        mode: int = OPEN_FALLBACK_MODE,
         *,
         dir_fd: int | None = None,
     ) -> int:
@@ -358,7 +365,7 @@ def test_lock_does_not_steal_a_competing_owner_after_a_reap(
     def competing_open(
         target: str | os.PathLike[str],
         flags: int,
-        mode: int = 0o777,
+        mode: int = OPEN_FALLBACK_MODE,
         *,
         dir_fd: int | None = None,
     ) -> int:
@@ -550,7 +557,7 @@ def test_lock_owner_open_failure_is_a_budget_error_and_retires_the_lock(
     def failing_open(
         target: str | os.PathLike[str],
         flags: int,
-        mode: int = 0o777,
+        mode: int = OPEN_FALLBACK_MODE,
         *,
         dir_fd: int | None = None,
     ) -> int:
@@ -872,7 +879,7 @@ def test_lock_owner_open_failure_leaves_a_replacement_lock(
     def reaping_open(
         target: str | os.PathLike[str],
         flags: int,
-        mode: int = 0o777,
+        mode: int = OPEN_FALLBACK_MODE,
         *,
         dir_fd: int | None = None,
     ) -> int:
