@@ -36,13 +36,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 TLA_DIR="$PROJECT_ROOT/specs/tla"
 TOOLS_DIR="$PROJECT_ROOT/.tla-tools"
-MANAGED_TLA_TOOLS_JAR="$TOOLS_DIR/tla2tools.jar"
-TLA_TOOLS_JAR="${TLA_TOOLS_JAR:-$MANAGED_TLA_TOOLS_JAR}"
-if [[ "$TLA_TOOLS_JAR" == "$MANAGED_TLA_TOOLS_JAR" ]]; then
-    TLA_TOOLS_JAR_OVERRIDE=false
-else
-    TLA_TOOLS_JAR_OVERRIDE=true
-fi
+TLA_TOOLS_JAR="${TLA_TOOLS_JAR:-$TOOLS_DIR/tla2tools.jar}"
 TLA_TOOLS_VERSION_FILE="${TLA_TOOLS_VERSION_FILE:-$PROJECT_ROOT/.tla-tools-version}"
 TLA_TOOLS_DIGEST_FILE="${TLA_TOOLS_DIGEST_FILE:-$PROJECT_ROOT/.tla-tools-digest}"
 if [[ -z "${TLA_TOOLS_VERSION:-}" ]]; then
@@ -175,21 +169,15 @@ check_java() {
 }
 
 download_tla_tools() {
-    # The downloader owns the cache sentinel and the pinned digest check. An
-    # explicit TLA_TOOLS_JAR is caller-managed, so it keeps working unchanged.
-    local -a fetch_cmd=(
-        "$SCRIPT_DIR/fetch-tla-tools.sh"
-        --jar "$TLA_TOOLS_JAR"
-        --tools-dir "$TOOLS_DIR"
-        --version-file "$TLA_TOOLS_VERSION_FILE"
-        --digest-file "$TLA_TOOLS_DIGEST_FILE"
-        --version "$TLA_TOOLS_VERSION"
+    # The fetch helper owns cache/sentinel handling, the pinned digest check,
+    # and the caller-managed override exemption.
+    "$SCRIPT_DIR/fetch-tla-tools.sh" \
+        --jar "$TLA_TOOLS_JAR" \
+        --tools-dir "$TOOLS_DIR" \
+        --version-file "$TLA_TOOLS_VERSION_FILE" \
+        --digest-file "$TLA_TOOLS_DIGEST_FILE" \
+        --version "$TLA_TOOLS_VERSION" \
         --url "$TLA_TOOLS_URL"
-    )
-    if [[ "$TLA_TOOLS_JAR_OVERRIDE" == "true" ]]; then
-        fetch_cmd+=(--skip-digest)
-    fi
-    "${fetch_cmd[@]}"
 }
 
 verify_spec() {

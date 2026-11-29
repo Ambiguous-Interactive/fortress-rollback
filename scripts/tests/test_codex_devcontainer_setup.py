@@ -95,6 +95,44 @@ def _write_sudo_stub(tmp_path: Path) -> Path:
     return sudo_path
 
 
+def _tla_setup_workspace(tmp_path: Path) -> tuple[Path, Path, str, dict[str, str]]:
+    """Build a project, upstream fixture, and fake curl for setup-tla-tools."""
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".tla-tools-version").write_text("9.9.9\n", encoding="utf-8")
+    fixture = tmp_path / "upstream.jar"
+    fixture.write_bytes(b"pinned jar fixture")
+    digest = hashlib.sha256(fixture.read_bytes()).hexdigest()
+    (project / ".tla-tools-digest").write_text(digest + "\n", encoding="utf-8")
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    curl = bin_dir / "curl"
+    curl.write_text(
+        "#!/bin/bash\n"
+        "out=''\n"
+        'while [ "$#" -gt 0 ]; do\n'
+        '  case "$1" in\n'
+        '    -o) out="$2"; shift 2 ;;\n'
+        '    *) shift ;;\n'
+        '  esac\n'
+        "done\n"
+        'cp "$FETCH_FIXTURE" "$out"\n'
+        'printf "%s\\n" "$out" >> "$FETCH_CALLS"\n',
+        encoding="utf-8",
+    )
+    curl.chmod(0o755)
+    env = os.environ.copy()
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+    env["FETCH_FIXTURE"] = str(fixture)
+    env["FETCH_CALLS"] = str(tmp_path / "curl-calls.txt")
+    env["TLA_TOOLS_IMAGE_TOOLS_DIR"] = str(tmp_path / "absent-image")
+    env.pop("TLA_TOOLS_VERSION", None)
+    env.pop("TLA_TOOLS_DIGEST", None)
+    env.pop("TLA_TOOLS_JAR", None)
+    return project, fixture, digest, env
+
+
 class TestCodexDevcontainerConfiguration:
     """Checks that devcontainer wiring remains stable over time."""
 
@@ -284,36 +322,8 @@ class TestCodexDevcontainerConfiguration:
 
     def test_setup_tla_tools_verifies_a_downloaded_jar(self, tmp_path: Path) -> None:
         """Setup downloads must fail closed on a mismatch and pass on a match."""
-        project = tmp_path / "project"
-        project.mkdir()
-        (project / ".tla-tools-version").write_text("9.9.9\n", encoding="utf-8")
-        fixture = tmp_path / "upstream.jar"
-        fixture.write_bytes(b"pinned jar fixture")
-        digest = hashlib.sha256(fixture.read_bytes()).hexdigest()
+        project, fixture, digest, env = _tla_setup_workspace(tmp_path)
         digest_file = project / ".tla-tools-digest"
-        bin_dir = tmp_path / "bin"
-        bin_dir.mkdir()
-        curl = bin_dir / "curl"
-        curl.write_text(
-            "#!/bin/bash\n"
-            "out=''\n"
-            'while [ "$#" -gt 0 ]; do\n'
-            '  case "$1" in\n'
-            '    -o) out="$2"; shift 2 ;;\n'
-            '    *) shift ;;\n'
-            '  esac\n'
-            "done\n"
-            'cp "$FETCH_FIXTURE" "$out"\n',
-            encoding="utf-8",
-        )
-        curl.chmod(0o755)
-        env = os.environ.copy()
-        env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
-        env["FETCH_FIXTURE"] = str(fixture)
-        env["TLA_TOOLS_IMAGE_TOOLS_DIR"] = str(tmp_path / "absent-image")
-        env.pop("TLA_TOOLS_VERSION", None)
-        env.pop("TLA_TOOLS_DIGEST", None)
-        env.pop("TLA_TOOLS_JAR", None)
 
         digest_file.write_text("0" * 64 + "\n", encoding="utf-8")
         rejected = subprocess.run(
@@ -341,6 +351,71 @@ class TestCodexDevcontainerConfiguration:
         assert (project / ".tla-tools" / ".version").read_text(
             encoding="utf-8"
         ).split() == ["9.9.9", digest]
+
+    def test_setup_tla_tools_requires_a_sentinel_match_to_reuse(self, tmp_path: Path) -> None:
+        """A version-only change must not reuse a jar under the old sentinel."""
+        project, fixture, digest, env = _tla_setup_workspace(tmp_path)
+        tools = project / ".tla-tools"
+        tools.mkdir()
+        (tools / "tla2tools.jar").write_bytes(fixture.read_bytes())
+        (tools / ".version").write_text(f"9.9.8 {digest}\n", encoding="utf-8")
+
+        result = subprocess.run(
+            ["bash", str(SETUP_TLA_TOOLS), str(project)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert Path(env["FETCH_CALLS"]).exists()
+        assert (tools / ".version").read_text(encoding="utf-8").split() == [
+            "9.9.9",
+            digest,
+        ]
+
+    def test_setup_tla_tools_leaves_a_custom_override_untouched(
+        self, tmp_path: Path
+    ) -> None:
+        """A caller-managed path is not verified, removed, or replaced."""
+        project, _, _, env = _tla_setup_workspace(tmp_path)
+        custom = tmp_path / "custom.jar"
+        custom.write_bytes(b"caller-managed bytes")
+        env["TLA_TOOLS_JAR"] = str(custom)
+        (project / ".tla-tools-digest").write_text("0" * 64 + "\n", encoding="utf-8")
+
+        result = subprocess.run(
+            ["bash", str(SETUP_TLA_TOOLS), str(project)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert custom.read_bytes() == b"caller-managed bytes"
+        assert not (project / ".tla-tools").exists()
+        assert not Path(env["FETCH_CALLS"]).exists()
+
+    def test_setup_tla_tools_refuses_a_missing_custom_override(
+        self, tmp_path: Path
+    ) -> None:
+        """A missing caller-managed path must not receive an unverified jar."""
+        project, _, _, env = _tla_setup_workspace(tmp_path)
+        env["TLA_TOOLS_JAR"] = str(tmp_path / "missing.jar")
+
+        result = subprocess.run(
+            ["bash", str(SETUP_TLA_TOOLS), str(project)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        assert result.returncode == 1
+        assert "caller-managed" in result.stderr
+        assert not (tmp_path / "missing.jar").exists()
 
     def test_agent_guidance_makes_gh_an_absolute_fallback(self) -> None:
         """Every agent entrypoint must prefer VS Code connectors and Git."""

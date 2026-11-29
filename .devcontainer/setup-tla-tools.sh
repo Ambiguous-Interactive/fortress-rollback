@@ -1,6 +1,8 @@
 #!/bin/bash
 # Sync the workspace-local TLA+ tools jar with the repository-pinned version
-# and SHA-256 digest. Every copied or downloaded jar is verified before use.
+# and SHA-256 digest. Every copied or downloaded managed jar is verified before
+# use. A `TLA_TOOLS_JAR` that resolves to a different path is caller-managed:
+# the hook leaves an existing file alone and refuses to create a missing one.
 
 set -euo pipefail
 
@@ -15,6 +17,41 @@ fail() {
     echo "error: $*" >&2
     exit 1
 }
+
+normalize_path() {
+    local path="$1"
+    if [[ "$path" != /* ]]; then
+        path="$(pwd -P)/${path}"
+    fi
+    local -a parts stack=()
+    IFS='/' read -r -a parts <<< "$path"
+    local part
+    for part in "${parts[@]}"; do
+        case "$part" in
+            '' | .) ;;
+            ..)
+                if [[ ${#stack[@]} -gt 0 ]]; then
+                    unset 'stack[${#stack[@]}-1]'
+                fi
+                ;;
+            *) stack+=("$part") ;;
+        esac
+    done
+    local result="/"
+    if [[ ${#stack[@]} -gt 0 ]]; then
+        result="/$(IFS='/'; printf '%s' "${stack[*]}")"
+    fi
+    printf '%s' "$result"
+}
+
+managed_jar="${TOOLS_DIR}/tla2tools.jar"
+if [[ "$(normalize_path "$TLA_TOOLS_JAR")" != "$(normalize_path "$managed_jar")" ]]; then
+    if [[ -s "$TLA_TOOLS_JAR" ]]; then
+        echo "TLA+ tools jar at ${TLA_TOOLS_JAR} is caller-managed; leaving it unchanged."
+        exit 0
+    fi
+    fail "TLA_TOOLS_JAR points to a missing caller-managed jar: ${TLA_TOOLS_JAR}"
+fi
 
 sha256_of() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -60,14 +97,16 @@ digest_matches() {
 mkdir -p "${TOOLS_DIR}"
 workspace_version_file="${TOOLS_DIR}/.version"
 
-if [ -s "${TLA_TOOLS_JAR}" ]; then
-    if digest_matches "${TLA_TOOLS_JAR}"; then
-        printf '%s\n' "${sentinel}" > "${workspace_version_file}"
-        echo "TLA+ tools v${TLA_TOOLS_VERSION} already present (digest verified)."
+if [ -s "${TLA_TOOLS_JAR}" ] && [ -f "${workspace_version_file}" ]; then
+    cached_sentinel="$(tr -s '[:space:]' ' ' < "${workspace_version_file}")"
+    cached_sentinel="${cached_sentinel# }"
+    cached_sentinel="${cached_sentinel% }"
+    if [ "${cached_sentinel}" = "${sentinel}" ] && digest_matches "${TLA_TOOLS_JAR}"; then
+        echo "TLA+ tools v${TLA_TOOLS_VERSION} already present (version and digest verified)."
         exit 0
     fi
-    rm -f "${TLA_TOOLS_JAR}" "${workspace_version_file}"
 fi
+rm -f "${TLA_TOOLS_JAR}" "${workspace_version_file}"
 
 image_jar="${IMAGE_TOOLS_DIR}/tla2tools.jar"
 image_version_file="${IMAGE_TOOLS_DIR}/.version"

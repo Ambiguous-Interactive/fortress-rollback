@@ -11,14 +11,17 @@
 #   ./scripts/verification/fetch-tla-tools.sh --jar /tmp/tla2tools.jar
 #
 # Options:
-#   --jar PATH            Jar path (default: <project>/.tla-tools/tla2tools.jar)
+#   --jar PATH            Jar path (default: <project>/.tla-tools/tla2tools.jar).
+#                         A path outside the managed cache is caller-managed:
+#                         an existing jar is left untouched and a missing one is
+#                         downloaded without the managed digest check.
 #   --tools-dir PATH      Managed cache directory holding the .version sentinel
 #   --version-file PATH   Pinned version file (default: <project>/.tla-tools-version)
 #   --digest-file PATH    Pinned digest file (default: <project>/.tla-tools-digest)
 #   --version VERSION     Override the version file
 #   --url URL             Override the release download URL
-#   --skip-digest         Use the jar as-is (caller-managed override) without a
-#                         digest check; downloads only when the jar is missing
+#   --skip-digest         Treat the jar as caller-managed even at the managed
+#                         path; downloads only when the jar is missing
 #
 # Environment equivalents: TLA_TOOLS_JAR, TLA_TOOLS_TOOLS_DIR,
 # TLA_TOOLS_VERSION_FILE, TLA_TOOLS_DIGEST_FILE, TLA_TOOLS_VERSION,
@@ -43,6 +46,32 @@ SKIP_DIGEST="${TLA_TOOLS_SKIP_DIGEST:-0}"
 fail() {
     echo "error: $*" >&2
     exit 1
+}
+
+normalize_path() {
+    local path="$1"
+    if [[ "$path" != /* ]]; then
+        path="$(pwd -P)/${path}"
+    fi
+    local -a parts stack=()
+    IFS='/' read -r -a parts <<< "$path"
+    local part
+    for part in "${parts[@]}"; do
+        case "$part" in
+            '' | .) ;;
+            ..)
+                if [[ ${#stack[@]} -gt 0 ]]; then
+                    unset 'stack[${#stack[@]}-1]'
+                fi
+                ;;
+            *) stack+=("$part") ;;
+        esac
+    done
+    local result="/"
+    if [[ ${#stack[@]} -gt 0 ]]; then
+        result="/$(IFS='/'; printf '%s' "${stack[*]}")"
+    fi
+    printf '%s' "$result"
 }
 
 usage() {
@@ -88,6 +117,15 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+# A jar outside the managed cache is caller-managed; never overwrite it and
+# never apply the managed digest to it. Relative spellings of the managed path
+# are normalized so `TLA_TOOLS_JAR=.tla-tools/tla2tools.jar` still verifies.
+managed_jar="$TOOLS_DIR/tla2tools.jar"
+if [[ "$SKIP_DIGEST" != "1" ]] \
+    && [[ "$(normalize_path "$JAR")" != "$(normalize_path "$managed_jar")" ]]; then
+    SKIP_DIGEST=1
+fi
 
 if [[ -z "$VERSION" ]]; then
     if [[ ! -f "$VERSION_FILE" ]]; then

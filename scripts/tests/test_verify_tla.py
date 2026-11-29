@@ -237,6 +237,37 @@ def test_skip_digest_uses_an_existing_custom_jar_without_touching_it(
     assert not Path(env["FETCH_CALLS"]).exists()
 
 
+def test_a_jar_outside_the_managed_cache_is_caller_managed(tmp_path: Path) -> None:
+    """A different --jar path bypasses the managed digest without a flag."""
+    tools_dir, fixture, version_file, digest_file, _, env = _fetch_workspace(tmp_path)
+    digest_file.write_text("0" * 64 + "\n", encoding="utf-8")
+    custom = tmp_path / "custom.jar"
+    custom.write_bytes(fixture.read_bytes())
+
+    result = subprocess.run(
+        [
+            "bash",
+            str(FETCH),
+            "--jar",
+            str(custom),
+            "--tools-dir",
+            str(tools_dir),
+            "--version-file",
+            str(version_file),
+            "--digest-file",
+            str(digest_file),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert custom.read_bytes() == fixture.read_bytes()
+    assert not Path(env["FETCH_CALLS"]).exists()
+
+
 def _verify_tla_workspace(
     tmp_path: Path,
 ) -> tuple[Path, Path, Path, dict[str, str]]:
@@ -337,6 +368,28 @@ def test_naming_the_managed_jar_explicitly_still_verifies_the_digest(
 
     result = subprocess.run(
         ["bash", str(script), "--quick", "InputQueue"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 1
+    assert "digest mismatch" in result.stderr
+    assert not java_calls.exists()
+
+
+def test_relative_managed_jar_path_still_verifies_the_digest(
+    tmp_path: Path,
+) -> None:
+    """A relative spelling of the managed path is not a custom override."""
+    script, _, java_calls, env = _verify_tla_workspace(tmp_path)
+    (tmp_path / ".tla-tools-digest").write_text("0" * 64 + "\n", encoding="utf-8")
+    env["TLA_TOOLS_JAR"] = ".tla-tools/tla2tools.jar"
+
+    result = subprocess.run(
+        ["bash", str(script), "--quick", "InputQueue"],
+        cwd=tmp_path,
         env=env,
         capture_output=True,
         text=True,
