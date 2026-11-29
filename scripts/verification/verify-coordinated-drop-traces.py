@@ -1023,15 +1023,22 @@ def produce_runtime_traces(output_dir: Path) -> None:
 
 
 def manifest_main_class(manifest: str) -> str | None:
-    """Return the manifest's Main-Class value, if it declares one."""
-    return next(
-        (
-            line.split(":", 1)[1].strip()
-            for line in manifest.splitlines()
-            if line.lower().startswith("main-class:")
-        ),
-        None,
-    )
+    """Return the manifest's Main-Class value, including wrapped continuations.
+
+    The JAR manifest format wraps long values at 72 bytes with continuation
+    lines that start with a single space; the space is not part of the value.
+    """
+    lines = manifest.splitlines()
+    for index, line in enumerate(lines):
+        if not line.lower().startswith("main-class:"):
+            continue
+        value = line.split(":", 1)[1]
+        for continuation in lines[index + 1 :]:
+            if not continuation.startswith(" "):
+                break
+            value += continuation[1:]
+        return value.strip()
+    return None
 
 
 def jar_problem(jar: Path) -> str | None:

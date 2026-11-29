@@ -1598,6 +1598,25 @@ def test_jar_guard_accepts_a_relocated_manifest_main_class(tmp_path: Path) -> No
     assert trace_verifier.jar_problem(jar) is None
 
 
+def test_jar_guard_accepts_a_wrapped_manifest_main_class(tmp_path: Path) -> None:
+    """Java wraps long manifest values at 72 bytes with a leading-space line."""
+    main_class = "tlc2." + "RelocatedComponent" * 4 + ".TLC"
+    raw = f"Main-Class: {main_class}"
+    assert len(main_class) > 72
+    wrapped = raw[:70] + "\n " + raw[70:] + "\n"
+    jar = tmp_path / "tla2tools.jar"
+    with zipfile.ZipFile(jar, "w") as archive:
+        archive.writestr(
+            "META-INF/MANIFEST.MF",
+            "Manifest-Version: 1.0\n" + wrapped,
+        )
+        archive.writestr(
+            main_class.replace(".", "/") + ".class",
+            b"\xca\xfe\xba\xbe",
+        )
+    assert trace_verifier.jar_problem(jar) is None
+
+
 @pytest.mark.parametrize(
     "main_class",
     [
