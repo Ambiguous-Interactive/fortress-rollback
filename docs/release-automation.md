@@ -40,7 +40,7 @@ labels or a previous workflow run's memory.
 | --- | --- | --- |
 | `RELEASE_AUTOMATION_MODE` repository variable | `shadow` (default), `prepare`, `full` | Scheduled runs validate only, open a PR only, or merge and publish |
 | `RELEASE_AUTOMATION_ENABLED` repository variable | `true` (default), `false` | Stops the conductor before any write |
-| `RELEASE_APP_LOGIN` repository variable | e.g. `fortress-release[bot]` | Optional release PR author check |
+| `RELEASE_APP_LOGIN` repository variable | e.g. `fortress-release[bot]` | Required for `full`; verifies the release PR author |
 | `workflow_dispatch` `mode` | `shadow`, `prepare`, `full` | Manual override for one run |
 | `workflow_dispatch` `bump` | `auto`, `refresh`, `patch`, `minor`, `major` | Manual bump override |
 | `workflow_dispatch` `dry_run` | boolean | Force preparation dry run |

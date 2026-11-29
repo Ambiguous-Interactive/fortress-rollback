@@ -585,6 +585,8 @@ def test_release_tags_ruleset_protects_immutable_tags() -> None:
     assert document["conditions"]["ref_name"]["include"] == ["refs/tags/v*"]
     assert {rule["type"] for rule in document["rules"]} >= {
         "deletion",
-        "non_fast_forward",
         "update",
+    }
+    assert "non_fast_forward" not in {
+        rule["type"] for rule in document["rules"]
     }

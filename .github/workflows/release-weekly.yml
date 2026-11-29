@@ -180,6 +180,16 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
+      - name: Require release App login
+        env:
+          APP_LOGIN: ${{ env.RELEASE_APP_LOGIN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APP_LOGIN}" ]; then
+            echo "::error::RELEASE_APP_LOGIN is required for a full weekly release."
+            exit 1
+          fi
+
       - name: Merge through the queue
         id: merge
         env:
