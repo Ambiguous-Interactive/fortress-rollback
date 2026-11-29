@@ -829,6 +829,26 @@ def test_cache_input_paths_unions_explicit_and_untracked_paths(
     assert "docs/new-page.md" in paths
 
 
+def test_wiki_sync_cache_key_changes_for_ignored_docs_file(
+    tmp_path: Path,
+) -> None:
+    """The generator reads ignored docs files, so they must change the key."""
+    check = PlannedCheck(
+        check_id="wiki-sync",
+        description="wiki drift",
+        command=["tool", "check"],
+    )
+    (tmp_path / "docs").mkdir()
+    ignored = tmp_path / "docs" / "ignored-draft.md"
+    ignored.write_text("one\n", encoding="utf-8")
+    first = agent_preflight.check_cache_key(tmp_path, check, [])
+
+    ignored.write_text("two\n", encoding="utf-8")
+    second = agent_preflight.check_cache_key(tmp_path, check, [])
+
+    assert first != second
+
+
 def test_execute_checks_does_not_cache_failures(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

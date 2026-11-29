@@ -216,6 +216,13 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
 }
 
 
+# Some checks read the working tree instead of a git-derived file list, so
+# ignored files in their input roots must still invalidate the cache.
+CACHE_WALK_PREFIXES: dict[str, tuple[str, ...]] = {
+    "wiki-sync": ("docs/", "wiki/"),
+}
+
+
 @dataclass(frozen=True)
 class PlannedCheck:
     """A check planned for execution."""
@@ -1450,6 +1457,24 @@ def _check_input_paths(check_id: str, paths: list[str]) -> list[str]:
     ]
 
 
+def _walked_input_paths(
+    repo_root: Path, check_id: str, paths: list[str]
+) -> list[str]:
+    """Add files a check reads from the working tree, including ignored ones."""
+    prefixes = CACHE_WALK_PREFIXES.get(check_id)
+    if prefixes is None:
+        return paths
+    walked = set(paths)
+    for prefix in prefixes:
+        root = repo_root / prefix
+        if not root.is_dir():
+            continue
+        for path in root.rglob("*"):
+            if path.is_file() and ".git" not in path.relative_to(root).parts:
+                walked.add(path.relative_to(repo_root).as_posix())
+    return sorted(walked)
+
+
 def check_cache_key(repo_root: Path, check: PlannedCheck, paths: list[str]) -> str:
     """Return a content-addressed key for one check on the current tree."""
     digest = hashlib.sha256()
@@ -1460,7 +1485,10 @@ def check_cache_key(repo_root: Path, check: PlannedCheck, paths: list[str]) -> s
     digest.update(check.check_id.encode("utf-8"))
     digest.update(b"\0")
     digest.update("\0".join(check.command).encode("utf-8"))
-    for relative in _check_input_paths(check.check_id, paths):
+    input_paths = _walked_input_paths(
+        repo_root, check.check_id, _check_input_paths(check.check_id, paths)
+    )
+    for relative in input_paths:
         path = repo_root / relative
         digest.update(b"\0")
         digest.update(relative.encode("utf-8", errors="surrogateescape"))
