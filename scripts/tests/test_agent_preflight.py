@@ -815,6 +815,20 @@ def test_repository_paths_include_untracked_non_ignored_files(tmp_path: Path) ->
     assert "ignored.txt" not in paths
 
 
+def test_cache_input_paths_unions_explicit_and_untracked_paths(
+    tmp_path: Path,
+) -> None:
+    """An explicit list must not hide a new working-tree file from the key."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "new-page.md").write_text("new\n", encoding="utf-8")
+
+    paths = agent_preflight.cache_input_paths(tmp_path, ["src/lib.rs"])
+
+    assert "src/lib.rs" in paths
+    assert "docs/new-page.md" in paths
+
+
 def test_execute_checks_does_not_cache_failures(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

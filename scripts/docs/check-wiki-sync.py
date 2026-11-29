@@ -176,6 +176,9 @@ def check_wiki_sync(
     if not sync_script.is_file():
         print(f"Wiki sync script not found: {sync_script}", file=sys.stderr)
         return 1
+    if not validator.is_file():
+        print(f"Wiki validator not found: {validator}", file=sys.stderr)
+        return 1
 
     with tempfile.TemporaryDirectory(prefix="fortress-wiki-sync-") as temporary:
         generated = Path(temporary) / "wiki"

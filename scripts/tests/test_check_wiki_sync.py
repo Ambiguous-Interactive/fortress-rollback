@@ -273,3 +273,18 @@ class TestCheckWikiSync:
         captured = capsys.readouterr()
         assert result == 1
         assert "Docs directory not found" in captured.err
+
+    def test_missing_validator_fails(self, tmp_path: Path, capsys) -> None:
+        docs = tmp_path / "docs"
+        docs.mkdir()
+
+        result = _run_check(
+            tmp_path,
+            docs,
+            tmp_path / "wiki",
+            validator=tmp_path / "absent-validator.py",
+        )
+
+        captured = capsys.readouterr()
+        assert result == 1
+        assert "Wiki validator not found" in captured.err

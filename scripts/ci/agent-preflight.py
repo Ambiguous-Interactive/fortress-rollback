@@ -1426,6 +1426,19 @@ def repository_paths(repo_root: Path) -> list[str]:
     )
 
 
+def cache_input_paths(repo_root: Path, paths: list[str] | None) -> list[str]:
+    """Return the union of explicit and discovered cache-input paths.
+
+    An explicit ``paths`` list must not hide working-tree files from cache
+    keys; otherwise a caller can reuse a cached pass after adding a file the
+    check would read.
+    """
+    discovered = repository_paths(repo_root)
+    if paths is None:
+        return discovered
+    return sorted(set(paths) | set(discovered))
+
+
 def _check_input_paths(check_id: str, paths: list[str]) -> list[str]:
     prefixes = CHECK_INPUT_PREFIXES.get(check_id)
     if prefixes is None:
@@ -1536,7 +1549,7 @@ def execute_checks(
     cache_keys: dict[str, str] = {}
     pending: list[PlannedCheck] = []
 
-    input_paths = paths if paths is not None else repository_paths(repo_root)
+    input_paths = cache_input_paths(repo_root, paths)
     for check in checks:
         if cache_dir is None:
             pending.append(check)
