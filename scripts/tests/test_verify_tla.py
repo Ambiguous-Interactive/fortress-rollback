@@ -9,8 +9,6 @@ import subprocess
 import zipfile
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[2]
 FETCH = ROOT / "scripts" / "verification" / "fetch-tla-tools.sh"
 VERIFY_TLA = ROOT / "scripts" / "verification" / "verify-tla.sh"
