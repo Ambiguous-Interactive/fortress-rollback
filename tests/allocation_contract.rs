@@ -271,13 +271,17 @@ fn fulfill_save_requests(requests: fortress_rollback::RequestVec<AllocationConfi
 }
 
 fn warmed_networked_p2p_send_stats(num_players: usize) -> Stats {
-    warmed_networked_p2p_send_stats_after(num_players, Duration::ZERO)
+    warmed_networked_p2p_send_settled_stats(num_players, Duration::ZERO).0
 }
 
 /// Measures the same warmed send path after optionally letting wall-clock time
 /// pass and polling the peer once. Periodic protocol traffic is suppressed by
 /// [`frozen_protocol_config`], so the settle delay must not change the stats.
-fn warmed_networked_p2p_send_stats_after(num_players: usize, settle: Duration) -> Stats {
+///
+/// Returns the stats and the number of settle polls performed. The count is the
+/// witness that the settle scenario actually ran: without it, deleting the
+/// branch below would leave the #666 regression vacuously green.
+fn warmed_networked_p2p_send_settled_stats(num_players: usize, settle: Duration) -> (Stats, usize) {
     let (socket_a, socket_b, drop_a, sends_a) = switchable_socket_pair();
     let addr_a = socket_a.local_addr;
     let addr_b = socket_b.local_addr;
@@ -367,9 +371,11 @@ fn warmed_networked_p2p_send_stats_after(num_players: usize, settle: Duration) -
     // and the measured frame. With a real clock the peer would emit a quality
     // report or keepalive here and the measured frame would drain it; the
     // frozen protocol clock must suppress that periodic traffic.
+    let mut settle_polls = 0;
     if !settle.is_zero() {
         std::thread::sleep(settle);
         session_b.poll_remote_clients();
+        settle_polls += 1;
     }
 
     drop_a.store(true, Ordering::Relaxed);
@@ -432,7 +438,7 @@ fn warmed_networked_p2p_send_stats_after(num_players: usize, settle: Duration) -
         metrics_after.pending_output_len, 1,
         "the non-allocating sink must leave exactly one bounded frame awaiting acknowledgement"
     );
-    stats
+    (stats, settle_polls)
 }
 
 fn warmed_networked_p2p_receive_stats(num_players: usize) -> Stats {
@@ -824,8 +830,18 @@ fn warmed_hot_paths_obey_allocation_contracts() {
     // observed 7 allocations / 958 bytes against the steady-state 3 / 58).
     // The frozen protocol clock must keep the settled and unsettled
     // measurements identical at the documented ceiling.
-    let steady_state = warmed_networked_p2p_send_stats(2);
-    let settled = warmed_networked_p2p_send_stats_after(2, Duration::from_millis(400));
+    let (steady_state, unsettled_polls) =
+        warmed_networked_p2p_send_settled_stats(2, Duration::ZERO);
+    assert_eq!(
+        unsettled_polls, 0,
+        "the unsettled baseline must not poll the peer"
+    );
+    let (settled, settle_polls) =
+        warmed_networked_p2p_send_settled_stats(2, Duration::from_millis(400));
+    assert_eq!(
+        settle_polls, 1,
+        "the regression must exercise exactly one settle poll"
+    );
     assert_eq!(
         settled, steady_state,
         "a 400 ms peer settle must not add periodic protocol work to the measured frame"
