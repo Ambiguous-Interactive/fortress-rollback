@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -67,6 +68,12 @@ CHECK_TRIGGER_CASES: list[tuple[str, str]] = [
     ("wire-golden-immutable", "src/serialization_golden_bincode_2_0_1.rs"),
     ("wire-golden-immutable", "src/lib.rs"),
     ("vale-advisory", "docs/index.md"),
+    ("wiki-sync", "docs/index.md"),
+    ("wiki-sync", "docs/assets/logo.svg"),
+    ("wiki-sync", "wiki/Home.md"),
+    ("wiki-sync", "scripts/docs/sync-wiki.py"),
+    ("wiki-sync", "scripts/docs/validate-wiki-output.py"),
+    ("wiki-sync", "scripts/docs/check-wiki-sync.py"),
     ("link-check", "README.md"),
     ("doc-claims", "tests/common/channel_socket.rs"),
     ("advance-frame-error-handling", "tests/sessions/spectator.rs"),
@@ -113,12 +120,13 @@ def test_plan_checks_runs_sync_version_for_version_surface_files() -> None:
     assert _ids(checks) == ["sync-version-check", "link-check", "typos"]
 
 
-def test_plan_checks_docs_markdown_triggers_both_sync_and_vale() -> None:
-    """A docs/*.md file is a sync-version, vale, link-check, AND spell-check surface."""
+def test_plan_checks_docs_markdown_triggers_sync_vale_wiki_and_link() -> None:
+    """A docs/*.md file triggers version, vale, wiki-sync, link, and spell checks."""
     checks = plan_checks({"docs/index.md"})
     assert _ids(checks) == [
         "sync-version-check",
         "vale-advisory",
+        "wiki-sync",
         "link-check",
         "typos",
     ]
@@ -421,6 +429,46 @@ def test_plan_checks_runs_vale_advisory_for_docs_files() -> None:
 def test_plan_checks_skips_vale_advisory_when_no_docs_files() -> None:
     checks = plan_checks({"src/lib.rs"})
     assert "vale-advisory" not in _ids(checks)
+
+
+def test_plan_checks_runs_wiki_sync_for_docs_and_wiki_changes() -> None:
+    """Docs edits and mirror edits both run the docs/ -> wiki/ drift check."""
+    checks = plan_checks({"docs/user-guide.md", "wiki/User-Guide.md"})
+    wiki_check = next(c for c in checks if c.check_id == "wiki-sync")
+    assert wiki_check.command == [
+        PYTHON_EXECUTABLE,
+        "scripts/docs/check-wiki-sync.py",
+    ]
+    # Regenerating the mirror is the documented remedy, so it is a safe auto-fix.
+    assert wiki_check.fix_command == [
+        PYTHON_EXECUTABLE,
+        "scripts/docs/sync-wiki.py",
+    ]
+    assert "sync-wiki.py" in (wiki_check.fix_hint or "")
+    assert "wiki-sync" not in _ids(plan_checks({"src/lib.rs"}))
+
+
+def test_wiki_sync_cache_covers_both_tree_sides_and_generators() -> None:
+    """Docs, the mirror, and the generator/validator must invalidate the cache."""
+    paths = agent_preflight._check_input_paths(
+        "wiki-sync",
+        [
+            "docs/user-guide.md",
+            "docs/assets/logo.svg",
+            "wiki/User-Guide.md",
+            "scripts/docs/sync-wiki.py",
+            "scripts/docs/validate-wiki-output.py",
+            "scripts/docs/check-wiki-sync.py",
+            "src/lib.rs",
+        ],
+    )
+    assert "docs/user-guide.md" in paths
+    assert "docs/assets/logo.svg" in paths
+    assert "wiki/User-Guide.md" in paths
+    assert "scripts/docs/sync-wiki.py" in paths
+    assert "scripts/docs/validate-wiki-output.py" in paths
+    assert "scripts/docs/check-wiki-sync.py" in paths
+    assert "src/lib.rs" not in paths
 
 
 def test_plan_checks_runs_link_check_for_markdown_files() -> None:
@@ -748,6 +796,109 @@ def test_execute_checks_reuses_content_addressed_success(
     assert first_results[0].cached is False
     assert second_results[0].cached is True
     assert "(cached)" in capsys.readouterr().out
+
+
+def test_repository_paths_include_untracked_non_ignored_files(tmp_path: Path) -> None:
+    """Cache inputs must cover new untracked files, but not gitignored ones."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "tracked.txt").write_text("tracked\n", encoding="utf-8")
+    (tmp_path / "untracked.txt").write_text("untracked\n", encoding="utf-8")
+    (tmp_path / "ignored.txt").write_text("ignored\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text("ignored.txt\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "add", "tracked.txt", ".gitignore"],
+        check=True,
+    )
+
+    paths = agent_preflight.repository_paths(tmp_path)
+
+    assert "tracked.txt" in paths
+    assert "untracked.txt" in paths
+    assert "ignored.txt" not in paths
+
+
+def test_cache_input_paths_unions_explicit_and_untracked_paths(
+    tmp_path: Path,
+) -> None:
+    """An explicit list must not hide a new working-tree file from the key."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "new-page.md").write_text("new\n", encoding="utf-8")
+
+    paths = agent_preflight.cache_input_paths(tmp_path, ["src/lib.rs"])
+
+    assert "src/lib.rs" in paths
+    assert "docs/new-page.md" in paths
+
+
+def test_wiki_sync_cache_key_changes_for_ignored_docs_file(
+    tmp_path: Path,
+) -> None:
+    """The generator reads ignored docs files, so they must change the key."""
+    check = PlannedCheck(
+        check_id="wiki-sync",
+        description="wiki drift",
+        command=["tool", "check"],
+    )
+    (tmp_path / "docs").mkdir()
+    ignored = tmp_path / "docs" / "ignored-draft.md"
+    ignored.write_text("one\n", encoding="utf-8")
+    first = agent_preflight.check_cache_key(tmp_path, check, [])
+
+    ignored.write_text("two\n", encoding="utf-8")
+    second = agent_preflight.check_cache_key(tmp_path, check, [])
+
+    assert first != second
+
+
+def test_execute_checks_rekeys_auto_fixed_success(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """An auto-fix rewrites a cache input; the pass must key the fixed tree."""
+    source = tmp_path / "input.txt"
+    source.write_text("stale\n", encoding="utf-8")
+    check = PlannedCheck(
+        check_id="fixed-check",
+        description="auto-fixable",
+        command=["tool", "check"],
+        fix_command=["tool", "fix"],
+    )
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(_repo_root: Path, command: list[str]) -> tuple[int, str]:
+        calls.append(tuple(command))
+        if command == ["tool", "fix"]:
+            source.write_text("fixed\n", encoding="utf-8")
+            return 0, ""
+        return (0 if source.read_text(encoding="utf-8") == "fixed\n" else 1), ""
+
+    monkeypatch.setattr(agent_preflight, "run_check_command_captured", fake_run)
+    cache_dir = tmp_path / "cache"
+
+    fixed = execute_checks(
+        tmp_path,
+        [check],
+        auto_fix=True,
+        cache_dir=cache_dir,
+        paths=["input.txt"],
+    )
+    assert fixed == 0
+    assert calls == [("tool", "check"), ("tool", "fix"), ("tool", "check")]
+
+    # Restore the stale content: the cached pass is for the fixed tree only.
+    source.write_text("stale\n", encoding="utf-8")
+    calls.clear()
+    stale = execute_checks(
+        tmp_path,
+        [check],
+        auto_fix=False,
+        cache_dir=cache_dir,
+        paths=["input.txt"],
+    )
+
+    assert stale == 1
+    assert calls == [("tool", "check")]
 
 
 def test_execute_checks_does_not_cache_failures(

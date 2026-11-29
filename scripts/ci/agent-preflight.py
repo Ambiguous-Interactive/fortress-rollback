@@ -142,6 +142,13 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
         "scripts/hooks/check-wire-golden-immutable.py",
     ),
     "vale-advisory": ("docs/", ".vale/", ".vale.ini"),
+    "wiki-sync": (
+        "docs/",
+        "wiki/",
+        "scripts/docs/sync-wiki.py",
+        "scripts/docs/validate-wiki-output.py",
+        "scripts/docs/check-wiki-sync.py",
+    ),
     "link-check": ("docs/", "wiki/", "src/", "tests/", "README.md"),
     "rustdoc-links": (
         "src/",
@@ -206,6 +213,13 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
         "CHANGELOG.md",
         ".typos.toml",
     ),
+}
+
+
+# Some checks read the working tree instead of a git-derived file list, so
+# ignored files in their input roots must still invalidate the cache.
+CACHE_WALK_PREFIXES: dict[str, tuple[str, ...]] = {
+    "wiki-sync": ("docs/", "wiki/"),
 }
 
 
@@ -520,6 +534,20 @@ def is_docs_markdown_file(path: str) -> bool:
     return path.startswith("docs/") and path.endswith(".md")
 
 
+def is_wiki_sync_surface_file(path: str) -> bool:
+    """Return True for files that can change docs/ to wiki/ mirror output.
+
+    Any docs/ file (Markdown or asset) is regenerated into wiki/, the committed
+    mirror itself is compared, and the generator/validator/check scripts define
+    the produced tree.
+    """
+    return path.startswith(("docs/", "wiki/")) or path in {
+        "scripts/docs/check-wiki-sync.py",
+        "scripts/docs/sync-wiki.py",
+        "scripts/docs/validate-wiki-output.py",
+    }
+
+
 def is_changelog_file(path: str) -> bool:
     """Return True for the top-level CHANGELOG.md file."""
     return path == "CHANGELOG.md"
@@ -769,6 +797,9 @@ def plan_checks(
         is_advisory_disposition_surface_file(path) for path in changed_files
     )
     docs_files = sorted(path for path in extant_files if is_docs_markdown_file(path))
+    wiki_sync_changed = any(
+        is_wiki_sync_surface_file(path) for path in changed_files
+    )
     rust_changed = any(is_rust_file(path) for path in changed_files)
     rust_files = sorted(path for path in extant_files if is_rust_file(path))
     rust_source_changed = any(
@@ -1022,6 +1053,29 @@ def plan_checks(
                     "monitor->watch, terminate->end. Drop weasel words "
                     "(very, extremely, several, usually, significantly)."
                 ),
+            )
+        )
+
+    if run_all or wiki_sync_changed:
+        checks.append(
+            PlannedCheck(
+                check_id="wiki-sync",
+                description=(
+                    "regenerate docs/ into a temporary wiki and fail when the "
+                    "committed wiki/ mirror drifts"
+                ),
+                command=[
+                    PYTHON_EXECUTABLE,
+                    "scripts/docs/check-wiki-sync.py",
+                ],
+                fix_hint=(
+                    "Run 'python scripts/docs/sync-wiki.py' and commit the "
+                    "regenerated wiki/."
+                ),
+                fix_command=[
+                    PYTHON_EXECUTABLE,
+                    "scripts/docs/sync-wiki.py",
+                ],
             )
         )
 
@@ -1349,10 +1403,24 @@ def _run_check_timed(
     return return_code, output, round(time.monotonic() - started, 3)
 
 
-def tracked_paths(repo_root: Path) -> list[str]:
-    """Return tracked repository paths in stable order."""
+def repository_paths(repo_root: Path) -> list[str]:
+    """Return tracked and untracked (non-ignored) paths in stable order.
+
+    Cache keys must cover every working-tree file a check can read. Tracked-only
+    keys let a new untracked docs/ page reuse a cached pass even though the
+    regenerated wiki tree changed.
+    """
     result = subprocess.run(  # noqa: S603 - fixed executable, no shell
-        ["git", "-C", str(repo_root), "ls-files", "-z"],  # noqa: S607
+        [  # noqa: S607
+            "git",
+            "-C",
+            str(repo_root),
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ],
         capture_output=True,
         check=False,
     )
@@ -1363,6 +1431,19 @@ def tracked_paths(repo_root: Path) -> list[str]:
         for raw in result.stdout.split(b"\0")
         if raw
     )
+
+
+def cache_input_paths(repo_root: Path, paths: list[str] | None) -> list[str]:
+    """Return the union of explicit and discovered cache-input paths.
+
+    An explicit ``paths`` list must not hide working-tree files from cache
+    keys; otherwise a caller can reuse a cached pass after adding a file the
+    check would read.
+    """
+    discovered = repository_paths(repo_root)
+    if paths is None:
+        return discovered
+    return sorted(set(paths) | set(discovered))
 
 
 def _check_input_paths(check_id: str, paths: list[str]) -> list[str]:
@@ -1376,6 +1457,24 @@ def _check_input_paths(check_id: str, paths: list[str]) -> list[str]:
     ]
 
 
+def _walked_input_paths(
+    repo_root: Path, check_id: str, paths: list[str]
+) -> list[str]:
+    """Add files a check reads from the working tree, including ignored ones."""
+    prefixes = CACHE_WALK_PREFIXES.get(check_id)
+    if prefixes is None:
+        return paths
+    walked = set(paths)
+    for prefix in prefixes:
+        root = repo_root / prefix
+        if not root.is_dir():
+            continue
+        for path in root.rglob("*"):
+            if path.is_file() and ".git" not in path.relative_to(root).parts:
+                walked.add(path.relative_to(repo_root).as_posix())
+    return sorted(walked)
+
+
 def check_cache_key(repo_root: Path, check: PlannedCheck, paths: list[str]) -> str:
     """Return a content-addressed key for one check on the current tree."""
     digest = hashlib.sha256()
@@ -1386,7 +1485,10 @@ def check_cache_key(repo_root: Path, check: PlannedCheck, paths: list[str]) -> s
     digest.update(check.check_id.encode("utf-8"))
     digest.update(b"\0")
     digest.update("\0".join(check.command).encode("utf-8"))
-    for relative in _check_input_paths(check.check_id, paths):
+    input_paths = _walked_input_paths(
+        repo_root, check.check_id, _check_input_paths(check.check_id, paths)
+    )
+    for relative in input_paths:
         path = repo_root / relative
         digest.update(b"\0")
         digest.update(relative.encode("utf-8", errors="surrogateescape"))
@@ -1475,12 +1577,12 @@ def execute_checks(
     cache_keys: dict[str, str] = {}
     pending: list[PlannedCheck] = []
 
-    tracked = paths if paths is not None else tracked_paths(repo_root)
+    input_paths = cache_input_paths(repo_root, paths)
     for check in checks:
         if cache_dir is None:
             pending.append(check)
             continue
-        key = check_cache_key(repo_root, check, tracked)
+        key = check_cache_key(repo_root, check, input_paths)
         cache_keys[check.check_id] = key
         cached = load_cached_result(cache_dir, key, check)
         if cached is None:
@@ -1560,9 +1662,15 @@ def execute_checks(
                         return_code = 0
                         auto_fixed = True
                         if cache_dir is not None:
-                            store_cached_result(
-                                cache_dir, cache_keys[check.check_id], check
+                            # The fix rewrote a cache input, so key the success
+                            # from the post-fix tree; the pre-fix key is stale.
+                            post_fix_key = check_cache_key(
+                                repo_root,
+                                check,
+                                cache_input_paths(repo_root, paths),
                             )
+                            cache_keys[check.check_id] = post_fix_key
+                            store_cached_result(cache_dir, post_fix_key, check)
                         if not quiet:
                             print(f"[PASS] {check.check_id} (auto-fixed)")
 
