@@ -288,11 +288,20 @@ def test_deep_workflows_are_merge_queue_or_scheduled_only() -> None:
                 run = step.get("run", "")
                 assert not any(tool in run for tool in ("cargo", "kani", "java")), step
             continue
-        assert "pull_request" not in triggers, f"{name} must not gate pull requests"
         if name == "ci-codeql.yml":
+            # The cheap actions/python analyses run on PRs that touch scripts/**
+            # or .github/** so test-only findings fail before the weekly schedule
+            # can turn main red. Rust analysis compiles the crate and stays on
+            # the schedule/dispatch path (pinned by test_ci_static_analysis.py).
+            assert "pull_request" in triggers
+            assert set(triggers["pull_request"]["paths"]) == {
+                "scripts/**",
+                ".github/**",
+            }
             assert "schedule" in triggers
-        else:
-            assert "merge_group" in triggers, f"{name} must validate merge queues"
+            continue
+        assert "pull_request" not in triggers, f"{name} must not gate pull requests"
+        assert "merge_group" in triggers, f"{name} must validate merge queues"
 
 
 def test_main_ruleset_requires_the_aggregate_gate() -> None:

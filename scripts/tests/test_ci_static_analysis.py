@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -21,6 +23,7 @@ WORKFLOW_DIRECTORY = REPO_ROOT / ".github" / "workflows"
 QUALITY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci-quality.yml"
 LINT_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci-lint.yml"
 CODEQL_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci-codeql.yml"
+CODEQL_LANGUAGE_SELECTOR = REPO_ROOT / "scripts" / "ci" / "codeql-languages.sh"
 VERIFICATION_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci-verification.yml"
 DOCS_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci-docs.yml"
 DEVCONTAINER_DOCKERFILE = REPO_ROOT / ".devcontainer" / "Dockerfile"
@@ -87,6 +90,41 @@ def _codeql_jq_predicate() -> str:
     suffix = '\n\' "${reports[@]}"'
     assert prefix in run and suffix in run
     return run.split(prefix, 1)[1].split(suffix, 1)[0]
+
+
+def _select_codeql_languages(
+    tmp_path: Path,
+    event_name: str | None,
+    *,
+    as_argument: bool = True,
+) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
+    """Run the real event-to-language selector and return its GITHUB_OUTPUT."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    output = tmp_path / "github-output"
+    output.write_text("", encoding="utf-8")
+    environment = {
+        key: value for key, value in os.environ.items() if key != "GITHUB_EVENT_NAME"
+    }
+    environment["GITHUB_OUTPUT"] = str(output)
+    arguments = ["bash", str(CODEQL_LANGUAGE_SELECTOR)]
+    if event_name is not None:
+        if as_argument:
+            arguments.append(event_name)
+        else:
+            environment["GITHUB_EVENT_NAME"] = event_name
+    result = subprocess.run(
+        arguments,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    values: dict[str, str] = {}
+    for line in output.read_text(encoding="utf-8").splitlines():
+        key, separator, value = line.partition("=")
+        assert separator, line
+        values[key] = value
+    return result, values
 
 
 @pytest.mark.parametrize(
@@ -263,8 +301,8 @@ def test_static_workflow_paths_cover_all_relevant_sources() -> None:
         assert {"Cargo.toml", "tests/**", "fuzz/**", "loom-tests/**"}.issubset(
             quality[event]["paths"]
         )
-    assert "schedule" in codeql, "Rust CodeQL is scheduled, not PR-gating"
-    assert "pull_request" not in codeql
+    assert "schedule" in codeql, "the full CodeQL matrix stays scheduled"
+    assert set(codeql["pull_request"]["paths"]) == {"scripts/**", ".github/**"}
 
 
 def test_z3_verification_uses_pinned_compatible_solver() -> None:
@@ -294,18 +332,18 @@ def test_z3_verification_uses_pinned_compatible_solver() -> None:
     assert "ldconfig" in dockerfile
 
 
-def test_codeql_covers_all_repository_languages_and_fails_on_findings() -> None:
+def test_codeql_covers_all_repository_languages_and_fails_on_findings(
+    tmp_path: Path,
+) -> None:
     workflow = _load_workflow(CODEQL_WORKFLOW)
     job = workflow["jobs"]["analyze"]
     assert job.get("continue-on-error") is not True
     # Rust analysis compiles the whole crate and has been observed within a
     # few minutes of a 30-minute cap, so keep a margin above that boundary.
     assert job["timeout-minutes"] >= 45
-    assert set(job["strategy"]["matrix"]["language"]) == {
-        "actions",
-        "python",
-        "rust",
-    }
+    selected, values = _select_codeql_languages(tmp_path, "schedule")
+    assert selected.returncode == 0, selected.stderr
+    assert set(json.loads(values["languages"])) == {"actions", "python", "rust"}
 
     steps = _steps(workflow, "analyze")
     initialize = _step_by_name(steps, "Initialize CodeQL")
@@ -345,6 +383,87 @@ def test_codeql_covers_all_repository_languages_and_fails_on_findings() -> None:
     assert "3a1085a4c6a85ca1:1" in run
     assert "unique | length" in run
     assert enforcement.get("continue-on-error") is not True
+
+
+@pytest.mark.parametrize(
+    ("event_name", "expected"),
+    (
+        ("pull_request", ["actions", "python"]),
+        ("push", ["actions", "python"]),
+        ("schedule", ["actions", "python", "rust"]),
+        ("workflow_dispatch", ["actions", "python", "rust"]),
+    ),
+)
+def test_codeql_language_selection_scales_with_event_cost(
+    tmp_path: Path, event_name: str, expected: list[str]
+) -> None:
+    result, values = _select_codeql_languages(tmp_path, event_name)
+    assert result.returncode == 0, result.stderr
+    assert values == {"languages": json.dumps(expected, separators=(",", ":"))}
+
+
+def test_codeql_language_selection_reads_the_github_event_name(
+    tmp_path: Path,
+) -> None:
+    # The workflow calls the selector without an argument, so the
+    # GITHUB_EVENT_NAME fallback is the production path.
+    result, values = _select_codeql_languages(
+        tmp_path, "schedule", as_argument=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(values["languages"]) == ["actions", "python", "rust"]
+
+
+def test_codeql_language_selection_fails_closed(tmp_path: Path) -> None:
+    unknown, unknown_values = _select_codeql_languages(tmp_path / "unknown", "issues")
+    assert unknown.returncode == 1
+    assert unknown_values == {}
+    assert "error:" in unknown.stderr
+    assert "issues" in unknown.stderr
+
+    missing, missing_values = _select_codeql_languages(tmp_path / "missing", None)
+    assert missing.returncode == 1
+    assert missing_values == {}
+    assert "error:" in missing.stderr
+
+
+def test_codeql_pull_requests_analyze_cheap_languages() -> None:
+    workflow = _load_workflow(CODEQL_WORKFLOW)
+    triggers = _triggers(workflow)
+    expected_paths = {"scripts/**", ".github/**"}
+    assert triggers["pull_request"]["branches"] == ["main"]
+    assert set(triggers["pull_request"]["paths"]) == expected_paths
+    # A merge that slipped past the non-required PR check must be visible in
+    # minutes instead of on the next weekly schedule.
+    assert triggers["push"]["branches"] == ["main"]
+    assert set(triggers["push"]["paths"]) == expected_paths
+    assert "schedule" in triggers
+    assert "workflow_dispatch" in triggers
+
+    jobs = workflow["jobs"]
+    languages = jobs["languages"]
+    assert languages["outputs"] == {
+        "languages": "${{ steps.select.outputs.languages }}"
+    }
+    selector = _step_by_name(languages["steps"], "Select CodeQL languages")
+    assert selector["run"] == "bash scripts/ci/codeql-languages.sh"
+
+    analyze = jobs["analyze"]
+    assert analyze["needs"] == "languages"
+    assert analyze["strategy"]["matrix"] == {
+        "language": "${{ fromJSON(needs.languages.outputs.languages) }}"
+    }
+
+
+def test_codeql_pull_request_analysis_skips_sarif_upload() -> None:
+    workflow = _load_workflow(CODEQL_WORKFLOW)
+    analyze = _step_by_name(_steps(workflow, "analyze"), "Analyze")
+    # Fork and Dependabot pull requests receive a read-only GITHUB_TOKEN, so a
+    # default SARIF upload fails the job. The artifact plus the fail-closed jq
+    # gate remain the PR signal; push and scheduled runs still upload.
+    assert analyze["with"]["upload"] == (
+        "${{ github.event_name == 'pull_request' && 'never' || 'always' }}"
+    )
 
 
 @pytest.mark.parametrize(

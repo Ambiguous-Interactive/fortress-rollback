@@ -1,6 +1,27 @@
 name: CI - CodeQL
 
+# Two tiers:
+# - Pull requests and main pushes that touch scripts/** or .github/** analyze
+#   only the cheap actions/python languages, so a test-only finding fails
+#   before it can merge and turn main red days later.
+# - The weekly schedule and manual dispatch analyze every language, including
+#   rust, whose analysis compiles the crate.
+#
+# The weekly result is triaged by the next session's triage step (red main is
+# priority 1). The fail-closed jq allow-list below is unchanged: only the
+# acknowledged release-state boundary results may pass.
+
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/**'
+      - '.github/**'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/**'
+      - '.github/**'
   schedule:
     - cron: '30 4 * * 0'
   workflow_dispatch:
@@ -15,14 +36,33 @@ permissions:
   security-events: write
 
 jobs:
+  # The language list depends on the event: cheap analyses on PR/main changes,
+  # the full matrix on the schedule. scripts/ci/codeql-languages.sh is the
+  # single authority and fails closed for an unknown event.
+  languages:
+    name: Select languages
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      languages: ${{ steps.select.outputs.languages }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Select CodeQL languages
+        id: select
+        run: bash scripts/ci/codeql-languages.sh
+
   analyze:
     name: Analyze (${{ matrix.language }})
+    needs: languages
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        language: [actions, python, rust]
+        language: ${{ fromJSON(needs.languages.outputs.languages) }}
 
     steps:
       - name: Checkout code
@@ -41,6 +81,11 @@ jobs:
         with:
           category: /language:${{ matrix.language }}
           output: codeql-results
+          # Fork and Dependabot pull requests receive a read-only GITHUB_TOKEN,
+          # so uploading SARIF fails the job. The SARIF artifact and the
+          # fail-closed jq gate below remain the PR signal; push and scheduled
+          # runs still upload to code scanning.
+          upload: ${{ github.event_name == 'pull_request' && 'never' || 'always' }}
 
       - name: Upload CodeQL SARIF
         uses: actions/upload-artifact@v7
