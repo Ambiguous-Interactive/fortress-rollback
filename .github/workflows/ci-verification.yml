@@ -13,9 +13,11 @@ on:
       - 'specs/**'
       - 'scripts/verification/verify-sync-handshake-traces.py'
       - 'scripts/verification/verify-*.sh'
+      - 'scripts/verification/fetch-tla-tools.sh'
       - 'scripts/verification/check-kani-coverage.sh'
       - '.kani-version'
       - '.tla-tools-version'
+      - '.tla-tools-digest'
       - '.github/actions/install-pinned-nightly/**'
       - '.github/actions/setup-kani/**'
       - '.github/workflows/ci-verification.yml'
@@ -31,8 +33,10 @@ on:
       - 'scripts/verification/model-impact.py'
       - 'scripts/tests/test_model_impact.py'
       - 'scripts/verification/verify-*.sh'
+      - 'scripts/verification/fetch-tla-tools.sh'
       - '.kani-version'
       - '.tla-tools-version'
+      - '.tla-tools-digest'
       - '.github/actions/install-pinned-nightly/**'
       - '.github/actions/setup-kani/**'
       - '.github/workflows/ci-verification.yml'
@@ -131,7 +135,7 @@ jobs:
         continue-on-error: true
         with:
           path: .tla-tools
-          key: tla-tools-${{ hashFiles('.tla-tools-version') }}
+          key: tla-tools-${{ hashFiles('.tla-tools-version', '.tla-tools-digest') }}
 
       # No --fail-fast: every spec runs and is reported each time, so a single
       # slow/failing spec can no longer starve the ones after it (previously a

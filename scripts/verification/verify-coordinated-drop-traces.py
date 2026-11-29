@@ -27,6 +27,10 @@ DEFAULT_JAR = ROOT / ".tla-tools" / "tla2tools.jar"
 # Jars only need a small manifest for the main-class check; cap the read so a
 # crafted entry cannot materialize an unbounded buffer before the guard fails.
 MAX_JAR_MANIFEST_BYTES = 64 * 1024
+MAX_JAR_MAIN_CLASS_CHARS = 255
+JAVA_CLASS_NAME = re.compile(
+    r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*"
+)
 PARTICIPANTS = (0, 1, 2)
 AUTHORITY = 0
 NONE = 2
@@ -1018,15 +1022,38 @@ def produce_runtime_traces(output_dir: Path) -> None:
         )
 
 
+def manifest_main_class(manifest: str) -> str | None:
+    """Return the manifest's Main-Class value, including wrapped continuations.
+
+    The JAR manifest format wraps long values at 72 bytes with continuation
+    lines that start with a single space; the space is not part of the value.
+    """
+    lines = manifest.splitlines()
+    for index, line in enumerate(lines):
+        if not line.lower().startswith("main-class:"):
+            continue
+        value = line.split(":", 1)[1]
+        for continuation in lines[index + 1 :]:
+            if not continuation.startswith(" "):
+                break
+            value += continuation[1:]
+        return value.strip()
+    return None
+
+
 def jar_problem(jar: Path) -> str | None:
     """Return the one-line diagnostic for an unusable TLA tools jar.
 
     The runtime traces are expensive to produce, so a missing, empty, truncated,
     corrupt, or non-tool jar is rejected before the producer or TLC runs. A jar
     is a ZIP archive: opening it checks the central directory, `testzip` reads
-    every entry in chunks, and the pinned `tlc2/TLC.class` header and
-    `Main-Class` manifest value are checked with bounded reads so a crafted
-    entry cannot exhaust memory.
+    every entry in chunks, and the manifest plus its declared `Main-Class` entry
+    are checked with bounded reads so a crafted entry cannot exhaust memory.
+    The main class comes from the archive's own manifest rather than a hardcoded
+    `tlc2.TLC`, so a version bump that relocates it does not invalidate the
+    guard; the pinned digest in `.tla-tools-digest` establishes the managed
+    artifact's identity. The class name is validated before it selects an entry
+    so a manifest cannot traverse outside the expected class path.
     `verify-tla.sh` skips the download when the cache sentinel matches, so the
     recovery text says to delete the bad file first. The sync-handshake wrapper
     returns 2 for a missing or empty jar; this wrapper keeps its existing exit 1
@@ -1047,8 +1074,6 @@ def jar_problem(jar: Path) -> str | None:
                     "delete it so verify-tla.sh downloads a fresh copy"
                 )
             try:
-                with archive.open("tlc2/TLC.class") as handle:
-                    class_header = handle.read(4)
                 with archive.open("META-INF/MANIFEST.MF") as handle:
                     manifest_bytes = handle.read(MAX_JAR_MANIFEST_BYTES + 1)
             except KeyError:
@@ -1068,15 +1093,25 @@ def jar_problem(jar: Path) -> str | None:
                     f"error: invalid TLA tools jar at {jar}; "
                     "delete it so verify-tla.sh downloads a fresh copy"
                 )
-            main_class = next(
-                (
-                    line.split(":", 1)[1].strip()
-                    for line in manifest.splitlines()
-                    if line.lower().startswith("main-class:")
-                ),
-                None,
-            )
-            if class_header != b"\xca\xfe\xba\xbe" or main_class != "tlc2.TLC":
+            main_class = manifest_main_class(manifest)
+            if (
+                main_class is None
+                or len(main_class) > MAX_JAR_MAIN_CLASS_CHARS
+                or JAVA_CLASS_NAME.fullmatch(main_class) is None
+            ):
+                return (
+                    f"error: invalid TLA tools jar at {jar}; "
+                    "delete it so verify-tla.sh downloads a fresh copy"
+                )
+            try:
+                with archive.open(main_class.replace(".", "/") + ".class") as handle:
+                    class_header = handle.read(4)
+            except KeyError:
+                return (
+                    f"error: invalid TLA tools jar at {jar}; "
+                    "delete it so verify-tla.sh downloads a fresh copy"
+                )
+            if class_header != b"\xca\xfe\xba\xbe":
                 return (
                     f"error: invalid TLA tools jar at {jar}; "
                     "delete it so verify-tla.sh downloads a fresh copy"

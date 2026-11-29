@@ -837,7 +837,14 @@ Use the verification scripts from the project root:
 ./scripts/verification/verify-tla.sh --list
 ```
 
-The script automatically downloads TLC tools if needed.
+The script automatically downloads TLC tools if needed. Every managed download
+and cached jar is verified against the SHA-256 in `.tla-tools-digest`; a
+mismatch fails with one `error:` line and removes the bad file so the next run
+retries. When rotating the tools version, update `.tla-tools-version` and
+`.tla-tools-digest` together from the release asset's `sha256:` digest. An
+explicit `TLA_TOOLS_JAR` that resolves outside the managed cache is
+caller-managed and skips the digest check; a relative spelling of the managed
+path is normalized and still verified.
 
 ### Prerequisites for Manual Verification
 

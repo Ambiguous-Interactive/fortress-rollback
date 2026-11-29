@@ -12,7 +12,10 @@
 #   - tla2tools.jar downloaded (script will fetch if missing)
 #
 # Environment Variables:
-#   TLA_TOOLS_JAR     - Path to tla2tools.jar (default: .tla-tools/tla2tools.jar)
+#   TLA_TOOLS_JAR     - Path to tla2tools.jar (default: .tla-tools/tla2tools.jar).
+#                       The managed default path is digest-verified; any other
+#                       path is caller-managed and skips the pinned digest check.
+#   TLA_TOOLS_DIGEST_FILE - Pinned SHA-256 file (default: .tla-tools-digest)
 #   TLA_WORKERS       - TLC worker threads; "auto" = one per core (default: auto).
 #                       Multi-worker parallelizes the safety BFS *and* the
 #                       liveness behavior-graph construction (only the final SCC
@@ -35,6 +38,7 @@ TLA_DIR="$PROJECT_ROOT/specs/tla"
 TOOLS_DIR="$PROJECT_ROOT/.tla-tools"
 TLA_TOOLS_JAR="${TLA_TOOLS_JAR:-$TOOLS_DIR/tla2tools.jar}"
 TLA_TOOLS_VERSION_FILE="${TLA_TOOLS_VERSION_FILE:-$PROJECT_ROOT/.tla-tools-version}"
+TLA_TOOLS_DIGEST_FILE="${TLA_TOOLS_DIGEST_FILE:-$PROJECT_ROOT/.tla-tools-digest}"
 if [[ -z "${TLA_TOOLS_VERSION:-}" ]]; then
     if [[ ! -f "$TLA_TOOLS_VERSION_FILE" ]]; then
         echo "Error: missing TLA+ tools version file: $TLA_TOOLS_VERSION_FILE" >&2
@@ -165,37 +169,15 @@ check_java() {
 }
 
 download_tla_tools() {
-    # Sentinel guards against a stale cached jar after TLA_TOOLS_VERSION bumps.
-    local version_file="$TOOLS_DIR/.version"
-    if [[ -f "$TLA_TOOLS_JAR" ]] && [[ -f "$version_file" ]] && [[ "$(cat "$version_file")" == "$TLA_TOOLS_VERSION" ]]; then
-        return 0
-    fi
-
-    echo -e "${BLUE}Downloading TLA+ tools v${TLA_TOOLS_VERSION}...${NC}"
-    mkdir -p "$TOOLS_DIR"
-
-    # curl -f / wget default: a 404 must not write an HTML error page
-    # to tla2tools.jar (would otherwise pair with a valid sentinel and
-    # defeat cache invalidation on the next run).
-    if command -v curl &> /dev/null; then
-        curl -fL -o "$TLA_TOOLS_JAR" "$TLA_TOOLS_URL"
-    elif command -v wget &> /dev/null; then
-        wget -O "$TLA_TOOLS_JAR" "$TLA_TOOLS_URL"
-    else
-        echo -e "${RED}Error: curl or wget required to download TLA+ tools${NC}"
-        exit 1
-    fi
-
-    # Only write the sentinel if the jar is non-empty; a typo'd version would
-    # otherwise leave a broken jar + matching sentinel, forever short-circuiting
-    # this function on subsequent runs.
-    if [[ ! -s "$TLA_TOOLS_JAR" ]]; then
-        echo -e "${RED}Error: downloaded $TLA_TOOLS_JAR is empty${NC}"
-        rm -f "$TLA_TOOLS_JAR"
-        exit 1
-    fi
-    printf '%s\n' "$TLA_TOOLS_VERSION" > "$version_file"
-    echo -e "${GREEN}Downloaded TLA+ tools to $TLA_TOOLS_JAR${NC}"
+    # The fetch helper owns cache/sentinel handling, the pinned digest check,
+    # and the caller-managed override exemption.
+    "$SCRIPT_DIR/fetch-tla-tools.sh" \
+        --jar "$TLA_TOOLS_JAR" \
+        --tools-dir "$TOOLS_DIR" \
+        --version-file "$TLA_TOOLS_VERSION_FILE" \
+        --digest-file "$TLA_TOOLS_DIGEST_FILE" \
+        --version "$TLA_TOOLS_VERSION" \
+        --url "$TLA_TOOLS_URL"
 }
 
 verify_spec() {

@@ -544,9 +544,18 @@ rustup +nightly component add miri
 Download manually:
 
 ```bash
+bash .devcontainer/setup-tla-tools.sh
+```
+
+The setup script verifies the pinned SHA-256 from `.tla-tools-digest` before
+using a copied or downloaded jar. For a fully manual download:
+
+```bash
 mkdir -p .tla-tools
 TLA_TOOLS_VERSION="$(tr -d '[:space:]' < .tla-tools-version)"
+TLA_TOOLS_DIGEST="$(tr -d '[:space:]' < .tla-tools-digest)"
 curl --proto '=https' --tlsv1.2 -sSfL "https://github.com/tlaplus/tlaplus/releases/download/v${TLA_TOOLS_VERSION}/tla2tools.jar" -o .tla-tools/tla2tools.jar
+printf '%s  %s\n' "${TLA_TOOLS_DIGEST}" .tla-tools/tla2tools.jar | sha256sum -c -
 ```
 
 ## Files
