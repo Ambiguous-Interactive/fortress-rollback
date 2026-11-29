@@ -82,6 +82,10 @@ node_modules/
 *.pyc
 *.pyo
 
+# Local Python virtualenv used for agent tooling and script tests. The venv
+# module writes its own .gitignore, but not every creator does.
+.venv/
+
 pre-commit.txt
 pre-commit.log
 pre-push.txt

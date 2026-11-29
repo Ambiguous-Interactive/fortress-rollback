@@ -15,11 +15,18 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 PYTHON_EXECUTABLE = sys.executable or "python3"
+# Per-candidate bound; the resolver checks at most three interpreters, so a
+# hung candidate adds at most three times this value to the preflight.
+PYTEST_PROBE_TIMEOUT_SECONDS = 10
+# The probe covers every third-party import the pytest-backed suites need:
+# pytest itself and PyYAML (test_ci_toolchains.py imports yaml).
+PYTEST_PROBE_COMMAND = "import pytest, yaml; print(pytest.__version__)"
 
 SYNC_VERSION_EXTENSIONS = {
     ".rs",
@@ -225,9 +232,187 @@ class CheckResult:
     cached: bool = False
 
 
+@dataclass(frozen=True)
+class PytestInterpreter:
+    """One interpreter considered for running pytest-backed checks."""
+
+    executable: str
+    origin: str
+    has_pytest: bool
+    version: str | None = None
+    detail: str | None = None
+
+    def describe(self) -> str:
+        """Return a one-line summary for diagnostics."""
+        if self.has_pytest:
+            state = f"pytest {self.version}" if self.version else "pytest available"
+        else:
+            state = self.detail or "pytest missing"
+        return f"{self.executable} ({self.origin}; {state})"
+
+
+@dataclass(frozen=True)
+class PytestEnvironment:
+    """The interpreter candidates checked for pytest support, in order."""
+
+    interpreters: tuple[PytestInterpreter, ...]
+
+    @property
+    def selected(self) -> PytestInterpreter | None:
+        """Return the first interpreter that can import pytest and PyYAML."""
+        return next(
+            (interpreter for interpreter in self.interpreters if interpreter.has_pytest),
+            None,
+        )
+
+    @property
+    def available(self) -> bool:
+        """Return True when at least one candidate can import pytest and PyYAML."""
+        return self.selected is not None
+
+    def describe_selection(self) -> str:
+        """Return the selected interpreter and why the fallback was needed."""
+        selected = self.selected
+        if selected is None:
+            checked = "; ".join(
+                interpreter.describe() for interpreter in self.interpreters
+            )
+            return f"no interpreter with pytest and PyYAML (checked: {checked or 'none'})"
+
+        if self.interpreters[0] is selected:
+            state = f"pytest {selected.version}" if selected.version else "pytest available"
+            return f"{selected.executable} ({state})"
+
+        skipped = ", ".join(
+            f"{interpreter.executable} ({interpreter.detail or 'lacks pytest'})"
+            for interpreter in self.interpreters
+            if interpreter is not selected
+        )
+        return f"{selected.describe()} [auto-selected; {skipped}]"
+
+    def describe_missing(self) -> str:
+        """Return the candidate evidence used in the fail-closed fix hint."""
+        return "; ".join(
+            interpreter.describe() for interpreter in self.interpreters
+        ) or "none"
+
+
 def repo_root_from_script() -> Path:
     """Return the repository root based on this script location."""
     return Path(__file__).resolve().parents[2]
+
+
+def plan_uses_pytest(checks: list[PlannedCheck]) -> bool:
+    """Return True when a planned check needs the pytest interpreter."""
+    return any(
+        check.check_id == "python-test-environment" or "pytest" in check.command
+        for check in checks
+    )
+
+
+def venv_python(venv_root: Path) -> Path:
+    """Return the platform-specific Python executable inside a virtualenv."""
+    if os.name == "nt":
+        return venv_root / "Scripts" / "python.exe"
+    return venv_root / "bin" / "python"
+
+
+def probe_pytest(executable: str, origin: str) -> PytestInterpreter:
+    """Return whether ``executable`` can import the test dependencies, never raising."""
+    try:
+        completed = subprocess.run(
+            [executable, "-c", PYTEST_PROBE_COMMAND],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=PYTEST_PROBE_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return PytestInterpreter(
+            executable=executable,
+            origin=origin,
+            has_pytest=False,
+            detail=f"cannot run ({type(exc).__name__})",
+        )
+
+    if completed.returncode == 0:
+        version = completed.stdout.strip().splitlines()
+        return PytestInterpreter(
+            executable=executable,
+            origin=origin,
+            has_pytest=True,
+            version=version[0] if version else None,
+        )
+
+    detail = f"pytest probe exited {completed.returncode}"
+    if "No module named 'pytest'" in completed.stderr:
+        detail = "pytest missing"
+    elif "No module named 'yaml'" in completed.stderr:
+        detail = "PyYAML missing"
+    return PytestInterpreter(
+        executable=executable,
+        origin=origin,
+        has_pytest=False,
+        detail=detail,
+    )
+
+
+def resolve_pytest_environment(
+    repo_root: Path,
+    *,
+    current_executable: str | None = None,
+    environ: Mapping[str, str] | None = None,
+    probe: Callable[[str, str], PytestInterpreter] = probe_pytest,
+) -> PytestEnvironment:
+    """Find a pytest-capable interpreter without silently changing package sets.
+
+    Candidates are checked in a fixed order: the interpreter running this
+    script, an activated ``VIRTUAL_ENV``, then the repository ``.venv``. The
+    first interpreter that imports pytest wins; a missing or pytest-less
+    candidate is only used as a reported fallback, never selected.
+    """
+    environment = os.environ if environ is None else environ
+    current = current_executable or PYTHON_EXECUTABLE
+    candidates: list[tuple[str, str]] = [(current, "current interpreter")]
+    virtual_env = environment.get("VIRTUAL_ENV")
+    if virtual_env:
+        candidates.append((str(venv_python(Path(virtual_env))), "VIRTUAL_ENV"))
+    candidates.append((str(venv_python(repo_root / ".venv")), "repository .venv"))
+
+    checked: list[PytestInterpreter] = []
+    seen: set[str] = set()
+    for executable, origin in candidates:
+        if executable in seen:
+            continue
+        seen.add(executable)
+        if executable != current and not Path(executable).is_file():
+            checked.append(
+                PytestInterpreter(
+                    executable=executable,
+                    origin=origin,
+                    has_pytest=False,
+                    detail="not found",
+                )
+            )
+            continue
+        interpreter = probe(executable, origin)
+        checked.append(interpreter)
+        if interpreter.has_pytest:
+            break
+
+    return PytestEnvironment(tuple(checked))
+
+
+_PYTEST_ENVIRONMENT: PytestEnvironment | None = None
+
+
+def get_pytest_environment() -> PytestEnvironment:
+    """Resolve the pytest interpreter once per process."""
+    global _PYTEST_ENVIRONMENT
+    if _PYTEST_ENVIRONMENT is None:
+        _PYTEST_ENVIRONMENT = resolve_pytest_environment(repo_root_from_script())
+    return _PYTEST_ENVIRONMENT
 
 
 def normalize_paths(paths: set[str] | list[str]) -> set[str]:
@@ -506,10 +691,66 @@ def plan_checks(
     changed_files: set[str],
     run_all: bool = False,
     existing_files: set[str] | None = None,
+    *,
+    pytest_environment: PytestEnvironment | None = None,
 ) -> list[PlannedCheck]:
     """Select checks, passing only extant changed files to path-based tools."""
     checks: list[PlannedCheck] = []
     extant_files = changed_files if existing_files is None else existing_files
+    environment = pytest_environment
+    pytest_environment_reported = False
+
+    def add_pytest_check(
+        check_id: str,
+        description: str,
+        pytest_args: list[str],
+        fix_hint: str,
+    ) -> None:
+        """Plan a pytest-backed check, or one fail-closed environment check."""
+        nonlocal environment, pytest_environment_reported
+        if environment is None:
+            environment = get_pytest_environment()
+        selected = environment.selected
+        if selected is not None:
+            checks.append(
+                PlannedCheck(
+                    check_id=check_id,
+                    description=description,
+                    command=[selected.executable, "-m", "pytest", *pytest_args],
+                    fix_hint=fix_hint,
+                )
+            )
+            return
+        if pytest_environment_reported:
+            return
+        pytest_environment_reported = True
+        venv_root = repo_root_from_script() / ".venv"
+        venv_executable = venv_python(venv_root)
+        checks.append(
+            PlannedCheck(
+                check_id="python-test-environment",
+                description=(
+                    "run pytest-backed checks with an interpreter that can import pytest and PyYAML"
+                ),
+                command=[
+                    PYTHON_EXECUTABLE,
+                    "-c",
+                    "import sys; print('no interpreter with pytest and PyYAML'); "
+                    "sys.exit(1)",
+                ],
+                fix_hint=(
+                    "No interpreter with pytest and PyYAML was found. Checked: "
+                    f"{environment.describe_missing()}. "
+                    "Install pytest and PyYAML for the active interpreter "
+                    f'(`"{PYTHON_EXECUTABLE}" -m pip install '
+                    "--break-system-packages pytest pyyaml`), "
+                    "or create the repository virtualenv and install them "
+                    f'(`"{PYTHON_EXECUTABLE}" -m venv "{venv_root}"` then '
+                    f'`"{venv_executable}" -m pip install pytest pyyaml`), '
+                    "then rerun the same command."
+                ),
+            )
+        )
 
     agent_skill_changed = any(
         is_agent_skill_markdown_file(path) for path in changed_files
@@ -617,54 +858,44 @@ def plan_checks(
         )
 
     if run_all or release_automation_changed:
-        checks.append(
-            PlannedCheck(
-                check_id="release-automation-tests",
-                description="exercise release policy, prepared state, and publish retries",
-                command=[
-                    PYTHON_EXECUTABLE,
-                    "-m",
-                    "pytest",
-                    "scripts/tests/test_workspace_locks.py",
-                    "scripts/tests/test_prepare_release.py",
-                    "scripts/tests/test_release_policy.py",
-                    "scripts/tests/test_release_state.py",
-                    "scripts/tests/test_release_state_ci.py",
-                    "scripts/tests/test_release_checkpoint.py",
-                    "scripts/tests/test_publish_state.py",
-                    "scripts/tests/test_release_branch.py",
-                    "scripts/tests/test_main_ruleset.py",
-                    "scripts/tests/test_sync_issue_template_versions.py",
-                    "scripts/tests/test_issue_template_versions_wiring.py",
-                    "scripts/tests/test_release_workflows.py",
-                    "--no-header",
-                    "-q",
-                ],
-                fix_hint=(
-                    "Fix the release state-machine regression; do not bypass a "
-                    "semantic-version, digest, lock, or checksum invariant."
-                ),
-            )
+        add_pytest_check(
+            check_id="release-automation-tests",
+            description="exercise release policy, prepared state, and publish retries",
+            pytest_args=[
+                "scripts/tests/test_workspace_locks.py",
+                "scripts/tests/test_prepare_release.py",
+                "scripts/tests/test_release_policy.py",
+                "scripts/tests/test_release_state.py",
+                "scripts/tests/test_release_state_ci.py",
+                "scripts/tests/test_release_checkpoint.py",
+                "scripts/tests/test_publish_state.py",
+                "scripts/tests/test_release_branch.py",
+                "scripts/tests/test_main_ruleset.py",
+                "scripts/tests/test_sync_issue_template_versions.py",
+                "scripts/tests/test_issue_template_versions_wiring.py",
+                "scripts/tests/test_release_workflows.py",
+                "--no-header",
+                "-q",
+            ],
+            fix_hint=(
+                "Fix the release state-machine regression; do not bypass a "
+                "semantic-version, digest, lock, or checksum invariant."
+            ),
         )
 
     if run_all or ci_toolchain_changed:
-        checks.append(
-            PlannedCheck(
-                check_id="ci-toolchain-contract",
-                description="enforce dated Rust toolchains and canonical retry installation",
-                command=[
-                    PYTHON_EXECUTABLE,
-                    "-m",
-                    "pytest",
-                    "scripts/tests/test_ci_toolchains.py",
-                    "--no-header",
-                    "-q",
-                ],
-                fix_hint=(
-                    "Use the canonical pinned-nightly installer; required workflows "
-                    "must not use floating nightly channels or duplicate the pin."
-                ),
-            )
+        add_pytest_check(
+            check_id="ci-toolchain-contract",
+            description="enforce dated Rust toolchains and canonical retry installation",
+            pytest_args=[
+                "scripts/tests/test_ci_toolchains.py",
+                "--no-header",
+                "-q",
+            ],
+            fix_hint=(
+                "Use the canonical pinned-nightly installer; required workflows "
+                "must not use floating nightly channels or duplicate the pin."
+            ),
         )
 
     if run_all or advisory_disposition_changed:
@@ -684,27 +915,22 @@ def plan_checks(
         )
 
     if run_all or vscode_github_credential_changed:
-        checks.append(
-            PlannedCheck(
-                check_id="vscode-github-credential",
-                description=(
-                    "exercise the VS Code GitHub connector credential resolver "
-                    "and its secret-handling contract"
-                ),
-                command=[
-                    PYTHON_EXECUTABLE,
-                    "-m",
-                    "pytest",
-                    "scripts/tests/test_vscode_github_token.py",
-                    "--no-header",
-                    "-q",
-                ],
-                fix_hint=(
-                    "Keep resolution ordered bridge export, Dev Containers git credential, "
-                    "then environment; never print or persist the token outside the "
-                    "explicit askpass/exec modes."
-                ),
-            )
+        add_pytest_check(
+            check_id="vscode-github-credential",
+            description=(
+                "exercise the VS Code GitHub connector credential resolver "
+                "and its secret-handling contract"
+            ),
+            pytest_args=[
+                "scripts/tests/test_vscode_github_token.py",
+                "--no-header",
+                "-q",
+            ],
+            fix_hint=(
+                "Keep resolution ordered bridge export, Dev Containers git credential, "
+                "then environment; never print or persist the token outside the "
+                "explicit askpass/exec modes."
+            ),
         )
 
     if run_all or agent_skill_changed:
@@ -1456,7 +1682,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             print(
                 json.dumps(
-                    {"passed": True, "checks": [], "changed_files": []},
+                    {
+                        "passed": True,
+                        "checks": [],
+                        "changed_files": [],
+                        "pytest": None,
+                    },
                     sort_keys=True,
                 )
             )
@@ -1491,11 +1722,30 @@ def main(argv: list[str] | None = None) -> int:
                         "passed": True,
                         "checks": [],
                         "changed_files": sorted(changed_files),
+                        "pytest": None,
                     },
                     sort_keys=True,
                 )
             )
         return 0
+
+    pytest_environment = (
+        get_pytest_environment() if plan_uses_pytest(planned_checks) else None
+    )
+    if not args.json and pytest_environment is not None:
+        print(f"Python: {pytest_environment.describe_selection()}", flush=True)
+
+    pytest_payload: dict[str, str | None] | None = None
+    if pytest_environment is not None:
+        selected_pytest = pytest_environment.selected
+        pytest_payload = {
+            "executable": selected_pytest.executable
+            if selected_pytest is not None
+            else None,
+            "origin": selected_pytest.origin if selected_pytest is not None else None,
+            "version": selected_pytest.version if selected_pytest is not None else None,
+            "selection": pytest_environment.describe_selection(),
+        }
 
     results: list[CheckResult] = []
     exit_code = execute_checks(
@@ -1514,6 +1764,7 @@ def main(argv: list[str] | None = None) -> int:
                     "passed": exit_code == 0,
                     "changed_files": sorted(changed_files),
                     "checks": [asdict(result) for result in results],
+                    "pytest": pytest_payload,
                 },
                 sort_keys=True,
             )
