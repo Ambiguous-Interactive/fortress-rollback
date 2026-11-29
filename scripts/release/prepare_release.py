@@ -131,6 +131,20 @@ def resolve_release_plan(
     return target, effective
 
 
+def read_manifest_version(path: Path) -> str:
+    """Read the root package version for diagnostics and workflow outputs."""
+    try:
+        manifest = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
+        raise PreparationError(f"cannot load Cargo.toml: {error}") from error
+    package = manifest.get("package")
+    version = package.get("version") if isinstance(package, dict) else None
+    if not isinstance(version, str):
+        raise PreparationError("Cargo.toml [package].version is missing")
+    parse_version(version)
+    return version
+
+
 def load_text(path: Path) -> str:
     """Read a required UTF-8 release file with a concise failure."""
     try:
@@ -585,7 +599,8 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        current, target, effective_bump, prepared_files, workspace_roots = prepare(
+        cargo_version = read_manifest_version(args.repo_root.resolve() / "Cargo.toml")
+        previous, target, effective_bump, prepared_files, workspace_roots = prepare(
             args.repo_root.resolve(),
             args.bump,
             args.date,
@@ -615,7 +630,8 @@ def main() -> int:
     except PreparationError as error:
         print(f"prepare-release: error: {error}", file=sys.stderr)
         return 1
-    print(f"current_version={current}")
+    print(f"current_version={cargo_version}")
+    print(f"previous_version={previous}")
     print(f"prepared_version={target}")
     print(f"bump={effective_bump}")
     for workspace_root in workspace_roots:

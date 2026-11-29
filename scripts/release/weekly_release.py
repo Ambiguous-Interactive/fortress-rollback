@@ -59,6 +59,7 @@ class ReleaseSnapshot:
     target_section_has_notes: bool
     crate_exists: bool
     github_release_exists: bool
+    release_state_target: str | None
     open_pr: OpenReleasePr | None
     expected_app_login: str
 
@@ -170,12 +171,18 @@ def decide(snapshot: ReleaseSnapshot) -> ReleaseDecision:
                 snapshot,
                 target,
             )
-        if snapshot.crate_exists:
-            # The version is already in the registry but the tag or release is
-            # missing. Publication reconciles the checkpoint instead of bumping.
+        if snapshot.crate_exists or snapshot.release_state_target == target:
+            # The version is already in the registry, or the reviewed release
+            # state was merged and only publication remains. Publication
+            # reconciles the checkpoint instead of preparing another PR.
+            reason = (
+                "the target version is on crates.io but its release checkpoint is incomplete"
+                if snapshot.crate_exists
+                else "the merged release state is finalized and needs publication"
+            )
             return ReleaseDecision(
                 action="publish",
-                reason="the target version is on crates.io but its release checkpoint is incomplete",
+                reason=reason,
                 previous_version=snapshot.latest_tag_version,
                 target_version=target,
                 bump=snapshot.required_bump,
@@ -290,6 +297,24 @@ def _required_bump(changelog: str, previous: str) -> str:
         return minimum_bump(changelog, previous)
     except ReleasePolicyError as error:
         raise WeeklyReleaseError(str(error)) from error
+
+
+def _release_state_target(repo_root: Path) -> str | None:
+    """Read the committed release-state target, if the manifest is valid JSON."""
+    path = repo_root / "release-state.json"
+    if not path.is_file():
+        return None
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise WeeklyReleaseError(f"cannot read release-state.json: {error}") from error
+    if not isinstance(document, dict):
+        raise WeeklyReleaseError("release-state.json is not an object")
+    target = document.get("target_version")
+    if not isinstance(target, str):
+        raise WeeklyReleaseError("release-state.json target_version is missing")
+    parse_version(target)
+    return target
 
 
 def _crate_exists(crate: str, version: str) -> bool:
@@ -413,6 +438,7 @@ def collect(
             target_section_has_notes=False,
             crate_exists=False,
             github_release_exists=False,
+            release_state_target=None,
             open_pr=None,
             expected_app_login=app_login,
         )
@@ -435,6 +461,7 @@ def collect(
         target_section_has_notes=target_notes,
         crate_exists=_crate_exists(crate, current),
         github_release_exists=_github_release_exists(repository, f"v{current}"),
+        release_state_target=_release_state_target(repo_root),
         open_pr=_open_pr(repository, f"release/v{current}"),
         expected_app_login=app_login,
     )

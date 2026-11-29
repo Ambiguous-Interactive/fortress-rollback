@@ -154,6 +154,7 @@ jobs:
     timeout-minutes: 50
     outputs:
       source_sha: ${{ steps.merge.outputs.source_sha }}
+      version: ${{ needs.prepare.outputs.version }}
     permissions:
       contents: read
       pull-requests: read
@@ -202,7 +203,7 @@ jobs:
   dispatch-publish:
     name: Dispatch exact reviewed publication
     needs: [decide, merge]
-    if: ${{ ((github.event_name == 'schedule' && vars.RELEASE_AUTOMATION_MODE == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !inputs.dry_run && (needs.merge.outputs.source_sha != '' || needs.decide.outputs.action == 'publish') }}
+    if: ${{ always() && needs.decide.result == 'success' && ((github.event_name == 'schedule' && vars.RELEASE_AUTOMATION_MODE == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !inputs.dry_run && (needs.decide.outputs.action == 'publish' || needs.merge.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -232,7 +233,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           SOURCE: ${{ needs.merge.outputs.source_sha || needs.decide.outputs.source_sha }}
-          VERSION: ${{ needs.decide.outputs.target_version }}
+          VERSION: ${{ needs.merge.outputs.version || needs.decide.outputs.target_version }}
         run: |
           set -euo pipefail
           python3 scripts/release/weekly_delivery.py dispatch \

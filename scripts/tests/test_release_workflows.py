@@ -545,6 +545,9 @@ def test_weekly_conductor_dispatches_publication_after_verified_merge() -> None:
     assert "--version \"${VERSION}\"" in text
     assert "permission-actions: write" in text
     assert "needs.merge.outputs.source_sha" in text
+    assert "needs.merge.outputs.version" in text
+    assert "needs.merge.result == 'success'" in text
+    assert "always()" in text
     assert "GH_TOKEN: ${{ steps.app-token.outputs.token }}" in text
 
 

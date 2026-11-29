@@ -161,6 +161,7 @@ jobs:
           fi
           "${plan_args[@]}" | tee "${RUNNER_TEMP}/prepare-release-plan.txt"
           current_version="$(sed -n 's/^current_version=//p' "${RUNNER_TEMP}/prepare-release-plan.txt")"
+          previous_version="$(sed -n 's/^previous_version=//p' "${RUNNER_TEMP}/prepare-release-plan.txt")"
           prepared_version="$(sed -n 's/^prepared_version=//p' "${RUNNER_TEMP}/prepare-release-plan.txt")"
           resolved_bump="$(sed -n 's/^bump=//p' "${RUNNER_TEMP}/prepare-release-plan.txt")"
           if ! printf '%s\n' "${prepared_version}" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
@@ -176,6 +177,7 @@ jobs:
           esac
           {
             echo "current_version=${current_version}"
+            echo "previous_version=${previous_version}"
             echo "version=${prepared_version}"
             echo "bump=${resolved_bump}"
             echo "requested_date=${release_date}"
@@ -185,7 +187,7 @@ jobs:
         id: recovery
         env:
           BUMP: ${{ steps.plan.outputs.bump }}
-          CURRENT_VERSION: ${{ steps.plan.outputs.current_version }}
+          PREVIOUS_VERSION: ${{ steps.plan.outputs.previous_version }}
           PREPARED_VERSION: ${{ steps.plan.outputs.version }}
           REQUESTED_DATE: ${{ steps.plan.outputs.requested_date }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -193,7 +195,7 @@ jobs:
           set -euo pipefail
           python3 scripts/release/release_branch.py resolve \
             --default-branch "${DEFAULT_BRANCH}" \
-            --previous-version "${CURRENT_VERSION}" \
+            --previous-version "${PREVIOUS_VERSION}" \
             --target-version "${PREPARED_VERSION}" \
             --bump "${BUMP}" \
             --requested-date "${REQUESTED_DATE}" \
@@ -203,7 +205,7 @@ jobs:
         if: steps.recovery.outputs.exists != 'true'
         env:
           BUMP: ${{ steps.plan.outputs.bump }}
-          PREVIOUS_VERSION: ${{ steps.plan.outputs.current_version }}
+          PREVIOUS_VERSION: ${{ steps.plan.outputs.previous_version }}
           CURRENT_VERSION: ${{ steps.plan.outputs.current_version }}
           PREPARED_VERSION: ${{ steps.plan.outputs.version }}
           RELEASE_DATE: ${{ steps.recovery.outputs.release_date }}
@@ -239,7 +241,7 @@ jobs:
         if: steps.recovery.outputs.exists != 'true'
         env:
           BUMP: ${{ steps.plan.outputs.bump }}
-          CURRENT_VERSION: ${{ steps.plan.outputs.current_version }}
+          CURRENT_VERSION: ${{ steps.plan.outputs.previous_version }}
           PREPARED_VERSION: ${{ steps.plan.outputs.version }}
           RELEASE_DATE: ${{ steps.recovery.outputs.release_date }}
         run: |
@@ -305,7 +307,7 @@ jobs:
 
       - name: Summarize release lock synchronization
         env:
-          CURRENT_VERSION: ${{ steps.plan.outputs.current_version }}
+          CURRENT_VERSION: ${{ steps.plan.outputs.previous_version }}
           PREPARED_VERSION: ${{ steps.plan.outputs.version }}
           BRANCH_EXISTS: ${{ steps.recovery.outputs.exists }}
           RELEASE_DATE: ${{ steps.recovery.outputs.release_date }}

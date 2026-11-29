@@ -568,6 +568,7 @@ def test_auto_bumps_from_the_latest_release_tag(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "current_version=0.13.0" in result.stdout
+    assert "previous_version=0.13.0" in result.stdout
     assert "prepared_version=0.14.0" in result.stdout
     assert "bump=minor" in result.stdout
     assert 'version = "0.14.0"' in (repo / "Cargo.toml").read_text()
@@ -607,7 +608,8 @@ def test_refresh_finalizes_the_current_manifest_version(
     result = _run(repo, "refresh")
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "current_version=0.13.0" in result.stdout
+    assert "current_version=0.14.0" in result.stdout
+    assert "previous_version=0.13.0" in result.stdout
     assert "prepared_version=0.14.0" in result.stdout
     assert "bump=minor" in result.stdout
     text = (repo / "CHANGELOG.md").read_text(encoding="utf-8")

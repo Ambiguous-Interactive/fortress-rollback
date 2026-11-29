@@ -34,6 +34,7 @@ def _snapshot(**overrides: object) -> weekly_release.ReleaseSnapshot:
         "target_section_has_notes": False,
         "crate_exists": True,
         "github_release_exists": True,
+        "release_state_target": None,
         "open_pr": None,
         "expected_app_login": APP,
     }
@@ -151,6 +152,21 @@ def test_manifest_version_gap_blocks() -> None:
     )
     assert decision.action == "blocked"
     assert "expected 0.14.0" in decision.reason
+
+
+def test_merged_finalized_release_publishes_without_a_crate() -> None:
+    decision = weekly_release.decide(
+        _snapshot(
+            current_version="0.14.0",
+            crate_exists=False,
+            github_release_exists=False,
+            release_state_target="0.14.0",
+            unreleased_entries=0,
+            target_section_has_notes=True,
+        )
+    )
+    assert decision.action == "publish"
+    assert "finalized" in decision.reason
 
 
 def test_manifest_ahead_but_crate_present_publishes_checkpoint() -> None:
