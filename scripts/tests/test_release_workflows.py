@@ -5,6 +5,8 @@ import json
 import re
 from pathlib import Path
 
+import yaml
+
 try:
     import tomllib
 except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
@@ -546,23 +548,131 @@ def test_weekly_conductor_is_scheduled_and_serialized() -> None:
     assert "push:" not in text
 
 
-def test_weekly_prepare_caller_grants_reusable_workflow_write_scope() -> None:
-    text = WEEKLY.read_text(encoding="utf-8")
-    prepare_job = text.split("  prepare:\n", maxsplit=1)[1].split(
-        "\n  trigger-checks:", maxsplit=1
-    )[0]
+PREPARE_CALL_PATH = "./.github/workflows/release-prepare.yml"
+PREPARE_WRITE_SCOPES = {"contents": "write", "pull-requests": "write"}
 
-    assert "uses: ./.github/workflows/release-prepare.yml" in prepare_job
-    # A called workflow can only keep or reduce the caller's GITHUB_TOKEN
-    # scope. The release branch push and PR creation need both write scopes
-    # granted on the calling job; the called job's request cannot elevate.
-    # Match the contiguous mapping so a commented-out permissions block does
-    # not satisfy the test.
-    assert (
-        "    permissions:\n"
-        "      contents: write\n"
-        "      pull-requests: write\n"
-    ) in prepare_job
+
+def _load_workflow(text: str) -> dict:
+    workflow = yaml.safe_load(text)
+    assert isinstance(workflow, dict)
+    return workflow
+
+
+def _prepare_permission_violations(weekly_text: str, prepare_text: str) -> list[str]:
+    """Return every violation of the weekly -> reusable prepare permission contract.
+
+    A called workflow can only keep or reduce the caller's GITHUB_TOKEN scope.
+    The release branch push and PR creation need both write scopes granted on
+    the calling job; the called job's request cannot elevate. Both mappings are
+    read structurally so an adjacent job cannot satisfy the caller assertion.
+    """
+    weekly = _load_workflow(weekly_text)
+    prepare = _load_workflow(prepare_text)
+    weekly_jobs = weekly.get("jobs")
+    prepare_jobs = prepare.get("jobs")
+    caller_job = weekly_jobs.get("prepare") if isinstance(weekly_jobs, dict) else None
+    called_job = prepare_jobs.get("prepare") if isinstance(prepare_jobs, dict) else None
+
+    if not isinstance(caller_job, dict):
+        return ["release-weekly.yml has no jobs.prepare mapping"]
+    if not isinstance(called_job, dict):
+        return ["release-prepare.yml has no jobs.prepare mapping"]
+
+    violations: list[str] = []
+    if caller_job.get("uses") != PREPARE_CALL_PATH:
+        violations.append(
+            f"caller jobs.prepare.uses is {caller_job.get('uses')!r}, "
+            f"expected {PREPARE_CALL_PATH!r}"
+        )
+    caller = caller_job.get("permissions")
+    called = called_job.get("permissions")
+    if caller != PREPARE_WRITE_SCOPES:
+        violations.append(
+            f"caller jobs.prepare.permissions is {caller!r}, "
+            f"expected {PREPARE_WRITE_SCOPES!r}"
+        )
+    if called != PREPARE_WRITE_SCOPES:
+        violations.append(
+            f"called jobs.prepare.permissions is {called!r}, "
+            f"expected {PREPARE_WRITE_SCOPES!r}"
+        )
+    if (
+        isinstance(caller, dict)
+        and isinstance(called, dict)
+        and not called.items() <= caller.items()
+    ):
+        violations.append(
+            f"called jobs.prepare.permissions {called!r} is not a subset of "
+            f"the caller grant {caller!r}"
+        )
+    if prepare.get("permissions") != {"contents": "read"}:
+        violations.append(
+            "release-prepare.yml workflow-level permissions is "
+            f"{prepare.get('permissions')!r}, expected {{'contents': 'read'}}"
+        )
+    return violations
+
+
+def test_weekly_prepare_caller_grants_reusable_workflow_write_scope() -> None:
+    violations = _prepare_permission_violations(
+        WEEKLY.read_text(encoding="utf-8"),
+        PREPARE.read_text(encoding="utf-8"),
+    )
+
+    assert violations == []
+
+
+def test_weekly_prepare_permission_contract_rejects_adjacent_decoy_job() -> None:
+    weekly = _load_workflow(WEEKLY.read_text(encoding="utf-8"))
+    jobs = weekly["jobs"]
+    decoy_permissions = jobs["prepare"].pop("permissions")
+    reordered: dict[str, object] = {}
+    for name, job in jobs.items():
+        reordered[name] = job
+        if name == "prepare":
+            reordered["decoy"] = {
+                "runs-on": "ubuntu-24.04",
+                "permissions": decoy_permissions,
+                "steps": [{"run": "true"}],
+            }
+    weekly["jobs"] = reordered
+
+    violations = _prepare_permission_violations(
+        yaml.safe_dump(weekly, sort_keys=False),
+        PREPARE.read_text(encoding="utf-8"),
+    )
+
+    assert any(
+        "caller jobs.prepare.permissions" in violation for violation in violations
+    ), violations
+
+
+def test_weekly_prepare_permission_contract_rejects_called_scope_drift() -> None:
+    prepare = _load_workflow(PREPARE.read_text(encoding="utf-8"))
+    prepare["jobs"]["prepare"]["permissions"]["issues"] = "write"
+
+    violations = _prepare_permission_violations(
+        WEEKLY.read_text(encoding="utf-8"),
+        yaml.safe_dump(prepare, sort_keys=False),
+    )
+
+    assert any(
+        "called jobs.prepare.permissions" in violation for violation in violations
+    ), violations
+
+
+def test_weekly_prepare_permission_contract_rejects_called_block_removal() -> None:
+    prepare = _load_workflow(PREPARE.read_text(encoding="utf-8"))
+    del prepare["jobs"]["prepare"]["permissions"]
+
+    violations = _prepare_permission_violations(
+        WEEKLY.read_text(encoding="utf-8"),
+        yaml.safe_dump(prepare, sort_keys=False),
+    )
+
+    assert any(
+        "called jobs.prepare.permissions" in violation for violation in violations
+    ), violations
 
 
 def test_weekly_conductor_dispatches_publication_after_verified_merge() -> None:
