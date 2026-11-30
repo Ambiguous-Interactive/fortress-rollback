@@ -50,8 +50,11 @@ pub const EXPECTED_DIGEST: u128 = 0x56cc_01bd_3e28_a54e_0956_a2fc_e302_6d0b;
 /// Pinned by the native fixture test and asserted by the browser
 /// `wasm32-unknown-unknown` and Godot `wasm32-unknown-emscripten` probes, so a
 /// width, layout, or endianness change in the message codec fails where the
-/// target actually executes it.
-pub const EXPECTED_WIRE_CODEC_DIGEST: u64 = 4_708_735_982_393_657_865;
+/// target actually executes it. A deliberate wire-contract change must update
+/// this value together with the `wire_codec_digest_is_pinned` unit pin in
+/// `src/network/codec.rs`; each test compares the computed digest against its
+/// own pin, so changing only one of them turns the other test red.
+pub const EXPECTED_WIRE_CODEC_DIGEST: u64 = 4_778_034_551_147_971_864;
 
 /// Returns whether this target's wire codec matches the pinned digest.
 #[must_use]
@@ -63,9 +66,10 @@ pub fn check_wire_codec_digest() -> bool {
 ///
 /// Kept separate from [`EXPECTED_WIRE_CODEC_DIGEST`] so builds without the
 /// feature do not change the core digest. The browser, Godot/Emscripten, and
-/// wasip1 probes assert this when they exercise hot-join support.
+/// wasip1 probes assert this when they exercise hot-join support, and the
+/// native fixture test pins it in the `hot-join` feature lane.
 #[cfg(feature = "hot-join")]
-pub const EXPECTED_WIRE_CODEC_DIGEST_HOT_JOIN: u64 = 16_224_853_170_472_705_792;
+pub const EXPECTED_WIRE_CODEC_DIGEST_HOT_JOIN: u64 = 9_270_798_242_690_779_945;
 
 /// Returns whether this target's hot-join wire codec matches the pinned digest.
 #[cfg(feature = "hot-join")]
@@ -779,13 +783,24 @@ mod tests {
         assert_eq!(evidence.digest, EXPECTED_DIGEST);
     }
 
+    #[test]
+    fn wire_codec_digest_is_pinned() {
+        let digest = fortress_rollback::network::codec::wire_codec_digest();
+        assert_eq!(
+            digest, EXPECTED_WIRE_CODEC_DIGEST,
+            "core wire-codec digest changed; update the fixture pin and the \
+             codec unit pin together only for a deliberate wire-contract change"
+        );
+    }
+
     #[cfg(feature = "hot-join")]
     #[test]
     fn wire_codec_hot_join_digest_is_pinned() {
         let digest = fortress_rollback::network::codec::wire_codec_digest_hot_join();
         assert_eq!(
             digest, EXPECTED_WIRE_CODEC_DIGEST_HOT_JOIN,
-            "hot-join wire-codec digest changed"
+            "hot-join wire-codec digest changed; update the fixture pin and the \
+             codec unit pin together only for a deliberate wire-contract change"
         );
     }
 
