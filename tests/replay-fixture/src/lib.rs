@@ -52,8 +52,8 @@ pub const EXPECTED_DIGEST: u128 = 0x56cc_01bd_3e28_a54e_0956_a2fc_e302_6d0b;
 /// width, layout, or endianness change in the message codec fails where the
 /// target actually executes it. A deliberate wire-contract change must update
 /// this value together with the `wire_codec_digest_is_pinned` unit pin in
-/// `src/network/codec.rs`; the native fixture test fails when the two drift
-/// apart.
+/// `src/network/codec.rs`; each test compares the computed digest against its
+/// own pin, so changing only one of them turns the other test red.
 pub const EXPECTED_WIRE_CODEC_DIGEST: u64 = 4_778_034_551_147_971_864;
 
 /// Returns whether this target's wire codec matches the pinned digest.
