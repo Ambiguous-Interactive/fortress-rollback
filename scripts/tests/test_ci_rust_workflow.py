@@ -592,11 +592,15 @@ def test_wasm_job_rejects_browser_dependencies_only_on_emscripten() -> None:
 
 
 def test_wasm_runtime_job_uses_the_reusable_probe_workflow() -> None:
-    """One probe definition must serve main, merge queue, and the PR gate."""
+    """One probe definition must serve main and the required PR/merge-group gate."""
     workflow = _load_ci_rust_workflow()
     job = workflow["jobs"]["wasm-runtime"]
 
     assert job["uses"] == "./.github/workflows/ci-wasm-runtime.yml"
+    # Probe-relevant merge-group candidates execute the probes once through the
+    # required `CI Gate`; this deep workflow must not run a duplicate copy (#707).
+    assert job["if"] == "github.event_name != 'merge_group'"
+    assert "merge_group" in _triggers(workflow)
     assert job["with"]["target"] == MATRIX_TARGET_EXPRESSION
     assert job["strategy"]["fail-fast"] is False
     assert set(job["strategy"]["matrix"]["target"]) == {

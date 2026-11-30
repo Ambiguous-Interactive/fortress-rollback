@@ -448,9 +448,9 @@ proptest! {
 | i686 Linux     | ✅ Verified         | Workspace suite (minus nightly simulation, multi-process, and nightly-only tiers) runs natively with a 32-bit `usize` on every main/merge-queue CI run, pinning pointer-width hashing, checksums, and allocation diagnostics; the feature-gated hot-join session suite additionally runs on this lane |
 | aarch64 Linux  | ✅ Verified         | Workspace suite (minus proptest-heavy property tests and nightly simulation/multi-process tiers) runs under QEMU on every main/merge-queue CI run; integer-only replay, hash, and checksum parity confirmed; the hot-join session suite also runs on this lane |
 | aarch64 macOS  | ✅ Verified         | Workspace suite (minus nightly simulation and multi-process tiers) plus the native replay fixture runs natively on GitHub's arm64 `macos-latest` runner (Apple silicon) on every main/merge-queue CI run |
-| WASM (browser) | ✅ Verified         | Captured 4,096-frame replay and machine-width hash/checksum parity run in Chromium on pull requests that change Rust or replay-fixture inputs and on every merge queue; tab-suspension and timeout behavior covered in the browser lane |
+| WASM (browser) | ✅ Verified         | Captured 4,096-frame replay and machine-width hash/checksum parity run in Chromium on pull requests and merge queues whose diff changes Rust, replay-fixture, browser-smoke, or probe build inputs; tab-suspension and timeout behavior covered in the browser lane |
 | WASM (Emscripten) | ✅ Verified     | The same replay, machine-width, compression, and coordinated-drop wire codec parity checks run in the Godot web-export lane |
-| WASM (wasip1)     | ✅ Verified     | A wasmtime-run probe executes the captured replay, machine-width, compression, and wire codec parity checks on pull requests that change Rust or replay-fixture inputs and on every merge queue |
+| WASM (wasip1)     | ✅ Verified     | A wasmtime-run probe executes the captured replay, machine-width, compression, and wire codec parity checks on pull requests and merge queues whose diff changes Rust, replay-fixture, browser-smoke, or probe build inputs |
 
 ### Cross-Platform Testing
 
