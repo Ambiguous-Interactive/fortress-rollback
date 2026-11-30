@@ -1,0 +1,103 @@
+name: WASM Runtime Probes
+
+# Executes the digest-pinned WASM runtime checks. `ci-rust.yml` calls this for
+# main, the merge queue, and the weekly schedule; `ci-pr.yml` calls it from
+# the required `CI Gate` so a stale cross-target pin fails on the PR or
+# merge-group head instead of only after enqueue (#705).
+on:
+  workflow_call:
+    inputs:
+      target:
+        description: "WASM target: wasm32-unknown-unknown or wasm32-wasip1."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Execute probes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # The target comes from a static caller matrix today, but keep the value
+      # out of `run:` interpolation and reject anything but the two supported
+      # targets before installing tools so the workflow stays safe if a future
+      # caller passes the input dynamically.
+      - name: Validate target
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            wasm32-unknown-unknown|wasm32-wasip1) ;;
+            *)
+              printf '::error::unsupported WASM target: %s\n' "$TARGET" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Install Rust toolchain with WASM target
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable snapshot
+        with:
+          toolchain: stable
+          targets: ${{ inputs.target }}
+
+      - name: Setup Rust cache
+        uses: ./.github/actions/setup-rust-cache
+        with:
+          cache-key: wasm-runtime-${{ inputs.target }}
+
+      - name: Install wasm-bindgen CLI for browser runtime tests
+        if: inputs.target == 'wasm32-unknown-unknown'
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: wasm-bindgen-cli@0.2.130
+
+      - name: Run browser WASM session runtime test
+        id: browser_session_runtime
+        if: inputs.target == 'wasm32-unknown-unknown'
+        timeout-minutes: 5
+        env:
+          TARGET: ${{ inputs.target }}
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+          WASM_BINDGEN_TEST_ONLY_WEB: "1"
+        run: |
+          set -euo pipefail
+          mkdir -p test-results
+          export CHROMEDRIVER="${CHROMEWEBDRIVER}/chromedriver"
+          google-chrome --version 2>&1 | tee test-results/wasm-browser-runtime.log
+          "${CHROMEDRIVER}" --version 2>&1 | tee -a test-results/wasm-browser-runtime.log
+          cargo test -p wasm-browser-smoke --features hot-join --target "$TARGET" --lib -- --nocapture 2>&1 | tee -a test-results/wasm-browser-runtime.log
+
+      - name: Upload browser runtime failure diagnostics
+        if: failure() && steps.browser_session_runtime.outcome == 'failure' && inputs.target == 'wasm32-unknown-unknown'
+        uses: actions/upload-artifact@v7
+        with:
+          name: wasm-browser-runtime-failure
+          path: test-results/wasm-browser-runtime.log
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Install wasmtime for the wasip1 runtime probe
+        if: inputs.target == 'wasm32-wasip1'
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: wasmtime
+
+      # Compile-only evidence cannot catch a `usize`-width, endianness, or
+      # WASM-boundary regression in the replay, machine-width, compression, or
+      # wire-codec paths (issue #506).
+      - name: Run wasip1 replay runtime probe
+        if: inputs.target == 'wasm32-wasip1'
+        timeout-minutes: 10
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          cargo build -p fortress-replay-fixture --features hot-join --target "$TARGET" --bin wasip1-replay-probe
+          wasmtime run "target/${TARGET}/debug/wasip1-replay-probe.wasm"

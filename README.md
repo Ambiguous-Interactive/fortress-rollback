@@ -65,9 +65,12 @@ cargo fmt && cargo c && cargo tfull   # Full: simulation + multi-process suites
 python3 scripts/ci/agent-preflight.py --full --auto-fix  # Full preflight
 ```
 
-The PR gate is the single required `CI Gate` check; Miri, full Kani proofs,
-TLA+, mutation, coverage, fuzzing, and browser exports run on merge queues or
-schedules so ordinary edits do not wait on them. Rust and build-input changes do
+The PR gate is the single required `CI Gate` check. It runs formatting,
+clippy, the Linux test suite, the public API census, WASM compile checks, and,
+for Rust, replay-fixture, or workflow changes, the browser and wasip1 WASM
+runtime digest probes. Miri, full Kani proofs, TLA+, mutation, coverage,
+fuzzing, and Godot browser exports run on merge queues or schedules so ordinary
+edits do not wait on them. Rust and build-input changes do
 run `cargo kani --only-codegen` in the PR gate, which type-checks the
 default-feature `cfg(kani)` tree without executing a proof. Pull requests and
 main pushes that touch `scripts/**` or `.github/**` run the `actions` and
