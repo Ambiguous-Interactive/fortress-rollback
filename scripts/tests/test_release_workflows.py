@@ -227,19 +227,15 @@ def _logical_requirement_lines(requirements: str) -> list[list[str]]:
 _COMMENT_RE = re.compile(r"(^|\s+)#.*$")
 
 
-def _logical_requirement_tokens(group: list[str]) -> list[str] | None:
-    """Return one logical line's tokens, or None when it is malformed."""
-    cleaned = [
-        _COMMENT_RE.sub("", line).strip().rstrip("\\").strip() for line in group
-    ]
-    content = [line for line in cleaned if line]
-    if not content:
-        return []
-    if len(content) != len(cleaned):
-        # A blank or comment-only line interrupts the continuation; pip rejects
-        # the orphaned requirement/hash lines instead of joining them.
-        return None
-    return " ".join(content).split()
+def _logical_requirement_tokens(group: list[str]) -> list[str]:
+    """Return one logical line's tokens.
+
+    Pip joins physical continuations before stripping comments, so a backslash
+    that appears after a ``#`` cannot expose a hash to the pin.
+    """
+    joined = " ".join(line.strip().rstrip("\\").strip() for line in group)
+    line = _COMMENT_RE.sub("", joined).strip()
+    return line.split() if line else []
 
 
 def _requirement_entries(requirements: str) -> list[tuple[str, int]]:
@@ -252,7 +248,6 @@ def _requirement_entries(requirements: str) -> list[tuple[str, int]]:
     entries: list[tuple[str, int]] = []
     for group in _logical_requirement_lines(requirements):
         tokens = _logical_requirement_tokens(group)
-        assert tokens is not None, f"invalid requirement continuation: {group}"
         if not tokens:
             continue
         requirement = tokens[0]
@@ -324,10 +319,11 @@ def test_release_lane_import_coverage_requires_a_hash() -> None:
             "pytest==9.2.0 \\\n    --hash=sha256:abc\n    --hash=sha256:def\n"
         )
 
-    # A blank or comment line also breaks the continuation.
-    with pytest.raises(AssertionError, match="invalid requirement continuation"):
+    # A blank or comment line breaks the continuation, leaving the hash
+    # orphaned.
+    with pytest.raises(AssertionError, match="unpinned or directive requirement"):
         _hash_locked_requirements("pyyaml==6.0.3 \\\n\n    --hash=sha256:abc\n")
-    with pytest.raises(AssertionError, match="invalid requirement continuation"):
+    with pytest.raises(AssertionError, match="unpinned or directive requirement"):
         _hash_locked_requirements(
             "pyyaml==6.0.3 \\\n# interrupted\n    --hash=sha256:abc\n"
         )
@@ -335,6 +331,13 @@ def test_release_lane_import_coverage_requires_a_hash() -> None:
     # An inline comment cannot contribute a hash.
     with pytest.raises(AssertionError, match="pin without any --hash"):
         _hash_locked_requirements("pytest==9.2.0 # --hash=sha256:abc\n")
+
+    # A backslash inside a comment still comments out the following hash:
+    # pip joins continuations before stripping comments.
+    with pytest.raises(AssertionError, match="pin without any --hash"):
+        _hash_locked_requirements(
+            "pytest==9.2.0 # note \\\n    --hash=sha256:abc\n"
+        )
 
     # Dependency directives are rejected, never silently skipped.
     with pytest.raises(AssertionError, match="unpinned or directive requirement"):
