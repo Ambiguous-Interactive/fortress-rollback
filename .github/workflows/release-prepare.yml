@@ -64,8 +64,7 @@ on:
         value: ${{ jobs.prepare.outputs.bump }}
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: release-prepare
@@ -76,6 +75,9 @@ jobs:
     name: Prepare release PR
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # The weekly conductor calls this workflow and grants the same scopes on
+    # its calling job. Keep them job-scoped here so the workflow-level default
+    # stays read-only for direct dispatch.
     permissions:
       contents: write
       pull-requests: write
