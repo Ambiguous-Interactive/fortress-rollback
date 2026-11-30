@@ -63,7 +63,9 @@ def _pull_request_field_accesses(value: object) -> set[str]:
     elif isinstance(value, str):
         fields.update(
             re.findall(
-                r"github\.event\.pull_request(?:\.|\[\s*['\"])([A-Za-z_]+)",
+                r"github\.event(?:\.pull_request|"
+                r"\[\s*['\"]pull_request['\"]\s*\])"
+                r"(?:\.|\[\s*['\"])([A-Za-z_]+)",
                 value,
             )
         )
@@ -170,15 +172,33 @@ def test_pr_gate_ignores_pull_request_body_edits() -> None:
     2026-11-26, and no remaining job reads the PR body or title. If a future
     job needs either, re-add `edited` deliberately with a recorded rationale.
 
-    `edited` also covers base-branch retargeting. The required ruleset keeps
-    strict up-to-date checks and the merge queue re-validates `merge_group`,
-    so a retargeted PR is gated on the new base before merge.
+    `edited` also covers base-branch retargeting. A retargeted PR emits no
+    `CI Gate` on the new base, so it cannot enter the merge queue until a push
+    or close/reopen produces one. That fails closed: `main` requires `CI Gate`.
     """
     workflow = _load(PR_GATE)
     assert _pull_request_field_accesses(workflow).isdisjoint({"body", "title"})
 
     triggers = _triggers(workflow)
     assert "edited" not in triggers["pull_request"]["types"]
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    (
+        ("${{ github.event.pull_request.body }}", {"body"}),
+        ("${{ github.event.pull_request['body'] }}", {"body"}),
+        ('${{ github.event.pull_request["title"] }}', {"title"}),
+        ("${{ github.event['pull_request'].body }}", {"body"}),
+        ('${{ github.event["pull_request"]["title"] }}', {"title"}),
+        ("${{ github.event.pull_request.base.sha }}", {"base"}),
+    ),
+)
+def test_pull_request_field_scan_recognizes_dot_and_bracket_access(
+    expression: str, expected: set[str]
+) -> None:
+    """The metadata guard must see both supported expression forms."""
+    assert _pull_request_field_accesses({"env": {"VALUE": expression}}) == expected
 
 
 def test_pr_gate_has_one_aggregate_required_job() -> None:
