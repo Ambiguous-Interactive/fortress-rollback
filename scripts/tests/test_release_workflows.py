@@ -556,9 +556,13 @@ def test_weekly_prepare_caller_grants_reusable_workflow_write_scope() -> None:
     # A called workflow can only keep or reduce the caller's GITHUB_TOKEN
     # scope. The release branch push and PR creation need both write scopes
     # granted on the calling job; the called job's request cannot elevate.
-    assert "permissions:" in prepare_job
-    assert "contents: write" in prepare_job
-    assert "pull-requests: write" in prepare_job
+    # Match the contiguous mapping so a commented-out permissions block does
+    # not satisfy the test.
+    assert (
+        "    permissions:\n"
+        "      contents: write\n"
+        "      pull-requests: write\n"
+    ) in prepare_job
 
 
 def test_weekly_conductor_dispatches_publication_after_verified_merge() -> None:
