@@ -157,9 +157,9 @@ Fortress Rollback has one reviewed release state machine with two entry points:
    classify durable state as `skip`, `prepare`, `resume`, `publish`, or
    `blocked`; `prepare` uses the same reviewed release PR; `full` mode waits for
    `CI Gate` and `Verify prepared release state`, merges through the queue, and
-   dispatches `publish.yml` with the exact merged SHA. Use
-   `RELEASE_AUTOMATION_MODE=shadow|prepare|full` and
-   `RELEASE_AUTOMATION_ENABLED=false` as rollout and kill switches.
+   dispatches `publish.yml` with the exact merged SHA. Scheduled mode defaults to
+   `full`; `RELEASE_AUTOMATION_MODE=shadow|prepare` and
+   `RELEASE_AUTOMATION_ENABLED=false` are optional rollout and kill switches.
 2. **Manual:** dispatch **Release - Prepare PR** from `main` with `auto`,
    `refresh`, or an explicit bump, then dispatch **Release - Publish Crate** with
    the exact version after the PR has green CI. Manual publication remains the recovery path.
@@ -178,11 +178,12 @@ regenerated from current `main`.
 Publication checks locks, resolves or atomically creates the annotated release
 tag as an immutable checkpoint after a successful package/checksum preflight,
 publishes, attests the packaged `.crate`, and creates or updates the GitHub
-release. It authenticates with crates.io trusted publishing (OIDC); the
-long-lived `CRATES_IO_TOKEN` is not a release path. The `release` environment,
-trusted-publisher entry, and `v*` tag ruleset are required setup. A retry always
-checks out the requested tag before verification and packaging, even when
-`main` has advanced.
+release. It authenticates with the existing `CRATES_IO_TOKEN` repository
+secret; trusted publishing and a `v*` tag ruleset are optional hardening, not
+zero-touch prerequisites. Without the ruleset, publication still revalidates the
+exact annotated tag object before crates.io and GitHub mutation and fails closed
+if a writer moved or deleted it. A retry always checks out the requested tag
+before verification and packaging, even when `main` has advanced.
 
 Never publish from a generated release branch, push a release tag manually, or
 add another workflow trigger that can race publication. If a generator or
