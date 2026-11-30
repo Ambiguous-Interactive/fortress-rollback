@@ -225,6 +225,10 @@ def _logical_requirement_lines(requirements: str) -> list[list[str]]:
 
 
 _COMMENT_RE = re.compile(r"(^|\s+)#.*$")
+_SHA256_HASH_RE = re.compile(r"--hash=sha256:[0-9a-fA-F]{64}")
+# Valid 64-hex digest fixtures for the requirements-parser tests.
+_HASH_A = "a" * 64
+_HASH_B = "b" * 64
 
 
 def _logical_requirement_tokens(group: list[str]) -> list[str]:
@@ -252,7 +256,13 @@ def _requirement_entries(requirements: str) -> list[tuple[str, int]]:
             continue
         requirement = tokens[0]
         assert "==" in requirement, f"unpinned or directive requirement: {requirement}"
-        hashes = sum(1 for token in tokens[1:] if token.startswith("--hash=sha256:"))
+        hashes = 0
+        for token in tokens[1:]:
+            if token.startswith("--hash=sha256:"):
+                assert _SHA256_HASH_RE.fullmatch(
+                    token
+                ), f"malformed sha256 hash: {token}"
+                hashes += 1
         entries.append((requirement.split("==", 1)[0].strip().lower(), hashes))
     return entries
 
@@ -301,42 +311,55 @@ def test_release_lane_import_coverage_handles_python310_tomllib_fallback() -> No
 
 def test_release_lane_import_coverage_requires_a_hash() -> None:
     assert _hash_locked_requirements(
-        "pytest==9.2.0 \\\n    --hash=sha256:abc\n"
+        f"pytest==9.2.0 \\\n    --hash=sha256:{_HASH_A}\n"
     ) == {"pytest"}
 
     # A pin without a hash is rejected, not silently omitted.
     with pytest.raises(AssertionError, match="pin without any --hash"):
         _hash_locked_requirements("pyyaml==6.0.3\n")
 
+    # A malformed digest is not a hash, even when it has the right prefix.
+    with pytest.raises(AssertionError, match="malformed sha256 hash"):
+        _hash_locked_requirements(
+            "pytest==9.2.0 \\\n    --hash=sha256:abc\n"
+        )
+
     # An indented --hash line is only part of the preceding pin when that pin
     # ends with a backslash; pip rejects the orphaned hash.
     with pytest.raises(AssertionError, match="unpinned or directive requirement"):
-        _hash_locked_requirements("pyyaml==6.0.3\n    --hash=sha256:abc\n")
+        _hash_locked_requirements(
+            f"pyyaml==6.0.3\n    --hash=sha256:{_HASH_A}\n"
+        )
 
     # The same applies to a hash stranded after an already-hashed pin.
     with pytest.raises(AssertionError, match="unpinned or directive requirement"):
         _hash_locked_requirements(
-            "pytest==9.2.0 \\\n    --hash=sha256:abc\n    --hash=sha256:def\n"
+            f"pytest==9.2.0 \\\n    --hash=sha256:{_HASH_A}\n"
+            f"    --hash=sha256:{_HASH_B}\n"
         )
 
     # A blank or comment line breaks the continuation, leaving the hash
     # orphaned.
     with pytest.raises(AssertionError, match="unpinned or directive requirement"):
-        _hash_locked_requirements("pyyaml==6.0.3 \\\n\n    --hash=sha256:abc\n")
+        _hash_locked_requirements(
+            f"pyyaml==6.0.3 \\\n\n    --hash=sha256:{_HASH_A}\n"
+        )
     with pytest.raises(AssertionError, match="unpinned or directive requirement"):
         _hash_locked_requirements(
-            "pyyaml==6.0.3 \\\n# interrupted\n    --hash=sha256:abc\n"
+            f"pyyaml==6.0.3 \\\n# interrupted\n    --hash=sha256:{_HASH_A}\n"
         )
 
     # An inline comment cannot contribute a hash.
     with pytest.raises(AssertionError, match="pin without any --hash"):
-        _hash_locked_requirements("pytest==9.2.0 # --hash=sha256:abc\n")
+        _hash_locked_requirements(
+            f"pytest==9.2.0 # --hash=sha256:{_HASH_A}\n"
+        )
 
     # A backslash inside a comment still comments out the following hash:
     # pip joins continuations before stripping comments.
     with pytest.raises(AssertionError, match="pin without any --hash"):
         _hash_locked_requirements(
-            "pytest==9.2.0 # note \\\n    --hash=sha256:abc\n"
+            f"pytest==9.2.0 # note \\\n    --hash=sha256:{_HASH_A}\n"
         )
 
     # Dependency directives are rejected, never silently skipped.
@@ -348,7 +371,7 @@ def test_release_lane_import_coverage_rejects_unhashed_duplicate_pin() -> None:
     # A hashed pin must not mask a later, unhashed pin for the same package.
     with pytest.raises(AssertionError, match="pin without any --hash"):
         _hash_locked_requirements(
-            "pytest==9.2.0 \\\n    --hash=sha256:abc\npytest==9.1.0\n"
+            f"pytest==9.2.0 \\\n    --hash=sha256:{_HASH_A}\npytest==9.1.0\n"
         )
 
 
