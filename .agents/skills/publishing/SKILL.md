@@ -180,8 +180,10 @@ tag as an immutable checkpoint after a successful package/checksum preflight,
 publishes, attests the packaged `.crate`, and creates or updates the GitHub
 release. It authenticates with the existing `CRATES_IO_TOKEN` repository
 secret; trusted publishing and a `v*` tag ruleset are optional hardening, not
-zero-touch prerequisites. A retry always checks out the requested tag before
-verification and packaging, even when `main` has advanced.
+zero-touch prerequisites. Without the ruleset, publication still revalidates the
+exact annotated tag object before crates.io and GitHub mutation and fails closed
+if a writer moved or deleted it. A retry always checks out the requested tag
+before verification and packaging, even when `main` has advanced.
 
 Never publish from a generated release branch, push a release tag manually, or
 add another workflow trigger that can race publication. If a generator or

@@ -56,7 +56,9 @@ records the decision, reason, previous/target version, PR, merged source, and pu
    publication credential. Trusted publishing remains an optional future hardening step; it is not
    required for the scheduled release.
 3. **Actions:** keep the App path as the only release writer so its PR triggers normal CI. No
-   environment or manual approval is required.
+   environment or manual approval is required. Tag protection is optional hardening: publication
+   revalidates the exact annotated tag object before each irreversible step and fails closed if a
+   writer moves or deletes it.
 
 ## Recovery
 
