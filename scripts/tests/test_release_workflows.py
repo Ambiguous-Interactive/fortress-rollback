@@ -29,6 +29,7 @@ CARGO_MANIFEST = REPO_ROOT / "Cargo.toml"
 RELEASE_TOOLCHAIN = REPO_ROOT / ".github" / "actions" / "install-pinned-release" / "toolchain"
 RELEASE_REQUIREMENTS = REPO_ROOT / "scripts" / "release" / "requirements.txt"
 AGENT_PREFLIGHT = REPO_ROOT / "scripts" / "ci" / "agent-preflight.py"
+CONFTEST = REPO_ROOT / "scripts" / "tests" / "conftest.py"
 
 
 def test_prepare_workflow_opens_ci_capable_release_pr() -> None:
@@ -162,30 +163,25 @@ def test_prepare_uses_exact_python_and_hash_locked_test_dependencies() -> None:
     assert "pip install pytest" not in text
     assert "pytest==" in requirements
     # Every pin must carry at least one hash; a pin may legitimately carry
-    # several (multi-wheel releases such as py2.py3-none-any). Parse pin
-    # blocks -- a "name==version" line followed by its "--hash=" continuations
-    # -- instead of requiring an exact one-to-one line ratio.
-    hashes_for_current_pin = 0
-    saw_any_pin = False
-    for line in requirements.splitlines():
-        if not line or line.startswith("#"):
+    # several (multi-wheel releases such as py2.py3-none-any). Parse pip
+    # logical lines so an orphaned --hash (missing backslash) is not credited.
+    requirement_names: list[str] = []
+    for group in _logical_requirement_lines(requirements):
+        tokens = _logical_requirement_tokens(group)
+        assert tokens is not None, f"invalid requirement continuation: {group}"
+        if not tokens or tokens[0].startswith("-"):
             continue
-        if line.startswith((" ", "\t")):
-            assert line.strip().startswith("--hash=sha256:"), f"unexpected continuation: {line}"
-            hashes_for_current_pin += 1
-        else:
-            if saw_any_pin:
-                assert hashes_for_current_pin >= 1, "pin without any --hash"
-            assert "==" in line, f"unpinned requirement: {line}"
-            saw_any_pin = True
-            hashes_for_current_pin = 0
-    assert saw_any_pin
-    assert hashes_for_current_pin >= 1, "pin without any --hash"
+        assert "==" in tokens[0], f"unpinned requirement: {tokens[0]}"
+        requirement_names.append(tokens[0].split("==", 1)[0].strip().lower())
+    assert requirement_names
+    assert set(requirement_names) == _hash_locked_requirements(requirements)
 
 
 RELEASE_LANE_DISTRIBUTIONS = {"yaml": "pyyaml"}
 # Python 3.10 fallback for the stdlib tomllib; the release lane pins 3.13.5.
-RELEASE_LANE_OPTIONAL_IMPORTS = {"tomli"}
+# Both branches of the try/except are walked statically, so tomllib must be
+# optional even though it is stdlib on 3.11+.
+RELEASE_LANE_OPTIONAL_IMPORTS = {"tomli", "tomllib"}
 
 
 def _release_lane_test_files() -> set[Path]:
@@ -194,7 +190,10 @@ def _release_lane_test_files() -> set[Path]:
     assert len(commands) == 2, commands
     file_sets = [frozenset(command.split()) for command in commands]
     assert file_sets[0] == file_sets[1]
-    return {REPO_ROOT / token for token in file_sets[0]}
+    # pytest auto-loads conftest.py from the test directory even though the
+    # lane command does not list it, so a third-party import there must also be
+    # hash-locked.
+    return {REPO_ROOT / token for token in file_sets[0]} | {CONFTEST}
 
 
 def _top_level_imports(path: Path) -> set[str]:
@@ -208,45 +207,90 @@ def _top_level_imports(path: Path) -> set[str]:
     return imports
 
 
+def _logical_requirement_lines(requirements: str) -> list[list[str]]:
+    """Group physical requirement lines into pip logical lines.
+
+    A physical line ending in a backslash continues onto the next line. The
+    group ends at the first line without a trailing backslash (or at EOF), so
+    an indented ``--hash`` line that follows a pin without a backslash stays a
+    separate group and cannot be credited to that pin.
+    """
+    groups: list[list[str]] = []
+    current: list[str] = []
+    for raw in requirements.splitlines():
+        if current:
+            current.append(raw)
+        else:
+            current = [raw]
+        if raw.rstrip().endswith("\\"):
+            continue
+        groups.append(current)
+        current = []
+    if current:
+        groups.append(current)
+    return groups
+
+
+def _logical_requirement_tokens(group: list[str]) -> list[str] | None:
+    """Return one logical line's tokens, or None when it is malformed."""
+    content = [
+        line for line in group if line.strip() and not line.lstrip().startswith("#")
+    ]
+    if not content:
+        return []
+    if len(content) != len(group):
+        # A blank or comment line interrupts the continuation; pip rejects the
+        # orphaned requirement/hash lines instead of joining them.
+        return None
+    return " ".join(line.strip().rstrip("\\").strip() for line in content).split()
+
+
 def _hash_locked_requirements(requirements: str) -> set[str]:
     """Return distributions whose pin carries at least one artifact hash."""
     locked: set[str] = set()
-    current: str | None = None
-    has_hash = False
-    for line in requirements.splitlines():
-        if not line or line.startswith("#"):
+    for group in _logical_requirement_lines(requirements):
+        tokens = _logical_requirement_tokens(group)
+        if not tokens or tokens[0].startswith("-"):
             continue
-        if line.startswith((" ", "\t")):
-            if line.strip().startswith("--hash=sha256:") and current is not None:
-                has_hash = True
+        requirement = tokens[0]
+        if "==" not in requirement:
             continue
-        if current is not None and has_hash:
-            locked.add(current)
-        current = (
-            line.split("==", 1)[0].strip().lower() if "==" in line else None
-        )
-        has_hash = False
-    if current is not None and has_hash:
-        locked.add(current)
+        if any(token.startswith("--hash=sha256:") for token in tokens[1:]):
+            locked.add(requirement.split("==", 1)[0].strip().lower())
     return locked
 
 
-def test_release_lane_test_imports_are_hash_locked() -> None:
-    requirements = RELEASE_REQUIREMENTS.read_text(encoding="utf-8")
-    pinned = _hash_locked_requirements(requirements)
-
+def _unlocked_release_lane_imports(stdlib_modules: set[str]) -> list[str]:
+    """Return third-party lane imports with no hash-locked requirement."""
+    pinned = _hash_locked_requirements(RELEASE_REQUIREMENTS.read_text(encoding="utf-8"))
     third_party: set[str] = set()
     for path in _release_lane_test_files():
-        third_party |= _top_level_imports(path) - set(sys.stdlib_module_names)
-    missing = sorted(
+        third_party |= _top_level_imports(path) - stdlib_modules
+    return sorted(
         RELEASE_LANE_DISTRIBUTIONS.get(module, module)
         for module in third_party - RELEASE_LANE_OPTIONAL_IMPORTS
         if RELEASE_LANE_DISTRIBUTIONS.get(module, module) not in pinned
     )
+
+
+def test_release_lane_scan_covers_auto_loaded_conftest() -> None:
+    # pytest auto-loads conftest.py; the scan must not silently drop it.
+    assert CONFTEST in _release_lane_test_files()
+
+
+def test_release_lane_test_imports_are_hash_locked() -> None:
+    missing = _unlocked_release_lane_imports(set(sys.stdlib_module_names))
     assert missing == [], (
         "release-lane test imports are not hash-locked in "
         f"scripts/release/requirements.txt: {missing}"
     )
+
+
+def test_release_lane_import_coverage_handles_python310_tomllib_fallback() -> None:
+    # Python 3.10 does not expose tomllib in sys.stdlib_module_names; the
+    # release-lane tests import tomllib and fall back to tomli there.
+    python310_stdlib = set(sys.stdlib_module_names) - {"tomllib"}
+    assert _unlocked_release_lane_imports(python310_stdlib) == []
 
 
 def test_release_lane_import_coverage_requires_a_hash() -> None:
@@ -255,6 +299,20 @@ def test_release_lane_import_coverage_requires_a_hash() -> None:
     )
 
     assert pinned == {"pytest"}
+    # An indented --hash line is only part of the preceding pin when that pin
+    # ends with a backslash; pip rejects the orphaned hash.
+    assert _hash_locked_requirements("pyyaml==6.0.3\n    --hash=sha256:abc\n") == set()
+    # A blank or comment line also breaks the continuation.
+    assert (
+        _hash_locked_requirements("pyyaml==6.0.3 \\\n\n    --hash=sha256:abc\n")
+        == set()
+    )
+    assert (
+        _hash_locked_requirements(
+            "pyyaml==6.0.3 \\\n# interrupted\n    --hash=sha256:abc\n"
+        )
+        == set()
+    )
 
 
 def test_required_release_workflows_pin_python_runtime() -> None:
@@ -805,6 +863,42 @@ def test_weekly_prepare_permission_contract_rejects_duplicate_permissions_key() 
 
     with pytest.raises(yaml.constructor.ConstructorError, match="duplicate key"):
         _prepare_permission_violations(mutated, PREPARE.read_text(encoding="utf-8"))
+
+
+def test_weekly_prepare_permission_contract_reports_missing_called_job() -> None:
+    prepare = _load_workflow(PREPARE.read_text(encoding="utf-8"))
+    del prepare["jobs"]["prepare"]
+
+    violations = _prepare_permission_violations(
+        WEEKLY.read_text(encoding="utf-8"),
+        yaml.safe_dump(prepare, sort_keys=False),
+    )
+
+    assert "release-prepare.yml has no jobs.prepare mapping" in violations, violations
+    assert (
+        f"called jobs.prepare.permissions is None, "
+        f"expected {PREPARE_WRITE_SCOPES!r}"
+    ) in violations, violations
+
+
+def test_weekly_prepare_permission_contract_rejects_caller_subset_drift() -> None:
+    weekly = _load_workflow(WEEKLY.read_text(encoding="utf-8"))
+    del weekly["jobs"]["prepare"]["permissions"]["contents"]
+    caller_grant = {"pull-requests": "write"}
+
+    violations = _prepare_permission_violations(
+        yaml.safe_dump(weekly, sort_keys=False),
+        PREPARE.read_text(encoding="utf-8"),
+    )
+
+    assert (
+        f"caller jobs.prepare.permissions is {caller_grant!r}, "
+        f"expected {PREPARE_WRITE_SCOPES!r}"
+    ) in violations, violations
+    assert (
+        f"called jobs.prepare.permissions {PREPARE_WRITE_SCOPES!r} is not a subset of "
+        f"the caller grant {caller_grant!r}"
+    ) in violations, violations
 
 
 def test_weekly_conductor_dispatches_publication_after_verified_merge() -> None:
