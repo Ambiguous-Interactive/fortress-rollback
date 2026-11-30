@@ -17,7 +17,7 @@ on:
           - shadow
           - prepare
           - full
-        default: shadow
+        default: full
       bump:
         description: "Version bump override"
         type: choice
@@ -41,8 +41,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RELEASE_MODE: ${{ github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'shadow') || inputs.mode || 'shadow' }}
-  RELEASE_APP_LOGIN: ${{ vars.RELEASE_APP_LOGIN || '' }}
+  RELEASE_MODE: ${{ github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') || inputs.mode || 'full' }}
   DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
   GH_TOKEN: ${{ github.token }}
 
@@ -62,6 +61,7 @@ jobs:
       bump: ${{ steps.decide.outputs.bump }}
       source_sha: ${{ steps.decide.outputs.source_sha }}
       pr_number: ${{ steps.decide.outputs.pr_number }}
+      app_login: ${{ steps.app-token.outputs.app-slug }}[bot]
     steps:
       - name: Checkout default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,6 +75,15 @@ jobs:
         with:
           python-version: "3.13.5"
 
+      - name: Generate release App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.0.0
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: read
+
       - name: Require default branch
         run: |
           set -euo pipefail
@@ -87,7 +96,8 @@ jobs:
         id: decide
         env:
           AUTOMATION_ENABLED: ${{ vars.RELEASE_AUTOMATION_ENABLED || 'true' }}
-          APP_LOGIN: ${{ env.RELEASE_APP_LOGIN }}
+          APP_LOGIN: ${{ steps.app-token.outputs.app-slug }}[bot]
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
           python3 scripts/release/weekly_release.py decide \
@@ -104,14 +114,14 @@ jobs:
     with:
       bump: ${{ (github.event_name == 'workflow_dispatch' && inputs.bump != 'auto' && inputs.bump) || needs.decide.outputs.bump }}
       previous_version: ${{ needs.decide.outputs.previous_version }}
-      dry_run: ${{ (github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'shadow') == 'shadow') || (github.event_name != 'schedule' && inputs.mode == 'shadow') || inputs.dry_run }}
+      dry_run: ${{ (github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'shadow') || (github.event_name != 'schedule' && inputs.mode == 'shadow') || inputs.dry_run }}
       automated: true
     secrets: inherit
 
   wait:
     name: Wait for required release checks
     needs: [decide, prepare]
-    if: ${{ needs.prepare.outputs.pr_number != '' && ((github.event_name == 'schedule' && vars.RELEASE_AUTOMATION_MODE == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !inputs.dry_run }}
+    if: ${{ needs.prepare.outputs.pr_number != '' && ((github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !inputs.dry_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     permissions:
@@ -138,7 +148,7 @@ jobs:
           PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
           PR_HEAD: ${{ needs.prepare.outputs.head_sha }}
           PR_BASE: ${{ needs.prepare.outputs.base_sha }}
-          APP_LOGIN: ${{ env.RELEASE_APP_LOGIN }}
+          APP_LOGIN: ${{ needs.decide.outputs.app_login }}
         run: |
           set -euo pipefail
           python3 scripts/release/weekly_delivery.py wait \
@@ -150,8 +160,8 @@ jobs:
 
   merge:
     name: Merge verified release PR
-    needs: [prepare, wait]
-    if: ${{ ((github.event_name == 'schedule' && vars.RELEASE_AUTOMATION_MODE == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !inputs.dry_run }}
+    needs: [decide, prepare, wait]
+    if: ${{ ((github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !inputs.dry_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     outputs:
@@ -186,11 +196,11 @@ jobs:
 
       - name: Require release App login
         env:
-          APP_LOGIN: ${{ env.RELEASE_APP_LOGIN }}
+          APP_LOGIN: ${{ needs.decide.outputs.app_login }}
         run: |
           set -euo pipefail
           if [ -z "${APP_LOGIN}" ]; then
-            echo "::error::RELEASE_APP_LOGIN is required for a full weekly release."
+            echo "::error::The release App login is unavailable for a full weekly release."
             exit 1
           fi
 
@@ -201,7 +211,7 @@ jobs:
           PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
           PR_HEAD: ${{ needs.prepare.outputs.head_sha }}
           PR_BASE: ${{ needs.prepare.outputs.base_sha }}
-          APP_LOGIN: ${{ env.RELEASE_APP_LOGIN }}
+          APP_LOGIN: ${{ needs.decide.outputs.app_login }}
         run: |
           set -euo pipefail
           python3 scripts/release/weekly_delivery.py merge \
@@ -217,7 +227,7 @@ jobs:
   dispatch-publish:
     name: Dispatch exact reviewed publication
     needs: [decide, merge]
-    if: ${{ always() && needs.decide.result == 'success' && ((github.event_name == 'schedule' && vars.RELEASE_AUTOMATION_MODE == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !inputs.dry_run && (needs.decide.outputs.action == 'publish' || needs.merge.result == 'success') }}
+    if: ${{ always() && needs.decide.result == 'success' && ((github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !inputs.dry_run && (needs.decide.outputs.action == 'publish' || needs.merge.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

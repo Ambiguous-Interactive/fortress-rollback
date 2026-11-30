@@ -177,17 +177,16 @@ Releases use the weekly conductor with manual recovery workflows:
    with `auto`, `refresh`, or an explicit bump, merge the pull request to the
    default branch, then run **Release - Publish Crate** with the exact `X.Y.Z`
    version.
-3. Publication packages and checksums the crate, authenticates with crates.io
-   trusted publishing (OIDC), creates the matching annotated tag and GitHub
+3. Publication packages and checksums the crate, authenticates with the existing
+   `CRATES_IO_TOKEN` secret, creates the matching annotated tag and GitHub
    release, attests the `.crate`, and attaches the checksum file.
 
 The preparation workflow requires a repository GitHub App whose installation
 can write repository contents and pull requests. Store its App ID as
 `RELEASE_APP_ID` and its private key as `RELEASE_APP_PRIVATE_KEY`. Use a GitHub
 App token because pull requests created with the default `GITHUB_TOKEN` do not
-trigger the normal pull-request CI workflows. Configure the `release`
-environment and the crates.io trusted publisher for `publish.yml` and
-`release-weekly.yml`; the long-lived `CRATES_IO_TOKEN` is no longer used.
+trigger the normal pull-request CI workflows. Publication uses the existing
+`CRATES_IO_TOKEN` secret; no environment or manual approval is required.
 
 Both paths fail from a non-default branch. Publishing can safely rerun after a
 partial failure: the workflow skips an existing crates.io version only when its

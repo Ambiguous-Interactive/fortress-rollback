@@ -27,7 +27,7 @@ Sunday 09:17 UTC / workflow_dispatch
   dispatch publish.yml with the merged SHA
         |
         v
-  tag checkpoint -> crates.io OIDC -> GitHub Release -> provenance attestation
+  tag checkpoint -> crates.io token -> GitHub Release -> provenance attestation
 ```
 
 The decision is derived from durable state: the latest annotated `vX.Y.Z` tag, `Cargo.toml`,
@@ -38,9 +38,8 @@ labels or a previous workflow run's memory.
 
 | Control | Values | Effect |
 | --- | --- | --- |
-| `RELEASE_AUTOMATION_MODE` repository variable | `shadow` (default), `prepare`, `full` | Scheduled runs validate only, open a PR only, or merge and publish |
+| `RELEASE_AUTOMATION_MODE` repository variable | `full` (default), `shadow`, `prepare` | Scheduled runs merge and publish; `shadow`/`prepare` are optional rollout modes |
 | `RELEASE_AUTOMATION_ENABLED` repository variable | `true` (default), `false` | Stops the conductor before any write |
-| `RELEASE_APP_LOGIN` repository variable | e.g. `fortress-release[bot]` | Required for `full`; verifies the release PR author |
 | `workflow_dispatch` `mode` | `shadow`, `prepare`, `full` | Manual override for one run |
 | `workflow_dispatch` `bump` | `auto`, `refresh`, `patch`, `minor`, `major` | Manual bump override |
 | `workflow_dispatch` `dry_run` | boolean | Force preparation dry run |
@@ -51,17 +50,13 @@ records the decision, reason, previous/target version, PR, merged source, and pu
 ## Setup checklist
 
 1. **Release GitHub App:** contents, pull requests, and actions write permissions. Store
-   `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY` as repository secrets. Set
-   `RELEASE_APP_LOGIN` to the App's bot login so the conductor verifies PR identity.
-2. **`release` environment:** restrict deployments to `main`. Use required reviewers only during
-   the supervised first release; remove them for zero-touch.
-3. **crates.io trusted publishing:** add a GitHub publisher for this repository, workflow
-   `release-weekly.yml` and workflow `publish.yml`, environment `release`. Remove the
-   `CRATES_IO_TOKEN` secret after the first successful OIDC publication.
-4. **Tag protection:** apply `.github/rulesets/release-tags.json` so `v*` tags cannot be updated,
-   deleted, or non-fast-forwarded.
-5. **Actions:** allow GitHub Actions to create and approve pull requests when the App token is not
-   used, or keep the App path as the only writer. The App token is required so its PR triggers CI.
+   `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY` as repository secrets. The conductor derives
+   the App login from the generated token; no variable is needed.
+2. **crates.io token:** the existing `CRATES_IO_TOKEN` repository secret is the zero-touch
+   publication credential. Trusted publishing remains an optional future hardening step; it is not
+   required for the scheduled release.
+3. **Actions:** keep the App path as the only release writer so its PR triggers normal CI. No
+   environment or manual approval is required.
 
 ## Recovery
 

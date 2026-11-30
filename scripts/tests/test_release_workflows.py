@@ -325,12 +325,11 @@ def test_publish_workflow_is_safe_to_retry_after_crates_io_publish() -> None:
 
     assert "scripts/release/publish_state.py" in text
     assert "--checksum \"${LOCAL_CHECKSUM}\"" in text
-    assert "CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}" in text
+    assert "CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}" in text
     assert "startsWith(github.head_ref, 'release/v')" in (
         REPO_ROOT / ".github" / "workflows" / "ci-changelog.yml"
     ).read_text(encoding="utf-8")
-    assert "rust-lang/crates-io-auth-action@" in text
-    assert "secrets.CRATES_IO_TOKEN" not in text
+    assert "rust-lang/crates-io-auth-action@" not in text
     assert text.index("Create immutable release checkpoint") < text.index(
         "scripts/release/publish_state.py"
     )
@@ -538,6 +537,10 @@ def test_weekly_conductor_is_scheduled_and_serialized() -> None:
     assert "weekly_delivery.py merge" in text
     assert "weekly_delivery.py dispatch" in text
     assert "RELEASE_AUTOMATION_MODE" in text
+    assert "default: full" in text
+    assert "app-slug" in text
+    assert "RELEASE_APP_LOGIN" not in text
+    assert "environment: release" not in text
     assert "pull_request_target" not in text
     assert "push:" not in text
 
@@ -560,16 +563,16 @@ def test_weekly_conductor_dispatches_publication_after_verified_merge() -> None:
     assert "GH_TOKEN: ${{ steps.app-token.outputs.token }}" in text
 
 
-def test_publish_uses_oidc_and_exact_dispatch_source() -> None:
+def test_publish_uses_existing_token_and_attestation_without_environment() -> None:
     text = PUBLISH.read_text(encoding="utf-8")
 
-    assert "environment: release" in text
+    assert "environment: release" not in text
     assert "id-token: write" in text
     assert "attestations: write" in text
     assert "expected_source_revision" in text
-    assert "rust-lang/crates-io-auth-action@" in text
+    assert "rust-lang/crates-io-auth-action@" not in text
     assert "attest-build-provenance@" in text
-    assert "secrets.CRATES_IO_TOKEN" not in text
+    assert "CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}" in text
 
 
 def test_prepare_workflow_supports_auto_refresh_and_effective_bump() -> None:
