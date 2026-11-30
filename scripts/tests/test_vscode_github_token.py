@@ -43,6 +43,17 @@ def _write_export(path: Path, payload: dict[str, object], mode: int = 0o600) -> 
     return path
 
 
+@pytest.fixture
+def socket_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Return a short directory for AF_UNIX sockets.
+
+    The 108-byte sun_path limit includes the full directory. pytest's default
+    per-test ``tmp_path`` is long enough that the prefixed socket names used
+    here can exceed it, so allocate a shorter directory from the factory.
+    """
+    return tmp_path_factory.mktemp("ipc")
+
+
 def test_read_bridge_export_accepts_mode_0600_payload(tmp_path: Path) -> None:
     export = _write_export(
         tmp_path / "vscode-github-token.json",
@@ -237,10 +248,10 @@ def test_resolve_probes_each_discovered_socket_until_one_answers(
     assert credential.source == "vscode-git-credential"
 
 
-def test_find_ipc_sockets_returns_real_sockets_newest_first(tmp_path: Path) -> None:
-    stale = tmp_path / "vscode-remote-containers-ipc-old.sock"
-    live = tmp_path / "vscode-remote-containers-ipc-new.sock"
-    regular = tmp_path / "vscode-remote-containers-ipc-file.sock"
+def test_find_ipc_sockets_returns_real_sockets_newest_first(socket_root: Path) -> None:
+    stale = socket_root / "vscode-remote-containers-ipc-old.sock"
+    live = socket_root / "vscode-remote-containers-ipc-new.sock"
+    regular = socket_root / "vscode-remote-containers-ipc-file.sock"
     regular.write_text("not a socket", encoding="utf-8")
     servers = [socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) for _ in range(2)]
     try:
@@ -249,7 +260,7 @@ def test_find_ipc_sockets_returns_real_sockets_newest_first(tmp_path: Path) -> N
         os.utime(stale, (1000, 1000))
         os.utime(live, (2000, 2000))
 
-        sockets = vscode_github_token.find_ipc_sockets({}, tmp_root=tmp_path)
+        sockets = vscode_github_token.find_ipc_sockets({}, tmp_root=socket_root)
     finally:
         for server in servers:
             server.close()
@@ -266,18 +277,18 @@ def _bind_socket(path: Path) -> None:
         server.close()
 
 
-def _write_helper(tmp_path: Path) -> tuple[Path, Path]:
-    socket_path = tmp_path / "vscode-remote-containers-ipc-example.sock"
+def _write_helper(root: Path) -> tuple[Path, Path]:
+    socket_path = root / "vscode-remote-containers-ipc-example.sock"
     _bind_socket(socket_path)
-    helper = tmp_path / "vscode-remote-containers-example.js"
+    helper = root / "vscode-remote-containers-example.js"
     helper.write_text("// Dev Containers helper fixture\n", encoding="utf-8")
     return socket_path, helper
 
 
 def test_resolve_from_git_credential_invokes_the_socket_helper_directly(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    socket_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    socket, helper = _write_helper(tmp_path)
+    socket, helper = _write_helper(socket_root)
     monkeypatch.setattr(vscode_github_token.shutil, "which", lambda *_a, **_k: "/usr/bin/node")
     captured: dict[str, object] = {}
 
@@ -311,9 +322,9 @@ def test_resolve_from_git_credential_invokes_the_socket_helper_directly(
 
 
 def test_resolve_from_git_credential_returns_none_without_the_helper(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    socket_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    socket_path = tmp_path / "vscode-remote-containers-ipc-example.sock"
+    socket_path = socket_root / "vscode-remote-containers-ipc-example.sock"
     _bind_socket(socket_path)
     monkeypatch.setattr(vscode_github_token.shutil, "which", lambda *_a, **_k: "/usr/bin/node")
     calls: list[list[str]] = []
@@ -329,9 +340,9 @@ def test_resolve_from_git_credential_returns_none_without_the_helper(
 
 
 def test_resolve_from_git_credential_rejects_a_writable_helper(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    socket_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    socket, helper = _write_helper(tmp_path)
+    socket, helper = _write_helper(socket_root)
     helper.chmod(0o666)
     monkeypatch.setattr(vscode_github_token.shutil, "which", lambda *_a, **_k: "/usr/bin/node")
     calls: list[list[str]] = []
@@ -347,10 +358,10 @@ def test_resolve_from_git_credential_rejects_a_writable_helper(
 
 
 def test_resolve_from_git_credential_rejects_a_symlinked_helper(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    socket_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    socket_path, helper = _write_helper(tmp_path)
-    target = tmp_path / "trusted.js"
+    socket_path, helper = _write_helper(socket_root)
+    target = socket_root / "trusted.js"
     target.write_text("// trusted fixture\n", encoding="utf-8")
     helper.unlink()
     helper.symlink_to(target)
@@ -393,28 +404,28 @@ def test_trusted_path_rejects_a_writable_non_sticky_grandparent(
     assert not vscode_github_token._trusted_path(helper)
 
 
-def test_find_ipc_sockets_rejects_a_symlinked_socket(tmp_path: Path) -> None:
-    target = tmp_path / "vscode-remote-containers-ipc-target.sock"
-    link = tmp_path / "vscode-remote-containers-ipc-link.sock"
+def test_find_ipc_sockets_rejects_a_symlinked_socket(socket_root: Path) -> None:
+    target = socket_root / "vscode-remote-containers-ipc-target.sock"
+    link = socket_root / "vscode-remote-containers-ipc-link.sock"
     _bind_socket(target)
     link.symlink_to(target)
 
-    sockets = vscode_github_token.find_ipc_sockets({}, tmp_root=tmp_path)
+    sockets = vscode_github_token.find_ipc_sockets({}, tmp_root=socket_root)
 
     assert target in sockets
     assert link not in sockets
 
 
-def test_find_ipc_sockets_rejects_a_writable_socket(tmp_path: Path) -> None:
-    trusted = tmp_path / "vscode-remote-containers-ipc-trusted.sock"
-    writable = tmp_path / "vscode-remote-containers-ipc-writable.sock"
+def test_find_ipc_sockets_rejects_a_writable_socket(socket_root: Path) -> None:
+    trusted = socket_root / "vscode-remote-containers-ipc-trusted.sock"
+    writable = socket_root / "vscode-remote-containers-ipc-writable.sock"
     servers = [socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) for _ in range(2)]
     try:
         servers[0].bind(str(trusted))
         servers[1].bind(str(writable))
         writable.chmod(0o666)
 
-        sockets = vscode_github_token.find_ipc_sockets({}, tmp_root=tmp_path)
+        sockets = vscode_github_token.find_ipc_sockets({}, tmp_root=socket_root)
     finally:
         for server in servers:
             server.close()
@@ -424,9 +435,9 @@ def test_find_ipc_sockets_rejects_a_writable_socket(tmp_path: Path) -> None:
 
 
 def test_resolve_from_git_credential_ignores_undecodable_helper_output(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    socket_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    socket_path, _helper = _write_helper(tmp_path)
+    socket_path, _helper = _write_helper(socket_root)
     monkeypatch.setattr(vscode_github_token.shutil, "which", lambda *_a, **_k: "/usr/bin/node")
 
     def runner(*_args: object, **_kwargs: object) -> SimpleNamespace:
@@ -436,9 +447,9 @@ def test_resolve_from_git_credential_ignores_undecodable_helper_output(
 
 
 def test_resolve_from_git_credential_returns_none_without_node(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    socket_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    socket, _helper = _write_helper(tmp_path)
+    socket, _helper = _write_helper(socket_root)
     monkeypatch.setattr(vscode_github_token, "_find_node", lambda _env: None)
     calls: list[list[str]] = []
 
