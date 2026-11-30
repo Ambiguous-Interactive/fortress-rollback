@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795997881961,
+  "lastUpdate": 1796072797588,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "d7abb296fd0af16f1ce7ff43298fa8cd50fc9bf9",
-          "message": "test: drive the chaos latency floor from the injected clock (#495)\n\n## Summary\n\nFixes the post-merge main CI failure in `Miri (macOS - core)` on\n`0599806`:\n\n```text\nthread 'network::chaos_socket::tests::test_latency_minimum_delivery_time_data_driven' panicked:\nassertion `left == right` failed: [high_jitter] Packets delivered too early!\nmin_delivery=100ms, jitter=100ms, elapsed=129.54ms\n```\n\n## Root cause\n\nThe data-driven floor test queued the packets, took a wall-clock\n`Instant`, and asserted that a second receive immediately after the\nfirst delivered nothing. That assumption is only true while the test\nitself finishes inside the minimum delay. Miri's interpreter on macOS\ntook 129.54 ms between the two receives, so the 100 ms packet was\nalready due; the socket behaved correctly and the test reported a false\npositive.\n\n## Fix\n\nThe case now installs `TestClock` through `ChaosSocket::with_clock`,\nadvances it to exactly one millisecond below `latency - jitter`, and\nonly then asserts that no packet is ready. Test execution speed can no\nlonger affect the assertion on any target or instrumentation level. The\nmaximum-delivery sibling already used the same pattern.\n\n## Validation\n\n- `cargo nextest run --lib network::chaos_socket` -> 57 passed.\n- `cargo nextest run --workspace --features tokio,json` -> 3,334 passed,\n76 skipped.\n- `cargo clippy --workspace --all-targets --features tokio,json -- -D\nwarnings` -> clean.\n- `cargo fmt --all -- --check` -> clean.\n- Pre-commit hooks -> pass.\n\nNo production behavior changes; test-only.",
-          "timestamp": "2026-11-19T20:28:23Z",
-          "tree_id": "537f9d4bc2860c6bde7c55b449a5b8392c3f2f0b",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/d7abb296fd0af16f1ce7ff43298fa8cd50fc9bf9"
-        },
-        "date": 1795120820593,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39880,
-            "range": "± 283",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 23546,
-            "range": "± 508",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1247,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2764,
-            "range": "± 163",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3139,
             "range": "± 182",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "8bffc59166dc473152a1c2a9fa02cfe731f888ac",
+          "message": "test(replay): refresh WASM wire-codec digest pins after protocol v3 (#704)\n\n## Description\n\n`d01b9e66` (#686) consolidated the unreleased protocol revisions into\nwire v3 and updated the\n`wire_codec_digest_is_pinned` / `wire_codec_hot_join_digest_is_pinned`\nunit pins in\n`src/network/codec.rs`, but left the two `EXPECTED_WIRE_CODEC_DIGEST*`\nconstants in\n`tests/replay-fixture` at their v6 values. The browser, wasip1, and\nEmscripten probes consume those\nconstants, so every merge-queue `CI - Rust` run since that merge has\nfailed:\n\n- #698 merge queue `46470927505`, #700 `46479974632`, #702 `46496474156`\n— `CI - Rust` failure on\n`WASM Build Check (wasm32-unknown-unknown)` and `WASM Build Check\n(wasm32-wasip1)`.\n- Local reproduction at `1949e068` with wasmtime 51.0.0:\n`wasip1 replay probe failed: coordinated-drop wire codec digest differs\nfrom native 0x4158ca6d93ac8a09`.\n- Browser failure: `the coordinated-drop wire codec digest differs in\nthe browser`;\n`hot-join` fixture pin fails with `left: 9270798242690779945 right:\n16224853170472705792`.\n\nThe digest legitimately changed because `wire_codec_digest()` hashes\n`SyncRequest.min_compat_version`,\nwhich embeds `PROTOCOL_VERSION` (6 → 3). This is a stale oracle pin, not\na cross-target codec\nregression.\n\nThis change:\n\n1. Refreshes `EXPECTED_WIRE_CODEC_DIGEST` to `4_778_034_551_147_971_864`\nand\n`EXPECTED_WIRE_CODEC_DIGEST_HOT_JOIN` to `9_270_798_242_690_779_945`,\nmatching the codec unit pins.\n2. Adds `wire_codec_digest_is_pinned` to the fixture's native tests. The\nfixture **constant** had\nno native pin (the codec unit pin in `src/network/codec.rs` already\nexisted); only the WASM\nprobes read it, so fixture/codec drift could not surface until after\nenqueue, and the merge queue\n   does not require those lanes (#616).\n3. Runs `cargo nextest run -p fortress-replay-fixture --features\nhot-join` in the `hot-join` CI job.\nThe workspace-level `--features hot-join` selects only the root\npackage's feature, so the\n   fixture's hot-join pin was compiled out of that lane.\n\nNo production code, wire bytes, or protocol version changes.\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n      N/A — this PR changes test pins and a CI step, not a proof.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (test-support only; no\n`unwrap`/`expect`/`panic!`\n      added to production code)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no\n      warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `fortress_replay_fixture::tests::wire_codec_digest_is_pinned` (new\nnative pin for the core digest).\n- `fortress_replay_fixture::tests::wire_codec_hot_join_digest_is_pinned`\n(message now names both\n  pins; unchanged assertion shape).\n\n**Evidence**\n\nRed at `1949e068` before the change:\n\n- `wasmtime run target/wasm32-wasip1/debug/wasip1-replay-probe.wasm` →\n`coordinated-drop wire codec digest differs from native\n0x4158ca6d93ac8a09`, exit 1.\n- `cargo test -p fortress-replay-fixture --features hot-join\nwire_codec_hot_join_digest_is_pinned` →\n  `left: 9270798242690779945 right: 16224853170472705792`.\n- CI: `gh run view 46496474156 --log-failed` shows both WASM jobs\nfailing.\n\nGreen after the change:\n\n- `cargo test -p fortress-replay-fixture --lib\nwire_codec_digest_is_pinned` → 1 passed.\n- `cargo test -p fortress-replay-fixture --lib --features hot-join\nwire_codec` → 2 passed.\n- wasip1 probe under wasmtime 51.0.0 → `wasip1 replay ok: frames=4096\nrequests=8192\ndigest=0x56cc01bd3e28a54e0956a2fce3026d0b\nrequest_digest=0xb19535aafcc416fedf1056f78ecacf18`,\n  exit 0.\n- Browser lane with real Chromium 156 (`wasm-bindgen-test-runner`\n0.2.130, hot-join):\n12 passed, 0 failed, including\n`coordinated_drop_wire_codec_matches_native_in_browser`.\n- Targeted mutation: restoring only the old core constant fails the new\nnative pin\n(`left: 4778034551147971864 right: 4708735982393657865`); restoring the\nnew constant passes.\n- `cargo fmt --all -- --check` OK; `cargo c` OK; `cargo tf` 3014 passed,\n512 skipped (8.99s).\n- `cargo tfull` 3819 passed, 77 skipped (75.3s).\n- `cargo test --doc` 160 passed, 52 ignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send\n  --document-private-items` OK.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` — all checks\npassed.\n- `actionlint` OK; `python3 -m pytest\nscripts/tests/test_ci_rust_workflow.py` 34 passed;\n  `python3 scripts/hooks/check-plan-hygiene.py` and `typos` OK.\n\n**Manual testing performed:**\n\n- The wasip1 probe and the Chromium browser lane were executed locally\nagainst the updated fixture.\n- Godot Emscripten was not run locally (`emcc` is absent from this\ndevcontainer); its probe reads the\n  same two fixture constants and the CI job covers it.\n\n## Risks and Rollback\n\n- **Risk:** blessing a real cross-target codec regression by rewriting a\npin. Mitigation: both pins\nare now checked natively against the codec unit pins, and the wasip1 and\nbrowser lanes were run\n  against real WASM runtimes at the new values.\n- **Residual:** the merge queue can still merge with `CI - Rust` red;\ntracked in #616, evidence added\n  there.\n- **Rollback:** revert this PR. It changes only test pins and one CI\nstep.\n\n## Related Issues\n\nRelates to #686 (introduced the stale pins), #616 (merge queue permits\nred deep lanes).",
+          "timestamp": "2026-11-30T20:53:20Z",
+          "tree_id": "4562d23bb60c8888810c5312674c4ee92093b311",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/8bffc59166dc473152a1c2a9fa02cfe731f888ac"
+        },
+        "date": 1796072796494,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 49557,
+            "range": "± 442",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 33585,
+            "range": "± 693",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1407,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1605,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3195,
+            "range": "± 214",
             "unit": "ns/iter"
           }
         ]
