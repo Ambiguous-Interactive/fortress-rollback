@@ -29,6 +29,7 @@ CARGO_MANIFEST = REPO_ROOT / "Cargo.toml"
 RELEASE_TOOLCHAIN = REPO_ROOT / ".github" / "actions" / "install-pinned-release" / "toolchain"
 RELEASE_REQUIREMENTS = REPO_ROOT / "scripts" / "release" / "requirements.txt"
 AGENT_PREFLIGHT = REPO_ROOT / "scripts" / "ci" / "agent-preflight.py"
+CONFTEST = REPO_ROOT / "scripts" / "tests" / "conftest.py"
 
 
 def test_prepare_workflow_opens_ci_capable_release_pr() -> None:
@@ -161,31 +162,19 @@ def test_prepare_uses_exact_python_and_hash_locked_test_dependencies() -> None:
     assert "--requirement scripts/release/requirements.txt" in text
     assert "pip install pytest" not in text
     assert "pytest==" in requirements
-    # Every pin must carry at least one hash; a pin may legitimately carry
-    # several (multi-wheel releases such as py2.py3-none-any). Parse pin
-    # blocks -- a "name==version" line followed by its "--hash=" continuations
-    # -- instead of requiring an exact one-to-one line ratio.
-    hashes_for_current_pin = 0
-    saw_any_pin = False
-    for line in requirements.splitlines():
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith((" ", "\t")):
-            assert line.strip().startswith("--hash=sha256:"), f"unexpected continuation: {line}"
-            hashes_for_current_pin += 1
-        else:
-            if saw_any_pin:
-                assert hashes_for_current_pin >= 1, "pin without any --hash"
-            assert "==" in line, f"unpinned requirement: {line}"
-            saw_any_pin = True
-            hashes_for_current_pin = 0
-    assert saw_any_pin
-    assert hashes_for_current_pin >= 1, "pin without any --hash"
+    # Every logical requirement line must be a pin carrying at least one
+    # sha256 hash. The shared parser rejects unpinned directives, orphaned
+    # hashes, interrupted continuations, and pins without hashes.
+    pinned = _hash_locked_requirements(requirements)
+    assert pinned
+    assert {name for name, _ in _requirement_entries(requirements)} == pinned
 
 
 RELEASE_LANE_DISTRIBUTIONS = {"yaml": "pyyaml"}
 # Python 3.10 fallback for the stdlib tomllib; the release lane pins 3.13.5.
-RELEASE_LANE_OPTIONAL_IMPORTS = {"tomli"}
+# Both branches of the try/except are walked statically, so tomllib must be
+# optional even though it is stdlib on 3.11+.
+RELEASE_LANE_OPTIONAL_IMPORTS = {"tomli", "tomllib"}
 
 
 def _release_lane_test_files() -> set[Path]:
@@ -194,7 +183,10 @@ def _release_lane_test_files() -> set[Path]:
     assert len(commands) == 2, commands
     file_sets = [frozenset(command.split()) for command in commands]
     assert file_sets[0] == file_sets[1]
-    return {REPO_ROOT / token for token in file_sets[0]}
+    # pytest auto-loads conftest.py from the test directory even though the
+    # lane command does not list it, so a third-party import there must also be
+    # hash-locked.
+    return {REPO_ROOT / token for token in file_sets[0]} | {CONFTEST}
 
 
 def _top_level_imports(path: Path) -> set[str]:
@@ -208,53 +200,179 @@ def _top_level_imports(path: Path) -> set[str]:
     return imports
 
 
+def _logical_requirement_lines(requirements: str) -> list[list[str]]:
+    """Group physical requirement lines into pip logical lines.
+
+    A physical line ending in a backslash continues onto the next line. The
+    group ends at the first line without a trailing backslash (or at EOF), so
+    an indented ``--hash`` line that follows a pin without a backslash stays a
+    separate group and cannot be credited to that pin.
+    """
+    groups: list[list[str]] = []
+    current: list[str] = []
+    for raw in requirements.splitlines():
+        if current:
+            current.append(raw)
+        else:
+            current = [raw]
+        if raw.rstrip().endswith("\\"):
+            continue
+        groups.append(current)
+        current = []
+    if current:
+        groups.append(current)
+    return groups
+
+
+_COMMENT_RE = re.compile(r"(^|\s+)#.*$")
+_SHA256_HASH_RE = re.compile(r"--hash=sha256:[0-9a-fA-F]{64}")
+# Valid 64-hex digest fixtures for the requirements-parser tests.
+_HASH_A = "a" * 64
+_HASH_B = "b" * 64
+
+
+def _logical_requirement_tokens(group: list[str]) -> list[str]:
+    """Return one logical line's tokens.
+
+    Pip joins physical continuations before stripping comments, so a backslash
+    that appears after a ``#`` cannot expose a hash to the pin.
+    """
+    joined = " ".join(line.strip().rstrip("\\").strip() for line in group)
+    line = _COMMENT_RE.sub("", joined).strip()
+    return line.split() if line else []
+
+
+def _requirement_entries(requirements: str) -> list[tuple[str, int]]:
+    """Parse requirement pins and their sha256 hash counts.
+
+    Every logical line must be a ``name==version`` pin; pip directives such as
+    ``-r``/``-e``, unpinned names, and orphaned ``--hash`` lines are rejected
+    because ``--require-hashes`` would reject them too.
+    """
+    entries: list[tuple[str, int]] = []
+    for group in _logical_requirement_lines(requirements):
+        tokens = _logical_requirement_tokens(group)
+        if not tokens:
+            continue
+        requirement = tokens[0]
+        assert "==" in requirement, f"unpinned or directive requirement: {requirement}"
+        hashes = 0
+        for token in tokens[1:]:
+            if token.startswith("--hash=sha256:"):
+                assert _SHA256_HASH_RE.fullmatch(
+                    token
+                ), f"malformed sha256 hash: {token}"
+                hashes += 1
+        entries.append((requirement.split("==", 1)[0].strip().lower(), hashes))
+    return entries
+
+
 def _hash_locked_requirements(requirements: str) -> set[str]:
-    """Return distributions whose pin carries at least one artifact hash."""
+    """Return pinned distributions; every pin must carry a sha256 hash."""
     locked: set[str] = set()
-    current: str | None = None
-    has_hash = False
-    for line in requirements.splitlines():
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith((" ", "\t")):
-            if line.strip().startswith("--hash=sha256:") and current is not None:
-                has_hash = True
-            continue
-        if current is not None and has_hash:
-            locked.add(current)
-        current = (
-            line.split("==", 1)[0].strip().lower() if "==" in line else None
-        )
-        has_hash = False
-    if current is not None and has_hash:
-        locked.add(current)
+    for name, hashes in _requirement_entries(requirements):
+        assert hashes >= 1, f"pin without any --hash: {name}"
+        locked.add(name)
     return locked
 
 
-def test_release_lane_test_imports_are_hash_locked() -> None:
-    requirements = RELEASE_REQUIREMENTS.read_text(encoding="utf-8")
-    pinned = _hash_locked_requirements(requirements)
-
+def _unlocked_release_lane_imports(stdlib_modules: set[str]) -> list[str]:
+    """Return third-party lane imports with no hash-locked requirement."""
+    pinned = _hash_locked_requirements(RELEASE_REQUIREMENTS.read_text(encoding="utf-8"))
     third_party: set[str] = set()
     for path in _release_lane_test_files():
-        third_party |= _top_level_imports(path) - set(sys.stdlib_module_names)
-    missing = sorted(
+        third_party |= _top_level_imports(path) - stdlib_modules
+    return sorted(
         RELEASE_LANE_DISTRIBUTIONS.get(module, module)
         for module in third_party - RELEASE_LANE_OPTIONAL_IMPORTS
         if RELEASE_LANE_DISTRIBUTIONS.get(module, module) not in pinned
     )
+
+
+def test_release_lane_scan_covers_auto_loaded_conftest() -> None:
+    # pytest auto-loads conftest.py; the scan must not silently drop it.
+    assert CONFTEST in _release_lane_test_files()
+
+
+def test_release_lane_test_imports_are_hash_locked() -> None:
+    missing = _unlocked_release_lane_imports(set(sys.stdlib_module_names))
     assert missing == [], (
         "release-lane test imports are not hash-locked in "
         f"scripts/release/requirements.txt: {missing}"
     )
 
 
-def test_release_lane_import_coverage_requires_a_hash() -> None:
-    pinned = _hash_locked_requirements(
-        "pytest==9.2.0 \\\n    --hash=sha256:abc\npyyaml==6.0.3\n"
-    )
+def test_release_lane_import_coverage_handles_python310_tomllib_fallback() -> None:
+    # Python 3.10 does not expose tomllib in sys.stdlib_module_names; the
+    # release-lane tests import tomllib and fall back to tomli there.
+    python310_stdlib = set(sys.stdlib_module_names) - {"tomllib"}
+    assert _unlocked_release_lane_imports(python310_stdlib) == []
 
-    assert pinned == {"pytest"}
+
+def test_release_lane_import_coverage_requires_a_hash() -> None:
+    assert _hash_locked_requirements(
+        f"pytest==9.2.0 \\\n    --hash=sha256:{_HASH_A}\n"
+    ) == {"pytest"}
+
+    # A pin without a hash is rejected, not silently omitted.
+    with pytest.raises(AssertionError, match="pin without any --hash"):
+        _hash_locked_requirements("pyyaml==6.0.3\n")
+
+    # A malformed digest is not a hash, even when it has the right prefix.
+    with pytest.raises(AssertionError, match="malformed sha256 hash"):
+        _hash_locked_requirements(
+            "pytest==9.2.0 \\\n    --hash=sha256:abc\n"
+        )
+
+    # An indented --hash line is only part of the preceding pin when that pin
+    # ends with a backslash; pip rejects the orphaned hash.
+    with pytest.raises(AssertionError, match="unpinned or directive requirement"):
+        _hash_locked_requirements(
+            f"pyyaml==6.0.3\n    --hash=sha256:{_HASH_A}\n"
+        )
+
+    # The same applies to a hash stranded after an already-hashed pin.
+    with pytest.raises(AssertionError, match="unpinned or directive requirement"):
+        _hash_locked_requirements(
+            f"pytest==9.2.0 \\\n    --hash=sha256:{_HASH_A}\n"
+            f"    --hash=sha256:{_HASH_B}\n"
+        )
+
+    # A blank or comment line breaks the continuation, leaving the hash
+    # orphaned.
+    with pytest.raises(AssertionError, match="unpinned or directive requirement"):
+        _hash_locked_requirements(
+            f"pyyaml==6.0.3 \\\n\n    --hash=sha256:{_HASH_A}\n"
+        )
+    with pytest.raises(AssertionError, match="unpinned or directive requirement"):
+        _hash_locked_requirements(
+            f"pyyaml==6.0.3 \\\n# interrupted\n    --hash=sha256:{_HASH_A}\n"
+        )
+
+    # An inline comment cannot contribute a hash.
+    with pytest.raises(AssertionError, match="pin without any --hash"):
+        _hash_locked_requirements(
+            f"pytest==9.2.0 # --hash=sha256:{_HASH_A}\n"
+        )
+
+    # A backslash inside a comment still comments out the following hash:
+    # pip joins continuations before stripping comments.
+    with pytest.raises(AssertionError, match="pin without any --hash"):
+        _hash_locked_requirements(
+            f"pytest==9.2.0 # note \\\n    --hash=sha256:{_HASH_A}\n"
+        )
+
+    # Dependency directives are rejected, never silently skipped.
+    with pytest.raises(AssertionError, match="unpinned or directive requirement"):
+        _hash_locked_requirements("-e git+https://example.invalid/pkg.git#egg=pkg\n")
+
+
+def test_release_lane_import_coverage_rejects_unhashed_duplicate_pin() -> None:
+    # A hashed pin must not mask a later, unhashed pin for the same package.
+    with pytest.raises(AssertionError, match="pin without any --hash"):
+        _hash_locked_requirements(
+            f"pytest==9.2.0 \\\n    --hash=sha256:{_HASH_A}\npytest==9.1.0\n"
+        )
 
 
 def test_required_release_workflows_pin_python_runtime() -> None:
@@ -805,6 +923,42 @@ def test_weekly_prepare_permission_contract_rejects_duplicate_permissions_key() 
 
     with pytest.raises(yaml.constructor.ConstructorError, match="duplicate key"):
         _prepare_permission_violations(mutated, PREPARE.read_text(encoding="utf-8"))
+
+
+def test_weekly_prepare_permission_contract_reports_missing_called_job() -> None:
+    prepare = _load_workflow(PREPARE.read_text(encoding="utf-8"))
+    del prepare["jobs"]["prepare"]
+
+    violations = _prepare_permission_violations(
+        WEEKLY.read_text(encoding="utf-8"),
+        yaml.safe_dump(prepare, sort_keys=False),
+    )
+
+    assert "release-prepare.yml has no jobs.prepare mapping" in violations, violations
+    assert (
+        f"called jobs.prepare.permissions is None, "
+        f"expected {PREPARE_WRITE_SCOPES!r}"
+    ) in violations, violations
+
+
+def test_weekly_prepare_permission_contract_rejects_caller_subset_drift() -> None:
+    weekly = _load_workflow(WEEKLY.read_text(encoding="utf-8"))
+    del weekly["jobs"]["prepare"]["permissions"]["contents"]
+    caller_grant = {"pull-requests": "write"}
+
+    violations = _prepare_permission_violations(
+        yaml.safe_dump(weekly, sort_keys=False),
+        PREPARE.read_text(encoding="utf-8"),
+    )
+
+    assert (
+        f"caller jobs.prepare.permissions is {caller_grant!r}, "
+        f"expected {PREPARE_WRITE_SCOPES!r}"
+    ) in violations, violations
+    assert (
+        f"called jobs.prepare.permissions {PREPARE_WRITE_SCOPES!r} is not a subset of "
+        f"the caller grant {caller_grant!r}"
+    ) in violations, violations
 
 
 def test_weekly_conductor_dispatches_publication_after_verified_merge() -> None:
