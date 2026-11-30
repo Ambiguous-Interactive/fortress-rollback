@@ -103,14 +103,14 @@ jobs:
     with:
       bump: ${{ (github.event_name == 'workflow_dispatch' && inputs.bump != 'auto' && inputs.bump) || needs.decide.outputs.bump }}
       previous_version: ${{ needs.decide.outputs.previous_version }}
-      dry_run: ${{ (github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'shadow') || (github.event_name != 'schedule' && inputs.mode == 'shadow') || inputs.dry_run }}
+      dry_run: ${{ (github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'shadow') || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'shadow' || inputs.dry_run)) }}
       automated: true
     secrets: inherit
 
   trigger-checks:
     name: Trigger release PR checks
     needs: [decide, prepare]
-    if: ${{ needs.prepare.outputs.pr_number != '' && ((github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !inputs.dry_run }}
+    if: ${{ needs.prepare.outputs.pr_number != '' && ((github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -138,7 +138,7 @@ jobs:
   wait:
     name: Wait for required release checks
     needs: [decide, prepare, trigger-checks]
-    if: ${{ needs.prepare.outputs.pr_number != '' && ((github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !inputs.dry_run }}
+    if: ${{ needs.prepare.outputs.pr_number != '' && ((github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     permissions:
@@ -178,7 +178,7 @@ jobs:
   merge:
     name: Merge verified release PR
     needs: [decide, prepare, wait]
-    if: ${{ ((github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !inputs.dry_run }}
+    if: ${{ ((github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     outputs:
@@ -225,7 +225,7 @@ jobs:
   dispatch-publish:
     name: Dispatch exact reviewed publication
     needs: [decide, merge]
-    if: ${{ always() && needs.decide.result == 'success' && ((github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !inputs.dry_run && (needs.decide.outputs.action == 'publish' || needs.merge.result == 'success') }}
+    if: ${{ always() && needs.decide.result == 'success' && ((github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) && (needs.decide.outputs.action == 'publish' || needs.merge.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
