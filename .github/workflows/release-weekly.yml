@@ -164,13 +164,15 @@ jobs:
           PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
           PR_HEAD: ${{ needs.prepare.outputs.head_sha }}
           PR_BASE: ${{ needs.prepare.outputs.base_sha }}
+          APP_LOGIN: github-actions[bot]
         run: |
           set -euo pipefail
           python3 scripts/release/weekly_delivery.py wait \
             --repository "${GITHUB_REPOSITORY}" \
             --pr "${PR_NUMBER}" \
             --head "${PR_HEAD}" \
-            --base "${PR_BASE}"
+            --base "${PR_BASE}" \
+            --author "${APP_LOGIN}"
 
   merge:
     name: Merge verified release PR
@@ -206,6 +208,7 @@ jobs:
           PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
           PR_HEAD: ${{ needs.prepare.outputs.head_sha }}
           PR_BASE: ${{ needs.prepare.outputs.base_sha }}
+          APP_LOGIN: github-actions[bot]
         run: |
           set -euo pipefail
           python3 scripts/release/weekly_delivery.py merge \
@@ -213,6 +216,7 @@ jobs:
             --pr "${PR_NUMBER}" \
             --head "${PR_HEAD}" \
             --base "${PR_BASE}" \
+            --author "${APP_LOGIN}" \
             --repo-root "${GITHUB_WORKSPACE}" \
             --default-branch "${DEFAULT_BRANCH}" \
             --github-output "${GITHUB_OUTPUT}"

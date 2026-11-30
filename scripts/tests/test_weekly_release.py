@@ -200,11 +200,24 @@ def test_open_release_pr_without_an_app_login_still_resumes() -> None:
             current_version="0.14.0",
             crate_exists=False,
             github_release_exists=False,
-            open_pr=_pr(),
+            open_pr=_pr(author="github-actions[bot]"),
             expected_app_login="",
         )
     )
     assert decision.action == "resume"
+
+
+def test_open_release_pr_rejects_an_unapproved_author_without_app_login() -> None:
+    decision = weekly_release.decide(
+        _snapshot(
+            current_version="0.14.0",
+            crate_exists=False,
+            github_release_exists=False,
+            open_pr=_pr(author="mallory"),
+            expected_app_login="",
+        )
+    )
+    assert decision.action == "blocked"
 
 
 def test_stale_release_pr_prepares_from_new_head() -> None:
