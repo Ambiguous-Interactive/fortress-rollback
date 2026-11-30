@@ -10,14 +10,6 @@ on:
     - cron: "17 9 * * 0"
   workflow_dispatch:
     inputs:
-      mode:
-        description: "shadow validates only; prepare opens a PR; full merges and publishes"
-        type: choice
-        options:
-          - shadow
-          - prepare
-          - full
-        default: full
       bump:
         description: "Version bump override"
         type: choice
@@ -28,10 +20,6 @@ on:
           - minor
           - major
         default: auto
-      dry_run:
-        description: "Force the preparation dry run (never writes a branch or PR)"
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -41,7 +29,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RELEASE_MODE: ${{ github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') || inputs.mode || 'full' }}
   DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
   GH_TOKEN: ${{ github.token }}
 
@@ -103,14 +90,13 @@ jobs:
     with:
       bump: ${{ (github.event_name == 'workflow_dispatch' && inputs.bump != 'auto' && inputs.bump) || needs.decide.outputs.bump }}
       previous_version: ${{ needs.decide.outputs.previous_version }}
-      dry_run: ${{ github.event_name == 'workflow_dispatch' && (inputs.mode == 'shadow' || inputs.dry_run) }}
       automated: true
     secrets: inherit
 
   trigger-checks:
     name: Trigger release PR checks
     needs: [decide, prepare]
-    if: ${{ needs.prepare.outputs.pr_number != '' && ((github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+    if: ${{ needs.prepare.outputs.pr_number != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -133,12 +119,13 @@ jobs:
         run: |
           set -euo pipefail
           gh workflow run ci-pr.yml --repo "${GITHUB_REPOSITORY}" --ref "${BRANCH}" -f base_sha="${BASE_SHA}"
-          gh workflow run ci-release-state.yml --repo "${GITHUB_REPOSITORY}" --ref "${BRANCH}"             -f head_ref="${BRANCH}" -f head_sha="${HEAD_SHA}" -f base_sha="${BASE_SHA}"
+          gh workflow run ci-release-state.yml --repo "${GITHUB_REPOSITORY}" --ref "${BRANCH}" \
+            -f head_ref="${BRANCH}" -f head_sha="${HEAD_SHA}" -f base_sha="${BASE_SHA}"
 
   wait:
     name: Wait for required release checks
     needs: [decide, prepare, trigger-checks]
-    if: ${{ needs.prepare.outputs.pr_number != '' && ((github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+    if: ${{ needs.prepare.outputs.pr_number != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     permissions:
@@ -178,7 +165,6 @@ jobs:
   merge:
     name: Merge verified release PR
     needs: [decide, prepare, wait]
-    if: ${{ ((github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     outputs:
@@ -225,7 +211,7 @@ jobs:
   dispatch-publish:
     name: Dispatch exact reviewed publication
     needs: [decide, merge]
-    if: ${{ always() && needs.decide.result == 'success' && ((github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) && (needs.decide.outputs.action == 'publish' || needs.merge.result == 'success') }}
+    if: ${{ always() && needs.decide.result == 'success' && (needs.decide.outputs.action == 'publish' || needs.merge.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -271,7 +257,6 @@ jobs:
         env:
           ACTION: ${{ needs.decide.outputs.action }}
           REASON: ${{ needs.decide.outputs.reason }}
-          MODE: ${{ env.RELEASE_MODE }}
           PREVIOUS: ${{ needs.decide.outputs.previous_version }}
           TARGET: ${{ needs.decide.outputs.target_version }}
           BUMP: ${{ needs.decide.outputs.bump }}
@@ -285,7 +270,7 @@ jobs:
             echo
             echo "| Field | Value |"
             echo "| --- | --- |"
-            echo "| Mode | \`${MODE}\` |"
+
             echo "| Decision | \`${ACTION}\` |"
             echo "| Reason | ${REASON} |"
             echo "| Previous | \`${PREVIOUS}\` |"
