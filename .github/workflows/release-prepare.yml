@@ -64,7 +64,8 @@ on:
         value: ${{ jobs.prepare.outputs.bump }}
 
 permissions:
-  contents: read
+  contents: write
+  pull-requests: write
 
 concurrency:
   group: release-prepare
