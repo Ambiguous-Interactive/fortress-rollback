@@ -103,7 +103,7 @@ jobs:
     with:
       bump: ${{ (github.event_name == 'workflow_dispatch' && inputs.bump != 'auto' && inputs.bump) || needs.decide.outputs.bump }}
       previous_version: ${{ needs.decide.outputs.previous_version }}
-      dry_run: ${{ (github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'shadow') || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'shadow' || inputs.dry_run)) }}
+      dry_run: ${{ github.event_name == 'workflow_dispatch' && (inputs.mode == 'shadow' || inputs.dry_run) }}
       automated: true
     secrets: inherit
 
