@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795977590075,
+  "lastUpdate": 1795997881961,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "05998067b77cd45e1133cf5b354bb6e32208a22a",
-          "message": "test: pin cross-arch hot-join traces and wasm removal paths (#494)\n\n## Summary\n\nCloses two cross-platform coverage gaps without changing production\nbehavior.\n\n### N-peer hot-join trace on non-x86_64 targets\n\nThe `cross-arch-runtime` matrix compiles with `--features tokio,json`,\nso the feature-gated `ScheduleEvent::HotJoin` path never executed under\nqemu-aarch64 or on 32-bit i686. The new\n`hot_join_trace_matches_checked_in_cross_architecture_digest` pins the\ncanonical `clean_npeer_hot_join_schedule(4)` trace\n(`0xe493_827c_d108_44b0`, confirmed `[859, 860, 860, 860]`) and a\ndedicated CI step runs it in both cross-arch lanes.\n\n### Explicit graceful removal in the wasm runtimes\n\nThe browser and Godot probes exercised synchronization, replay, hashing,\ncompression, and tab suspension, but neither executed a coordinated drop\ncertificate or the live-target commit retransmission path.\n\n- `explicit_graceful_removal_certifies_in_browser`\n(wasm32-unknown-unknown) synchronizes a two-peer `ContinueWithout` pair,\nadvances four frames, removes the remote player, requires `PeerDropped`,\nrequires the target to apply its committed certificate and stop, and\nrequires the survivor to keep advancing on the frozen slot.\n- `run_removal_probe` performs the same flow under the Emscripten\nGDExtension build and reports `removal_certified: true`; both threaded\nand non-threaded Playwright rows assert it.\n\n## Validation\n\n- Extra nightly fleet seed sweep, 1,000 fresh seeds across all 8 shards:\n`8 passed` (363 s).\n- Pinned hot-join trace: x86_64 pass, i686 native pass, qemu-aarch64\npass (5.4 s).\n- Browser runtime in headless Chrome 158 (wasm32-unknown-unknown): `8\npassed; 0 failed`, including the new removal test.\n- `cargo nextest run --workspace --features tokio,json`: 3,334 passed,\n76 skipped.\n- `cargo nextest run --workspace --features tokio,json,hot-join`: 3,637\npassed, 77 skipped.\n- `cargo clippy --workspace --all-targets --features tokio,json,hot-join\n-- -D warnings`: clean.\n- `cargo +nightly-2026-08-26 clippy --manifest-path\ntests/godot-emscripten/Cargo.toml --locked --all-targets --all-features\n-- -D warnings`: clean.\n- `cargo check -p wasm-browser-smoke --target wasm32-unknown-unknown\n--lib --tests`: pass.\n- `actionlint .github/workflows/ci-rust.yml`: pass.\n- `python3 scripts/ci/agent-preflight.py --auto-fix`: all checks passed.\n\n## Review audit\n\nRe-checked the review threads on every PR opened in the last five days\n(#414 through #492). The previously unresolved items from #474, #479,\n#481, #486, #489, and #491 are addressed in current `main`; #492 had\nzero review threads. No follow-up production change was required.\n\n## Follow-up\n\n#493 tracks the remaining wasm runtime gap: the N-peer hot-join\nhandshake/snapshot path is still native-only at runtime. It is listed in\n`PLAN.md` under Future with a concrete exit criterion.\n\nNo public API or user-observable behavior changes; no changelog entry.",
-          "timestamp": "2026-11-19T19:52:21Z",
-          "tree_id": "18549dd53d0b774973b8498df6743aca9ec6e0a8",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/05998067b77cd45e1133cf5b354bb6e32208a22a"
-        },
-        "date": 1795118642552,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39440,
-            "range": "± 411",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 23972,
-            "range": "± 758",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1244,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2771,
-            "range": "± 182",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2869,
             "range": "± 212",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "d01b9e66da5a168d9c11ddcc2086ce920bf66b28",
+          "message": "release: automate the weekly release train (#686)\n\n## Goal\n\nMake the weekly release zero-touch and make the repository releasable\nagain. This implements the\napproved plan around #671:\n\n- consolidate all unreleased protocol revisions into one wire contract\n(`v3`);\n- turn `[Unreleased]` into a concise, budgeted user-facing delta;\n- add a refresh/finalize path for a `Cargo.toml` version already ahead\nof the last tag;\n- add a read-only weekly decision engine, merge-queue delivery, and a\nscheduled conductor with\n  `shadow` / `prepare` / `full` rollout modes;\n- publish with crates.io trusted publishing (OIDC) and attest the\npackaged crate;\n- protect release tags with a declarative ruleset.\n\n## Evidence\n\n- `python3 scripts/release/protocol_baseline.py`\n  - `released_protocol_version=2`, `maximum_protocol_version=3`,\n    `current_protocol_version=3`.\n- `python3 scripts/release/prepare_release.py --bump auto --date\n2026-11-29 --dry-run`\n  - `current_version=0.13.0`, `prepared_version=0.14.0`, `bump=minor`.\n- `python3 scripts/release/weekly_release.py decide --repository\nAmbiguous-Interactive/fortress-rollback`\n  - `action=prepare`, target `0.14.0`, source `6e3c2965...`.\n- `python3 scripts/hooks/check-changelog-release-ready.py`\n  - `entries=21`, `words=594`, `max_entry_chars=276`.\n- `cargo tfull`: 3,818 passed, 77 skipped.\n- `cargo test --doc --features hot-join,tokio,json,sync-send`: 171\npassed, 56 ignored.\n- `cargo clippy --workspace --all-targets --features tokio,json -- -D\nwarnings`: passed.\n- `actionlint`: passed.\n- `python3 scripts/ci/agent-preflight.py --full`: all checks passed.\n- s390x wire golden under qemu:\n`every_protocol_v3_variant_has_immutable_exact_bytes` passed and\n  `wire_codec_digest_is_pinned` passed.\n- `wasm32-unknown-unknown` no-default check: passed.\n\n## What changed\n\n- `src/network/wire_golden_v6.rs` becomes `wire_golden_v3.rs`; v3-v5\nintermediate fixtures are\ndeleted. v2 remains immutable. `check-wire-golden-immutable.py` now\nprotects versions at or below\n  the latest release tag instead of requiring a monotonic counter.\n- `release_policy.py` accepts `**Breaking:**` under `Removed` (matching\nthe changelog skill) and\nstill rejects duplicate/misplaced sections. A release-ready budget gate\nenforces 24 entries,\n  1,500 words, and 280 characters per entry.\n- `prepare_release.py` supports `auto` / `refresh`,\n`--previous-version`, and fills an existing\nempty target section. `release_state` reconstruction remains\nbyte-for-byte checked.\n- `release-weekly.yml` runs Sunday 09:17 UTC, calls the reviewed prepare\nworkflow, waits for\n`CI Gate` + `Verify prepared release state`, requires an empty merge\nqueue, enqueues the exact\nhead, verifies the merged tree, and dispatches `publish.yml` with the\nmerged SHA.\n- `publish.yml` uses the `release` environment and crates.io OIDC; the\nlong-lived\n`CRATES_IO_TOKEN` is no longer referenced. Provenance attestation is\ngenerated for the `.crate`.\n- `docs/release-automation.md` documents modes, recovery, and setup.\n`release-tags.json` protects\n  `v*` tags from update/deletion.\n\n## Risks and rollback\n\n- The first live release requires external setup that code cannot\nperform: a `release` GitHub\nenvironment, release App login variable, crates.io trusted-publisher\nentries for\n`release-weekly.yml`/`publish.yml`, and applying\n`.github/rulesets/release-tags.json`.\n- `RELEASE_AUTOMATION_MODE` defaults to `shadow`; scheduled runs will\nnot merge or publish until an\noperator sets it to `full`. `RELEASE_AUTOMATION_ENABLED=false` stops the\nconductor.\n- The merge queue must be empty before enqueueing; a busy queue defers\nthe release rather than\n  batching unrelated changes into the prospective release tree.\n- Rollback: set `RELEASE_AUTOMATION_ENABLED=false`, run the manual\nprepare/publish workflows, and\nrevert this PR if the conductor misbehaves. Existing crates.io/tag\ninvariants still fail closed.\n\n## Related\n\n- #671",
+          "timestamp": "2026-11-30T00:04:18Z",
+          "tree_id": "1011d945cb70efc9b4d37598114b47374ad4557e",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/d01b9e66da5a168d9c11ddcc2086ce920bf66b28"
+        },
+        "date": 1795997880479,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 62296,
+            "range": "± 819",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 32135,
+            "range": "± 192",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1666,
+            "range": "± 113",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1554,
+            "range": "± 64",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3139,
+            "range": "± 182",
             "unit": "ns/iter"
           }
         ]
