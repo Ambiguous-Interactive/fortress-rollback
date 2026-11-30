@@ -17,6 +17,12 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 PR_GATE = WORKFLOWS / "ci-pr.yml"
 RULESET = REPO_ROOT / ".github" / "rulesets" / "main-protection.json"
 KANI_CHANGE_SCRIPT = REPO_ROOT / "scripts" / "ci" / "detect-kani-changes.sh"
+WASM_RUNTIME_CHANGE_SCRIPT = (
+    REPO_ROOT / "scripts" / "ci" / "detect-wasm-runtime-changes.sh"
+)
+WASM_RUNTIME_WORKFLOW = "./.github/workflows/ci-wasm-runtime.yml"
+BROWSER_TARGET = "wasm32-unknown-unknown"
+WASIP1_TARGET = "wasm32-wasip1"
 
 DEEP_WORKFLOWS = (
     "ci-rust.yml",
@@ -51,10 +57,14 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _run_kani_change_classifier(
-    tmp_path: Path, changed_paths: tuple[str, ...], base_sha: str | None = None
+def _run_change_classifier(
+    tmp_path: Path,
+    script: Path,
+    output_key: str,
+    changed_paths: tuple[str, ...],
+    base_sha: str | None = None,
 ) -> str:
-    """Run the real classifier script against a scratch repo and base branch."""
+    """Run a change classifier script against a scratch repo and base branch."""
     remote = tmp_path / "remote.git"
     repo = tmp_path / "repo"
     subprocess.run(
@@ -83,7 +93,7 @@ def _run_kani_change_classifier(
     env["BASE_SHA"] = base if base_sha is None else base_sha
     env["GITHUB_OUTPUT"] = str(output)
     result = subprocess.run(
-        ["bash", str(KANI_CHANGE_SCRIPT)],
+        ["bash", str(script)],
         cwd=repo,
         env=env,
         check=True,
@@ -94,8 +104,28 @@ def _run_kani_change_classifier(
     lines = [line for line in output.read_text(encoding="utf-8").splitlines()]
     assert len(lines) == 1, lines
     key, _, value = lines[0].partition("=")
-    assert key == "kani"
+    assert key == output_key
     return value
+
+
+def _run_kani_change_classifier(
+    tmp_path: Path, changed_paths: tuple[str, ...], base_sha: str | None = None
+) -> str:
+    return _run_change_classifier(
+        tmp_path, KANI_CHANGE_SCRIPT, "kani", changed_paths, base_sha
+    )
+
+
+def _run_wasm_runtime_change_classifier(
+    tmp_path: Path, changed_paths: tuple[str, ...], base_sha: str | None = None
+) -> str:
+    return _run_change_classifier(
+        tmp_path,
+        WASM_RUNTIME_CHANGE_SCRIPT,
+        "wasm_runtime",
+        changed_paths,
+        base_sha,
+    )
 
 
 def test_pr_gate_runs_on_pull_requests_and_merge_groups() -> None:
@@ -122,6 +152,7 @@ def test_pr_gate_has_one_aggregate_required_job() -> None:
         "fast",
         "api-census",
         "wasm-check",
+        "wasm-runtime",
         "kani-compile",
     }
 
@@ -175,6 +206,34 @@ def test_pr_gate_compiles_the_browser_runtime_test_crate() -> None:
     ), "the PR gate must compile the browser runtime tests it relies on"
 
 
+def test_pr_gate_executes_the_wasm_runtime_probes() -> None:
+    """The digest-pinned runtime probes must gate the PR and merge-group head."""
+    jobs = _load(PR_GATE)["jobs"]
+    job = jobs["wasm-runtime"]
+
+    assert job["needs"] == "changes"
+    assert job["if"] == "needs.changes.outputs.wasm_runtime == 'true'"
+    assert job["uses"] == WASM_RUNTIME_WORKFLOW
+    assert job["with"]["target"] == "${{ matrix.target }}"
+    assert job["strategy"]["fail-fast"] is False
+    assert set(job["strategy"]["matrix"]["target"]) == {
+        BROWSER_TARGET,
+        WASIP1_TARGET,
+    }
+    assert "password" not in job.get("with", {})
+
+    changes = jobs["changes"]
+    assert changes["outputs"]["wasm_runtime"] == (
+        "${{ steps.wasm-runtime.outputs.wasm_runtime }}"
+    )
+    classifier = next(
+        step for step in changes["steps"] if step.get("id") == "wasm-runtime"
+    )
+    assert classifier["run"] == ("bash scripts/ci/detect-wasm-runtime-changes.sh")
+    assert "BASE_SHA" in classifier["env"]
+    assert jobs["gate"]["needs"].count("wasm-runtime") == 1
+
+
 def test_kani_compile_gate_path_detection_fails_closed() -> None:
     jobs = _load(PR_GATE)["jobs"]
     changes = jobs["changes"]
@@ -220,9 +279,51 @@ def test_kani_change_classifier_fails_closed(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("changed_paths", "expected"),
+    (
+        (("src/lib.rs",), "true"),
+        (("tests/it/support/fixture.rs",), "true"),
+        (("tests/replay-fixture/src/lib.rs",), "true"),
+        (("tests/replay-fixture/Cargo.toml",), "true"),
+        (("tests/wasm-browser-smoke/src/lib.rs",), "true"),
+        ((".github/workflows/ci-wasm-runtime.yml",), "true"),
+        ((".github/workflows/ci-rust.yml",), "true"),
+        ((".github/workflows/ci-pr.yml",), "true"),
+        (("Cargo.toml",), "true"),
+        (("Cargo.lock",), "true"),
+        (("scripts/ci/detect-wasm-runtime-changes.sh",), "true"),
+        (("docs/user-guide.md",), "false"),
+        (("README.md",), "false"),
+    ),
+)
+def test_wasm_runtime_change_classifier_matches_probe_inputs(
+    tmp_path: Path, changed_paths: tuple[str, ...], expected: str
+) -> None:
+    assert _run_wasm_runtime_change_classifier(tmp_path, changed_paths) == expected
+
+
+def test_wasm_runtime_change_classifier_fails_closed(tmp_path: Path) -> None:
+    assert (
+        _run_wasm_runtime_change_classifier(
+            tmp_path / "empty-base", ("docs/x.md",), base_sha=""
+        )
+        == "true"
+    )
+    assert (
+        _run_wasm_runtime_change_classifier(
+            tmp_path / "bad-base", ("docs/x.md",), base_sha="0" * 40
+        )
+        == "true"
+    )
+
+
 def test_pr_gate_does_not_run_deep_assurance() -> None:
     text = PR_GATE.read_text(encoding="utf-8")
 
+    # The WASM runtime digest probes are the deliberate, narrow exception
+    # (#705): they are cheap on Rust changes and catch a cross-target pin that
+    # previously merged without a required check.
     for forbidden in (
         "cargo miri",
         "cargo mutants",

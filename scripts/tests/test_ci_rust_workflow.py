@@ -25,9 +25,7 @@ CI_RUST_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci-rust.yml"
 CI_NETWORK_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci-network.yml"
 CI_COVERAGE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci-coverage.yml"
 CI_SAFETY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci-safety.yml"
-CARGO_LOCK = REPO_ROOT / "Cargo.lock"
 CARGO_CONFIG = REPO_ROOT / ".cargo" / "config.toml"
-WASM_BROWSER_SMOKE_SOURCE = REPO_ROOT / "tests" / "wasm-browser-smoke" / "src" / "lib.rs"
 NETWORK_DOCKERFILE = REPO_ROOT / "docker" / "Dockerfile"
 NETWORK_DOCKERIGNORE = REPO_ROOT / ".dockerignore"
 EMSCRIPTEN_DEPENDENCY_CHECK = "scripts/ci/check-emscripten-dependencies.sh"
@@ -114,22 +112,6 @@ def _load_cargo_config() -> dict:
     if tomllib is None:
         pytest.skip("tomllib/tomli not available")
     return tomllib.loads(CARGO_CONFIG.read_text(encoding="utf-8"))
-
-
-def _locked_package_version(package_name: str) -> str:
-    """Return the one locked version for a schema-coupled package."""
-    if tomllib is None:
-        pytest.skip("tomllib/tomli not available")
-    lockfile = tomllib.loads(CARGO_LOCK.read_text(encoding="utf-8"))
-    versions = {
-        package["version"]
-        for package in lockfile["package"]
-        if package["name"] == package_name
-    }
-    assert len(versions) == 1, (
-        f"expected exactly one {package_name!r} version in Cargo.lock, got {versions}"
-    )
-    return versions.pop()
 
 
 def _docker_copy_sources(dockerfile: str) -> tuple[Path, ...]:
@@ -609,67 +591,38 @@ def test_wasm_job_rejects_browser_dependencies_only_on_emscripten() -> None:
     assert "merge_group" in _triggers(workflow)
 
 
-def test_wasm_job_runs_browser_session_transport_in_browser() -> None:
-    """The browser row must execute bounded session traffic with matching tools."""
+def test_wasm_runtime_job_uses_the_reusable_probe_workflow() -> None:
+    """One probe definition must serve main, merge queue, and the PR gate."""
     workflow = _load_ci_rust_workflow()
+    job = workflow["jobs"]["wasm-runtime"]
+
+    assert job["uses"] == "./.github/workflows/ci-wasm-runtime.yml"
+    assert job["with"]["target"] == MATRIX_TARGET_EXPRESSION
+    assert job["strategy"]["fail-fast"] is False
+    assert set(job["strategy"]["matrix"]["target"]) == {
+        "wasm32-unknown-unknown",
+        "wasm32-wasip1",
+    }
+
+    # The compile-only matrix stays here; the runtime probes are owned by the
+    # reusable workflow so the required CI Gate executes the same commands.
     steps = workflow["jobs"]["wasm-check"]["steps"]
+    runtime_step_names = {
+        "Install wasm-bindgen CLI for browser runtime tests",
+        "Run browser WASM session runtime test",
+        "Upload browser runtime failure diagnostics",
+        "Install wasmtime for the wasip1 runtime probe",
+        "Run wasip1 replay runtime probe",
+    }
+    assert runtime_step_names.isdisjoint(step.get("name") for step in steps), (
+        "runtime probes must not be duplicated inside the compile matrix"
+    )
 
-    install_step = next(
-        step
-        for step in steps
-        if step.get("name") == "Install wasm-bindgen CLI for browser runtime tests"
-    )
-    assert install_step["if"] == "matrix.target == 'wasm32-unknown-unknown'"
-    assert install_step["uses"].startswith("taiki-e/install-action@")
-    assert re.fullmatch(r"[0-9a-f]{40}", install_step["uses"].split("@", 1)[1])
-    locked_bindgen = _locked_package_version("wasm-bindgen")
-    assert install_step["with"]["tool"] == f"wasm-bindgen-cli@{locked_bindgen}"
-
-    test_step = next(
-        step
-        for step in steps
-        if step.get("name") == "Run browser WASM session runtime test"
-    )
-    assert test_step["if"] == "matrix.target == 'wasm32-unknown-unknown'"
-    assert test_step["id"] == "browser_session_runtime"
-    assert test_step["timeout-minutes"] == 5
-    assert (
-        test_step["env"]["CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER"]
-        == "wasm-bindgen-test-runner"
-    )
-    assert test_step["env"]["WASM_BINDGEN_TEST_ONLY_WEB"] == "1"
-    browser_source = WASM_BROWSER_SMOKE_SOURCE.read_text(encoding="utf-8")
-    assert "wasm_bindgen_test_configure!(run_in_browser);" in browser_source
-    assert 'export CHROMEDRIVER="${CHROMEWEBDRIVER}/chromedriver"' in test_step["run"]
-    assert "google-chrome --version" in test_step["run"]
-    assert '"${CHROMEDRIVER}" --version' in test_step["run"]
-
-    commands = _cargo_commands([test_step], "test")
-    assert len(commands) == 1
-    command = commands[0]
-    assert _option_values(command, "--package") + _option_values(command, "-p") == [
-        "wasm-browser-smoke"
-    ]
-    assert _option_values(command, "--features") == ["hot-join"]
-    assert _option_values(command, "--target") == [MATRIX_TARGET_EXPRESSION]
-    assert command.count("--lib") == 1
-    test_args = command[command.index("--") + 1 :]
-    assert "--nocapture" in test_args
-    assert "set -euo pipefail" in test_step["run"]
-    assert "tee -a test-results/wasm-browser-runtime.log" in test_step["run"]
-
-    upload_step = next(
-        step
-        for step in steps
-        if step.get("name") == "Upload browser runtime failure diagnostics"
-    )
-    assert upload_step["if"] == (
-        "failure() && steps.browser_session_runtime.outcome == 'failure' && "
-        "matrix.target == 'wasm32-unknown-unknown'"
-    )
-    assert upload_step["uses"] == "actions/upload-artifact@v7"
-    assert upload_step["with"]["path"] == "test-results/wasm-browser-runtime.log"
-    assert upload_step["with"]["retention-days"] == 7
+    push_paths = _workflow_paths(workflow, "push")
+    assert "tests/replay-fixture/**" in push_paths
+    assert "tests/wasm-browser-smoke/**" in push_paths
+    assert ".github/actions/setup-rust-cache/**" in push_paths
+    assert ".github/workflows/ci-wasm-runtime.yml" in push_paths
 
 
 def test_network_job_runs_tokio_owned_sessions_on_every_native_os() -> None:

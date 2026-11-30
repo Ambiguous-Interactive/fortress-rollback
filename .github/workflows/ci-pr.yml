@@ -1,7 +1,9 @@
 name: CI - PR Gate
 
 # Fast, high-signal gate for pull requests and merge-queue candidates.
-# Deep assurance runs on merge_group/nightly workflows.
+# Deep assurance runs on merge_group/nightly workflows, except the WASM
+# runtime digest probes below, which are required here so a stale
+# cross-target pin fails before enqueue (#705).
 
 on:
   pull_request:
@@ -28,15 +30,17 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  # Decide whether the cfg(kani) compile gate is relevant. Rust source and
-  # build inputs can break the Kani-only tree; docs/CI-only PRs skip the
-  # expensive tool install. Any detection failure fails closed (runs the gate).
+  # Decide which conditional gates can be affected. Rust/build inputs can
+  # break the Kani-only tree and the WASM runtime digest probes; docs/CI-only
+  # PRs skip both expensive tool installs. Any detection failure fails closed
+  # (runs the gate).
   changes:
-    name: Detect Kani-relevant changes
+    name: Detect gate-relevant changes
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       kani: ${{ steps.diff.outputs.kani }}
+      wasm_runtime: ${{ steps.wasm-runtime.outputs.wasm_runtime }}
 
     steps:
       - uses: actions/checkout@v7
@@ -46,6 +50,12 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || inputs.base_sha }}
         run: bash scripts/ci/detect-kani-changes.sh
+
+      - name: Classify WASM runtime inputs
+        id: wasm-runtime
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || inputs.base_sha }}
+        run: bash scripts/ci/detect-wasm-runtime-changes.sh
 
   fast:
     name: Fast Gate (Linux)
@@ -166,9 +176,29 @@ jobs:
       - name: Reject browser-only dependencies on Emscripten
         run: ./scripts/ci/check-emscripten-dependencies.sh
 
+  # The WASM runtime probes execute the digest-pinned browser session test and
+  # wasip1 replay probe. They are part of the required gate because a stale
+  # cross-target pin previously reached `main` without failing a required
+  # check (#705/#616).
+  wasm-runtime:
+    name: WASM Runtime (${{ matrix.target }})
+    needs: changes
+    if: needs.changes.outputs.wasm_runtime == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - wasm32-unknown-unknown
+          - wasm32-wasip1
+    uses: ./.github/workflows/ci-wasm-runtime.yml
+    with:
+      target: ${{ matrix.target }}
+    permissions:
+      contents: read
+
   gate:
     name: CI Gate
-    needs: [changes, fast, api-census, wasm-check, kani-compile]
+    needs: [changes, fast, api-census, wasm-check, wasm-runtime, kani-compile]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
