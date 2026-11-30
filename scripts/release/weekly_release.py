@@ -208,13 +208,10 @@ def decide(snapshot: ReleaseSnapshot) -> ReleaseDecision:
                 snapshot,
                 target,
             )
-        if not snapshot.expected_app_login:
-            return _blocked(
-                "RELEASE_APP_LOGIN is required to verify the open release PR author",
-                snapshot,
-                target,
-            )
-        if snapshot.open_pr.author != snapshot.expected_app_login:
+        if (
+            snapshot.expected_app_login
+            and snapshot.open_pr.author != snapshot.expected_app_login
+        ):
             return _blocked(
                 f"release PR #{snapshot.open_pr.number} was not created by "
                 f"{snapshot.expected_app_login}",

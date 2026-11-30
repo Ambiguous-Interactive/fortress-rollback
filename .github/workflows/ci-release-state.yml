@@ -10,12 +10,26 @@ on:
     branches: [main]
   merge_group:
     types: [checks_requested]
+  workflow_dispatch:
+    inputs:
+      head_ref:
+        description: "Release branch name"
+        type: string
+        required: true
+      head_sha:
+        description: "Release branch head SHA"
+        type: string
+        required: true
+      base_sha:
+        description: "Default branch base SHA"
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-state-${{ github.event.pull_request.number || github.event.merge_group.head_sha }}
+  group: release-state-${{ github.event.pull_request.number || github.event.merge_group.head_sha || inputs.head_sha }}
   cancel-in-progress: true
 
 jobs:
@@ -29,7 +43,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || inputs.head_sha }}
           # Merge-group verification proves that its exact base is an ancestor.
           fetch-depth: 0
           path: candidate
@@ -39,7 +53,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository }}
-          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || inputs.base_sha }}
           path: verifier
           persist-credentials: false
 
@@ -51,9 +65,9 @@ jobs:
       - name: Classify release-state change with trusted base logic
         id: gate
         env:
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref || inputs.head_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || inputs.head_sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || inputs.base_sha }}
           EVENT_KIND: ${{ github.event_name == 'merge_group' && 'merge-group' || 'pull-request' }}
         run: |
           python3 verifier/scripts/release/release_state_ci.py \

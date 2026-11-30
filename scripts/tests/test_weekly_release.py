@@ -194,7 +194,7 @@ def test_fresh_release_pr_resumes() -> None:
     assert decision.pr_number == 42
 
 
-def test_open_release_pr_requires_the_app_login() -> None:
+def test_open_release_pr_without_an_app_login_still_resumes() -> None:
     decision = weekly_release.decide(
         _snapshot(
             current_version="0.14.0",
@@ -204,8 +204,7 @@ def test_open_release_pr_requires_the_app_login() -> None:
             expected_app_login="",
         )
     )
-    assert decision.action == "blocked"
-    assert "RELEASE_APP_LOGIN" in decision.reason
+    assert decision.action == "resume"
 
 
 def test_stale_release_pr_prepares_from_new_head() -> None:

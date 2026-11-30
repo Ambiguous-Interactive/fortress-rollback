@@ -160,6 +160,8 @@ Fortress Rollback has one reviewed release state machine with two entry points:
    dispatches `publish.yml` with the exact merged SHA. Scheduled mode defaults to
    `full`; `RELEASE_AUTOMATION_MODE=shadow|prepare` and
    `RELEASE_AUTOMATION_ENABLED=false` are optional rollout and kill switches.
+   The App token is optional: without it the conductor uses `GITHUB_TOKEN` and
+   dispatches the required PR checks explicitly.
 2. **Manual:** dispatch **Release - Prepare PR** from `main` with `auto`,
    `refresh`, or an explicit bump, then dispatch **Release - Publish Crate** with
    the exact version after the PR has green CI. Manual publication remains the recovery path.

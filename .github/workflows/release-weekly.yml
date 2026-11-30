@@ -61,7 +61,6 @@ jobs:
       bump: ${{ steps.decide.outputs.bump }}
       source_sha: ${{ steps.decide.outputs.source_sha }}
       pr_number: ${{ steps.decide.outputs.pr_number }}
-      app_login: ${{ steps.app-token.outputs.app-slug }}[bot]
     steps:
       - name: Checkout default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,15 +74,6 @@ jobs:
         with:
           python-version: "3.13.5"
 
-      - name: Generate release App token
-        id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.0.0
-        with:
-          app-id: ${{ secrets.RELEASE_APP_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-contents: read
-          permission-pull-requests: read
-
       - name: Require default branch
         run: |
           set -euo pipefail
@@ -96,13 +86,11 @@ jobs:
         id: decide
         env:
           AUTOMATION_ENABLED: ${{ vars.RELEASE_AUTOMATION_ENABLED || 'true' }}
-          APP_LOGIN: ${{ steps.app-token.outputs.app-slug }}[bot]
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
           python3 scripts/release/weekly_release.py decide \
             --repository "${GITHUB_REPOSITORY}" \
-            --app-login "${APP_LOGIN}" \
+            --app-login "" \
             --automation-enabled "${AUTOMATION_ENABLED}" \
             --github-output "${GITHUB_OUTPUT}"
 
@@ -118,9 +106,37 @@ jobs:
       automated: true
     secrets: inherit
 
+  trigger-checks:
+    name: Trigger release PR checks
+    needs: [decide, prepare]
+    if: ${{ needs.prepare.outputs.pr_number != '' && ((github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Trigger PR and release-state checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ needs.prepare.outputs.branch }}
+          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
+          BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          gh workflow run ci-pr.yml --repo "${GITHUB_REPOSITORY}" --ref "${BRANCH}" -f base_sha="${BASE_SHA}"
+          gh workflow run ci-release-state.yml --repo "${GITHUB_REPOSITORY}" --ref "${BRANCH}"             -f head_ref="${BRANCH}" -f head_sha="${HEAD_SHA}" -f base_sha="${BASE_SHA}"
+
   wait:
     name: Wait for required release checks
-    needs: [decide, prepare]
+    needs: [decide, prepare, trigger-checks]
     if: ${{ needs.prepare.outputs.pr_number != '' && ((github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'full') == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !inputs.dry_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
@@ -148,15 +164,13 @@ jobs:
           PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
           PR_HEAD: ${{ needs.prepare.outputs.head_sha }}
           PR_BASE: ${{ needs.prepare.outputs.base_sha }}
-          APP_LOGIN: ${{ needs.decide.outputs.app_login }}
         run: |
           set -euo pipefail
           python3 scripts/release/weekly_delivery.py wait \
             --repository "${GITHUB_REPOSITORY}" \
             --pr "${PR_NUMBER}" \
             --head "${PR_HEAD}" \
-            --base "${PR_BASE}" \
-            --author "${APP_LOGIN}"
+            --base "${PR_BASE}"
 
   merge:
     name: Merge verified release PR
@@ -168,8 +182,10 @@ jobs:
       source_sha: ${{ steps.merge.outputs.source_sha }}
       version: ${{ needs.prepare.outputs.version }}
     permissions:
-      contents: read
-      pull-requests: read
+      contents: write
+      pull-requests: write
+      checks: read
+      statuses: read
     steps:
       - name: Checkout default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -183,35 +199,13 @@ jobs:
         with:
           python-version: "3.13.5"
 
-      - name: Generate release App token
-        id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.0.0
-        with:
-          app-id: ${{ secrets.RELEASE_APP_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-          permission-checks: read
-          permission-statuses: read
-
-      - name: Require release App login
-        env:
-          APP_LOGIN: ${{ needs.decide.outputs.app_login }}
-        run: |
-          set -euo pipefail
-          if [ -z "${APP_LOGIN}" ]; then
-            echo "::error::The release App login is unavailable for a full weekly release."
-            exit 1
-          fi
-
       - name: Merge through the queue
         id: merge
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
           PR_HEAD: ${{ needs.prepare.outputs.head_sha }}
           PR_BASE: ${{ needs.prepare.outputs.base_sha }}
-          APP_LOGIN: ${{ needs.decide.outputs.app_login }}
         run: |
           set -euo pipefail
           python3 scripts/release/weekly_delivery.py merge \
@@ -219,7 +213,6 @@ jobs:
             --pr "${PR_NUMBER}" \
             --head "${PR_HEAD}" \
             --base "${PR_BASE}" \
-            --author "${APP_LOGIN}" \
             --repo-root "${GITHUB_WORKSPACE}" \
             --default-branch "${DEFAULT_BRANCH}" \
             --github-output "${GITHUB_OUTPUT}"
@@ -231,6 +224,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      actions: write
       contents: read
     steps:
       - name: Checkout default branch
@@ -244,18 +238,9 @@ jobs:
         with:
           python-version: "3.13.5"
 
-      - name: Generate release App token
-        id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.0.0
-        with:
-          app-id: ${{ secrets.RELEASE_APP_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-actions: write
-          permission-contents: read
-
       - name: Dispatch publish workflow
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
           SOURCE: ${{ needs.merge.outputs.source_sha || needs.decide.outputs.source_sha }}
           VERSION: ${{ needs.merge.outputs.version || needs.decide.outputs.target_version }}
         run: |
