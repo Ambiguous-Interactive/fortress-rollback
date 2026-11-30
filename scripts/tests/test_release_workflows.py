@@ -33,7 +33,7 @@ def test_prepare_workflow_opens_ci_capable_release_pr() -> None:
     assert "type: choice" in text
     for bump in ("patch", "minor", "major"):
         assert f"- {bump}" in text
-    assert "actions/create-github-app-token@" in text
+    assert "actions/create-github-app-token@" not in text
     assert "scripts/release/prepare_release.py" in text
     assert 'refs/heads/${DEFAULT_BRANCH}' in text
     assert "scripts/release/release_branch.py resolve" in text
@@ -206,8 +206,8 @@ def test_release_workflows_pin_a_runner_image_supporting_the_pinned_python() -> 
 def test_prepare_dry_run_executes_complete_ephemeral_release() -> None:
     text = PREPARE.read_text(encoding="utf-8")
 
-    # Only credential generation and the branch/PR write step are suppressed.
-    assert text.count("if: ${{ !inputs.dry_run }}") == 2
+    # Only the branch/PR write step is suppressed.
+    assert text.count("if: ${{ !inputs.dry_run }}") == 1
     for required in (
         "scripts/release/workspace_locks.py sync",
         "sync-issue-template-versions.py",

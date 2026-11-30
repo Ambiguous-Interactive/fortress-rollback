@@ -95,22 +95,11 @@ jobs:
             exit 1
           fi
 
-      - name: Generate release GitHub App token
-        id: app-token
-        if: ${{ !inputs.dry_run }}
-        continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.0.0
-        with:
-          app-id: ${{ secrets.RELEASE_APP_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          token: ${{ steps.app-token.outputs.token || github.token }}
+          token: ${{ github.token }}
           persist-credentials: false
 
       - name: Install pinned release Rust
@@ -326,7 +315,7 @@ jobs:
         id: pr
         if: ${{ !inputs.dry_run }}
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          GH_TOKEN: ${{ github.token }}
           AUTOMATED: ${{ inputs.automated || false }}
           VERSION: ${{ steps.plan.outputs.version }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

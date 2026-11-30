@@ -86,6 +86,7 @@ jobs:
         id: decide
         env:
           AUTOMATION_ENABLED: ${{ vars.RELEASE_AUTOMATION_ENABLED || 'true' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 scripts/release/weekly_release.py decide \

@@ -49,10 +49,9 @@ records the decision, reason, previous/target version, PR, merged source, and pu
 
 ## Setup checklist
 
-1. **Release GitHub App (optional):** if `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY` are
-   available, the conductor uses the App token. Otherwise it uses the workflow `GITHUB_TOKEN` and
-   explicitly dispatches `CI Gate` and `Verify prepared release state` on the release branch. No
-   App, variable, or environment is required for zero-touch operation.
+1. **Workflow token:** the conductor uses `GITHUB_TOKEN` for branch, PR, merge, and publication
+   dispatch. It explicitly dispatches `CI Gate` and `Verify prepared release state` on the release
+   branch. No App, variable, or environment is required.
 2. **crates.io token:** the existing `CRATES_IO_TOKEN` repository secret is the zero-touch
    publication credential. Trusted publishing remains an optional future hardening step; it is not
    required for the scheduled release.
