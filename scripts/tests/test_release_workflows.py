@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Offline invariants for release preparation and publishing workflows."""
 
+import ast
 import json
 import re
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 try:
@@ -178,6 +181,53 @@ def test_prepare_uses_exact_python_and_hash_locked_test_dependencies() -> None:
             hashes_for_current_pin = 0
     assert saw_any_pin
     assert hashes_for_current_pin >= 1, "pin without any --hash"
+
+
+RELEASE_LANE_DISTRIBUTIONS = {"yaml": "pyyaml"}
+# Python 3.10 fallback for the stdlib tomllib; the release lane pins 3.13.5.
+RELEASE_LANE_OPTIONAL_IMPORTS = {"tomli"}
+
+
+def _release_lane_test_files() -> set[Path]:
+    text = PREPARE.read_text(encoding="utf-8")
+    commands = re.findall(r"python3 -m pytest ([^\n]+) --no-header -q", text)
+    assert len(commands) == 2, commands
+    file_sets = [frozenset(command.split()) for command in commands]
+    assert file_sets[0] == file_sets[1]
+    return {REPO_ROOT / token for token in file_sets[0]}
+
+
+def _top_level_imports(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    imports: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imports.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            imports.add(node.module.split(".")[0])
+    return imports
+
+
+def test_release_lane_test_imports_are_hash_locked() -> None:
+    requirements = RELEASE_REQUIREMENTS.read_text(encoding="utf-8")
+    pinned = {
+        line.split("==", 1)[0].strip().lower()
+        for line in requirements.splitlines()
+        if line and not line.startswith((" ", "\t", "#")) and "==" in line
+    }
+
+    third_party: set[str] = set()
+    for path in _release_lane_test_files():
+        third_party |= _top_level_imports(path) - set(sys.stdlib_module_names)
+    missing = sorted(
+        RELEASE_LANE_DISTRIBUTIONS.get(module, module)
+        for module in third_party - RELEASE_LANE_OPTIONAL_IMPORTS
+        if RELEASE_LANE_DISTRIBUTIONS.get(module, module) not in pinned
+    )
+    assert missing == [], (
+        "release-lane test imports are not hash-locked in "
+        f"scripts/release/requirements.txt: {missing}"
+    )
 
 
 def test_required_release_workflows_pin_python_runtime() -> None:
@@ -552,8 +602,36 @@ PREPARE_CALL_PATH = "./.github/workflows/release-prepare.yml"
 PREPARE_WRITE_SCOPES = {"contents": "write", "pull-requests": "write"}
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that rejects duplicate mapping keys instead of keeping the last."""
+
+
+def _construct_unique_mapping(
+    loader: yaml.SafeLoader, node: yaml.MappingNode, deep: bool = False
+) -> dict:
+    loader.flatten_mapping(node)
+    mapping: dict = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in mapping:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                f"found duplicate key {key!r}",
+                key_node.start_mark,
+            )
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+_UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_unique_mapping
+)
+
+
 def _load_workflow(text: str) -> dict:
-    workflow = yaml.safe_load(text)
+    # SafeLoader subclass: only safe tags, plus duplicate-key rejection.
+    workflow = yaml.load(text, Loader=_UniqueKeyLoader)  # noqa: S506
     assert isinstance(workflow, dict)
     return workflow
 
@@ -573,12 +651,14 @@ def _prepare_permission_violations(weekly_text: str, prepare_text: str) -> list[
     caller_job = weekly_jobs.get("prepare") if isinstance(weekly_jobs, dict) else None
     called_job = prepare_jobs.get("prepare") if isinstance(prepare_jobs, dict) else None
 
-    if not isinstance(caller_job, dict):
-        return ["release-weekly.yml has no jobs.prepare mapping"]
-    if not isinstance(called_job, dict):
-        return ["release-prepare.yml has no jobs.prepare mapping"]
-
     violations: list[str] = []
+    if not isinstance(caller_job, dict):
+        violations.append("release-weekly.yml has no jobs.prepare mapping")
+        caller_job = {}
+    if not isinstance(called_job, dict):
+        violations.append("release-prepare.yml has no jobs.prepare mapping")
+        called_job = {}
+
     if caller_job.get("uses") != PREPARE_CALL_PATH:
         violations.append(
             f"caller jobs.prepare.uses is {caller_job.get('uses')!r}, "
@@ -642,23 +722,26 @@ def test_weekly_prepare_permission_contract_rejects_adjacent_decoy_job() -> None
         PREPARE.read_text(encoding="utf-8"),
     )
 
-    assert any(
-        "caller jobs.prepare.permissions" in violation for violation in violations
-    ), violations
+    assert (
+        f"caller jobs.prepare.permissions is None, "
+        f"expected {PREPARE_WRITE_SCOPES!r}"
+    ) in violations, violations
 
 
 def test_weekly_prepare_permission_contract_rejects_called_scope_drift() -> None:
     prepare = _load_workflow(PREPARE.read_text(encoding="utf-8"))
     prepare["jobs"]["prepare"]["permissions"]["issues"] = "write"
+    drifted = {**PREPARE_WRITE_SCOPES, "issues": "write"}
 
     violations = _prepare_permission_violations(
         WEEKLY.read_text(encoding="utf-8"),
         yaml.safe_dump(prepare, sort_keys=False),
     )
 
-    assert any(
-        "called jobs.prepare.permissions" in violation for violation in violations
-    ), violations
+    assert (
+        f"called jobs.prepare.permissions is {drifted!r}, "
+        f"expected {PREPARE_WRITE_SCOPES!r}"
+    ) in violations, violations
 
 
 def test_weekly_prepare_permission_contract_rejects_called_block_removal() -> None:
@@ -670,9 +753,31 @@ def test_weekly_prepare_permission_contract_rejects_called_block_removal() -> No
         yaml.safe_dump(prepare, sort_keys=False),
     )
 
-    assert any(
-        "called jobs.prepare.permissions" in violation for violation in violations
-    ), violations
+    assert (
+        f"called jobs.prepare.permissions is None, "
+        f"expected {PREPARE_WRITE_SCOPES!r}"
+    ) in violations, violations
+
+
+def test_weekly_prepare_permission_contract_rejects_duplicate_permissions_key() -> None:
+    text = WEEKLY.read_text(encoding="utf-8")
+    prepare_start = text.index("  prepare:\n")
+    trigger_start = text.index("\n  trigger-checks:", prepare_start)
+    segment = text[prepare_start:trigger_start]
+    block = (
+        "    permissions:\n"
+        "      contents: write\n"
+        "      pull-requests: write\n"
+    )
+    assert segment.count(block) == 1
+    mutated = (
+        text[:prepare_start]
+        + segment.replace(block, block + "    permissions:\n      contents: read\n", 1)
+        + text[trigger_start:]
+    )
+
+    with pytest.raises(yaml.constructor.ConstructorError, match="duplicate key"):
+        _prepare_permission_violations(mutated, PREPARE.read_text(encoding="utf-8"))
 
 
 def test_weekly_conductor_dispatches_publication_after_verified_merge() -> None:
