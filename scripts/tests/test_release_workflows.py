@@ -33,7 +33,7 @@ def test_prepare_workflow_opens_ci_capable_release_pr() -> None:
     assert "type: choice" in text
     for bump in ("patch", "minor", "major"):
         assert f"- {bump}" in text
-    assert "actions/create-github-app-token@" in text
+    assert "actions/create-github-app-token@" not in text
     assert "scripts/release/prepare_release.py" in text
     assert 'refs/heads/${DEFAULT_BRANCH}' in text
     assert "scripts/release/release_branch.py resolve" in text
@@ -206,8 +206,8 @@ def test_release_workflows_pin_a_runner_image_supporting_the_pinned_python() -> 
 def test_prepare_dry_run_executes_complete_ephemeral_release() -> None:
     text = PREPARE.read_text(encoding="utf-8")
 
-    # Only credential generation and the branch/PR write step are suppressed.
-    assert text.count("if: ${{ !inputs.dry_run }}") == 3
+    # Only the branch/PR write step is suppressed.
+    assert text.count("if: ${{ !inputs.dry_run }}") == 1
     for required in (
         "scripts/release/workspace_locks.py sync",
         "sync-issue-template-versions.py",
@@ -279,7 +279,7 @@ def test_release_branch_state_check_has_no_path_filter_escape() -> None:
     assert '--trusted-base-root "${GITHUB_WORKSPACE}/verifier"' in text
     assert (
         "ref: ${{ github.event.pull_request.head.sha || "
-        "github.event.merge_group.head_sha }}" in text
+        "github.event.merge_group.head_sha || inputs.head_sha }}" in text
     )
     assert "candidate/scripts/" not in text
 
@@ -538,7 +538,7 @@ def test_weekly_conductor_is_scheduled_and_serialized() -> None:
     assert "weekly_delivery.py dispatch" in text
     assert "RELEASE_AUTOMATION_MODE" in text
     assert "default: full" in text
-    assert "app-slug" in text
+    assert "create-github-app-token" not in text
     assert "RELEASE_APP_LOGIN" not in text
     assert "environment: release" not in text
     assert "pull_request_target" not in text
@@ -551,16 +551,16 @@ def test_weekly_conductor_dispatches_publication_after_verified_merge() -> None:
     assert "--workflow publish.yml" in text
     assert "--source \"${SOURCE}\"" in text
     assert "--version \"${VERSION}\"" in text
-    assert "permission-actions: write" in text
-    assert "permission-checks: read" in text
-    assert "permission-statuses: read" in text
+    assert "trigger-checks" in text
+    assert "ci-pr.yml" in text
+    assert "ci-release-state.yml" in text
     assert "checks: read" in text
     assert "statuses: read" in text
     assert "needs.merge.outputs.source_sha" in text
     assert "needs.merge.outputs.version" in text
     assert "needs.merge.result == 'success'" in text
     assert "always()" in text
-    assert "GH_TOKEN: ${{ steps.app-token.outputs.token }}" in text
+    assert "GH_TOKEN: ${{ github.token }}" in text
 
 
 def test_publish_uses_existing_token_and_attestation_without_environment() -> None:

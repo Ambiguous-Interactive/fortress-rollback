@@ -208,16 +208,13 @@ def decide(snapshot: ReleaseSnapshot) -> ReleaseDecision:
                 snapshot,
                 target,
             )
-        if not snapshot.expected_app_login:
+        allowed_authors = {"github-actions[bot]"}
+        if snapshot.expected_app_login:
+            allowed_authors.add(snapshot.expected_app_login)
+        if snapshot.open_pr.author not in allowed_authors:
             return _blocked(
-                "RELEASE_APP_LOGIN is required to verify the open release PR author",
-                snapshot,
-                target,
-            )
-        if snapshot.open_pr.author != snapshot.expected_app_login:
-            return _blocked(
-                f"release PR #{snapshot.open_pr.number} was not created by "
-                f"{snapshot.expected_app_login}",
+                f"release PR #{snapshot.open_pr.number} was created by "
+                f"{snapshot.open_pr.author}, not an approved automation identity",
                 snapshot,
                 target,
             )

@@ -9,6 +9,11 @@ on:
     types: [opened, synchronize, reopened, edited]
   merge_group:
   workflow_dispatch:
+    inputs:
+      base_sha:
+        description: "Base commit SHA for release-branch dispatch"
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -39,7 +44,7 @@ jobs:
       - name: Classify changed paths
         id: diff
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || inputs.base_sha }}
         run: bash scripts/ci/detect-kani-changes.sh
 
   fast:
