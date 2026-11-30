@@ -162,19 +162,12 @@ def test_prepare_uses_exact_python_and_hash_locked_test_dependencies() -> None:
     assert "--requirement scripts/release/requirements.txt" in text
     assert "pip install pytest" not in text
     assert "pytest==" in requirements
-    # Every pin must carry at least one hash; a pin may legitimately carry
-    # several (multi-wheel releases such as py2.py3-none-any). Parse pip
-    # logical lines so an orphaned --hash (missing backslash) is not credited.
-    requirement_names: list[str] = []
-    for group in _logical_requirement_lines(requirements):
-        tokens = _logical_requirement_tokens(group)
-        assert tokens is not None, f"invalid requirement continuation: {group}"
-        if not tokens or tokens[0].startswith("-"):
-            continue
-        assert "==" in tokens[0], f"unpinned requirement: {tokens[0]}"
-        requirement_names.append(tokens[0].split("==", 1)[0].strip().lower())
-    assert requirement_names
-    assert set(requirement_names) == _hash_locked_requirements(requirements)
+    # Every logical requirement line must be a pin carrying at least one
+    # sha256 hash. The shared parser rejects unpinned directives, orphaned
+    # hashes, interrupted continuations, and pins without hashes.
+    pinned = _hash_locked_requirements(requirements)
+    assert pinned
+    assert {name for name, _ in _requirement_entries(requirements)} == pinned
 
 
 RELEASE_LANE_DISTRIBUTIONS = {"yaml": "pyyaml"}
@@ -231,32 +224,50 @@ def _logical_requirement_lines(requirements: str) -> list[list[str]]:
     return groups
 
 
+_COMMENT_RE = re.compile(r"(^|\s+)#.*$")
+
+
 def _logical_requirement_tokens(group: list[str]) -> list[str] | None:
     """Return one logical line's tokens, or None when it is malformed."""
-    content = [
-        line for line in group if line.strip() and not line.lstrip().startswith("#")
+    cleaned = [
+        _COMMENT_RE.sub("", line).strip().rstrip("\\").strip() for line in group
     ]
+    content = [line for line in cleaned if line]
     if not content:
         return []
-    if len(content) != len(group):
-        # A blank or comment line interrupts the continuation; pip rejects the
-        # orphaned requirement/hash lines instead of joining them.
+    if len(content) != len(cleaned):
+        # A blank or comment-only line interrupts the continuation; pip rejects
+        # the orphaned requirement/hash lines instead of joining them.
         return None
-    return " ".join(line.strip().rstrip("\\").strip() for line in content).split()
+    return " ".join(content).split()
+
+
+def _requirement_entries(requirements: str) -> list[tuple[str, int]]:
+    """Parse requirement pins and their sha256 hash counts.
+
+    Every logical line must be a ``name==version`` pin; pip directives such as
+    ``-r``/``-e``, unpinned names, and orphaned ``--hash`` lines are rejected
+    because ``--require-hashes`` would reject them too.
+    """
+    entries: list[tuple[str, int]] = []
+    for group in _logical_requirement_lines(requirements):
+        tokens = _logical_requirement_tokens(group)
+        assert tokens is not None, f"invalid requirement continuation: {group}"
+        if not tokens:
+            continue
+        requirement = tokens[0]
+        assert "==" in requirement, f"unpinned or directive requirement: {requirement}"
+        hashes = sum(1 for token in tokens[1:] if token.startswith("--hash=sha256:"))
+        entries.append((requirement.split("==", 1)[0].strip().lower(), hashes))
+    return entries
 
 
 def _hash_locked_requirements(requirements: str) -> set[str]:
-    """Return distributions whose pin carries at least one artifact hash."""
+    """Return pinned distributions; every pin must carry a sha256 hash."""
     locked: set[str] = set()
-    for group in _logical_requirement_lines(requirements):
-        tokens = _logical_requirement_tokens(group)
-        if not tokens or tokens[0].startswith("-"):
-            continue
-        requirement = tokens[0]
-        if "==" not in requirement:
-            continue
-        if any(token.startswith("--hash=sha256:") for token in tokens[1:]):
-            locked.add(requirement.split("==", 1)[0].strip().lower())
+    for name, hashes in _requirement_entries(requirements):
+        assert hashes >= 1, f"pin without any --hash: {name}"
+        locked.add(name)
     return locked
 
 
@@ -294,25 +305,48 @@ def test_release_lane_import_coverage_handles_python310_tomllib_fallback() -> No
 
 
 def test_release_lane_import_coverage_requires_a_hash() -> None:
-    pinned = _hash_locked_requirements(
-        "pytest==9.2.0 \\\n    --hash=sha256:abc\npyyaml==6.0.3\n"
-    )
+    assert _hash_locked_requirements(
+        "pytest==9.2.0 \\\n    --hash=sha256:abc\n"
+    ) == {"pytest"}
 
-    assert pinned == {"pytest"}
+    # A pin without a hash is rejected, not silently omitted.
+    with pytest.raises(AssertionError, match="pin without any --hash"):
+        _hash_locked_requirements("pyyaml==6.0.3\n")
+
     # An indented --hash line is only part of the preceding pin when that pin
     # ends with a backslash; pip rejects the orphaned hash.
-    assert _hash_locked_requirements("pyyaml==6.0.3\n    --hash=sha256:abc\n") == set()
+    with pytest.raises(AssertionError, match="unpinned or directive requirement"):
+        _hash_locked_requirements("pyyaml==6.0.3\n    --hash=sha256:abc\n")
+
+    # The same applies to a hash stranded after an already-hashed pin.
+    with pytest.raises(AssertionError, match="unpinned or directive requirement"):
+        _hash_locked_requirements(
+            "pytest==9.2.0 \\\n    --hash=sha256:abc\n    --hash=sha256:def\n"
+        )
+
     # A blank or comment line also breaks the continuation.
-    assert (
+    with pytest.raises(AssertionError, match="invalid requirement continuation"):
         _hash_locked_requirements("pyyaml==6.0.3 \\\n\n    --hash=sha256:abc\n")
-        == set()
-    )
-    assert (
+    with pytest.raises(AssertionError, match="invalid requirement continuation"):
         _hash_locked_requirements(
             "pyyaml==6.0.3 \\\n# interrupted\n    --hash=sha256:abc\n"
         )
-        == set()
-    )
+
+    # An inline comment cannot contribute a hash.
+    with pytest.raises(AssertionError, match="pin without any --hash"):
+        _hash_locked_requirements("pytest==9.2.0 # --hash=sha256:abc\n")
+
+    # Dependency directives are rejected, never silently skipped.
+    with pytest.raises(AssertionError, match="unpinned or directive requirement"):
+        _hash_locked_requirements("-e git+https://example.invalid/pkg.git#egg=pkg\n")
+
+
+def test_release_lane_import_coverage_rejects_unhashed_duplicate_pin() -> None:
+    # A hashed pin must not mask a later, unhashed pin for the same package.
+    with pytest.raises(AssertionError, match="pin without any --hash"):
+        _hash_locked_requirements(
+            "pytest==9.2.0 \\\n    --hash=sha256:abc\npytest==9.1.0\n"
+        )
 
 
 def test_required_release_workflows_pin_python_runtime() -> None:
