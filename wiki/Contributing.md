@@ -177,9 +177,10 @@ Releases use the weekly conductor with manual recovery workflows:
    with `auto`, `refresh`, or an explicit bump, merge the pull request to the
    default branch, then run **Release - Publish Crate** with the exact `X.Y.Z`
    version.
-3. Publication packages and checksums the crate, authenticates with the existing
-   `CRATES_IO_TOKEN` secret, creates the matching annotated tag and GitHub
-   release, attests the `.crate`, and attaches the checksum file.
+3. Publication packages and checksums the crate, creates the annotated tag
+   checkpoint, publishes to crates.io with the existing `CRATES_IO_TOKEN`
+   secret, attests the `.crate`, and creates the GitHub release. If registry
+   authentication fails, the tag can remain in place for a safe retry.
 
 The preparation workflow requires a repository GitHub App whose installation
 can write repository contents and pull requests. Store its App ID as
