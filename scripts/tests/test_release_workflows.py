@@ -536,8 +536,9 @@ def test_weekly_conductor_is_scheduled_and_serialized() -> None:
     assert "weekly_delivery.py wait" in text
     assert "weekly_delivery.py merge" in text
     assert "weekly_delivery.py dispatch" in text
-    assert "RELEASE_AUTOMATION_MODE" in text
-    assert "default: full" in text
+    assert "RELEASE_AUTOMATION_MODE" not in text
+    assert "dry_run" not in text
+    assert "inputs.mode" not in text
     assert "create-github-app-token" not in text
     assert "RELEASE_APP_LOGIN" not in text
     assert "environment: release" not in text
