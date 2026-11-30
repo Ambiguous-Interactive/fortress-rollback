@@ -1,6 +1,6 @@
 ------------------------- MODULE ChecksumBasis -------------------------
 (***************************************************************************)
-(* Converged checksum-basis token for one frozen slot (protocol v6).      *)
+(* Converged checksum-basis token for one frozen slot (protocol v3).      *)
 (*                                                                         *)
 (* The token is the additive sum of one term per frozen slot boundary at   *)
 (* or below the frame. Survivors that reach the same frozen history        *)

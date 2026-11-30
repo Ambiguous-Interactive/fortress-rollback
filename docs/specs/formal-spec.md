@@ -814,7 +814,7 @@ participant-set digest into the operation identity and validating it on every
 prepare are Rust-level obligations pinned by the deterministic split-view
 simulation row and the participant-derivation unit guards.
 
-Protocol v5 adds a monotone terminal-attempt epoch to the operation identity
+Protocol v3 adds a monotone terminal-attempt epoch to the operation identity
 and aborts. The epoch does not change the safety argument: it is an additional
 admission guard that only removes stale prepare transitions (an authority
 admits only its next epoch, and a participant rejects an epoch below its next).
@@ -828,7 +828,7 @@ strict-majority ready quorum. `AtMostOneCommittedCut` is therefore preserved by
 an admission filter over the same operations; the epoch adds no new commit path
 and does not require a new TLA+ model. The guard is pinned by the deterministic
 eviction/replay tests, the reactivation and coordinator-generation freshness
-tests, and the `wire_golden_v6` exact-byte fixtures; the epoch is scoped to the
+tests, and the `wire_golden_v3` exact-byte fixtures; the epoch is scoped to the
 coordinator identity, so a new coordinator generation or a hot-join authority
 change starts a fresh space rather than importing agreed state. A fallback that
 has no local state for the coordinator generation (for example after
@@ -1051,7 +1051,7 @@ that residual.
 | Graceful-drop barrier model | TLA+ | ✅ Implemented (`specs/tla/CoordinatedPeerDrop.tla`) |
 | Coordinated-drop coordinator failover | TLA+ | ✅ Implemented (`specs/tla/CoordinatorFailover.tla` + competing-cut safety companion) |
 | Coordinated-drop split-view participant sets | TLA+ | ✅ Implemented (`specs/tla/CoordinatorSplitView.tla` + manual local-view demo-fail) |
-| Coordinated-drop terminal-epoch replay guard | Rust tests + Kani + exact-byte goldens | ✅ Implemented (`src/sessions/terminal_epoch.rs` five Kani kernels and table tests; integration tests in `src/sessions/p2p_session.rs`; `src/network/wire_golden_v6.rs`) |
+| Coordinated-drop terminal-epoch replay guard | Rust tests + Kani + exact-byte goldens | ✅ Implemented (`src/sessions/terminal_epoch.rs` five Kani kernels and table tests; integration tests in `src/sessions/p2p_session.rs`; `src/network/wire_golden_v3.rs`) |
 | Coordinated-drop provisional `Ready` digest gate | TLA+ + Kani + Rust tests | ✅ Bounded 3-participant/1-cut/2-digest model (`specs/tla/CoordinatedReadyDigest.tla`; `ProvisionalCounts` enforced expected-fail); `ReadyTranscripts` kernels in `src/sessions/ready_transcripts.rs` with three Kani proofs and module tests |
 | Coordinated-drop state model and backfill plan | Kani + Rust tests | ✅ Extracted `src/sessions/coordinated_drop.rs`; three Kani kernels prove failover authority selection and inclusive chunk-grid coverage; session behavior stays pinned by the existing coordinated-drop tests |
 
@@ -1074,8 +1074,8 @@ and Kani harnesses named above are the production controls.
 | 1.6     | 2026-11-26 | Extracted `ChecksumBasisTracker` (`src/sessions/checksum_basis.rs`) with five Kani proofs, and added `ChecksumBasis.tla` with the `BasisBlind` enforced expected-fail and a non-vacuity witness |
 | 1.5     | 2026-11-26 | Retired the stale Z3 "always trigger"/"terminal" desync claims; added SAFE-7a (basis-token gate), SAFE-7b (converged history shares a token; target of #572), and SAFE-7c (rewrite clears stale latch state); fixed the document version header |
 | 1.4     | 2026-11-25 | Checksum basis tokens derive from converged per-slot freeze boundaries, so survivors with the same frozen history share a token (and still change it on a lower boundary); negative event floors are rejected |
-| 1.3     | 2026-11-22 | Documented the protocol-v6 checksum basis token, which keeps delayed pre-rewrite reports incomparable with a recomputed basis |
-| 1.2     | 2026-11-21 | Documented the protocol-v5 terminal-attempt epoch admission guard and why it preserves `AtMostOneCommittedCut` |
+| 1.3     | 2026-11-22 | Documented the protocol-v3 checksum basis token, which keeps delayed pre-rewrite reports incomparable with a recomputed basis |
+| 1.2     | 2026-11-21 | Documented the protocol-v3 terminal-attempt epoch admission guard and why it preserves `AtMostOneCommittedCut` |
 | 1.1     | 2026-07-12 | Added the coordinated graceful-drop safety model and D14 mutation gate |
 | 1.0     | 2025-12-06 | Complete specification with invariants, components, protocol |
 | 0.1     | 2025-12-06 | Initial draft                                                |

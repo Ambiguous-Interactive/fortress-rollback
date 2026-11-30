@@ -9,10 +9,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+_SCRIPT_ROOT = Path(__file__).resolve().parents[1]
+if str(_SCRIPT_ROOT / "release") not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_ROOT / "release"))
+
+import protocol_baseline  # noqa: E402
+
 _VERSION_RE = re.compile(r"^pub const PROTOCOL_VERSION: u8 = (\d+);$", re.MULTILINE)
-_VERSIONED_GOLDEN_RE = re.compile(
-    r"^(?:src|tests)/network/wire_golden_v\d+\.rs$"
-)
+_VERSIONED_GOLDEN_RE = re.compile(r"^(?:src|tests)/network/wire_golden_v\d+\.rs$")
 _LEGACY_PATHS = {
     "src/network/wire_golden_legacy_0_9.rs",
     "tests/network/wire_golden_legacy_0_9.rs",
@@ -32,6 +36,12 @@ def protected_path(path: str) -> bool:
         or path in _IMMUTABLE_SERIALIZATION_PATHS
         or _VERSIONED_GOLDEN_RE.fullmatch(path) is not None
     )
+
+
+def _golden_version(path: str) -> int | None:
+    """Return the protocol number encoded by a versioned golden path."""
+    match = re.fullmatch(r"(?:src|tests)/network/wire_golden_v(\d+)\.rs", path)
+    return int(match.group(1)) if match is not None else None
 
 
 def parse_protocol_version(text: str) -> int:
@@ -57,6 +67,8 @@ def _changed_existing_goldens(
     cached: bool,
     base_ref: str | None,
     candidate_head: bool = False,
+    *,
+    include_added: bool = False,
 ) -> list[str]:
     args = ["diff", "--name-status", "--find-renames", "--find-copies-harder", "-z"]
     if cached:
@@ -87,7 +99,7 @@ def _changed_existing_goldens(
         else:
             path = fields[index].decode("utf-8", errors="strict")
             index += 1
-            if status[0] != "A" and protected_path(path):
+            if protected_path(path) and (include_added or status[0] != "A"):
                 changed.add(path)
     return sorted(changed)
 
@@ -119,7 +131,9 @@ def _candidate_has_path(
 ) -> bool:
     """Return whether the candidate tree contains `path`."""
     if candidate_head:
-        return bool(_git(repo_root, ["ls-tree", "-z", "--name-only", "HEAD", "--", path]))
+        return bool(
+            _git(repo_root, ["ls-tree", "-z", "--name-only", "HEAD", "--", path])
+        )
     if cached:
         try:
             _git(repo_root, ["show", f":{path}"])
@@ -193,7 +207,9 @@ def _rust_code_only(text: str) -> str:
             end = len(text) if end == -1 else end + len(closing)
             literal = text[index:end]
             output.extend(
-                char if char == "\n" or char.isalnum() or char in {'"', "_", "."} else " "
+                char
+                if char == "\n" or char.isalnum() or char in {'"', "_", "."}
+                else " "
                 for char in literal
             )
             index = end
@@ -214,7 +230,9 @@ def _rust_code_only(text: str) -> str:
                     break
             literal = text[index:end]
             output.extend(
-                char if char == "\n" or char.isalnum() or char in {'"', "_", "."} else " "
+                char
+                if char == "\n" or char.isalnum() or char in {'"', "_", "."}
+                else " "
                 for char in literal
             )
             index = end
@@ -298,9 +316,7 @@ def _has_registered_test_module(codec: str, version: int) -> bool:
     return any(
         line.strip() == declaration
         and index in top_level
-        and _attributes_before(
-            codec, offsets[index] + len(line) - len(line.lstrip())
-        )
+        and _attributes_before(codec, offsets[index] + len(line) - len(line.lstrip()))
         == expected_attributes
         for index, line in enumerate(lines)
     )
@@ -320,9 +336,7 @@ def _has_serialization_golden_registration(lib: str) -> bool:
     return any(
         line.strip() == declaration
         and index in top_level
-        and _attributes_before(
-            lib, offsets[index] + len(line) - len(line.lstrip())
-        )
+        and _attributes_before(lib, offsets[index] + len(line) - len(line.lstrip()))
         == expected_attributes
         for index, line in enumerate(lines)
     )
@@ -344,9 +358,7 @@ def _golden_test_body(suite: str, version: int) -> str | None:
     lines = suite.splitlines()
     offsets = _line_offsets(suite)
     top_level = _top_level_lines(suite)
-    declaration = (
-        f"fn every_protocol_v{version}_variant_has_immutable_exact_bytes() {{"
-    )
+    declaration = f"fn every_protocol_v{version}_variant_has_immutable_exact_bytes() {{"
     for index, line in enumerate(lines):
         if (
             line.strip() != declaration
@@ -450,9 +462,9 @@ def _suite_has_required_structure(suite: str, codec: str, version: int) -> bool:
     """Require a registered successor suite with load-bearing wire assertions."""
     suite = _rust_code_only(suite)
     codec = _rust_code_only(codec)
-    if _has_top_level_disabling_inner_attribute(suite) or _has_top_level_disabling_inner_attribute(
-        codec
-    ):
+    if _has_top_level_disabling_inner_attribute(
+        suite
+    ) or _has_top_level_disabling_inner_attribute(codec):
         return False
     suite_lines = suite.splitlines()
     suite_top_level = _top_level_lines(suite)
@@ -476,6 +488,30 @@ def _suite_has_required_structure(suite: str, codec: str, version: int) -> bool:
         "super::assert_wire_golden_suite(WIRE_GOLDEN_VERSION,fixtures(),expected);"
     )
     return compact_body == required_call and _expected_match_is_exhaustive(suite)
+
+
+def _released_fixture_changes(
+    repo_root: Path,
+    tag: str,
+    paths: set[str],
+    cached: bool,
+    candidate_head: bool,
+) -> list[str]:
+    """Compare candidate-touched released fixtures against the release tag."""
+    changed: list[str] = []
+    for path in sorted(paths):
+        try:
+            tagged = _git(repo_root, ["show", f"{tag}:{path}"]).decode("utf-8")
+        except RuntimeError:
+            continue
+        try:
+            candidate = _candidate_file_text(repo_root, path, cached, candidate_head)
+        except (OSError, UnicodeError, RuntimeError):
+            changed.append(path)
+            continue
+        if candidate != tagged:
+            changed.append(path)
+    return changed
 
 
 def _candidate_has_version_suite(
@@ -520,11 +556,7 @@ def check_diff(
                     file=sys.stderr,
                 )
                 return False
-        changed = _changed_existing_goldens(
-            repo_root, cached, base_ref, candidate_head
-        )
-        if not changed:
-            return True
+        changed = _changed_existing_goldens(repo_root, cached, base_ref, candidate_head)
         immutable_serialization = sorted(
             set(changed).intersection(_IMMUTABLE_SERIALIZATION_PATHS)
         )
@@ -548,10 +580,117 @@ def check_diff(
             else _candidate_version_text(repo_root, cached)
         )
         candidate_version = parse_protocol_version(candidate_text)
-    except (OSError, UnicodeError, ValueError, RuntimeError) as error:
-        print(f"{_VERSION_PATH}:0: cannot verify wire-golden immutability: {error}", file=sys.stderr)
+        released = protocol_baseline.resolve(repo_root)
+    except (
+        OSError,
+        UnicodeError,
+        ValueError,
+        RuntimeError,
+        protocol_baseline.ProtocolBaselineError,
+    ) as error:
+        print(
+            f"{_VERSION_PATH}:0: cannot verify wire-golden immutability: {error}",
+            file=sys.stderr,
+        )
         return False
 
+    immutable_nonversioned = sorted(
+        set(changed).intersection(_LEGACY_PATHS | _IMMUTABLE_SERIALIZATION_PATHS)
+    )
+    if immutable_nonversioned:
+        for path in immutable_nonversioned:
+            print(f"{path}:0: released wire golden is immutable", file=sys.stderr)
+        print(
+            "  remedy: restore the historical fixture; released legacy and "
+            "serialization fixtures never change",
+            file=sys.stderr,
+        )
+        return False
+
+    if released is not None:
+        released_version = released.protocol_version
+        if candidate_version < released_version:
+            print(
+                f"{_VERSION_PATH}:0: protocol {candidate_version} is older than "
+                f"released protocol {released_version} ({released.tag})",
+                file=sys.stderr,
+            )
+            return False
+        if candidate_version > released.maximum_protocol_version:
+            print(
+                f"{_VERSION_PATH}:0: protocol {candidate_version} exceeds released "
+                f"protocol {released_version} ({released.tag}) by more than one "
+                "version; collapse unreleased protocol revisions before release",
+                file=sys.stderr,
+            )
+            return False
+
+        candidate_protected = set(changed)
+        candidate_protected.update(
+            _changed_existing_goldens(
+                repo_root,
+                cached,
+                base_ref,
+                candidate_head,
+                include_added=True,
+            )
+        )
+        released_changes = set(
+            path
+            for path in candidate_protected
+            if (version := _golden_version(path)) is not None
+            and version <= released_version
+        )
+        released_changes.update(
+            _released_fixture_changes(
+                repo_root,
+                released.tag,
+                released_changes,
+                cached,
+                candidate_head,
+            )
+        )
+        released_paths = sorted(released_changes)
+        if released_paths:
+            for path in released_paths:
+                print(
+                    f"{path}:0: released wire golden v{_golden_version(path)} "
+                    f"changed after {released.tag}; released fixtures are immutable",
+                    file=sys.stderr,
+                )
+            print(
+                "  remedy: restore the released fixture and put the change in "
+                "the single unreleased successor suite",
+                file=sys.stderr,
+            )
+            return False
+
+        if candidate_version == released_version:
+            # No protocol change and no released fixture changed.
+            return True
+        if _candidate_has_version_suite(
+            repo_root, candidate_version, cached, candidate_head
+        ):
+            return True
+        for path in changed:
+            print(
+                f"{path}:0: unreleased wire golden changed but protocol "
+                f"v{candidate_version} has no exact active suite",
+                file=sys.stderr,
+            )
+        print(
+            "  remedy: replace the active versioned registration with its "
+            f"matching wire_golden_v{candidate_version}.rs suite",
+            file=sys.stderr,
+        )
+        return False
+
+    if not changed:
+        return True
+
+    # Local fixtures without release tags retain the historical behavior: a
+    # numeric bump plus a complete successor suite is enough to prove that the
+    # currently active (unreleased) fixture was intentionally replaced.
     if candidate_version > base_version and _candidate_has_version_suite(
         repo_root, candidate_version, cached, candidate_head
     ):
@@ -573,11 +712,7 @@ def _local_base_ref(repo_root: Path) -> str | None:
     """Return the branch point with the upstream/main when available."""
     for ref in ("@{upstream}", "origin/main", "main"):
         try:
-            return (
-                _git(repo_root, ["merge-base", "HEAD", ref])
-                .decode("utf-8")
-                .strip()
-            )
+            return _git(repo_root, ["merge-base", "HEAD", ref]).decode("utf-8").strip()
         except RuntimeError:
             continue
     return None
@@ -600,7 +735,9 @@ def check_local(repo_root: Path) -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cached", action="store_true", help="compare HEAD with the index")
+    parser.add_argument(
+        "--cached", action="store_true", help="compare HEAD with the index"
+    )
     parser.add_argument(
         "--local", action="store_true", help="check both worktree and index views"
     )

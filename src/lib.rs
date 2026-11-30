@@ -527,17 +527,17 @@ pub mod __internal {
 /// Any change to bytes that a protocol message can produce or accept requires a
 /// version bump. A new tail variant may reuse a version only when it is optional
 /// for correctness and its sender is gated by an explicitly negotiated feature.
-/// Protocol v2 deliberately rejects both released v1 packets and legacy
-/// unversioned packets. Membership-generation semantics changed at the v2
-/// boundary, so mixed v1/v2 sessions must fail closed instead of handshaking.
-/// Protocol v3 adds the current-history donor and target-acknowledgement drop
-/// report stages; released v2 peers cannot decode those values and must fail
-/// closed at the header check instead of handshaking.
-/// Protocol v4 binds coordinated-drop operations to the agreed participant set.
-/// Protocol v5 adds the monotone terminal-attempt epoch to every coordinated
-/// drop operation and abort so an evicted terminal operation can never be
-/// replayed (issue #516).
-pub const PROTOCOL_VERSION: u8 = 6;
+/// Protocol v1 added versioned framing and the fixed-width session
+/// configuration block. Protocol v2 bound hot-join membership generations and
+/// deliberately rejects both released v1 packets and legacy unversioned
+/// packets. Protocol v3 is the next compatibility boundary: it adds the
+/// current-history donor and target-acknowledgement drop report stages, binds
+/// coordinated-drop operations to the agreed participant set, carries a
+/// monotone terminal-attempt epoch on every operation and abort, and derives
+/// checksum-report basis tokens from converged freeze boundaries. Those changes
+/// are one wire contract, so v3 is the only unreleased protocol version;
+/// released v2 peers cannot decode it and must fail closed at the header check.
+pub const PROTOCOL_VERSION: u8 = 3;
 
 /// Internally, -1 represents no frame / invalid frame.
 ///

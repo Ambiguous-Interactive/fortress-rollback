@@ -7,15 +7,58 @@ on:
         description: "Semantic version bump"
         type: choice
         options:
+          - auto
+          - refresh
           - patch
           - minor
           - major
-        default: patch
+        default: auto
         required: true
       dry_run:
         description: "Validate and show the release diff without opening a PR"
         type: boolean
         default: false
+      previous_version:
+        description: "Last released version (defaults to the latest vX.Y.Z tag)"
+        type: string
+        required: false
+  workflow_call:
+    inputs:
+      bump:
+        description: "Semantic version bump or refresh"
+        type: string
+        required: true
+      dry_run:
+        description: "Validate and show the release diff without opening a PR"
+        type: boolean
+        default: false
+      previous_version:
+        description: "Last released version (defaults to the latest vX.Y.Z tag)"
+        type: string
+        required: false
+      automated:
+        description: "This PR will be merged and published by the weekly conductor"
+        type: boolean
+        default: false
+    outputs:
+      pr_number:
+        description: "Opened or reused release PR number"
+        value: ${{ jobs.prepare.outputs.pr_number }}
+      pr_url:
+        description: "Opened or reused release PR URL"
+        value: ${{ jobs.prepare.outputs.pr_url }}
+      head_sha:
+        description: "Release PR head commit"
+        value: ${{ jobs.prepare.outputs.head_sha }}
+      base_sha:
+        description: "Default branch base commit"
+        value: ${{ jobs.prepare.outputs.base_sha }}
+      version:
+        description: "Prepared release version"
+        value: ${{ jobs.prepare.outputs.version }}
+      bump:
+        description: "Effective semantic bump"
+        value: ${{ jobs.prepare.outputs.bump }}
 
 permissions:
   contents: read
@@ -29,6 +72,13 @@ jobs:
     name: Prepare release PR
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      pr_number: ${{ steps.pr.outputs.number }}
+      pr_url: ${{ steps.pr.outputs.url }}
+      head_sha: ${{ steps.pr.outputs.head_sha }}
+      base_sha: ${{ steps.recovery.outputs.base_sha }}
+      version: ${{ steps.plan.outputs.version }}
+      bump: ${{ steps.plan.outputs.bump }}
 
     steps:
       - name: Require default branch dispatch
@@ -96,30 +146,48 @@ jobs:
         id: plan
         env:
           BUMP: ${{ inputs.bump }}
+          PREVIOUS_VERSION: ${{ inputs.previous_version }}
         run: |
           set -euo pipefail
           release_date="$(date -u +%Y-%m-%d)"
-          python3 scripts/release/prepare_release.py \
-            --bump "${BUMP}" \
-            --date "${release_date}" \
-            --dry-run | tee "${RUNNER_TEMP}/prepare-release-plan.txt"
+          plan_args=(
+            python3 scripts/release/prepare_release.py
+            --bump "${BUMP}"
+            --date "${release_date}"
+            --dry-run
+          )
+          if [ -n "${PREVIOUS_VERSION:-}" ]; then
+            plan_args+=(--previous-version "${PREVIOUS_VERSION}")
+          fi
+          "${plan_args[@]}" | tee "${RUNNER_TEMP}/prepare-release-plan.txt"
           current_version="$(sed -n 's/^current_version=//p' "${RUNNER_TEMP}/prepare-release-plan.txt")"
+          previous_version="$(sed -n 's/^previous_version=//p' "${RUNNER_TEMP}/prepare-release-plan.txt")"
           prepared_version="$(sed -n 's/^prepared_version=//p' "${RUNNER_TEMP}/prepare-release-plan.txt")"
+          resolved_bump="$(sed -n 's/^bump=//p' "${RUNNER_TEMP}/prepare-release-plan.txt")"
           if ! printf '%s\n' "${prepared_version}" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
             echo "::error::Release planning did not produce a strict X.Y.Z version."
             exit 1
           fi
+          case "${resolved_bump}" in
+            major|minor|patch) ;;
+            *)
+              echo "::error::Release planning did not produce a releasable bump: ${resolved_bump}"
+              exit 1
+              ;;
+          esac
           {
             echo "current_version=${current_version}"
+            echo "previous_version=${previous_version}"
             echo "version=${prepared_version}"
+            echo "bump=${resolved_bump}"
             echo "requested_date=${release_date}"
           } >> "${GITHUB_OUTPUT}"
 
       - name: Resolve release branch recovery
         id: recovery
         env:
-          BUMP: ${{ inputs.bump }}
-          CURRENT_VERSION: ${{ steps.plan.outputs.current_version }}
+          BUMP: ${{ steps.plan.outputs.bump }}
+          PREVIOUS_VERSION: ${{ steps.plan.outputs.previous_version }}
           PREPARED_VERSION: ${{ steps.plan.outputs.version }}
           REQUESTED_DATE: ${{ steps.plan.outputs.requested_date }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -127,7 +195,7 @@ jobs:
           set -euo pipefail
           python3 scripts/release/release_branch.py resolve \
             --default-branch "${DEFAULT_BRANCH}" \
-            --previous-version "${CURRENT_VERSION}" \
+            --previous-version "${PREVIOUS_VERSION}" \
             --target-version "${PREPARED_VERSION}" \
             --bump "${BUMP}" \
             --requested-date "${REQUESTED_DATE}" \
@@ -136,7 +204,8 @@ jobs:
       - name: Prepare release files
         if: steps.recovery.outputs.exists != 'true'
         env:
-          BUMP: ${{ inputs.bump }}
+          BUMP: ${{ steps.plan.outputs.bump }}
+          PREVIOUS_VERSION: ${{ steps.plan.outputs.previous_version }}
           CURRENT_VERSION: ${{ steps.plan.outputs.current_version }}
           PREPARED_VERSION: ${{ steps.plan.outputs.version }}
           RELEASE_DATE: ${{ steps.recovery.outputs.release_date }}
@@ -144,6 +213,7 @@ jobs:
           set -euo pipefail
           python3 scripts/release/prepare_release.py \
             --bump "${BUMP}" \
+            --previous-version "${PREVIOUS_VERSION}" \
             --date "${RELEASE_DATE}" | tee "${RUNNER_TEMP}/prepare-release.txt"
           actual_current="$(sed -n 's/^current_version=//p' "${RUNNER_TEMP}/prepare-release.txt")"
           actual_prepared="$(sed -n 's/^prepared_version=//p' "${RUNNER_TEMP}/prepare-release.txt")"
@@ -170,8 +240,8 @@ jobs:
       - name: Finalize reviewed release metadata
         if: steps.recovery.outputs.exists != 'true'
         env:
-          BUMP: ${{ inputs.bump }}
-          CURRENT_VERSION: ${{ steps.plan.outputs.current_version }}
+          BUMP: ${{ steps.plan.outputs.bump }}
+          CURRENT_VERSION: ${{ steps.plan.outputs.previous_version }}
           PREPARED_VERSION: ${{ steps.plan.outputs.version }}
           RELEASE_DATE: ${{ steps.recovery.outputs.release_date }}
         run: |
@@ -237,7 +307,7 @@ jobs:
 
       - name: Summarize release lock synchronization
         env:
-          CURRENT_VERSION: ${{ steps.plan.outputs.current_version }}
+          CURRENT_VERSION: ${{ steps.plan.outputs.previous_version }}
           PREPARED_VERSION: ${{ steps.plan.outputs.version }}
           BRANCH_EXISTS: ${{ steps.recovery.outputs.exists }}
           RELEASE_DATE: ${{ steps.recovery.outputs.release_date }}
@@ -260,9 +330,11 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Push release branch and open PR
+        id: pr
         if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          AUTOMATED: ${{ inputs.automated || false }}
           VERSION: ${{ steps.plan.outputs.version }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           BRANCH: ${{ steps.recovery.outputs.branch }}
@@ -304,7 +376,11 @@ jobs:
             echo
             echo "Closes #227"
             echo
-            echo "After this PR is green and merged, run **Release - Publish Crate** on \`${DEFAULT_BRANCH}\` with \`${VERSION}\`."
+            if [ "${AUTOMATED}" = "true" ]; then
+              echo "The weekly release workflow waits for CI, merges this PR, and dispatches publication."
+            else
+              echo "After this PR is green and merged, run **Release - Publish Crate** on \`${DEFAULT_BRANCH}\` with \`${VERSION}\`."
+            fi
           } > "${body_file}"
           python3 scripts/release/release_branch.py ensure-pr \
             --repository "${GITHUB_REPOSITORY}" \
@@ -314,3 +390,4 @@ jobs:
             --title "Prepare v${VERSION} release" \
             --body-file "${body_file}" \
             --github-output "${GITHUB_OUTPUT}"
+          echo "head_sha=${head_sha}" >> "${GITHUB_OUTPUT}"

@@ -1,0 +1,303 @@
+name: Release - Weekly Conductor
+
+# One zero-touch release train: decide, prepare, wait, merge, and dispatch.
+# The separately dispatched publish workflow owns the immutable tag/crate
+# checkpoint, so a failed publication can be retried without re-preparing.
+
+on:
+  schedule:
+    # Sunday 09:17 UTC: off the top of the hour, aligned with the sibling repo.
+    - cron: "17 9 * * 0"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "shadow validates only; prepare opens a PR; full merges and publishes"
+        type: choice
+        options:
+          - shadow
+          - prepare
+          - full
+        default: shadow
+      bump:
+        description: "Version bump override"
+        type: choice
+        options:
+          - auto
+          - refresh
+          - patch
+          - minor
+          - major
+        default: auto
+      dry_run:
+        description: "Force the preparation dry run (never writes a branch or PR)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-pipeline
+  cancel-in-progress: false
+
+env:
+  RELEASE_MODE: ${{ github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'shadow') || inputs.mode || 'shadow' }}
+  RELEASE_APP_LOGIN: ${{ vars.RELEASE_APP_LOGIN || '' }}
+  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  decide:
+    name: Decide weekly release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      action: ${{ steps.decide.outputs.action }}
+      reason: ${{ steps.decide.outputs.reason }}
+      previous_version: ${{ steps.decide.outputs.previous_version }}
+      target_version: ${{ steps.decide.outputs.target_version }}
+      bump: ${{ steps.decide.outputs.bump }}
+      source_sha: ${{ steps.decide.outputs.source_sha }}
+      pr_number: ${{ steps.decide.outputs.pr_number }}
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install pinned Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13.5"
+
+      - name: Require default branch
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF}" != "refs/heads/${DEFAULT_BRANCH}" ]; then
+            echo "::error::Weekly release must run from ${DEFAULT_BRANCH}; got ${GITHUB_REF}."
+            exit 1
+          fi
+
+      - name: Decide
+        id: decide
+        env:
+          AUTOMATION_ENABLED: ${{ vars.RELEASE_AUTOMATION_ENABLED || 'true' }}
+          APP_LOGIN: ${{ env.RELEASE_APP_LOGIN }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release/weekly_release.py decide \
+            --repository "${GITHUB_REPOSITORY}" \
+            --app-login "${APP_LOGIN}" \
+            --automation-enabled "${AUTOMATION_ENABLED}" \
+            --github-output "${GITHUB_OUTPUT}"
+
+  prepare:
+    name: Prepare release PR
+    needs: decide
+    if: ${{ needs.decide.outputs.action == 'prepare' || needs.decide.outputs.action == 'resume' }}
+    uses: ./.github/workflows/release-prepare.yml
+    with:
+      bump: ${{ (github.event_name == 'workflow_dispatch' && inputs.bump != 'auto' && inputs.bump) || needs.decide.outputs.bump }}
+      previous_version: ${{ needs.decide.outputs.previous_version }}
+      dry_run: ${{ (github.event_name == 'schedule' && (vars.RELEASE_AUTOMATION_MODE || 'shadow') == 'shadow') || (github.event_name != 'schedule' && inputs.mode == 'shadow') || inputs.dry_run }}
+      automated: true
+    secrets: inherit
+
+  wait:
+    name: Wait for required release checks
+    needs: [decide, prepare]
+    if: ${{ needs.prepare.outputs.pr_number != '' && ((github.event_name == 'schedule' && vars.RELEASE_AUTOMATION_MODE == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      checks: read
+      statuses: read
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install pinned Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13.5"
+
+      - name: Wait
+        env:
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+          PR_HEAD: ${{ needs.prepare.outputs.head_sha }}
+          PR_BASE: ${{ needs.prepare.outputs.base_sha }}
+          APP_LOGIN: ${{ env.RELEASE_APP_LOGIN }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release/weekly_delivery.py wait \
+            --repository "${GITHUB_REPOSITORY}" \
+            --pr "${PR_NUMBER}" \
+            --head "${PR_HEAD}" \
+            --base "${PR_BASE}" \
+            --author "${APP_LOGIN}"
+
+  merge:
+    name: Merge verified release PR
+    needs: [prepare, wait]
+    if: ${{ ((github.event_name == 'schedule' && vars.RELEASE_AUTOMATION_MODE == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    outputs:
+      source_sha: ${{ steps.merge.outputs.source_sha }}
+      version: ${{ needs.prepare.outputs.version }}
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install pinned Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13.5"
+
+      - name: Generate release App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.0.0
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-checks: read
+          permission-statuses: read
+
+      - name: Require release App login
+        env:
+          APP_LOGIN: ${{ env.RELEASE_APP_LOGIN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APP_LOGIN}" ]; then
+            echo "::error::RELEASE_APP_LOGIN is required for a full weekly release."
+            exit 1
+          fi
+
+      - name: Merge through the queue
+        id: merge
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+          PR_HEAD: ${{ needs.prepare.outputs.head_sha }}
+          PR_BASE: ${{ needs.prepare.outputs.base_sha }}
+          APP_LOGIN: ${{ env.RELEASE_APP_LOGIN }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release/weekly_delivery.py merge \
+            --repository "${GITHUB_REPOSITORY}" \
+            --pr "${PR_NUMBER}" \
+            --head "${PR_HEAD}" \
+            --base "${PR_BASE}" \
+            --author "${APP_LOGIN}" \
+            --repo-root "${GITHUB_WORKSPACE}" \
+            --default-branch "${DEFAULT_BRANCH}" \
+            --github-output "${GITHUB_OUTPUT}"
+
+  dispatch-publish:
+    name: Dispatch exact reviewed publication
+    needs: [decide, merge]
+    if: ${{ always() && needs.decide.result == 'success' && ((github.event_name == 'schedule' && vars.RELEASE_AUTOMATION_MODE == 'full') || (github.event_name != 'schedule' && inputs.mode == 'full')) && !inputs.dry_run && (needs.decide.outputs.action == 'publish' || needs.merge.result == 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Install pinned Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13.5"
+
+      - name: Generate release App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.0.0
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-actions: write
+          permission-contents: read
+
+      - name: Dispatch publish workflow
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          SOURCE: ${{ needs.merge.outputs.source_sha || needs.decide.outputs.source_sha }}
+          VERSION: ${{ needs.merge.outputs.version || needs.decide.outputs.target_version }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release/weekly_delivery.py dispatch \
+            --repository "${GITHUB_REPOSITORY}" \
+            --source "${SOURCE}" \
+            --version "${VERSION}" \
+            --workflow publish.yml \
+            --ref "${DEFAULT_BRANCH}"
+
+  report:
+    name: Report weekly release decision
+    needs: [decide, prepare, wait, merge, dispatch-publish]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Summarize
+        env:
+          ACTION: ${{ needs.decide.outputs.action }}
+          REASON: ${{ needs.decide.outputs.reason }}
+          MODE: ${{ env.RELEASE_MODE }}
+          PREVIOUS: ${{ needs.decide.outputs.previous_version }}
+          TARGET: ${{ needs.decide.outputs.target_version }}
+          BUMP: ${{ needs.decide.outputs.bump }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+          SOURCE: ${{ needs.merge.outputs.source_sha || needs.decide.outputs.source_sha }}
+          DISPATCH_RESULT: ${{ needs.dispatch-publish.result }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Weekly release"
+            echo
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Mode | \`${MODE}\` |"
+            echo "| Decision | \`${ACTION}\` |"
+            echo "| Reason | ${REASON} |"
+            echo "| Previous | \`${PREVIOUS}\` |"
+            echo "| Target | \`${TARGET}\` |"
+            echo "| Bump | \`${BUMP}\` |"
+            echo "| Release PR | ${PR_NUMBER:-none} |"
+            echo "| Reviewed source | \`${SOURCE:-pending}\` |"
+            echo "| Publication dispatch | \`${DISPATCH_RESULT:-not-run}\` |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Fail a blocked release decision
+        if: needs.decide.outputs.action == 'blocked'
+        run: |
+          echo "::error::Weekly release is blocked: ${{ needs.decide.outputs.reason }}"
+          exit 1

@@ -107,8 +107,20 @@ fortress-rollback = {{ path = "{dependency_path}" }}
         )
         assert result.returncode == 0, result.stdout + result.stderr
     subprocess.run(["git", "init", "--quiet"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "release@example.invalid"], cwd=repo, check=True
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Release Test"], cwd=repo, check=True
+    )
     subprocess.run(["git", "add", "--all"], cwd=repo, check=True)
     return repo
+
+
+def _commit_and_tag(repo: Path, tag: str) -> None:
+    subprocess.run(["git", "add", "--all"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", tag], cwd=repo, check=True)
+    subprocess.run(["git", "tag", "-a", tag, "-m", tag], cwd=repo, check=True)
 
 
 def _run(repo: Path, bump: str, *extra: str) -> subprocess.CompletedProcess[str]:
@@ -371,19 +383,25 @@ def test_prepare_release_preserves_force_tracked_ignored_outputs(tmp_path: Path)
     assert ignored_output.read_text(encoding="utf-8") == 'fortress-rollback = "1.3"\n'
 
 
-def test_prepare_release_rejects_existing_target_section(tmp_path: Path) -> None:
+def test_prepare_release_fills_an_existing_empty_target_section(
+    tmp_path: Path,
+) -> None:
     repo = _write_fixture(tmp_path)
     changelog_path = repo / "CHANGELOG.md"
     changelog_path.write_text(
         changelog_path.read_text().replace(
-            "## [1.2.3] - 2026-01-01", "## [1.2.4] - 2026-01-01"
+            "## [1.2.3] - 2026-01-01",
+            "## [1.3.0] - 2026-01-01\n\n## [1.2.3] - 2026-01-01",
         )
     )
 
-    result = _run(repo, "patch")
+    result = _run(repo, "minor")
 
-    assert result.returncode != 0
-    assert "already contains a 1.2.4 release heading" in result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
+    text = changelog_path.read_text(encoding="utf-8")
+    assert text.count("## [1.3.0]") == 1
+    assert "## [1.3.0] - 2026-07-12" in text
+    assert "### Added\n\n- A feature." in text
 
 
 def test_apply_failure_restores_already_replaced_files(
@@ -451,7 +469,7 @@ def test_prepare_dynamic_output_keeps_pre_sandbox_baseline(
         prepare_release, "_run_version_sync", run_version_sync_with_concurrent_edit
     )
 
-    _current, _target, prepared_files, _roots = prepare_release.prepare(
+    _current, _target, _bump, prepared_files, _roots = prepare_release.prepare(
         repo, "minor", "2026-07-12"
     )
     readme_output = next(
@@ -520,7 +538,7 @@ def test_real_release_sync_preserves_unrelated_lock_packages(tmp_path: Path) -> 
         ),
         encoding="utf-8",
     )
-    _current, _target, prepared_files, _roots = prepare_release.prepare(
+    _current, _target, _bump, prepared_files, _roots = prepare_release.prepare(
         repo, "patch", "2026-07-17"
     )
 
@@ -536,3 +554,125 @@ def test_real_release_sync_preserves_unrelated_lock_packages(tmp_path: Path) -> 
             package for package in after if package.get("name") != "fortress-rollback"
         ]
         assert after_unrelated == before_unrelated
+
+
+def test_auto_bumps_from_the_latest_release_tag(tmp_path: Path) -> None:
+    repo = _write_fixture(
+        tmp_path,
+        notes="### Added\n\n- A feature.\n",
+        current_version="0.13.0",
+    )
+    _commit_and_tag(repo, "v0.13.0")
+
+    result = _run(repo, "auto")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "current_version=0.13.0" in result.stdout
+    assert "previous_version=0.13.0" in result.stdout
+    assert "prepared_version=0.14.0" in result.stdout
+    assert "bump=minor" in result.stdout
+    assert 'version = "0.14.0"' in (repo / "Cargo.toml").read_text()
+    assert "## [0.14.0] - 2026-07-12" in (repo / "CHANGELOG.md").read_text()
+
+
+def test_refresh_finalizes_the_current_manifest_version(
+    tmp_path: Path,
+) -> None:
+    repo = _write_fixture(
+        tmp_path,
+        notes="### Added\n\n- A feature.\n",
+        current_version="0.13.0",
+    )
+    _commit_and_tag(repo, "v0.13.0")
+    cargo = repo / "Cargo.toml"
+    cargo.write_text(
+        cargo.read_text(encoding="utf-8").replace(
+            'version = "0.13.0"', 'version = "0.14.0"'
+        ),
+        encoding="utf-8",
+    )
+    (repo / "README.md").write_text(
+        'fortress-rollback = "0.14"\n', encoding="utf-8"
+    )
+    changelog = repo / "CHANGELOG.md"
+    changelog.write_text(
+        changelog.read_text(encoding="utf-8").replace(
+            "## [0.13.0] - 2026-01-01",
+            "## [0.14.0] - 2026-08-27\n\n## [0.13.0] - 2026-01-01",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    prepare_release.workspace_locks.sync(repo)
+
+    result = _run(repo, "refresh")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "current_version=0.14.0" in result.stdout
+    assert "previous_version=0.13.0" in result.stdout
+    assert "prepared_version=0.14.0" in result.stdout
+    assert "bump=minor" in result.stdout
+    text = (repo / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "## [0.14.0] - 2026-07-12" in text
+    assert "## [0.14.0] - 2026-08-27" not in text
+    assert "### Added\n\n- A feature." in text
+    assert 'version = "0.14.0"' in cargo.read_text(encoding="utf-8")
+
+
+def test_auto_rejects_a_version_gap_above_the_changelog_floor(
+    tmp_path: Path,
+) -> None:
+    repo = _write_fixture(
+        tmp_path,
+        notes="### Fixed\n\n- A fix.\n",
+        current_version="0.13.0",
+    )
+    _commit_and_tag(repo, "v0.13.0")
+    cargo = repo / "Cargo.toml"
+    cargo.write_text(
+        cargo.read_text(encoding="utf-8").replace(
+            'version = "0.13.0"', 'version = "0.14.0"'
+        ),
+        encoding="utf-8",
+    )
+    prepare_release.workspace_locks.sync(repo)
+
+    result = _run(repo, "auto")
+
+    assert result.returncode != 0
+    assert "is not the patch bump from the last release 0.13.0" in result.stderr
+
+
+def test_refresh_classifies_existing_target_notes_with_unreleased_notes(
+    tmp_path: Path,
+) -> None:
+    repo = _write_fixture(
+        tmp_path,
+        notes="### Fixed\n\n- A fix.\n",
+        current_version="1.2.3",
+    )
+    _commit_and_tag(repo, "v1.2.3")
+    cargo = repo / "Cargo.toml"
+    cargo.write_text(
+        cargo.read_text(encoding="utf-8").replace(
+            'version = "1.2.3"', 'version = "1.3.0"'
+        ),
+        encoding="utf-8",
+    )
+    (repo / "README.md").write_text('fortress-rollback = "1.3"\n', encoding="utf-8")
+    changelog = repo / "CHANGELOG.md"
+    changelog.write_text(
+        changelog.read_text(encoding="utf-8").replace(
+            "## [1.2.3] - 2026-01-01",
+            "## [1.3.0] - 2026-08-27\n\n### Added\n\n- An existing feature.\n\n"
+            "## [1.2.3] - 2026-01-01",
+        ),
+        encoding="utf-8",
+    )
+    prepare_release.workspace_locks.sync(repo)
+
+    result = _run(repo, "refresh")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "prepared_version=1.3.0" in result.stdout
+    assert "bump=minor" in result.stdout

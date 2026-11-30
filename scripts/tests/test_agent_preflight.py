@@ -212,6 +212,10 @@ def test_plan_checks_runs_release_state_machine_regressions() -> None:
         "scripts/tests/test_sync_issue_template_versions.py",
         "scripts/tests/test_issue_template_versions_wiring.py",
         "scripts/tests/test_release_workflows.py",
+        "scripts/tests/test_protocol_baseline.py",
+        "scripts/tests/test_check_changelog_release_ready.py",
+        "scripts/tests/test_weekly_release.py",
+        "scripts/tests/test_weekly_delivery.py",
         "--no-header",
         "-q",
     ]

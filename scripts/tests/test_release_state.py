@@ -167,7 +167,7 @@ def _trusted_base_fixture(tmp_path: Path) -> tuple[Path, Path]:
         check=True,
     )
 
-    current, target, prepared_files, _roots = release_state.prepare_release.prepare(
+    current, target, _bump, prepared_files, _roots = release_state.prepare_release.prepare(
         candidate, "minor", "2026-07-18"
     )
     assert (current, target) == ("1.2.3", "1.3.0")

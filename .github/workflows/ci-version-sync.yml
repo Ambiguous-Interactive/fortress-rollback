@@ -66,3 +66,6 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/hooks/check-wire-golden-immutable.py --base-ref "$BASE_SHA"
+
+      - name: Check released protocol baseline
+        run: python3 scripts/release/protocol_baseline.py

@@ -165,28 +165,31 @@ before merge.
 
 ## Release automation
 
-Releases use two manually dispatched GitHub Actions workflows:
+Releases use the weekly conductor with manual recovery workflows:
 
-1. Run **Release - Prepare PR** from the default branch and choose `patch`,
-   `minor`, or `major`. The workflow rotates the Unreleased changelog notes,
-   synchronizes version references, validates the package, and opens a
-   `release/vX.Y.Z` pull request.
-2. Review and merge that pull request only after its normal CI and reviews are
-   green.
-3. Run **Release - Publish Crate** from the default branch with the exact
-   `X.Y.Z` version. It packages and checksums the crate, publishes it to
-   crates.io, creates the matching tag and GitHub release, and attaches the
-   `.crate` plus its SHA-256 file.
+1. The default path is **Release - Weekly Conductor**, scheduled Sunday at
+   09:17 UTC. It decides whether a release is needed, prepares the reviewed
+   `release/vX.Y.Z` pull request, waits for required checks, merges it alone
+   through the queue, and dispatches publication with the exact merged SHA.
+   Repository variables `RELEASE_AUTOMATION_MODE` (`shadow`, `prepare`, `full`)
+   and `RELEASE_AUTOMATION_ENABLED` are the rollout and kill switches.
+2. For manual recovery, run **Release - Prepare PR** from the default branch
+   with `auto`, `refresh`, or an explicit bump, merge the pull request to the
+   default branch, then run **Release - Publish Crate** with the exact `X.Y.Z`
+   version.
+3. Publication packages and checksums the crate, authenticates with crates.io
+   trusted publishing (OIDC), creates the matching annotated tag and GitHub
+   release, attests the `.crate`, and attaches the checksum file.
 
 The preparation workflow requires a repository GitHub App whose installation
 can write repository contents and pull requests. Store its App ID as
 `RELEASE_APP_ID` and its private key as `RELEASE_APP_PRIVATE_KEY`. Use a GitHub
-App token because pull requests created with the default
-`GITHUB_TOKEN` do not trigger the normal pull-request CI workflows. The publish
-workflow continues to require `CRATES_IO_TOKEN`.
+App token because pull requests created with the default `GITHUB_TOKEN` do not
+trigger the normal pull-request CI workflows. Configure the `release`
+environment and the crates.io trusted publisher for `publish.yml` and
+`release-weekly.yml`; the long-lived `CRATES_IO_TOKEN` is no longer used.
 
-Both workflows fail if dispatched from a non-default branch. Publishing can
-safely rerun after a partial failure: the workflow skips an existing crates.io
-version only when its registry checksum exactly matches the newly packaged
-crate, and accepts an existing tag only when it points to the selected source
-commit.
+Both paths fail from a non-default branch. Publishing can safely rerun after a
+partial failure: the workflow skips an existing crates.io version only when its
+registry checksum exactly matches the newly packaged crate, and accepts an
+existing tag only when it points to the selected source commit.

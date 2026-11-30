@@ -1120,7 +1120,7 @@ jobs:
       - name: Run exact all-variant wire goldens
         run: >-
           cargo test -p fortress-rollback --locked --features hot-join
-          --target s390x-unknown-linux-gnu --lib wire_golden_v6
+          --target s390x-unknown-linux-gnu --lib wire_golden_v3
 
       - name: Run hot-join wire-codec digest
         run: >-
