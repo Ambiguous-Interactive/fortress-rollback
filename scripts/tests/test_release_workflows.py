@@ -208,13 +208,32 @@ def _top_level_imports(path: Path) -> set[str]:
     return imports
 
 
+def _hash_locked_requirements(requirements: str) -> set[str]:
+    """Return distributions whose pin carries at least one artifact hash."""
+    locked: set[str] = set()
+    current: str | None = None
+    has_hash = False
+    for line in requirements.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith((" ", "\t")):
+            if line.strip().startswith("--hash=sha256:") and current is not None:
+                has_hash = True
+            continue
+        if current is not None and has_hash:
+            locked.add(current)
+        current = (
+            line.split("==", 1)[0].strip().lower() if "==" in line else None
+        )
+        has_hash = False
+    if current is not None and has_hash:
+        locked.add(current)
+    return locked
+
+
 def test_release_lane_test_imports_are_hash_locked() -> None:
     requirements = RELEASE_REQUIREMENTS.read_text(encoding="utf-8")
-    pinned = {
-        line.split("==", 1)[0].strip().lower()
-        for line in requirements.splitlines()
-        if line and not line.startswith((" ", "\t", "#")) and "==" in line
-    }
+    pinned = _hash_locked_requirements(requirements)
 
     third_party: set[str] = set()
     for path in _release_lane_test_files():
@@ -228,6 +247,14 @@ def test_release_lane_test_imports_are_hash_locked() -> None:
         "release-lane test imports are not hash-locked in "
         f"scripts/release/requirements.txt: {missing}"
     )
+
+
+def test_release_lane_import_coverage_requires_a_hash() -> None:
+    pinned = _hash_locked_requirements(
+        "pytest==9.2.0 \\\n    --hash=sha256:abc\npyyaml==6.0.3\n"
+    )
+
+    assert pinned == {"pytest"}
 
 
 def test_required_release_workflows_pin_python_runtime() -> None:
