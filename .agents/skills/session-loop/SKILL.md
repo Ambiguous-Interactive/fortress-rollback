@@ -86,9 +86,23 @@ git rev-list --left-right --count origin/main...HEAD
 Confirm the worktree is clean and local `main` matches `origin/main`. Preserve unrelated user
 changes; do not stash, reset, or overwrite them without asking.
 
+Scheduled workflows are not required checks, and the helper reads the working tree's
+`.github/workflows`, so run it from the clean, synced checkout:
+
+```bash
+python3 scripts/ci/vscode-github-token.py exec -- \
+  python3 scripts/ci/check-scheduled-workflows.py
+```
+
+The helper lists every workflow with a `schedule:` trigger and fails when the latest run on `main`
+is not `success`, `skipped`, or `neutral`. Queued and in-progress runs are not green. It evaluates
+the latest run whatever its trigger, so a later green push can mask an older schedule-only failure
+(#718). A red or pending scheduled lane is still main CI debt even when the merge gate is green:
+triage it before new feature work and file the follow-up when it is not this session's item.
+
 Triage in this order:
 
-1. Red `main` at HEAD or caused by a recent merge.
+1. Red `main` at HEAD, caused by a recent merge, or a red/pending scheduled lane reported above.
 2. Open authored PRs from previous sessions, then unresolved review threads from PRs updated in the
    last five days.
 3. Approved `PLAN.md` or maintainer-approved issues.
@@ -210,8 +224,9 @@ Review and CI budget:
 The PR head and the merge queue are the gate. Main CI is post-merge verification, not a session
 blocker.
 
-- At session start, check the latest `main` runs. A red `main` caused by a recent merge is the
-  session's item.
+- At session start, check the latest `main` runs, including scheduled lanes via
+  `scripts/ci/check-scheduled-workflows.py`. A red `main` caused by a recent merge, or a red
+  scheduled lane that has no other owner, is the session's item.
 - After merge, do not poll `main`. Record "main CI pending" in the progress log. End the session
   unless the second-PR exception applies and is used.
 - The next session checks `main` first. If it is red, it becomes that session's only item.
