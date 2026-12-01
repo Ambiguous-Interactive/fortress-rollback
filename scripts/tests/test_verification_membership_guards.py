@@ -58,6 +58,15 @@ def _container_kind(node: ast.AST, constants: dict[str, ast.AST]) -> str | None:
         assigned = constants.get(node.id)
         if assigned is not None:
             return _container_kind(assigned, constants)
+    if isinstance(node, ast.BinOp) and isinstance(
+        node.op, (ast.BitOr, ast.BitAnd, ast.BitXor, ast.Sub)
+    ):
+        # Set difference, union, intersection, and symmetric difference over
+        # module constants stay hash-requiring. `PEER_MAPPED_VARIABLES =
+        # INITIAL_VARIABLES - {"network"}` is the motivating schema constant.
+        left = _container_kind(node.left, constants)
+        right = _container_kind(node.right, constants)
+        return left or right
     return None
 
 
@@ -86,11 +95,14 @@ def raw_memberships(path: Path) -> list[str]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Compare):
             continue
-        for operator, comparator in zip(node.ops, node.comparators, strict=False):
+        # A chained comparison has one left operand per operator pair:
+        # `1 < value in SOME_SET` tests `value` against the set, not `1`.
+        operands = [node.left, *node.comparators]
+        for index, (operator, comparator) in enumerate(zip(node.ops, node.comparators, strict=False)):
             if not isinstance(operator, (ast.In, ast.NotIn)):
                 continue
             # A constant left operand cannot be an unhashable JSON value.
-            if isinstance(node.left, ast.Constant):
+            if isinstance(operands[index], ast.Constant):
                 continue
             kind = _container_kind(comparator, constants)
             if kind is not None:
@@ -124,6 +136,7 @@ def test_meta_check_reports_an_injected_unguarded_position(tmp_path: Path) -> No
         "SOME_DICT = {'a': 1}\n"
         "FROZEN = frozenset({'a', 'b'})\n"
         "SAFE_TUPLE = ('a', 'b')\n"
+        "DERIVED_SET = SOME_SET - {'a'}\n"
         "\n"
         "def validate(new_field, other):\n"
         "    if new_field not in SOME_SET:\n"
@@ -133,6 +146,12 @@ def test_meta_check_reports_an_injected_unguarded_position(tmp_path: Path) -> No
         "    if new_field not in FROZEN:\n"
         "        return False\n"
         "    if new_field not in {'x', 'y'}:\n"
+        "        return False\n"
+        "    if other not in DERIVED_SET:\n"
+        "        return False\n"
+        "    if 1 < new_field in SOME_SET:\n"
+        "        return False\n"
+        "    if None is not other in SOME_DICT:\n"
         "        return False\n"
         "    if new_field not in SAFE_TUPLE:\n"
         "        return False\n"
@@ -156,6 +175,17 @@ def test_meta_check_reports_an_injected_unguarded_position(tmp_path: Path) -> No
             line_of("new_field not in {'x', 'y'}"),
             "new_field not in {'x', 'y'}",
             "set",
+        ),
+        (line_of("other not in DERIVED_SET"), "other not in DERIVED_SET", "set"),
+        (
+            line_of("1 < new_field in SOME_SET"),
+            "1 < new_field in SOME_SET",
+            "set",
+        ),
+        (
+            line_of("None is not other in SOME_DICT"),
+            "None is not other in SOME_DICT",
+            "dict",
         ),
     ]
 

@@ -51,8 +51,10 @@ Every schema membership in this wrapper, the sync-handshake sibling, and
 `scripts/verification/json_contract.py:is_member`, which rejects unhashable JSON values before the
 membership test. `scripts/tests/test_verification_membership_guards.py` enforces the rule by walking
 the AST of each verifier and reporting `path:line` for a raw membership over a set, frozenset, or
-dict. Tuple membership stays allowed. Keep schema containers at module scope so the check resolves
-them.
+dict, including set operations such as `A - {"x"}`. Tuple membership stays allowed. The check
+resolves inline literals and locally defined module-level containers; it does not resolve imported
+containers or attribute access, so keep a schema set local to its verifier and reach it through a
+plain module-level name.
 
 ## Projection
 
