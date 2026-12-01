@@ -21,6 +21,7 @@ WASM_RUNTIME_CHANGE_SCRIPT = (
     REPO_ROOT / "scripts" / "ci" / "detect-wasm-runtime-changes.sh"
 )
 WASM_RUNTIME_WORKFLOW = "./.github/workflows/ci-wasm-runtime.yml"
+TLA_PIN_CHANGE_SCRIPT = REPO_ROOT / "scripts" / "ci" / "detect-tla-pin-changes.sh"
 BROWSER_TARGET = "wasm32-unknown-unknown"
 WASIP1_TARGET = "wasm32-wasip1"
 
@@ -153,6 +154,18 @@ def _run_wasm_runtime_change_classifier(
     )
 
 
+def _run_tla_pin_change_classifier(
+    tmp_path: Path, changed_paths: tuple[str, ...], base_sha: str | None = None
+) -> str:
+    return _run_change_classifier(
+        tmp_path,
+        TLA_PIN_CHANGE_SCRIPT,
+        "tla_pin",
+        changed_paths,
+        base_sha,
+    )
+
+
 def test_pr_gate_runs_on_pull_requests_and_merge_groups() -> None:
     triggers = _triggers(_load(PR_GATE))
     assert "pull_request" in triggers
@@ -214,6 +227,7 @@ def test_pr_gate_has_one_aggregate_required_job() -> None:
         "api-census",
         "wasm-check",
         "wasm-runtime",
+        "tla-tools-pin",
         "kani-compile",
     }
 
@@ -373,6 +387,74 @@ def test_wasm_runtime_change_classifier_fails_closed(tmp_path: Path) -> None:
     )
     assert (
         _run_wasm_runtime_change_classifier(
+            tmp_path / "bad-base", ("docs/x.md",), base_sha="0" * 40
+        )
+        == "true"
+    )
+
+
+def test_pr_gate_reconciles_the_tla_tools_pin() -> None:
+    """A wrong pin pair must fail before merge, not after (#665)."""
+    jobs = _load(PR_GATE)["jobs"]
+    job = jobs["tla-tools-pin"]
+
+    assert job["needs"] == "changes"
+    assert job["if"] == "needs.changes.outputs.tla_pin == 'true'"
+    runs = [step.get("run", "").strip() for step in job["steps"]]
+    assert "python3 scripts/verification/check-tla-tools-digest.py" in runs
+    step = next(
+        step
+        for step in job["steps"]
+        if step.get("run", "").strip()
+        == "python3 scripts/verification/check-tla-tools-digest.py"
+    )
+    assert step["env"] == {"GH_TOKEN": "${{ github.token }}"}
+    assert "continue-on-error" not in step
+
+    changes = jobs["changes"]
+    assert changes["outputs"]["tla_pin"] == (
+        "${{ steps.tla-pin.outputs.tla_pin }}"
+    )
+    classifier = next(
+        step for step in changes["steps"] if step.get("id") == "tla-pin"
+    )
+    assert classifier["run"] == "bash scripts/ci/detect-tla-pin-changes.sh"
+    assert "BASE_SHA" in classifier["env"]
+    assert jobs["gate"]["needs"].count("tla-tools-pin") == 1
+
+
+@pytest.mark.parametrize(
+    ("changed_paths", "expected"),
+    (
+        ((".tla-tools-version",), "true"),
+        ((".tla-tools-digest",), "true"),
+        (("scripts/verification/fetch-tla-tools.sh",), "true"),
+        (("scripts/verification/verify-tla.sh",), "true"),
+        (("scripts/verification/check-tla-tools-digest.py",), "true"),
+        (("scripts/tests/test_check_tla_tools_digest.py",), "true"),
+        ((".devcontainer/Dockerfile",), "true"),
+        ((".devcontainer/setup-tla-tools.sh",), "true"),
+        (("scripts/ci/detect-tla-pin-changes.sh",), "true"),
+        (("src/lib.rs",), "false"),
+        (("docs/user-guide.md",), "false"),
+        (("README.md",), "false"),
+    ),
+)
+def test_tla_pin_change_classifier_matches_pin_inputs(
+    tmp_path: Path, changed_paths: tuple[str, ...], expected: str
+) -> None:
+    assert _run_tla_pin_change_classifier(tmp_path, changed_paths) == expected
+
+
+def test_tla_pin_change_classifier_fails_closed(tmp_path: Path) -> None:
+    assert (
+        _run_tla_pin_change_classifier(
+            tmp_path / "empty-base", ("docs/x.md",), base_sha=""
+        )
+        == "true"
+    )
+    assert (
+        _run_tla_pin_change_classifier(
             tmp_path / "bad-base", ("docs/x.md",), base_sha="0" * 40
         )
         == "true"

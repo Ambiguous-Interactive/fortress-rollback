@@ -548,6 +548,32 @@ def test_plan_checks_skips_tla_consistency_for_non_surface_specs_file() -> None:
     assert "tla-config-consistency" not in _ids(checks)
 
 
+def test_plan_checks_selects_tla_tools_digest_only_for_pin_surfaces() -> None:
+    """The network reconciliation runs on a pin change, not on `--full` (#665).
+
+    An upstream TLA+ re-publish must not turn an unrelated handoff red, so the
+    check is deliberately outside `run_all`; every file that can change the pin
+    still selects it, which is what a rotation PR touches.
+    """
+    for surface in (
+        ".tla-tools-version",
+        ".tla-tools-digest",
+        ".devcontainer/Dockerfile",
+        ".devcontainer/setup-tla-tools.sh",
+        "scripts/ci/detect-tla-pin-changes.sh",
+        "scripts/tests/test_check_tla_tools_digest.py",
+        "scripts/tests/test_verify_tla.py",
+        "scripts/verification/check-tla-tools-digest.py",
+        "scripts/verification/fetch-tla-tools.sh",
+        "scripts/verification/verify-tla.sh",
+    ):
+        assert "tla-tools-digest" in _ids(plan_checks({surface})), surface
+
+    assert "tla-tools-digest" not in _ids(plan_checks({"specs/tla/README.md"}))
+    assert "tla-tools-digest" not in _ids(plan_checks(set(), run_all=True))
+    assert "tla-tools-digest" in agent_preflight.NON_CACHEABLE_CHECKS
+
+
 def test_plan_checks_run_all_forces_all_checks() -> None:
     run_all_ids = _ids(plan_checks(set(), run_all=True))
     trigger_files = {changed_file for _, changed_file in CHECK_TRIGGER_CASES}
