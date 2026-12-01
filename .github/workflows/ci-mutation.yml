@@ -5,7 +5,9 @@ permissions:
 # PRs and pushes mutation-test only changed Rust lines. Monthly/manual full
 # sweeps use dynamically planned Linux shards; ordinary CI already owns
 # platform compatibility, so repeating the identical corpus on three OSes
-# adds cost without increasing mutation coverage.
+# adds cost without increasing mutation coverage. Full sweeps plan at most 50
+# mutants per shard and fail closed above 192 shards (12 max-parallel waves,
+# below GitHub's 256-job matrix limit).
 
 on:
   workflow_dispatch:
@@ -141,11 +143,17 @@ jobs:
             else error("mutation list must be a JSON array")
             end
           ' mutation-list.json)"
+          # 192 shards is 12 full max-parallel (16) waves and stays below the
+          # 256-job matrix limit. The ceiling is a runaway guard, not a target:
+          # crossing it means the corpus or the shard budget needs a deliberate
+          # revisit instead of a silent matrix expansion.
+          max_shards=192
           shard_count="$(( (expected_mutants + 49) / 50 ))"
           if [ "$shard_count" -lt 1 ]; then
             shard_count="1"
-          elif [ "$shard_count" -gt 96 ]; then
-            echo "planned corpus needs $shard_count shards; maximum is 96"
+          elif [ "$shard_count" -gt "$max_shards" ]; then
+            echo "planned corpus needs $shard_count shards; maximum is $max_shards"
+            echo "Split the corpus or raise the ceiling deliberately."
             exit 1
           fi
           shard_indexes="$(jq -cn --argjson count "$shard_count" '[range(0; $count)]')"
