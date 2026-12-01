@@ -141,6 +141,17 @@ def _json_response(payload: object):
     return respond
 
 
+def _raw_response(status: int, body: bytes):
+    def respond(handler: http.server.BaseHTTPRequestHandler) -> None:
+        handler.send_response(status)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+
+    return respond
+
+
 def _status_response(status: int, location: str | None = None):
     def respond(handler: http.server.BaseHTTPRequestHandler) -> None:
         handler.send_response(status)
@@ -336,3 +347,15 @@ def test_http_error_reports_the_status(tmp_path: Path) -> None:
 
     assert result.returncode == 1
     assert "HTTP 404" in result.stderr
+
+
+def test_non_utf8_response_fails_closed_without_a_traceback(tmp_path: Path) -> None:
+    _write_pin(tmp_path)
+    with _serving(_raw_response(200, b"\xff\xff\xff\xffnot utf-8")) as server:
+        result = _run(tmp_path, "--api-url", server.url)
+
+    assert result.returncode == 1
+    errors = _error_lines(result)
+    assert len(errors) == 1, result.stderr
+    assert "non-UTF-8 body" in errors[0]
+    assert "Traceback" not in result.stderr

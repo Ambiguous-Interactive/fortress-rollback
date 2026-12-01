@@ -255,6 +255,10 @@ def fetch_release(
         raise PinError(f"malformed HTTP response for {url}: {error}") from error
     except json.JSONDecodeError as error:
         raise PinError(f"GitHub API returned invalid JSON for {url}: {error}") from error
+    except UnicodeError as error:
+        raise PinError(
+            f"GitHub API returned a non-UTF-8 body for {url}: {error}"
+        ) from error
 
 
 def load_fixture(path: Path) -> object:
