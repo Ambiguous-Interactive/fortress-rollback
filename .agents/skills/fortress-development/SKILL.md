@@ -159,7 +159,7 @@ Pre-commit validates registration only, NOT that proofs pass. Run affected proof
 
 ## TLA+ Tools Version
 
-The repository-pinned TLA+ tools version lives in `.tla-tools-version`. `scripts/verification/verify-tla.sh`, the devcontainer image/setup hook, and CI cache keys must read that file instead of hardcoding release URLs or duplicate version values.
+The repository-pinned TLA+ tools version lives in `.tla-tools-version`. `scripts/verification/verify-tla.sh`, the devcontainer image/setup hook, and CI cache keys must read that file instead of hardcoding release URLs or duplicate version values. `.tla-tools-digest` must name the digest the release asset publishes: `python3 scripts/verification/check-tla-tools-digest.py` reconciles the pair with the GitHub release metadata and runs in the required PR gate whenever the pin or a consumer changes. The TLA+ project rebuilds the rolling jar under an existing tag, so refresh both files in the same commit when it does.
 
 The `.tla-tools/` directory is a **runtime cache** (`tla2tools.jar` plus a generated `.version` sentinel) populated by those scripts. It is `.gitignore`d and must never be committed — the `check-no-tla-tools-cache` pre-commit hook (`scripts/hooks/check-no-tla-tools-cache.py`) enforces this. Committing the sentinel desynchronizes it from the actual cached jar and silently disables the staleness guard.
 

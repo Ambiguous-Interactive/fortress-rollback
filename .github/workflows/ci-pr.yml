@@ -49,6 +49,7 @@ jobs:
     outputs:
       kani: ${{ steps.diff.outputs.kani }}
       wasm_runtime: ${{ steps.wasm-runtime.outputs.wasm_runtime }}
+      tla_pin: ${{ steps.tla-pin.outputs.tla_pin }}
 
     steps:
       - uses: actions/checkout@v7
@@ -64,6 +65,12 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || inputs.base_sha }}
         run: bash scripts/ci/detect-wasm-runtime-changes.sh
+
+      - name: Classify TLA+ tools pin inputs
+        id: tla-pin
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || inputs.base_sha }}
+        run: bash scripts/ci/detect-tla-pin-changes.sh
 
   fast:
     name: Fast Gate (Linux)
@@ -204,9 +211,30 @@ jobs:
     permissions:
       contents: read
 
+  # The TLA+ tools pin is self-consistent but can name a digest upstream never
+  # published; the TLA+ lane only runs post-merge, so a wrong rotation can merge
+  # green and turn `main` red (issue #665). Reconcile the pin with the release
+  # asset's published `sha256:` digest whenever a candidate changes the pin or
+  # one of its consumers. Unrelated PRs are classified out, so a GitHub API
+  # outage cannot block the rest of the gate.
+  tla-tools-pin:
+    name: TLA+ Tools Pin Reconciliation
+    needs: changes
+    if: needs.changes.outputs.tla_pin == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Reconcile the pinned digest with upstream release metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/verification/check-tla-tools-digest.py
+
   gate:
     name: CI Gate
-    needs: [changes, fast, api-census, wasm-check, wasm-runtime, kani-compile]
+    needs: [changes, fast, api-census, wasm-check, wasm-runtime, tla-tools-pin, kani-compile]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

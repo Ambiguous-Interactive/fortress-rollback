@@ -14,6 +14,7 @@ on:
       - 'scripts/verification/verify-sync-handshake-traces.py'
       - 'scripts/verification/verify-*.sh'
       - 'scripts/verification/fetch-tla-tools.sh'
+      - 'scripts/verification/check-tla-tools-digest.py'
       - 'scripts/verification/check-kani-coverage.sh'
       - '.kani-version'
       - '.tla-tools-version'
@@ -34,6 +35,7 @@ on:
       - 'scripts/tests/test_model_impact.py'
       - 'scripts/verification/verify-*.sh'
       - 'scripts/verification/fetch-tla-tools.sh'
+      - 'scripts/verification/check-tla-tools-digest.py'
       - '.kani-version'
       - '.tla-tools-version'
       - '.tla-tools-digest'
@@ -129,6 +131,16 @@ jobs:
         uses: ./.github/actions/setup-rust-cache
         with:
           cache-key: tla-runtime-traces
+
+      # The TLA+ project rebuilds the rolling tla2tools.jar for an existing
+      # release tag, so upstream can change the published digest without a
+      # commit here. Reconcile the pin before the cache/download so drift is one
+      # error line naming both digests instead of a bare fetcher mismatch, and
+      # so the scheduled lane surfaces it with no repository change (issue #665).
+      - name: Reconcile the pinned digest with upstream release metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/verification/check-tla-tools-digest.py
 
       - name: Cache TLA+ tools
         uses: actions/cache@v6

@@ -239,7 +239,9 @@ CACHE_WALK_PREFIXES: dict[str, tuple[str, ...]] = {
 # therefore need no `CHECK_INPUT_PREFIXES` entry.
 # `ruff` is the first such check: the wrapper's fail-closed version gate must
 # run every time, or a downgraded local Ruff could pass preflight and fail CI.
-NON_CACHEABLE_CHECKS = frozenset({"ruff"})
+# `tla-tools-digest` is the second: the upstream release asset can change with
+# no file in the tree changing, so a cached pass would hide pin drift (#665).
+NON_CACHEABLE_CHECKS = frozenset({"ruff", "tla-tools-digest"})
 
 
 @dataclass(frozen=True)
@@ -608,6 +610,25 @@ def is_tla_consistency_surface_file(path: str) -> bool:
     return path.endswith((".tla", ".cfg")) or path == "specs/tla/README.md"
 
 
+def is_tla_pin_surface_file(path: str) -> bool:
+    """Return True for files that can change the pinned TLA+ tools artifact.
+
+    The pin files name a release tag and digest, the fetcher verifies a managed
+    download against them, the reconciler compares them with the published
+    release asset, and the devcontainer image build consumes them.
+    """
+    return path in {
+        ".tla-tools-version",
+        ".tla-tools-digest",
+        ".devcontainer/setup-tla-tools.sh",
+        "scripts/ci/detect-tla-pin-changes.sh",
+        "scripts/tests/test_check_tla_tools_digest.py",
+        "scripts/tests/test_verify_tla.py",
+        "scripts/verification/check-tla-tools-digest.py",
+        "scripts/verification/fetch-tla-tools.sh",
+    }
+
+
 def is_model_impact_surface_file(path: str) -> bool:
     """Return True for files that can affect the model-impact gate.
 
@@ -891,6 +912,7 @@ def plan_checks(
     tla_consistency_changed = any(
         is_tla_consistency_surface_file(path) for path in changed_files
     )
+    tla_pin_changed = any(is_tla_pin_surface_file(path) for path in changed_files)
     model_impact_changed = any(
         is_model_impact_surface_file(path) for path in changed_files
     )
@@ -1191,6 +1213,33 @@ def plan_checks(
                     "Update stale rustdoc/test names, or adjust the implementation "
                     "if the documented contract is the intended behavior."
                 ),
+            )
+        )
+
+    # Deliberately not part of `--full`: this check needs the GitHub API, and an
+    # upstream TLA+ re-publish must not turn an unrelated handoff red (issue
+    # #665). A pin rotation always shows up as a changed pin surface, so the
+    # check still runs before the PR that rotates the pin is opened.
+    if tla_pin_changed:
+        checks.append(
+            PlannedCheck(
+                check_id="tla-tools-digest",
+                description=(
+                    "reconcile .tla-tools-digest with the pinned TLA+ release "
+                    "asset's published sha256 digest"
+                ),
+                command=[
+                    PYTHON_EXECUTABLE,
+                    "scripts/verification/check-tla-tools-digest.py",
+                ],
+                fix_hint=(
+                    "Compare the pinned digest with the upstream release asset "
+                    "and update .tla-tools-version and .tla-tools-digest together "
+                    "from the asset's published sha256: digest. Do not edit the "
+                    "digest to match a partial or hand-downloaded jar."
+                ),
+                # The correct pin is an upstream decision, not a local rewrite.
+                fix_command=None,
             )
         )
 
