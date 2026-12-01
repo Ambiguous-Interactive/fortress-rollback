@@ -197,6 +197,8 @@ def test_missing_tools_asset_fails_closed(tmp_path: Path) -> None:
 
     assert result.returncode == 1
     assert "has no tla2tools.jar asset" in result.stderr
+    assert f"pinned {PINNED_DIGEST}" in result.stderr
+    assert "upstream digest unavailable" in result.stderr
 
 
 def test_asset_without_a_published_digest_fails_closed(tmp_path: Path) -> None:
@@ -207,6 +209,8 @@ def test_asset_without_a_published_digest_fails_closed(tmp_path: Path) -> None:
 
     assert result.returncode == 1
     assert "has no published digest" in result.stderr
+    assert f"pinned {PINNED_DIGEST}" in result.stderr
+    assert "upstream digest unavailable" in result.stderr
 
 
 def test_non_sha256_asset_digest_fails_closed(tmp_path: Path) -> None:
@@ -217,6 +221,7 @@ def test_non_sha256_asset_digest_fails_closed(tmp_path: Path) -> None:
 
     assert result.returncode == 1
     assert "digest is not sha256" in result.stderr
+    assert f"pinned {PINNED_DIGEST}" in result.stderr
 
 
 def test_release_tag_for_a_different_version_fails_closed(tmp_path: Path) -> None:
@@ -227,6 +232,18 @@ def test_release_tag_for_a_different_version_fails_closed(tmp_path: Path) -> Non
 
     assert result.returncode == 1
     assert "describes v1.9.0, not the pinned v1.8.0" in result.stderr
+    assert f"pinned {PINNED_DIGEST}" in result.stderr
+
+
+def test_version_with_a_leading_v_fails_closed(tmp_path: Path) -> None:
+    """Both the fetcher and the reconciler build the URL as `v<version>`."""
+    _write_pin(tmp_path, version="v1.8.0")
+
+    result = _run(tmp_path)
+
+    assert result.returncode == 1
+    assert "without a leading 'v'" in result.stderr
+    assert "vv1.8.0" not in result.stderr
 
 
 @pytest.mark.parametrize("missing", ["version", "digest"])

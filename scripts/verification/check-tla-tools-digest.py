@@ -105,6 +105,13 @@ def read_pin(version_file: Path, digest_file: Path) -> Pin:
         raise PinError(
             f"the TLA+ tools version file at {version_file} is not a release tag: {version!r}"
         )
+    if version.startswith("v"):
+        # Both the fetcher and the reconciler build the tag as `v<version>`, so
+        # a leading `v` would request `vv<version>` from GitHub.
+        raise PinError(
+            f"the TLA+ tools version file at {version_file} must be a bare "
+            f"release number without a leading 'v': {version!r}"
+        )
     digest = normalize_digest(
         _read_single_line(digest_file, "TLA+ tools digest file"),
         f"the TLA+ tools digest file at {digest_file}",
@@ -118,19 +125,27 @@ def _mapping(value: object, source: str) -> Mapping[str, object]:
     return cast(Mapping[str, object], value)
 
 
-def asset_digest(payload: object, version: str) -> str:
-    """Return the published SHA-256 of the pinned release's tools jar."""
+def asset_digest(payload: object, pin: Pin) -> str:
+    """Return the published SHA-256 of the pinned release's tools jar.
+
+    Every diagnostic names the pinned version and digest, so a failure is
+    actionable without re-reading the pin files.
+    """
+    version = pin.version
+    pinned = f"pinned {pin.digest}"
     release = _mapping(payload, "release metadata")
     tag = release.get("tag_name")
     if not isinstance(tag, str) or not tag:
-        raise PinError("release metadata has no tag_name")
-    if tag not in {version, f"v{version}"}:
+        raise PinError(f"release metadata has no tag_name ({pinned})")
+    if tag != f"v{version}":
         raise PinError(
-            f"release metadata describes {tag}, not the pinned v{version}"
+            f"release metadata describes {tag}, not the pinned v{version} ({pinned})"
         )
     assets = release.get("assets")
     if not isinstance(assets, list):
-        raise PinError(f"release metadata for v{version} has no assets array")
+        raise PinError(
+            f"release metadata for v{version} has no assets array ({pinned})"
+        )
     for entry in assets:
         asset = _mapping(entry, f"release metadata for v{version} assets")
         if asset.get("name") != ASSET_NAME:
@@ -138,16 +153,21 @@ def asset_digest(payload: object, version: str) -> str:
         digest = asset.get("digest")
         if not isinstance(digest, str) or not digest:
             raise PinError(
-                f"release v{version} asset {ASSET_NAME} has no published digest"
+                f"release v{version} asset {ASSET_NAME} has no published digest "
+                f"({pinned}, upstream digest unavailable)"
             )
         if not digest.lower().startswith("sha256:"):
             raise PinError(
-                f"release v{version} asset {ASSET_NAME} digest is not sha256: {digest!r}"
+                f"release v{version} asset {ASSET_NAME} digest is not sha256: "
+                f"{digest!r} ({pinned})"
             )
         return normalize_digest(
             digest, f"release v{version} asset {ASSET_NAME} digest"
         )
-    raise PinError(f"release v{version} has no {ASSET_NAME} asset")
+    raise PinError(
+        f"release v{version} has no {ASSET_NAME} asset "
+        f"({pinned}, upstream digest unavailable)"
+    )
 
 
 def validate_api_url(api_url: str) -> str:
@@ -255,7 +275,7 @@ def reconcile(
     repository: str,
 ) -> str:
     """Compare the pin with the payload and return the upstream digest."""
-    upstream = asset_digest(payload, pin.version)
+    upstream = asset_digest(payload, pin)
     if upstream != pin.digest:
         raise PinError(
             f"TLA+ tools digest mismatch for v{pin.version}: pinned {pin.digest}, "
