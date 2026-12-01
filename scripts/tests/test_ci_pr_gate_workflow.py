@@ -47,6 +47,31 @@ def _triggers(workflow: dict) -> dict:
     return on_block
 
 
+def _pull_request_field_accesses(value: object) -> set[str]:
+    """Return the pull-request fields referenced by workflow expressions.
+
+    Parsing YAML first drops comments, so a prose mention cannot trip the
+    check. Dot and bracket access are both collected.
+    """
+    fields: set[str] = set()
+    if isinstance(value, dict):
+        for item in value.values():
+            fields |= _pull_request_field_accesses(item)
+    elif isinstance(value, list):
+        for item in value:
+            fields |= _pull_request_field_accesses(item)
+    elif isinstance(value, str):
+        fields.update(
+            re.findall(
+                r"github\.event(?:\.pull_request|"
+                r"\[\s*['\"]pull_request['\"]\s*\])"
+                r"(?:\.|\[\s*['\"])([A-Za-z_]+)",
+                value,
+            )
+        )
+    return fields
+
+
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *args],
@@ -136,8 +161,44 @@ def test_pr_gate_runs_on_pull_requests_and_merge_groups() -> None:
         "opened",
         "synchronize",
         "reopened",
-        "edited",
     }
+
+
+def test_pr_gate_ignores_pull_request_body_edits() -> None:
+    """A title/body edit cannot change the tested commit and must not re-run.
+
+    `edited` was added in #554 solely so the rolling session-budget gate could
+    re-read PR metadata. That gate was removed by operator request on
+    2026-11-26, and no remaining job reads the PR body or title. If a future
+    job needs either, re-add `edited` deliberately with a recorded rationale.
+
+    `edited` also covers base-branch retargeting. A retargeted PR emits no
+    `CI Gate` on the new base, so it cannot enter the merge queue until a push
+    or close/reopen produces one. That fails closed: `main` requires `CI Gate`.
+    """
+    workflow = _load(PR_GATE)
+    assert _pull_request_field_accesses(workflow).isdisjoint({"body", "title"})
+
+    triggers = _triggers(workflow)
+    assert "edited" not in triggers["pull_request"]["types"]
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    (
+        ("${{ github.event.pull_request.body }}", {"body"}),
+        ("${{ github.event.pull_request['body'] }}", {"body"}),
+        ('${{ github.event.pull_request["title"] }}', {"title"}),
+        ("${{ github.event['pull_request'].body }}", {"body"}),
+        ('${{ github.event["pull_request"]["title"] }}', {"title"}),
+        ("${{ github.event.pull_request.base.sha }}", {"base"}),
+    ),
+)
+def test_pull_request_field_scan_recognizes_dot_and_bracket_access(
+    expression: str, expected: set[str]
+) -> None:
+    """The metadata guard must see both supported expression forms."""
+    assert _pull_request_field_accesses({"env": {"VALUE": expression}}) == expected
 
 
 def test_pr_gate_has_one_aggregate_required_job() -> None:

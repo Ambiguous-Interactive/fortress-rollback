@@ -690,8 +690,12 @@ jobs:
 
   # The digest-pinned runtime probes are shared with the required PR gate so
   # main, the merge queue, and PR heads execute the same commands (#705).
+  # Merge-group candidates already execute them through the required
+  # `CI Gate` in ci-pr.yml; skip this copy to avoid duplicate runner minutes
+  # while keeping main, schedule, and dispatch coverage (#707).
   wasm-runtime:
     name: WASM Runtime (${{ matrix.target }})
+    if: github.event_name != 'merge_group'
     strategy:
       fail-fast: false
       matrix:

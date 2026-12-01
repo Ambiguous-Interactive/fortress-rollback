@@ -3,12 +3,21 @@ name: CI - PR Gate
 # Fast, high-signal gate for pull requests and merge-queue candidates.
 # Deep assurance runs on merge_group/nightly workflows, except the WASM
 # runtime digest probes below, which are required here so a stale
-# cross-target pin fails before enqueue (#705).
+# cross-target pin fails before enqueue (#705). This gate is the only
+# merge-group caller; `ci-rust.yml` skips its copy there (#707).
+#
+# `edited` is deliberately absent: a title or body edit cannot change the
+# tested commit, and no gate input reads either. The trigger existed only for
+# the rolling session-budget gate removed on 2026-11-26 (#707). A base-branch
+# retarget is also an `edited` event and emits no `CI Gate` on the new base;
+# push a commit (or close/reopen) to produce one before enqueue. This fails
+# closed: `main` requires `CI Gate`, so the PR cannot merge or enter the queue
+# without that run (#707).
 
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened]
   merge_group:
   workflow_dispatch:
     inputs:
@@ -19,7 +28,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read
 
 concurrency:
   group: pr-gate-${{ github.ref }}

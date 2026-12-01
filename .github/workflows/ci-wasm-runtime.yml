@@ -1,9 +1,11 @@
 name: WASM Runtime Probes
 
-# Executes the digest-pinned WASM runtime checks. `ci-rust.yml` calls this for
-# main, the merge queue, and the weekly schedule; `ci-pr.yml` calls it from
+# Executes the digest-pinned WASM runtime checks. `ci-pr.yml` calls this from
 # the required `CI Gate` so a stale cross-target pin fails on the PR or
-# merge-group head instead of only after enqueue (#705).
+# merge-group head instead of only after enqueue (#705). `ci-rust.yml` calls
+# it for main, the weekly schedule, and dispatch, but not for merge groups:
+# the required gate runs the probes on those heads when the diff changes probe
+# inputs (#707).
 on:
   workflow_call:
     inputs:
