@@ -58,6 +58,7 @@ def install_hint(
     executable: Path | None = None,
     repo_root: Path = REPO_ROOT,
     fallback_executable: Path | None = None,
+    explicit_override: bool = False,
 ) -> str:
     """Return a runnable install command for the environment that owns Ruff.
 
@@ -66,11 +67,23 @@ def install_hint(
     `--break-system-packages` (the same form the preflight's pytest hint uses),
     and when a stale `.venv` binary shadowed the install the remedy must target
     the interpreter that owns that binary instead of system Python.
+
+    An explicit `RUFF` override outranks every installed binary, so installing
+    elsewhere cannot fix a stale override: the hint has to say that instead of
+    promising a replacement it will not perform.
     """
     fallback = (
         Path(sys.executable) if fallback_executable is None else fallback_executable
     )
     venv_interpreter = venv_python(repo_root)
+    if explicit_override and executable is not None:
+        return (
+            f"RUFF is set to {executable}, which takes precedence over every "
+            f"other install. Point RUFF at a matching {RUFF_PINNED_VERSION} "
+            f"binary, or unset it and install the pinned release with "
+            f'"{venv_interpreter}" -m pip install "ruff=={RUFF_PINNED_VERSION}". '
+            "CI runs this gate as blocking, so it cannot be skipped."
+        )
     replace = f", replacing {executable}" if executable is not None else ""
     if venv_interpreter.is_file():
         return (
@@ -147,11 +160,12 @@ def read_version(executable: Path, run: Runner | None = None) -> str | None:
 def main(argv: list[str] | None = None) -> int:
     """Run the CI-equivalent Ruff check; return its exit code."""
     targets = list(sys.argv[1:] if argv is None else argv) or list(RUFF_TARGETS)
+    override_active = bool(os.environ.get("RUFF"))
     executable = resolve_ruff()
     if executable is None:
         print(
             f"[fail] Ruff {RUFF_PINNED_VERSION} (the version CI pins) was not found. "
-            f"{install_hint()}",
+            f"{install_hint(explicit_override=override_active)}",
             file=sys.stderr,
         )
         return 1
@@ -160,7 +174,8 @@ def main(argv: list[str] | None = None) -> int:
     if version is None:
         print(
             f"[fail] could not read the Ruff version from {executable}; "
-            f"CI pins {RUFF_PINNED_VERSION}. {install_hint(executable)}",
+            f"CI pins {RUFF_PINNED_VERSION}. "
+            f"{install_hint(executable, explicit_override=override_active)}",
             file=sys.stderr,
         )
         return 1
@@ -168,7 +183,8 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"[fail] Ruff {version} at {executable} does not match the CI pin "
             f"{RUFF_PINNED_VERSION}. Running a different release locally makes a "
-            f"green result meaningless. {install_hint(executable)}",
+            f"green result meaningless. "
+            f"{install_hint(executable, explicit_override=override_active)}",
             file=sys.stderr,
         )
         return 1

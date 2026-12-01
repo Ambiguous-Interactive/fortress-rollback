@@ -216,6 +216,29 @@ def test_install_hint_names_the_binary_to_replace(tmp_path: Path) -> None:
     assert "replacing /opt/ruff" in hint
 
 
+def test_install_hint_does_not_promise_to_replace_an_explicit_override(
+    tmp_path: Path,
+) -> None:
+    """A RUFF override outranks an install, so the hint must say so."""
+    interpreter = tmp_path / ".venv" / "bin" / "python"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text("", encoding="utf-8")
+    stale = tmp_path / "ruff-stale"
+
+    hint = agent_ruff.install_hint(
+        stale,
+        repo_root=tmp_path,
+        fallback_executable=Path("/usr/bin/python3"),
+        explicit_override=True,
+    )
+
+    assert f"RUFF is set to {stale}" in hint
+    assert "takes precedence" in hint
+    assert "unset it" in hint
+    # The install into the venv would not touch the override binary.
+    assert f"replacing {stale}" not in hint
+
+
 def test_resolve_ruff_prefers_env_override(tmp_path: Path) -> None:
     override = tmp_path / "ruff"
     override.write_text("", encoding="utf-8")
