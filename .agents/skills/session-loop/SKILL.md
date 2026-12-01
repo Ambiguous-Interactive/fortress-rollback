@@ -81,18 +81,24 @@ count; "one open authored PR at a time" and the two-PR session cap remain prose 
 git fetch --prune origin
 git status --short --branch
 git rev-list --left-right --count origin/main...HEAD
-# Scheduled workflows are not required checks; make a red scheduled lane visible.
-python3 scripts/ci/vscode-github-token.py exec -- \
-  python3 scripts/ci/check-scheduled-workflows.py
 ```
 
 Confirm the worktree is clean and local `main` matches `origin/main`. Preserve unrelated user
 changes; do not stash, reset, or overwrite them without asking.
 
-The scheduled-lane helper lists every workflow with a `schedule:` trigger and fails when the latest
-run on `main` is not `success`, `skipped`, or `neutral`. Queued and in-progress runs are not green.
-A red or pending scheduled lane is main CI debt even when the merge gate is green: triage it before
-new feature work and file the follow-up when it is not this session's item.
+Scheduled workflows are not required checks, and the helper reads the working tree's
+`.github/workflows`, so run it from the clean, synced checkout:
+
+```bash
+python3 scripts/ci/vscode-github-token.py exec -- \
+  python3 scripts/ci/check-scheduled-workflows.py
+```
+
+The helper lists every workflow with a `schedule:` trigger and fails when the latest run on `main`
+is not `success`, `skipped`, or `neutral`. Queued and in-progress runs are not green. It evaluates
+the latest run whatever its trigger, so a later green push can mask an older schedule-only failure
+(#718). A red or pending scheduled lane is still main CI debt even when the merge gate is green:
+triage it before new feature work and file the follow-up when it is not this session's item.
 
 Triage in this order:
 

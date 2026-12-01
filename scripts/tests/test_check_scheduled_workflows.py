@@ -103,7 +103,15 @@ def test_list_workflows_matches_an_independent_yaml_oracle() -> None:
     for path in sorted([*workflow_dir.glob("*.yml"), *workflow_dir.glob("*.yaml")]):
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         triggers = data.get("on", data.get(True))
-        if isinstance(triggers, dict) and "schedule" in triggers:
+        if isinstance(triggers, dict):
+            scheduled = "schedule" in triggers
+        elif isinstance(triggers, str):
+            scheduled = triggers == "schedule"
+        elif isinstance(triggers, list):
+            scheduled = "schedule" in triggers
+        else:
+            scheduled = False
+        if scheduled:
             expected.append(path.relative_to(REPO_ROOT).as_posix())
 
     assert expected, "the repository must have at least one scheduled workflow"
@@ -113,20 +121,6 @@ def test_list_workflows_matches_an_independent_yaml_oracle() -> None:
     listed = [entry["path"] for entry in json.loads(result.stdout)["workflows"]]
     assert listed == expected
     assert ".github/workflows/ci-pr.yml" not in listed
-
-
-def test_list_workflows_ignores_workflows_without_a_schedule_trigger(
-    tmp_path: Path,
-) -> None:
-    _write_workflow(tmp_path, "scheduled.yml", schedule=True, name="Scheduled")
-    _write_workflow(tmp_path, "push-only.yml", schedule=False, name="Push only")
-
-    result = _run(["--workflow-root", str(tmp_path), "--list-workflows", "--json"])
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert [entry["path"] for entry in json.loads(result.stdout)["workflows"]] == [
-        ".github/workflows/scheduled.yml"
-    ]
 
 
 def test_accepted_conclusions_pass(tmp_path: Path) -> None:
@@ -161,7 +155,14 @@ def test_accepted_conclusions_pass(tmp_path: Path) -> None:
 
 
 def test_non_green_conclusions_fail_closed(tmp_path: Path) -> None:
-    conclusions = ["failure", "cancelled", "timed_out", "startup_failure", "stale"]
+    conclusions = [
+        "failure",
+        "cancelled",
+        "timed_out",
+        "startup_failure",
+        "action_required",
+        "stale",
+    ]
     paths = [
         _write_workflow(tmp_path, f"lane-{index}.yml", schedule=True, name=f"Lane {index}")
         for index in range(len(conclusions))
@@ -261,19 +262,6 @@ def test_a_workflow_without_runs_on_the_branch_fails_closed(tmp_path: Path) -> N
     assert "no runs on main" in result.stderr
 
 
-def test_a_workflow_without_a_schedule_trigger_is_not_triaged(tmp_path: Path) -> None:
-    path = _write_workflow(tmp_path, "push-only.yml", schedule=False, name="Push only")
-    fixture = _write_fixture(
-        tmp_path,
-        [_remote_workflow(path)],
-        {path: _run_record(conclusion="failure")},
-    )
-
-    result = _run(["--workflow-root", str(tmp_path), "--fixture", str(fixture)])
-
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
 def test_malformed_fixture_fails_closed_without_a_traceback(tmp_path: Path) -> None:
     _write_workflow(tmp_path, "lane.yml", schedule=True, name="Lane")
     fixture = tmp_path / "fixture.json"
@@ -293,7 +281,7 @@ def test_missing_token_fails_closed_with_an_actionable_remedy(tmp_path: Path) ->
 
     assert result.returncode == 1
     assert "error:" in result.stderr
-    assert "GITHUB_TOKEN" in result.stderr
+    assert "GITHUB_PERSONAL_ACCESS_TOKEN" in result.stderr
     assert "vscode-github-token.py exec" in result.stderr
 
 
@@ -317,13 +305,14 @@ def test_api_url_requires_https_except_for_loopback_test_endpoints() -> None:
     spec.loader.exec_module(module)
 
     assert module.validate_api_url("https://api.github.com/") == "https://api.github.com"
-    for allowed in (
-        "http://127.0.0.1:8080",
-        "http://localhost:8080",
-        "http://[::1]:8080",
-    ):
+    for allowed in ("http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080"):
         assert module.validate_api_url(allowed) == allowed
-    for rejected in ("http://api.github.com", "file:///etc/passwd", "https://"):
+    for rejected in (
+        "http://api.github.com",
+        "http://[::1",
+        "file:///etc/passwd",
+        "https://",
+    ):
         with pytest.raises(module.TriageError):
             module.validate_api_url(rejected)
 

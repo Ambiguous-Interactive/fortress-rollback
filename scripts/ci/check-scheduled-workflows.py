@@ -20,6 +20,7 @@ payload; ``--list-workflows`` skips the network.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -48,7 +49,7 @@ DEFAULT_BRANCH = "main"
 HTTP_TIMEOUT_SECONDS = 30
 WORKFLOWS_PER_PAGE = 100
 MAX_WORKFLOW_PAGES = 10
-TOKEN_VARIABLES = ("GITHUB_TOKEN", "GH_TOKEN", "GITHUB_PERSONAL_ACCESS_TOKEN")
+TOKEN_VARIABLES = ("GITHUB_PERSONAL_ACCESS_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
 REMOTE_SLUG = re.compile(
     r"(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?$"
 )
@@ -272,8 +273,8 @@ def resolve_token(environment: Mapping[str, str]) -> str:
         if value:
             return value
     raise TriageError(
-        "no GitHub token found; set GITHUB_TOKEN or GH_TOKEN, or run "
-        "`python3 scripts/ci/vscode-github-token.py exec -- "
+        "no GitHub token found; set GITHUB_PERSONAL_ACCESS_TOKEN or GH_TOKEN, "
+        "or run `python3 scripts/ci/vscode-github-token.py exec -- "
         "python3 scripts/ci/check-scheduled-workflows.py`"
     )
 
@@ -306,8 +307,11 @@ def validate_api_url(api_url: str) -> str:
     Bearer tokens must never cross an unencrypted connection, so plain HTTP is
     accepted only for a loopback test endpoint.
     """
-    parsed = urllib.parse.urlsplit(api_url)
-    host = parsed.hostname
+    try:
+        parsed = urllib.parse.urlsplit(api_url)
+        host = parsed.hostname
+    except ValueError as error:
+        raise TriageError(f"--api-url is not a valid URL: {api_url!r}: {error}") from error
     if parsed.scheme == "https" and parsed.netloc and host is not None:
         return api_url.rstrip("/")
     if parsed.scheme == "http" and host in LOOPBACK_HOSTS:
@@ -337,6 +341,8 @@ def _http_json(url: str, token: str) -> object:
         raise TriageError(f"cannot reach the GitHub API at {url}: {error.reason}") from error
     except (TimeoutError, OSError) as error:
         raise TriageError(f"cannot reach the GitHub API at {url}: {error}") from error
+    except http.client.HTTPException as error:
+        raise TriageError(f"malformed HTTP response for {url}: {error}") from error
     except json.JSONDecodeError as error:
         raise TriageError(f"GitHub API returned invalid JSON for {url}: {error}") from error
 
@@ -517,23 +523,22 @@ def _print_lane_errors(lanes: Sequence[Lane]) -> None:
 def triage(args: argparse.Namespace) -> int:
     """Evaluate every scheduled workflow and return the process exit code."""
     workflows = discover_scheduled_workflows(args.workflow_root)
+    if not workflows:
+        raise TriageError(
+            f"no schedule-triggered workflows under {args.workflow_root}/.github/workflows"
+        )
     if args.list_workflows:
-        if args.json:
-            print(
-                json.dumps(
-                    {
-                        "workflows": [
-                            {"path": workflow.path, "name": workflow.name}
-                            for workflow in workflows
-                        ]
-                    },
-                    indent=2,
-                    sort_keys=True,
-                )
+        print(
+            json.dumps(
+                {
+                    "workflows": [
+                        {"path": workflow.path} for workflow in workflows
+                    ]
+                },
+                indent=2,
+                sort_keys=True,
             )
-        else:
-            for workflow in workflows:
-                print(workflow.path)
+        )
         return 0
 
     repo = args.repo or default_repo(args.workflow_root)
@@ -613,7 +618,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--list-workflows",
         action="store_true",
-        help="print the discovered scheduled workflows and exit",
+        help="print the discovered scheduled workflows as JSON and exit",
     )
     return parser
 
@@ -626,7 +631,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except TriageError as error:
         print(f"scheduled-lane-triage: error: {error}", file=sys.stderr)
         return 1
-    except (OSError, UnicodeError) as error:
+    except (OSError, UnicodeError, http.client.HTTPException) as error:
         print(f"scheduled-lane-triage: error: {error}", file=sys.stderr)
         return 1
 
