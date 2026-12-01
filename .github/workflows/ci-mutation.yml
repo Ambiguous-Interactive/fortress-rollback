@@ -148,6 +148,8 @@ jobs:
           # crossing it means the corpus or the shard budget needs a deliberate
           # revisit instead of a silent matrix expansion.
           max_shards=192
+          corpus_ceiling="$((max_shards * 50))"
+          corpus_warning_at="$((corpus_ceiling * 4 / 5))"
           shard_count="$(( (expected_mutants + 49) / 50 ))"
           if [ "$shard_count" -lt 1 ]; then
             shard_count="1"
@@ -155,6 +157,9 @@ jobs:
             echo "planned corpus needs $shard_count shards; maximum is $max_shards"
             echo "Split the corpus or raise the ceiling deliberately."
             exit 1
+          fi
+          if [ "$expected_mutants" -gt "$corpus_warning_at" ]; then
+            echo "::warning title=Mutation corpus shard headroom::corpus has $expected_mutants mutants, above 80% of the $corpus_ceiling-mutant/$max_shards-shard ceiling ($corpus_warning_at); revisit the shard budget before the lane fails closed"
           fi
           shard_indexes="$(jq -cn --argjson count "$shard_count" '[range(0; $count)]')"
 
@@ -172,6 +177,7 @@ jobs:
             echo "- Scope: $scope"
             echo "- Mutants: $expected_mutants"
             echo "- Shards: $shard_count (target: at most 50 mutants each)"
+            echo "- Shard headroom: $expected_mutants/$corpus_ceiling mutants (warn above $corpus_warning_at)"
             echo "- Per-mutant timeout: ${TEST_TIMEOUT_SECONDS}s"
           } >> "$GITHUB_STEP_SUMMARY"
 

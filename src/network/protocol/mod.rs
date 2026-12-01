@@ -642,13 +642,25 @@ impl<T: Config> PartialEq for UdpProtocol<T> {
     }
 }
 
+/// Maximum draws before [`draw_valid_conn_id`] accepts a deterministic fallback.
+///
+/// A live RNG yields a v1-valid connection ID on the first draw with
+/// probability `1 - 2^-16`, so the fallback is unreachable in normal operation.
+/// The bound keeps a degenerate draw (a test double or a broken RNG wrapper)
+/// from stalling endpoint construction forever.
+const MAX_CONN_ID_DRAWS: u32 = 64;
+
 fn draw_valid_conn_id(mut draw: impl FnMut() -> u32) -> u32 {
-    loop {
-        let conn_id = draw();
-        if super::is_valid_conn_id(conn_id) {
-            return conn_id;
+    let mut last = 0;
+    for _ in 0..MAX_CONN_ID_DRAWS {
+        last = draw();
+        if super::is_valid_conn_id(last) {
+            return last;
         }
     }
+    // Preserve the final draw but force the low bit so the result is v1-valid:
+    // nonzero with a nonzero low 16-bit half.
+    last | 1
 }
 
 /// Fuzz-only helper that exercises the protocol `Input` acceptance path with
@@ -9336,6 +9348,20 @@ mod tests {
 
         assert_eq!(conn_id, 0xABCD_1234);
         assert!(candidates.is_empty(), "all candidates should be consumed");
+    }
+
+    /// A draw that never produces a valid shape must terminate at the bound and
+    /// fall back to a v1-valid ID instead of spinning endpoint construction.
+    #[test]
+    fn connection_id_generation_is_bounded_for_always_invalid_draws() {
+        let mut draws = 0usize;
+        let conn_id = draw_valid_conn_id(|| {
+            draws += 1;
+            0
+        });
+
+        assert_eq!(draws, MAX_CONN_ID_DRAWS as usize);
+        assert!(super::super::is_valid_conn_id(conn_id));
     }
 
     #[test]

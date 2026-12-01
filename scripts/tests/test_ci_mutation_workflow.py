@@ -86,6 +86,8 @@ def test_workflow_uses_exact_head_diff_and_bounded_dynamic_shards() -> None:
     assert "--in-diff mutation-scope.diff" in text
     assert "(expected_mutants + 49) / 50" in text
     assert "max_shards=192" in text
+    assert 'corpus_ceiling="$((max_shards * 50))"' in text
+    assert 'corpus_warning_at="$((corpus_ceiling * 4 / 5))"' in text
     assert 'shard_count" -gt "$max_shards"' in text
     assert "[range(0; $count)]" in text
     assert "max-parallel: 16" in text
@@ -189,6 +191,39 @@ def test_full_sweep_plan_fails_closed_above_the_documented_ceiling(
     assert result.returncode != 0
     assert "shard-count" not in outputs
     assert f"maximum is {ceiling}" in result.stdout + result.stderr
+
+
+def test_full_sweep_plan_warns_above_eighty_percent_of_the_ceiling(
+    tmp_path: Path,
+) -> None:
+    ceiling = documented_shard_ceiling()
+    warning_at = ceiling * 50 * 4 // 5
+
+    at_threshold, _ = run_full_sweep_plan(tmp_path, warning_at)
+    assert at_threshold.returncode == 0, at_threshold.stdout + at_threshold.stderr
+    assert "::warning" not in at_threshold.stdout
+
+    above_threshold, outputs = run_full_sweep_plan(tmp_path, warning_at + 1)
+    assert above_threshold.returncode == 0, (
+        above_threshold.stdout + above_threshold.stderr
+    )
+    assert outputs["expected-mutants"] == str(warning_at + 1)
+    assert "::warning title=Mutation corpus shard headroom::" in above_threshold.stdout
+    assert f"above 80% of the {ceiling * 50}-mutant/{ceiling}-shard ceiling" in (
+        above_threshold.stdout
+    )
+    summary = (tmp_path / "github-summary.txt").read_text(encoding="utf-8")
+    assert f"Shard headroom: {warning_at + 1}/{ceiling * 50} mutants" in summary
+
+
+def test_mutation_oracle_keeps_bench_and_example_targets() -> None:
+    """Benches and examples contain setup assertions and tests; keep them in."""
+    config = tomllib.loads(MUTANTS_CONFIG.read_text(encoding="utf-8"))
+    baseline = named_step(workflow_text(), "Run authoritative baseline")
+
+    assert config["additional_cargo_test_args"] == ["--all-targets"]
+    assert "--all-targets" in baseline
+    assert "--features tokio,json,hot-join,violation-census" in baseline
 
 
 def test_runtime_flags_are_reproducible_and_list_only_json() -> None:
