@@ -3,12 +3,17 @@
 
 from __future__ import annotations
 
+import http.server
 import importlib.util
 import json
 import os
 import re
+import socketserver
 import subprocess
 import sys
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -18,6 +23,85 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "ci" / "check-scheduled-workflows.py"
 
 TOKEN_VARIABLES = ("GITHUB_TOKEN", "GH_TOKEN", "GITHUB_PERSONAL_ACCESS_TOKEN")
+
+
+def _error_lines(result: subprocess.CompletedProcess[str]) -> list[str]:
+    return [
+        line
+        for line in result.stderr.splitlines()
+        if line.startswith("scheduled-lane-triage: error:")
+    ]
+
+
+class _RecordingHandler(http.server.BaseHTTPRequestHandler):
+    """Serve one canned response and record every request it receives."""
+
+    def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        self.server.requests.append(  # type: ignore[attr-defined]
+            (self.path, {key.lower(): value for key, value in self.headers.items()})
+        )
+        self.server.respond(self)  # type: ignore[attr-defined]
+
+    def log_message(self, *args: object) -> None:
+        """Silence the default stderr access log."""
+
+
+class _Server(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class _RecordingServer:
+    def __init__(self, respond) -> None:  # type: ignore[no-untyped-def]
+        self.requests: list[tuple[str, dict[str, str]]] = []
+        self._httpd = _Server(("127.0.0.1", 0), _RecordingHandler)
+        self._httpd.requests = self.requests
+        self._httpd.respond = respond
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread.start()
+
+    @property
+    def url(self) -> str:
+        host, port = self._httpd.server_address[:2]
+        return f"http://{host}:{port}"
+
+    def close(self) -> None:
+        self._httpd.shutdown()
+        self._httpd.server_close()
+        self._thread.join(timeout=5)
+
+
+def _json_response(payload: object):
+    body = json.dumps(payload).encode("utf-8")
+
+    def respond(handler: http.server.BaseHTTPRequestHandler) -> None:
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+
+    return respond
+
+
+def _status_response(status: int, location: str | None = None):
+    def respond(handler: http.server.BaseHTTPRequestHandler) -> None:
+        handler.send_response(status)
+        if location is not None:
+            handler.send_header("Location", location)
+        handler.send_header("Content-Length", "0")
+        handler.end_headers()
+
+    return respond
+
+
+@contextmanager
+def _serving(respond) -> Iterator[_RecordingServer]:  # type: ignore[no-untyped-def]
+    server = _RecordingServer(respond)
+    try:
+        yield server
+    finally:
+        server.close()
 
 
 def _write_workflow(root: Path, filename: str, *, schedule: bool, name: str) -> str:
@@ -327,3 +411,32 @@ def test_json_report_names_the_workflow_run_and_head(tmp_path: Path) -> None:
     assert lane["conclusion"] == "startup_failure"
     assert re.search(r"/actions/runs/99$", lane["run_url"])
     assert lane["head_sha"] == "0" * 40
+
+
+def test_redirect_is_refused_without_forwarding_the_token(tmp_path: Path) -> None:
+    """A validated loopback endpoint must not bounce the token elsewhere (#720)."""
+    _write_workflow(tmp_path, "nightly.yml", schedule=True, name="Nightly")
+    with _serving(_json_response({"workflows": [], "total_count": 0})) as sink:
+        with _serving(_status_response(302, f"{sink.url}/target")) as origin:
+            result = _run(["--workflow-root", str(tmp_path), "--api-url", origin.url])
+        sink_requests = list(sink.requests)
+
+    assert result.returncode == 1
+    assert sink_requests == [], "the redirect target received the credential"
+    errors = _error_lines(result)
+    assert len(errors) == 1, result.stderr
+    assert "redirect" in errors[0]
+    assert "test-credential" not in result.stdout + result.stderr
+
+
+def test_redirect_to_a_loopback_endpoint_is_also_refused(tmp_path: Path) -> None:
+    """Even a redirect that stays on loopback is not followed."""
+    _write_workflow(tmp_path, "nightly.yml", schedule=True, name="Nightly")
+    with _serving(_json_response({"workflows": [], "total_count": 0})) as sink:
+        with _serving(_status_response(307, f"{sink.url}/target")) as origin:
+            result = _run(["--workflow-root", str(tmp_path), "--api-url", origin.url])
+        sink_requests = list(sink.requests)
+
+    assert result.returncode == 1
+    assert sink_requests == [], "the redirect target received the credential"
+    assert len(_error_lines(result)) == 1, result.stderr

@@ -15,6 +15,10 @@ Only workflows with a ``schedule:`` trigger are evaluated. The latest run on
 missing workflow, and a branch with no runs are not green. Pending runs fail too
 because the lane has no green evidence yet. ``--fixture`` replays a
 ``{workflows, runs}`` document; ``--list-workflows`` skips the network.
+
+The bearer token is sent only to the validated API URL, and redirects are
+refused so a loopback or compromised endpoint cannot forward it to another
+origin (#720).
 """
 
 from __future__ import annotations
@@ -333,6 +337,31 @@ def validate_api_url(api_url: str) -> str:
     )
 
 
+class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects so the bearer token cannot cross origins.
+
+    ``urlopen`` follows redirects and forwards ``Authorization`` to the new
+    origin. The API URL is validated before use, but a loopback or compromised
+    endpoint could still bounce the token over plaintext, so every redirect is
+    refused instead of re-validated (#720).
+    """
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> None:
+        del req, fp, headers
+        raise TriageError(
+            f"GitHub API redirected ({code} {msg}) to {newurl}; refusing to "
+            "follow a redirect with a credential"
+        )
+
+
 def _http_json(url: str, token: str) -> object:
     request = urllib.request.Request(
         url,
@@ -343,8 +372,9 @@ def _http_json(url: str, token: str) -> object:
             "User-Agent": "fortress-rollback-scheduled-lane-triage",
         },
     )
+    opener = urllib.request.build_opener(_RefuseRedirects)
     try:
-        with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
+        with opener.open(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
             return json.load(response)
     except urllib.error.HTTPError as error:
         raise TriageError(f"GitHub API returned HTTP {error.code} for {url}") from error
