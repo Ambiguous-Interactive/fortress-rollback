@@ -8,7 +8,7 @@
 
 ## In progress
 
-- [ ] #665 Reconcile the pinned TLA+ tools digest with upstream release metadata. Claimed: ses_dcca547b4ffeEZbFM8Tu2QStsu 2026-12-01T20:37Z. Expires: 2026-12-01T23:37Z. Exit: a wrong or drifted pin fails one `error:` line naming the version, the pinned digest, and the upstream digest; fixture tests cover match, mismatch, and missing metadata; the pin and rotation guidance match the official v1.8.0 asset.
+_None._
 
 ## Future
 
