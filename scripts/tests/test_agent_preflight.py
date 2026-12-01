@@ -679,7 +679,7 @@ def test_execute_checks_auto_fix_retry_failure_returns_error(monkeypatch) -> Non
     )
 
     outcomes = {
-        tuple(check.command): [1, 1],
+        tuple(check.command): [1, 2],
         tuple(check.fix_command): [0],
     }
 
@@ -690,9 +690,12 @@ def test_execute_checks_auto_fix_retry_failure_returns_error(monkeypatch) -> Non
 
     monkeypatch.setattr(agent_preflight, "run_check_command_captured", fake_run)
 
-    code = execute_checks(Path("/repo"), [check], auto_fix=True)
+    results: list[agent_preflight.CheckResult] = []
+    code = execute_checks(Path("/repo"), [check], auto_fix=True, results=results)
 
     assert code == 1
+    assert results[0].return_code == 2
+    assert results[0].auto_fixed is False
 
 
 def test_execute_checks_manual_fix_label_for_non_autofixable_checks(
@@ -750,6 +753,34 @@ def test_check_cache_key_changes_with_input_content(tmp_path: Path) -> None:
     first = agent_preflight.check_cache_key(tmp_path, check, ["src/lib.rs"])
     source.write_text("fn two() {}\n", encoding="utf-8")
     second = agent_preflight.check_cache_key(tmp_path, check, ["src/lib.rs"])
+
+    assert first != second
+
+
+@pytest.mark.parametrize(
+    "input_path",
+    [
+        ".github/ISSUE_TEMPLATE/bug_report.yml",
+        ".github/workflows/sync-issue-template.yml",
+        ".github/workflows/ci-docs.yml",
+    ],
+)
+def test_release_automation_cache_key_covers_wiring_inputs(
+    tmp_path: Path, input_path: str
+) -> None:
+    """The wiring/release tests read these files, so their content must key."""
+    check = PlannedCheck(
+        check_id="release-automation-tests",
+        description="release wiring",
+        command=["tool", "check"],
+    )
+    source = tmp_path / input_path
+    source.parent.mkdir(parents=True)
+    source.write_text("one\n", encoding="utf-8")
+
+    first = agent_preflight.check_cache_key(tmp_path, check, [input_path])
+    source.write_text("two\n", encoding="utf-8")
+    second = agent_preflight.check_cache_key(tmp_path, check, [input_path])
 
     assert first != second
 
@@ -903,6 +934,262 @@ def test_execute_checks_rekeys_auto_fixed_success(
 
     assert stale == 1
     assert calls == [("tool", "check")]
+
+
+def test_execute_checks_rechecks_dependent_after_auto_fix(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A dependent check must be re-evaluated when a fix rewrites its input."""
+    shared = tmp_path / "shared.txt"
+    shared.write_text("stale\n", encoding="utf-8")
+    unrelated = tmp_path / "unrelated.txt"
+    unrelated.write_text("stable\n", encoding="utf-8")
+    dependent = PlannedCheck(
+        check_id="dependent-check",
+        description="reads the fixed input",
+        command=["tool", "verify"],
+    )
+    fixer = PlannedCheck(
+        check_id="fixer-check",
+        description="auto-fixable",
+        command=["tool", "check"],
+        fix_command=["tool", "fix"],
+    )
+    untouched = PlannedCheck(
+        check_id="untouched-check",
+        description="reads an unrelated input",
+        command=["tool", "other"],
+    )
+    calls: list[tuple[str, ...]] = []
+
+    monkeypatch.setattr(
+        agent_preflight,
+        "CHECK_INPUT_PREFIXES",
+        {
+            **agent_preflight.CHECK_INPUT_PREFIXES,
+            "dependent-check": ("shared.txt",),
+            "fixer-check": ("shared.txt",),
+            "untouched-check": ("unrelated.txt",),
+        },
+    )
+
+    def fake_run(_repo_root: Path, command: list[str]) -> tuple[int, str]:
+        calls.append(tuple(command))
+        if command == ["tool", "fix"]:
+            shared.write_text("fixed\n", encoding="utf-8")
+            return 0, ""
+        if command == ["tool", "verify"]:
+            return (0 if shared.read_text(encoding="utf-8") == "stale\n" else 1), ""
+        if command == ["tool", "other"]:
+            return 0, ""
+        return (0 if shared.read_text(encoding="utf-8") == "fixed\n" else 1), ""
+
+    monkeypatch.setattr(agent_preflight, "run_check_command_captured", fake_run)
+    results: list[agent_preflight.CheckResult] = []
+
+    code = execute_checks(
+        tmp_path,
+        [dependent, fixer, untouched],
+        auto_fix=True,
+        results=results,
+        cache_dir=tmp_path / "cache",
+        paths=["shared.txt", "unrelated.txt"],
+    )
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert calls.count(("tool", "verify")) == 2
+    assert calls.count(("tool", "check")) == 2
+    assert calls.count(("tool", "fix")) == 1
+    assert calls.count(("tool", "other")) == 1
+    assert [result.check_id for result in results] == [
+        "dependent-check",
+        "fixer-check",
+        "untouched-check",
+    ]
+    assert [result.return_code for result in results] == [1, 0, 0]
+    assert captured.err.count("[FAIL] dependent-check") == 1
+    assert "[PASS] dependent-check" not in captured.out
+    assert captured.out.count("[PASS] fixer-check") == 1
+    assert captured.out.count("[PASS] untouched-check") == 1
+
+
+def test_execute_checks_rechecks_earlier_fix_after_later_fix(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Without cache keys, a later fix can invalidate an earlier fixed check."""
+    shared = tmp_path / "shared.txt"
+    shared.write_text("stale\n", encoding="utf-8")
+    first = PlannedCheck(
+        check_id="first-check",
+        description="first fixer",
+        command=["tool", "first"],
+        fix_command=["tool", "first-fix"],
+    )
+    second = PlannedCheck(
+        check_id="second-check",
+        description="second fixer",
+        command=["tool", "second"],
+        fix_command=["tool", "second-fix"],
+    )
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(_repo_root: Path, command: list[str]) -> tuple[int, str]:
+        calls.append(tuple(command))
+        content = shared.read_text(encoding="utf-8")
+        if command == ["tool", "first-fix"]:
+            shared.write_text("first\n", encoding="utf-8")
+            return 0, ""
+        if command == ["tool", "second-fix"]:
+            shared.write_text("second\n", encoding="utf-8")
+            return 0, ""
+        if command == ["tool", "first"]:
+            return (0 if content == "first\n" else 1), ""
+        return (0 if content == "second\n" else 1), ""
+
+    monkeypatch.setattr(agent_preflight, "run_check_command_captured", fake_run)
+
+    code = execute_checks(
+        tmp_path,
+        [first, second],
+        auto_fix=True,
+        cache_dir=None,
+        paths=["shared.txt"],
+    )
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert calls.count(("tool", "first")) == 3
+    assert calls.count(("tool", "second")) == 2
+    assert calls.count(("tool", "first-fix")) == 1
+    assert calls.count(("tool", "second-fix")) == 1
+    assert captured.err.count("[FAIL] first-check") == 1
+    assert "[PASS] first-check" not in captured.out
+    assert captured.out.count("[PASS] second-check") == 1
+
+
+def test_execute_checks_rechecks_earlier_fix_after_failed_fix(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A failing later fix can still rewrite an earlier fixed check's input."""
+    shared = tmp_path / "shared.txt"
+    shared.write_text("stale\n", encoding="utf-8")
+    first = PlannedCheck(
+        check_id="first-check",
+        description="first fixer",
+        command=["tool", "first"],
+        fix_command=["tool", "first-fix"],
+    )
+    second = PlannedCheck(
+        check_id="second-check",
+        description="second fixer",
+        command=["tool", "second"],
+        fix_command=["tool", "second-fix"],
+    )
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(_repo_root: Path, command: list[str]) -> tuple[int, str]:
+        calls.append(tuple(command))
+        content = shared.read_text(encoding="utf-8")
+        if command == ["tool", "first-fix"]:
+            shared.write_text("first\n", encoding="utf-8")
+            return 0, ""
+        if command == ["tool", "second-fix"]:
+            shared.write_text("broken\n", encoding="utf-8")
+            return 1, ""
+        if command == ["tool", "first"]:
+            return (0 if content == "first\n" else 1), ""
+        return 1, ""
+
+    monkeypatch.setattr(agent_preflight, "run_check_command_captured", fake_run)
+
+    code = execute_checks(
+        tmp_path,
+        [first, second],
+        auto_fix=True,
+        cache_dir=None,
+        paths=["shared.txt"],
+    )
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert calls.count(("tool", "first")) == 3
+    assert calls.count(("tool", "second")) == 2
+    assert calls.count(("tool", "first-fix")) == 1
+    assert calls.count(("tool", "second-fix")) == 1
+    assert captured.err.count("[FAIL] first-check") == 1
+    assert "[PASS] first-check" not in captured.out
+    assert captured.err.count("[FIX ] Auto-fix did not resolve second-check.") == 1
+    assert "Auto-fix did not resolve first-check" not in captured.err
+
+
+def test_execute_checks_rechecks_cached_dependent_after_auto_fix(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A cached pass from the stale tree must not mask a post-fix failure."""
+    shared = tmp_path / "shared.txt"
+    shared.write_text("stale\n", encoding="utf-8")
+    dependent = PlannedCheck(
+        check_id="dependent-check",
+        description="reads the fixed input",
+        command=["tool", "verify"],
+    )
+    fixer = PlannedCheck(
+        check_id="fixer-check",
+        description="auto-fixable",
+        command=["tool", "check"],
+        fix_command=["tool", "fix"],
+    )
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(_repo_root: Path, command: list[str]) -> tuple[int, str]:
+        calls.append(tuple(command))
+        if command == ["tool", "fix"]:
+            shared.write_text("fixed\n", encoding="utf-8")
+            return 0, ""
+        if command == ["tool", "verify"]:
+            return (0 if shared.read_text(encoding="utf-8") == "stale\n" else 1), ""
+        return (0 if shared.read_text(encoding="utf-8") == "fixed\n" else 1), ""
+
+    monkeypatch.setattr(agent_preflight, "run_check_command_captured", fake_run)
+    cache_dir = tmp_path / "cache"
+    primed = execute_checks(
+        tmp_path,
+        [dependent],
+        auto_fix=False,
+        cache_dir=cache_dir,
+        paths=["shared.txt"],
+    )
+    assert primed == 0
+    calls.clear()
+    capsys.readouterr()
+
+    results: list[agent_preflight.CheckResult] = []
+    code = execute_checks(
+        tmp_path,
+        [dependent, fixer],
+        auto_fix=True,
+        results=results,
+        cache_dir=cache_dir,
+        paths=["shared.txt"],
+    )
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert calls.count(("tool", "verify")) == 1
+    assert calls.count(("tool", "check")) == 2
+    assert calls.count(("tool", "fix")) == 1
+    assert [result.return_code for result in results] == [1, 0]
+    assert captured.err.count("[FAIL] dependent-check") == 1
+    assert "[PASS] dependent-check" not in captured.out
 
 
 def test_execute_checks_does_not_cache_failures(

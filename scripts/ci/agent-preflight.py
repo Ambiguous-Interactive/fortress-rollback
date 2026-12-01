@@ -63,7 +63,9 @@ DEFAULT_CACHE_DIR = (
 
 # Per-check input roots keep a cache hit useful when an unrelated file changes.
 # Checks that intentionally scan repository-wide content fall back to the full
-# tracked tree.
+# tracked tree. Every file a check reads must appear here (or in
+# CACHE_WALK_PREFIXES): these keys are also the revalidation oracle after an
+# auto-fix rewrites the tree.
 CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
     "plan-hygiene": (
         "PLAN.md",
@@ -102,11 +104,9 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
         "scripts/tests/test_weekly_release.py",
         "scripts/tests/test_weekly_delivery.py",
         "scripts/hooks/check-changelog-release-ready.py",
-        ".github/workflows/publish.yml",
-        ".github/workflows/release-prepare.yml",
-        ".github/workflows/release-weekly.yml",
-        ".github/workflows/ci-release-state.yml",
+        ".github/workflows/",
         ".github/rulesets/",
+        ".github/ISSUE_TEMPLATE/",
     ),
     "ci-toolchain-contract": (
         ".github/actions/",
@@ -1570,6 +1570,65 @@ def store_cached_result(cache_dir: Path, key: str, check: PlannedCheck) -> None:
         return
 
 
+@dataclass
+class _CheckState:
+    """Per-check state accumulated across execution and revalidation passes.
+
+    ``return_code`` starts at 1 so a planned check that never records a real
+    result fails closed instead of reporting a pass.
+    """
+
+    key: str | None
+    return_code: int = 1
+    output: str = ""
+    duration_seconds: float = 0.0
+    cached: bool = False
+    auto_fixed: bool = False
+    validated_after_fix_attempt: int = 0
+
+
+def _run_check_batch(
+    repo_root: Path, checks: list[PlannedCheck]
+) -> dict[str, tuple[int, str, float]]:
+    """Run one batch concurrently and return results keyed by check id."""
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(checks)))) as pool:
+        futures = {
+            check.check_id: pool.submit(_run_check_timed, repo_root, check.command)
+            for check in checks
+        }
+        return {check_id: future.result() for check_id, future in futures.items()}
+
+
+def _revalidation_candidates(
+    repo_root: Path,
+    checks: list[PlannedCheck],
+    states: Mapping[str, _CheckState],
+    fix_attempts: int,
+    cache_dir: Path | None,
+    paths: list[str] | None,
+) -> list[tuple[PlannedCheck, str | None]]:
+    """Return checks whose inputs changed because an auto-fix rewrote the tree.
+
+    Revalidation compares each check's content-addressed key before and after
+    the fixes. Without a cache directory no pre-fix key exists, so a check is
+    re-evaluated unless it validated after the final fix attempt; a check cannot
+    report a pass based on a tree a later fix has since replaced.
+    """
+    if cache_dir is None:
+        return [
+            (check, None)
+            for check in checks
+            if states[check.check_id].validated_after_fix_attempt != fix_attempts
+        ]
+    current_paths = cache_input_paths(repo_root, paths)
+    stale: list[tuple[PlannedCheck, str | None]] = []
+    for check in checks:
+        key = check_cache_key(repo_root, check, current_paths)
+        if states[check.check_id].key != key:
+            stale.append((check, key))
+    return stale
+
+
 def execute_checks(
     repo_root: Path,
     checks: list[PlannedCheck],
@@ -1584,129 +1643,144 @@ def execute_checks(
 
     Successful results are content-addressed in ``cache_dir`` and reused when
     the check command and its input tree are byte-identical. Auto-fix is applied
-    only to failing checks and is re-run sequentially.
-    Returns 0 on success and 1 when any check fails.
+    only to failing checks and is re-run sequentially. A successful fix rewrites
+    files other checks read, so checks whose content key changed are re-evaluated
+    against the fixed tree before the single final report; unchanged checks keep
+    their result or cache entry.
+    Returns 0 on success and 1 when any check fails on the final tree.
     """
-    failures: list[PlannedCheck] = []
-    outputs: dict[str, str] = {}
-    cached_results: dict[str, CheckResult] = {}
-    cache_keys: dict[str, str] = {}
+    states: dict[str, _CheckState] = {}
     pending: list[PlannedCheck] = []
 
     input_paths = cache_input_paths(repo_root, paths)
     for check in checks:
-        if cache_dir is None:
-            pending.append(check)
-            continue
-        key = check_cache_key(repo_root, check, input_paths)
-        cache_keys[check.check_id] = key
-        cached = load_cached_result(cache_dir, key, check)
+        key: str | None = None
+        cached: CheckResult | None = None
+        if cache_dir is not None:
+            key = check_cache_key(repo_root, check, input_paths)
+            cached = load_cached_result(cache_dir, key, check)
         if cached is None:
+            states[check.check_id] = _CheckState(key=key)
             pending.append(check)
         else:
-            cached_results[check.check_id] = cached
+            states[check.check_id] = _CheckState(key=key, return_code=0, cached=True)
 
     if not quiet:
         for check in pending:
             print(f"[RUN ] {check.check_id}: {check.description}")
 
-    durations: dict[str, float] = {}
-    return_codes: dict[str, int] = {}
-    with ThreadPoolExecutor(max_workers=min(8, max(1, len(pending)))) as pool:
-        futures = {
-            check.check_id: pool.submit(
-                _run_check_timed, repo_root, check.command
+    run_results = _run_check_batch(repo_root, pending)
+    for check in pending:
+        return_code, output, duration = run_results[check.check_id]
+        state = states[check.check_id]
+        state.return_code = return_code
+        state.output = output
+        state.duration_seconds = duration
+        if return_code == 0 and cache_dir is not None and state.key is not None:
+            store_cached_result(cache_dir, state.key, check)
+
+    fix_attempts = 0
+    unresolved_fixes: set[str] = set()
+    if auto_fix:
+        for check in checks:
+            state = states[check.check_id]
+            if state.cached or state.return_code == 0 or check.fix_command is None:
+                continue
+            fix_attempts += 1
+            if not quiet:
+                print(
+                    f"[FIX ] Attempting auto-fix for {check.check_id}...",
+                    file=sys.stderr,
+                )
+            fix_code, fix_output, _fix_duration = _run_check_timed(
+                repo_root, check.fix_command
             )
-            for check in pending
-        }
-        for check in pending:
-            return_code, output, duration = futures[check.check_id].result()
-            return_codes[check.check_id] = return_code
-            outputs[check.check_id] = output
-            durations[check.check_id] = duration
+            if fix_output and not quiet:
+                print(
+                    fix_output,
+                    end="" if fix_output.endswith("\n") else "\n",
+                )
+            if fix_code == 0:
+                retry_code, retry_output, retry_duration = _run_check_timed(
+                    repo_root, check.command
+                )
+                state.return_code = retry_code
+                state.output = retry_output
+                state.duration_seconds += retry_duration
+                state.validated_after_fix_attempt = fix_attempts
+                post_fix_key: str | None = None
+                if cache_dir is not None:
+                    # The fix rewrote the tree, so key the retry from the
+                    # post-fix content; the pre-fix key is stale either way.
+                    post_fix_key = check_cache_key(
+                        repo_root,
+                        check,
+                        cache_input_paths(repo_root, paths),
+                    )
+                    state.key = post_fix_key
+                if retry_code == 0:
+                    state.auto_fixed = True
+                    if cache_dir is not None and post_fix_key is not None:
+                        store_cached_result(cache_dir, post_fix_key, check)
+            if state.return_code != 0:
+                unresolved_fixes.add(check.check_id)
 
+    if fix_attempts:
+        revalidate = _revalidation_candidates(
+            repo_root, checks, states, fix_attempts, cache_dir, paths
+        )
+        if revalidate:
+            if not quiet:
+                for check, _key in revalidate:
+                    print(f"[RECHECK] {check.check_id}: revalidating after auto-fix")
+            recheck_results = _run_check_batch(
+                repo_root, [check for check, _key in revalidate]
+            )
+            for check, key in revalidate:
+                return_code, output, duration = recheck_results[check.check_id]
+                state = states[check.check_id]
+                state.return_code = return_code
+                state.output = output
+                state.duration_seconds += duration
+                state.cached = False
+                if return_code == 0:
+                    if cache_dir is not None and key is not None:
+                        state.key = key
+                        store_cached_result(cache_dir, key, check)
+                else:
+                    state.auto_fixed = False
+
+    failures: list[PlannedCheck] = []
     for check in checks:
-        cached = cached_results.get(check.check_id)
-        if cached is not None:
+        state = states[check.check_id]
+        if state.output and not quiet:
+            print(state.output, end="" if state.output.endswith("\n") else "\n")
+        if state.return_code == 0:
             if not quiet:
-                print(f"[PASS] {check.check_id} (cached)")
-            if results is not None:
-                results.append(cached)
-            continue
-
-        return_code = return_codes[check.check_id]
-        output = outputs[check.check_id]
-        auto_fixed = False
-
-        if return_code == 0:
-            if not quiet and output:
-                print(output, end="" if output.endswith("\n") else "\n")
-            if not quiet:
-                print(f"[PASS] {check.check_id}")
-            if cache_dir is not None:
-                store_cached_result(cache_dir, cache_keys[check.check_id], check)
+                suffix = ""
+                if state.cached:
+                    suffix = " (cached)"
+                elif state.auto_fixed:
+                    suffix = " (auto-fixed)"
+                print(f"[PASS] {check.check_id}{suffix}")
         else:
             if not quiet:
-                if output:
-                    print(output, end="" if output.endswith("\n") else "\n")
+                if check.check_id in unresolved_fixes:
+                    print(
+                        f"[FIX ] Auto-fix did not resolve {check.check_id}.",
+                        file=sys.stderr,
+                    )
                 print(f"[FAIL] {check.check_id}", file=sys.stderr)
-
-            if auto_fix and check.fix_command is not None:
-                if not quiet:
-                    print(
-                        f"[FIX ] Attempting auto-fix for {check.check_id}...",
-                        file=sys.stderr,
-                    )
-                fix_code, fix_output = run_check_command_captured(
-                    repo_root, check.fix_command
-                )
-                if fix_output and not quiet:
-                    print(
-                        fix_output,
-                        end="" if fix_output.endswith("\n") else "\n",
-                    )
-                if fix_code == 0:
-                    retry_code, retry_output = run_check_command_captured(
-                        repo_root, check.command
-                    )
-                    if retry_output and not quiet:
-                        print(
-                            retry_output,
-                            end="" if retry_output.endswith("\n") else "\n",
-                        )
-                    if retry_code == 0:
-                        return_code = 0
-                        auto_fixed = True
-                        if cache_dir is not None:
-                            # The fix rewrote a cache input, so key the success
-                            # from the post-fix tree; the pre-fix key is stale.
-                            post_fix_key = check_cache_key(
-                                repo_root,
-                                check,
-                                cache_input_paths(repo_root, paths),
-                            )
-                            cache_keys[check.check_id] = post_fix_key
-                            store_cached_result(cache_dir, post_fix_key, check)
-                        if not quiet:
-                            print(f"[PASS] {check.check_id} (auto-fixed)")
-
-                if return_code != 0 and not quiet:
-                    print(
-                        f"[FAIL] {check.check_id} auto-fix did not resolve the issue.",
-                        file=sys.stderr,
-                    )
-
-            if return_code != 0:
-                failures.append(check)
-
+            failures.append(check)
         if results is not None:
             results.append(
                 CheckResult(
                     check_id=check.check_id,
                     description=check.description,
-                    return_code=return_code,
-                    duration_seconds=durations[check.check_id],
-                    auto_fixed=auto_fixed,
+                    return_code=state.return_code,
+                    duration_seconds=state.duration_seconds,
+                    auto_fixed=state.auto_fixed,
+                    cached=state.cached,
                 )
             )
 
