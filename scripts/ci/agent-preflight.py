@@ -1438,9 +1438,9 @@ def plan_checks(
                 "-q",
             ],
             fix_hint=(
-                "Update RUFF_PINNED_VERSION and RUFF_TARGETS in "
-                "scripts/hooks/agent-ruff.py to match the astral-sh/ruff-action "
-                "step in .github/workflows/ci-quality.yml."
+                "Update RUFF_PINNED_VERSION, RUFF_TARGETS, and the workflow "
+                "args/targets pinned by scripts/tests/test_agent_ruff.py to match "
+                "the astral-sh/ruff-action step in .github/workflows/ci-quality.yml."
             ),
         )
 

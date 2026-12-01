@@ -229,7 +229,7 @@ def test_install_hint_does_not_promise_to_replace_an_explicit_override(
         stale,
         repo_root=tmp_path,
         fallback_executable=Path("/usr/bin/python3"),
-        explicit_override=True,
+        explicit_override=str(stale),
     )
 
     assert f"RUFF is set to {stale}" in hint
@@ -307,6 +307,51 @@ def test_resolve_ruff_uses_path_last(tmp_path: Path) -> None:
     resolved = resolve_ruff(tmp_path, environ={}, which=lambda _name: "/usr/bin/ruff")
 
     assert resolved == Path("/usr/bin/ruff")
+
+
+def test_install_hint_override_without_a_venv_uses_a_runnable_interpreter(
+    tmp_path: Path,
+) -> None:
+    """The override remedy must not name a venv interpreter that does not exist."""
+    hint = agent_ruff.install_hint(
+        tmp_path / "ruff-stale",
+        repo_root=tmp_path,
+        fallback_executable=Path("/usr/bin/python3"),
+        explicit_override=str(tmp_path / "ruff-stale"),
+    )
+
+    assert "/usr/bin/python3" in hint
+    assert "--break-system-packages" in hint
+    assert str(tmp_path / ".venv" / "bin" / "python") not in hint
+
+
+def test_main_wires_the_override_value_into_the_hint(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys,
+    tmp_path: Path,
+) -> None:
+    """A dropped `explicit_override` argument would make the hint misleading."""
+    stale = tmp_path / "ruff-stale"
+    monkeypatch.setenv("RUFF", str(stale))
+    monkeypatch.setattr(agent_ruff, "resolve_ruff", lambda *a, **k: stale)
+    monkeypatch.setattr(agent_ruff, "read_version", lambda *a, **k: "0.16.4")
+
+    assert main([]) == 1
+    err = capsys.readouterr().err
+    assert f"RUFF is set to {stale}" in err
+    assert "takes precedence" in err
+
+
+def test_main_reports_a_missing_override(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setenv("RUFF", "/nonexistent/ruff")
+    monkeypatch.setattr(agent_ruff, "resolve_ruff", lambda *a, **k: None)
+
+    assert main([]) == 1
+    err = capsys.readouterr().err
+    assert "RUFF is set to /nonexistent/ruff" in err
+    assert "was not found" in err
 
 
 def test_module_imports_subprocess() -> None:

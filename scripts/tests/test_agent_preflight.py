@@ -106,6 +106,7 @@ CHECK_TRIGGER_CASES: list[tuple[str, str]] = [
     ("ruff", ".ignore"),
     ("ruff-contract", ".github/workflows/ci-quality.yml"),
     ("ruff-contract", "scripts/hooks/agent-ruff.py"),
+    ("ruff-contract", "scripts/tests/test_agent_ruff.py"),
     ("typos", "src/lib.rs"),
     ("typos", "README.md"),
 ]
@@ -228,6 +229,21 @@ def test_ruff_contract_cache_covers_workflow_wrapper_and_test() -> None:
     assert "scripts/hooks/agent-ruff.py" in paths
     assert "scripts/tests/test_agent_ruff.py" in paths
     assert "src/lib.rs" not in paths
+
+
+def test_ruff_contract_cache_inputs_match_the_pin_surface() -> None:
+    """The trigger set and the cache-input set must not drift apart."""
+    surfaces = {
+        ".github/workflows/ci-quality.yml",
+        "scripts/hooks/agent-ruff.py",
+        "scripts/tests/test_agent_ruff.py",
+    }
+
+    assert set(agent_preflight.CHECK_INPUT_PREFIXES["ruff-contract"]) == surfaces
+    assert all(agent_preflight.is_ruff_pin_surface_file(path) for path in surfaces)
+    assert not agent_preflight.is_ruff_pin_surface_file(
+        "scripts/ci/agent-preflight.py"
+    )
 
 
 def test_ruff_ignore_files_trigger_only_inside_the_linted_trees() -> None:
