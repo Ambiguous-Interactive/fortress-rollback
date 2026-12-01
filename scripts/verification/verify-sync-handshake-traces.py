@@ -18,6 +18,13 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Shared guard so a parsed array/object fails closed before set or dict
+# membership hashes it. scripts/tests/test_verification_membership_guards.py
+# rejects a raw membership over a module-level set or dict.
+from json_contract import is_member  # noqa: E402
+
 TLA_DIR = ROOT / "specs" / "tla"
 DEFAULT_TRACE_DIR = TLA_DIR / "traces" / "sync-handshake-v1"
 DEFAULT_JAR = ROOT / ".tla-tools" / "tla2tools.jar"
@@ -154,9 +161,9 @@ def _validate_config(value: Any, path: Path, line: int, label: str) -> None:
     if not isinstance(value, dict):
         raise _fail(path, line, f"{label} must be an object")
     _require_exact_keys(value, {"numPlayers", "inputWidth"}, path, line, label)
-    if type(value["numPlayers"]) is not int or value["numPlayers"] not in PLAYER_COUNTS:
+    if type(value["numPlayers"]) is not int or not is_member(value["numPlayers"], PLAYER_COUNTS):
         raise _fail(path, line, f"{label}.numPlayers must be one of {sorted(PLAYER_COUNTS)}")
-    if type(value["inputWidth"]) is not int or value["inputWidth"] not in INPUT_WIDTHS:
+    if type(value["inputWidth"]) is not int or not is_member(value["inputWidth"], INPUT_WIDTHS):
         raise _fail(path, line, f"{label}.inputWidth must be one of {sorted(INPUT_WIDTHS)}")
 
 
@@ -172,10 +179,9 @@ def _validate_peer_map(
 
 def _enum_validator(allowed: set[Any]) -> Any:
     def validate(value: Any, path: Path, line: int, label: str) -> None:
-        # Guard unhashable JSON values before the set membership test; a
-        # membership-first check raises TypeError out of main() instead of a
-        # fail-closed TraceError.
-        if isinstance(value, (dict, list)) or value not in allowed:
+        # The shared guard rejects an unhashable JSON value before membership,
+        # so the container's type cannot decide whether this fails closed.
+        if not is_member(value, allowed):
             raise _fail(path, line, f"{label} must be one of {sorted(allowed, key=str)}")
 
     return validate
@@ -207,7 +213,7 @@ def _tokens(value: Any, path: Path, line: int, label: str) -> None:
 
 def _reason_value(value: Any, path: Path, line: int, label: str) -> None:
     allowed = PLAYER_COUNTS | INPUT_WIDTHS
-    if value is not None and (type(value) is not int or value not in allowed):
+    if value is not None and (type(value) is not int or not is_member(value, allowed)):
         raise _fail(path, line, f"{label} must be null or one of {sorted(allowed)}")
 
 
@@ -223,14 +229,14 @@ def _validate_network(value: Any, path: Path, line: int, label: str) -> None:
         )
         if (
             not isinstance(message["kind"], str)
-            or message["kind"] not in {"SyncRequest", "SyncReply"}
+            or not is_member(message["kind"], {"SyncRequest", "SyncReply"})
         ):
             raise _fail(path, line, f"{item_label}.kind is invalid")
         if (
             not isinstance(message["from"], str)
-            or message["from"] not in PEERS
+            or not is_member(message["from"], PEERS)
             or not isinstance(message["to"], str)
-            or message["to"] not in PEERS
+            or not is_member(message["to"], PEERS)
         ):
             raise _fail(path, line, f"{item_label} endpoints must be p1 or p2")
         if message["from"] == message["to"]:
@@ -333,7 +339,7 @@ def load_trace(path: Path) -> TraceCase:
         raise _fail(path, 1, "trace must be a lowercase hyphenated name")
     if (
         not isinstance(header["expect"], str)
-        or header["expect"] not in {"accept", "reject"}
+        or not is_member(header["expect"], {"accept", "reject"})
     ):
         raise _fail(path, 1, "expect must be 'accept' or 'reject'")
     if not isinstance(header["description"], str) or not header["description"].strip():
@@ -351,10 +357,10 @@ def load_trace(path: Path) -> TraceCase:
             raise _fail(path, 1, "mutation.step must be a positive integer")
         if (
             not isinstance(mutation["variable"], str)
-            or mutation["variable"] not in PEER_MAPPED_VARIABLES
+            or not is_member(mutation["variable"], PEER_MAPPED_VARIABLES)
         ):
             raise _fail(path, 1, "mutation.variable must name a peer-mapped variable")
-        if not isinstance(mutation["peer"], str) or mutation["peer"] not in PEERS:
+        if not isinstance(mutation["peer"], str) or not is_member(mutation["peer"], PEERS):
             raise _fail(path, 1, "mutation.peer must be p1 or p2")
         if mutation["from"] == mutation["to"]:
             raise _fail(path, 1, "mutation.from and mutation.to must differ")
@@ -384,9 +390,9 @@ def load_trace(path: Path) -> TraceCase:
                 row, {"step", "action", "peer", "updates"}, path, line_number, "action row"
             )
             action = row["action"]
-            if not isinstance(action, str) or action not in ACTION_UPDATES:
+            if not isinstance(action, str) or not is_member(action, ACTION_UPDATES):
                 raise _fail(path, line_number, f"unknown action {action!r}")
-            if not isinstance(row["peer"], str) or row["peer"] not in PEERS:
+            if not isinstance(row["peer"], str) or not is_member(row["peer"], PEERS):
                 raise _fail(path, line_number, "peer must be p1 or p2")
             if not isinstance(row["updates"], dict):
                 raise _fail(path, line_number, "updates must be an object")
@@ -731,7 +737,7 @@ def _network_expr(value: list[dict[str, Any]]) -> str:
 
 
 def _variable_expr(name: str, value: Any) -> str:
-    if name in {"phase", "reasonField"}:
+    if is_member(name, {"phase", "reasonField"}):
         return _peer_map_expr(value, _tla_string)
     if name == "localConfig":
         return _peer_map_expr(value, _config_expr)
@@ -739,17 +745,20 @@ def _variable_expr(name: str, value: Any) -> str:
         return _peer_map_expr(value, lambda item: "NO_CONFIG" if item is None else _config_expr(item))
     if name == "learnedFrom":
         return _peer_map_expr(value, lambda item: "NO_PEER" if item is None else _peer_expr(item))
-    if name in {
-        "syncRemaining",
-        "nextToken",
-        "timeoutTicks",
-        "timeoutEventCount",
-        "incompatibleEventCount",
-    }:
+    if is_member(
+        name,
+        {
+            "syncRemaining",
+            "nextToken",
+            "timeoutTicks",
+            "timeoutEventCount",
+            "incompatibleEventCount",
+        },
+    ):
         return _peer_map_expr(value, str)
     if name == "acceptedTokens":
         return _peer_map_expr(value, lambda items: "{" + ", ".join(map(str, items)) + "}")
-    if name in {"reasonOurs", "reasonTheirs"}:
+    if is_member(name, {"reasonOurs", "reasonTheirs"}):
         return _peer_map_expr(value, lambda item: "NO_VALUE" if item is None else str(item))
     if name == "network":
         return _network_expr(value)

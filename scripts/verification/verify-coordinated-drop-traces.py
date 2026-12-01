@@ -21,6 +21,13 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Shared guard so a parsed array/object fails closed before set or dict
+# membership hashes it. scripts/tests/test_verification_membership_guards.py
+# rejects a raw membership over a module-level set or dict.
+from json_contract import is_member  # noqa: E402
+
 TLA_DIR = ROOT / "specs" / "tla"
 DEFAULT_TRACE_DIR = TLA_DIR / "traces" / "coordinated-drop-v1"
 DEFAULT_JAR = ROOT / ".tla-tools" / "tla2tools.jar"
@@ -80,7 +87,8 @@ STATE_KEYS = {
     "committed",
     "frozen",
 }
-PHASES = (None, "Inventory", "Backfill", "Ready", "Committed")
+PHASES_ORDER = ("Inventory", "Backfill", "Ready", "Committed")
+PHASES = frozenset(PHASES_ORDER)
 
 
 class TraceError(ValueError):
@@ -164,8 +172,8 @@ def validate_action(action: dict[str, Any], label: str) -> None:
             )
         require_int(action["targets"], f"{label}: targets", 0, U16_MAX)
     elif kind == "PhaseChanged":
-        if action["phase"] not in PHASES[1:]:
-            raise fail(f"{label}: phase must be one of {PHASES[1:]}")
+        if not is_member(action["phase"], PHASES):
+            raise fail(f"{label}: phase must be one of {PHASES_ORDER}")
     elif kind == "CutSelected":
         require_int(action["cut"], f"{label}: cut", 0, FRAME_MAX)
     elif kind == "DigestLocked":
@@ -203,8 +211,8 @@ def validate_state_values(state: dict[str, Any], label: str) -> None:
     """Reject malformed state values before any projection indexes them."""
     if type(state["active"]) is not bool:
         raise fail(f"{label}: active must be a boolean")
-    if state["phase"] not in PHASES:
-        raise fail(f"{label}: phase must be null or one of {PHASES[1:]}")
+    if state["phase"] is not None and not is_member(state["phase"], PHASES):
+        raise fail(f"{label}: phase must be null or one of {PHASES_ORDER}")
     require_int(
         state["localParticipant"],
         f"{label}: localParticipant",
@@ -429,10 +437,10 @@ def local_digest_map(case: TraceCase, digests: dict[int, int]) -> dict[int, int]
     for row in case.rows:
         action = row["action"]
         kind = action.get("kind")
-        if kind not in {"ReadyCounted", "ReadyProvisional"}:
+        if not is_member(kind, {"ReadyCounted", "ReadyProvisional"}):
             continue
         participant = action.get("participant")
-        if participant not in PARTICIPANTS:
+        if not is_member(participant, PARTICIPANTS):
             continue
         value = action.get("digest")
         if value is None or value not in digests:
@@ -540,11 +548,11 @@ def event_local(event: dict[str, Any]) -> int:
     """
     if event["action"].get("kind") == "AttemptCleared":
         session = event.get("session")
-        if type(session) is not int or session not in PARTICIPANTS:
+        if type(session) is not int or not is_member(session, PARTICIPANTS):
             raise fail("AttemptCleared row must carry its producing session")
         return session
     local = event["state"]["localParticipant"]
-    if type(local) is not int or local not in PARTICIPANTS:
+    if type(local) is not int or not is_member(local, PARTICIPANTS):
         raise fail("event state must carry a valid local participant")
     return local
 

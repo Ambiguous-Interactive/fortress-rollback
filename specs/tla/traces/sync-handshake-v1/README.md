@@ -35,6 +35,21 @@ reject the derived trace specifically because `EventuallyTraceConsumed` cannot a
 impossible update. Parse failures, tool failures, timeouts, different properties, or unexpected exit
 codes fail the check.
 
+## Fail-closed input validation
+
+Parsed NDJSON can put an array or object where the schema expects a scalar. Set and dict membership
+hash the value first, so a raw `value in SOME_SET` raises `TypeError` out of the wrapper instead of
+the single `error:` line this contract promises. Tuple membership hides the same defect because it
+compares without hashing, so promoting a tuple constant to a set must not reopen it.
+
+Every schema membership in this wrapper, the coordinated-drop sibling, and
+`scripts/verification/model-impact.py` goes through
+`scripts/verification/json_contract.py:is_member`, which rejects unhashable JSON values before the
+membership test. `scripts/tests/test_verification_membership_guards.py` enforces the rule by walking
+the AST of each verifier and reporting `path:line` for a raw membership over a set, frozenset, or
+dict. Tuple membership stays allowed. Keep schema containers at module scope so the check resolves
+them.
+
 ## Runtime-to-spec refinement boundary
 
 The opt-in protocol recorder and two-peer SimNet driver now supply and normalize the runtime

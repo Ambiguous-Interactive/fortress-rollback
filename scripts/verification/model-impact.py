@@ -29,6 +29,13 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Shared guard so a parsed array/object fails closed before set or dict
+# membership hashes it. scripts/tests/test_verification_membership_guards.py
+# rejects a raw membership over a module-level set or dict.
+from json_contract import is_member  # noqa: E402
+
 try:
     import tomllib  # type: ignore[import-not-found]
 except ImportError:  # pragma: no cover - Python < 3.11
@@ -298,7 +305,7 @@ def _rust_files(root: Path) -> list[Path]:
     if listing:
         for item in listing.split("\0"):
             parts = Path(item).parts
-            if item.endswith(".rs") and parts and parts[0] in {"src", "tests"}:
+            if item.endswith(".rs") and parts and is_member(parts[0], {"src", "tests"}):
                 files.append(root / item)
     else:
         for base_name in ("src", "tests"):
@@ -308,7 +315,7 @@ def _rust_files(root: Path) -> list[Path]:
             for path in base.rglob("*.rs"):
                 parts = path.relative_to(root).parts
                 if any(
-                    part.startswith("target") or part in {".git", "node_modules"}
+                    part.startswith("target") or is_member(part, {".git", "node_modules"})
                     for part in parts
                 ):
                     continue
@@ -333,7 +340,7 @@ def _rust_raw_string_span(text: str, start: int) -> tuple[int, int] | None:
     """Return the span of a raw Rust string literal starting at *start*."""
     if start > 0 and (text[start - 1].isalnum() or text[start - 1] == "_"):
         return None
-    index = start + 1 if text[start] in {"b", "c"} else start
+    index = start + 1 if is_member(text[start], {"b", "c"}) else start
     if index >= len(text) or text[index] != "r":
         return None
     index += 1
@@ -393,7 +400,7 @@ def _sanitize(
     literal's original text is appended in source order so callers can compare
     constants independently of their position.
     """
-    if language not in {"rust", "tla"}:
+    if not is_member(language, {"rust", "tla"}):
         raise ValueError(f"unsupported language: {language}")
     out = list(text)
     length = len(text)
@@ -614,7 +621,7 @@ def _has_attribute(
             return False
         tail = segment[segment.rfind("]") + 1 :]
         if any(
-            word not in FUNCTION_MODIFIERS
+            not is_member(word, FUNCTION_MODIFIERS)
             for word in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", tail)
         ):
             # The closing bracket was followed by another item on the same
@@ -646,7 +653,7 @@ def _package_binary_name(root: Path) -> str:
     colliding with the library root.
     """
     key = str(root.resolve())
-    if key not in _PACKAGE_NAME_CACHE:
+    if not is_member(key, _PACKAGE_NAME_CACHE):
         name: str | None = None
         package = _manifest_table(root).get("package")
         if isinstance(package, dict):
@@ -673,7 +680,7 @@ def _binary_targets(root: Path) -> dict[str, str]:
     ``src/bin/``, so the file stem is not authoritative when an entry matches.
     """
     key = str(root.resolve())
-    if key not in _BINARY_TARGET_CACHE:
+    if not is_member(key, _BINARY_TARGET_CACHE):
         targets: dict[str, str] = {}
         bins = _manifest_table(root).get("bin", [])
         if isinstance(bins, list):
@@ -697,7 +704,7 @@ def _module_tail(parts: list[str]) -> tuple[str, ...]:
     if not parts:
         return ()
     stem = Path(parts[-1]).stem
-    if stem in {"lib", "main", "mod"}:
+    if is_member(stem, {"lib", "main", "mod"}):
         return tuple(parts[:-1])
     return tuple(parts[:-1] + [stem])
 
@@ -714,7 +721,7 @@ def _module_path(path: Path, root: Path) -> tuple[str, ...]:
         parts = list(path.relative_to(root).parts)
     except ValueError:
         return ()
-    if not parts or parts[0] not in {"src", "tests"}:
+    if not parts or not is_member(parts[0], {"src", "tests"}):
         return ()
     kind, rest = parts[0], parts[1:]
     if not rest:
@@ -753,9 +760,9 @@ def _token_tree_end(words: list[re.Match[str]], opener: int) -> int:
     stack: list[str] = []
     for position in range(opener, len(words)):
         part = words[position].group(0)
-        if part in DELIMITER_CLOSE:
+        if is_member(part, DELIMITER_CLOSE):
             stack.append(DELIMITER_CLOSE[part])
-        elif part in {")", "]", "}"}:
+        elif is_member(part, {")", "]", "}"}):
             if stack and stack[-1] == part:
                 stack.pop()
                 if not stack:
@@ -797,14 +804,14 @@ def _function_entries(
             index + 2 < len(words)
             and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", word)
             and words[index + 1].group(0) == "!"
-            and words[index + 2].group(0) in DELIMITER_CLOSE
+            and is_member(words[index + 2].group(0), DELIMITER_CLOSE)
         ):
             index = _token_tree_end(words, index + 2) + 1
             continue
         if word == "mod" and index + 2 < len(words):
             name_word = words[index + 1].group(0)
             opener = words[index + 2].group(0)
-            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name_word) and opener in {"{", ";"}:
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name_word) and is_member(opener, {"{", ";"}):
                 if opener == "{":
                     modules.append((name_word, depth))
                     depth += 1
@@ -819,7 +826,7 @@ def _function_entries(
         elif word == "fn" and index + 2 < len(words):
             name = words[index + 1].group(0)
             following = words[index + 2].group(0)
-            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) and following in {"(", "<"}:
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) and is_member(following, {"(", "<"}):
                 position = words[index].start()
                 line += structure.count("\n", cursor, position)
                 newline = structure.rfind("\n", cursor, position)
@@ -927,7 +934,7 @@ def _covers(check: str, stem: str) -> bool:
     other spec must match its registered check exactly. A prefix match would
     let a variant companion satisfy an unregistered base spec.
     """
-    return check in {stem, f"{stem}Contract"}
+    return is_member(check, {stem, f"{stem}Contract"})
 
 
 def tla_checks(component: Component) -> tuple[str, ...]:
@@ -1018,9 +1025,9 @@ def check_manifest(manifest: Manifest, root: Path, today: dt.date | None = None)
         if cid in seen:
             errors.append(f"{cid}: duplicate component id")
         seen.add(cid)
-        if component.status not in STATUSES:
+        if not is_member(component.status, STATUSES):
             errors.append(f"{cid}: status '{component.status}' is not one of {sorted(STATUSES)}")
-        if component.status in {"modeled", "bounded"} and not (
+        if is_member(component.status, {"modeled", "bounded"}) and not (
             component.specs or component.kani or component.z3 or component.tests
         ):
             errors.append(f"{cid}: status '{component.status}' requires a mapped verification artifact")
@@ -1091,7 +1098,7 @@ def check_manifest(manifest: Manifest, root: Path, today: dt.date | None = None)
             errors.append(f"waiver: unknown component '{waiver.component}'")
         if waiver.expires < today:
             errors.append(f"waiver for '{waiver.component}' expired on {waiver.expires}")
-        if waiver.approver.lower() in {"todo", "tbd", "implementer"}:
+        if is_member(waiver.approver.lower(), {"todo", "tbd", "implementer"}):
             errors.append(f"waiver for '{waiver.component}' needs a named approver")
     errors.extend(_render_errors(manifest, root))
     return Report(errors, warnings)
@@ -1245,7 +1252,7 @@ def _git_prefix(root: Path) -> str:
     prefix once lets the impact query normalize both to the manifest's root.
     """
     key = str(root.resolve())
-    if key not in _PREFIX_CACHE:
+    if not is_member(key, _PREFIX_CACHE):
         _PREFIX_CACHE[key] = _git(root, "rev-parse", "--show-prefix").strip()
     return _PREFIX_CACHE[key]
 
