@@ -13,8 +13,8 @@ Only workflows with a ``schedule:`` trigger are evaluated. The latest run on
 ``--branch`` decides the verdict, whatever its trigger. Only ``success``,
 ``skipped``, and ``neutral`` are accepted; every other conclusion, a disabled or
 missing workflow, and a branch with no runs are not green. Pending runs fail too
-because the lane has no green evidence yet. ``--fixture`` replays an API
-payload; ``--list-workflows`` skips the network.
+because the lane has no green evidence yet. ``--fixture`` replays a
+``{workflows, runs}`` document; ``--list-workflows`` skips the network.
 """
 
 from __future__ import annotations
@@ -178,6 +178,13 @@ def _trigger_names(payload: Mapping[Any, Any], display_path: str) -> frozenset[s
     )
 
 
+def _yaml_error_line(error: yaml.YAMLError) -> int:
+    """Return the 1-based line of a YAML parse error, or 0 when unknown."""
+    mark = getattr(error, "problem_mark", None)
+    line = getattr(mark, "line", None)
+    return line + 1 if isinstance(line, int) and line >= 0 else 0
+
+
 def discover_scheduled_workflows(root: Path) -> list[ScheduledWorkflow]:
     """Return every workflow under root that declares a schedule trigger."""
     workflows_dir = root / ".github" / "workflows"
@@ -196,7 +203,9 @@ def discover_scheduled_workflows(root: Path) -> list[ScheduledWorkflow]:
         try:
             payload = yaml.safe_load(text)
         except yaml.YAMLError as error:
-            raise TriageError(f"{display_path}:0: invalid YAML: {error}") from error
+            raise TriageError(
+                f"{display_path}:{_yaml_error_line(error)}: invalid YAML: {error}"
+            ) from error
         if payload is None:
             continue
         document = _mapping(payload, display_path)
@@ -245,7 +254,9 @@ def load_fixture(path: Path) -> Fixture:
     try:
         payload = json.loads(text)
     except json.JSONDecodeError as error:
-        raise TriageError(f"{display_path}:0: invalid JSON: {error}") from error
+        raise TriageError(
+            f"{display_path}:{error.lineno}: invalid JSON: {error}"
+        ) from error
     document = _mapping(payload, display_path)
     raw_workflows = document.get("workflows")
     if not isinstance(raw_workflows, list):
@@ -603,7 +614,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--fixture",
         type=Path,
-        help="recorded API payload to replay instead of contacting GitHub",
+        help="recorded {workflows, runs} fixture to replay instead of contacting GitHub",
     )
     parser.add_argument(
         "--api-url",

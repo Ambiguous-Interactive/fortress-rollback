@@ -155,14 +155,7 @@ def test_accepted_conclusions_pass(tmp_path: Path) -> None:
 
 
 def test_non_green_conclusions_fail_closed(tmp_path: Path) -> None:
-    conclusions = [
-        "failure",
-        "cancelled",
-        "timed_out",
-        "startup_failure",
-        "action_required",
-        "stale",
-    ]
+    conclusions = ["failure", "cancelled", "timed_out", "startup_failure", "action_required", "stale"]
     paths = [
         _write_workflow(tmp_path, f"lane-{index}.yml", schedule=True, name=f"Lane {index}")
         for index in range(len(conclusions))
@@ -307,12 +300,7 @@ def test_api_url_requires_https_except_for_loopback_test_endpoints() -> None:
     assert module.validate_api_url("https://api.github.com/") == "https://api.github.com"
     for allowed in ("http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080"):
         assert module.validate_api_url(allowed) == allowed
-    for rejected in (
-        "http://api.github.com",
-        "http://[::1",
-        "file:///etc/passwd",
-        "https://",
-    ):
+    for rejected in ("http://api.github.com", "http://[::1", "file:///etc/passwd", "https://"):
         with pytest.raises(module.TriageError):
             module.validate_api_url(rejected)
 
