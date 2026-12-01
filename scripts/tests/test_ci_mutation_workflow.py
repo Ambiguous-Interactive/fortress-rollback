@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -84,9 +85,110 @@ def test_workflow_uses_exact_head_diff_and_bounded_dynamic_shards() -> None:
     assert "git diff --binary --unified=0" in text
     assert "--in-diff mutation-scope.diff" in text
     assert "(expected_mutants + 49) / 50" in text
-    assert 'shard_count" -gt 96' in text
+    assert "max_shards=192" in text
+    assert 'shard_count" -gt "$max_shards"' in text
     assert "[range(0; $count)]" in text
     assert "max-parallel: 16" in text
+
+
+def plan_step_script() -> str:
+    """Extract the executable body of the full-corpus planning step."""
+    step = named_step(workflow_text(), "Plan exact mutation corpus")
+    match = re.search(r"(?m)^        run: \|\n", step)
+    assert match is not None
+    lines: list[str] = []
+    for line in step[match.end() :].splitlines():
+        if line.strip() and not line.startswith("          "):
+            break
+        lines.append(line)
+    return textwrap.dedent("\n".join(lines))
+
+
+def run_full_sweep_plan(
+    tmp_path: Path, mutant_count: int
+) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
+    """Run the real planning script against a synthetic full corpus."""
+    fake_cargo = tmp_path / "cargo"
+    fake_cargo.write_text(
+        """#!/usr/bin/env bash
+set -euo pipefail
+python3 - "$FAKE_MUTANT_COUNT" <<'PY'
+import json
+import sys
+
+print(json.dumps([{} for _ in range(int(sys.argv[1]))]))
+PY
+""",
+        encoding="utf-8",
+    )
+    fake_cargo.chmod(0o755)
+    output = tmp_path / "github-output.txt"
+    summary = tmp_path / "github-summary.txt"
+    env = os.environ.copy()
+    env.update(
+        {
+            "PATH": f"{tmp_path}{os.pathsep}{env['PATH']}",
+            "EVENT_NAME": "schedule",
+            "TEST_TIMEOUT_SECONDS": "180",
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(summary),
+            "FAKE_MUTANT_COUNT": str(mutant_count),
+        }
+    )
+    result = subprocess.run(
+        ["bash", "-c", plan_step_script()],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    outputs: dict[str, str] = {}
+    if output.exists():
+        for line in output.read_text(encoding="utf-8").splitlines():
+            key, _, value = line.partition("=")
+            outputs[key] = value
+    return result, outputs
+
+
+def documented_shard_ceiling() -> int:
+    match = re.search(r"(?m)^          max_shards=(\d+)$", workflow_text())
+    assert match is not None
+    return int(match.group(1))
+
+
+def test_full_sweep_plan_admits_the_current_full_corpus(tmp_path: Path) -> None:
+    """The December 2026 scheduled corpus (5,823 mutants) must plan 117 shards."""
+    result, outputs = run_full_sweep_plan(tmp_path, 5_823)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert outputs["expected-mutants"] == "5823"
+    assert outputs["scope"] == "full"
+    assert outputs["shard-count"] == "117"
+    assert json.loads(outputs["shard-indexes"]) == list(range(117))
+
+
+def test_full_sweep_plan_accepts_the_documented_ceiling(tmp_path: Path) -> None:
+    ceiling = documented_shard_ceiling()
+
+    result, outputs = run_full_sweep_plan(tmp_path, ceiling * 50)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert outputs["shard-count"] == str(ceiling)
+    assert json.loads(outputs["shard-indexes"]) == list(range(ceiling))
+
+
+def test_full_sweep_plan_fails_closed_above_the_documented_ceiling(
+    tmp_path: Path,
+) -> None:
+    ceiling = documented_shard_ceiling()
+
+    result, outputs = run_full_sweep_plan(tmp_path, ceiling * 50 + 1)
+
+    assert result.returncode != 0
+    assert "shard-count" not in outputs
+    assert f"maximum is {ceiling}" in result.stdout + result.stderr
 
 
 def test_runtime_flags_are_reproducible_and_list_only_json() -> None:
