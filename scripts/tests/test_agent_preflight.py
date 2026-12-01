@@ -92,6 +92,11 @@ CHECK_TRIGGER_CASES: list[tuple[str, str]] = [
     ("network-timing-invariants", "src/network/protocol/mod.rs"),
     ("network-timing-invariants", "tests/network/multi_process.rs"),
     ("tomllib-fallback", "scripts/hooks/check-toml.py"),
+    ("ruff", "scripts/hooks/check-toml.py"),
+    ("ruff", ".github/actions/example/script.py"),
+    ("ruff", "ruff.toml"),
+    ("ruff", "pyproject.toml"),
+    ("ruff", ".ruff.toml"),
     ("typos", "src/lib.rs"),
     ("typos", "README.md"),
 ]
@@ -132,15 +137,63 @@ def test_plan_checks_docs_markdown_triggers_sync_vale_wiki_and_link() -> None:
     ]
 
 
-def test_plan_checks_python_file_triggers_tomllib_and_typos_only() -> None:
-    """A standalone .py change triggers the tomllib-fallback and spell checks.
+def test_plan_checks_python_file_triggers_python_gates() -> None:
+    """A standalone .py change triggers the Python-relevant gates.
 
     `.py` is deliberately NOT a sync-version surface extension, so neither
-    sync-version-check nor the Rust/docs checks fire -- this isolates the two
-    Python-relevant gates.
+    sync-version-check nor the Rust/docs checks fire -- this isolates the
+    Python gates: the tomllib fallback scanner, the blocking CI Ruff gate, and
+    the spell check.
     """
     checks = plan_checks({"scripts/hooks/check-toml.py"})
-    assert _ids(checks) == ["tomllib-fallback", "typos"]
+    assert _ids(checks) == ["tomllib-fallback", "ruff", "typos"]
+
+
+def test_plan_checks_runs_ci_ruff_gate_for_python_files() -> None:
+    checks = plan_checks({"scripts/hooks/check-toml.py"})
+    ruff_check = next(check for check in checks if check.check_id == "ruff")
+
+    assert ruff_check.command == [PYTHON_EXECUTABLE, "scripts/hooks/agent-ruff.py"]
+    # Findings need a human decision (fix the call or add a scoped suppression),
+    # so there is no safe blind auto-fix.
+    assert ruff_check.fix_command is None
+    assert "S603" in (ruff_check.fix_hint or "")
+
+
+@pytest.mark.parametrize("config_file", ["ruff.toml", "pyproject.toml", ".ruff.toml"])
+def test_plan_checks_runs_ruff_when_config_changes(config_file: str) -> None:
+    assert "ruff" in _ids(plan_checks({config_file}))
+
+
+@pytest.mark.parametrize(
+    "changed_file", ["README.md", "docs/index.md", "src/lib.rs", "Cargo.toml"]
+)
+def test_plan_checks_skips_ruff_for_non_python_changes(changed_file: str) -> None:
+    assert "ruff" not in _ids(plan_checks({changed_file}))
+
+
+def test_ruff_cache_covers_checked_trees_and_config() -> None:
+    """Ruff reads both linted trees, its config, and the gitignore exclusion set."""
+    paths = agent_preflight._check_input_paths(
+        "ruff",
+        [
+            "scripts/hooks/check-toml.py",
+            "scripts/tests/test_agent_ruff.py",
+            ".github/actions/example/script.py",
+            "ruff.toml",
+            ".gitignore",
+            "src/lib.rs",
+            "docs/index.md",
+        ],
+    )
+
+    assert "scripts/hooks/check-toml.py" in paths
+    assert "scripts/tests/test_agent_ruff.py" in paths
+    assert ".github/actions/example/script.py" in paths
+    assert "ruff.toml" in paths
+    assert ".gitignore" in paths
+    assert "src/lib.rs" not in paths
+    assert "docs/index.md" not in paths
 
 
 def test_plan_checks_runs_agent_skill_checks_for_skill_markdown() -> None:
@@ -294,7 +347,7 @@ def test_plan_checks_does_not_pass_deleted_python_paths_to_scanner() -> None:
     )
 
     assert "tomllib-fallback" not in _ids(checks)
-    assert _ids(checks) == ["typos"]
+    assert _ids(checks) == ["ruff", "typos"]
 
 
 def test_plan_checks_does_not_pass_deleted_rust_paths_to_scanners() -> None:

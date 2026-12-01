@@ -219,6 +219,14 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
         "CHANGELOG.md",
         ".typos.toml",
     ),
+    "ruff": (
+        "scripts/",
+        ".github/",
+        ".gitignore",
+        ".ruff.toml",
+        "pyproject.toml",
+        "ruff.toml",
+    ),
 }
 
 
@@ -663,6 +671,24 @@ def is_python_file(path: str) -> bool:
     return path.endswith(".py")
 
 
+# The blocking `Python Static Analysis (Ruff)` CI job lints these two trees.
+RUFF_TARGET_PREFIXES = ("scripts/", ".github/")
+# Ruff resolves its rule set from the first of these files it finds.
+RUFF_CONFIG_FILES = {".ruff.toml", "pyproject.toml", "ruff.toml"}
+
+
+def is_ruff_surface_file(path: str) -> bool:
+    """Return True for files that can change the blocking CI Ruff result.
+
+    Ruff lints every Python file under the two configured trees and resolves
+    its rule set from a config file. `.gitignore` is a cache input only: it
+    changes which files Ruff sees, but is not itself linted.
+    """
+    if path in RUFF_CONFIG_FILES:
+        return True
+    return path.endswith(".py") and path.startswith(RUFF_TARGET_PREFIXES)
+
+
 def is_spellcheck_surface_file(path: str) -> bool:
     """Return True for text files whose change should trigger the spell check."""
     return Path(path).suffix in SPELLCHECK_EXTENSIONS
@@ -844,6 +870,7 @@ def plan_checks(
     )
     changelog_changed = any(is_changelog_file(path) for path in changed_files)
     python_files = sorted(path for path in extant_files if is_python_file(path))
+    ruff_changed = any(is_ruff_surface_file(path) for path in changed_files)
     spellcheck_changed = any(
         is_spellcheck_surface_file(path) for path in changed_files
     )
@@ -1363,6 +1390,29 @@ def plan_checks(
                     "scripts/hooks/check-toml.py): try: import tomllib / "
                     "except ImportError: import tomli as tomllib."
                 ),
+            )
+        )
+
+    if run_all or ruff_changed:
+        checks.append(
+            PlannedCheck(
+                check_id="ruff",
+                description=(
+                    "run the blocking CI Ruff gate over scripts/ and .github/ "
+                    "with the pinned Ruff release (mirrors the "
+                    "'Python Static Analysis (Ruff)' job)"
+                ),
+                command=[PYTHON_EXECUTABLE, "scripts/hooks/agent-ruff.py"],
+                fix_hint=(
+                    "Fix the reported finding. For a scoped, intentional "
+                    "exception add `# noqa: <rule>` with a justification "
+                    "comment (for example `# noqa: S603 - fixed executable, no "
+                    "shell`). Do not widen a ruff.toml per-file-ignore to "
+                    "silence a real finding."
+                ),
+                # The correct fix depends on intent (fix the call or suppress
+                # with justification), so there is no safe blind auto-fix.
+                fix_command=None,
             )
         )
 
