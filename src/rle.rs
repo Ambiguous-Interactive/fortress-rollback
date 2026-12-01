@@ -159,28 +159,35 @@ fn single_pass_encode_capacity(input_len: usize) -> usize {
 
 /// Writes the RLE encoding of `slice` into `enc`.
 fn write_encoded(slice: &[u8], enc: &mut Vec<u8>) {
-    let mut cursor = 0;
-    // `slice.get(..)` is used instead of `slice[..]` so the scanner is panic-free
-    // by construction (zero-panic policy / `clippy::indexing_slicing`); the bounds
-    // checks are identical to the previous `cursor < slice.len()` guards.
-    while let Some(&byte) = slice.get(cursor) {
-        let start = cursor;
-        cursor += 1;
+    // Drive the scan with an iterator so termination never depends on mutable
+    // cursor arithmetic: `cursor += 1` mutations (`*=`/`-=`) otherwise spin
+    // forever, which the mutation lane can only report as a timeout.
+    let mut iter = slice.iter().copied().enumerate().peekable();
+    while let Some((start, byte)) = iter.next() {
         if byte == 0 || byte == 255 {
-            while slice.get(cursor) == Some(&byte) {
-                cursor += 1;
-            }
-            write_contiguous(enc, (cursor - start) as u64, byte);
-        } else {
-            while let Some(&b) = slice.get(cursor) {
-                if b == 0 || b == 255 {
+            let mut run_len = 1u64;
+            // Terminate on the iterator, not on a comparison that a mutant can
+            // invert into `None != Some(byte)` (always true at end of input).
+            while let Some(&(_, next)) = iter.peek() {
+                if next != byte {
                     break;
                 }
-                cursor += 1;
+                iter.next();
+                run_len += 1;
             }
-            // start <= cursor <= slice.len() by construction, so this range is
+            write_contiguous(enc, run_len, byte);
+        } else {
+            let mut end = start + 1;
+            while let Some(&(index, next)) = iter.peek() {
+                if next == 0 || next == 255 {
+                    break;
+                }
+                end = index + 1;
+                iter.next();
+            }
+            // `start < end <= slice.len()` by construction, so this range is
             // always valid; `unwrap_or_default()` is an unreachable safety net.
-            write_noncontiguous_slice(enc, slice.get(start..cursor).unwrap_or_default());
+            write_noncontiguous_slice(enc, slice.get(start..end).unwrap_or_default());
         }
     }
 }

@@ -11,8 +11,11 @@ description: "Mutation Testing guidance for Fortress Rollback. Use when Running 
 cargo mutants                           # Run on entire project
 cargo mutants -f src/some_module.rs     # Target specific file
 cargo mutants --list                    # List mutations without running
-cargo mutants -- --all-targets          # Skip doctests (faster)
+cargo mutants --baseline=skip           # Reuse an already-green baseline
 ```
+
+Nextest does not run doctests, so no extra flag is needed to skip them. The
+committed `additional_cargo_test_args` already selects the full oracle.
 
 ## Mutation Outcomes
 
@@ -20,7 +23,7 @@ cargo mutants -- --all-targets          # Skip doctests (faster)
 |---------|---------|--------|
 | **Caught** | Test failed = mutant killed | Good coverage |
 | **Missed** | Tests still pass = mutant survived | Improve tests |
-| **Timeout** | Test hung (usually infinite loop) | Usually acceptable |
+| **Timeout** | Test hung (usually infinite loop) | Not acceptable here: the CI aggregate fails closed. Bound the loop or add a test that observes the degenerate value; a watchdog is not a killing assertion |
 | **Unviable** | Doesn't compile | Inconclusive |
 
 ## Common Mutations Applied
@@ -47,6 +50,13 @@ exclude_re = ["impl Debug", "impl Display"]
 timeout_multiplier = 10.0
 profile = "mutants"
 ```
+
+Keep `--all-targets`. Criterion benches construct fixtures by calling
+production code while nextest discovers targets, and `examples/` contains real
+`#[test]` functions; `--tests` would drop both from the oracle. If a mutation
+makes one of those fixture paths non-terminating, bound the production loop
+instead of shrinking the test set (see
+[`.agents/skills/defensive-programming/SKILL.md`](../defensive-programming/SKILL.md#bounded-allocation)).
 
 Add to `Cargo.toml`:
 
@@ -86,7 +96,9 @@ cargo mutants -j2
 fn known_timeout_function() -> bool { loop_until_condition() }
 ```
 
-Use `#[mutants::skip]` for: infinite loops when mutated, FFI/unsafe code.
+Prefer bounding the loop over `#[mutants::skip]`. Use the annotation only for
+code the ordinary Nextest suite cannot observe (for example `cfg(kani)` proof
+bodies), and state that reason next to the marker.
 
 ## Analyzing Results
 
@@ -159,7 +171,7 @@ steps:
 | Optimization | Impact |
 |-------------|--------|
 | Target specific files (`-f src/module.rs`) | 10-100x |
-| Skip doctests (`-- --all-targets`) | 2-5x |
+| Filter by function (`-F 'name'`) | 5-50x |
 | Use nextest (`test_tool = "nextest"`) | 2-12x |
 | Disable debug symbols (`debug = "none"`) | 20-30% |
 | Faster linker (mold/wild) | 20-50% |
@@ -168,7 +180,7 @@ steps:
 
 | Problem | Solution |
 |---------|----------|
-| Too many timeouts | Add `#[mutants::skip]`, increase `timeout_multiplier` |
+| Too many timeouts | Bound the loops a mutant can stall (bounded retries, iterator-driven scans) or add a test that observes the degenerate value; use `#[mutants::skip]` only for code the suite cannot observe |
 | All tests pass but shouldn't | Strengthen assertions to check exact values |
-| Takes too long | Target specific files, skip doctests, shard |
+| Takes too long | Target specific files, filter functions, shard |
 | Out of memory | Reduce parallelism (`-j1`), use `--in-place` |

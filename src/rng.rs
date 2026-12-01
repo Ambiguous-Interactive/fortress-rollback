@@ -123,6 +123,17 @@ impl SeedableRng for Pcg32 {
     }
 }
 
+/// Maximum rejection-sampling attempts before falling back to the final sample.
+///
+/// Rejection sampling is unbiased but only terminates on a sample at or above
+/// the threshold. A degenerate RNG that always returns a rejected value (a test
+/// double, or a future wrapper bug) would otherwise spin forever, so each
+/// sampler below is bounded and maps its last sample with modulo after the
+/// bound. For any span that needs more than one attempt, reaching the fallback
+/// requires at least 32 consecutive rejections (probability below 2^-32 for
+/// ordinary spans), so the observable distribution is unchanged in practice.
+const MAX_REJECTION_ATTEMPTS: u32 = 32;
+
 /// Trait for random number generation.
 ///
 /// Provides methods for generating random values of various types.
@@ -155,14 +166,16 @@ pub trait Rng {
         }
         let span = range.end - range.start;
 
-        // Use rejection sampling to avoid bias
+        // Use rejection sampling to avoid bias, bounded so a degenerate RNG
+        // cannot stall the caller. See [`MAX_REJECTION_ATTEMPTS`].
         let threshold = span.wrapping_neg() % span;
-        loop {
+        for _ in 0..MAX_REJECTION_ATTEMPTS {
             let random_value = self.next_u32();
             if random_value >= threshold {
                 return range.start + random_value % span;
             }
         }
+        range.start + self.next_u32() % span
     }
 
     /// Generates a random `usize` value in the given range `[low, high)`.
@@ -183,24 +196,27 @@ pub trait Rng {
         let span = range.end - range.start;
 
         if span <= u32::MAX as usize {
-            // Use 32-bit arithmetic for smaller ranges
+            // Use 32-bit arithmetic for smaller ranges, bounded so a degenerate
+            // RNG cannot stall the caller. See [`MAX_REJECTION_ATTEMPTS`].
             let threshold = (span as u32).wrapping_neg() % (span as u32);
-            loop {
+            for _ in 0..MAX_REJECTION_ATTEMPTS {
                 let random_value = self.next_u32();
                 if random_value >= threshold {
                     return range.start + (random_value % span as u32) as usize;
                 }
             }
+            range.start + (self.next_u32() % span as u32) as usize
         } else {
-            // Use 64-bit arithmetic for larger ranges
+            // Use 64-bit arithmetic for larger ranges, with the same bound.
             let span64 = span as u64;
             let threshold = span64.wrapping_neg() % span64;
-            loop {
+            for _ in 0..MAX_REJECTION_ATTEMPTS {
                 let random_value = self.next_u64();
                 if random_value >= threshold {
                     return range.start + (random_value % span64) as usize;
                 }
             }
+            range.start + (self.next_u64() % span64) as usize
         }
     }
 
@@ -231,14 +247,16 @@ pub trait Rng {
             return self.next_u64() as i64;
         }
 
-        // Use rejection sampling for unbiased results
+        // Use rejection sampling for unbiased results, bounded so a degenerate
+        // RNG cannot stall the caller. See [`MAX_REJECTION_ATTEMPTS`].
         let threshold = span.wrapping_neg() % span;
-        loop {
+        for _ in 0..MAX_REJECTION_ATTEMPTS {
             let random_value = self.next_u64();
             if random_value >= threshold {
                 return start.wrapping_add((random_value % span) as i64);
             }
         }
+        start.wrapping_add((self.next_u64() % span) as i64)
     }
 
     /// Generates a random boolean with the given probability of being `true`.
@@ -881,6 +899,53 @@ mod tests {
         for _ in 0..100 {
             let val = rng.gen_range(42..43);
             assert_eq!(val, 42);
+        }
+    }
+
+    /// A degenerate RNG that always returns a rejected sample must not stall
+    /// the samplers: each call consumes exactly the bounded attempt count plus
+    /// one fallback sample and stays in range.
+    #[test]
+    fn range_samplers_are_bounded_for_a_constant_zero_rng() {
+        struct ConstantZeroRng {
+            consumed: usize,
+        }
+
+        impl Rng for ConstantZeroRng {
+            fn next_u32(&mut self) -> u32 {
+                self.consumed += 1;
+                0
+            }
+
+            fn next_u64(&mut self) -> u64 {
+                self.consumed += 1;
+                0
+            }
+        }
+
+        let bounded = MAX_REJECTION_ATTEMPTS as usize + 1;
+        let mut rng = ConstantZeroRng { consumed: 0 };
+
+        assert_eq!(rng.gen_range(10..20), 10);
+        assert_eq!(rng.consumed, bounded);
+
+        rng.consumed = 0;
+        assert_eq!(rng.gen_range_usize(10..20), 10);
+        assert_eq!(rng.consumed, bounded);
+
+        rng.consumed = 0;
+        assert_eq!(rng.gen_range_i64_inclusive(-5..=5), -5);
+        assert_eq!(rng.consumed, bounded);
+
+        #[cfg(target_pointer_width = "64")]
+        {
+            // A span wider than `u32::MAX` takes the 64-bit branch, which draws
+            // `u64` samples.
+            let large_start = (u32::MAX as usize) + 10;
+            let large_end = large_start + (u32::MAX as usize) + 2;
+            rng.consumed = 0;
+            assert_eq!(rng.gen_range_usize(large_start..large_end), large_start);
+            assert_eq!(rng.consumed, bounded);
         }
     }
 

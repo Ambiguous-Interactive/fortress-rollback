@@ -15,8 +15,11 @@
 # Nextest exits immediately on first test failure, reducing mutation test time
 test_tool = "nextest"
 
-# Additional cargo test arguments
-# Run all test targets (lib, integration tests, doc tests)
+# Additional cargo test arguments.
+# Run every test target: library unit tests, integration tests, benches, and
+# examples. Nextest does not run doctests. Bench/example setup assertions are
+# part of the mutation oracle, so do not narrow this to `--tests`; see the
+# mutation-testing skill for the bounded-loop requirement instead.
 additional_cargo_test_args = ["--all-targets"]
 
 # ============================================================================
