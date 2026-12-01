@@ -77,7 +77,10 @@ def resolve_ruff(
     finder = shutil.which if which is None else which
     override = environment.get("RUFF")
     if override:
-        candidate = Path(override)
+        # `Path()` would drop a leading `./`, and the version probe plus the
+        # lint run would then resolve `ruff` through PATH instead of executing
+        # the file that was validated. Pin the override to an absolute path.
+        candidate = Path(os.path.abspath(override))
         # An explicit override that does not exist must not silently fall
         # through to a different binary; report it as unavailable instead.
         return candidate if candidate.is_file() else None

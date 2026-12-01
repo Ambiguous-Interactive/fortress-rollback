@@ -101,6 +101,7 @@ CHECK_TRIGGER_CASES: list[tuple[str, str]] = [
     ("ruff", "pyproject.toml"),
     ("ruff", ".ruff.toml"),
     ("ruff", ".gitignore"),
+    ("ruff", "scripts/package/.gitignore"),
     ("typos", "src/lib.rs"),
     ("typos", "README.md"),
 ]
@@ -178,6 +179,8 @@ def test_plan_checks_runs_ruff_when_config_changes(config_file: str) -> None:
         "Cargo.toml",
         # A nested config outside the linted trees cannot change their result.
         "fuzz/pyproject.toml",
+        # A nested gitignore outside the linted trees cannot change their result.
+        "fuzz/.gitignore",
     ],
 )
 def test_plan_checks_skips_ruff_for_non_python_changes(changed_file: str) -> None:
@@ -192,6 +195,7 @@ def test_ruff_cache_covers_checked_trees_and_config() -> None:
             "scripts/hooks/check-toml.py",
             "scripts/tests/test_agent_ruff.py",
             "scripts/package/ruff.toml",
+            "scripts/package/.gitignore",
             ".github/actions/example/script.py",
             "ruff.toml",
             ".gitignore",
@@ -203,11 +207,48 @@ def test_ruff_cache_covers_checked_trees_and_config() -> None:
     assert "scripts/hooks/check-toml.py" in paths
     assert "scripts/tests/test_agent_ruff.py" in paths
     assert "scripts/package/ruff.toml" in paths
+    assert "scripts/package/.gitignore" in paths
     assert ".github/actions/example/script.py" in paths
     assert "ruff.toml" in paths
     assert ".gitignore" in paths
     assert "src/lib.rs" not in paths
     assert "docs/index.md" not in paths
+
+
+def test_execute_checks_never_reuses_a_cached_ruff_pass(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A cached `ruff` pass would hide a removed or downgraded local binary."""
+    source = tmp_path / "scripts" / "example.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("value = 1\n", encoding="utf-8")
+    check = PlannedCheck(
+        check_id="ruff",
+        description="ci ruff gate",
+        command=["tool", "check"],
+    )
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(_repo_root: Path, command: list[str]) -> tuple[int, str]:
+        calls.append(tuple(command))
+        return 0, ""
+
+    monkeypatch.setattr(agent_preflight, "run_check_command_captured", fake_run)
+    cache_dir = tmp_path / "cache"
+    for _ in range(2):
+        assert (
+            execute_checks(
+                tmp_path,
+                [check],
+                auto_fix=False,
+                cache_dir=cache_dir,
+                paths=["scripts/example.py"],
+            )
+            == 0
+        )
+
+    assert calls == [("tool", "check"), ("tool", "check")]
 
 
 def test_plan_checks_runs_agent_skill_checks_for_skill_markdown() -> None:

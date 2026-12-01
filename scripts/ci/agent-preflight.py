@@ -236,6 +236,13 @@ CACHE_WALK_PREFIXES: dict[str, tuple[str, ...]] = {
     "wiki-sync": ("docs/", "wiki/"),
 }
 
+# Checks whose result also depends on external tool state that the
+# content-addressed key cannot see. A cached pass would keep reporting green
+# after the pinned binary was removed or replaced, so these always execute.
+# `ruff` is the first such check: the wrapper's fail-closed version gate must
+# run every time, or a downgraded local Ruff could pass preflight and fail CI.
+NON_CACHEABLE_CHECKS = frozenset({"ruff"})
+
 
 @dataclass(frozen=True)
 class PlannedCheck:
@@ -692,7 +699,11 @@ def is_ruff_surface_file(path: str) -> bool:
     nested config only affects its own subtree, so nested configs count only
     under the linted trees.
     """
-    if path == ".gitignore":
+    if path == ".gitignore" or (
+        Path(path).name == ".gitignore" and path.startswith(RUFF_TARGET_PREFIXES)
+    ):
+        # Ruff respects gitignore at every level, so un-ignoring a file in a
+        # nested `.gitignore` can make it lint-visible too.
         return True
     name = Path(path).name
     if name in RUFF_CONFIG_NAMES:
@@ -1686,6 +1697,12 @@ def _revalidation_candidates(
     current_paths = cache_input_paths(repo_root, paths)
     stale: list[tuple[PlannedCheck, str | None]] = []
     for check in checks:
+        if check.check_id in NON_CACHEABLE_CHECKS:
+            # No key exists to compare; re-run only when this check has not
+            # validated against the tree the final fix produced.
+            if states[check.check_id].validated_after_fix_attempt != fix_attempts:
+                stale.append((check, None))
+            continue
         key = check_cache_key(repo_root, check, current_paths)
         if states[check.check_id].key != key:
             stale.append((check, key))
@@ -1705,7 +1722,9 @@ def execute_checks(
     """Execute planned checks concurrently while preserving planned order.
 
     Successful results are content-addressed in ``cache_dir`` and reused when
-    the check command and its input tree are byte-identical. Auto-fix is applied
+    the check command and its input tree are byte-identical. Checks listed in
+    ``NON_CACHEABLE_CHECKS`` always run because their result also depends on
+    external tool state the key cannot see. Auto-fix is applied
     only to failing checks and is re-run sequentially. A successful fix rewrites
     files other checks read, so checks whose content key changed are re-evaluated
     against the fixed tree before the single final report; unchanged checks keep
@@ -1719,7 +1738,7 @@ def execute_checks(
     for check in checks:
         key: str | None = None
         cached: CheckResult | None = None
-        if cache_dir is not None:
+        if cache_dir is not None and check.check_id not in NON_CACHEABLE_CHECKS:
             key = check_cache_key(repo_root, check, input_paths)
             cached = load_cached_result(cache_dir, key, check)
         if cached is None:

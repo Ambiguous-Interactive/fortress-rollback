@@ -171,6 +171,22 @@ def test_resolve_ruff_ignores_missing_env_override(tmp_path: Path) -> None:
     assert resolved is None
 
 
+def test_resolve_ruff_makes_a_relative_override_absolute(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A relative override must execute the file that was validated, not PATH."""
+    binary = tmp_path / "ruff"
+    binary.write_text("", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    resolved = resolve_ruff(
+        tmp_path, environ={"RUFF": "./ruff"}, which=lambda _name: None
+    )
+
+    assert resolved == binary
+    assert resolved.is_absolute()
+
+
 def test_resolve_ruff_falls_back_to_repository_venv(tmp_path: Path) -> None:
     binary = tmp_path / ".venv" / "bin" / "ruff"
     binary.parent.mkdir(parents=True)
