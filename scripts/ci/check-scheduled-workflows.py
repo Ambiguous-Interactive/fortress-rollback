@@ -10,18 +10,11 @@ hand. Run this helper during session-start triage:
         python3 scripts/ci/check-scheduled-workflows.py
 
 Only workflows with a ``schedule:`` trigger are evaluated. The latest run on
-``--branch`` decides the verdict, whatever its trigger; the ``event`` column
-distinguishes a scheduled run from a manual verification. ``success``,
-``skipped``, and ``neutral`` are accepted. Every other terminal conclusion
-(``failure``, ``cancelled``, ``timed_out``, ``startup_failure``,
-``action_required``, ``stale``, or a missing conclusion), a disabled workflow, a
-missing remote registration, and a branch with no runs are not green. Queued and
-in-progress runs are reported as pending and also fail, because the lane has no
-green evidence yet.
-
-``--fixture`` replays a recorded API payload for offline triage and tests. The
-``--list-workflows`` mode prints the discovered scheduled workflows without
-contacting GitHub.
+``--branch`` decides the verdict, whatever its trigger. Only ``success``,
+``skipped``, and ``neutral`` are accepted; every other conclusion, a disabled or
+missing workflow, and a branch with no runs are not green. Pending runs fail too
+because the lane has no green evidence yet. ``--fixture`` replays an API
+payload; ``--list-workflows`` skips the network.
 """
 
 from __future__ import annotations
@@ -49,9 +42,7 @@ except ModuleNotFoundError as error:  # pragma: no cover - environment guard
     ) from error
 
 ACCEPTED_CONCLUSIONS = frozenset({"success", "skipped", "neutral"})
-PENDING_STATUSES = frozenset(
-    {"queued", "in_progress", "waiting", "requested", "pending"}
-)
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 DEFAULT_API_URL = "https://api.github.com"
 DEFAULT_BRANCH = "main"
 HTTP_TIMEOUT_SECONDS = 30
@@ -310,13 +301,21 @@ def default_repo(root: Path) -> str:
 
 
 def validate_api_url(api_url: str) -> str:
-    """Return the API base URL without a trailing slash, or fail closed."""
+    """Return the API base URL without a trailing slash, or fail closed.
+
+    Bearer tokens must never cross an unencrypted connection, so plain HTTP is
+    accepted only for a loopback test endpoint.
+    """
     parsed = urllib.parse.urlsplit(api_url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise TriageError(
-            f"--api-url must be an http(s) URL with a host: {api_url!r}"
-        )
-    return api_url.rstrip("/")
+    host = parsed.hostname
+    if parsed.scheme == "https" and parsed.netloc and host is not None:
+        return api_url.rstrip("/")
+    if parsed.scheme == "http" and host in LOOPBACK_HOSTS:
+        return api_url.rstrip("/")
+    raise TriageError(
+        "--api-url must be an https URL with a host; http is allowed only for "
+        f"a loopback test endpoint: {api_url!r}"
+    )
 
 
 def _http_json(url: str, token: str) -> object:
@@ -420,12 +419,7 @@ def evaluate(
     if run is None:
         return Lane(workflow, remote, run, "failed", f"no runs on {branch}")
     if run.status != "completed":
-        detail = (
-            f"run is {run.status}"
-            if run.status in PENDING_STATUSES
-            else f"run status is {run.status}"
-        )
-        return Lane(workflow, remote, run, "pending", detail)
+        return Lane(workflow, remote, run, "pending", f"run is {run.status}")
     if run.conclusion is None:
         return Lane(
             workflow,

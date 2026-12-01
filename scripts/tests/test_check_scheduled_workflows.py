@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -10,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -95,10 +97,6 @@ def _remote_workflow(
     return {"id": workflow_id, "name": name, "path": path, "state": state}
 
 
-def _json_stdout(result: subprocess.CompletedProcess[str]) -> dict[str, object]:
-    return json.loads(result.stdout)
-
-
 def test_list_workflows_matches_an_independent_yaml_oracle() -> None:
     workflow_dir = REPO_ROOT / ".github" / "workflows"
     expected = []
@@ -112,7 +110,7 @@ def test_list_workflows_matches_an_independent_yaml_oracle() -> None:
     result = _run(["--workflow-root", str(REPO_ROOT), "--list-workflows", "--json"])
 
     assert result.returncode == 0, result.stdout + result.stderr
-    listed = [entry["path"] for entry in _json_stdout(result)["workflows"]]
+    listed = [entry["path"] for entry in json.loads(result.stdout)["workflows"]]
     assert listed == expected
     assert ".github/workflows/ci-pr.yml" not in listed
 
@@ -126,7 +124,7 @@ def test_list_workflows_ignores_workflows_without_a_schedule_trigger(
     result = _run(["--workflow-root", str(tmp_path), "--list-workflows", "--json"])
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert [entry["path"] for entry in _json_stdout(result)["workflows"]] == [
+    assert [entry["path"] for entry in json.loads(result.stdout)["workflows"]] == [
         ".github/workflows/scheduled.yml"
     ]
 
@@ -149,8 +147,8 @@ def test_accepted_conclusions_pass(tmp_path: Path) -> None:
     result = _run(["--workflow-root", str(tmp_path), "--fixture", str(fixture)])
 
     assert result.returncode == 0, result.stdout + result.stderr
-    report = _json_stdout(
-        _run(["--workflow-root", str(tmp_path), "--fixture", str(fixture), "--json"])
+    report = json.loads(
+        _run(["--workflow-root", str(tmp_path), "--fixture", str(fixture), "--json"]).stdout
     )
     assert report["accepted"] is True
     assert report["summary"] == {
@@ -221,8 +219,8 @@ def test_queued_and_in_progress_runs_are_pending_not_green(tmp_path: Path) -> No
     assert result.returncode == 1
     assert "run is queued" in result.stderr
     assert "run is in_progress" in result.stderr
-    report = _json_stdout(
-        _run(["--workflow-root", str(tmp_path), "--fixture", str(fixture), "--json"])
+    report = json.loads(
+        _run(["--workflow-root", str(tmp_path), "--fixture", str(fixture), "--json"]).stdout
     )
     assert report["summary"]["pending"] == 2
     assert report["accepted"] is False
@@ -299,24 +297,35 @@ def test_missing_token_fails_closed_with_an_actionable_remedy(tmp_path: Path) ->
     assert "vscode-github-token.py exec" in result.stderr
 
 
-def test_a_non_http_api_url_fails_closed_before_any_network_access(
-    tmp_path: Path,
-) -> None:
+def test_plain_http_to_a_public_host_fails_closed(tmp_path: Path) -> None:
     _write_workflow(tmp_path, "lane.yml", schedule=True, name="Lane")
 
     result = _run(
-        [
-            "--workflow-root",
-            str(tmp_path),
-            "--api-url",
-            "file:///etc/passwd",
-        ]
+        ["--workflow-root", str(tmp_path), "--api-url", "http://api.github.com"]
     )
 
     assert result.returncode == 1
-    assert "error:" in result.stderr
-    assert "--api-url must be an http(s) URL" in result.stderr
+    assert "--api-url must be an https URL with a host" in result.stderr
     assert "Traceback" not in result.stderr
+
+
+def test_api_url_requires_https_except_for_loopback_test_endpoints() -> None:
+    spec = importlib.util.spec_from_file_location("check_scheduled_workflows", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+
+    assert module.validate_api_url("https://api.github.com/") == "https://api.github.com"
+    for allowed in (
+        "http://127.0.0.1:8080",
+        "http://localhost:8080",
+        "http://[::1]:8080",
+    ):
+        assert module.validate_api_url(allowed) == allowed
+    for rejected in ("http://api.github.com", "file:///etc/passwd", "https://"):
+        with pytest.raises(module.TriageError):
+            module.validate_api_url(rejected)
 
 
 def test_json_report_names_the_workflow_run_and_head(tmp_path: Path) -> None:
