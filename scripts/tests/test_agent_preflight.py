@@ -93,10 +93,14 @@ CHECK_TRIGGER_CASES: list[tuple[str, str]] = [
     ("network-timing-invariants", "tests/network/multi_process.rs"),
     ("tomllib-fallback", "scripts/hooks/check-toml.py"),
     ("ruff", "scripts/hooks/check-toml.py"),
+    ("ruff", "scripts/example.pyi"),
+    ("ruff", "scripts/example.ipynb"),
     ("ruff", ".github/actions/example/script.py"),
+    ("ruff", "scripts/package/ruff.toml"),
     ("ruff", "ruff.toml"),
     ("ruff", "pyproject.toml"),
     ("ruff", ".ruff.toml"),
+    ("ruff", ".gitignore"),
     ("typos", "src/lib.rs"),
     ("typos", "README.md"),
 ]
@@ -166,19 +170,28 @@ def test_plan_checks_runs_ruff_when_config_changes(config_file: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "changed_file", ["README.md", "docs/index.md", "src/lib.rs", "Cargo.toml"]
+    "changed_file",
+    [
+        "README.md",
+        "docs/index.md",
+        "src/lib.rs",
+        "Cargo.toml",
+        # A nested config outside the linted trees cannot change their result.
+        "fuzz/pyproject.toml",
+    ],
 )
 def test_plan_checks_skips_ruff_for_non_python_changes(changed_file: str) -> None:
     assert "ruff" not in _ids(plan_checks({changed_file}))
 
 
 def test_ruff_cache_covers_checked_trees_and_config() -> None:
-    """Ruff reads both linted trees, its config, and the gitignore exclusion set."""
+    """Ruff reads both linted trees (incl. nested configs), configs, and gitignore."""
     paths = agent_preflight._check_input_paths(
         "ruff",
         [
             "scripts/hooks/check-toml.py",
             "scripts/tests/test_agent_ruff.py",
+            "scripts/package/ruff.toml",
             ".github/actions/example/script.py",
             "ruff.toml",
             ".gitignore",
@@ -189,6 +202,7 @@ def test_ruff_cache_covers_checked_trees_and_config() -> None:
 
     assert "scripts/hooks/check-toml.py" in paths
     assert "scripts/tests/test_agent_ruff.py" in paths
+    assert "scripts/package/ruff.toml" in paths
     assert ".github/actions/example/script.py" in paths
     assert "ruff.toml" in paths
     assert ".gitignore" in paths

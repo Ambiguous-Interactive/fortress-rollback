@@ -673,20 +673,33 @@ def is_python_file(path: str) -> bool:
 
 # The blocking `Python Static Analysis (Ruff)` CI job lints these two trees.
 RUFF_TARGET_PREFIXES = ("scripts/", ".github/")
-# Ruff resolves its rule set from the first of these files it finds.
-RUFF_CONFIG_FILES = {".ruff.toml", "pyproject.toml", "ruff.toml"}
+# Ruff's resolved `file_resolver.include`, restricted to the file types it
+# actually parses with preview disabled. Markdown is in the default include
+# list but is only linted in preview (`ruff check` reports "No Python files
+# found"), so it is not a surface here. Verified with `ruff check --show-settings`.
+RUFF_SOURCE_EXTENSIONS = (".py", ".pyi", ".ipynb")
+# Ruff discovers the nearest of these walking up from each linted file.
+RUFF_CONFIG_NAMES = {".ruff.toml", "pyproject.toml", "ruff.toml"}
 
 
 def is_ruff_surface_file(path: str) -> bool:
     """Return True for files that can change the blocking CI Ruff result.
 
-    Ruff lints every Python file under the two configured trees and resolves
-    its rule set from a config file. `.gitignore` is a cache input only: it
-    changes which files Ruff sees, but is not itself linted.
+    Ruff lints `.py`, `.pyi`, and `.ipynb` files under the two configured trees,
+    resolves its rule set from the nearest config file walking up from each
+    linted file, and (by default) respects `.gitignore`, so a gitignore edit can
+    make an existing file lint-visible. A root config applies repo-wide; a
+    nested config only affects its own subtree, so nested configs count only
+    under the linted trees.
     """
-    if path in RUFF_CONFIG_FILES:
+    if path == ".gitignore":
         return True
-    return path.endswith(".py") and path.startswith(RUFF_TARGET_PREFIXES)
+    name = Path(path).name
+    if name in RUFF_CONFIG_NAMES:
+        return "/" not in path or path.startswith(RUFF_TARGET_PREFIXES)
+    return path.endswith(RUFF_SOURCE_EXTENSIONS) and path.startswith(
+        RUFF_TARGET_PREFIXES
+    )
 
 
 def is_spellcheck_surface_file(path: str) -> bool:
