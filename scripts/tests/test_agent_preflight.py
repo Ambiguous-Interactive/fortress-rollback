@@ -102,6 +102,10 @@ CHECK_TRIGGER_CASES: list[tuple[str, str]] = [
     ("ruff", ".ruff.toml"),
     ("ruff", ".gitignore"),
     ("ruff", "scripts/package/.gitignore"),
+    ("ruff", "scripts/package/.ignore"),
+    ("ruff", ".ignore"),
+    ("ruff-contract", ".github/workflows/ci-quality.yml"),
+    ("ruff-contract", "scripts/hooks/agent-ruff.py"),
     ("typos", "src/lib.rs"),
     ("typos", "README.md"),
 ]
@@ -187,32 +191,96 @@ def test_plan_checks_skips_ruff_for_non_python_changes(changed_file: str) -> Non
     assert "ruff" not in _ids(plan_checks({changed_file}))
 
 
-def test_ruff_cache_covers_checked_trees_and_config() -> None:
-    """Ruff reads both linted trees (incl. nested configs), configs, and gitignore."""
+def test_ruff_gate_is_never_cache_keyed() -> None:
+    """The version gate depends on external tool state, so it must always run."""
+    assert "ruff" in agent_preflight.NON_CACHEABLE_CHECKS
+    # A check that always executes needs no content-addressed input prefixes.
+    assert "ruff" not in agent_preflight.CHECK_INPUT_PREFIXES
+
+
+def test_plan_checks_runs_the_ruff_pin_contract_for_the_workflow_pin() -> None:
+    """A ci-quality.yml-only pin bump must run the drift assertion."""
+    checks = plan_checks({".github/workflows/ci-quality.yml"})
+    contract = next(check for check in checks if check.check_id == "ruff-contract")
+
+    assert contract.command[:3] == [
+        PYTHON_EXECUTABLE,
+        "-m",
+        "pytest",
+    ]
+    assert "scripts/tests/test_agent_ruff.py" in contract.command
+    assert "pinned_version_and_targets" in contract.command
+    assert "ci-quality.yml" in (contract.fix_hint or "")
+
+
+def test_ruff_contract_cache_covers_workflow_wrapper_and_test() -> None:
     paths = agent_preflight._check_input_paths(
-        "ruff",
+        "ruff-contract",
         [
-            "scripts/hooks/check-toml.py",
+            ".github/workflows/ci-quality.yml",
+            "scripts/hooks/agent-ruff.py",
             "scripts/tests/test_agent_ruff.py",
-            "scripts/package/ruff.toml",
-            "scripts/package/.gitignore",
-            ".github/actions/example/script.py",
-            "ruff.toml",
-            ".gitignore",
             "src/lib.rs",
-            "docs/index.md",
         ],
     )
 
-    assert "scripts/hooks/check-toml.py" in paths
+    assert ".github/workflows/ci-quality.yml" in paths
+    assert "scripts/hooks/agent-ruff.py" in paths
     assert "scripts/tests/test_agent_ruff.py" in paths
-    assert "scripts/package/ruff.toml" in paths
-    assert "scripts/package/.gitignore" in paths
-    assert ".github/actions/example/script.py" in paths
-    assert "ruff.toml" in paths
-    assert ".gitignore" in paths
     assert "src/lib.rs" not in paths
-    assert "docs/index.md" not in paths
+
+
+def test_ruff_ignore_files_trigger_only_inside_the_linted_trees() -> None:
+    assert "ruff" in _ids(plan_checks({"scripts/package/.ignore"}))
+    assert "ruff" in _ids(plan_checks({".ignore"}))
+    assert "ruff" not in _ids(plan_checks({"fuzz/.ignore"}))
+
+
+def test_execute_checks_reruns_ruff_after_another_fix(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The always-run gate must re-validate against the tree the fixes produced."""
+    shared = tmp_path / "shared.txt"
+    shared.write_text("stale\n", encoding="utf-8")
+    ruff = PlannedCheck(
+        check_id="ruff",
+        description="ci ruff gate",
+        command=["tool", "ruff"],
+    )
+    fixer = PlannedCheck(
+        check_id="fixer-check",
+        description="auto-fixable",
+        command=["tool", "check"],
+        fix_command=["tool", "fix"],
+    )
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(_repo_root: Path, command: list[str]) -> tuple[int, str]:
+        calls.append(tuple(command))
+        if command == ["tool", "fix"]:
+            shared.write_text("fixed\n", encoding="utf-8")
+            return 0, ""
+        if command == ["tool", "ruff"]:
+            return 0, ""
+        return (0 if shared.read_text(encoding="utf-8") == "fixed\n" else 1), ""
+
+    monkeypatch.setattr(agent_preflight, "run_check_command_captured", fake_run)
+
+    code = execute_checks(
+        tmp_path,
+        [ruff, fixer],
+        auto_fix=True,
+        cache_dir=tmp_path / "cache",
+        paths=["shared.txt"],
+    )
+
+    assert code == 0
+    assert calls.count(("tool", "ruff")) == 2
+    assert calls.count(("tool", "fix")) == 1
+    # Only the cacheable fixer leaves an entry; Ruff's re-validation must not
+    # write a cache file that no run will ever read.
+    assert len(list((tmp_path / "cache").glob("*.json"))) == 1
 
 
 def test_execute_checks_never_reuses_a_cached_ruff_pass(
@@ -249,6 +317,8 @@ def test_execute_checks_never_reuses_a_cached_ruff_pass(
         )
 
     assert calls == [("tool", "check"), ("tool", "check")]
+    # No dead cache entry: the result is never reused, so nothing is stored.
+    assert list(cache_dir.glob("*.json")) == []
 
 
 def test_plan_checks_runs_agent_skill_checks_for_skill_markdown() -> None:

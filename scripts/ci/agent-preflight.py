@@ -219,13 +219,10 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
         "CHANGELOG.md",
         ".typos.toml",
     ),
-    "ruff": (
-        "scripts/",
-        ".github/",
-        ".gitignore",
-        ".ruff.toml",
-        "pyproject.toml",
-        "ruff.toml",
+    "ruff-contract": (
+        ".github/workflows/ci-quality.yml",
+        "scripts/hooks/agent-ruff.py",
+        "scripts/tests/test_agent_ruff.py",
     ),
 }
 
@@ -238,7 +235,8 @@ CACHE_WALK_PREFIXES: dict[str, tuple[str, ...]] = {
 
 # Checks whose result also depends on external tool state that the
 # content-addressed key cannot see. A cached pass would keep reporting green
-# after the pinned binary was removed or replaced, so these always execute.
+# after the pinned binary was removed or replaced, so these always execute and
+# therefore need no `CHECK_INPUT_PREFIXES` entry.
 # `ruff` is the first such check: the wrapper's fail-closed version gate must
 # run every time, or a downgraded local Ruff could pass preflight and fail CI.
 NON_CACHEABLE_CHECKS = frozenset({"ruff"})
@@ -681,12 +679,15 @@ def is_python_file(path: str) -> bool:
 # The blocking `Python Static Analysis (Ruff)` CI job lints these two trees.
 RUFF_TARGET_PREFIXES = ("scripts/", ".github/")
 # Ruff's resolved `file_resolver.include`, restricted to the file types it
-# actually parses with preview disabled. Markdown is in the default include
-# list but is only linted in preview (`ruff check` reports "No Python files
-# found"), so it is not a surface here. Verified with `ruff check --show-settings`.
+# actually parses. Markdown is in the default include list but this
+# configuration does not lint Markdown code blocks (`ruff check` reports
+# "No Python files found"), even with preview enabled, so it is not a surface.
+# Verified with `ruff check --show-settings`.
 RUFF_SOURCE_EXTENSIONS = (".py", ".pyi", ".ipynb")
 # Ruff discovers the nearest of these walking up from each linted file.
 RUFF_CONFIG_NAMES = {".ruff.toml", "pyproject.toml", "ruff.toml"}
+# Ruff honours `.gitignore` and `.ignore` at every level (`respect-gitignore`).
+RUFF_IGNORE_NAMES = {".gitignore", ".ignore"}
 
 
 def is_ruff_surface_file(path: str) -> bool:
@@ -694,23 +695,27 @@ def is_ruff_surface_file(path: str) -> bool:
 
     Ruff lints `.py`, `.pyi`, and `.ipynb` files under the two configured trees,
     resolves its rule set from the nearest config file walking up from each
-    linted file, and (by default) respects `.gitignore`, so a gitignore edit can
-    make an existing file lint-visible. A root config applies repo-wide; a
-    nested config only affects its own subtree, so nested configs count only
-    under the linted trees.
+    linted file, and honours `.gitignore`/`.ignore` files. A root config or
+    ignore file applies repo-wide; a nested one only affects its own subtree, so
+    nested ones count only under the linted trees.
     """
-    if path == ".gitignore" or (
-        Path(path).name == ".gitignore" and path.startswith(RUFF_TARGET_PREFIXES)
-    ):
-        # Ruff respects gitignore at every level, so un-ignoring a file in a
-        # nested `.gitignore` can make it lint-visible too.
-        return True
     name = Path(path).name
+    if name in RUFF_IGNORE_NAMES:
+        return "/" not in path or path.startswith(RUFF_TARGET_PREFIXES)
     if name in RUFF_CONFIG_NAMES:
         return "/" not in path or path.startswith(RUFF_TARGET_PREFIXES)
     return path.endswith(RUFF_SOURCE_EXTENSIONS) and path.startswith(
         RUFF_TARGET_PREFIXES
     )
+
+
+def is_ruff_pin_surface_file(path: str) -> bool:
+    """Return True for the files that define the local/CI Ruff pin contract."""
+    return path in {
+        ".github/workflows/ci-quality.yml",
+        "scripts/hooks/agent-ruff.py",
+        "scripts/tests/test_agent_ruff.py",
+    }
 
 
 def is_spellcheck_surface_file(path: str) -> bool:
@@ -895,6 +900,7 @@ def plan_checks(
     changelog_changed = any(is_changelog_file(path) for path in changed_files)
     python_files = sorted(path for path in extant_files if is_python_file(path))
     ruff_changed = any(is_ruff_surface_file(path) for path in changed_files)
+    ruff_pin_changed = any(is_ruff_pin_surface_file(path) for path in changed_files)
     spellcheck_changed = any(
         is_spellcheck_surface_file(path) for path in changed_files
     )
@@ -1417,6 +1423,27 @@ def plan_checks(
             )
         )
 
+    if run_all or ruff_pin_changed:
+        add_pytest_check(
+            check_id="ruff-contract",
+            description=(
+                "pin the local Ruff version and target trees to the blocking "
+                "ci-quality.yml job, so the local gate cannot drift from CI"
+            ),
+            pytest_args=[
+                "scripts/tests/test_agent_ruff.py",
+                "-k",
+                "pinned_version_and_targets",
+                "--no-header",
+                "-q",
+            ],
+            fix_hint=(
+                "Update RUFF_PINNED_VERSION and RUFF_TARGETS in "
+                "scripts/hooks/agent-ruff.py to match the astral-sh/ruff-action "
+                "step in .github/workflows/ci-quality.yml."
+            ),
+        )
+
     if run_all or ruff_changed:
         checks.append(
             PlannedCheck(
@@ -1698,10 +1725,10 @@ def _revalidation_candidates(
     stale: list[tuple[PlannedCheck, str | None]] = []
     for check in checks:
         if check.check_id in NON_CACHEABLE_CHECKS:
-            # No key exists to compare; re-run only when this check has not
-            # validated against the tree the final fix produced.
-            if states[check.check_id].validated_after_fix_attempt != fix_attempts:
-                stale.append((check, None))
+            # A non-cacheable check has no stored key, so it always re-validates
+            # against the fixed tree. Passing no key also keeps the store path
+            # from writing a cache entry that is never read.
+            stale.append((check, None))
             continue
         key = check_cache_key(repo_root, check, current_paths)
         if states[check.check_id].key != key:

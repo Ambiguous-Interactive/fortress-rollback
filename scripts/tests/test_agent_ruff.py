@@ -145,7 +145,75 @@ def test_extra_arguments_replace_default_targets(
     monkeypatch.setattr(agent_ruff.subprocess, "run", _capture)
 
     assert main(["scripts/tests"]) == 0
-    assert captured["cmd"][-1] == "scripts/tests"
+    # Replacement, not append: the CI targets must not also be linted.
+    assert captured["cmd"] == [
+        "/opt/ruff",
+        "check",
+        "--output-format=concise",
+        "scripts/tests",
+    ]
+
+
+def test_read_version_parses_the_release_string() -> None:
+    completed = _FakeCompleted(0, "ruff 0.16.5\n")
+
+    assert read_version(Path("/opt/ruff"), run=lambda *a, **k: completed) == "0.16.5"
+
+
+def test_read_version_returns_none_on_nonzero_exit() -> None:
+    completed = _FakeCompleted(2, "ruff 0.16.5\n")
+
+    assert read_version(Path("/opt/ruff"), run=lambda *a, **k: completed) is None
+
+
+def test_read_version_returns_none_on_short_output() -> None:
+    completed = _FakeCompleted(0, "ruff\n")
+
+    assert read_version(Path("/opt/ruff"), run=lambda *a, **k: completed) is None
+
+
+def test_read_version_returns_none_on_oserror() -> None:
+    def _boom(*_a, **_k):
+        raise OSError("vanished")
+
+    assert read_version(Path("/opt/ruff"), run=_boom) is None
+
+
+def test_install_hint_prefers_the_repository_venv_interpreter(
+    tmp_path: Path,
+) -> None:
+    interpreter = tmp_path / ".venv" / "bin" / "python"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text("", encoding="utf-8")
+
+    hint = agent_ruff.install_hint(
+        repo_root=tmp_path, fallback_executable=Path("/usr/bin/python3")
+    )
+
+    assert str(interpreter) in hint
+    # Inside the venv no PEP 668 override is needed.
+    assert "--break-system-packages" not in hint
+
+
+def test_install_hint_uses_break_system_packages_without_a_venv(
+    tmp_path: Path,
+) -> None:
+    hint = agent_ruff.install_hint(
+        repo_root=tmp_path, fallback_executable=Path("/usr/bin/python3")
+    )
+
+    assert "/usr/bin/python3" in hint
+    assert "--break-system-packages" in hint
+
+
+def test_install_hint_names_the_binary_to_replace(tmp_path: Path) -> None:
+    hint = agent_ruff.install_hint(
+        Path("/opt/ruff"),
+        repo_root=tmp_path,
+        fallback_executable=Path("/usr/bin/python3"),
+    )
+
+    assert "replacing /opt/ruff" in hint
 
 
 def test_resolve_ruff_prefers_env_override(tmp_path: Path) -> None:
@@ -185,6 +253,21 @@ def test_resolve_ruff_makes_a_relative_override_absolute(
 
     assert resolved == binary
     assert resolved.is_absolute()
+
+
+def test_resolve_ruff_expands_a_home_relative_override(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    binary = tmp_path / "bin" / "ruff"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    resolved = resolve_ruff(
+        tmp_path, environ={"RUFF": "~/bin/ruff"}, which=lambda _name: None
+    )
+
+    assert resolved == binary
 
 
 def test_resolve_ruff_falls_back_to_repository_venv(tmp_path: Path) -> None:

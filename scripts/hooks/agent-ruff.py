@@ -46,12 +46,44 @@ RUFF_TARGETS = ("scripts", ".github")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-_INSTALL_HINT = (
-    "Install the pinned release with "
-    f'"{sys.executable}" -m pip install "ruff=={RUFF_PINNED_VERSION}" '
-    "or point RUFF at a matching binary. CI runs this gate as blocking, "
-    "so it cannot be skipped."
-)
+
+def venv_python(repo_root: Path = REPO_ROOT) -> Path:
+    """Return the platform-specific Python inside the repository virtualenv."""
+    if os.name == "nt":
+        return repo_root / ".venv" / "Scripts" / "python.exe"
+    return repo_root / ".venv" / "bin" / "python"
+
+
+def install_hint(
+    executable: Path | None = None,
+    repo_root: Path = REPO_ROOT,
+    fallback_executable: Path | None = None,
+) -> str:
+    """Return a runnable install command for the environment that owns Ruff.
+
+    A bare `pip install` is not runnable in this project: the devcontainer's
+    system Python is PEP 668 externally managed, so the documented remedy needs
+    `--break-system-packages` (the same form the preflight's pytest hint uses),
+    and when a stale `.venv` binary shadowed the install the remedy must target
+    the interpreter that owns that binary instead of system Python.
+    """
+    fallback = (
+        Path(sys.executable) if fallback_executable is None else fallback_executable
+    )
+    venv_interpreter = venv_python(repo_root)
+    replace = f", replacing {executable}" if executable is not None else ""
+    if venv_interpreter.is_file():
+        return (
+            f'Install the pinned release with "{venv_interpreter}" -m pip install '
+            f'"ruff=={RUFF_PINNED_VERSION}"{replace}, or point RUFF at a matching '
+            "binary. CI runs this gate as blocking, so it cannot be skipped."
+        )
+    return (
+        f'Install the pinned release with "{fallback}" -m pip install '
+        f'--break-system-packages "ruff=={RUFF_PINNED_VERSION}"{replace}, or point '
+        "RUFF at a matching binary. CI runs this gate as blocking, so it cannot "
+        "be skipped."
+    )
 
 
 def repository_ruff(repo_root: Path = REPO_ROOT) -> Path | None:
@@ -79,8 +111,9 @@ def resolve_ruff(
     if override:
         # `Path()` would drop a leading `./`, and the version probe plus the
         # lint run would then resolve `ruff` through PATH instead of executing
-        # the file that was validated. Pin the override to an absolute path.
-        candidate = Path(os.path.abspath(override))
+        # the file that was validated. Anchor the override to an absolute path
+        # and expand `~` so a home-relative override works when quoted.
+        candidate = Path(os.path.abspath(os.path.expanduser(override)))
         # An explicit override that does not exist must not silently fall
         # through to a different binary; report it as unavailable instead.
         return candidate if candidate.is_file() else None
@@ -118,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
     if executable is None:
         print(
             f"[fail] Ruff {RUFF_PINNED_VERSION} (the version CI pins) was not found. "
-            f"{_INSTALL_HINT}",
+            f"{install_hint()}",
             file=sys.stderr,
         )
         return 1
@@ -127,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
     if version is None:
         print(
             f"[fail] could not read the Ruff version from {executable}; "
-            f"CI pins {RUFF_PINNED_VERSION}. {_INSTALL_HINT}",
+            f"CI pins {RUFF_PINNED_VERSION}. {install_hint(executable)}",
             file=sys.stderr,
         )
         return 1
@@ -135,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"[fail] Ruff {version} at {executable} does not match the CI pin "
             f"{RUFF_PINNED_VERSION}. Running a different release locally makes a "
-            f"green result meaningless. {_INSTALL_HINT}",
+            f"green result meaningless. {install_hint(executable)}",
             file=sys.stderr,
         )
         return 1
