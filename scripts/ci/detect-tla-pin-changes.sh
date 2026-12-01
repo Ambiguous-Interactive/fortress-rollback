@@ -43,8 +43,10 @@ if git diff --quiet FETCH_HEAD HEAD -- \
     '.tla-tools-digest' \
     'scripts/verification/check-tla-tools-digest.py' \
     'scripts/verification/fetch-tla-tools.sh' \
+    'scripts/verification/verify-tla.sh' \
     'scripts/tests/test_check_tla_tools_digest.py' \
     'scripts/tests/test_verify_tla.py' \
+    '.devcontainer/Dockerfile' \
     '.devcontainer/setup-tla-tools.sh' \
     'scripts/ci/detect-tla-pin-changes.sh'; then
     emit false

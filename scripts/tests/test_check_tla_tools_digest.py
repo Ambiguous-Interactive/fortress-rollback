@@ -200,6 +200,23 @@ def test_mismatched_fixture_digest_fails_with_one_error_line(tmp_path: Path) -> 
     assert "Traceback" not in result.stderr
 
 
+def test_digest_differing_in_one_byte_fails_with_both_digests(
+    tmp_path: Path,
+) -> None:
+    """A prefix-only comparison must not pass a near-miss digest."""
+    near_miss = UPSTREAM_DIGEST[:-1] + ("c" if UPSTREAM_DIGEST[-1] != "c" else "d")
+    _write_pin(tmp_path, digest=near_miss)
+    fixture = _write_fixture(tmp_path, _release())
+
+    result = _run(tmp_path, "--fixture", str(fixture))
+
+    assert result.returncode == 1
+    errors = _error_lines(result)
+    assert len(errors) == 1, result.stderr
+    assert f"pinned {near_miss}" in errors[0]
+    assert f"upstream {UPSTREAM_DIGEST}" in errors[0]
+
+
 def test_missing_tools_asset_fails_closed(tmp_path: Path) -> None:
     _write_pin(tmp_path)
     fixture = _write_fixture(tmp_path, _release(name="tla2tools-sources.jar"))
@@ -322,8 +339,10 @@ def test_loopback_api_sends_the_configured_token(tmp_path: Path) -> None:
 
 def test_redirect_is_refused_without_forwarding_the_token(tmp_path: Path) -> None:
     _write_pin(tmp_path)
-    with _serving(_status_response(302, "http://127.0.0.1:1/target")) as origin:
-        with _serving(_json_response(_release())) as sink:
+    # The sink is the redirect target, so an unfollowed redirect is the only way
+    # it can stay empty; a connection-refused decoy would not prove anything.
+    with _serving(_json_response(_release())) as sink:
+        with _serving(_status_response(302, f"{sink.url}/target")) as origin:
             result = _run(
                 tmp_path,
                 "--api-url",

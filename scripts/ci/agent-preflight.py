@@ -620,12 +620,14 @@ def is_tla_pin_surface_file(path: str) -> bool:
     return path in {
         ".tla-tools-version",
         ".tla-tools-digest",
+        ".devcontainer/Dockerfile",
         ".devcontainer/setup-tla-tools.sh",
         "scripts/ci/detect-tla-pin-changes.sh",
         "scripts/tests/test_check_tla_tools_digest.py",
         "scripts/tests/test_verify_tla.py",
         "scripts/verification/check-tla-tools-digest.py",
         "scripts/verification/fetch-tla-tools.sh",
+        "scripts/verification/verify-tla.sh",
     }
 
 
@@ -1969,7 +1971,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--full",
         dest="all",
         action="store_true",
-        help="Run all checks regardless of changed files (full handoff tier).",
+        help=(
+            "Run all changed-file-independent checks (full handoff tier). The "
+            "network-bound TLA+ pin reconciliation is selected only by a changed "
+            "pin surface; the PR gate always reconciles a pin rotation."
+        ),
     )
     parser.add_argument(
         "--auto-fix",

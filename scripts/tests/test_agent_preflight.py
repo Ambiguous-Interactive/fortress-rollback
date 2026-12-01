@@ -558,12 +558,14 @@ def test_plan_checks_selects_tla_tools_digest_only_for_pin_surfaces() -> None:
     for surface in (
         ".tla-tools-version",
         ".tla-tools-digest",
+        ".devcontainer/Dockerfile",
         ".devcontainer/setup-tla-tools.sh",
         "scripts/ci/detect-tla-pin-changes.sh",
         "scripts/tests/test_check_tla_tools_digest.py",
         "scripts/tests/test_verify_tla.py",
         "scripts/verification/check-tla-tools-digest.py",
         "scripts/verification/fetch-tla-tools.sh",
+        "scripts/verification/verify-tla.sh",
     ):
         assert "tla-tools-digest" in _ids(plan_checks({surface})), surface
 
