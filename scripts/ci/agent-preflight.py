@@ -219,6 +219,14 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
         "CHANGELOG.md",
         ".typos.toml",
     ),
+    "ruff": (
+        "scripts/",
+        ".github/",
+        ".gitignore",
+        ".ruff.toml",
+        "pyproject.toml",
+        "ruff.toml",
+    ),
 }
 
 
@@ -227,6 +235,13 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
 CACHE_WALK_PREFIXES: dict[str, tuple[str, ...]] = {
     "wiki-sync": ("docs/", "wiki/"),
 }
+
+# Checks whose result also depends on external tool state that the
+# content-addressed key cannot see. A cached pass would keep reporting green
+# after the pinned binary was removed or replaced, so these always execute.
+# `ruff` is the first such check: the wrapper's fail-closed version gate must
+# run every time, or a downgraded local Ruff could pass preflight and fail CI.
+NON_CACHEABLE_CHECKS = frozenset({"ruff"})
 
 
 @dataclass(frozen=True)
@@ -663,6 +678,41 @@ def is_python_file(path: str) -> bool:
     return path.endswith(".py")
 
 
+# The blocking `Python Static Analysis (Ruff)` CI job lints these two trees.
+RUFF_TARGET_PREFIXES = ("scripts/", ".github/")
+# Ruff's resolved `file_resolver.include`, restricted to the file types it
+# actually parses with preview disabled. Markdown is in the default include
+# list but is only linted in preview (`ruff check` reports "No Python files
+# found"), so it is not a surface here. Verified with `ruff check --show-settings`.
+RUFF_SOURCE_EXTENSIONS = (".py", ".pyi", ".ipynb")
+# Ruff discovers the nearest of these walking up from each linted file.
+RUFF_CONFIG_NAMES = {".ruff.toml", "pyproject.toml", "ruff.toml"}
+
+
+def is_ruff_surface_file(path: str) -> bool:
+    """Return True for files that can change the blocking CI Ruff result.
+
+    Ruff lints `.py`, `.pyi`, and `.ipynb` files under the two configured trees,
+    resolves its rule set from the nearest config file walking up from each
+    linted file, and (by default) respects `.gitignore`, so a gitignore edit can
+    make an existing file lint-visible. A root config applies repo-wide; a
+    nested config only affects its own subtree, so nested configs count only
+    under the linted trees.
+    """
+    if path == ".gitignore" or (
+        Path(path).name == ".gitignore" and path.startswith(RUFF_TARGET_PREFIXES)
+    ):
+        # Ruff respects gitignore at every level, so un-ignoring a file in a
+        # nested `.gitignore` can make it lint-visible too.
+        return True
+    name = Path(path).name
+    if name in RUFF_CONFIG_NAMES:
+        return "/" not in path or path.startswith(RUFF_TARGET_PREFIXES)
+    return path.endswith(RUFF_SOURCE_EXTENSIONS) and path.startswith(
+        RUFF_TARGET_PREFIXES
+    )
+
+
 def is_spellcheck_surface_file(path: str) -> bool:
     """Return True for text files whose change should trigger the spell check."""
     return Path(path).suffix in SPELLCHECK_EXTENSIONS
@@ -844,6 +894,7 @@ def plan_checks(
     )
     changelog_changed = any(is_changelog_file(path) for path in changed_files)
     python_files = sorted(path for path in extant_files if is_python_file(path))
+    ruff_changed = any(is_ruff_surface_file(path) for path in changed_files)
     spellcheck_changed = any(
         is_spellcheck_surface_file(path) for path in changed_files
     )
@@ -1366,6 +1417,29 @@ def plan_checks(
             )
         )
 
+    if run_all or ruff_changed:
+        checks.append(
+            PlannedCheck(
+                check_id="ruff",
+                description=(
+                    "run the blocking CI Ruff gate over scripts/ and .github/ "
+                    "with the pinned Ruff release (mirrors the "
+                    "'Python Static Analysis (Ruff)' job)"
+                ),
+                command=[PYTHON_EXECUTABLE, "scripts/hooks/agent-ruff.py"],
+                fix_hint=(
+                    "Fix the reported finding. For a scoped, intentional "
+                    "exception add `# noqa: <rule>` with a justification "
+                    "comment (for example `# noqa: S603 - fixed executable, no "
+                    "shell`). Do not widen a ruff.toml per-file-ignore to "
+                    "silence a real finding."
+                ),
+                # The correct fix depends on intent (fix the call or suppress
+                # with justification), so there is no safe blind auto-fix.
+                fix_command=None,
+            )
+        )
+
     if run_all or spellcheck_changed:
         checks.append(
             PlannedCheck(
@@ -1623,6 +1697,12 @@ def _revalidation_candidates(
     current_paths = cache_input_paths(repo_root, paths)
     stale: list[tuple[PlannedCheck, str | None]] = []
     for check in checks:
+        if check.check_id in NON_CACHEABLE_CHECKS:
+            # No key exists to compare; re-run only when this check has not
+            # validated against the tree the final fix produced.
+            if states[check.check_id].validated_after_fix_attempt != fix_attempts:
+                stale.append((check, None))
+            continue
         key = check_cache_key(repo_root, check, current_paths)
         if states[check.check_id].key != key:
             stale.append((check, key))
@@ -1642,7 +1722,9 @@ def execute_checks(
     """Execute planned checks concurrently while preserving planned order.
 
     Successful results are content-addressed in ``cache_dir`` and reused when
-    the check command and its input tree are byte-identical. Auto-fix is applied
+    the check command and its input tree are byte-identical. Checks listed in
+    ``NON_CACHEABLE_CHECKS`` always run because their result also depends on
+    external tool state the key cannot see. Auto-fix is applied
     only to failing checks and is re-run sequentially. A successful fix rewrites
     files other checks read, so checks whose content key changed are re-evaluated
     against the fixed tree before the single final report; unchanged checks keep
@@ -1656,7 +1738,7 @@ def execute_checks(
     for check in checks:
         key: str | None = None
         cached: CheckResult | None = None
-        if cache_dir is not None:
+        if cache_dir is not None and check.check_id not in NON_CACHEABLE_CHECKS:
             key = check_cache_key(repo_root, check, input_paths)
             cached = load_cached_result(cache_dir, key, check)
         if cached is None:
