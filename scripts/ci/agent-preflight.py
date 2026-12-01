@@ -1704,6 +1704,8 @@ def execute_checks(
                 retry_code, retry_output, retry_duration = _run_check_timed(
                     repo_root, check.command
                 )
+                state.return_code = retry_code
+                state.output = retry_output
                 state.duration_seconds += retry_duration
                 state.validated_after_fix_attempt = fix_attempts
                 post_fix_key: str | None = None
@@ -1717,13 +1719,9 @@ def execute_checks(
                     )
                     state.key = post_fix_key
                 if retry_code == 0:
-                    state.return_code = 0
-                    state.output = retry_output
                     state.auto_fixed = True
                     if cache_dir is not None and post_fix_key is not None:
                         store_cached_result(cache_dir, post_fix_key, check)
-                else:
-                    state.output = retry_output
             if state.return_code != 0:
                 unresolved_fixes.add(check.check_id)
 

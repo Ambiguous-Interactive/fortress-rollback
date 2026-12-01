@@ -679,7 +679,7 @@ def test_execute_checks_auto_fix_retry_failure_returns_error(monkeypatch) -> Non
     )
 
     outcomes = {
-        tuple(check.command): [1, 1],
+        tuple(check.command): [1, 2],
         tuple(check.fix_command): [0],
     }
 
@@ -690,9 +690,12 @@ def test_execute_checks_auto_fix_retry_failure_returns_error(monkeypatch) -> Non
 
     monkeypatch.setattr(agent_preflight, "run_check_command_captured", fake_run)
 
-    code = execute_checks(Path("/repo"), [check], auto_fix=True)
+    results: list[agent_preflight.CheckResult] = []
+    code = execute_checks(Path("/repo"), [check], auto_fix=True, results=results)
 
     assert code == 1
+    assert results[0].return_code == 2
+    assert results[0].auto_fixed is False
 
 
 def test_execute_checks_manual_fix_label_for_non_autofixable_checks(
