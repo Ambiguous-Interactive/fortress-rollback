@@ -860,7 +860,10 @@ def _mod_declarations(text: str) -> list[tuple[str, str, str | None, tuple[str, 
     inline: list[tuple[str, int]] = []
     depth = 0
     cursor = 0
+    skip_until = 0
     for match in MOD_ITEM_RE.finditer(structure):
+        if match.start() < skip_until:
+            continue
         for character in structure[cursor : match.start()]:
             if character == "{":
                 depth += 1
@@ -875,6 +878,7 @@ def _mod_declarations(text: str) -> list[tuple[str, str, str | None, tuple[str, 
                 end = _delimited_end(structure, match.end() - 1)
                 if end is not None:
                     cursor = end
+                    skip_until = end
             continue
         prefix = tuple(entry[0] for entry in inline)
         if terminator == ";":
@@ -924,20 +928,21 @@ def _collect_module_paths(
             if kind == "inline":
                 continue
             base = child_dir.joinpath(*prefix)
-            if path_attribute is None:
-                candidate = None
-            else:
+            if path_attribute is not None:
                 # Rust resolves a `#[path]` on an inline module relative to the
                 # inline module directory; outside one it is relative to the
-                # declaring file's directory.
+                # declaring file's directory. An explicit path has no
+                # conventional fallback: a missing file is a compile error.
                 attribute_dir = base if prefix else path.parent
                 candidate = attribute_dir / path_attribute
-            if candidate is None or not candidate.is_file():
+                if not candidate.is_file():
+                    continue
+            else:
                 candidate = base / f"{name}.rs"
                 if not candidate.is_file():
                     candidate = base / name / "mod.rs"
-            if not candidate.is_file():
-                continue
+                if not candidate.is_file():
+                    continue
             _collect_module_paths(
                 candidate,
                 module_path + prefix + (name,),

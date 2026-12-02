@@ -381,6 +381,30 @@ def test_statically_disabled_module_is_not_indexed(tmp_path: Path) -> None:
     assert "hidden::hidden_test" not in index
 
 
+def test_disabled_inline_module_skips_its_children(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo.rs").write_text(
+        "#[cfg(any())]\nmod hidden {\n    mod child;\n}\n", encoding="utf-8"
+    )
+    (repo / "tests" / "child.rs").write_text(
+        "#[test]\nfn child_test() {}\n", encoding="utf-8"
+    )
+    index = model_impact.test_index(repo)
+    assert "child::child_test" not in index
+
+
+def test_missing_explicit_path_does_not_fall_back(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo.rs").write_text(
+        '#[path = "missing.rs"]\nmod child;\n', encoding="utf-8"
+    )
+    (repo / "tests" / "child.rs").write_text(
+        "#[test]\nfn child_test() {}\n", encoding="utf-8"
+    )
+    index = model_impact.test_index(repo)
+    assert "child::child_test" not in index
+
+
 def test_statically_enabled_and_unknown_cfg_modules_are_indexed(tmp_path: Path) -> None:
     repo = build_repo(tmp_path)
     (repo / "tests" / "demo.rs").write_text(
