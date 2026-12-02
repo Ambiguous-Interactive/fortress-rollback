@@ -42,15 +42,18 @@ hash the value first, so a raw `value in SOME_SET` raises `TypeError` out of the
 the single `error:` line this contract promises. Tuple membership hides the same defect because it
 compares without hashing, so promoting a tuple constant to a set must not reopen it.
 
-Every schema membership in this wrapper, the coordinated-drop sibling, and
-`scripts/verification/model-impact.py` goes through
+Every module-level set or dict membership over parsed input in this wrapper, the coordinated-drop
+sibling, and `scripts/verification/model-impact.py` goes through
 `scripts/verification/json_contract.py:is_member`, which rejects unhashable JSON values before the
-membership test. `scripts/tests/test_verification_membership_guards.py` enforces the rule by walking
-the AST of each verifier and reporting `path:line` for a raw membership over a set, frozenset, or
-dict, including set operations such as `A - {"x"}`. Tuple membership stays allowed. The check
-resolves inline literals and locally defined module-level containers; it does not resolve imported
-containers or attribute access, so keep a schema set local to its verifier and reach it through a
-plain module-level name.
+membership test. Function-local containers are not resolved by the meta-check; they only see values
+that an earlier `require_int` or `isinstance` check already constrained to integers or strings, so
+an unhashable document value cannot reach them.
+`scripts/tests/test_verification_membership_guards.py` enforces the rule by walking the AST of each
+verifier and reporting `path:line` for a raw membership over a set, frozenset, or dict, including
+set operations such as `A - {"x"}`. Tuple membership stays allowed. The check resolves inline
+literals and locally defined module-level containers; it does not resolve imported containers or
+attribute access, so keep a schema set local to its verifier and reach it through a plain
+module-level name.
 
 ## Runtime-to-spec refinement boundary
 
