@@ -1746,3 +1746,48 @@ def test_main_reports_an_unreadable_jar_before_trace_production(
     assert _reject_unusable_jar(monkeypatch, capsys, jar) == (
         f"error: cannot read TLA tools jar at {jar}; check its permissions"
     )
+
+
+README = ROOT / "specs" / "tla" / "traces" / "coordinated-drop-v1" / "README.md"
+
+
+def _readme_fenced_block(heading: str) -> set[str]:
+    """Return the names in the first ```text block under *heading*."""
+    text = README.read_text(encoding="utf-8")
+    marker = f"### {heading}"
+    start = text.find(marker)
+    assert start >= 0, f"README is missing the {heading!r} section"
+    fence_start = text.find("```text\n", start)
+    assert fence_start >= 0, f"README {heading!r} section has no text block"
+    body_start = fence_start + len("```text\n")
+    fence_end = text.find("```", body_start)
+    assert fence_end >= 0, f"README {heading!r} text block is unterminated"
+    return {
+        line.strip() for line in text[body_start:fence_end].splitlines() if line.strip()
+    }
+
+
+def test_readme_serialized_state_keys_match_the_trace_schema() -> None:
+    """The README projection cannot claim a state field the schema rejects.
+
+    `load_trace` rejects a row whose state keys differ from `STATE_KEYS`, so a
+    stale README sends readers to a field that can never appear in NDJSON.
+    """
+    assert _readme_fenced_block("Serialized state keys") == set(
+        trace_verifier.STATE_KEYS
+    )
+
+
+def test_readme_lists_recorder_only_fields_separately() -> None:
+    """Every documented field is either serialized state or explicitly local."""
+    recorder_only = _readme_fenced_block("Recorder-only fields")
+
+    assert {
+        "countedCut",
+        "countedDigest",
+        "provisionalCut",
+        "provisionalDigest",
+        "backfillInstalled",
+        "frozenCut",
+    } <= recorder_only
+    assert recorder_only.isdisjoint(trace_verifier.STATE_KEYS)

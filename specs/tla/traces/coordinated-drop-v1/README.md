@@ -46,15 +46,18 @@ the single `error:` line this contract promises. Tuple membership hides the same
 compares without hashing, so promoting `PHASES` or `PARTICIPANTS` from a tuple to a set must not
 reopen it.
 
-Every schema membership in this wrapper, the sync-handshake sibling, and
-`scripts/verification/model-impact.py` goes through
+Every module-level set or dict membership over parsed input in this wrapper, the sync-handshake
+sibling, and `scripts/verification/model-impact.py` goes through
 `scripts/verification/json_contract.py:is_member`, which rejects unhashable JSON values before the
-membership test. `scripts/tests/test_verification_membership_guards.py` enforces the rule by walking
-the AST of each verifier and reporting `path:line` for a raw membership over a set, frozenset, or
-dict, including set operations such as `A - {"x"}`. Tuple membership stays allowed. The check
-resolves inline literals and locally defined module-level containers; it does not resolve imported
-containers or attribute access, so keep a schema set local to its verifier and reach it through a
-plain module-level name.
+membership test. Function-local containers are not resolved by the meta-check; they only see values
+that an earlier `require_int` or `isinstance` check already constrained to integers or strings, so
+an unhashable document value cannot reach them.
+`scripts/tests/test_verification_membership_guards.py` enforces the rule by walking the AST of each
+verifier and reporting `path:line` for a raw membership over a set, frozenset, or dict, including
+set operations such as `A - {"x"}`. Tuple membership stays allowed. The check resolves inline
+literals and locally defined module-level containers; it does not resolve imported containers or
+attribute access, so keep a schema set local to its verifier and reach it through a plain
+module-level name.
 
 ## Projection
 
@@ -62,18 +65,74 @@ plain module-level name.
 the difference against the previous snapshot. It reserves its complete capacity before the session
 starts and never allocates while the session runs. The projection is:
 
-| Runtime observation | Trace field | Normalization or known gap |
-| ------------------- | ----------- | -------------------------- |
-| Attempt identity | `operation` | Coordinator, generation, sequence, target-set digest, participant-set digest, and terminal epoch are copied; addresses and raw handle lists are not recorded |
-| Attempt phase | `phase` | `Inventory`, `Backfill`, `Ready`, and `Committed` are mapped directly; the fast `Inventory -> Ready` path for a two-survivor barrier is preserved |
-| Selected cut | `cut` | Exact frame selected by the barrier |
-| Locked digest | `digest` | Exact `u64` computed over retained target inputs at the cut |
-| Counted Ready reporters | `counted`, `countedCut`, `countedDigest` | Reporter handle plus the transcript's cut and digest; the local endpoint maps this to `MarkReady` or a received `Ready` |
-| Provisional Ready reporters | `provisional`, `provisionalCut`, `provisionalDigest` | Reporter handle plus the held transcript; a non-authority report before the lock stays provisional |
-| Installed backfill | `backfillInstalled` | Count only; chunk bytes, donor identity, and receipt vectors stay outside the model |
-| Applied commit | `committed`, `commitCut`, `commitDigest` | Local apply only; a target acknowledgement is not a survivor count |
-| Frozen targets | `frozen`, `frozenCut` | Committed target fences after the barrier |
-| Attempt clear | `AttemptCleared` | Resets the clearing session's attempt-local projection (including an applied commit and counted/provisional evidence); committed target fences survive |
+| Runtime observation | Serialized field | Normalization or known gap |
+| ------------------- | ---------------- | -------------------------- |
+| Attempt identity | `action.operation` | Coordinator, generation, sequence, target-set digest, participant-set digest, and terminal epoch are copied onto the prepare action; addresses and raw handle lists are not recorded |
+| Attempt active | `state.active` | Whether the local session holds an attempt |
+| Attempt phase | `state.phase` | `Inventory`, `Backfill`, `Ready`, and `Committed` are mapped directly; the fast `Inventory -> Ready` path for a two-survivor barrier is preserved |
+| Local participant | `state.localParticipant` | Handle whose projection this row records |
+| Effective authority | `state.authority` | Coordinator, or the acting fallback once adopted |
+| Ready quorum | `state.quorum` | Strict majority of the participant set, fixed at admission |
+| Participant count | `state.participantCount` | Size of the operation's participant set |
+| Target count | `state.targetCount` | Multi-handle target endpoints collapse to one canonical target |
+| Selected cut | `state.cut`, `action.cut` | Exact frame selected by the barrier; `CutSelected` carries the same value |
+| Locked digest | `state.digest`, `action.digest` | Exact `u64` computed over retained target inputs at the cut; `DigestLocked` carries the same value |
+| Counted Ready reporters | `state.counted`, `action.cut`, `action.digest` | Reporter flags stay in state; the transcript's cut and digest are carried by the `ReadyCounted` action that recorded the transition |
+| Provisional Ready reporters | `state.provisional`, `action.cut`, `action.digest` | Reporter flags stay in state; the held transcript's cut and digest are carried by the `ReadyProvisional` action |
+| Installed backfill | `action.installed` | Monotone count on `BackfillInstalled`; chunk bytes, donor identity, and receipt vectors stay outside the model |
+| Applied commit | `state.committed`, `action.cut`, `action.digest` | Local apply flag stays in state; `CommitApplied` carries the cut and digest; a target acknowledgement is not a survivor count |
+| Frozen targets | `state.frozen`, `action.cut` | Fence flags stay in state; `TargetFrozen` carries the committed cut |
+| Attempt clear | `action.kind` = `AttemptCleared` | Resets the clearing session's attempt-local projection (including an applied commit and counted/provisional evidence); committed target fences survive |
+
+### Serialized state keys
+
+Every row's `state` object contains exactly these keys. `load_trace` rejects a row whose key set
+differs from the wrapper's `STATE_KEYS`, so this list is the serialized schema, not the complete
+recorder projection:
+
+```text
+active
+phase
+localParticipant
+authority
+quorum
+participantCount
+targetCount
+cut
+digest
+counted
+provisional
+committed
+frozen
+```
+
+### Recorder-only fields
+
+The recorder computes these fields from its post-poll snapshot, but the NDJSON `state` object does
+not repeat them. Each is already carried by the action that produced the transition, so copying it
+into every later state row would duplicate the evidence and let the two copies drift:
+
+```text
+operation
+countedCut
+countedDigest
+provisionalCut
+provisionalDigest
+backfillInstalled
+frozenCut
+```
+
+- `operation` is carried by `PrepareAdmitted`/`PrepareRejected` action metadata; the wrapper
+  validates it there.
+- `countedCut`/`countedDigest` and `provisionalCut`/`provisionalDigest` are carried by the
+  `ReadyCounted`/`ReadyProvisional` action that records the transition. The state arrays keep only
+  the reporter flags.
+- `backfillInstalled` is the monotone count carried by `BackfillInstalled.installed`.
+- `frozenCut` is carried by `TargetFrozen.cut`; `state.frozen` only records whether the fence exists.
+- `commitCut`/`commitDigest` are not recorder state at all: a local apply is `state.committed` plus
+  `CommitApplied.cut`/`CommitApplied.digest`.
+
+The normalizer consumes those action fields directly, so no documented observation is lost.
 
 The recorder does not observe every wire delivery or every rejected peer artifact. The TLA+ trace
 module reconstructs a single in-flight `Ready` message around an observed counted/provisional
