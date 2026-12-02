@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796179495683,
+  "lastUpdate": 1796189423004,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "444dee34b1cbc2c87841039627ee9e93793ed888",
-          "message": "fix: let a reachable majority fail over an isolated drop coordinator (#499)\n\n## Description\n\nFixes #497. A coordinated graceful removal could fail closed a reachable\nstrict majority when the deterministic coordinator was partitioned away\nand the configured `disconnect_timeout` exceeded the two-second\noperation deadline. The failure reproduced as `final_confirmed=[74,...]`\nwith every majority peer `Synchronizing` and `phase=Inventory,\nreport_count=3, ready_count=0`.\n\nThis adds a bounded coordinator failover:\n\n- A non-coordinator prepare is retained for a one-second grace (half the\ntwo-second operation deadline). Any drop-control message from the real\ncoordinator cancels the pending candidate.\n- After the grace, the deterministic lowest remaining participant may\nadmit the retained prepare as acting coordinator and drive the unchanged\nquorum/cut/backfill/ready/commit path.\n- The real coordinator never yields an active attempt. A later\nconflicting cut still fails closed.\n- The acting role only excuses the replaced coordinator from the\nmissing-witness rules; quorum, participant-set validation, cut digests,\nand ready transcripts are unchanged.\n- Requester adoption is handled both from the fallback prepare and from\na cut/Ready that arrives first.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` (`**Pre-existing:**`\nFixed)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `isolated_coordinator_removal_commits_under_long_disconnect_timeout`:\nN=5 `3/1/1`, 5s timeout, both coordinator and target isolated. Majority\nstays `Running`, confirms past 400, certifies the requested target, no\ndivergence, exact replay.\n- `fallback_coordinator_takes_over_a_different_requesters_prepare`:\nrequester is not the fallback; peer 1 adopts peer 2's prepare.\n- `fallback_prepare_requires_a_participant_source_and_waits_for_grace`,\n`coordinator_prepare_cancels_a_pending_fallback`,\n`requester_adopts_the_fallback_after_the_grace`,\n`acting_coordinator_excuses_only_the_replaced_coordinator`.\n- Updated the N=4/N=5 double-failure guards to distinguish the pre-heal\nheld frontier from legitimate post-heal certification.\n- Red/green: the 5s row fails with the failover grace set to 10s\n(`majority survivor 1 must stay Running`), and passes with the 1s grace.\n\n**TLA+:**\n\n- `specs/tla/CoordinatorFailover.tla` + `CoordinatorFailover.cfg`:\ncoordinator partitioned, fallback liveness (`EventuallyFailoverCommits`)\n+ safety (`SafetyInvariant`).\n- `CoordinatorFailoverCompeting.tla` + cfg: real coordinator may choose\na competing cut; safety proves at most one cut commits.\n- Both run in `scripts/verification/verify-tla.sh`.\n\n**Manual/CI evidence:**\n\n- Full `cargo nextest run --workspace --all-targets --features\ntokio,json,hot-join,violation-census`: 3716 passed, 77 skipped.\n- `cargo clippy ... -D warnings`: clean.\n- Both rustdoc lanes pass.\n- Cross-platform `cargo check` for `wasm32-unknown-unknown`,\n`wasm32-wasip1`, `aarch64-unknown-linux-gnu`, and\n`i686-unknown-linux-gnu` with no-default-features and each isolated\nfeature (`sync-send`, `paranoid`, `json`, `hot-join`, `tokio`) passes.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: all checks\npassed.\n\n## Related Issues\n\nFixes #497.",
-          "timestamp": "2026-11-20T01:48:13Z",
-          "tree_id": "c770845b7311b6dbe6ea0bff58727094526ee84f",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/444dee34b1cbc2c87841039627ee9e93793ed888"
-        },
-        "date": 1795140005672,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 40367,
-            "range": "± 285",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 25460,
-            "range": "± 101",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1244,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2768,
-            "range": "± 184",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 6083,
             "range": "± 210",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "cfaf1a912c2b1dcdb29592bb468901984f881867",
+          "message": "docs(network): state the ChaosSocket seed/clock contract precisely (#743)\n\n## Description\n\nThe seed pins the RNG stream, not a complete run. With reordering\nenabled, `apply_reordering`\nconsumes draws only when its buffer releases, and the release batch\ndepends on delivery timing; the\nsame seed with a different clock can therefore assign a different fault\nto a later packet and\ndeliver a different order. The docs claimed the seed alone reproduced\nthe fault rolls, and the user\nguide still said `.seed(42) // Deterministic for reproducible tests`.\n\nThis states the contract precisely and strengthens the regression:\n\n- `ChaosConfig::seed`, `ChaosConfigBuilder::seed`, and the `ChaosSocket`\ndeterminism section say the\nseed pins the RNG stream and a reproducible run needs the same seed\n**and** the same clock\n  advances; the seed is read at construction.\n- `ChaosSocket::set_config` documents that it replaces the configuration\nbut does not reseed.\n- `docs/user-guide.md` no longer claims seed-only determinism; a\nparagraph explains the\n  `with_clock` pairing and the `set_config` behavior.\n- `test_seed_and_test_clock_reproduce_the_delivered_sequence` now\nstaggers arrivals (4 before the\nfirst poll, then 2 every third poll), keeps the exact multiset and\nsequence assertions, and\nasserts `stats.packets_reordered` is equal across runs and greater than\nzero. The diagnostic says\n  390ms of virtual time, matching the last poll.\n\nCloses #740.\n\n## Type of Change\n\n- [x] 📚 Documentation (changes to documentation only)\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none` — `src/network/chaos_socket.rs` is not mapped in the\nverification manifest;\n  `model-impact.py affected --base origin/main` reports no mapped impact\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness — not applicable\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no\n`unwrap`/`expect`/`panic!` added to production\n  code; the test module already allows them for assertions)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no\n  warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` — not applicable: docs and\na test only, no user-visible\n  behavior change\n- [ ] I have updated relevant examples in the `examples/` directory —\nnot applicable\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests modified:** `src/network/chaos_socket.rs` (1 strengthened\nregression)\n\n- staggered arrivals: 4 messages before the first poll, then 2 every\nthird poll\n- exact multiset `0..20`, identical delivered sequence across two\nsame-seed runs\n- `stats.packets_reordered` equal across runs and greater than zero (6\nfor seed 7)\n- delivered order for seed 7: `[1, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 13,\n12, 11, 15, 14, 17, 16, 18, 19]`\n\n**Red evidence:**\n\n```text\n# with_clock removed\npanicked at src/network/chaos_socket.rs:1375:9:\nassertion `left == right` failed: 40 polls (390ms of virtual time before the last poll) must drain every distinct 75ms-maximum packet exactly once\n  left: []\n right: [0, 1, 2, ..., 19]\n\n# reorder_rate(0.0)\npanicked at src/network/chaos_socket.rs:1385:9:\nthe fixture must exercise reordering, got 0 reordered packets\n```\n\n**Manual testing performed:**\n\n```text\ncargo nextest run --lib chaos_socket        # 58 passed\ncargo fmt --all -- --check                  # clean\ncargo clippy --workspace --all-targets --features tokio,json -- -D warnings  # clean\ncargo tfull                                 # 3822 passed, 77 skipped\ncargo test --doc                            # 160 passed, 52 ignored\nRUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features hot-join,tokio,json,sync-send --document-private-items  # clean\npython3 scripts/verification/model-impact.py affected --base origin/main  # no mapped impact\npython3 scripts/ci/agent-preflight.py --full --auto-fix                   # all checks pass\nmarkdownlint docs/user-guide.md; check-links.py; check-doc-claims.sh      # clean\n```\n\n## Risks\n\n- Documentation plus one strengthened test; no runtime behavior, wire,\nor API change.\n- The regression covers one configuration (latency + jitter + reordering\nwith staggered arrivals).\nThe existing seeded loss/duplication tests cover the other fault rolls.\n- `TestClock` starts at `Instant::now()`, so absolute times differ per\nrun; only relative advances\n  matter, which is what the test compares.\n- `set_config` still does not reseed; the API docs now state that rather\nthan changing behavior.\n\n## Rollback\n\n- Revert `af68673f` (or the whole branch). The change is confined to\n`src/network/chaos_socket.rs`,\n  `docs/user-guide.md`, and the generated `wiki/User-Guide.md` mirror.\n- No production behavior, wire, or API rollback is required.\n\n## Review follow-up\n\nA fresh-context reviewer checked `1e5727a2` against this description and\nreturned FAIL with one\nblocker and two minor findings:\n\n1. the wiki mirror was stale at that commit — fixed in `eed85d80`\n(`wiki/User-Guide.md` regenerated;\n   `check-wiki-sync.py` passes);\n2. the builder doc did not require the same clock advances — fixed in\n`af68673f`;\n3. the regression's doc comment still used the old \"seed pins fault\nrolls\" framing — fixed in\n   `af68673f`.\n\nThe reviewer independently reproduced the seed-7 delivered order and\n`packets_reordered = 6`, and\nconfirmed that removing `with_clock` or disabling reordering fails the\ntest.\n\n## Related Issues\n\nCloses #740",
+          "timestamp": "2026-12-02T05:18:55Z",
+          "tree_id": "fcf3ed620705b504c3b5c75a683ed29a6862ee24",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/cfaf1a912c2b1dcdb29592bb468901984f881867"
+        },
+        "date": 1796189421898,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39751,
+            "range": "± 203",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 25104,
+            "range": "± 320",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 12",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1245,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2770,
+            "range": "± 168",
             "unit": "ns/iter"
           }
         ]
