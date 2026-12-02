@@ -17,7 +17,7 @@
 //!     .latency(Duration::from_millis(50))
 //!     .jitter(Duration::from_millis(20))
 //!     .packet_loss_rate(0.05)  // 5% packet loss
-//!     .seed(42)  // Deterministic for testing
+//!     .seed(42)  // Pins fault rolls; pair with with_clock for delivery order
 //!     .build();
 //!
 //! // Wrap an existing socket
@@ -32,7 +32,8 @@
 //! - **Duplication**: Randomly duplicate packets
 //! - **Reordering**: Shuffle packet delivery order
 //! - **Asymmetric Conditions**: Different settings for send vs receive
-//! - **Deterministic**: Seeded RNG for reproducible test scenarios
+//! - **Deterministic**: The seed pins fault rolls; pair it with
+//!   [`ChaosSocket::with_clock`] for reproducible delivery order and timing
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -86,7 +87,12 @@ pub struct ChaosConfig {
     /// Number of consecutive packets to drop during a burst loss event (default: 0)
     pub burst_loss_length: usize,
 
-    /// Random seed for deterministic behavior (default: random)
+    /// Seed for the fault RNG (default: random).
+    ///
+    /// A fixed seed reproduces the same loss, duplication, jitter, and
+    /// reorder rolls for the same call sequence. Delivery timing still reads
+    /// the socket's clock, so reproducible delivery order also needs a custom
+    /// clock via [`ChaosSocket::with_clock`].
     pub seed: Option<u64>,
 }
 
@@ -384,7 +390,12 @@ impl ChaosConfigBuilder {
         self
     }
 
-    /// Sets the random seed for deterministic behavior.
+    /// Sets the seed for the fault RNG.
+    ///
+    /// A fixed seed reproduces the same fault rolls. To also reproduce
+    /// delivery order, install a custom clock on the built socket with
+    /// [`ChaosSocket::with_clock`]; otherwise delivery timing uses the wall
+    /// clock and the same seed can produce a different order under load.
     pub fn seed(mut self, seed: u64) -> Self {
         self.config.seed = Some(seed);
         self
@@ -409,6 +420,16 @@ struct InFlightPacket<A> {
 ///
 /// Wraps any [`NonBlockingSocket`] implementation to simulate adverse
 /// network conditions for testing purposes.
+///
+/// # Determinism
+///
+/// [`ChaosConfig::seed`] pins the fault RNG: the same seed and call sequence
+/// produce the same loss, duplication, jitter, and reorder rolls. Delivery
+/// timing is separate. Without a custom clock, delivery deadlines read the
+/// wall clock, so the same seed can produce a different delivered order under
+/// load. Install [`with_clock`](ChaosSocket::with_clock) to make the delivered
+/// sequence reproducible: the same seed plus the same clock advances then
+/// delivers the same messages in the same order.
 ///
 /// # Type Parameters
 ///
@@ -1280,6 +1301,63 @@ mod tests {
         // Different seed should (very likely) produce different results
         let result3 = run_test(123);
         assert_ne!(result1, result3);
+    }
+
+    /// The seed pins fault rolls and `TestClock` pins delivery timing, so the
+    /// same seed plus the same clock advances deliver the same sequence.
+    /// Without the clock the deadlines read the wall clock, which is why the
+    /// rustdoc contract requires both for reproducible delivery order.
+    #[test]
+    fn test_seed_and_test_clock_reproduce_the_delivered_sequence() {
+        use crate::network::messages::{MessageBody, MessageHeader};
+
+        fn delivered(seed: u64) -> Vec<u32> {
+            let mut inner = TestSocket::default();
+            let addr = test_addr();
+            for index in 0..20u32 {
+                inner.to_receive.push((
+                    addr,
+                    Message {
+                        header: MessageHeader::new(index),
+                        body: MessageBody::KeepAlive,
+                    },
+                ));
+            }
+
+            let clock = TestClock::new();
+            let config = ChaosConfig::builder()
+                .latency_ms(50)
+                .jitter_ms(25)
+                .reorder_buffer_size(4)
+                .reorder_rate(0.5)
+                .seed(seed)
+                .build();
+            let mut socket = ChaosSocket::new(inner, config).with_clock(clock.as_clock_fn());
+
+            let mut delivered = Vec::new();
+            for _ in 0..40 {
+                for (_addr, msg) in socket.receive_all_messages() {
+                    delivered.push(msg.header.conn_id);
+                }
+                clock.advance(Duration::from_millis(10));
+            }
+            delivered
+        }
+
+        let first = delivered(7);
+        let second = delivered(7);
+
+        let mut unique = first.clone();
+        unique.sort_unstable();
+        assert_eq!(
+            unique,
+            (0..20u32).collect::<Vec<_>>(),
+            "a 400ms virtual window must drain every distinct 75ms-maximum packet exactly once"
+        );
+        assert_eq!(
+            first, second,
+            "the same seed and clock advances must deliver the same sequence"
+        );
     }
 
     #[test]
