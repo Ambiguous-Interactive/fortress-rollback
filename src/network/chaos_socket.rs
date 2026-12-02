@@ -395,7 +395,8 @@ impl ChaosConfigBuilder {
 
     /// Sets the seed for the fault RNG.
     ///
-    /// The seed pins the RNG stream, not a complete run. Install a custom
+    /// The seed pins the RNG stream, not a complete run. A reproducible run
+    /// needs the same seed **and** the same clock advances: install a custom
     /// clock on the built socket with [`ChaosSocket::with_clock`] so delivery
     /// timing and reorder batching are also reproducible; otherwise the same
     /// seed can produce a different order and different fault rolls under
@@ -1313,10 +1314,10 @@ mod tests {
         assert_ne!(result1, result3);
     }
 
-    /// The seed pins fault rolls and `TestClock` pins delivery timing, so the
-    /// same seed plus the same clock advances deliver the same sequence.
+    /// The seed pins the RNG stream and `TestClock` pins delivery timing, so
+    /// the same seed plus the same clock advances deliver the same sequence.
     /// Without the clock the deadlines read the wall clock, which is why the
-    /// rustdoc contract requires both for reproducible delivery order.
+    /// rustdoc contract requires both for a reproducible run.
     #[test]
     fn test_seed_and_test_clock_reproduce_the_delivered_sequence() {
         use crate::network::messages::{MessageBody, MessageHeader};
