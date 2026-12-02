@@ -309,19 +309,213 @@ def test_path_attribute_uses_the_declared_module_name(tmp_path: Path) -> None:
     assert "fixtures::renamed::renamed_test" not in index
 
 
-def test_inline_module_directory_resolves_child_files(tmp_path: Path) -> None:
+def test_path_loaded_file_children_resolve_from_the_file_parent(tmp_path: Path) -> None:
+    # rustc: `#[path = "fixtures/renamed.rs"] mod public_name;` then
+    # `mod child;` in renamed.rs loads `fixtures/child.rs`, not
+    # `fixtures/renamed/child.rs`.
     repo = build_repo(tmp_path)
     (repo / "tests" / "demo.rs").write_text(
-        "mod suite {\n    pub mod cases;\n}\n", encoding="utf-8"
+        '#[path = "fixtures/renamed.rs"]\nmod public_name;\n', encoding="utf-8"
     )
-    (repo / "tests" / "suite").mkdir()
-    (repo / "tests" / "suite" / "cases.rs").write_text(
-        "#[test]\nfn case_test() {}\n", encoding="utf-8"
+    (repo / "tests" / "fixtures").mkdir()
+    (repo / "tests" / "fixtures" / "renamed.rs").write_text(
+        "mod child;\n", encoding="utf-8"
+    )
+    child = repo / "tests" / "fixtures" / "child.rs"
+    child.write_text("#[test]\nfn child_test() {}\n", encoding="utf-8")
+    (repo / "tests" / "fixtures" / "renamed").mkdir()
+    (repo / "tests" / "fixtures" / "renamed" / "child.rs").write_text(
+        "#[test]\nfn uncompiled_test() {}\n", encoding="utf-8"
     )
     index = model_impact.test_index(repo)
-    assert index.get("suite::cases::case_test") == (
-        repo / "tests" / "suite" / "cases.rs",
+    assert index.get("public_name::child::child_test") == (child,)
+    assert "public_name::child::uncompiled_test" not in index
+
+
+def test_ordinary_child_module_resolves_from_the_module_directory(tmp_path: Path) -> None:
+    # `tests/foo.rs` is both a target root and `mod foo` of `tests/demo.rs`.
+    # As a module, `mod child;` loads `tests/foo/child.rs`.
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo.rs").write_text("mod foo;\n", encoding="utf-8")
+    (repo / "tests" / "foo.rs").write_text("mod child;\n", encoding="utf-8")
+    (repo / "tests" / "foo").mkdir()
+    child = repo / "tests" / "foo" / "child.rs"
+    child.write_text("#[test]\nfn child_test() {}\n", encoding="utf-8")
+    (repo / "tests" / "child.rs").write_text(
+        "#[test]\nfn decoy_test() {}\n", encoding="utf-8"
     )
+    index = model_impact.test_index(repo)
+    assert index.get("foo::child::child_test") == (child,)
+    assert "foo::child::decoy_test" not in index
+
+
+def test_same_file_with_two_child_directory_rules_is_traversed_twice(
+    tmp_path: Path,
+) -> None:
+    # The optional `#[path]` and the conventional resolution both select
+    # `tests/foo.rs`; the file has a different child directory under each rule,
+    # so both must be traversed.
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo.rs").write_text(
+        '#[cfg_attr(feature = "alternate", path = "foo.rs")]\nmod foo;\n',
+        encoding="utf-8",
+    )
+    (repo / "tests" / "foo.rs").write_text("mod child;\n", encoding="utf-8")
+    (repo / "tests" / "foo").mkdir()
+    child = repo / "tests" / "foo" / "child.rs"
+    child.write_text("#[test]\nfn child_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("foo::child::child_test") == (child,)
+
+
+def test_out_of_repository_inline_path_fails_closed(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    outside = tmp_path / "outside-dir"
+    outside.mkdir()
+    child = repo / "tests" / "child.rs"
+    child.write_text("#[test]\nfn child_test() {}\n", encoding="utf-8")
+    (repo / "tests" / "demo.rs").write_text(
+        f'#[path = "{outside}"]\n'
+        "mod suite {\n"
+        f'    #[path = "{child}"]\n'
+        "    mod child;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    index = model_impact.test_index(repo)
+    assert "suite::child::child_test" not in index
+
+
+def test_missing_inline_path_still_resolves_explicit_children(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    child = repo / "tests" / "child.rs"
+    child.write_text("#[test]\nfn child_test() {}\n", encoding="utf-8")
+    (repo / "tests" / "demo.rs").write_text(
+        '#[path = "missing"]\n'
+        "mod suite {\n"
+        f'    #[path = "{child}"]\n'
+        "    mod child;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    index = model_impact.test_index(repo)
+    assert index.get("suite::child::child_test") == (child,)
+
+
+def test_cfg_disabled_inline_module_functions_are_not_indexed(tmp_path: Path) -> None:
+    # `cfg(not(test))` is false for the test build, so the inline module's
+    # functions must not be extracted even though the file is reached.
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo.rs").write_text(
+        "#[cfg(not(test))]\nmod hidden {\n    #[test]\n    fn hidden_test() {}\n}\n",
+        encoding="utf-8",
+    )
+    index = model_impact.test_index(repo)
+    assert "hidden::hidden_test" not in index
+
+
+def test_relative_path_escape_fails_closed(tmp_path: Path) -> None:
+    # The outside file points back at an in-repo file; without the containment
+    # check its tests would gain an `outside::...` alias.
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "fixtures").mkdir()
+    (repo / "tests" / "fixtures" / "inside.rs").write_text(
+        "#[test]\nfn inside_test() {}\n", encoding="utf-8"
+    )
+    outside = repo.parent / "outside.rs"
+    outside.write_text(
+        f'#[path = "{repo / "tests" / "fixtures" / "inside.rs"}"]\nmod inside;\n',
+        encoding="utf-8",
+    )
+    (repo / "tests" / "demo.rs").write_text(
+        '#[path = "../../outside.rs"]\nmod outside;\n', encoding="utf-8"
+    )
+    index = model_impact.test_index(repo)
+    assert "outside::inside::inside_test" not in index
+
+
+def test_unknown_cfg_attr_inline_path_keeps_both_directories(tmp_path: Path) -> None:
+    # The feature may be off, so the default `suite/` directory is still
+    # compiled; both directories must be indexed.
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo.rs").write_text(
+        '#[cfg_attr(feature = "alternate", path = "alternate")]\n'
+        "mod suite {\n    mod child;\n}\n",
+        encoding="utf-8",
+    )
+    (repo / "tests" / "suite").mkdir()
+    suite_child = repo / "tests" / "suite" / "child.rs"
+    suite_child.write_text("#[test]\nfn child_test() {}\n", encoding="utf-8")
+    (repo / "tests" / "alternate").mkdir()
+    alternate_child = repo / "tests" / "alternate" / "child.rs"
+    alternate_child.write_text("#[test]\nfn child_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert set(index["suite::child::child_test"]) == {suite_child, alternate_child}
+
+
+def test_inline_module_path_sets_the_child_directory(tmp_path: Path) -> None:
+    # rustc: `#[path = "dir"] mod suite { mod child; }` loads
+    # `tests/dir/child.rs`, not `tests/suite/child.rs`.
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo.rs").write_text(
+        '#[path = "dir"]\nmod suite {\n    mod child;\n}\n', encoding="utf-8"
+    )
+    (repo / "tests" / "dir").mkdir()
+    child = repo / "tests" / "dir" / "child.rs"
+    child.write_text("#[test]\nfn child_test() {}\n", encoding="utf-8")
+    (repo / "tests" / "suite").mkdir()
+    (repo / "tests" / "suite" / "child.rs").write_text(
+        "#[test]\nfn uncompiled_test() {}\n", encoding="utf-8"
+    )
+    index = model_impact.test_index(repo)
+    assert index.get("suite::child::child_test") == (child,)
+    assert "suite::child::uncompiled_test" not in index
+
+
+def test_absolute_path_outside_the_repository_fails_closed(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    outside = tmp_path / "outside.rs"
+    outside.write_text("#[test]\nfn outside_test() {}\n", encoding="utf-8")
+    (repo / "tests" / "demo.rs").write_text(
+        f'#[path = "{outside}"]\nmod outside;\n', encoding="utf-8"
+    )
+    index = model_impact.test_index(repo)
+    assert "outside::outside_test" not in index
+
+
+def test_cfg_test_is_true_for_test_indexing(tmp_path: Path) -> None:
+    # `test_index` describes the test build, where `cfg(test)` is true.
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo.rs").write_text(
+        "#[cfg(not(test))]\nmod hidden;\n#[cfg(test)]\nmod included;\n",
+        encoding="utf-8",
+    )
+    (repo / "tests" / "hidden").mkdir()
+    (repo / "tests" / "hidden" / "mod.rs").write_text(
+        "#[test]\nfn hidden_test() {}\n", encoding="utf-8"
+    )
+    (repo / "tests" / "included").mkdir()
+    included = repo / "tests" / "included" / "mod.rs"
+    included.write_text("#[test]\nfn included_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert "hidden::hidden_test" not in index
+    assert index.get("included::included_test") == (included,)
+
+
+def test_inline_module_directory_resolves_child_files(tmp_path: Path) -> None:
+    # `tests/demo/main.rs` is the crate root; `mod suite` puts children under
+    # `tests/demo/suite/`, which a path-derived name (`demo::suite::cases`)
+    # would miss.
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo").mkdir()
+    (repo / "tests" / "demo" / "main.rs").write_text(
+        "mod suite {\n    pub mod cases;\n}\n", encoding="utf-8"
+    )
+    (repo / "tests" / "demo" / "suite").mkdir()
+    cases = repo / "tests" / "demo" / "suite" / "cases.rs"
+    cases.write_text("#[test]\nfn case_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("suite::cases::case_test") == (cases,)
 
 
 def test_braces_in_strings_do_not_end_an_inline_module(tmp_path: Path) -> None:
@@ -382,15 +576,18 @@ def test_statically_disabled_module_is_not_indexed(tmp_path: Path) -> None:
 
 
 def test_disabled_inline_module_skips_its_children(tmp_path: Path) -> None:
+    # The child lives where the inline module would resolve it, so this fails
+    # if the `cfg` skip is removed.
     repo = build_repo(tmp_path)
     (repo / "tests" / "demo.rs").write_text(
         "#[cfg(any())]\nmod hidden {\n    mod child;\n}\n", encoding="utf-8"
     )
-    (repo / "tests" / "child.rs").write_text(
+    (repo / "tests" / "hidden").mkdir()
+    (repo / "tests" / "hidden" / "child.rs").write_text(
         "#[test]\nfn child_test() {}\n", encoding="utf-8"
     )
     index = model_impact.test_index(repo)
-    assert "child::child_test" not in index
+    assert "hidden::child::child_test" not in index
 
 
 def test_cfg_attr_path_is_followed(tmp_path: Path) -> None:
@@ -432,6 +629,45 @@ def test_affected_prefers_the_longest_module_alias(tmp_path: Path) -> None:
     )
     _git(repo, "add", ".")
     _git(repo, "commit", "-q", "-m", "shared root and alias")
+
+    demo = repo / "src" / "demo.rs"
+    demo.write_text(
+        demo.read_text(encoding="utf-8").replace("    1\n", "    2\n", 1),
+        encoding="utf-8",
+    )
+    shared.write_text(
+        shared.read_text(encoding="utf-8").replace("assert!(true);", "assert!(1 + 1 == 2);"),
+        encoding="utf-8",
+    )
+
+    report = run_affected(repo)
+    assert report.impacts[0].verification_updated is True
+    assert report.drifted == ()
+
+
+def test_affected_tries_each_nested_alias(tmp_path: Path) -> None:
+    # The fqn `a::b::inner_test` comes from an inline `mod b` under alias `a`.
+    # The longer alias `a::b` also prefixes the fqn but has no inline suffix,
+    # so `affected` must fall back to the shorter alias.
+    repo = build_repo(tmp_path, _manifest(tests='["a::b::inner_test"]'))
+    (repo / "tests" / "alpha.rs").write_text(
+        '#[path = "fixtures/shared.rs"]\nmod a;\n', encoding="utf-8"
+    )
+    (repo / "tests" / "beta.rs").write_text(
+        '#[path = "fixtures/wrapper.rs"]\nmod a;\n', encoding="utf-8"
+    )
+    (repo / "tests" / "fixtures").mkdir()
+    (repo / "tests" / "fixtures" / "wrapper.rs").write_text(
+        '#[path = "shared.rs"]\nmod b;\n', encoding="utf-8"
+    )
+    shared = repo / "tests" / "fixtures" / "shared.rs"
+    shared.write_text(
+        "mod b {\n    #[test]\n    fn inner_test() {\n        assert!(true);\n"
+        "    }\n}\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "nested aliases")
 
     demo = repo / "src" / "demo.rs"
     demo.write_text(
@@ -798,14 +1034,20 @@ def test_integration_target_roots_have_no_module_prefix(
 
 
 def test_integration_module_paths_follow_mod_declarations(tmp_path: Path) -> None:
+    # The directory is `demo/`, but the module path is `suite::cases`; a
+    # path-derived name would be `demo::suite::cases`.
     repo = build_repo(tmp_path)
-    (repo / "tests" / "verification.rs").write_text(
-        "mod verification {\n    pub mod z3;\n}\n", encoding="utf-8"
+    (repo / "tests" / "demo").mkdir()
+    (repo / "tests" / "demo" / "main.rs").write_text(
+        "mod suite {\n    pub mod cases;\n}\n", encoding="utf-8"
     )
-    assert model_impact._module_path(repo / "tests" / "verification" / "z3.rs", repo) == (
-        "verification",
-        "z3",
+    (repo / "tests" / "demo" / "suite").mkdir()
+    (repo / "tests" / "demo" / "suite" / "cases.rs").write_text(
+        "", encoding="utf-8"
     )
+    assert model_impact._module_path(
+        repo / "tests" / "demo" / "suite" / "cases.rs", repo
+    ) == ("suite", "cases")
 
 
 def test_multiline_attribute_with_braces_is_indexed(tmp_path: Path) -> None:
