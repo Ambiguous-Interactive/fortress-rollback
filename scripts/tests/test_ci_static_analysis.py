@@ -305,6 +305,30 @@ def test_static_workflow_paths_cover_all_relevant_sources() -> None:
     assert set(codeql["pull_request"]["paths"]) == {"scripts/**", ".github/**"}
 
 
+def test_verification_wrapper_changes_trigger_the_owning_lanes() -> None:
+    """Wrapper and shared-contract edits must run the lanes that test them.
+
+    GitHub's path filter documents ``sub-project/**`` as covering both direct
+    and nested files, so the directory glob is the coverage assertion; an
+    enumerated list would not cover a wrapper added later.
+    """
+    verification = _triggers(_load_workflow(VERIFICATION_WORKFLOW))
+    docs = _triggers(_load_workflow(DOCS_WORKFLOW))
+    for workflow_name, triggers in (
+        ("ci-verification.yml", verification),
+        ("ci-docs.yml", docs),
+    ):
+        for event in ("push", "pull_request"):
+            paths = triggers[event]["paths"]
+            assert "scripts/verification/**" in paths, (
+                f"{workflow_name} must watch scripts/verification/** on {event}"
+            )
+    for event in ("push", "pull_request"):
+        assert "scripts/tests/test_verify_*.py" in verification[event]["paths"], (
+            f"ci-verification.yml must watch the wrapper tests on {event}"
+        )
+
+
 def test_z3_verification_uses_pinned_compatible_solver() -> None:
     workflow = _load_workflow(VERIFICATION_WORKFLOW)
     assert workflow["env"]["Z3_VERSION"] == "5.1.0"
