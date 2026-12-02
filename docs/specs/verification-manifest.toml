@@ -145,7 +145,7 @@ last_reviewed = "2026-11-26"
 paths = ["src/sessions/p2p_session.rs"]
 symbols = ["src/sessions/p2p_session.rs::coordinated_drop_participants", "src/sessions/p2p_session.rs::coordinated_drop_membership_epoch"]
 specs = ["specs/tla/CoordinatorSplitView.tla"]
-tests = ["sessions::p2p_session::tests::participant_set_digest_separates_split_view_operations"]
+tests = ["sessions::p2p_session::tests::participant_set_digest_separates_split_view_operations", "sessions::p2p_session::tests::coordinated_drop_participants_use_the_agreed_epoch_before_running"]
 scope = "shared agreed membership epoch, two disjoint requester groups, one target; operation-identity binding stays in Rust guards"
 residuals = []
 

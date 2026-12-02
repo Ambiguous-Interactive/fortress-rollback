@@ -1505,19 +1505,16 @@ fn p2p_continue_without_4p_two_drops_remaining_two_continue() -> Result<(), Fort
     Ok(())
 }
 
-/// Drop a peer while the session is still in the `Synchronizing` state.
+/// Drop a peer while the session is still in the `Synchronizing` state without
+/// a reachable strict majority of the agreed epoch.
 ///
-/// The session must handle this gracefully: emit `PeerDropped`, mark the
-/// peer disconnected, and not panic. Whether sync completes depends on
-/// the remaining peers. The test only asserts:
-///   1. `remove_player` returns `Ok(())` (no panic, no internal error).
-///   2. `PeerDropped` is in the event stream.
-///   3. The session does not transition to a stuck state — either it
-///      reaches `Running` with the remaining peers OR it stays in
-///      `Synchronizing` (legitimate when not enough peers remain), but
-///      never observes a state-machine corruption.
+/// `remove_player` is accepted, but the certificate cannot collect the two
+/// required survivor reports: the target is excluded and peer 2 never comes
+/// online. The attempt fails closed at the operation deadline, so the session
+/// emits no `PeerDropped`, stays in `Synchronizing`, and continued polling does
+/// not panic.
 #[test]
-fn p2p_continue_without_drop_during_synchronizing() -> Result<(), FortressError> {
+fn p2p_continue_without_drop_during_synchronizing_fails_closed() -> Result<(), FortressError> {
     let clock = TestClock::new();
     let (s1, _s2, _s3, _a1, a2, a3) = create_channel_triple();
 
@@ -1546,10 +1543,10 @@ fn p2p_continue_without_drop_during_synchronizing() -> Result<(), FortressError>
         "session must still be synchronizing — neither remote ever connects"
     );
 
-    // Drop peer at handle 1. The decision (documented in `remove_player`'s
-    // rustdoc): this is allowed — `remove_player` is the explicit
-    // graceful-drop opt-in regardless of session state. The session
-    // remains in `Synchronizing` (peer 2 never came online either).
+    // Drop peer at handle 1. The request is accepted, but the agreed epoch's
+    // survivor set is [0, 2] and the quorum is two: peer 2 never reports, so
+    // the attempt fails closed (participant loss or the operation deadline)
+    // and latches the terminal halt state.
     sess1.remove_player(PlayerHandle::new(1)).unwrap();
 
     let events: Vec<_> = sess1.events().collect();
@@ -1558,18 +1555,77 @@ fn p2p_continue_without_drop_during_synchronizing() -> Result<(), FortressError>
         .filter(|e| matches!(e, FortressEvent::PeerDropped { .. }))
         .count();
     assert_eq!(
-        dropped_count, 1,
-        "expected exactly one PeerDropped event for the dropped peer; got {:?}",
+        dropped_count, 0,
+        "a lone survivor must not certify a drop below the epoch quorum; got {:?}",
         events
     );
 
-    // Session does not panic and remains in a defined state. We don't
-    // require Running here (peer 2 is still pending), only that the
-    // state machine still works. Continued polling must not panic.
-    for _ in 0..10 {
+    // Elapse the two-second operation deadline (50 ms per poll) and confirm the
+    // failed-closed attempt emits nothing and does not corrupt the state.
+    for _ in 0..60 {
         sess1.poll_remote_clients();
         clock.advance(POLL_INTERVAL_DETERMINISTIC);
     }
+
+    let events: Vec<_> = sess1.events().collect();
+    let dropped_count = events
+        .iter()
+        .filter(|e| matches!(e, FortressEvent::PeerDropped { .. }))
+        .count();
+    assert_eq!(
+        dropped_count, 0,
+        "the failed-closed attempt must not emit PeerDropped; got {:?}",
+        events
+    );
+    assert_eq!(sess1.current_state(), SessionState::Synchronizing);
+
+    // The failure is terminal: the halt ceiling is latched, so a second
+    // removal is rejected instead of silently queueing behind a dead attempt.
+    let retry = sess1.remove_player(PlayerHandle::new(2));
+    assert!(
+        matches!(
+            retry,
+            Err(FortressError::InvalidRequestStructured {
+                kind: fortress_rollback::InvalidRequestKind::WrongProtocolState {
+                    current_state: "Halted",
+                    ..
+                }
+            })
+        ),
+        "the failed-closed attempt must latch the terminal halt state: {retry:?}"
+    );
+
+    Ok(())
+}
+
+/// A two-player session's agreed epoch has one survivor after the target is
+/// excluded. `remove_player` during initial `Synchronizing` therefore commits
+/// that one-member certificate locally and emits `PeerDropped` without needing
+/// the offline target to report.
+#[test]
+fn p2p_remove_player_during_synchronizing_commits_a_one_member_certificate(
+) -> Result<(), FortressError> {
+    let clock = TestClock::new();
+    let (s1, _s2, _a1, a2) = create_channel_pair();
+
+    let mut sess1 = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
+        .add_player(PlayerType::Local, PlayerHandle::new(0))?
+        .add_player(PlayerType::Remote(a2), PlayerHandle::new(1))?
+        .start_p2p_session(s1)?;
+
+    assert_eq!(sess1.current_state(), SessionState::Synchronizing);
+    sess1.remove_player(PlayerHandle::new(1)).unwrap();
+
+    let events: Vec<_> = sess1.events().collect();
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            FortressEvent::PeerDropped { handle, .. } if *handle == PlayerHandle::new(1)
+        )),
+        "the one-member survivor certificate must commit locally: {events:?}"
+    );
 
     Ok(())
 }
