@@ -393,6 +393,61 @@ def test_disabled_inline_module_skips_its_children(tmp_path: Path) -> None:
     assert "child::child_test" not in index
 
 
+def test_cfg_attr_path_is_followed(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo.rs").write_text(
+        '#[cfg_attr(unix, path = "unix.rs")]\nmod platform;\n', encoding="utf-8"
+    )
+    (repo / "tests" / "unix.rs").write_text(
+        "#[test]\nfn platform_test() {}\n", encoding="utf-8"
+    )
+    index = model_impact.test_index(repo)
+    assert index.get("platform::platform_test") == (repo / "tests" / "unix.rs",)
+
+
+def test_statically_false_cfg_attr_path_is_ignored(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo.rs").write_text(
+        '#[cfg_attr(any(), path = "hidden.rs")]\nmod platform;\n', encoding="utf-8"
+    )
+    (repo / "tests" / "hidden.rs").write_text(
+        "#[test]\nfn hidden_test() {}\n", encoding="utf-8"
+    )
+    (repo / "tests" / "platform.rs").write_text(
+        "#[test]\nfn platform_test() {}\n", encoding="utf-8"
+    )
+    index = model_impact.test_index(repo)
+    assert index.get("platform::platform_test") == (repo / "tests" / "platform.rs",)
+    assert "platform::hidden_test" not in index
+
+
+def test_affected_prefers_the_longest_module_alias(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path, _manifest(tests='["alias::shared_test"]'))
+    shared = repo / "tests" / "shared.rs"
+    shared.write_text(
+        "#[test]\nfn shared_test() {\n    assert!(true);\n}\n", encoding="utf-8"
+    )
+    (repo / "tests" / "demo.rs").write_text(
+        '#[path = "shared.rs"]\nmod alias;\n', encoding="utf-8"
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "shared root and alias")
+
+    demo = repo / "src" / "demo.rs"
+    demo.write_text(
+        demo.read_text(encoding="utf-8").replace("    1\n", "    2\n", 1),
+        encoding="utf-8",
+    )
+    shared.write_text(
+        shared.read_text(encoding="utf-8").replace("assert!(true);", "assert!(1 + 1 == 2);"),
+        encoding="utf-8",
+    )
+
+    report = run_affected(repo)
+    assert report.impacts[0].verification_updated is True
+    assert report.drifted == ()
+
+
 def test_missing_explicit_path_does_not_fall_back(tmp_path: Path) -> None:
     repo = build_repo(tmp_path)
     (repo / "tests" / "demo.rs").write_text(

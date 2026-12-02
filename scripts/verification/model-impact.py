@@ -711,10 +711,15 @@ def _module_tail(parts: list[str]) -> tuple[str, ...]:
 
 
 MOD_ITEM_RE = re.compile(r"\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\s*([;{])")
+PATH_VALUE_RE = re.compile(
+    r'\bpath\s*=\s*(?:"(?P<plain>[^"]+)"|r(?P<hashes>#*)"(?P<raw>.*?)"(?P=hashes))',
+    re.DOTALL,
+)
 PATH_ATTRIBUTE_RE = re.compile(
     r'#\[\s*path\s*=\s*(?:"(?P<plain>[^"]+)"|r(?P<hashes>#*)"(?P<raw>.*?)"(?P=hashes))\s*\]',
     re.DOTALL,
 )
+CFG_ATTR_PATH_RE = re.compile(r"#\[\s*cfg_attr\s*\(", re.DOTALL)
 MACRO_RULES_RE = re.compile(r"\bmacro_rules\s*!\s*[A-Za-z_][A-Za-z0-9_]*\s*")
 MACRO_INVOCATION_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\s*!\s*(?=[({\[])")
 CFG_ATTRIBUTE_RE = re.compile(r"#\[\s*cfg\s*\(")
@@ -722,25 +727,61 @@ CFG_TOKEN_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*|"(?:[^"\\]|\\.)*"|[(),]')
 _INTEGRATION_MODULE_CACHE: dict[str, dict[Path, tuple[tuple[str, ...], ...]]] = {}
 
 
-def _path_attribute(text: str, structure: str, mod_start: int) -> str | None:
-    """Return the ``#[path = "..."]`` value attached to a ``mod`` item.
+def _split_top_level(body: str) -> tuple[str, str]:
+    """Split ``body`` at its first depth-zero comma."""
+    depth = 0
+    for index, character in enumerate(body):
+        if character in "([{":
+            depth += 1
+        elif character in ")]}":
+            depth -= 1
+        elif character == "," and depth == 0:
+            return body[:index], body[index + 1 :]
+    return body, ""
 
-    *structure* is *text* with comments, literal bodies, and macro token trees
-    blanked at the same offsets, so a ``#[path]`` inside one of them is not
-    honored. Both plain and raw string literals are accepted.
+
+def _path_attribute(
+    text: str, structure: str, mod_start: int
+) -> list[tuple[str, bool | None]]:
+    """Return ``(path, applies)`` entries attached to a ``mod`` item.
+
+    ``applies`` is ``True`` for a plain ``#[path]``, and the evaluated cfg
+    predicate for a ``cfg_attr(predicate, path = "...")``; ``None`` means the
+    predicate depends on a target or feature. *structure* is *text* with
+    comments, literal bodies, and macro token trees blanked at the same
+    offsets, so an attribute inside one of them is not honored. Both plain and
+    raw string literals are accepted.
     """
     start = max(0, mod_start - 512)
     raw_window = text[start:mod_start]
     structural_window = structure[start:mod_start]
-    for match in reversed(list(PATH_ATTRIBUTE_RE.finditer(raw_window))):
-        if not structural_window[match.start() : match.end()].strip():
+    boundary = max(
+        structural_window.rfind(";"),
+        structural_window.rfind("}"),
+        structural_window.rfind("{"),
+    )
+    raw_attributes = raw_window[boundary + 1 :]
+    structural_attributes = structural_window[boundary + 1 :]
+    entries: list[tuple[str, bool | None]] = []
+    for match in PATH_ATTRIBUTE_RE.finditer(raw_attributes):
+        if not structural_attributes[match.start() : match.end()].strip():
             continue
-        # A statement or item boundary between the attribute and the
-        # declaration means the attribute belongs to something else.
-        if any(character in structural_window[match.end() :] for character in ";{}"):
-            return None
-        return match.group("plain") or match.group("raw")
-    return None
+        path = match.group("plain") or match.group("raw")
+        entries.append((path, True))
+    for match in CFG_ATTR_PATH_RE.finditer(raw_attributes):
+        if not structural_attributes[match.start() : match.end()].strip():
+            continue
+        end = _delimited_end(raw_attributes, match.end() - 1)
+        if end is None:
+            continue
+        predicate, attributes = _split_top_level(raw_attributes[match.end() : end - 1])
+        path_match = PATH_VALUE_RE.search(attributes)
+        if path_match is None:
+            continue
+        path = path_match.group("plain") or path_match.group("raw")
+        value, _ = _cfg_value(CFG_TOKEN_RE.findall(predicate))
+        entries.append((path, value))
+    return entries
 
 
 def _delimited_end(text: str, open_index: int) -> int | None:
@@ -847,16 +888,19 @@ def _blank_macro_tokens(structure: str) -> str:
     return "".join(characters)
 
 
-def _mod_declarations(text: str) -> list[tuple[str, str, str | None, tuple[str, ...]]]:
-    """Return ``(name, kind, path, inline_prefix)`` for every ``mod`` item.
+def _mod_declarations(
+    text: str,
+) -> list[tuple[str, str, list[tuple[str, bool | None]], tuple[str, ...]]]:
+    """Return ``(name, kind, paths, inline_prefix)`` for every ``mod`` item.
 
     ``kind`` is ``"file"`` for ``mod name;`` and ``"inline"`` for
-    ``mod name {``. ``path`` is the attached ``#[path = "..."]`` value.
+    ``mod name {``. ``paths`` are the attached ``#[path]`` and
+    ``cfg_attr(..., path = "...")`` values with their applicability.
     ``inline_prefix`` names the enclosing inline modules, which is the
     directory chain a nested file module is resolved against.
     """
     structure = _blank_macro_tokens(_sanitize(text, "rust", keep_strings=False))
-    declarations: list[tuple[str, str, str | None, tuple[str, ...]]] = []
+    declarations: list[tuple[str, str, list[tuple[str, bool | None]], tuple[str, ...]]] = []
     inline: list[tuple[str, int]] = []
     depth = 0
     cursor = 0
@@ -886,7 +930,7 @@ def _mod_declarations(text: str) -> list[tuple[str, str, str | None, tuple[str, 
                 (name, "file", _path_attribute(text, structure, match.start()), prefix)
             )
             continue
-        declarations.append((name, "inline", None, prefix))
+        declarations.append((name, "inline", [], prefix))
         depth += 1
         inline.append((name, depth))
     return declarations
@@ -924,33 +968,45 @@ def _collect_module_paths(
     mapping.setdefault(Path(os.path.normpath(path.relative_to(root))), set()).add(module_path)
     active.add(resolved)
     try:
-        for name, kind, path_attribute, prefix in _mod_declarations(_read(path) or ""):
+        for name, kind, attribute_paths, prefix in _mod_declarations(_read(path) or ""):
             if kind == "inline":
                 continue
             base = child_dir.joinpath(*prefix)
-            if path_attribute is not None:
-                # Rust resolves a `#[path]` on an inline module relative to the
-                # inline module directory; outside one it is relative to the
-                # declaring file's directory. An explicit path has no
-                # conventional fallback: a missing file is a compile error.
-                attribute_dir = base if prefix else path.parent
-                candidate = attribute_dir / path_attribute
-                if not candidate.is_file():
-                    continue
+            # Rust resolves a `#[path]` on an inline module relative to the
+            # inline module directory; outside one it is relative to the
+            # declaring file's directory.
+            attribute_dir = base if prefix else path.parent
+            always = [value for value, applies in attribute_paths if applies is True]
+            optional = [value for value, applies in attribute_paths if applies is None]
+            candidates: list[Path] = []
+            if always:
+                # An unconditional path has no conventional fallback: a missing
+                # file is a compile error.
+                candidates.extend(
+                    attribute_dir / value
+                    for value in always
+                    if (attribute_dir / value).is_file()
+                )
             else:
-                candidate = base / f"{name}.rs"
-                if not candidate.is_file():
-                    candidate = base / name / "mod.rs"
-                if not candidate.is_file():
-                    continue
-            _collect_module_paths(
-                candidate,
-                module_path + prefix + (name,),
-                _module_child_dir(candidate),
-                root,
-                mapping,
-                active,
-            )
+                candidates.extend(
+                    attribute_dir / value
+                    for value in optional
+                    if (attribute_dir / value).is_file()
+                )
+                conventional = base / f"{name}.rs"
+                if not conventional.is_file():
+                    conventional = base / name / "mod.rs"
+                if conventional.is_file():
+                    candidates.append(conventional)
+            for candidate in candidates:
+                _collect_module_paths(
+                    candidate,
+                    module_path + prefix + (name,),
+                    _module_child_dir(candidate),
+                    root,
+                    mapping,
+                    active,
+                )
     finally:
         active.discard(resolved)
 
@@ -1788,12 +1844,17 @@ def _verification_updated(
         modules = fqn.split("::")
         name = modules.pop()
         # A file reached under several module names keeps every alias; use the
-        # one this manifest entry selected so the inline-module suffix is right.
+        # longest one this manifest entry selected so the inline-module suffix
+        # is right (a target root is a prefix of every other alias).
         inline_modules = tuple(modules)
-        for file_module in _test_module_paths(location, root):
-            if tuple(modules[: len(file_module)]) == file_module:
-                inline_modules = tuple(modules[len(file_module) :])
-                break
+        matching = [
+            file_module
+            for file_module in _test_module_paths(location, root)
+            if tuple(modules[: len(file_module)]) == file_module
+        ]
+        if matching:
+            file_module = max(matching, key=len)
+            inline_modules = tuple(modules[len(file_module) :])
         if _fn_substance_updated(
             root,
             base,
