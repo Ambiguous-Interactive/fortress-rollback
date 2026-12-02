@@ -54,8 +54,13 @@ HTTP_TIMEOUT_SECONDS = 30
 WORKFLOWS_PER_PAGE = 100
 MAX_WORKFLOW_PAGES = 10
 TOKEN_VARIABLES = ("GITHUB_PERSONAL_ACCESS_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
-REMOTE_SLUG = re.compile(
-    r"(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?$"
+REMOTE_SCHEMES = frozenset({"https", "ssh", "git+ssh", "ssh+git"})
+REMOTE_HOST = re.compile(r"^[A-Za-z0-9.-]+$")
+SCP_LIKE_REMOTE = re.compile(
+    r"^(?:(?P<user>[^@/?#\s:]+)@)?(?P<host>[^@:/\s?#]+):(?P<path>[^?#\s]+)$"
+)
+REPO_PATH = re.compile(
+    r"^(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?$"
 )
 
 
@@ -294,6 +299,37 @@ def resolve_token(environment: Mapping[str, str]) -> str:
     )
 
 
+def _remote_path(remote: str) -> str | None:
+    """Return the ``owner/name`` path from a supported Git origin, or None."""
+    if any(char.isspace() for char in remote) or "?" in remote or "#" in remote:
+        return None
+    if "://" in remote:
+        try:
+            parsed = urllib.parse.urlsplit(remote)
+            host = parsed.hostname
+            _ = parsed.port  # Raises ValueError on a malformed port.
+        except ValueError:
+            return None
+        authority = parsed.netloc.rsplit("@", 1)[-1]
+        if (
+            parsed.scheme not in REMOTE_SCHEMES
+            or host is None
+            or REMOTE_HOST.fullmatch(host) is None
+            or authority.endswith(":")
+            or not parsed.path.startswith("/")
+        ):
+            return None
+        return parsed.path.removeprefix("/")
+    match = SCP_LIKE_REMOTE.fullmatch(remote)
+    if match is None:
+        return None
+    host = match.group("host")
+    if match.group("user") is None and len(host) == 1 and host.isalpha():
+        # A drive-relative Windows path such as C:owner/repo, not scp-like.
+        return None
+    return match.group("path")
+
+
 def default_repo(root: Path) -> str:
     """Derive ``owner/name`` from the checkout's origin remote."""
     result = subprocess.run(
@@ -307,10 +343,16 @@ def default_repo(root: Path) -> str:
             "cannot determine the repository from the origin remote; "
             "pass --repo OWNER/NAME"
         )
-    match = REMOTE_SLUG.search(result.stdout.strip())
-    if match is None:
+    remote = result.stdout.strip()
+    path = _remote_path(remote)
+    match = REPO_PATH.fullmatch(path) if path is not None else None
+    if (
+        match is None
+        or match.group("owner") in {".", ".."}
+        or match.group("repo") in {".", ".."}
+    ):
         raise TriageError(
-            f"cannot parse the origin remote {result.stdout.strip()!r}; "
+            f"cannot parse the origin remote {remote!r}; "
             "pass --repo OWNER/NAME"
         )
     return f"{match.group('owner')}/{match.group('repo')}"

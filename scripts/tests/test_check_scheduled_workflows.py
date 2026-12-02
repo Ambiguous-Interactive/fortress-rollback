@@ -753,6 +753,11 @@ def test_default_repo_resolves_https_and_scp_like_remotes(tmp_path: Path) -> Non
         "https://github.com/second/beta": "second/beta",
         "git@github.com:third/gamma.git": "third/gamma",
         "ssh://git@github.com/fourth/delta.git": "fourth/delta",
+        "git+ssh://git@github.com/fifth/epsilon.git": "fifth/epsilon",
+        "ssh+git://git@github.com/sixth/zeta.git": "sixth/zeta",
+        "https://user:pass@github.com/seventh/eta.git": "seventh/eta",
+        "ssh://git@github.com:22/eighth/theta.git": "eighth/theta",
+        "git@h:owner/repo.git": "owner/repo",
     }
     for remote, expected in cases.items():
         _git(checkout, "remote", "remove", "origin", check=False)
@@ -796,3 +801,45 @@ def test_resolve_token_rejects_blank_values() -> None:
                 "GITHUB_TOKEN": "\t",
             }
         )
+
+
+def test_default_repo_rejects_local_and_non_origin_forms(tmp_path: Path) -> None:
+    module = _load_module()
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    _git(checkout, "init", "--quiet")
+
+    rejected = (
+        "/local/path",
+        "../relative/path",
+        "file:///local/path",
+        "https://github.com/owner/repo/extra",
+        "https://a b/owner/repo",
+        "https://github.com?attacker/owner/repo",
+        "https://github.com#fragment/owner/repo",
+        "http://github.com/owner/repo.git",
+        "C:\\local\\path",
+        "../cache/git@github.com:owner/repo",
+        "../cache/https://github.com/owner/repo",
+        "https://@/owner/repo",
+        "ssh://git?x@github.com/owner/repo",
+        "@github.com:owner/repo",
+        "https://github.com:bad/owner/repo",
+        "https://github.com/owner/repo?ref=main",
+        "https://github.com/../repo",
+        "https://github.com/owner/..",
+        "https://github.com:/owner/repo",
+        "ssh://git@github.com:/owner/repo",
+        "C:owner/repo",
+        "c:owner/repo",
+        "https://github.com/owner/repo?",
+        "https://github.com/owner/repo#",
+        "https://github.com/owner/re\tpo",
+        "https://github.com/owner/re\npo",
+    )
+    for remote in rejected:
+        _git(checkout, "remote", "remove", "origin", check=False)
+        _git(checkout, "remote", "add", "origin", remote)
+        with pytest.raises(module.TriageError, match="cannot parse the origin remote") as error:
+            module.default_repo(checkout)
+        assert repr(remote) in str(error.value)
