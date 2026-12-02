@@ -1638,9 +1638,13 @@ let custom = ChaosConfig::builder()
     .send_loss_rate(0.08)
     .receive_loss_rate(0.05)
     .duplication_rate(0.01)
-    .seed(42)  // Deterministic for reproducible tests
+    .seed(42)  // Pins the RNG stream; pair with with_clock for a reproducible run
     .build();
 ```
+
+The seed pins the fault RNG stream. A reproducible run also needs the same call and clock sequence:
+install `ChaosSocket::with_clock` so delivery timing and reorder batching do not depend on the wall
+clock. The seed is read when the socket is constructed; `set_config` does not reseed.
 
 ### ChaosStats
 

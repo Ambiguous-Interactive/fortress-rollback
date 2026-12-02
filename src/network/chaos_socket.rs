@@ -17,7 +17,7 @@
 //!     .latency(Duration::from_millis(50))
 //!     .jitter(Duration::from_millis(20))
 //!     .packet_loss_rate(0.05)  // 5% packet loss
-//!     .seed(42)  // Pins fault rolls; pair with with_clock for delivery order
+//!     .seed(42)  // Pins the RNG stream; pair with with_clock for a reproducible run
 //!     .build();
 //!
 //! // Wrap an existing socket
@@ -32,8 +32,8 @@
 //! - **Duplication**: Randomly duplicate packets
 //! - **Reordering**: Shuffle packet delivery order
 //! - **Asymmetric Conditions**: Different settings for send vs receive
-//! - **Deterministic**: The seed pins fault rolls; pair it with
-//!   [`ChaosSocket::with_clock`] for reproducible delivery order and timing
+//! - **Deterministic**: The seed pins the RNG stream; pair it with
+//!   [`ChaosSocket::with_clock`] for a reproducible run
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -89,10 +89,13 @@ pub struct ChaosConfig {
 
     /// Seed for the fault RNG (default: random).
     ///
-    /// A fixed seed reproduces the same loss, duplication, jitter, and
-    /// reorder rolls for the same call sequence. Delivery timing still reads
-    /// the socket's clock, so reproducible delivery order also needs a custom
-    /// clock via [`ChaosSocket::with_clock`].
+    /// The seed pins the RNG stream. Which draw applies to which packet still
+    /// depends on call and clock-driven batching: with reordering enabled, the
+    /// reorder draws happen only when the buffer releases, and the release
+    /// batch depends on delivery timing. A reproducible run therefore needs
+    /// the same seed **and** the same clock advances via
+    /// [`ChaosSocket::with_clock`]. The seed is read when the socket is
+    /// constructed.
     pub seed: Option<u64>,
 }
 
@@ -392,10 +395,12 @@ impl ChaosConfigBuilder {
 
     /// Sets the seed for the fault RNG.
     ///
-    /// A fixed seed reproduces the same fault rolls. To also reproduce
-    /// delivery order, install a custom clock on the built socket with
-    /// [`ChaosSocket::with_clock`]; otherwise delivery timing uses the wall
-    /// clock and the same seed can produce a different order under load.
+    /// The seed pins the RNG stream, not a complete run. A reproducible run
+    /// needs the same seed **and** the same clock advances: install a custom
+    /// clock on the built socket with [`ChaosSocket::with_clock`] so delivery
+    /// timing and reorder batching are also reproducible; otherwise the same
+    /// seed can produce a different order and different fault rolls under
+    /// load. The seed is read by [`ChaosSocket::new`].
     pub fn seed(mut self, seed: u64) -> Self {
         self.config.seed = Some(seed);
         self
@@ -423,13 +428,15 @@ struct InFlightPacket<A> {
 ///
 /// # Determinism
 ///
-/// [`ChaosConfig::seed`] pins the fault RNG: the same seed and call sequence
-/// produce the same loss, duplication, jitter, and reorder rolls. Delivery
-/// timing is separate. Without a custom clock, delivery deadlines read the
-/// wall clock, so the same seed can produce a different delivered order under
-/// load. Install [`with_clock`](ChaosSocket::with_clock) to make the delivered
-/// sequence reproducible: the same seed plus the same clock advances then
-/// delivers the same messages in the same order.
+/// [`ChaosConfig::seed`] pins the RNG stream. Reproducing a run needs the same
+/// seed, the same call sequence, and the same clock advances: delivery
+/// deadlines read the socket clock, and with reordering enabled the number of
+/// draws consumed by the reorder buffer depends on which packets are ready in
+/// each poll. Without [`with_clock`](ChaosSocket::with_clock) the wall clock
+/// drives that batching, so the same seed can produce a different delivered
+/// order and different fault rolls under load. The seed is read by
+/// [`new`](ChaosSocket::new); [`set_config`](ChaosSocket::set_config) does not
+/// reseed.
 ///
 /// # Type Parameters
 ///
@@ -563,6 +570,10 @@ where
     }
 
     /// Updates the chaos configuration.
+    ///
+    /// The RNG seed is read by [`ChaosSocket::new`]; this method replaces the
+    /// configuration but does not reseed the existing stream. Construct a new
+    /// socket to apply a different seed.
     pub fn set_config(&mut self, config: ChaosConfig) {
         self.config = config;
     }
@@ -1303,27 +1314,16 @@ mod tests {
         assert_ne!(result1, result3);
     }
 
-    /// The seed pins fault rolls and `TestClock` pins delivery timing, so the
-    /// same seed plus the same clock advances deliver the same sequence.
+    /// The seed pins the RNG stream and `TestClock` pins delivery timing, so
+    /// the same seed plus the same clock advances deliver the same sequence.
     /// Without the clock the deadlines read the wall clock, which is why the
-    /// rustdoc contract requires both for reproducible delivery order.
+    /// rustdoc contract requires both for a reproducible run.
     #[test]
     fn test_seed_and_test_clock_reproduce_the_delivered_sequence() {
         use crate::network::messages::{MessageBody, MessageHeader};
 
-        fn delivered(seed: u64) -> Vec<u32> {
-            let mut inner = TestSocket::default();
+        fn delivered(seed: u64) -> (Vec<u32>, u64) {
             let addr = test_addr();
-            for index in 0..20u32 {
-                inner.to_receive.push((
-                    addr,
-                    Message {
-                        header: MessageHeader::new(index),
-                        body: MessageBody::KeepAlive,
-                    },
-                ));
-            }
-
             let clock = TestClock::new();
             let config = ChaosConfig::builder()
                 .latency_ms(50)
@@ -1332,31 +1332,60 @@ mod tests {
                 .reorder_rate(0.5)
                 .seed(seed)
                 .build();
-            let mut socket = ChaosSocket::new(inner, config).with_clock(clock.as_clock_fn());
+            let mut socket =
+                ChaosSocket::new(TestSocket::default(), config).with_clock(clock.as_clock_fn());
 
+            let mut queued = 0u32;
             let mut delivered = Vec::new();
-            for _ in 0..40 {
+            for poll in 0..40 {
+                // Stagger arrivals so reorder releases and fault draws
+                // interleave across polls instead of arriving in one batch.
+                let batch = if poll == 0 {
+                    4
+                } else if poll % 3 == 0 {
+                    2
+                } else {
+                    0
+                };
+                for _ in 0..batch {
+                    if queued >= 20 {
+                        break;
+                    }
+                    socket.inner_mut().to_receive.push((
+                        addr,
+                        Message {
+                            header: MessageHeader::new(queued),
+                            body: MessageBody::KeepAlive,
+                        },
+                    ));
+                    queued += 1;
+                }
                 for (_addr, msg) in socket.receive_all_messages() {
                     delivered.push(msg.header.conn_id);
                 }
                 clock.advance(Duration::from_millis(10));
             }
-            delivered
+            (delivered, socket.stats().packets_reordered)
         }
 
-        let first = delivered(7);
-        let second = delivered(7);
+        let (first, first_reordered) = delivered(7);
+        let (second, second_reordered) = delivered(7);
 
         let mut unique = first.clone();
         unique.sort_unstable();
         assert_eq!(
             unique,
             (0..20u32).collect::<Vec<_>>(),
-            "a 400ms virtual window must drain every distinct 75ms-maximum packet exactly once"
+            "40 polls (390ms of virtual time before the last poll) must drain every distinct 75ms-maximum packet exactly once"
         );
         assert_eq!(
             first, second,
             "the same seed and clock advances must deliver the same sequence"
+        );
+        assert_eq!(first_reordered, second_reordered);
+        assert!(
+            first_reordered > 0,
+            "the fixture must exercise reordering, got {first_reordered} reordered packets"
         );
     }
 
