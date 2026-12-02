@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796189423004,
+  "lastUpdate": 1796237933872,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "57494b78761444facd5a5f4b0aaeceef66a5d3be",
-          "message": "test: close coordinator-failover mutation survivors (#503)\n\n## Description\n\nFollow-up to #499. The post-merge mutation job on `main` (`444dee34`)\nreported **30 missed mutants** in the new coordinator-failover state\nmachine. This adds targeted unit guards so each survivor is killed, and\nremoves one redundant condition plus one equivalent same-operation\nbranch so they no longer generate mutants.\n\nCovered classes:\n\n- bounded `coordinator_heard_operations` journal (oldest eviction at\n`num_players`);\n- retained fallback prepare ordering (lower operation wins, higher does\nnot replace, retransmissions do not reset the first-seen deadline);\n- fallback promotion boundaries (not before the grace; never when quorum\nequals the participant count, e.g. two survivors);\n- admission identity validation (`acting` must be the deterministic\nfallback and the source must match);\n- the deterministic coordinator never yields an active attempt;\n- non-fallback sends do not become acting;\n- unrelated coordinator reports do not clear a candidate or mark an\nactive attempt heard;\n- matching coordinator reports do mark the active attempt heard;\n- the full cut/Ready adoption matrices (grace, sender identity,\ncoordinator-heard, recorded-operation suppression,\ndeterministic-coordinator exclusion).\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🐛 Bug fix (small condition simplification only; no behavior\nchange)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` (test-only change)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n- Full `cargo nextest run --workspace --all-targets --features\ntokio,json,hot-join,violation-census`: 3719 passed, 77 skipped.\n- `cargo clippy --workspace --all-targets --features\ntokio,json,hot-join,violation-census -- -D warnings`: clean.\n- Targeted new tests: 10/10 pass.\n- Local `cargo mutants` run on the affected functions confirms the\npreviously reported survivors are killed (see conversation evidence).\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: expected to\npass; CI will confirm.\n\n## Related Issues\n\nFollow-up to #499 and #497.",
-          "timestamp": "2026-11-20T04:35:25Z",
-          "tree_id": "6a6e4cc6792312ddd1ab1d525f6165f9028f69c5",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/57494b78761444facd5a5f4b0aaeceef66a5d3be"
-        },
-        "date": 1795149987885,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 24477,
-            "range": "± 493",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 14924,
-            "range": "± 155",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 449,
-            "range": "± 22",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 559,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5074,
-            "range": "± 178",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2770,
             "range": "± 168",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "61763d8384b4b38a129bb8d621c1e876a5a3aa57",
+          "message": "fix(sessions): use the agreed epoch for initial-sync coordinated drops (#748)\n\n> Supersedes #747: the original PR could not receive a `pull_request`\ncheck suite during the 2026-12-02 GitHub Actions/webhook outage. The\ntree is identical.\n\n## Description\n\nFixes the 2026-12-02 nightly simulation failure ([run\n46808551131](https://github.com/Ambiguous-Interactive/fortress-rollback/actions/runs/46808551131),\nshard 2, seed `46808551131318`).\n\nA `remove_player` request issued while the requester was still in\ninitial `Synchronizing` derived its participant set from the local\nreachable view (`[1, 2, 3]`, omitting running peer 0). Peers that had\nalready reached `Running` validated every prepare against the agreed\nmembership epoch (`[0, 1, 2, 3]`) and discarded all 471 retransmissions\nas `GenerationChanged`. The requester timed out in `Inventory` with only\nits own report, failed closed, and the survivors never certified the\nremoval, so the mesh froze at the pre-removal frontier.\n\n`coordinated_drop_participants` now always derives the agreed membership\nepoch minus the target handles. A synchronizing requester emits the same\nparticipant set every `Running` peer validates against; if it cannot\nreach the epoch's strict majority the operation still fails closed as\ndocumented. Docs and their wiki mirrors no longer claim a local\nreachable view during initial synchronization.\n\n**User-visible behavior change:** a lone survivor in a\nthree-or-more-player lobby can no longer mint a local one-survivor\ncertificate for an offline peer before reaching `Running`. Such a\nrequest now fails closed (`ParticipantLost` or the operation deadline),\nlatches the terminal halt state, and requires a rebuild. The two-player\none-member certificate is unchanged and remains covered. This is the\nsame participant-set quorum already required while `Running`\n(#504/#509); the old initial-sync exception was the source of the wedge.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking API; one documented initial-sync behavior\nchange)\n\n## Verification Impact\n\n- [x] `updated: participant-split-view` — `CoordinatorSplitView.tla`\nalready encodes the shared-epoch rule; this PR registers the\nsynchronizing-state regression test under the modeled component, updates\nthe user-facing contract wording, and records the design decision in\n`.agents/skills/design-decisions/references/network.txt`. `python3\nscripts/verification/model-impact.py affected --base origin/main`\nreports `verification update: present`.\n- [x] RED witness: the new unit test fails against the old\nreachable-view branch (`[1,2,3]` instead of `[0,1,2,3]`), and the exact\nseed fails on `main` and passes with the fix (details below).\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no new\n`unwrap`/`expect`/`panic!`/`todo!`)\n- [x] I have added tests that prove my fix is effective\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [x] No new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`sessions::p2p_session::tests::coordinated_drop_participants_use_the_agreed_epoch_before_running`\n— fails on the old branch (participant set `[3]` instead of `[0, 1, 2,\n3]`).\n-\n`simulation::fleet::nightly_ci_2026_12_synchronizing_requester_seed_holds_invariants`\n— ignored long regression for seed `46808551131318`.\n-\n`sessions::peer_drop::p2p_continue_without_drop_during_synchronizing_fails_closed`\n— updates the old three-player initial-sync expectation to the new\nfail-closed contract and asserts the terminal halt latch (a second\nremoval returns `WrongProtocolState { current_state: \"Halted\" }`).\n-\n`sessions::peer_drop::p2p_remove_player_during_synchronizing_commits_a_one_member_certificate`\n— keeps explicit coverage of the two-player one-member certificate\nduring initial sync.\n- `nightly_ci_2026_12_synchronizing_requester_seed_holds_invariants` is\nadded to the nightly job filter, so the exact seed runs automatically.\n\n**Manual testing performed:**\n\n- Reproduced the nightly failure on `main` @ `37a58ffd` in 0.17 s\nrelease with\n`FORTRESS_SIM_REPRO seed=46808551131318 n_players=5 steps=5000\nnoise=Rough`; instrumented validation showed every discarded prepare\ncarried `participants=[1,2,3]`.\n- Ran all eight nightly fleet shards locally with\n`FORTRESS_SIM_TIER=nightly FORTRESS_SIM_SEED_BASE=46808551131` (the\nfailing CI run id) and the `ci-simulation-nightly` profile. All eight\nsimulation assertions passed and all eight census artifacts validated; a\nclean shard-1 rerun passes after the parallel run's census-publish\ncollision.\n- Ran the four nightly targeted probes (`h_skew`, `h_osc`, `h_bloat`,\n`h_pollcap`) and `merge_nightly_sometimes_state_census` against the same\nartifacts: 4/4 probes pass and the merge validates.\n- `cargo tfull`: 3824 passed, 78 skipped, 0 failed. `cargo test --doc`:\n169 passed, 56 ignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items`: exit 0;\n`wasm32-unknown-unknown` and `wasm32-unknown-emscripten` `cargo check\n--no-default-features`: exit 0.\n- `./scripts/verification/verify-tla.sh CoordinatorSplitView` → PASS (1\npassed, 0 failed, 30 skipped).\n- `python3 scripts/verification/model-impact.py affected --base\norigin/main` → exit 0, `verification update: present`.\n\n## Risks and Rollback\n\n- **Availability:** an initial-sync removal now needs the\nparticipant-set strict majority. A lone survivor in a\nthree-or-more-player lobby cannot retire an offline peer until another\nparticipant is reachable; the attempt fails closed and the application\nmust rebuild the session. This matches the `Running` quorum and removes\nthe split-view exception that caused the wedge.\n- **No wire or state-format change:** participant derivation and\nvalidation only; existing traces and golden bytes are unaffected.\n- **Rollback:** revert commits `3c5e34d9` and `8057b058`. The TLA+ model\nand protocol are unchanged.\n\n## Explain-back\n\nThe old `coordinated_drop_participants` had two derivations: `Running`\nused the agreed epoch, while any other state used the local reachable\nendpoints. A peer that was still `Synchronizing` could therefore emit a\nprepare that omitted a peer already `Running`. Every `Running` peer\nvalidates a prepare by exact equality against its epoch, discarded the\nreduced set 471 times in the failing seed, and the requester timed out\nin `Inventory`; the survivors never certified and the mesh froze. The\ndiff deletes the second derivation. The requester now emits the epoch\nminus the target, the same set every peer validates, so reports reach\nthe coordinator and the removal commits (the green seed ends at frame\n1532 on the live peers). A requester that cannot reach the\nparticipant-set quorum still fails closed rather than minting a\nsplit-view certificate.\n\n## Related Issues\n\nFixes #746. Relates to #504, #509.",
+          "timestamp": "2026-12-02T18:28:42Z",
+          "tree_id": "2aa396cd206c84037c9baeba1cba82eb68e5d864",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/61763d8384b4b38a129bb8d621c1e876a5a3aa57"
+        },
+        "date": 1796237932497,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 24660,
+            "range": "± 1439",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 15102,
+            "range": "± 424",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 450,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 559,
+            "range": "± 34",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5086,
+            "range": "± 194",
             "unit": "ns/iter"
           }
         ]
