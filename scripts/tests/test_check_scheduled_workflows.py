@@ -12,9 +12,11 @@ import socketserver
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator
+import urllib.parse
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 import yaml
@@ -71,7 +73,9 @@ class _RecordingServer:
         self._thread.join(timeout=5)
 
 
-def _json_response(payload: object):
+def _json_response(
+    payload: object,
+) -> Callable[[http.server.BaseHTTPRequestHandler], None]:
     body = json.dumps(payload).encode("utf-8")
 
     def respond(handler: http.server.BaseHTTPRequestHandler) -> None:
@@ -84,7 +88,9 @@ def _json_response(payload: object):
     return respond
 
 
-def _status_response(status: int, location: str | None = None):
+def _status_response(
+    status: int, location: str | None = None
+) -> Callable[[http.server.BaseHTTPRequestHandler], None]:
     def respond(handler: http.server.BaseHTTPRequestHandler) -> None:
         handler.send_response(status)
         if location is not None:
@@ -93,6 +99,71 @@ def _status_response(status: int, location: str | None = None):
         handler.end_headers()
 
     return respond
+
+
+def _raw_response(
+    body: bytes, *, declared_length: int | None = None
+) -> Callable[[http.server.BaseHTTPRequestHandler], None]:
+    """Serve a raw body, optionally lying about the length to truncate it."""
+
+    def respond(handler: http.server.BaseHTTPRequestHandler) -> None:
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header(
+            "Content-Length", str(len(body) if declared_length is None else declared_length)
+        )
+        handler.end_headers()
+        handler.wfile.write(body)
+        handler.wfile.flush()
+
+    return respond
+
+
+def _api_router(
+    workflow_pages: list[dict[str, object]],
+    workflow_runs: dict[int, dict[str, object]],
+    *,
+    repo: str = "example/owner",
+) -> Callable[[http.server.BaseHTTPRequestHandler], None]:
+    """Route workflow-list pages and per-workflow latest-run requests.
+
+    A page beyond ``workflow_pages`` returns an empty workflow list so the
+    pagination oracle sees an incomplete registration set.
+    """
+
+    def respond(handler: http.server.BaseHTTPRequestHandler) -> None:
+        parsed = urllib.parse.urlsplit(handler.path)
+        query = urllib.parse.parse_qs(parsed.query)
+        prefix = f"/repos/{repo}/actions/workflows"
+        if parsed.path == prefix:
+            page = int(query.get("page", ["1"])[0])
+            if page <= len(workflow_pages):
+                payload = workflow_pages[page - 1]
+            else:
+                expected_total = (
+                    workflow_pages[0].get("total_count", 0) if workflow_pages else 0
+                )
+                payload = {"total_count": expected_total, "workflows": []}
+            _json_response(payload)(handler)
+            return
+        match = re.fullmatch(rf"{re.escape(prefix)}/(?P<id>\d+)/runs", parsed.path)
+        if match is not None and int(match.group("id")) in workflow_runs:
+            _json_response(
+                {"workflow_runs": [workflow_runs[int(match.group("id"))]]}
+            )(handler)
+            return
+        _status_response(404)(handler)
+
+    return respond
+
+
+def _load_module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("check_scheduled_workflows", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 @contextmanager
@@ -123,6 +194,7 @@ def _run(
     args: list[str],
     *,
     credential: str | None = "test-credential",
+    repo: str | None = "example/owner",
 ) -> subprocess.CompletedProcess[str]:
     """Run the helper with the network credentials removed from the environment."""
     env = dict(os.environ)
@@ -130,13 +202,26 @@ def _run(
         env.pop(variable, None)
     if credential is not None:
         env["GITHUB_TOKEN"] = credential
+    command = [sys.executable, str(SCRIPT)]
+    if repo is not None:
+        command.extend(["--repo", repo])
     return subprocess.run(
-        [sys.executable, str(SCRIPT), "--repo", "example/owner", *args],
+        [*command, *args],
         capture_output=True,
         text=True,
         timeout=60,
         check=False,
         env=env,
+    )
+
+
+def _git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    """Run one git command in ``root`` for remote-resolution fixtures."""
+    return subprocess.run(
+        ["git", "-C", str(root), *args],
+        capture_output=True,
+        text=True,
+        check=check,
     )
 
 
@@ -375,11 +460,7 @@ def test_plain_http_to_a_public_host_fails_closed(tmp_path: Path) -> None:
 
 
 def test_api_url_requires_https_except_for_loopback_test_endpoints() -> None:
-    spec = importlib.util.spec_from_file_location("check_scheduled_workflows", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+    module = _load_module()
 
     assert module.validate_api_url("https://api.github.com/") == "https://api.github.com"
     for allowed in ("http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080"):
@@ -440,3 +521,278 @@ def test_redirect_to_a_loopback_endpoint_is_also_refused(tmp_path: Path) -> None
     assert result.returncode == 1
     assert sink_requests == [], "the redirect target received the credential"
     assert len(_error_lines(result)) == 1, result.stderr
+
+
+def test_network_triage_accepts_a_green_scheduled_lane(tmp_path: Path) -> None:
+    """Exercise the real workflows-list plus latest-run request path."""
+    path = _write_workflow(tmp_path, "nightly.yml", schedule=True, name="Nightly")
+    router = _api_router(
+        [{"total_count": 1, "workflows": [_remote_workflow(path, workflow_id=7)]}],
+        {7: _run_record(run_id=99)},
+    )
+    with _serving(router) as server:
+        result = _run(["--workflow-root", str(tmp_path), "--api-url", server.url])
+        requests = list(server.requests)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "accepted Nightly" in result.stdout
+    assert "summary: 1 accepted, 0 pending, 0 failed, 1 total" in result.stdout
+    assert len(requests) == 2, requests
+    list_path, list_headers = requests[0]
+    run_path, run_headers = requests[1]
+    assert urllib.parse.urlsplit(list_path).path == (
+        "/repos/example/owner/actions/workflows"
+    )
+    assert urllib.parse.parse_qs(urllib.parse.urlsplit(list_path).query)["page"] == ["1"]
+    assert urllib.parse.urlsplit(run_path).path == (
+        "/repos/example/owner/actions/workflows/7/runs"
+    )
+    run_query = urllib.parse.parse_qs(urllib.parse.urlsplit(run_path).query)
+    assert run_query["branch"] == ["main"]
+    assert run_query["per_page"] == ["1"]
+    for headers in (list_headers, run_headers):
+        assert headers["authorization"] == "Bearer test-credential"
+        assert headers["accept"] == "application/vnd.github+json"
+        assert headers["x-github-api-version"] == "2022-11-28"
+        assert headers["user-agent"] == "fortress-rollback-scheduled-lane-triage"
+
+
+@pytest.mark.parametrize("status", [404, 503])
+def test_network_triage_reports_http_errors_without_a_traceback(
+    tmp_path: Path, status: int
+) -> None:
+    _write_workflow(tmp_path, "nightly.yml", schedule=True, name="Nightly")
+    with _serving(_status_response(status)) as server:
+        result = _run(["--workflow-root", str(tmp_path), "--api-url", server.url])
+
+    assert result.returncode == 1
+    errors = _error_lines(result)
+    assert len(errors) == 1, result.stderr
+    assert f"HTTP {status}" in errors[0]
+    assert "Traceback" not in result.stderr
+
+
+def test_network_triage_reports_malformed_json_without_a_traceback(
+    tmp_path: Path,
+) -> None:
+    _write_workflow(tmp_path, "nightly.yml", schedule=True, name="Nightly")
+    with _serving(_raw_response(b"not-json")) as server:
+        result = _run(["--workflow-root", str(tmp_path), "--api-url", server.url])
+
+    assert result.returncode == 1
+    errors = _error_lines(result)
+    assert len(errors) == 1, result.stderr
+    assert "invalid JSON" in errors[0]
+    assert "Traceback" not in result.stderr
+
+
+def test_network_triage_reports_a_truncated_response_without_a_traceback(
+    tmp_path: Path,
+) -> None:
+    _write_workflow(tmp_path, "nightly.yml", schedule=True, name="Nightly")
+    with _serving(_raw_response(b'{"workflows":', declared_length=4096)) as server:
+        result = _run(["--workflow-root", str(tmp_path), "--api-url", server.url])
+
+    assert result.returncode == 1
+    errors = _error_lines(result)
+    assert len(errors) == 1, result.stderr
+    assert "malformed HTTP response" in errors[0]
+    assert "Traceback" not in result.stderr
+
+
+def test_network_triage_reads_every_workflow_list_page(tmp_path: Path) -> None:
+    paths = [
+        _write_workflow(tmp_path, f"lane-{index}.yml", schedule=True, name=f"Lane {index}")
+        for index in range(2)
+    ]
+    router = _api_router(
+        [
+            {"total_count": 2, "workflows": [_remote_workflow(paths[0], workflow_id=7)]},
+            {"total_count": 2, "workflows": [_remote_workflow(paths[1], workflow_id=8)]},
+        ],
+        {7: _run_record(run_id=70), 8: _run_record(run_id=80)},
+    )
+    with _serving(router) as server:
+        result = _run(["--workflow-root", str(tmp_path), "--api-url", server.url, "--json"])
+        requests = list(server.requests)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    assert report["summary"] == {
+        "total": 2,
+        "accepted": 2,
+        "pending": 0,
+        "failed": 0,
+    }
+    pages = [
+        urllib.parse.parse_qs(urllib.parse.urlsplit(path).query).get("page")
+        for path, _ in requests
+        if urllib.parse.urlsplit(path).path.endswith("/actions/workflows")
+    ]
+    assert pages == [["1"], ["2"]]
+
+
+def test_network_triage_fails_closed_on_an_incomplete_workflow_list(
+    tmp_path: Path,
+) -> None:
+    path = _write_workflow(tmp_path, "nightly.yml", schedule=True, name="Nightly")
+    router = _api_router(
+        [{"total_count": 2, "workflows": [_remote_workflow(path, workflow_id=7)]}],
+        {7: _run_record()},
+    )
+    with _serving(router) as server:
+        result = _run(["--workflow-root", str(tmp_path), "--api-url", server.url])
+
+    assert result.returncode == 1
+    errors = _error_lines(result)
+    assert len(errors) == 1, result.stderr
+    assert "returned 1 of 2 registrations" in errors[0]
+    assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize("later_total", [1, 3])
+def test_network_triage_fails_closed_on_an_inconsistent_workflow_total(
+    tmp_path: Path, later_total: int
+) -> None:
+    """A later page must not change the total and hide a shifted listing."""
+    path = _write_workflow(tmp_path, "nightly.yml", schedule=True, name="Nightly")
+    router = _api_router(
+        [
+            {"total_count": 2, "workflows": [_remote_workflow(path, workflow_id=7)]},
+            {"total_count": later_total, "workflows": []},
+        ],
+        {7: _run_record()},
+    )
+    with _serving(router) as server:
+        result = _run(["--workflow-root", str(tmp_path), "--api-url", server.url])
+
+    assert result.returncode == 1
+    errors = _error_lines(result)
+    assert len(errors) == 1, result.stderr
+    assert (
+        f"reported {later_total} total registrations but the first page reported 2"
+        in errors[0]
+    )
+    assert "Traceback" not in result.stderr
+
+
+def test_network_triage_rejects_a_duplicate_pagination_snapshot(
+    tmp_path: Path,
+) -> None:
+    """A repeated path must not let a shifted snapshot satisfy the total."""
+    paths = [
+        _write_workflow(tmp_path, f"lane-{index}.yml", schedule=True, name=f"Lane {index}")
+        for index in range(2)
+    ]
+    router = _api_router(
+        [
+            {
+                "total_count": 3,
+                "workflows": [_remote_workflow(paths[0], workflow_id=7)],
+            },
+            {
+                "total_count": 3,
+                "workflows": [
+                    _remote_workflow(paths[0], workflow_id=7),
+                    _remote_workflow(paths[1], workflow_id=8),
+                ],
+            },
+        ],
+        {7: _run_record(), 8: _run_record()},
+    )
+    with _serving(router) as server:
+        result = _run(["--workflow-root", str(tmp_path), "--api-url", server.url])
+
+    assert result.returncode == 1
+    errors = _error_lines(result)
+    assert len(errors) == 1, result.stderr
+    assert "repeated" in errors[0] and paths[0] in errors[0]
+    assert "Traceback" not in result.stderr
+
+
+def test_network_triage_derives_the_repository_from_the_origin_remote(
+    tmp_path: Path,
+) -> None:
+    path = _write_workflow(tmp_path, "nightly.yml", schedule=True, name="Nightly")
+    _git(tmp_path, "init", "--quiet")
+    _git(
+        tmp_path,
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/derived/owner.git",
+    )
+    router = _api_router(
+        [{"total_count": 1, "workflows": [_remote_workflow(path, workflow_id=11)]}],
+        {11: _run_record()},
+        repo="derived/owner",
+    )
+    with _serving(router) as server:
+        result = _run(
+            ["--workflow-root", str(tmp_path), "--api-url", server.url],
+            repo=None,
+        )
+        requests = list(server.requests)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "scheduled workflow triage: derived/owner @ main" in result.stdout
+    assert all(
+        urllib.parse.urlsplit(path).path.startswith("/repos/derived/owner/")
+        for path, _ in requests
+    ), requests
+
+
+def test_default_repo_resolves_https_and_scp_like_remotes(tmp_path: Path) -> None:
+    module = _load_module()
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    _git(checkout, "init", "--quiet")
+
+    cases = {
+        "https://github.com/first/alpha.git": "first/alpha",
+        "https://github.com/second/beta": "second/beta",
+        "git@github.com:third/gamma.git": "third/gamma",
+        "ssh://git@github.com/fourth/delta.git": "fourth/delta",
+    }
+    for remote, expected in cases.items():
+        _git(checkout, "remote", "remove", "origin", check=False)
+        _git(checkout, "remote", "add", "origin", remote)
+        assert module.default_repo(checkout) == expected, remote
+
+    _git(checkout, "remote", "remove", "origin")
+    with pytest.raises(module.TriageError, match="cannot determine the repository"):
+        module.default_repo(checkout)
+
+    _git(checkout, "remote", "add", "origin", "https://github.com")
+    with pytest.raises(module.TriageError, match="cannot parse the origin remote"):
+        module.default_repo(checkout)
+
+
+def test_resolve_token_prefers_the_documented_environment_order() -> None:
+    module = _load_module()
+
+    assert (
+        module.resolve_token(
+            {
+                "GITHUB_PERSONAL_ACCESS_TOKEN": "personal",
+                "GH_TOKEN": "gh",
+                "GITHUB_TOKEN": "github",
+            }
+        )
+        == "personal"
+    )
+    assert module.resolve_token({"GH_TOKEN": "gh", "GITHUB_TOKEN": "github"}) == "gh"
+    assert module.resolve_token({"GITHUB_TOKEN": "github"}) == "github"
+
+
+def test_resolve_token_rejects_blank_values() -> None:
+    module = _load_module()
+
+    with pytest.raises(module.TriageError, match="no GitHub token found"):
+        module.resolve_token(
+            {
+                "GITHUB_PERSONAL_ACCESS_TOKEN": "  ",
+                "GH_TOKEN": "",
+                "GITHUB_TOKEN": "\t",
+            }
+        )

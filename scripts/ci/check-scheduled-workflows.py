@@ -394,6 +394,7 @@ def fetch_remote_workflows(
     """Return the remote workflow registrations keyed by repository path."""
     workflows: dict[str, RemoteWorkflow] = {}
     total_count: int | None = None
+    seen_entries = 0
     for page in range(1, MAX_WORKFLOW_PAGES + 1):
         url = (
             f"{api_url}/repos/{repo}/actions/workflows"
@@ -403,20 +404,34 @@ def fetch_remote_workflows(
         entries = payload.get("workflows")
         if not isinstance(entries, list):
             raise TriageError(f"{url}: 'workflows' must be a JSON array")
+        seen_entries += len(entries)
         for entry in entries:
             remote = _remote_workflow(entry, url)
+            if remote.path in workflows:
+                raise TriageError(
+                    f"{url}: workflow listing repeated {remote.path!r}; "
+                    "refusing to evaluate a duplicate pagination snapshot"
+                )
             workflows[remote.path] = remote
-        total_count = _integer_field(payload, "total_count", url)
-        if len(workflows) >= total_count or not entries:
+        page_total = _integer_field(payload, "total_count", url)
+        if total_count is None:
+            total_count = page_total
+        elif page_total != total_count:
+            raise TriageError(
+                f"{url}: workflow listing reported {page_total} total "
+                f"registrations but the first page reported {total_count}; "
+                "rerun the triage; refusing to evaluate an inconsistent list"
+            )
+        if seen_entries >= total_count or not entries:
             break
     else:
         raise TriageError(
             f"workflow listing exceeded {MAX_WORKFLOW_PAGES} pages; "
             "refusing to evaluate an incomplete list"
         )
-    if total_count is not None and len(workflows) < total_count:
+    if total_count is not None and seen_entries != total_count:
         raise TriageError(
-            f"workflow listing returned {len(workflows)} of {total_count} "
+            f"workflow listing returned {seen_entries} of {total_count} "
             "registrations; refusing to evaluate an incomplete list"
         )
     return workflows
