@@ -22,7 +22,6 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import os
 import re
 import subprocess
 import sys
@@ -807,12 +806,15 @@ def _cfg_value(tokens: list[str], index: int = 0) -> tuple[bool | None, int]:
 
     Returns ``(value, next_index)``. ``None`` means the predicate depends on a
     target, feature, or key-value pair, so its active configuration is unknown.
+    ``test`` is true because the index describes the test build.
     """
     if index >= len(tokens):
         return None, index
     word = tokens[index]
     if word in ("true", "false"):
         return word == "true", index + 1
+    if word == "test":
+        return True, index + 1
     if word in ("any", "all", "not") and index + 1 < len(tokens):
         if tokens[index + 1] == "(":
             values: list[bool | None] = []
@@ -888,20 +890,49 @@ def _blank_macro_tokens(structure: str) -> str:
     return "".join(characters)
 
 
+def _unique_paths(paths: list[Path]) -> tuple[Path, ...]:
+    """Return *paths* without duplicates, preserving order."""
+    return tuple(dict.fromkeys(paths))
+
+
+def _inside_repository(path: Path, root: Path) -> bool:
+    """Return whether *path* resolves inside *root*."""
+    try:
+        path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return False
+    return True
+
+
 def _mod_declarations(
-    text: str,
-) -> list[tuple[str, str, list[tuple[str, bool | None]], tuple[str, ...]]]:
-    """Return ``(name, kind, paths, inline_prefix)`` for every ``mod`` item.
+    text: str, file_dir: Path, file_parent: Path, root: Path
+) -> list[
+    tuple[str, str, list[tuple[str, bool | None]], tuple[Path, ...], tuple[Path, ...], tuple[str, ...]]
+]:
+    """Return ``(name, kind, paths, child_dirs, attribute_dirs, inline_prefix)``.
 
     ``kind`` is ``"file"`` for ``mod name;`` and ``"inline"`` for
     ``mod name {``. ``paths`` are the attached ``#[path]`` and
     ``cfg_attr(..., path = "...")`` values with their applicability.
-    ``inline_prefix`` names the enclosing inline modules, which is the
-    directory chain a nested file module is resolved against.
+    ``child_dirs`` are the directories that hold this module's conventional
+    children (the file's child directory at top level, or every enclosing
+    inline module's directory inside an inline block). ``attribute_dirs`` are
+    the bases for an explicit ``#[path]`` (the declaring file's directory at
+    top level, or the enclosing inline directories). ``inline_prefix`` names
+    the enclosing inline modules.
     """
     structure = _blank_macro_tokens(_sanitize(text, "rust", keep_strings=False))
-    declarations: list[tuple[str, str, list[tuple[str, bool | None]], tuple[str, ...]]] = []
-    inline: list[tuple[str, int]] = []
+    declarations: list[
+        tuple[
+            str,
+            str,
+            list[tuple[str, bool | None]],
+            tuple[Path, ...],
+            tuple[Path, ...],
+            tuple[str, ...],
+        ]
+    ] = []
+    inline: list[tuple[str, int, tuple[Path, ...]]] = []
     depth = 0
     cursor = 0
     skip_until = 0
@@ -925,20 +956,50 @@ def _mod_declarations(
                     skip_until = end
             continue
         prefix = tuple(entry[0] for entry in inline)
+        child_dirs = inline[-1][2] if inline else (file_dir,)
+        # A `#[path]` inside an inline block is relative to that block's
+        # directory; outside one it is relative to the declaring file.
+        attribute_dirs = child_dirs if inline else (file_parent,)
+        attribute_paths = _path_attribute(text, structure, match.start())
         if terminator == ";":
             declarations.append(
-                (name, "file", _path_attribute(text, structure, match.start()), prefix)
+                (name, "file", attribute_paths, child_dirs, attribute_dirs, prefix)
             )
             continue
-        declarations.append((name, "inline", [], prefix))
+        # `#[path]` on an inline module sets the directory its children use.
+        # An unconditional path replaces the default; an unknown predicate
+        # keeps both the default and every existing alternate directory.
+        default_dirs = [current_dir / name for current_dir in child_dirs]
+        always = [value for value, applies in attribute_paths if applies is True]
+        optional = [value for value, applies in attribute_paths if applies is None]
+        if always:
+            inline_dirs = [
+                attribute_dir / value
+                for attribute_dir in attribute_dirs
+                for value in always
+                if _inside_repository(attribute_dir / value, root)
+            ]
+        else:
+            inline_dirs = list(default_dirs)
+            inline_dirs.extend(
+                attribute_dir / value
+                for attribute_dir in attribute_dirs
+                for value in optional
+                if _inside_repository(attribute_dir / value, root)
+            )
         depth += 1
-        inline.append((name, depth))
+        inline.append((name, depth, _unique_paths(inline_dirs)))
     return declarations
 
 
-def _module_child_dir(path: Path) -> Path:
-    """Return the directory that holds a file-backed module's children."""
-    if path.name == "mod.rs":
+def _module_child_dir(path: Path, loaded_by_path: bool) -> Path:
+    """Return the directory that holds a file-backed module's children.
+
+    A module loaded by an explicit ``#[path]`` resolves its children from the
+    file's parent directory; a conventional ``name.rs`` module resolves them
+    from ``name/``, and ``name/mod.rs`` from its own directory.
+    """
+    if loaded_by_path or path.name == "mod.rs":
         return path.parent
     return path.parent / path.stem
 
@@ -956,53 +1017,76 @@ def _integration_target_roots(root: Path) -> list[Path]:
 def _collect_module_paths(
     path: Path,
     module_path: tuple[str, ...],
-    child_dir: Path,
+    file_dir: Path,
+    file_parent: Path,
     root: Path,
     mapping: dict[Path, set[tuple[str, ...]]],
     active: set[Path],
 ) -> None:
-    """Record *path*'s module path and recurse into its ``mod`` declarations."""
+    """Record *path*'s module path and recurse into its ``mod`` declarations.
+
+    *file_dir* is the directory that holds this file's child modules;
+    *file_parent* is the file's own directory, which a top-level ``#[path]``
+    is resolved against.
+    """
     resolved = path.resolve()
     if resolved in active:
         return
-    mapping.setdefault(Path(os.path.normpath(path.relative_to(root))), set()).add(module_path)
+    try:
+        relative = resolved.relative_to(root.resolve())
+    except ValueError:
+        # A `#[path]` may point outside the repository; it is not part of this
+        # package's test index, so fail closed instead of raising.
+        return
+    mapping.setdefault(relative, set()).add(module_path)
     active.add(resolved)
     try:
-        for name, kind, attribute_paths, prefix in _mod_declarations(_read(path) or ""):
+        for (
+            name,
+            kind,
+            attribute_paths,
+            child_dirs,
+            attribute_dirs,
+            prefix,
+        ) in _mod_declarations(_read(path) or "", file_dir, file_parent, root):
             if kind == "inline":
                 continue
-            base = child_dir.joinpath(*prefix)
-            # Rust resolves a `#[path]` on an inline module relative to the
-            # inline module directory; outside one it is relative to the
-            # declaring file's directory.
-            attribute_dir = base if prefix else path.parent
             always = [value for value, applies in attribute_paths if applies is True]
             optional = [value for value, applies in attribute_paths if applies is None]
-            candidates: list[Path] = []
+            candidates: list[tuple[Path, bool]] = []
             if always:
                 # An unconditional path has no conventional fallback: a missing
                 # file is a compile error.
                 candidates.extend(
-                    attribute_dir / value
+                    (attribute_dir / value, True)
+                    for attribute_dir in attribute_dirs
                     for value in always
                     if (attribute_dir / value).is_file()
                 )
             else:
                 candidates.extend(
-                    attribute_dir / value
+                    (attribute_dir / value, True)
+                    for attribute_dir in attribute_dirs
                     for value in optional
                     if (attribute_dir / value).is_file()
                 )
-                conventional = base / f"{name}.rs"
-                if not conventional.is_file():
-                    conventional = base / name / "mod.rs"
-                if conventional.is_file():
-                    candidates.append(conventional)
-            for candidate in candidates:
+                for current_dir in child_dirs:
+                    conventional = current_dir / f"{name}.rs"
+                    if not conventional.is_file():
+                        conventional = current_dir / name / "mod.rs"
+                    if conventional.is_file():
+                        candidates.append((conventional, False))
+            seen: set[tuple[Path, bool]] = set()
+            for candidate, loaded_by_path in candidates:
+                key = (candidate, loaded_by_path)
+                if key in seen:
+                    continue
+                seen.add(key)
                 _collect_module_paths(
                     candidate,
                     module_path + prefix + (name,),
-                    _module_child_dir(candidate),
+                    _module_child_dir(candidate, loaded_by_path),
+                    candidate.parent,
                     root,
                     mapping,
                     active,
@@ -1029,7 +1113,7 @@ def _integration_module_paths(root: Path) -> dict[Path, tuple[tuple[str, ...], .
         return cached
     mapping: dict[Path, set[tuple[str, ...]]] = {}
     for target in _integration_target_roots(root):
-        _collect_module_paths(target, (), target.parent, root, mapping, set())
+        _collect_module_paths(target, (), target.parent, target.parent, root, mapping, set())
     resolved = {path: tuple(sorted(paths)) for path, paths in mapping.items()}
     _INTEGRATION_MODULE_CACHE[key] = resolved
     return resolved
@@ -1073,7 +1157,11 @@ def _module_path(path: Path, root: Path) -> tuple[str, ...]:
             default = _package_binary_name(root)
             return (_binary_name(root, Path(*parts), default),)
         return _module_tail(rest)
-    paths = _integration_module_paths(root).get(Path(*parts), ())
+    try:
+        relative = path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return ()
+    paths = _integration_module_paths(root).get(relative, ())
     return paths[0] if paths else ()
 
 
@@ -1084,7 +1172,11 @@ def _test_module_paths(path: Path, root: Path) -> tuple[tuple[str, ...], ...]:
     except ValueError:
         return ()
     if parts and parts[0] == "tests":
-        return _integration_module_paths(root).get(Path(*parts), ())
+        try:
+            relative = path.resolve().relative_to(root.resolve())
+        except ValueError:
+            return ()
+        return _integration_module_paths(root).get(relative, ())
     return (_module_path(path, root),)
 
 
@@ -1149,6 +1241,9 @@ def _function_entries(
             opener = words[index + 2].group(0)
             if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name_word) and is_member(opener, {"{", ";"}):
                 if opener == "{":
+                    if _cfg_disabled(structure, words[index].start()):
+                        index = _token_tree_end(words, index + 2) + 1
+                        continue
                     modules.append((name_word, depth))
                     depth += 1
                 index += 3
@@ -1843,28 +1938,33 @@ def _verification_updated(
         fqn, location = matched
         modules = fqn.split("::")
         name = modules.pop()
-        # A file reached under several module names keeps every alias; use the
-        # longest one this manifest entry selected so the inline-module suffix
-        # is right (a target root is a prefix of every other alias).
-        inline_modules = tuple(modules)
-        matching = [
-            file_module
-            for file_module in _test_module_paths(location, root)
-            if tuple(modules[: len(file_module)]) == file_module
-        ]
-        if matching:
-            file_module = max(matching, key=len)
-            inline_modules = tuple(modules[len(file_module) :])
-        if _fn_substance_updated(
-            root,
-            base,
-            location.relative_to(root).as_posix(),
-            name,
-            base_cache,
-            inline_modules,
-            TEST_ATTR_RE,
-        ):
-            return True
+        # A file reached under several module names keeps every alias. Try each
+        # matching alias longest-first: a nested alias can describe the same
+        # fqn through a shorter alias's inline module, so the first alias that
+        # locates the function wins.
+        matching = sorted(
+            (
+                file_module
+                for file_module in _test_module_paths(location, root)
+                if tuple(modules[: len(file_module)]) == file_module
+            ),
+            key=len,
+            reverse=True,
+        )
+        inline_candidates = [tuple(modules[len(file_module) :]) for file_module in matching]
+        if not inline_candidates:
+            inline_candidates = [tuple(modules)]
+        for inline_modules in inline_candidates:
+            if _fn_substance_updated(
+                root,
+                base,
+                location.relative_to(root).as_posix(),
+                name,
+                base_cache,
+                inline_modules,
+                TEST_ATTR_RE,
+            ):
+                return True
     return False
 
 
