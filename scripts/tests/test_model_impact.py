@@ -236,11 +236,17 @@ def test_underqualified_rust_test_name_fails(tmp_path: Path, name: str) -> None:
 
 
 def test_duplicate_test_name_across_files_fails(tmp_path: Path) -> None:
-    repo = build_repo(tmp_path, _manifest(tests='["collide::same_test"]'))
-    for root in ("src", "tests"):
-        (repo / root / "collide.rs").write_text(
-            "#[test]\nfn same_test() {}\n", encoding="utf-8"
-        )
+    # The same reported name can come from a library module and an integration
+    # crate's inline module; the exact-name contract must see both files.
+    repo = build_repo(tmp_path, _manifest(tests='["collide::same::shared_test"]'))
+    (repo / "src" / "collide.rs").write_text(
+        "mod same {\n    #[test]\n    fn shared_test() {}\n}\n", encoding="utf-8"
+    )
+    (repo / "tests" / "collide.rs").write_text(
+        "mod collide {\n    mod same {\n        #[test]\n        fn shared_test() {}\n"
+        "    }\n}\n",
+        encoding="utf-8",
+    )
     report = run_check(repo)
     assert any("defined in multiple files" in error for error in report.errors)
 
@@ -254,6 +260,183 @@ def test_test_index_qualifies_nested_inline_modules(tmp_path: Path) -> None:
     )
     index = model_impact.test_index(repo)
     assert index.get("nested::outer::tests::nested_test") == (nested,)
+
+
+def test_integration_root_test_uses_the_bare_name(tmp_path: Path) -> None:
+    # A test at an integration crate root is reported without any module path.
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo.rs").write_text(
+        "#[test]\nfn root_test() {}\n", encoding="utf-8"
+    )
+    index = model_impact.test_index(repo)
+    assert index.get("root_test") == (repo / "tests" / "demo.rs",)
+    assert "demo::root_test" not in index
+
+
+def test_shared_module_in_two_targets_is_indexed_once(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    for target in ("alpha", "beta"):
+        (repo / "tests" / f"{target}.rs").write_text(
+            '#[path = "common/mod.rs"]\nmod common;\n', encoding="utf-8"
+        )
+    (repo / "tests" / "common").mkdir()
+    (repo / "tests" / "common" / "mod.rs").write_text(
+        "pub mod shared;\n", encoding="utf-8"
+    )
+    (repo / "tests" / "common" / "shared.rs").write_text(
+        "mod tests {\n    #[test]\n    fn shared_test() {}\n}\n", encoding="utf-8"
+    )
+    index = model_impact.test_index(repo)
+    assert index.get("common::shared::tests::shared_test") == (
+        repo / "tests" / "common" / "shared.rs",
+    )
+    assert not [name for name in index if name.startswith(("alpha::", "beta::"))]
+
+
+def test_path_attribute_uses_the_declared_module_name(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo.rs").write_text(
+        '#[path = "fixtures/renamed.rs"]\nmod public_name;\n', encoding="utf-8"
+    )
+    (repo / "tests" / "fixtures").mkdir()
+    (repo / "tests" / "fixtures" / "renamed.rs").write_text(
+        "#[test]\nfn renamed_test() {}\n", encoding="utf-8"
+    )
+    index = model_impact.test_index(repo)
+    assert index.get("public_name::renamed_test") == (
+        repo / "tests" / "fixtures" / "renamed.rs",
+    )
+    assert "fixtures::renamed::renamed_test" not in index
+
+
+def test_inline_module_directory_resolves_child_files(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo.rs").write_text(
+        "mod suite {\n    pub mod cases;\n}\n", encoding="utf-8"
+    )
+    (repo / "tests" / "suite").mkdir()
+    (repo / "tests" / "suite" / "cases.rs").write_text(
+        "#[test]\nfn case_test() {}\n", encoding="utf-8"
+    )
+    index = model_impact.test_index(repo)
+    assert index.get("suite::cases::case_test") == (
+        repo / "tests" / "suite" / "cases.rs",
+    )
+
+
+def test_braces_in_strings_do_not_end_an_inline_module(tmp_path: Path) -> None:
+    # A literal body is blanked before the brace scan, so a `}` in a string
+    # cannot pop the inline module and misplace the next declaration.
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo.rs").write_text(
+        "mod suite {\n"
+        '    fn marker() -> &\'static str { "}" }\n'
+        "    pub mod cases;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "tests" / "suite").mkdir()
+    (repo / "tests" / "suite" / "cases.rs").write_text(
+        "#[test]\nfn case_test() {}\n", encoding="utf-8"
+    )
+    index = model_impact.test_index(repo)
+    assert index.get("suite::cases::case_test") == (
+        repo / "tests" / "suite" / "cases.rs",
+    )
+
+
+def test_commented_path_attribute_is_not_honored(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo.rs").write_text(
+        '// #[path = "fixtures/bogus.rs"]\nmod real;\n', encoding="utf-8"
+    )
+    (repo / "tests" / "real.rs").write_text(
+        "#[test]\nfn real_test() {}\n", encoding="utf-8"
+    )
+    (repo / "tests" / "fixtures").mkdir()
+    (repo / "tests" / "fixtures" / "bogus.rs").write_text(
+        "#[test]\nfn bogus_test() {}\n", encoding="utf-8"
+    )
+    index = model_impact.test_index(repo)
+    assert index.get("real::real_test") == (repo / "tests" / "real.rs",)
+    assert "real::bogus_test" not in index
+
+
+def test_file_included_under_two_module_names_keeps_both(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "alpha.rs").write_text(
+        '#[path = "fixtures/shared.rs"]\nmod first;\n', encoding="utf-8"
+    )
+    (repo / "tests" / "beta.rs").write_text(
+        '#[path = "fixtures/shared.rs"]\nmod second;\n', encoding="utf-8"
+    )
+    (repo / "tests" / "fixtures").mkdir()
+    shared = repo / "tests" / "fixtures" / "shared.rs"
+    shared.write_text("#[test]\nfn shared_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("first::shared_test") == (shared,)
+    assert index.get("second::shared_test") == (shared,)
+
+
+def test_unreachable_shared_module_is_not_indexed(tmp_path: Path) -> None:
+    # A file that no integration target declares is not compiled, so a manifest
+    # entry naming its test must fail instead of resolving through a fallback.
+    repo = build_repo(tmp_path, _manifest(tests='["orphan::tests::orphan_test"]'))
+    (repo / "tests" / "orphan").mkdir()
+    (repo / "tests" / "orphan" / "mod.rs").write_text(
+        "mod tests {\n    #[test]\n    fn orphan_test() {}\n}\n", encoding="utf-8"
+    )
+    assert "orphan::tests::orphan_test" not in model_impact.test_index(repo)
+    report = run_check(repo)
+    assert any(
+        "Rust test 'orphan::tests::orphan_test' has no #[test] definition" in error
+        for error in report.errors
+    )
+
+
+def test_target_prefixed_integration_root_name_fails_check(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path, _manifest(tests='["demo::root_test"]'))
+    (repo / "tests" / "demo.rs").write_text(
+        "#[test]\nfn root_test() {}\n", encoding="utf-8"
+    )
+    report = run_check(repo)
+    assert any(
+        "Rust test 'demo::root_test' has no #[test] definition" in error
+        for error in report.errors
+    )
+
+
+def test_affected_sees_a_shared_module_test_change(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path, _manifest(tests='["common::shared::tests::shared_test"]'))
+    (repo / "tests" / "demo.rs").write_text(
+        '#[path = "common/mod.rs"]\nmod common;\n', encoding="utf-8"
+    )
+    (repo / "tests" / "common").mkdir()
+    (repo / "tests" / "common" / "mod.rs").write_text(
+        "pub mod shared;\n", encoding="utf-8"
+    )
+    shared = repo / "tests" / "common" / "shared.rs"
+    shared.write_text(
+        "mod tests {\n    #[test]\n    fn shared_test() {\n        assert!(true);\n"
+        "    }\n}\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "shared module test")
+
+    demo = repo / "src" / "demo.rs"
+    demo.write_text(
+        demo.read_text(encoding="utf-8").replace("    1\n", "    2\n", 1),
+        encoding="utf-8",
+    )
+    shared.write_text(
+        shared.read_text(encoding="utf-8").replace("assert!(true);", "assert!(1 + 1 == 2);"),
+        encoding="utf-8",
+    )
+
+    report = run_affected(repo)
+    assert report.impacts[0].verification_updated is True
+    assert report.drifted == ()
 
 
 def test_test_index_does_not_reuse_a_preceding_test_attribute(tmp_path: Path) -> None:
@@ -381,13 +564,6 @@ def test_multiline_kani_attribute_is_indexed(tmp_path: Path) -> None:
         ("src/bin/my-tool.rs", ("my_tool",)),
         ("src/bin/my-tool/main.rs", ("my_tool",)),
         ("src/main.rs", ("fixture",)),
-        ("tests/demo.rs", ("demo",)),
-        ("tests/lib.rs", ("lib",)),
-        ("tests/main.rs", ("main",)),
-        ("tests/mod.rs", ("mod",)),
-        ("tests/my-tool.rs", ("my_tool",)),
-        ("tests/my-tool/main.rs", ("my_tool",)),
-        ("tests/verification/z3.rs", ("verification", "z3")),
     ],
 )
 def test_module_path_uses_the_cargo_target_root(
@@ -395,6 +571,40 @@ def test_module_path_uses_the_cargo_target_root(
 ) -> None:
     repo = build_repo(tmp_path)
     assert model_impact._module_path(repo / relative, repo) == expected
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "tests/demo.rs",
+        "tests/lib.rs",
+        "tests/main.rs",
+        "tests/mod.rs",
+        "tests/my-tool.rs",
+        "tests/my-tool/main.rs",
+    ],
+)
+def test_integration_target_roots_have_no_module_prefix(
+    tmp_path: Path, relative: str
+) -> None:
+    # libtest reports an integration test as `<module path>::<name>`; the Cargo
+    # target name is not part of the ID, so a target root's module path is empty.
+    repo = build_repo(tmp_path)
+    target = repo / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("", encoding="utf-8")
+    assert model_impact._module_path(target, repo) == ()
+
+
+def test_integration_module_paths_follow_mod_declarations(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "verification.rs").write_text(
+        "mod verification {\n    pub mod z3;\n}\n", encoding="utf-8"
+    )
+    assert model_impact._module_path(repo / "tests" / "verification" / "z3.rs", repo) == (
+        "verification",
+        "z3",
+    )
 
 
 def test_multiline_attribute_with_braces_is_indexed(tmp_path: Path) -> None:

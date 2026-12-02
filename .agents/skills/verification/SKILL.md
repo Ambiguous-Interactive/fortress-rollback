@@ -19,7 +19,10 @@ python3 scripts/verification/model-impact.py render                # regenerate 
 `affected` exits non-zero when a mapped symbol (or a mapped path with no symbol mapping) changed
 without a substantive mapped spec/proof/test update in the same diff or an unexpired `[[waiver]]`.
 Comment-only and whitespace-only edits are not updates. Add the waiver only with a named maintainer
-approval recorded in the tracked PR or issue. See
+approval recorded in the tracked PR or issue. Rust test entries use the libtest/nextest ID
+`<module path>::<name>`; the Cargo target name is not part of it, so an integration target root
+under `tests/` has no module prefix and its tests are named bare. Child modules follow `mod`
+declarations, including inline modules and `#[path]`. See
 [references/model-impact.md](references/model-impact.md) for the drift taxonomy, proof-strength
 levels, and the "verify what executes" rule.
 

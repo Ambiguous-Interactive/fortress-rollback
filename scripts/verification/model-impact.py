@@ -709,13 +709,157 @@ def _module_tail(parts: list[str]) -> tuple[str, ...]:
     return tuple(parts[:-1] + [stem])
 
 
+MOD_ITEM_RE = re.compile(r"\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\s*([;{])")
+PATH_ATTRIBUTE_RE = re.compile(r'#\[\s*path\s*=\s*"([^"]+)"\s*\]')
+_INTEGRATION_MODULE_CACHE: dict[str, dict[Path, tuple[tuple[str, ...], ...]]] = {}
+
+
+def _path_attribute(text: str, structure: str, mod_start: int) -> str | None:
+    """Return the ``#[path = "..."]`` value attached to a ``mod`` item.
+
+    *structure* is *text* with comments and literal bodies blanked at the same
+    offsets, so a ``#[path]`` inside a comment or a string is not honored.
+    """
+    start = max(0, mod_start - 512)
+    raw_window = text[start:mod_start]
+    structural_window = structure[start:mod_start]
+    for match in reversed(list(PATH_ATTRIBUTE_RE.finditer(raw_window))):
+        if not structural_window[match.start() : match.end()].strip():
+            continue
+        # A statement or item boundary between the attribute and the
+        # declaration means the attribute belongs to something else.
+        if any(character in structural_window[match.end() :] for character in ";{}"):
+            return None
+        return match.group(1)
+    return None
+
+
+def _mod_declarations(text: str) -> list[tuple[str, str, str | None, tuple[str, ...]]]:
+    """Return ``(name, kind, path, inline_prefix)`` for every ``mod`` item.
+
+    ``kind`` is ``"file"`` for ``mod name;`` and ``"inline"`` for
+    ``mod name {``. ``path`` is the attached ``#[path = "..."]`` value.
+    ``inline_prefix`` names the enclosing inline modules, which is the
+    directory chain a nested file module is resolved against.
+    """
+    structure = _sanitize(text, "rust", keep_strings=False)
+    declarations: list[tuple[str, str, str | None, tuple[str, ...]]] = []
+    inline: list[tuple[str, int]] = []
+    depth = 0
+    cursor = 0
+    for match in MOD_ITEM_RE.finditer(structure):
+        for character in structure[cursor : match.start()]:
+            if character == "{":
+                depth += 1
+            elif character == "}":
+                depth -= 1
+                while inline and depth < inline[-1][1]:
+                    inline.pop()
+        cursor = match.end()
+        name, terminator = match.group(1), match.group(2)
+        prefix = tuple(entry[0] for entry in inline)
+        if terminator == ";":
+            declarations.append(
+                (name, "file", _path_attribute(text, structure, match.start()), prefix)
+            )
+            continue
+        declarations.append((name, "inline", None, prefix))
+        depth += 1
+        inline.append((name, depth))
+    return declarations
+
+
+def _module_child_dir(path: Path) -> Path:
+    """Return the directory that holds a file-backed module's children."""
+    if path.name == "mod.rs":
+        return path.parent
+    return path.parent / path.stem
+
+
+def _integration_target_roots(root: Path) -> list[Path]:
+    """Return the Cargo integration-test roots under ``tests/``."""
+    tests = root / "tests"
+    if not tests.is_dir():
+        return []
+    roots = sorted(path for path in tests.glob("*.rs") if path.is_file())
+    roots.extend(sorted(path for path in tests.glob("*/main.rs") if path.is_file()))
+    return roots
+
+
+def _collect_module_paths(
+    path: Path,
+    module_path: tuple[str, ...],
+    child_dir: Path,
+    root: Path,
+    mapping: dict[Path, set[tuple[str, ...]]],
+    active: set[Path],
+) -> None:
+    """Record *path*'s module path and recurse into its ``mod`` declarations."""
+    resolved = path.resolve()
+    if resolved in active:
+        return
+    mapping.setdefault(path.relative_to(root), set()).add(module_path)
+    active.add(resolved)
+    try:
+        for name, kind, path_attribute, prefix in _mod_declarations(_read(path) or ""):
+            if kind == "inline":
+                continue
+            base = child_dir.joinpath(*prefix)
+            candidate = path.parent / path_attribute if path_attribute is not None else None
+            if candidate is None or not candidate.is_file():
+                candidate = base / f"{name}.rs"
+                if not candidate.is_file():
+                    candidate = base / name / "mod.rs"
+            if not candidate.is_file():
+                continue
+            _collect_module_paths(
+                candidate,
+                module_path + prefix + (name,),
+                _module_child_dir(candidate),
+                root,
+                mapping,
+                active,
+            )
+    finally:
+        active.discard(resolved)
+
+
+def _integration_module_paths(root: Path) -> dict[Path, tuple[tuple[str, ...], ...]]:
+    """Map each integration-test file to the module paths libtest reports.
+
+    Cargo integration targets are crate roots, so a root file's module path is
+    empty; libtest reports ``<module path>::<name>`` without the target prefix.
+    Child files are resolved through ``mod`` declarations, including inline
+    modules and ``#[path]`` attributes, rather than assuming that the directory
+    tree mirrors the module tree. A file included under different module names
+    by different targets keeps every path. Files that no target reaches are
+    omitted: they are not compiled, so a manifest entry naming one is not a
+    real test.
+    """
+    key = str(root.resolve())
+    cached = _INTEGRATION_MODULE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    mapping: dict[Path, set[tuple[str, ...]]] = {}
+    for target in _integration_target_roots(root):
+        _collect_module_paths(target, (), target.parent, root, mapping, set())
+    resolved = {path: tuple(sorted(paths)) for path, paths in mapping.items()}
+    _INTEGRATION_MODULE_CACHE[key] = resolved
+    return resolved
+
+
 def _module_path(path: Path, root: Path) -> tuple[str, ...]:
-    """Derive the Rust module path a file's top-level items live in.
+    """Derive the Rust module path libtest reports for a file's items.
 
     Library modules keep their path from ``src/``. Cargo target roots are
     qualified by the crate identity: a binary lives at its own target name
     (``src/bin/tool.rs`` and ``src/bin/tool/main.rs`` are both ``tool::*``),
     and ``src/main.rs`` is the package's default binary, not the library root.
+
+    An integration target under ``tests/`` is a crate root, so its module path
+    is empty; libtest omits the Cargo target name from test IDs. Child modules
+    follow the ``mod`` declarations rather than the file layout. A file that no
+    target reaches has no compiled module path and returns ``()``.
     """
     try:
         parts = list(path.relative_to(root).parts)
@@ -742,14 +886,19 @@ def _module_path(path: Path, root: Path) -> tuple[str, ...]:
             default = _package_binary_name(root)
             return (_binary_name(root, Path(*parts), default),)
         return _module_tail(rest)
-    # A file directly under `tests/` is its own integration target, even when
-    # it is named `lib.rs`, `main.rs`, or `mod.rs`; those names are only
-    # crate-root markers under `src/`.
-    if len(rest) == 1:
-        return (Path(rest[0]).stem.replace("-", "_"),)
-    if len(rest) == 2 and rest[1] == "main.rs":
-        return (rest[0].replace("-", "_"),)
-    return _module_tail(rest)
+    paths = _integration_module_paths(root).get(Path(*parts), ())
+    return paths[0] if paths else ()
+
+
+def _test_module_paths(path: Path, root: Path) -> tuple[tuple[str, ...], ...]:
+    """Return every module path a test file is compiled under."""
+    try:
+        parts = path.relative_to(root).parts
+    except ValueError:
+        return ()
+    if parts and parts[0] == "tests":
+        return _integration_module_paths(root).get(Path(*parts), ())
+    return (_module_path(path, root),)
 
 
 DELIMITER_CLOSE = {"(": ")", "[": "]", "{": "}"}
@@ -883,8 +1032,9 @@ def test_index(root: Path) -> dict[str, tuple[Path, ...]]:
     """Map module-qualified Rust ``#[test]`` names to every defining file."""
     found: dict[str, set[Path]] = {}
     for path in _rust_files(root):
-        for name in _test_names_for_file(_read(path) or "", _module_path(path, root)):
-            found.setdefault(name, set()).add(path)
+        for module_path in _test_module_paths(path, root):
+            for name in _test_names_for_file(_read(path) or "", module_path):
+                found.setdefault(name, set()).add(path)
     return {name: tuple(sorted(paths)) for name, paths in found.items()}
 
 
