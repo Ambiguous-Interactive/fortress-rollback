@@ -740,7 +740,7 @@ def _split_top_level(body: str) -> tuple[str, str]:
 
 
 def _path_attribute(
-    text: str, structure: str, mod_start: int
+    text: str, structure: str, mod_start: int, *, test_cfg: bool = False
 ) -> list[tuple[str, bool | None]]:
     """Return ``(path, applies)`` entries attached to a ``mod`` item.
 
@@ -778,7 +778,7 @@ def _path_attribute(
         if path_match is None:
             continue
         path = path_match.group("plain") or path_match.group("raw")
-        value, _ = _cfg_value(CFG_TOKEN_RE.findall(predicate))
+        value, _ = _cfg_value(CFG_TOKEN_RE.findall(predicate), test_cfg=test_cfg)
         entries.append((path, value))
     return entries
 
@@ -801,12 +801,16 @@ def _delimited_end(text: str, open_index: int) -> int | None:
     return None
 
 
-def _cfg_value(tokens: list[str], index: int = 0) -> tuple[bool | None, int]:
+def _cfg_value(
+    tokens: list[str], index: int = 0, *, test_cfg: bool = False
+) -> tuple[bool | None, int]:
     """Evaluate a cfg predicate built only from literals, ``any``, ``all``, and ``not``.
 
     Returns ``(value, next_index)``. ``None`` means the predicate depends on a
     target, feature, or key-value pair, so its active configuration is unknown.
-    ``test`` is true because the index describes the test build.
+    ``test`` evaluates to *test_cfg*: true for test-target indexing (including
+    the Z3 integration-test file), false for the ``cargo kani`` build, which
+    does not set ``cfg(test)``.
     """
     if index >= len(tokens):
         return None, index
@@ -814,7 +818,7 @@ def _cfg_value(tokens: list[str], index: int = 0) -> tuple[bool | None, int]:
     if word in ("true", "false"):
         return word == "true", index + 1
     if word == "test":
-        return True, index + 1
+        return test_cfg, index + 1
     if word in ("any", "all", "not") and index + 1 < len(tokens):
         if tokens[index + 1] == "(":
             values: list[bool | None] = []
@@ -823,7 +827,7 @@ def _cfg_value(tokens: list[str], index: int = 0) -> tuple[bool | None, int]:
                 if tokens[index] == ",":
                     index += 1
                     continue
-                value, index = _cfg_value(tokens, index)
+                value, index = _cfg_value(tokens, index, test_cfg=test_cfg)
                 values.append(value)
             if index >= len(tokens):
                 return None, index
@@ -856,7 +860,7 @@ def _cfg_value(tokens: list[str], index: int = 0) -> tuple[bool | None, int]:
     return None, index + 1
 
 
-def _cfg_disabled(structure: str, mod_start: int) -> bool:
+def _cfg_disabled(structure: str, mod_start: int, *, test_cfg: bool = False) -> bool:
     """Return whether an attached ``#[cfg]`` predicate is statically false."""
     window = structure[max(0, mod_start - 512) : mod_start]
     boundary = max(window.rfind(";"), window.rfind("}"), window.rfind("{"))
@@ -866,7 +870,7 @@ def _cfg_disabled(structure: str, mod_start: int) -> bool:
         if end is None:
             continue
         predicate = attributes[match.end() : end - 1]
-        value, _ = _cfg_value(CFG_TOKEN_RE.findall(predicate))
+        value, _ = _cfg_value(CFG_TOKEN_RE.findall(predicate), test_cfg=test_cfg)
         if value is False:
             return True
     return False
@@ -895,17 +899,8 @@ def _unique_paths(paths: list[Path]) -> tuple[Path, ...]:
     return tuple(dict.fromkeys(paths))
 
 
-def _inside_repository(path: Path, root: Path) -> bool:
-    """Return whether *path* resolves inside *root*."""
-    try:
-        path.resolve().relative_to(root.resolve())
-    except ValueError:
-        return False
-    return True
-
-
 def _mod_declarations(
-    text: str, file_dir: Path, file_parent: Path, root: Path
+    text: str, file_dir: Path, file_parent: Path
 ) -> list[
     tuple[str, str, list[tuple[str, bool | None]], tuple[Path, ...], tuple[Path, ...], tuple[str, ...]]
 ]:
@@ -948,7 +943,7 @@ def _mod_declarations(
                     inline.pop()
         cursor = match.end()
         name, terminator = match.group(1), match.group(2)
-        if _cfg_disabled(structure, match.start()):
+        if _cfg_disabled(structure, match.start(), test_cfg=True):
             if terminator == "{":
                 end = _delimited_end(structure, match.end() - 1)
                 if end is not None:
@@ -960,7 +955,7 @@ def _mod_declarations(
         # A `#[path]` inside an inline block is relative to that block's
         # directory; outside one it is relative to the declaring file.
         attribute_dirs = child_dirs if inline else (file_parent,)
-        attribute_paths = _path_attribute(text, structure, match.start())
+        attribute_paths = _path_attribute(text, structure, match.start(), test_cfg=True)
         if terminator == ";":
             declarations.append(
                 (name, "file", attribute_paths, child_dirs, attribute_dirs, prefix)
@@ -977,7 +972,6 @@ def _mod_declarations(
                 attribute_dir / value
                 for attribute_dir in attribute_dirs
                 for value in always
-                if _inside_repository(attribute_dir / value, root)
             ]
         else:
             inline_dirs = list(default_dirs)
@@ -985,7 +979,6 @@ def _mod_declarations(
                 attribute_dir / value
                 for attribute_dir in attribute_dirs
                 for value in optional
-                if _inside_repository(attribute_dir / value, root)
             )
         depth += 1
         inline.append((name, depth, _unique_paths(inline_dirs)))
@@ -1048,7 +1041,7 @@ def _collect_module_paths(
             child_dirs,
             attribute_dirs,
             prefix,
-        ) in _mod_declarations(_read(path) or "", file_dir, file_parent, root):
+        ) in _mod_declarations(_read(path) or "", file_dir, file_parent):
             if kind == "inline":
                 continue
             always = [value for value, applies in attribute_paths if applies is True]
@@ -1199,7 +1192,7 @@ def _token_tree_end(words: list[re.Match[str]], opener: int) -> int:
 
 
 def _function_entries(
-    text: str,
+    text: str, *, test_cfg: bool = False
 ) -> tuple[list[tuple[tuple[str, ...], str, int, int]], list[str]]:
     """Return inline-module, name, line, and column entries for every Rust ``fn``."""
     structure = _strip_structure(text, "rust")
@@ -1241,7 +1234,9 @@ def _function_entries(
             opener = words[index + 2].group(0)
             if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name_word) and is_member(opener, {"{", ";"}):
                 if opener == "{":
-                    if _cfg_disabled(structure, words[index].start()):
+                    if _cfg_disabled(
+                        structure, words[index].start(), test_cfg=test_cfg
+                    ):
                         index = _token_tree_end(words, index + 2) + 1
                         continue
                     modules.append((name_word, depth))
@@ -1274,7 +1269,7 @@ def _function_entries(
 
 def _test_names_for_file(text: str, base: tuple[str, ...]) -> list[str]:
     """Return module-qualified ``#[test]`` names in one Rust file."""
-    entries, lines = _function_entries(text)
+    entries, lines = _function_entries(text, test_cfg=True)
     return [
         "::".join(base + module + (name,))
         for module, name, line, column in entries
@@ -1285,7 +1280,7 @@ def _test_names_for_file(text: str, base: tuple[str, ...]) -> list[str]:
 def z3_proof_index(root: Path) -> dict[str, Path]:
     """Map top-level Z3 proof functions to the verification test file."""
     path = root / Z3_REL
-    entries, _lines = _function_entries(_read(path) or "")
+    entries, _lines = _function_entries(_read(path) or "", test_cfg=True)
     index: dict[str, Path] = {}
     for module, name, _line, _column in entries:
         if module == () and name.startswith("z3_"):
@@ -1295,7 +1290,7 @@ def z3_proof_index(root: Path) -> dict[str, Path]:
 
 def z3_test_names(root: Path) -> list[str]:
     """Return every ``fn z3_*`` name in the Z3 test file, in source order."""
-    entries, _lines = _function_entries(_read(root / Z3_REL) or "")
+    entries, _lines = _function_entries(_read(root / Z3_REL) or "", test_cfg=True)
     return [name for _module, name, _line, _column in entries if name.startswith("z3_")]
 
 
@@ -1342,7 +1337,7 @@ def registrations(root: Path) -> tuple[set[str], set[str], set[str]]:
         match = re.search(rf"^TIER{tier}_PROOFS=\((.*?)^\)", kani_text, re.DOTALL | re.MULTILINE)
         if match is not None:
             kani.update(re.findall(r'"((?:proof|verify)_\w+)"', match.group(1)))
-    z3_entries, _lines = _function_entries(_read(root / Z3_REL) or "")
+    z3_entries, _lines = _function_entries(_read(root / Z3_REL) or "", test_cfg=True)
     z3 = {name for _module, name, _line, _column in z3_entries if name.startswith("z3_")}
     return tla, kani, z3
 
@@ -1750,8 +1745,10 @@ def _fn_substance(
     name: str,
     module_path: tuple[str, ...] | None = None,
     attribute: re.Pattern[str] | None = None,
+    *,
+    test_cfg: bool = False,
 ) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
-    span = _fn_range_text(text, name, module_path, attribute)
+    span = _fn_range_text(text, name, module_path, attribute, test_cfg=test_cfg)
     if span is None:
         return None
     lines = text.split("\n")
@@ -1788,18 +1785,25 @@ def _fn_substance_updated(
     cache: dict[str, str | None],
     module_path: tuple[str, ...] | None = None,
     attribute: re.Pattern[str] | None = None,
+    *,
+    test_cfg: bool = False,
 ) -> bool:
     """Return True when a mapped proof/test function gained substantive content."""
     current = _read(root / path_text)
     if current is None:
         return False
-    current_body = _fn_substance(current, name, module_path, attribute)
+    current_body = _fn_substance(
+        current, name, module_path, attribute, test_cfg=test_cfg
+    )
     if current_body is None:
         return False
     base_text = _base_text(root, base, path_text, cache)
     if base_text is None:
         return True
-    return _fn_substance(base_text, name, module_path, attribute) != current_body
+    return (
+        _fn_substance(base_text, name, module_path, attribute, test_cfg=test_cfg)
+        != current_body
+    )
 
 
 def _span_from_line(lines: list[str], start: int) -> tuple[int, int]:
@@ -1818,6 +1822,8 @@ def _fn_range_text(
     name: str,
     module_path: tuple[str, ...] | None = None,
     attribute: re.Pattern[str] | None = None,
+    *,
+    test_cfg: bool = False,
 ) -> tuple[int, int] | None:
     if module_path is None and attribute is None:
         lines = _strip_structure(text, "rust").split("\n")
@@ -1825,7 +1831,7 @@ def _fn_range_text(
             if re.search(rf"\bfn\s+{re.escape(name)}\b", line):
                 return _span_from_line(lines, start)
         return None
-    entries, lines = _function_entries(text)
+    entries, lines = _function_entries(text, test_cfg=test_cfg)
     for module, fn_name, entry_line, column in entries:
         if fn_name != name:
             continue
@@ -1913,7 +1919,7 @@ def _verification_updated(
     z3_rel = Z3_REL.as_posix()
     for proof in component.z3:
         if proof in z3_index and _fn_substance_updated(
-            root, base, z3_rel, proof, base_cache, ()
+            root, base, z3_rel, proof, base_cache, (), test_cfg=True
         ):
             return True
     for name in component.kani:
@@ -1963,6 +1969,7 @@ def _verification_updated(
                 base_cache,
                 inline_modules,
                 TEST_ATTR_RE,
+                test_cfg=True,
             ):
                 return True
     return False
