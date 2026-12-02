@@ -14,6 +14,8 @@ closed. ``scripts/tests/test_verification_membership_guards.py`` enforces the
 rule by walking the AST of every verifier script.
 """
 
+# Scratch trigger check for #732: a wrapper-only change must start both lanes.
+
 from __future__ import annotations
 
 from collections.abc import Collection
