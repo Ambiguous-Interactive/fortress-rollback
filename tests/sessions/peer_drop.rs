@@ -1545,7 +1545,8 @@ fn p2p_continue_without_drop_during_synchronizing_fails_closed() -> Result<(), F
 
     // Drop peer at handle 1. The request is accepted, but the agreed epoch's
     // survivor set is [0, 2] and the quorum is two: peer 2 never reports, so
-    // the certificate fails closed at the two-second operation deadline.
+    // the attempt fails closed (participant loss or the operation deadline)
+    // and latches the terminal halt state.
     sess1.remove_player(PlayerHandle::new(1)).unwrap();
 
     let events: Vec<_> = sess1.events().collect();
@@ -1577,6 +1578,22 @@ fn p2p_continue_without_drop_during_synchronizing_fails_closed() -> Result<(), F
         events
     );
     assert_eq!(sess1.current_state(), SessionState::Synchronizing);
+
+    // The failure is terminal: the halt ceiling is latched, so a second
+    // removal is rejected instead of silently queueing behind a dead attempt.
+    let retry = sess1.remove_player(PlayerHandle::new(2));
+    assert!(
+        matches!(
+            retry,
+            Err(FortressError::InvalidRequestStructured {
+                kind: fortress_rollback::InvalidRequestKind::WrongProtocolState {
+                    current_state: "Halted",
+                    ..
+                }
+            })
+        ),
+        "the failed-closed attempt must latch the terminal halt state: {retry:?}"
+    );
 
     Ok(())
 }

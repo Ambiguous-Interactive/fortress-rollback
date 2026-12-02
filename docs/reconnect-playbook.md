@@ -38,7 +38,8 @@ from the same agreed membership epoch (minus the targets) in every session state
 `Synchronizing`, so a two-player session keeps its one-survivor path while an isolated minority in a
 larger session fails closed instead of committing a split-view cut. A removal requested before the
 session reaches `Running` needs the same strict majority; if it cannot reach that quorum the
-operation fails closed and the requester returns to `Synchronizing`.
+operation fails closed and latches the session's terminal halt state, so the caller must report or
+rebuild the session.
 
 An asymmetric (one-way) partition is terminal for the isolated peer. Its outbound traffic stops
 while the majority's inputs keep arriving, so it can confirm up to its prediction window past the

@@ -19505,11 +19505,21 @@ mod tests {
         // membership epoch. Deriving its local reachable view instead makes
         // every peer that is already Running reject the prepare (its survivor
         // set does not match the epoch) and wedges the requester until its
-        // inventory timeout. Reproduced by the 2026-12-02 nightly simulation
+        // inventory timeout. The old branch returns [1, 2, 3] here because
+        // handles 1 and 2 are locally running and handle 0 is not; the epoch
+        // is [0, 1, 2, 3]. Reproduced by the 2026-12-02 nightly simulation
         // seed 46808551131318.
         let mut synchronizing = five_player_majority_session(PlayerHandle::new(3));
         for endpoint in synchronizing.player_reg.remotes.values_mut() {
-            endpoint.disconnect_remote();
+            if endpoint
+                .handles()
+                .iter()
+                .any(|handle| matches!(handle.as_usize(), 1 | 2))
+            {
+                endpoint.force_running_for_tests();
+            } else {
+                endpoint.disconnect_remote();
+            }
         }
         synchronizing.state = SessionState::Synchronizing;
         let targets = vec![DropTarget {
