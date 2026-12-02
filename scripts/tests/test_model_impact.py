@@ -345,6 +345,99 @@ def test_braces_in_strings_do_not_end_an_inline_module(tmp_path: Path) -> None:
     )
 
 
+def test_macro_definition_body_is_not_indexed(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo.rs").write_text(
+        "macro_rules! dormant {\n    () => { mod phantom; };\n}\n", encoding="utf-8"
+    )
+    (repo / "tests" / "phantom.rs").write_text(
+        "#[test]\nfn phantom_test() {}\n", encoding="utf-8"
+    )
+    index = model_impact.test_index(repo)
+    assert "phantom::phantom_test" not in index
+
+
+def test_macro_invocation_body_is_not_indexed(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo.rs").write_text(
+        "dormant! {\n    mod phantom;\n}\n", encoding="utf-8"
+    )
+    (repo / "tests" / "phantom.rs").write_text(
+        "#[test]\nfn phantom_test() {}\n", encoding="utf-8"
+    )
+    index = model_impact.test_index(repo)
+    assert "phantom::phantom_test" not in index
+
+
+def test_parent_relative_path_attribute_is_normalized(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo").mkdir()
+    (repo / "tests" / "demo" / "main.rs").write_text(
+        '#[path = "../fixtures/shared.rs"]\nmod shared;\n', encoding="utf-8"
+    )
+    (repo / "tests" / "fixtures").mkdir()
+    shared = repo / "tests" / "fixtures" / "shared.rs"
+    shared.write_text("#[test]\nfn shared_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("shared::shared_test") == (shared,)
+
+
+def test_raw_string_path_attribute_is_honored(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo.rs").write_text(
+        '#[path = r#"fixtures/renamed.rs"#]\nmod public_name;\n', encoding="utf-8"
+    )
+    (repo / "tests" / "fixtures").mkdir()
+    renamed = repo / "tests" / "fixtures" / "renamed.rs"
+    renamed.write_text("#[test]\nfn renamed_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("public_name::renamed_test") == (renamed,)
+
+
+def test_inline_path_attribute_resolves_from_the_inline_directory(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo").mkdir()
+    (repo / "tests" / "demo" / "main.rs").write_text(
+        'mod suite {\n    #[path = "custom.rs"]\n    mod cases;\n}\n', encoding="utf-8"
+    )
+    (repo / "tests" / "demo" / "suite").mkdir()
+    custom = repo / "tests" / "demo" / "suite" / "custom.rs"
+    custom.write_text("#[test]\nfn case_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("suite::cases::case_test") == (custom,)
+
+
+def test_affected_uses_the_selected_module_alias(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path, _manifest(tests='["second::tests::shared_test"]'))
+    for target, alias in (("alpha", "first"), ("beta", "second")):
+        (repo / "tests" / f"{target}.rs").write_text(
+            f'#[path = "fixtures/shared.rs"]\nmod {alias};\n', encoding="utf-8"
+        )
+    (repo / "tests" / "fixtures").mkdir()
+    shared = repo / "tests" / "fixtures" / "shared.rs"
+    shared.write_text(
+        "mod tests {\n    #[test]\n    fn shared_test() {\n        assert!(true);\n"
+        "    }\n}\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "two aliases")
+
+    demo = repo / "src" / "demo.rs"
+    demo.write_text(
+        demo.read_text(encoding="utf-8").replace("    1\n", "    2\n", 1),
+        encoding="utf-8",
+    )
+    shared.write_text(
+        shared.read_text(encoding="utf-8").replace("assert!(true);", "assert!(1 + 1 == 2);"),
+        encoding="utf-8",
+    )
+
+    report = run_affected(repo)
+    assert report.impacts[0].verification_updated is True
+    assert report.drifted == ()
+
+
 def test_commented_path_attribute_is_not_honored(tmp_path: Path) -> None:
     repo = build_repo(tmp_path)
     (repo / "tests" / "demo.rs").write_text(
