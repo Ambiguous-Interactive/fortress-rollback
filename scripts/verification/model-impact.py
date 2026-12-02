@@ -717,6 +717,8 @@ PATH_ATTRIBUTE_RE = re.compile(
 )
 MACRO_RULES_RE = re.compile(r"\bmacro_rules\s*!\s*[A-Za-z_][A-Za-z0-9_]*\s*")
 MACRO_INVOCATION_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\s*!\s*(?=[({\[])")
+CFG_ATTRIBUTE_RE = re.compile(r"#\[\s*cfg\s*\(")
+CFG_TOKEN_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*|"(?:[^"\\]|\\.)*"|[(),]')
 _INTEGRATION_MODULE_CACHE: dict[str, dict[Path, tuple[tuple[str, ...], ...]]] = {}
 
 
@@ -757,6 +759,74 @@ def _delimited_end(text: str, open_index: int) -> int | None:
             if depth == 0:
                 return position + 1
     return None
+
+
+def _cfg_value(tokens: list[str], index: int = 0) -> tuple[bool | None, int]:
+    """Evaluate a cfg predicate built only from literals, ``any``, ``all``, and ``not``.
+
+    Returns ``(value, next_index)``. ``None`` means the predicate depends on a
+    target, feature, or key-value pair, so its active configuration is unknown.
+    """
+    if index >= len(tokens):
+        return None, index
+    word = tokens[index]
+    if word in ("true", "false"):
+        return word == "true", index + 1
+    if word in ("any", "all", "not") and index + 1 < len(tokens):
+        if tokens[index + 1] == "(":
+            values: list[bool | None] = []
+            index += 2
+            while index < len(tokens) and tokens[index] != ")":
+                if tokens[index] == ",":
+                    index += 1
+                    continue
+                value, index = _cfg_value(tokens, index)
+                values.append(value)
+            if index >= len(tokens):
+                return None, index
+            index += 1
+            if word == "not":
+                if len(values) != 1:
+                    return None, index
+                return (None if values[0] is None else not values[0]), index
+            if word == "any":
+                if any(value is True for value in values):
+                    return True, index
+                if all(value is False for value in values):
+                    return False, index
+                return None, index
+            if any(value is False for value in values):
+                return False, index
+            if all(value is True for value in values):
+                return True, index
+            return None, index
+    if word == "(":
+        depth = 0
+        while index < len(tokens):
+            if tokens[index] == "(":
+                depth += 1
+            elif tokens[index] == ")":
+                depth -= 1
+                if depth == 0:
+                    return None, index + 1
+            index += 1
+    return None, index + 1
+
+
+def _cfg_disabled(structure: str, mod_start: int) -> bool:
+    """Return whether an attached ``#[cfg]`` predicate is statically false."""
+    window = structure[max(0, mod_start - 512) : mod_start]
+    boundary = max(window.rfind(";"), window.rfind("}"), window.rfind("{"))
+    attributes = window[boundary + 1 :]
+    for match in CFG_ATTRIBUTE_RE.finditer(attributes):
+        end = _delimited_end(attributes, match.end() - 1)
+        if end is None:
+            continue
+        predicate = attributes[match.end() : end - 1]
+        value, _ = _cfg_value(CFG_TOKEN_RE.findall(predicate))
+        if value is False:
+            return True
+    return False
 
 
 def _blank_macro_tokens(structure: str) -> str:
@@ -800,6 +870,12 @@ def _mod_declarations(text: str) -> list[tuple[str, str, str | None, tuple[str, 
                     inline.pop()
         cursor = match.end()
         name, terminator = match.group(1), match.group(2)
+        if _cfg_disabled(structure, match.start()):
+            if terminator == "{":
+                end = _delimited_end(structure, match.end() - 1)
+                if end is not None:
+                    cursor = end
+            continue
         prefix = tuple(entry[0] for entry in inline)
         if terminator == ";":
             declarations.append(

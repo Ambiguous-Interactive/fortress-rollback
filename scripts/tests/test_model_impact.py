@@ -369,6 +369,35 @@ def test_macro_invocation_body_is_not_indexed(tmp_path: Path) -> None:
     assert "phantom::phantom_test" not in index
 
 
+def test_statically_disabled_module_is_not_indexed(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo.rs").write_text(
+        "#[cfg(any())]\nmod hidden;\n", encoding="utf-8"
+    )
+    (repo / "tests" / "hidden.rs").write_text(
+        "#[test]\nfn hidden_test() {}\n", encoding="utf-8"
+    )
+    index = model_impact.test_index(repo)
+    assert "hidden::hidden_test" not in index
+
+
+def test_statically_enabled_and_unknown_cfg_modules_are_indexed(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "demo.rs").write_text(
+        "#[cfg(all())]\nmod always;\n"
+        '#[cfg(feature = "hot-join")]\nmod conditional;\n'
+        "#[cfg(not(any()))]\nmod enabled;\n",
+        encoding="utf-8",
+    )
+    for name in ("always", "conditional", "enabled"):
+        (repo / "tests" / f"{name}.rs").write_text(
+            "#[test]\nfn cfg_test() {}\n", encoding="utf-8"
+        )
+    index = model_impact.test_index(repo)
+    for name in ("always", "conditional", "enabled"):
+        assert index.get(f"{name}::cfg_test") == (repo / "tests" / f"{name}.rs",)
+
+
 def test_parent_relative_path_attribute_is_normalized(tmp_path: Path) -> None:
     repo = build_repo(tmp_path)
     (repo / "tests" / "demo").mkdir()
