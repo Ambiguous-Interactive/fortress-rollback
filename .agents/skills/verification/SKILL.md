@@ -21,10 +21,12 @@ without a substantive mapped spec/proof/test update in the same diff or an unexp
 Comment-only and whitespace-only edits are not updates. Add the waiver only with a named maintainer
 approval recorded in the tracked PR or issue. Rust test entries use the libtest/nextest ID
 `<module path>::<name>`; the Cargo target name is not part of it, so an integration target root
-under `tests/` has no module prefix and its tests are named bare. Child modules follow `mod`
-declarations, including inline modules and `#[path]`; a `#[path]`-loaded file resolves its children
-from its parent directory, and `#[path]` on an inline module sets that module's child directory.
-Workspace-member crates under `tests/` are not indexed (#738). See
+under `tests/` has no module prefix and its tests are named bare. Integration-test modules under
+`tests/` follow `mod` declarations, including inline modules and `#[path]`; a `#[path]`-loaded file
+resolves its children from its parent directory, and `#[path]` on an inline module sets that
+module's child directory. A statically false `cfg` (including `cfg(not(test))`) skips such a module;
+`src/` module files are still path-derived, so their `mod`-level `cfg` gating is a known gap
+(#744). Workspace-member crates under `tests/` are not indexed (#738). See
 [references/model-impact.md](references/model-impact.md) for the drift taxonomy, proof-strength
 levels, and the "verify what executes" rule.
 

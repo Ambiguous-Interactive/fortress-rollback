@@ -364,26 +364,43 @@ def test_same_file_with_two_child_directory_rules_is_traversed_twice(
     (repo / "tests" / "foo").mkdir()
     child = repo / "tests" / "foo" / "child.rs"
     child.write_text("#[test]\nfn child_test() {}\n", encoding="utf-8")
+    # Under the optional `#[path]` rule the child directory is `tests/`, so
+    # this file is `foo::child::explicit_test`; the conventional rule must not
+    # replace that traversal.
+    explicit = repo / "tests" / "child.rs"
+    explicit.write_text("#[test]\nfn explicit_test() {}\n", encoding="utf-8")
     index = model_impact.test_index(repo)
     assert index.get("foo::child::child_test") == (child,)
+    assert index.get("foo::child::explicit_test") == (explicit,)
 
 
-def test_out_of_repository_inline_path_fails_closed(tmp_path: Path) -> None:
+def test_outside_inline_path_keeps_in_repository_children(tmp_path: Path) -> None:
+    # rustc compiles an in-repository child reached through an explicit path
+    # even when the inline module's directory is outside the repository; the
+    # file-level containment check still rejects an outside conventional child.
     repo = build_repo(tmp_path)
     outside = tmp_path / "outside-dir"
     outside.mkdir()
+    (outside / "child.rs").write_text(
+        "#[test]\nfn outside_test() {}\n", encoding="utf-8"
+    )
     child = repo / "tests" / "child.rs"
     child.write_text("#[test]\nfn child_test() {}\n", encoding="utf-8")
     (repo / "tests" / "demo.rs").write_text(
         f'#[path = "{outside}"]\n'
         "mod suite {\n"
         f'    #[path = "{child}"]\n'
+        "    mod inside;\n"
         "    mod child;\n"
         "}\n",
         encoding="utf-8",
     )
     index = model_impact.test_index(repo)
-    assert "suite::child::child_test" not in index
+    assert index.get("suite::inside::child_test") == (child,)
+    # `test_index` only walks in-repo files, so an outside file cannot add a
+    # name regardless of containment; the meaningful evidence is the in-repo
+    # child above. The outside conventional child is not a resolver key.
+    assert child.relative_to(repo) in model_impact._integration_module_paths(repo)
 
 
 def test_missing_inline_path_still_resolves_explicit_children(tmp_path: Path) -> None:
@@ -412,6 +429,41 @@ def test_cfg_disabled_inline_module_functions_are_not_indexed(tmp_path: Path) ->
     )
     index = model_impact.test_index(repo)
     assert "hidden::hidden_test" not in index
+
+
+def test_kani_proof_index_does_not_assume_cfg_test(tmp_path: Path) -> None:
+    # `cargo kani` does not set `cfg(test)`, so a proof under
+    # `#[cfg(not(test))]` is compiled and must be indexed.
+    repo = build_repo(tmp_path)
+    (repo / "src" / "hidden_proofs.rs").write_text(
+        "#[cfg(not(test))]\n"
+        "mod proofs {\n"
+        "    #[kani::proof]\n"
+        "    fn proof_hidden() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    assert "proof_hidden" in model_impact.kani_proof_index(repo)
+
+
+def test_z3_proof_index_uses_the_test_build(tmp_path: Path) -> None:
+    # The Z3 proofs live in the `verification` integration-test target, where
+    # `cfg(test)` is true; `cargo kani` is the only build that does not set it.
+    repo = build_repo(tmp_path)
+    (repo / "tests" / "verification" / "z3.rs").write_text(
+        "#[cfg(test)]\n"
+        "mod included {\n"
+        "    fn z3_included() {}\n"
+        "}\n"
+        "#[cfg(not(test))]\n"
+        "mod hidden {\n"
+        "    fn z3_hidden() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    names = model_impact.z3_test_names(repo)
+    assert "z3_included" in names
+    assert "z3_hidden" not in names
 
 
 def test_relative_path_escape_fails_closed(tmp_path: Path) -> None:
