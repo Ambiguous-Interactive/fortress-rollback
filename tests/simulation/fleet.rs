@@ -5105,6 +5105,20 @@ fn nightly_ci_2026_07_failure_seeds_hold_invariants() {
     }
 }
 
+/// Regression for the 2026-12-02 nightly failure: the removal requester was
+/// still in initial synchronization, derived a reachable participant set that
+/// omitted a running survivor, and every peer that was already `Running`
+/// discarded its prepare. The requester then timed out in Inventory and the
+/// whole mesh stalled at the pre-removal frontier.
+#[test]
+#[ignore = "long release-mode regression for the 2026-12-02 nightly simulation failure"]
+fn nightly_ci_2026_12_synchronizing_requester_seed_holds_invariants() {
+    let seed = 46_808_551_131_318;
+    let schedule = nightly_schedule(seed, 5, BackgroundNoise::Rough);
+    let report = run(&schedule, &nightly_run_options(&schedule));
+    report.expect_pass(&schedule);
+}
+
 /// Budget probe: measures the wall-clock cost of the largest supported mesh
 /// over a long schedule. `#[ignore]`d — run manually to (re)calibrate fleet
 /// sizes and CI budgets:

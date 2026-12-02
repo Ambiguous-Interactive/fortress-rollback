@@ -1284,42 +1284,18 @@ impl<T: Config> P2PSession<T> {
 
     /// Canonical participant set for dropping `targets`.
     ///
-    /// Once the session is `Running` this is the agreed membership epoch minus
-    /// every target handle: every endpoint computes the same set for the same
-    /// epoch, independent of its local endpoint reachability. Before the first
-    /// `Running` transition no confirmed history exists, so a one-survivor
-    /// certificate cannot fork anything; the documented
-    /// `remove_player`-during-`Synchronizing` behavior therefore keeps the
-    /// local reachable view.
+    /// This is always the agreed membership epoch minus every target handle:
+    /// every endpoint computes the same set for the same epoch, independent of
+    /// its local endpoint reachability and session state. The epoch is also
+    /// required before the first `Running` transition, because a peer that has
+    /// already reached `Running` validates a prepare against the same epoch and
+    /// discards a participant set derived from the requester's reachable view.
+    /// Deriving one set in every state keeps a `remove_player` request issued
+    /// during initial synchronization from wedging its requester, while an
+    /// operation that cannot reach the epoch's strict majority still fails
+    /// closed as documented.
     fn coordinated_drop_participants(&self, targets: &[DropTarget]) -> Vec<u16> {
-        let mut participants = if self.state == SessionState::Running {
-            self.coordinated_drop_membership_epoch()
-        } else {
-            // alloc-bound: at most one entry per configured player slot.
-            let mut reachable = Vec::new();
-            if let Some(local_participant) = self
-                .player_reg
-                .local_player_handles_iter()
-                .filter_map(|handle| u16::try_from(handle.as_usize()).ok())
-                .min()
-            {
-                reachable.push(local_participant);
-            }
-            for endpoint in self.player_reg.remotes.values() {
-                if !endpoint.is_running() {
-                    continue;
-                }
-                if let Some(representative) = endpoint
-                    .handles()
-                    .iter()
-                    .filter_map(|handle| u16::try_from(handle.as_usize()).ok())
-                    .min()
-                {
-                    reachable.push(representative);
-                }
-            }
-            reachable
-        };
+        let mut participants = self.coordinated_drop_membership_epoch();
         participants.retain(|participant| {
             let handle = usize::from(*participant);
             !targets
@@ -19520,6 +19496,30 @@ mod tests {
             isolated.coordinated_drop_participants(&targets),
             vec![0, 1, 2, 3],
             "the target and certified-dropped slots are the only exclusions"
+        );
+    }
+
+    #[test]
+    fn coordinated_drop_participants_use_the_agreed_epoch_before_running() {
+        // A requester that has not reached Running must still derive the agreed
+        // membership epoch. Deriving its local reachable view instead makes
+        // every peer that is already Running reject the prepare (its survivor
+        // set does not match the epoch) and wedges the requester until its
+        // inventory timeout. Reproduced by the 2026-12-02 nightly simulation
+        // seed 46808551131318.
+        let mut synchronizing = five_player_majority_session(PlayerHandle::new(3));
+        for endpoint in synchronizing.player_reg.remotes.values_mut() {
+            endpoint.disconnect_remote();
+        }
+        synchronizing.state = SessionState::Synchronizing;
+        let targets = vec![DropTarget {
+            handle: 4,
+            generation: 0,
+        }];
+        assert_eq!(
+            synchronizing.coordinated_drop_participants(&targets),
+            vec![0, 1, 2, 3],
+            "a synchronizing requester must derive the agreed epoch, not its reachable view"
         );
     }
 
