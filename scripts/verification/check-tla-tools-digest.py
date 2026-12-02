@@ -50,6 +50,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence, cast
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Shared guard so a parsed array/object fails closed before set or dict
+# membership hashes it. scripts/tests/test_verification_membership_guards.py
+# rejects a raw membership over a module-level set or dict.
+from json_contract import is_member  # noqa: E402
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_VERSION_FILE = PROJECT_ROOT / ".tla-tools-version"
 DEFAULT_DIGEST_FILE = PROJECT_ROOT / ".tla-tools-digest"
@@ -93,7 +100,7 @@ def normalize_digest(value: str, source: str) -> str:
     if raw.lower().startswith("sha256:"):
         raw = raw[len("sha256:") :]
     raw = raw.lower()
-    if len(raw) != 64 or any(character not in HEX_DIGITS for character in raw):
+    if len(raw) != 64 or any(not is_member(character, HEX_DIGITS) for character in raw):
         raise PinError(f"{source} is not a SHA-256 digest: {value!r}")
     return raw
 
@@ -179,7 +186,7 @@ def validate_api_url(api_url: str) -> str:
         raise PinError(f"--api-url is not a valid URL: {api_url!r}: {error}") from error
     if parsed.scheme == "https" and parsed.netloc and host is not None:
         return api_url.rstrip("/")
-    if parsed.scheme == "http" and host in LOOPBACK_HOSTS:
+    if parsed.scheme == "http" and is_member(host, LOOPBACK_HOSTS):
         return api_url.rstrip("/")
     raise PinError(
         "--api-url must be an https URL with a host; http is allowed only for "

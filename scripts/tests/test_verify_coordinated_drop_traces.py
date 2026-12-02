@@ -190,6 +190,36 @@ def test_load_trace_rejects_unhashable_phase_values(
         trace_verifier.load_trace(path)
 
 
+@pytest.mark.parametrize("value", [[], {}], ids=["list", "object"])
+def test_phase_guard_does_not_depend_on_the_container_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: object
+) -> None:
+    """Promoting PHASES from a tuple to a set must not reintroduce TypeError.
+
+    Tuple membership is safe by accident: it compares without hashing. The
+    shared guard is what keeps an unhashable phase fail-closed once the
+    container hashes its operands.
+    """
+    monkeypatch.setattr(trace_verifier, "PHASES", set(trace_verifier.PHASES))
+
+    path = tmp_path / "runtime-drop-p1.ndjson"
+    _write_one_row(path, phase=value)
+    with pytest.raises(trace_verifier.TraceError, match="phase must be null or one of"):
+        trace_verifier.load_trace(path)
+
+    _write_trace(
+        path,
+        [
+            {
+                "action": {"kind": "PhaseChanged", "phase": value},
+                "state": _state(),
+            }
+        ],
+    )
+    with pytest.raises(trace_verifier.TraceError, match="phase must be one of"):
+        trace_verifier.load_trace(path)
+
+
 def test_load_trace_rejects_a_negative_digest(tmp_path: Path) -> None:
     path = tmp_path / "runtime-drop-p1.ndjson"
     _write_one_row(path, digest=-1)

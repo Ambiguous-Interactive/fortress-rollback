@@ -38,6 +38,24 @@ observes a strict-majority Ready quorum, and no recorder overflows.
 The emitted files are ephemeral. The gate must generate them fresh on every run; checked-in NDJSON
 would let stale output stand in for current runtime behavior.
 
+## Fail-closed input validation
+
+Parsed NDJSON can put an array or object where the schema expects a scalar. Set and dict membership
+hash the value first, so a raw `value in SOME_SET` raises `TypeError` out of the wrapper instead of
+the single `error:` line this contract promises. Tuple membership hides the same defect because it
+compares without hashing, so promoting `PHASES` or `PARTICIPANTS` from a tuple to a set must not
+reopen it.
+
+Every schema membership in this wrapper, the sync-handshake sibling, and
+`scripts/verification/model-impact.py` goes through
+`scripts/verification/json_contract.py:is_member`, which rejects unhashable JSON values before the
+membership test. `scripts/tests/test_verification_membership_guards.py` enforces the rule by walking
+the AST of each verifier and reporting `path:line` for a raw membership over a set, frozenset, or
+dict, including set operations such as `A - {"x"}`. Tuple membership stays allowed. The check
+resolves inline literals and locally defined module-level containers; it does not resolve imported
+containers or attribute access, so keep a schema set local to its verifier and reach it through a
+plain module-level name.
+
 ## Projection
 
 `CoordinatedDropTraceRecorder` takes one compact post-poll snapshot and derives ordered events from
