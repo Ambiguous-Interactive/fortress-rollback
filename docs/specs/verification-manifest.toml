@@ -17,6 +17,12 @@
 # its registered `<stem>Contract` check). Symbols are advisory `path::name`
 # definitions; paths, specs, harnesses, proofs, and tests fail closed.
 # Expired residual review_by dates fail the check so the gap is re-triaged.
+#
+# Rust test entries use the libtest/nextest ID `<module path>::<name>`. The
+# Cargo target name is not part of the ID, so an integration target root under
+# `tests/` has no module prefix and its tests are named bare. Child modules
+# follow `mod` declarations, including inline modules and `#[path]`; a file no
+# target reaches is not compiled and its tests are rejected.
 
 schema_version = 1
 

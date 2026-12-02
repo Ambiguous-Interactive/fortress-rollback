@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import re
 import subprocess
 import sys
@@ -709,13 +710,343 @@ def _module_tail(parts: list[str]) -> tuple[str, ...]:
     return tuple(parts[:-1] + [stem])
 
 
+MOD_ITEM_RE = re.compile(r"\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\s*([;{])")
+PATH_VALUE_RE = re.compile(
+    r'\bpath\s*=\s*(?:"(?P<plain>[^"]+)"|r(?P<hashes>#*)"(?P<raw>.*?)"(?P=hashes))',
+    re.DOTALL,
+)
+PATH_ATTRIBUTE_RE = re.compile(
+    r'#\[\s*path\s*=\s*(?:"(?P<plain>[^"]+)"|r(?P<hashes>#*)"(?P<raw>.*?)"(?P=hashes))\s*\]',
+    re.DOTALL,
+)
+CFG_ATTR_PATH_RE = re.compile(r"#\[\s*cfg_attr\s*\(", re.DOTALL)
+MACRO_RULES_RE = re.compile(r"\bmacro_rules\s*!\s*[A-Za-z_][A-Za-z0-9_]*\s*")
+MACRO_INVOCATION_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\s*!\s*(?=[({\[])")
+CFG_ATTRIBUTE_RE = re.compile(r"#\[\s*cfg\s*\(")
+CFG_TOKEN_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*|"(?:[^"\\]|\\.)*"|[(),]')
+_INTEGRATION_MODULE_CACHE: dict[str, dict[Path, tuple[tuple[str, ...], ...]]] = {}
+
+
+def _split_top_level(body: str) -> tuple[str, str]:
+    """Split ``body`` at its first depth-zero comma."""
+    depth = 0
+    for index, character in enumerate(body):
+        if character in "([{":
+            depth += 1
+        elif character in ")]}":
+            depth -= 1
+        elif character == "," and depth == 0:
+            return body[:index], body[index + 1 :]
+    return body, ""
+
+
+def _path_attribute(
+    text: str, structure: str, mod_start: int
+) -> list[tuple[str, bool | None]]:
+    """Return ``(path, applies)`` entries attached to a ``mod`` item.
+
+    ``applies`` is ``True`` for a plain ``#[path]``, and the evaluated cfg
+    predicate for a ``cfg_attr(predicate, path = "...")``; ``None`` means the
+    predicate depends on a target or feature. *structure* is *text* with
+    comments, literal bodies, and macro token trees blanked at the same
+    offsets, so an attribute inside one of them is not honored. Both plain and
+    raw string literals are accepted.
+    """
+    start = max(0, mod_start - 512)
+    raw_window = text[start:mod_start]
+    structural_window = structure[start:mod_start]
+    boundary = max(
+        structural_window.rfind(";"),
+        structural_window.rfind("}"),
+        structural_window.rfind("{"),
+    )
+    raw_attributes = raw_window[boundary + 1 :]
+    structural_attributes = structural_window[boundary + 1 :]
+    entries: list[tuple[str, bool | None]] = []
+    for match in PATH_ATTRIBUTE_RE.finditer(raw_attributes):
+        if not structural_attributes[match.start() : match.end()].strip():
+            continue
+        path = match.group("plain") or match.group("raw")
+        entries.append((path, True))
+    for match in CFG_ATTR_PATH_RE.finditer(raw_attributes):
+        if not structural_attributes[match.start() : match.end()].strip():
+            continue
+        end = _delimited_end(raw_attributes, match.end() - 1)
+        if end is None:
+            continue
+        predicate, attributes = _split_top_level(raw_attributes[match.end() : end - 1])
+        path_match = PATH_VALUE_RE.search(attributes)
+        if path_match is None:
+            continue
+        path = path_match.group("plain") or path_match.group("raw")
+        value, _ = _cfg_value(CFG_TOKEN_RE.findall(predicate))
+        entries.append((path, value))
+    return entries
+
+
+def _delimited_end(text: str, open_index: int) -> int | None:
+    """Return the index just past the balanced group at *open_index*."""
+    opening = text[open_index]
+    closing = DELIMITER_CLOSE.get(opening)
+    if closing is None:
+        return None
+    depth = 0
+    for position in range(open_index, len(text)):
+        character = text[position]
+        if character == opening:
+            depth += 1
+        elif character == closing:
+            depth -= 1
+            if depth == 0:
+                return position + 1
+    return None
+
+
+def _cfg_value(tokens: list[str], index: int = 0) -> tuple[bool | None, int]:
+    """Evaluate a cfg predicate built only from literals, ``any``, ``all``, and ``not``.
+
+    Returns ``(value, next_index)``. ``None`` means the predicate depends on a
+    target, feature, or key-value pair, so its active configuration is unknown.
+    """
+    if index >= len(tokens):
+        return None, index
+    word = tokens[index]
+    if word in ("true", "false"):
+        return word == "true", index + 1
+    if word in ("any", "all", "not") and index + 1 < len(tokens):
+        if tokens[index + 1] == "(":
+            values: list[bool | None] = []
+            index += 2
+            while index < len(tokens) and tokens[index] != ")":
+                if tokens[index] == ",":
+                    index += 1
+                    continue
+                value, index = _cfg_value(tokens, index)
+                values.append(value)
+            if index >= len(tokens):
+                return None, index
+            index += 1
+            if word == "not":
+                if len(values) != 1:
+                    return None, index
+                return (None if values[0] is None else not values[0]), index
+            if word == "any":
+                if any(value is True for value in values):
+                    return True, index
+                if all(value is False for value in values):
+                    return False, index
+                return None, index
+            if any(value is False for value in values):
+                return False, index
+            if all(value is True for value in values):
+                return True, index
+            return None, index
+    if word == "(":
+        depth = 0
+        while index < len(tokens):
+            if tokens[index] == "(":
+                depth += 1
+            elif tokens[index] == ")":
+                depth -= 1
+                if depth == 0:
+                    return None, index + 1
+            index += 1
+    return None, index + 1
+
+
+def _cfg_disabled(structure: str, mod_start: int) -> bool:
+    """Return whether an attached ``#[cfg]`` predicate is statically false."""
+    window = structure[max(0, mod_start - 512) : mod_start]
+    boundary = max(window.rfind(";"), window.rfind("}"), window.rfind("{"))
+    attributes = window[boundary + 1 :]
+    for match in CFG_ATTRIBUTE_RE.finditer(attributes):
+        end = _delimited_end(attributes, match.end() - 1)
+        if end is None:
+            continue
+        predicate = attributes[match.end() : end - 1]
+        value, _ = _cfg_value(CFG_TOKEN_RE.findall(predicate))
+        if value is False:
+            return True
+    return False
+
+
+def _blank_macro_tokens(structure: str) -> str:
+    """Blank macro definitions and invocation token trees.
+
+    A ``mod`` inside a macro body is not a module declaration until the macro
+    is expanded, and the expansion site decides the module path.
+    """
+    characters = list(structure)
+    for pattern in (MACRO_RULES_RE, MACRO_INVOCATION_RE):
+        for match in pattern.finditer(structure):
+            end = _delimited_end(structure, match.end())
+            if end is None:
+                continue
+            for position in range(match.start(), end):
+                if characters[position] not in "\r\n":
+                    characters[position] = " "
+    return "".join(characters)
+
+
+def _mod_declarations(
+    text: str,
+) -> list[tuple[str, str, list[tuple[str, bool | None]], tuple[str, ...]]]:
+    """Return ``(name, kind, paths, inline_prefix)`` for every ``mod`` item.
+
+    ``kind`` is ``"file"`` for ``mod name;`` and ``"inline"`` for
+    ``mod name {``. ``paths`` are the attached ``#[path]`` and
+    ``cfg_attr(..., path = "...")`` values with their applicability.
+    ``inline_prefix`` names the enclosing inline modules, which is the
+    directory chain a nested file module is resolved against.
+    """
+    structure = _blank_macro_tokens(_sanitize(text, "rust", keep_strings=False))
+    declarations: list[tuple[str, str, list[tuple[str, bool | None]], tuple[str, ...]]] = []
+    inline: list[tuple[str, int]] = []
+    depth = 0
+    cursor = 0
+    skip_until = 0
+    for match in MOD_ITEM_RE.finditer(structure):
+        if match.start() < skip_until:
+            continue
+        for character in structure[cursor : match.start()]:
+            if character == "{":
+                depth += 1
+            elif character == "}":
+                depth -= 1
+                while inline and depth < inline[-1][1]:
+                    inline.pop()
+        cursor = match.end()
+        name, terminator = match.group(1), match.group(2)
+        if _cfg_disabled(structure, match.start()):
+            if terminator == "{":
+                end = _delimited_end(structure, match.end() - 1)
+                if end is not None:
+                    cursor = end
+                    skip_until = end
+            continue
+        prefix = tuple(entry[0] for entry in inline)
+        if terminator == ";":
+            declarations.append(
+                (name, "file", _path_attribute(text, structure, match.start()), prefix)
+            )
+            continue
+        declarations.append((name, "inline", [], prefix))
+        depth += 1
+        inline.append((name, depth))
+    return declarations
+
+
+def _module_child_dir(path: Path) -> Path:
+    """Return the directory that holds a file-backed module's children."""
+    if path.name == "mod.rs":
+        return path.parent
+    return path.parent / path.stem
+
+
+def _integration_target_roots(root: Path) -> list[Path]:
+    """Return the Cargo integration-test roots under ``tests/``."""
+    tests = root / "tests"
+    if not tests.is_dir():
+        return []
+    roots = sorted(path for path in tests.glob("*.rs") if path.is_file())
+    roots.extend(sorted(path for path in tests.glob("*/main.rs") if path.is_file()))
+    return roots
+
+
+def _collect_module_paths(
+    path: Path,
+    module_path: tuple[str, ...],
+    child_dir: Path,
+    root: Path,
+    mapping: dict[Path, set[tuple[str, ...]]],
+    active: set[Path],
+) -> None:
+    """Record *path*'s module path and recurse into its ``mod`` declarations."""
+    resolved = path.resolve()
+    if resolved in active:
+        return
+    mapping.setdefault(Path(os.path.normpath(path.relative_to(root))), set()).add(module_path)
+    active.add(resolved)
+    try:
+        for name, kind, attribute_paths, prefix in _mod_declarations(_read(path) or ""):
+            if kind == "inline":
+                continue
+            base = child_dir.joinpath(*prefix)
+            # Rust resolves a `#[path]` on an inline module relative to the
+            # inline module directory; outside one it is relative to the
+            # declaring file's directory.
+            attribute_dir = base if prefix else path.parent
+            always = [value for value, applies in attribute_paths if applies is True]
+            optional = [value for value, applies in attribute_paths if applies is None]
+            candidates: list[Path] = []
+            if always:
+                # An unconditional path has no conventional fallback: a missing
+                # file is a compile error.
+                candidates.extend(
+                    attribute_dir / value
+                    for value in always
+                    if (attribute_dir / value).is_file()
+                )
+            else:
+                candidates.extend(
+                    attribute_dir / value
+                    for value in optional
+                    if (attribute_dir / value).is_file()
+                )
+                conventional = base / f"{name}.rs"
+                if not conventional.is_file():
+                    conventional = base / name / "mod.rs"
+                if conventional.is_file():
+                    candidates.append(conventional)
+            for candidate in candidates:
+                _collect_module_paths(
+                    candidate,
+                    module_path + prefix + (name,),
+                    _module_child_dir(candidate),
+                    root,
+                    mapping,
+                    active,
+                )
+    finally:
+        active.discard(resolved)
+
+
+def _integration_module_paths(root: Path) -> dict[Path, tuple[tuple[str, ...], ...]]:
+    """Map each integration-test file to the module paths libtest reports.
+
+    Cargo integration targets are crate roots, so a root file's module path is
+    empty; libtest reports ``<module path>::<name>`` without the target prefix.
+    Child files are resolved through ``mod`` declarations, including inline
+    modules and ``#[path]`` attributes, rather than assuming that the directory
+    tree mirrors the module tree. A file included under different module names
+    by different targets keeps every path. Files that no target reaches are
+    omitted: they are not compiled, so a manifest entry naming one is not a
+    real test.
+    """
+    key = str(root.resolve())
+    cached = _INTEGRATION_MODULE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    mapping: dict[Path, set[tuple[str, ...]]] = {}
+    for target in _integration_target_roots(root):
+        _collect_module_paths(target, (), target.parent, root, mapping, set())
+    resolved = {path: tuple(sorted(paths)) for path, paths in mapping.items()}
+    _INTEGRATION_MODULE_CACHE[key] = resolved
+    return resolved
+
+
 def _module_path(path: Path, root: Path) -> tuple[str, ...]:
-    """Derive the Rust module path a file's top-level items live in.
+    """Derive the Rust module path libtest reports for a file's items.
 
     Library modules keep their path from ``src/``. Cargo target roots are
     qualified by the crate identity: a binary lives at its own target name
     (``src/bin/tool.rs`` and ``src/bin/tool/main.rs`` are both ``tool::*``),
     and ``src/main.rs`` is the package's default binary, not the library root.
+
+    An integration target under ``tests/`` is a crate root, so its module path
+    is empty; libtest omits the Cargo target name from test IDs. Child modules
+    follow the ``mod`` declarations rather than the file layout. A file that no
+    target reaches has no compiled module path and returns ``()``.
     """
     try:
         parts = list(path.relative_to(root).parts)
@@ -742,14 +1073,19 @@ def _module_path(path: Path, root: Path) -> tuple[str, ...]:
             default = _package_binary_name(root)
             return (_binary_name(root, Path(*parts), default),)
         return _module_tail(rest)
-    # A file directly under `tests/` is its own integration target, even when
-    # it is named `lib.rs`, `main.rs`, or `mod.rs`; those names are only
-    # crate-root markers under `src/`.
-    if len(rest) == 1:
-        return (Path(rest[0]).stem.replace("-", "_"),)
-    if len(rest) == 2 and rest[1] == "main.rs":
-        return (rest[0].replace("-", "_"),)
-    return _module_tail(rest)
+    paths = _integration_module_paths(root).get(Path(*parts), ())
+    return paths[0] if paths else ()
+
+
+def _test_module_paths(path: Path, root: Path) -> tuple[tuple[str, ...], ...]:
+    """Return every module path a test file is compiled under."""
+    try:
+        parts = path.relative_to(root).parts
+    except ValueError:
+        return ()
+    if parts and parts[0] == "tests":
+        return _integration_module_paths(root).get(Path(*parts), ())
+    return (_module_path(path, root),)
 
 
 DELIMITER_CLOSE = {"(": ")", "[": "]", "{": "}"}
@@ -883,8 +1219,9 @@ def test_index(root: Path) -> dict[str, tuple[Path, ...]]:
     """Map module-qualified Rust ``#[test]`` names to every defining file."""
     found: dict[str, set[Path]] = {}
     for path in _rust_files(root):
-        for name in _test_names_for_file(_read(path) or "", _module_path(path, root)):
-            found.setdefault(name, set()).add(path)
+        for module_path in _test_module_paths(path, root):
+            for name in _test_names_for_file(_read(path) or "", module_path):
+                found.setdefault(name, set()).add(path)
     return {name: tuple(sorted(paths)) for name, paths in found.items()}
 
 
@@ -1506,12 +1843,18 @@ def _verification_updated(
         fqn, location = matched
         modules = fqn.split("::")
         name = modules.pop()
-        file_module = _module_path(location, root)
-        inline_modules = (
-            tuple(modules[len(file_module) :])
+        # A file reached under several module names keeps every alias; use the
+        # longest one this manifest entry selected so the inline-module suffix
+        # is right (a target root is a prefix of every other alias).
+        inline_modules = tuple(modules)
+        matching = [
+            file_module
+            for file_module in _test_module_paths(location, root)
             if tuple(modules[: len(file_module)]) == file_module
-            else tuple(modules)
-        )
+        ]
+        if matching:
+            file_module = max(matching, key=len)
+            inline_modules = tuple(modules[len(file_module) :])
         if _fn_substance_updated(
             root,
             base,
