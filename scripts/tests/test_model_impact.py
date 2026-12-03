@@ -1194,6 +1194,16 @@ def test_workspace_member_crate_tests_are_indexed(tmp_path: Path) -> None:
     assert "renamed_peer::tests::member_test" not in index
 
 
+def test_nested_main_rs_is_an_automatic_integration_target(tmp_path: Path) -> None:
+    # Cargo auto-discovers `tests/<name>/main.rs` as an integration target.
+    repo = build_repo(tmp_path)
+    nested = repo / "tests" / "helper" / "main.rs"
+    nested.parent.mkdir()
+    nested.write_text("#[test]\nfn helper_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("helper_test") == (nested,)
+
+
 def test_explicit_test_target_outside_tests_is_indexed(tmp_path: Path) -> None:
     # Cargo compiles a [[test]] target even when its path is outside tests/.
     repo = build_repo(tmp_path)
