@@ -1499,6 +1499,19 @@ def test_explicit_lib_table_overrides_autolib_false(tmp_path: Path) -> None:
     assert index.get("lib_test") == (lib,)
 
 
+def test_build_script_only_package_does_not_fall_back(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\nbuild = "build.rs"\n',
+        encoding="utf-8",
+    )
+    (repo / "build.rs").write_text("fn main() {}\n", encoding="utf-8")
+    orphan = repo / "src" / "orphan.rs"
+    orphan.write_text("#[test]\nfn phantom() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert "orphan::phantom" not in index
+
+
 def test_multiline_attribute_with_braces_is_indexed(tmp_path: Path) -> None:
     repo = build_repo(tmp_path)
     helpers = repo / "src" / "helpers.rs"

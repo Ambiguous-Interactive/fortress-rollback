@@ -1372,6 +1372,13 @@ def _package_module_paths(
         manifest = _manifest_table(package_root)
         package = manifest.get("package")
         package = package if isinstance(package, dict) else {}
+        build = package.get("build")
+        build_script = (
+            isinstance(build, str)
+            and (package_root / build).is_file()
+            or build is not False
+            and (package_root / "build.rs").is_file()
+        )
         explicit_targets = (
             isinstance(manifest.get("lib"), dict)
             or bool(manifest.get("bin"))
@@ -1379,6 +1386,7 @@ def _package_module_paths(
             or package.get("autolib") is False
             or package.get("autobins") is False
             or package.get("autotests") is False
+            or build_script
         )
         aux_targets = any(
             any((package_root / directory).glob(pattern))
