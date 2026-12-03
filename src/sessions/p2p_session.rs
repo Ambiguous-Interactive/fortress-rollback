@@ -1154,6 +1154,121 @@ impl<T: Config> P2PSession<T> {
                 .all(|pair| matches!(pair, [left, right] if left < right))
     }
 
+    /// Whether this session's coordinated-drop epoch reflects the initial
+    /// hot-join snapshot's certified membership exclusions.
+    ///
+    /// A hot-join joiner starts with an empty `certified_dropped` set; the
+    /// snapshot's list is imported only when the snapshot is applied. Until
+    /// then the derived epoch can contain a slot the survivors already
+    /// certified as dropped, so an operation started here sends a participant
+    /// set every survivor discards and the requester fails closed at the
+    /// operation deadline (issue #749). The joiner's `applied_frame` is set
+    /// during the snapshot apply after the snapshot's exclusions are installed,
+    /// so it is the exact gate: when it is `Some`, the epoch is canonical.
+    /// Every non-joiner has no pending import.
+    #[cfg_attr(not(feature = "hot-join"), allow(clippy::unused_self))]
+    fn coordinated_drop_epoch_is_imported(&self) -> bool {
+        #[cfg(feature = "hot-join")]
+        {
+            self.hot_join
+                .joiner
+                .as_ref()
+                .is_none_or(|joiner| joiner.applied_frame.is_some())
+        }
+        #[cfg(not(feature = "hot-join"))]
+        {
+            true
+        }
+    }
+
+    /// Whether `handle` is the hot-join joiner's coordinator endpoint (the
+    /// peer that serves its initial snapshot). Such a target's automatic
+    /// timeout keeps the fail-closed teardown path even when an explicit
+    /// request duplicates the intent.
+    #[cfg_attr(not(feature = "hot-join"), allow(clippy::unused_self))]
+    fn coordinated_drop_handle_is_join_coordinator(&self, handle: PlayerHandle) -> bool {
+        #[cfg(feature = "hot-join")]
+        {
+            let Some(joiner) = self.hot_join.joiner.as_ref() else {
+                return false;
+            };
+            matches!(
+                self.player_reg.handles.get(&handle),
+                Some(PlayerType::Remote(addr)) if addr == &joiner.host_addr
+            )
+        }
+        #[cfg(not(feature = "hot-join"))]
+        {
+            let _ = handle;
+            false
+        }
+    }
+
+    /// Appends one removal intent to the bounded queue that
+    /// [`Self::drive_coordinated_drop`] drains once no operation is open.
+    ///
+    /// The queue is bounded by `num_players`; a duplicate handle is idempotent.
+    /// Once the hot-join epoch is canonical, an explicit intent supersedes an
+    /// earlier automatic one for the same handle and an automatic
+    /// retransmission never overrides it. Before the import the automatic
+    /// classification is retained, an automatic timeout upgrades an
+    /// already-queued explicit intent, and an explicit duplicate supersedes an
+    /// automatic intent unless the target is the join coordinator (whose
+    /// fail-closed path must survive until the snapshot arrives).
+    fn queue_coordinated_drop_intent(
+        &mut self,
+        player_handle: PlayerHandle,
+        automatic: bool,
+    ) -> Result<(), FortressError> {
+        if self.coordinated_drop.queued.contains(&player_handle) {
+            // An automatic timeout upgrades an already-queued explicit intent
+            // before the snapshot import: the target is already timing out,
+            // and its fail-closed path must not wait for a snapshot that may
+            // never arrive. An explicit request supersedes an automatic one
+            // after the import, and also before it unless the target is the
+            // join coordinator: a queued coordinator-loss intent must keep its
+            // automatic fail-closed path, while a non-coordinator explicit
+            // request waits for the canonical epoch instead of draining a
+            // stale participant set.
+            if automatic && !self.coordinated_drop_epoch_is_imported() {
+                self.coordinated_drop.queued_automatic.insert(player_handle);
+            } else if !automatic
+                && (self.coordinated_drop_epoch_is_imported()
+                    || !self.coordinated_drop_handle_is_join_coordinator(player_handle))
+            {
+                self.coordinated_drop
+                    .queued_automatic
+                    .remove(&player_handle);
+            }
+            return Ok(());
+        }
+        if self.coordinated_drop.queued.len() >= self.num_players {
+            return Err(FortressError::InternalErrorStructured {
+                kind: InternalErrorKind::Custom(
+                    "coordinated drop intent queue reached the player bound",
+                ),
+            });
+        }
+        if automatic {
+            self.coordinated_drop.queued_automatic.insert(player_handle);
+        }
+        self.coordinated_drop.queued.insert(player_handle);
+        Ok(())
+    }
+
+    /// Whether `handle`'s queued intent must wait for the hot-join snapshot
+    /// import before it may start.
+    ///
+    /// Only an explicit intent waits: its participant set depends on the
+    /// survivors' certified exclusions, which the snapshot carries. An
+    /// automatic timeout intent keeps the pre-existing drain behavior so a
+    /// coordinator loss during a buffered join is never delayed behind the
+    /// snapshot gate.
+    fn queued_intent_must_wait_for_snapshot(&self, handle: PlayerHandle) -> bool {
+        !self.coordinated_drop.queued_automatic.contains(&handle)
+            && !self.coordinated_drop_epoch_is_imported()
+    }
+
     /// The agreed membership epoch for coordinated drops.
     ///
     /// The epoch is the configured roster reduced to one canonical voter per
@@ -1291,9 +1406,13 @@ impl<T: Config> P2PSession<T> {
     /// already reached `Running` validates a prepare against the same epoch and
     /// discards a participant set derived from the requester's reachable view.
     /// Deriving one set in every state keeps a `remove_player` request issued
-    /// during initial synchronization from wedging its requester, while an
-    /// operation that cannot reach the epoch's strict majority still fails
-    /// closed as documented.
+    /// during ordinary initial synchronization from wedging its requester,
+    /// while an operation that cannot reach the epoch's strict majority still
+    /// fails closed as documented. A hot-join joiner is the exception: until
+    /// its initial snapshot imports the survivors' certified exclusions the
+    /// epoch is not yet canonical, so [`Self::begin_coordinated_drop_with_origin`]
+    /// queues the intent instead of deriving from the incomplete epoch (issue
+    /// #749).
     fn coordinated_drop_participants(&self, targets: &[DropTarget]) -> Vec<u16> {
         let mut participants = self.coordinated_drop_membership_epoch();
         participants.retain(|participant| {
@@ -2434,24 +2553,7 @@ impl<T: Config> P2PSession<T> {
             {
                 return Ok(());
             }
-            if self.coordinated_drop.queued.len() >= self.num_players {
-                return Err(FortressError::InternalErrorStructured {
-                    kind: InternalErrorKind::Custom(
-                        "coordinated drop intent queue reached the player bound",
-                    ),
-                });
-            }
-            if !automatic {
-                // An explicit request supersedes an earlier automatic intent
-                // for the same handle.
-                self.coordinated_drop
-                    .queued_automatic
-                    .remove(&player_handle);
-            } else if !self.coordinated_drop.queued.contains(&player_handle) {
-                self.coordinated_drop.queued_automatic.insert(player_handle);
-            }
-            self.coordinated_drop.queued.insert(player_handle);
-            return Ok(());
+            return self.queue_coordinated_drop_intent(player_handle, automatic);
         }
 
         let target_addr = match self.player_reg.handles.get(&player_handle) {
@@ -2501,6 +2603,17 @@ impl<T: Config> P2PSession<T> {
             return Err(FortressError::InternalErrorStructured {
                 kind: InternalErrorKind::Custom("coordinated drop target set is empty"),
             });
+        }
+
+        // A hot-join joiner's epoch is not canonical until its initial snapshot
+        // imports the survivors' certified-dropped slots. Queue an explicit
+        // intent after validating the target; the import releases it and the
+        // next drive derives the survivors' exact participant set from the
+        // imported epoch (issue #749). An automatic timeout keeps its existing
+        // fail-closed path: a buffered coordinator-loss teardown must not be
+        // delayed by a queued removal.
+        if !automatic && !self.coordinated_drop_epoch_is_imported() {
+            return self.queue_coordinated_drop_intent(player_handle, automatic);
         }
 
         let local_participant = self
@@ -5298,15 +5411,33 @@ impl<T: Config> P2PSession<T> {
             }
         }
         if self.coordinated_drop.active.is_none() {
-            let next = self.coordinated_drop.queued.pop_first();
+            // Pre-import, drain an automatic timeout intent even when an
+            // explicit intent sorts before it: a buffered coordinator-loss
+            // teardown must not be delayed behind the snapshot gate (PR #783
+            // review). Explicit intents wait for the canonical epoch.
+            let next = if self.coordinated_drop_epoch_is_imported() {
+                self.coordinated_drop.queued.pop_first()
+            } else {
+                let automatic = self
+                    .coordinated_drop
+                    .queued
+                    .iter()
+                    .copied()
+                    .find(|handle| !self.queued_intent_must_wait_for_snapshot(*handle));
+                automatic.and_then(|handle| self.coordinated_drop.queued.take(&handle))
+            };
             if let Some(handle) = next {
+                let automatic = self.coordinated_drop.queued_automatic.remove(&handle);
                 // The certificate may already have committed while this intent
                 // was queued (another survivor's request won). The removal is
-                // satisfied; do not mint a redundant operation.
+                // satisfied; do not mint a redundant operation. For a deferred
+                // hot-join request the snapshot's exclusion is the committed
+                // outcome, so no new `PeerDropped` is produced; the target's
+                // disconnected status is already visible in the joiner's
+                // connection status.
                 if self.coordinated_drop.certified_dropped.contains(&handle) {
                     return;
                 }
-                let automatic = self.coordinated_drop.queued_automatic.remove(&handle);
                 if automatic {
                     if self
                         .local_connect_status
@@ -10493,6 +10624,13 @@ impl<T: Config> P2PSession<T> {
         // events never survive a poll's drain. Apps should treat a repeated
         // coordinator `Disconnected` as an idempotent teardown cue.
         self.enqueue_event(FortressEvent::Disconnected { addr: host_addr });
+
+        // A removal accepted while the join was still pending can never start
+        // after a terminal teardown: the session must be rebuilt. Drop the
+        // intent instead of leaving a stale request in a session that can no
+        // longer apply it (PR #783 review).
+        self.coordinated_drop.queued.clear();
+        self.coordinated_drop.queued_automatic.clear();
     }
 
     /// Post-apply late-sync backfill (S34 fix round 1, discovered finding
@@ -11034,9 +11172,25 @@ impl<T: Config> P2PSession<T> {
     /// `PeerDropped` event arrives, the removal failed closed; report or
     /// rebuild the session instead of waiting indefinitely. A removal accepted
     /// while the session is still in initial synchronization has no `Running`
-    /// baseline for that transition; bound its wait at the two-second operation
-    /// deadline plus one poll interval, then report or rebuild the session if
-    /// neither the drop events nor [`SessionState::Running`] arrive.
+    /// baseline for that transition. Bound its wait from acceptance: allow up
+    /// to two seconds for each earlier operation queued ahead of it, plus its
+    /// own two-second operation deadline, plus one poll interval; then report
+    /// or rebuild the session if neither the drop events nor
+    /// [`SessionState::Running`] arrive.
+    ///
+    /// A hot-join joiner that has not yet applied its initial state snapshot
+    /// cannot derive the survivors' epoch: the snapshot's certified-dropped
+    /// list is imported with that apply. A removal requested in that window is
+    /// accepted and queued, then starts once the import makes the epoch
+    /// canonical, so its participant set matches the survivors instead of
+    /// being discarded until the operation deadline. No `PeerDropped` is
+    /// emitted before the import. The import is the only release: if the join
+    /// terminates or is abandoned first, the intent is dropped with the
+    /// session, so bound the wait with the join's own timeout and rebuild. If
+    /// the imported snapshot already certifies the target dropped, the intent
+    /// is satisfied by the snapshot's authority without a new operation or
+    /// `PeerDropped`; the target's disconnected status is visible in the
+    /// joiner's connection status.
     ///
     /// For automatic graceful drop on disconnect timeout, configure
     /// [`crate::SessionBuilder::with_disconnect_behavior`] with
@@ -11095,7 +11249,9 @@ impl<T: Config> P2PSession<T> {
     ///   call, by auto-removal under [`DisconnectBehavior::ContinueWithout`],
     ///   or by a previous explicit [`Self::disconnect_player`] call.
     /// - Returns [`InvalidRequestKind::WrongProtocolState`] if the session has
-    ///   already failed closed with a latched confirmed ceiling. A terminal
+    ///   already failed closed with a latched confirmed ceiling, or if this is
+    ///   a hot-join joiner that has terminally torn down (it can never import
+    ///   the snapshot epoch, so the intent could never start). A terminal
     ///   session rejects a new local removal before it can mutate membership or
     ///   create an attempt; an acknowledgement for a certificate that was
     ///   already issued still follows its normal path.
@@ -11121,6 +11277,23 @@ impl<T: Config> P2PSession<T> {
         if self.halt_confirmed_ceiling.is_some() {
             return Err(InvalidRequestKind::WrongProtocolState {
                 current_state: "Halted",
+                expected_state: "Running",
+            }
+            .into());
+        }
+        // A terminally torn-down hot-join joiner can never import the snapshot
+        // epoch, so it can never start a removal. Report the not-ready state
+        // instead of accepting an intent that would only be discarded (PR #783
+        // review).
+        #[cfg(feature = "hot-join")]
+        if self
+            .hot_join
+            .joiner
+            .as_ref()
+            .is_some_and(|joiner| joiner.torn_down)
+        {
+            return Err(InvalidRequestKind::WrongProtocolState {
+                current_state: "Terminated",
                 expected_state: "Running",
             }
             .into());
@@ -12047,9 +12220,11 @@ impl<T: Config> P2PSession<T> {
     /// API): returns the agreed coordinated-drop participant epoch derived
     /// from the configured roster and the certified-dropped slots.
     ///
-    /// A fresh hot-join joiner exposes the snapshot's certified exclusions
-    /// here, so a runtime probe can verify that a non-empty
-    /// `StateSnapshot::certified_dropped` list was imported.
+    /// A hot-join joiner exposes the snapshot's certified exclusions here
+    /// **after** the initial snapshot has been applied and its
+    /// `StateSnapshot::certified_dropped` list imported; before that apply the
+    /// epoch is the configured roster. A runtime probe can therefore compare
+    /// the pre-snapshot and post-snapshot epochs to prove the import happened.
     #[doc(hidden)]
     #[must_use]
     pub fn diagnostic_coordinated_drop_membership_epoch(&self) -> Vec<PlayerHandle> {
@@ -18998,6 +19173,382 @@ mod tests {
                 .message
                 .contains("Failed to apply hot-join snapshot")),
             "an unappliable snapshot must be reported"
+        );
+    }
+
+    /// A 4-player N-peer joiner whose initial snapshot has not been applied.
+    ///
+    /// Slot 0 is the coordinator, slot 1 is the slot the survivors will
+    /// certify dropped, slot 2 is the removal target, and slot 3 is local.
+    /// The remote endpoints are forced protocol-Running because the
+    /// `DummySocket` never completes a real handshake, but the serve and the
+    /// deferred operation's participant-liveness check require it.
+    #[cfg(feature = "hot-join")]
+    fn hot_join_joiner_pending_snapshot_exclusions() -> (P2PSession<TestConfig>, SocketAddr) {
+        let host = test_addr(9125);
+        let mut joiner: P2PSession<TestConfig> = SessionBuilder::new()
+            .with_num_players(4)
+            .expect("num_players")
+            .add_player(PlayerType::Remote(host), PlayerHandle::new(0))
+            .expect("host slot")
+            .add_player(PlayerType::Remote(test_addr(9126)), PlayerHandle::new(1))
+            .expect("snapshot-certified slot")
+            .add_player(PlayerType::Remote(test_addr(9127)), PlayerHandle::new(2))
+            .expect("removal target")
+            .add_player(PlayerType::Local, PlayerHandle::new(3))
+            .expect("local joiner")
+            .start_hot_join_session(DummySocket, host)
+            .expect("joiner session");
+        for addr in [host, test_addr(9126), test_addr(9127)] {
+            joiner
+                .player_reg
+                .remotes
+                .get_mut(&addr)
+                .expect("remote endpoint")
+                .force_running_for_tests();
+        }
+        (joiner, host)
+    }
+
+    /// A hot-join joiner derives its coordinated-drop epoch from the configured
+    /// roster until the initial snapshot imports the survivors'
+    /// `certified_dropped` set. An explicit removal requested before that import
+    /// must wait: starting it would send a participant set that includes a slot
+    /// the survivors have already certified dropped, so every survivor discards
+    /// the prepare and the requester fails closed at the operation deadline
+    /// (issue #749).
+    #[test]
+    #[cfg(feature = "hot-join")]
+    fn hot_join_joiner_defers_remove_player_until_the_snapshot_imports_exclusions() {
+        use crate::network::messages::{
+            ChecksumBasis, ConnectionStatus, JoinCommitted, StateSnapshot,
+        };
+
+        let (mut joiner, host) = hot_join_joiner_pending_snapshot_exclusions();
+
+        assert_eq!(joiner.current_state(), SessionState::HotJoining);
+        // The pre-snapshot epoch is the full roster: it still contains slot 1,
+        // which the survivor snapshot certifies as already dropped.
+        assert_eq!(
+            joiner.diagnostic_coordinated_drop_membership_epoch(),
+            vec![
+                PlayerHandle::new(0),
+                PlayerHandle::new(1),
+                PlayerHandle::new(2),
+                PlayerHandle::new(3),
+            ]
+        );
+
+        // The intent is accepted but must not open an attempt against the
+        // pre-snapshot epoch.
+        joiner
+            .remove_player(PlayerHandle::new(2))
+            .expect("a hot-joining joiner accepts the intent");
+        assert_eq!(
+            joiner.diagnostic_coordinated_drop_active_sequence(),
+            None,
+            "no attempt may start before the snapshot imports the exclusions"
+        );
+        // A duplicate request is idempotent and still must not open an attempt.
+        joiner
+            .remove_player(PlayerHandle::new(2))
+            .expect("a duplicate intent is idempotent");
+        assert_eq!(
+            joiner.diagnostic_coordinated_drop_active_sequence(),
+            None,
+            "a duplicate intent must not bypass the deferred epoch"
+        );
+        assert!(
+            !joiner
+                .events()
+                .any(|event| matches!(event, FortressEvent::PeerDropped { .. })),
+            "a deferred removal must not emit PeerDropped before the snapshot"
+        );
+
+        // Stage a real N-peer serve shape whose snapshot certifies slot 1
+        // dropped, then conclude the buffered attempt so the apply imports the
+        // exclusions and seeks the fresh layer (activation frame F = S + 1).
+        let snapshot_frame = Frame::new(5);
+        let mut bridge_inputs = Vec::new();
+        for value in [1_u8, 2, 3, 4] {
+            bridge_inputs.extend(crate::network::codec::encode(&value).expect("input encodes"));
+        }
+        let bridge_statuses = vec![
+            ConnectionStatus {
+                disconnected: false,
+                last_frame: snapshot_frame,
+                epoch: 0,
+            },
+            ConnectionStatus {
+                disconnected: true,
+                last_frame: Frame::new(2),
+                epoch: 0,
+            },
+            ConnectionStatus {
+                disconnected: false,
+                last_frame: snapshot_frame,
+                epoch: 0,
+            },
+            // The joining slot is carried frozen by the serve.
+            ConnectionStatus {
+                disconnected: true,
+                last_frame: Frame::new(2),
+                epoch: 0,
+            },
+        ];
+        joiner
+            .player_reg
+            .remotes
+            .get_mut(&host)
+            .expect("host endpoint")
+            .set_received_snapshot_for_test(StateSnapshot {
+                frame: snapshot_frame,
+                num_players: 4,
+                state_bytes: crate::network::codec::encode(&7_u8).expect("state encodes"),
+                bridge_inputs,
+                bridge_statuses,
+                checksum: None,
+                certified_dropped: vec![1],
+                checksum_basis: ChecksumBasis::none(),
+            });
+        joiner.poll_remote_clients();
+        assert!(
+            joiner
+                .hot_join
+                .joiner
+                .as_ref()
+                .is_some_and(|joiner| joiner.buffered.is_some()),
+            "the N-peer snapshot must buffer before the commit"
+        );
+        assert_eq!(
+            joiner.diagnostic_coordinated_drop_active_sequence(),
+            None,
+            "buffering alone must not release the deferred removal"
+        );
+
+        joiner.handle_npeer_joiner_committed(&JoinCommitted {
+            handle: 3,
+            frame: Frame::new(6),
+        });
+        assert_eq!(joiner.current_state(), SessionState::Running);
+        assert_eq!(
+            joiner.diagnostic_coordinated_drop_membership_epoch(),
+            vec![
+                PlayerHandle::new(0),
+                PlayerHandle::new(2),
+                PlayerHandle::new(3),
+            ],
+            "the imported epoch must exclude the certified-dropped slot"
+        );
+
+        joiner.drive_coordinated_drop();
+        let participants = joiner
+            .coordinated_drop
+            .active
+            .as_ref()
+            .expect("the deferred intent starts once the epoch is imported")
+            .participants
+            .clone();
+        assert_eq!(
+            participants,
+            vec![0, 3],
+            "the attempt must use the imported epoch minus the target, not the full roster"
+        );
+        assert!(
+            !joiner
+                .events()
+                .any(|event| matches!(event, FortressEvent::PeerDropped { .. })),
+            "a two-participant certificate still needs the survivor's report"
+        );
+    }
+
+    /// The snapshot gate applies only to explicit intents. A queued automatic
+    /// timeout removal must still drain before the snapshot, even when an
+    /// explicit intent sorts before it, so a buffered coordinator loss follows
+    /// the existing fail-closed teardown path instead of waiting behind an
+    /// explicit intent's gate (PR #783 review). The automatic intent here is a
+    /// non-coordinator survivor; the coordinator case is pinned separately by
+    /// `hot_join_joiner_drains_queued_automatic_coordinator_intent_before_snapshot_import`.
+    #[test]
+    #[cfg(feature = "hot-join")]
+    fn hot_join_joiner_drains_queued_automatic_intent_before_snapshot_import() {
+        let (mut joiner, _host) = hot_join_joiner_pending_snapshot_exclusions();
+        // Stage the queue an automatic timeout intent leaves while an earlier
+        // operation is still active. The explicit intent deliberately sorts
+        // first: the automatic intent behind it must still drain before the
+        // snapshot, so the gate cannot simply inspect the first handle.
+        joiner.coordinated_drop.queued.insert(PlayerHandle::new(0));
+        joiner.coordinated_drop.queued.insert(PlayerHandle::new(2));
+        joiner
+            .coordinated_drop
+            .queued_automatic
+            .insert(PlayerHandle::new(2));
+
+        assert!(
+            joiner.queued_intent_must_wait_for_snapshot(PlayerHandle::new(0)),
+            "an explicit intent must wait for the snapshot epoch"
+        );
+        assert!(
+            !joiner.queued_intent_must_wait_for_snapshot(PlayerHandle::new(2)),
+            "an automatic timeout intent must not be gated on the snapshot"
+        );
+
+        joiner.drive_coordinated_drop();
+
+        assert!(
+            !joiner
+                .coordinated_drop
+                .queued
+                .contains(&PlayerHandle::new(2)),
+            "the queued automatic intent must drain before the snapshot even when an explicit intent sorts first"
+        );
+        assert!(
+            joiner
+                .coordinated_drop
+                .queued
+                .contains(&PlayerHandle::new(0)),
+            "the explicit intent must remain deferred until the snapshot"
+        );
+    }
+
+    /// A queued automatic coordinator-loss removal must drain before the
+    /// snapshot import; otherwise a dead coordinator delays the buffered
+    /// joiner's existing fail-closed teardown path (PR #783 review).
+    #[test]
+    #[cfg(feature = "hot-join")]
+    fn hot_join_joiner_drains_queued_automatic_coordinator_intent_before_snapshot_import() {
+        let (mut joiner, _host) = hot_join_joiner_pending_snapshot_exclusions();
+        joiner.coordinated_drop.queued.insert(PlayerHandle::new(0));
+        joiner
+            .coordinated_drop
+            .queued_automatic
+            .insert(PlayerHandle::new(0));
+
+        joiner.drive_coordinated_drop();
+
+        assert!(
+            !joiner
+                .coordinated_drop
+                .queued
+                .contains(&PlayerHandle::new(0)),
+            "an automatic coordinator-loss intent must drain before the snapshot"
+        );
+    }
+
+    /// An automatic timeout for a handle that already has an explicit intent
+    /// queued must upgrade that intent: a coordinator-loss teardown cannot wait
+    /// for a snapshot that may never arrive (PR #783 review).
+    #[test]
+    #[cfg(feature = "hot-join")]
+    fn hot_join_joiner_upgrades_queued_explicit_intent_on_automatic_timeout() {
+        let (mut joiner, _host) = hot_join_joiner_pending_snapshot_exclusions();
+        joiner.coordinated_drop.queued.insert(PlayerHandle::new(0));
+        assert!(
+            joiner.queued_intent_must_wait_for_snapshot(PlayerHandle::new(0)),
+            "the explicit intent starts gated"
+        );
+
+        joiner
+            .queue_coordinated_drop_intent(PlayerHandle::new(0), true)
+            .expect("automatic timeout for the same handle");
+        assert!(
+            !joiner.queued_intent_must_wait_for_snapshot(PlayerHandle::new(0)),
+            "an automatic timeout must upgrade a queued explicit intent"
+        );
+
+        joiner.drive_coordinated_drop();
+        assert!(
+            !joiner
+                .coordinated_drop
+                .queued
+                .contains(&PlayerHandle::new(0)),
+            "the upgraded automatic intent must drain before the snapshot"
+        );
+    }
+
+    /// A non-coordinator explicit duplicate must supersede a queued automatic
+    /// intent and wait for the snapshot; otherwise it would drain a stale
+    /// participant set and fail the join closed unnecessarily (PR #783 review).
+    #[test]
+    #[cfg(feature = "hot-join")]
+    fn hot_join_joiner_explicit_duplicate_of_non_coordinator_waits_for_snapshot() {
+        let (mut joiner, _host) = hot_join_joiner_pending_snapshot_exclusions();
+        joiner.coordinated_drop.queued.insert(PlayerHandle::new(2));
+        joiner
+            .coordinated_drop
+            .queued_automatic
+            .insert(PlayerHandle::new(2));
+
+        joiner
+            .queue_coordinated_drop_intent(PlayerHandle::new(2), false)
+            .expect("explicit duplicate");
+
+        assert!(
+            joiner.queued_intent_must_wait_for_snapshot(PlayerHandle::new(2)),
+            "a non-coordinator explicit duplicate must wait for the snapshot"
+        );
+    }
+
+    /// A coordinator explicit duplicate must NOT supersede a queued automatic
+    /// intent: the coordinator-loss fail-closed path has to survive even when
+    /// the application also requested the removal (PR #783 review).
+    #[test]
+    #[cfg(feature = "hot-join")]
+    fn hot_join_joiner_explicit_duplicate_of_coordinator_keeps_fail_closed_path() {
+        let (mut joiner, _host) = hot_join_joiner_pending_snapshot_exclusions();
+        joiner.coordinated_drop.queued.insert(PlayerHandle::new(0));
+        joiner
+            .coordinated_drop
+            .queued_automatic
+            .insert(PlayerHandle::new(0));
+
+        joiner
+            .queue_coordinated_drop_intent(PlayerHandle::new(0), false)
+            .expect("explicit duplicate");
+
+        assert!(
+            !joiner.queued_intent_must_wait_for_snapshot(PlayerHandle::new(0)),
+            "a coordinator-loss intent must keep its automatic fail-closed path"
+        );
+    }
+
+    /// A terminal hot-join teardown abandons queued removal intents (they can
+    /// never start) and reports the dead joiner as not ready instead of
+    /// accepting an intent that would only be discarded (PR #783 review).
+    #[test]
+    #[cfg(feature = "hot-join")]
+    fn hot_join_joiner_abandons_deferred_intents_on_terminal_teardown() {
+        let (mut joiner, _host) = hot_join_joiner_pending_snapshot_exclusions();
+        joiner
+            .remove_player(PlayerHandle::new(2))
+            .expect("a pre-snapshot intent is accepted");
+        assert!(joiner
+            .coordinated_drop
+            .queued
+            .contains(&PlayerHandle::new(2)));
+
+        joiner.teardown_npeer_joiner_terminal();
+
+        assert!(
+            joiner.coordinated_drop.queued.is_empty(),
+            "a terminal teardown must drop the deferred intent"
+        );
+        assert!(
+            joiner.coordinated_drop.queued_automatic.is_empty(),
+            "a terminal teardown must drop the automatic intent marks"
+        );
+        let error = joiner
+            .remove_player(PlayerHandle::new(2))
+            .expect_err("a torn-down joiner must reject a new removal");
+        assert!(
+            matches!(
+                error,
+                FortressError::InvalidRequestStructured {
+                    kind: InvalidRequestKind::WrongProtocolState { .. },
+                    ..
+                }
+            ),
+            "the dead joiner must report WrongProtocolState: {error:?}"
         );
     }
 
