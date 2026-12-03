@@ -1370,6 +1370,36 @@ def test_package_with_only_an_example_does_not_fall_back(tmp_path: Path) -> None
     assert "hidden::hidden_test" not in index
 
 
+def test_workspace_exclude_glob_does_not_cross_directories(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["crates/**"]\nexclude = ["crates/*"]\n',
+        encoding="utf-8",
+    )
+    excluded = repo / "crates" / "fixture"
+    (excluded / "src").mkdir(parents=True)
+    (excluded / "Cargo.toml").write_text(
+        '[package]\nname = "excluded"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (excluded / "src" / "lib.rs").write_text(
+        "mod tests {\n    #[test]\n    fn excluded_test() {}\n}\n",
+        encoding="utf-8",
+    )
+    included = repo / "crates" / "tools" / "cli"
+    (included / "src").mkdir(parents=True)
+    (included / "Cargo.toml").write_text(
+        '[package]\nname = "included"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    included_lib = included / "src" / "lib.rs"
+    included_lib.write_text(
+        "mod tests {\n    #[test]\n    fn included_test() {}\n}\n",
+        encoding="utf-8",
+    )
+    index = model_impact.test_index(repo)
+    assert index.get("tests::included_test") == (included_lib,)
+    assert "tests::excluded_test" not in index
+
+
 def test_multiline_attribute_with_braces_is_indexed(tmp_path: Path) -> None:
     repo = build_repo(tmp_path)
     helpers = repo / "src" / "helpers.rs"

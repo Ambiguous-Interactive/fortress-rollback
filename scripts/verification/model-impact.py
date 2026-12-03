@@ -1130,14 +1130,30 @@ def _workspace_excludes(root: Path) -> tuple[str, ...]:
     return tuple(item for item in excluded if isinstance(item, str) and item)
 
 
+def _glob_match(parts: tuple[str, ...], pattern: tuple[str, ...]) -> bool:
+    """Match a path against a Cargo-style glob without crossing separators."""
+    if not pattern:
+        return not parts
+    if pattern[0] == "**":
+        return _glob_match(parts, pattern[1:]) or (
+            bool(parts) and _glob_match(parts[1:], pattern)
+        )
+    return (
+        bool(parts)
+        and fnmatch.fnmatchcase(parts[0], pattern[0])
+        and _glob_match(parts[1:], pattern[1:])
+    )
+
+
 def _workspace_excluded(root: Path, candidate: Path) -> bool:
     """Return True when *candidate* matches a workspace exclusion pattern."""
     try:
         relative = candidate.resolve().relative_to(root.resolve())
     except ValueError:
         return False
+    parts = relative.parts
     return any(
-        fnmatch.fnmatchcase(relative.as_posix(), pattern)
+        _glob_match(parts, tuple(Path(pattern).parts))
         for pattern in _workspace_excludes(root)
     )
 
