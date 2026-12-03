@@ -46,6 +46,10 @@ if args and args[0] == "api":
     if "graphql" in args or "pr" in args:
         print(f"unexpected non-REST invocation: {args!r}", file=sys.stderr)
         sys.exit(2)
+    expected = f"repos/{scenario['repo']}/pulls/{scenario['number']}"
+    if expected not in args:
+        print(f"unexpected REST path (expected {expected}): {args!r}", file=sys.stderr)
+        sys.exit(9)
     if patch:
         if scenario.get("patch_error"):
             print(scenario["patch_error"], file=sys.stderr)
@@ -54,6 +58,12 @@ if args and args[0] == "api":
         with state_path.open("w", encoding="utf-8", newline="") as handle:
             handle.write(payload["body"])
         print(json.dumps({"number": scenario["number"], "body": payload["body"]}))
+        sys.exit(0)
+    if scenario.get("get_raw") is not None:
+        sys.stdout.write(scenario["get_raw"])
+        sys.exit(0)
+    if scenario.get("get_body_null"):
+        print(json.dumps({"number": scenario["number"], "body": None}))
         sys.exit(0)
     if scenario.get("get_error"):
         print(scenario["get_error"], file=sys.stderr)
@@ -204,13 +214,36 @@ def test_patches_then_verifies_the_stored_body(tmp_path: Path) -> None:
     assert calls[1] is patches[0], "the PATCH must precede the read-back"
 
 
-def test_explicit_repo_skips_gh_resolution(tmp_path: Path) -> None:
-    result, calls = _run(tmp_path, cli=("--repo", "other/repo"))
+def test_explicit_repo_keeps_the_checkout_hostname(tmp_path: Path) -> None:
+    result, calls = _run(
+        tmp_path,
+        scenario={"repo": "other/repo"},
+        cli=("--repo", "other/repo"),
+    )
 
     assert result.returncode == 0, result.stderr
     _assert_rest_only(calls)
     assert len(_patch_calls(calls)) == 1
     assert _patches_are_targeted(calls, "repos/other/repo/pulls/653")
+    assert _read_calls(calls)[0]["args"] == [  # type: ignore[index]
+        "api",
+        "--hostname",
+        "github.com",
+        "repos/other/repo/pulls/653",
+    ]
+    assert any(call["args"][:2] == ["repo", "view"] for call in calls)  # type: ignore[index]
+
+
+def test_explicit_repo_outside_a_checkout_requires_hostname(tmp_path: Path) -> None:
+    result, calls = _run(
+        tmp_path,
+        scenario={"repo_view_error": "not a git repository"},
+        cli=("--repo", "other/repo"),
+    )
+
+    assert result.returncode == 1
+    assert "pass --hostname with --repo" in result.stderr
+    assert _patch_calls(calls) == []
 
 
 def _patches_are_targeted(calls: list[dict[str, object]], path: str) -> bool:
@@ -241,6 +274,12 @@ def test_enterprise_host_from_the_checkout_is_used_for_both_calls(
 
     assert result.returncode == 0, result.stderr
     assert _api_hosts(calls) == ["github.example.com", "github.example.com"]
+    assert _read_calls(calls)[0]["args"] == [  # type: ignore[index]
+        "api",
+        "--hostname",
+        "github.example.com",
+        f"repos/{REPO}/pulls/{PR_NUMBER}",
+    ]
 
 
 def test_explicit_hostname_overrides_the_resolved_host(tmp_path: Path) -> None:
@@ -253,6 +292,12 @@ def test_explicit_hostname_overrides_the_resolved_host(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert _api_hosts(calls) == ["github.com", "github.com"]
     assert _patches_are_targeted(calls, "repos/example/fortress-rollback/pulls/653")
+    assert _read_calls(calls)[0]["args"] == [  # type: ignore[index]
+        "api",
+        "--hostname",
+        "github.com",
+        "repos/example/fortress-rollback/pulls/653",
+    ]
 
 
 def test_explicit_repo_and_hostname_are_used_without_resolution(
@@ -260,12 +305,19 @@ def test_explicit_repo_and_hostname_are_used_without_resolution(
 ) -> None:
     result, calls = _run(
         tmp_path,
+        scenario={"repo": "other/repo"},
         cli=("--repo", "other/repo", "--hostname", "ghe.example.com"),
     )
 
     assert result.returncode == 0, result.stderr
     assert _api_hosts(calls) == ["ghe.example.com", "ghe.example.com"]
     assert not any(call["args"][:2] == ["repo", "view"] for call in calls)  # type: ignore[index]
+    assert _read_calls(calls)[0]["args"] == [  # type: ignore[index]
+        "api",
+        "--hostname",
+        "ghe.example.com",
+        "repos/other/repo/pulls/653",
+    ]
 
 
 def test_invalid_hostname_override_is_a_usage_error(tmp_path: Path) -> None:
@@ -282,6 +334,38 @@ def test_unparsable_repository_url_fails_loudly(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert "cannot resolve the repository host" in result.stderr
     assert _patch_calls(calls) == []
+
+
+def test_malformed_ipv6_repository_url_fails_loudly(tmp_path: Path) -> None:
+    result, calls = _run(tmp_path, scenario={"url": "http://[::1"})
+
+    assert result.returncode == 1
+    assert "cannot parse the repository URL" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert _patch_calls(calls) == []
+
+
+def test_repo_with_a_dot_segment_is_a_usage_error(tmp_path: Path) -> None:
+    result, calls = _run(tmp_path, cli=("--repo", "owner/.."))
+
+    assert result.returncode == 2
+    assert "expected OWNER/REPO" in result.stderr
+    assert calls == []
+
+
+def test_hostname_with_an_empty_label_is_a_usage_error(tmp_path: Path) -> None:
+    result, calls = _run(tmp_path, cli=("--hostname", "github..com"))
+
+    assert result.returncode == 2
+    assert "expected a hostname" in result.stderr
+    assert calls == []
+
+
+def test_body_at_the_github_limit_is_accepted(tmp_path: Path) -> None:
+    result, calls = _run(tmp_path, body="x" * 65_536)
+
+    assert result.returncode == 0, result.stderr
+    assert len(_patch_calls(calls)) == 1
 
 
 def test_preserves_crlf_from_the_body_file(tmp_path: Path) -> None:
@@ -325,7 +409,7 @@ def test_error_output_does_not_echo_body_contents(tmp_path: Path) -> None:
     result, _ = _run(
         tmp_path,
         body=f"## Goal\n\n{marker}\n",
-        scenario={"get_body": "different stored body"},
+        scenario={"get_body": f"different stored body {marker}"},
     )
 
     assert result.returncode == 1
@@ -339,6 +423,38 @@ def test_read_back_failure_fails_loudly(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert "HTTP 502" in result.stderr
     assert "updated and verified" not in result.stdout
+
+
+def test_invalid_json_read_back_fails_loudly(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, scenario={"get_raw": "not json"})
+
+    assert result.returncode == 1
+    assert "invalid JSON" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_non_object_read_back_fails_loudly(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, scenario={"get_raw": "[]"})
+
+    assert result.returncode == 1
+    assert "unexpected payload" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_null_stored_body_fails_loudly(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, scenario={"get_body_null": True})
+
+    assert result.returncode == 1
+    assert "no body" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_lone_surrogate_in_stored_body_fails_loudly(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, scenario={"get_body": "\ud800"})
+
+    assert result.returncode == 1
+    assert "not valid UTF-8" in result.stderr
+    assert "Traceback" not in result.stderr
 
 
 def test_wrong_number_in_read_back_fails_loudly(tmp_path: Path) -> None:

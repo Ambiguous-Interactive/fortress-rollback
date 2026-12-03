@@ -35,8 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-HOSTNAME_PATTERN = re.compile(r"^[A-Za-z0-9.-]+$")
-DEFAULT_HOSTNAME = "github.com"
+HOSTNAME_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$")
 GH_TIMEOUT_SECONDS = 60
 GITHUB_PR_BODY_LIMIT = 65_536
 
@@ -63,6 +62,9 @@ class PullRequest:
 
 def _run_gh(arguments: list[str], *, stdin: str | None = None) -> str:
     """Run one gh invocation, converting every failure into EditError."""
+    # Fixed executable, list arguments (never a shell), and validated
+    # repo/host/PR inputs; the body travels on stdin, so no argument can be
+    # reinterpreted as shell syntax.
     try:
         result = subprocess.run(
             ["gh", *arguments],
@@ -90,10 +92,25 @@ def _run_gh(arguments: list[str], *, stdin: str | None = None) -> str:
     return result.stdout
 
 
+def _is_valid_repo(value: str) -> bool:
+    """Return whether value is one literal OWNER/REPO path pair."""
+    if not REPO_PATTERN.fullmatch(value):
+        return False
+    owner, name = value.split("/")
+    return owner not in {".", ".."} and name not in {".", ".."}
+
+
+def _is_valid_hostname(value: str) -> bool:
+    """Return whether value is a plain DNS hostname (no scheme, port, or dots-only labels)."""
+    return bool(value) and all(
+        HOSTNAME_LABEL.fullmatch(label) for label in value.split(".")
+    )
+
+
 def _parse_repo_argument(value: str) -> str:
     """argparse type for an explicit OWNER/REPO override."""
     repo = value.strip()
-    if not REPO_PATTERN.fullmatch(repo):
+    if not _is_valid_repo(repo):
         raise argparse.ArgumentTypeError(f"expected OWNER/REPO, got {value!r}")
     return repo
 
@@ -101,7 +118,7 @@ def _parse_repo_argument(value: str) -> str:
 def _parse_hostname_argument(value: str) -> str:
     """argparse type for an explicit GitHub hostname override."""
     hostname = value.strip()
-    if not HOSTNAME_PATTERN.fullmatch(hostname):
+    if not _is_valid_hostname(hostname):
         raise argparse.ArgumentTypeError(
             f"expected a hostname such as github.com, got {value!r}"
         )
@@ -120,14 +137,30 @@ def _parse_repository_payload(output: str) -> GitHubTarget:
         raise EditError("gh returned an unexpected repository payload")
     repo = payload.get("nameWithOwner")
     url = payload.get("url")
-    if not isinstance(repo, str) or not REPO_PATTERN.fullmatch(repo):
+    if not isinstance(repo, str) or not _is_valid_repo(repo):
         raise EditError(f"cannot resolve the repository: gh returned {repo!r}")
     if not isinstance(url, str):
         raise EditError("cannot resolve the repository host: gh returned no url")
-    hostname = urllib.parse.urlsplit(url).hostname
-    if hostname is None or not HOSTNAME_PATTERN.fullmatch(hostname):
+    try:
+        hostname = urllib.parse.urlsplit(url).hostname
+    except ValueError as error:
+        raise EditError(f"cannot parse the repository URL {url!r}: {error}") from error
+    if hostname is None or not _is_valid_hostname(hostname):
         raise EditError(f"cannot resolve the repository host from {url!r}")
     return GitHubTarget(repo=repo, hostname=hostname)
+
+
+def _resolve_checkout_hostname() -> str:
+    """Return the current checkout's host when --repo names another repository."""
+    try:
+        return _parse_repository_payload(
+            _run_gh(["repo", "view", "--json", "nameWithOwner,url"])
+        ).hostname
+    except EditError as error:
+        raise EditError(
+            f"cannot resolve the checkout hostname ({error}); "
+            "pass --hostname with --repo"
+        ) from error
 
 
 def _resolve_target(
@@ -135,9 +168,8 @@ def _resolve_target(
 ) -> GitHubTarget:
     """Resolve the repository and the host that owns it."""
     if explicit_repo is not None:
-        return GitHubTarget(
-            repo=explicit_repo, hostname=explicit_hostname or DEFAULT_HOSTNAME
-        )
+        hostname = explicit_hostname or _resolve_checkout_hostname()
+        return GitHubTarget(repo=explicit_repo, hostname=hostname)
     target = _parse_repository_payload(
         _run_gh(["repo", "view", "--json", "nameWithOwner,url"])
     )
@@ -227,7 +259,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--repo",
         type=_parse_repo_argument,
-        help="OWNER/REPO target (default: the current gh repository)",
+        help=(
+            "OWNER/REPO target (default: the current gh repository; the "
+            "checkout hostname is kept unless --hostname is given)"
+        ),
     )
     parser.add_argument(
         "--hostname",
@@ -249,11 +284,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"edit-pr-body: error: {error}", file=sys.stderr)
         return 1
     requested_bytes = len(body.encode("utf-8"))
-    stored_bytes = len(stored.body.encode("utf-8"))
     if stored.body != body:
+        try:
+            stored_detail = f"stored {len(stored.body.encode('utf-8'))} bytes"
+        except UnicodeEncodeError:
+            stored_detail = "stored body is not valid UTF-8"
         print(
             "edit-pr-body: error: stored body does not match the requested body "
-            f"(requested {requested_bytes} bytes, stored {stored_bytes} bytes)",
+            f"(requested {requested_bytes} bytes, {stored_detail})",
             file=sys.stderr,
         )
         return 1
