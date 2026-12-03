@@ -1150,8 +1150,9 @@ def _workspace_package_roots(root: Path) -> tuple[Path, ...]:
     files cannot be named by a test binary. ``[workspace].exclude`` wins over
     a matching member glob.
     """
-    roots = [root.resolve()]
-    workspace = _manifest_table(root).get("workspace")
+    manifest = _manifest_table(root)
+    roots = [root.resolve()] if isinstance(manifest.get("package"), dict) else []
+    workspace = manifest.get("workspace")
     members = workspace.get("members") if isinstance(workspace, dict) else None
     if isinstance(members, list):
         for member in members:
@@ -1276,6 +1277,7 @@ def _package_module_paths(
     package_roots = _workspace_package_roots(root)
     mapping: dict[Path, set[tuple[str, ...]]] = {}
     anchored: set[Path] = set()
+    root_package = root.resolve()
     for package_root in package_roots:
         targets = _package_target_roots(package_root)
         manifest = _manifest_table(package_root)
@@ -1289,7 +1291,15 @@ def _package_module_paths(
             or package.get("autobins") is False
             or package.get("autotests") is False
         )
-        if targets or explicit_targets:
+        aux_targets = any(
+            any((package_root / directory).glob(pattern))
+            for directory in ("examples", "benches")
+            for pattern in ("*.rs", "*/main.rs")
+        )
+        # Workspace members are complete Cargo packages even when their only
+        # targets are examples/benches. The root synthetic fixture keeps the
+        # path fallback until it has at least one discoverable target.
+        if package_root != root_package or targets or explicit_targets or aux_targets:
             anchored.add(package_root)
         for target in targets:
             _collect_module_paths(

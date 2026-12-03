@@ -1334,6 +1334,42 @@ def test_targets_with_test_false_are_not_indexed(tmp_path: Path) -> None:
     assert "tool_test" not in index
 
 
+def test_virtual_workspace_root_is_not_indexed(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["member"]\n', encoding="utf-8"
+    )
+    member = repo / "member"
+    (member / "src").mkdir(parents=True)
+    (member / "Cargo.toml").write_text(
+        '[package]\nname = "member"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    member_lib = member / "src" / "lib.rs"
+    member_lib.write_text(
+        "mod tests {\n    #[test]\n    fn member_test() {}\n}\n", encoding="utf-8"
+    )
+    stray = repo / "tests" / "stray.rs"
+    stray.write_text("#[test]\nfn stray_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("tests::member_test") == (member_lib,)
+    assert "stray_test" not in index
+
+
+def test_package_with_only_an_example_does_not_fall_back(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\n\n'
+        '[[example]]\nname = "demo"\npath = "examples/demo.rs"\n',
+        encoding="utf-8",
+    )
+    (repo / "examples").mkdir()
+    (repo / "examples" / "demo.rs").write_text("fn main() {}\n", encoding="utf-8")
+    hidden = repo / "src" / "hidden.rs"
+    hidden.write_text("#[test]\nfn hidden_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert "hidden::hidden_test" not in index
+
+
 def test_multiline_attribute_with_braces_is_indexed(tmp_path: Path) -> None:
     repo = build_repo(tmp_path)
     helpers = repo / "src" / "helpers.rs"
