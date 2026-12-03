@@ -4845,6 +4845,19 @@ impl<T: Config> P2PSession<T> {
             .is_some_and(|active| active.cut.is_some_and(|cut| cut < active.held_at))
     }
 
+    /// Whether the commit being applied names a cut below the admitted hold.
+    ///
+    /// This classifies the commit path from the rejected certificate itself,
+    /// not from `active.cut`: a commit can be rejected before the local cut is
+    /// locked, and a below-hold certificate must still stay participant-local
+    /// instead of broadcasting an authoritative abort (issue #542).
+    fn coordinated_drop_commit_below_held_at(&self, commit: &DropCommit) -> bool {
+        self.coordinated_drop
+            .active
+            .as_ref()
+            .is_some_and(|active| commit.cut < active.held_at)
+    }
+
     fn coordinated_drop_mark_ready(&mut self) -> Result<(), DropAbortReason> {
         let (operation, participant, targets, cut, held_at) = {
             let active = self
@@ -5700,9 +5713,9 @@ impl<T: Config> P2PSession<T> {
             if self.halt_confirmed_ceiling.is_some() {
                 return;
             }
+            let commit_below_hold = self.coordinated_drop_commit_below_held_at(&commit);
             if let Err(reason) = self.coordinated_drop_apply_commit(commit) {
-                let relay = !self.coordinated_drop_local_hold_violation();
-                self.coordinated_drop_fail_closed(reason, relay);
+                self.coordinated_drop_fail_closed(reason, !commit_below_hold);
             }
         }
     }
