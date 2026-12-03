@@ -29,8 +29,8 @@
 # directory. A statically false `cfg` (including `cfg(not(test))`) skips such a
 # module. Files that no target reaches are not indexed. Macro invocation and
 # `macro_rules!` token trees are skipped, so `proptest!`-generated tests are not
-# indexed (#736); name-literal test macros use explicit `#[test]` wrappers so
-# the index and the compiler see the same names.
+# indexed. Name-literal test macros use explicit `#[test]` wrappers so the index
+# and the compiler see the same names.
 
 schema_version = 1
 

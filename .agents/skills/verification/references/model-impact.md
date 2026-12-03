@@ -81,7 +81,7 @@ multi-line blocks such as `#[should_panic(expected = ...)]` and `#[cfg_attr(...)
 shares the `fn` line; a preceding item's attribute never leaks onto the next item. Macro invocation
 and `macro_rules!` token trees are skipped, so macro-generated tests and proofs are not indexed.
 Name-literal test macros use explicit `#[test]` wrappers so the index and the compiler see the same
-names; `proptest!` remains outside the exact-name index (#736).
+names; `proptest!` remains outside the exact-name index.
 Generated build trees under ignored paths are not scanned for tests.
 
 ## Proof-strength levels
