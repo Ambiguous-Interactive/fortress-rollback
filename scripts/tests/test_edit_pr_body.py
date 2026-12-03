@@ -264,7 +264,7 @@ def test_invalid_hostname_override_is_a_usage_error(tmp_path: Path) -> None:
     assert calls == []
 
 
-def test_unparseable_repository_url_fails_loudly(tmp_path: Path) -> None:
+def test_unparsable_repository_url_fails_loudly(tmp_path: Path) -> None:
     result, calls = _run(tmp_path, scenario={"url": "not-a-url"})
 
     assert result.returncode == 1
