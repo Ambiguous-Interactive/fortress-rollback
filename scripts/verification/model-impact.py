@@ -1150,28 +1150,62 @@ def _package_target_roots(package_root: Path) -> tuple[Path, ...]:
     """Return every Cargo target root that can contain Rust tests.
 
     Library, binary, and integration-test roots each start a fresh crate, so
-    their module path is empty. The explicit ``[[bin]]`` paths from the
-    package manifest are included even when they live outside ``src/bin``.
+    their module path is empty. Cargo's automatic test/binary discovery is
+    honored (``autotests``/``autobins``), and explicit ``[lib]``, ``[[bin]]``,
+    and ``[[test]]`` paths are included even when they live outside the default
+    layout.
     """
-    targets = [
-        path
-        for name in ("src/lib.rs", "src/main.rs")
-        if (path := package_root / name).is_file()
-    ]
-    for pattern in (
-        "src/bin/*.rs",
-        "src/bin/*/main.rs",
-        "tests/*.rs",
-        "tests/*/main.rs",
-    ):
-        targets.extend(
-            path for path in sorted(package_root.glob(pattern)) if path.is_file()
-        )
-    for relative in _binary_targets(package_root):
-        path = package_root / relative
-        if path.is_file():
-            targets.append(path)
+    manifest = _manifest_table(package_root)
+    package = manifest.get("package")
+    package = package if isinstance(package, dict) else {}
+    targets: list[Path] = []
+
+    lib = manifest.get("lib")
+    lib_path = lib.get("path") if isinstance(lib, dict) else None
+    if isinstance(lib_path, str) and lib_path:
+        candidate = package_root / lib_path
+        if candidate.is_file():
+            targets.append(candidate)
+    elif (package_root / "src" / "lib.rs").is_file():
+        targets.append(package_root / "src" / "lib.rs")
+
+    if package.get("autobins") is not False:
+        for name in ("src/main.rs",):
+            candidate = package_root / name
+            if candidate.is_file():
+                targets.append(candidate)
+        for pattern in ("src/bin/*.rs", "src/bin/*/main.rs"):
+            targets.extend(
+                path for path in sorted(package_root.glob(pattern)) if path.is_file()
+            )
+    targets.extend(_declared_target_paths(package_root, "bin"))
+
+    if package.get("autotests") is not False:
+        for pattern in ("tests/*.rs", "tests/*/main.rs"):
+            targets.extend(
+                path for path in sorted(package_root.glob(pattern)) if path.is_file()
+            )
+    targets.extend(_declared_target_paths(package_root, "test"))
+
     return tuple(dict.fromkeys(targets))
+
+
+def _declared_target_paths(package_root: Path, table: str) -> list[Path]:
+    """Return the files named by a package's explicit target table."""
+    entries = _manifest_table(package_root).get(table)
+    if not isinstance(entries, list):
+        return []
+    paths: list[Path] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        relative = entry.get("path")
+        if not isinstance(relative, str) or not relative:
+            continue
+        candidate = package_root / relative
+        if candidate.is_file():
+            paths.append(candidate)
+    return paths
 
 
 def _is_under(path: Path, parent: Path) -> bool:
@@ -1212,8 +1246,18 @@ def _package_module_paths(
     anchored: set[Path] = set()
     for package_root in package_roots:
         targets = _package_target_roots(package_root)
+        manifest = _manifest_table(package_root)
+        package = manifest.get("package")
+        package = package if isinstance(package, dict) else {}
+        explicit_targets = (
+            isinstance(manifest.get("lib"), dict)
+            or bool(manifest.get("bin"))
+            or bool(manifest.get("test"))
+            or package.get("autobins") is False
+            or package.get("autotests") is False
+        )
         source = package_root / "src"
-        if any(_is_under(target, source) for target in targets):
+        if explicit_targets or any(_is_under(target, source) for target in targets):
             anchored.add(package_root)
         for target in targets:
             _collect_module_paths(
@@ -1440,7 +1484,10 @@ def kani_proof_index(root: Path) -> dict[str, tuple[tuple[Path, tuple[str, ...]]
 def test_index(root: Path) -> dict[str, tuple[Path, ...]]:
     """Map module-qualified Rust ``#[test]`` names to every defining file."""
     found: dict[str, set[Path]] = {}
-    for path in _rust_files(root):
+    mapping, _package_roots, _anchored = _package_module_paths(root)
+    paths = set(_rust_files(root))
+    paths.update(root / relative for relative in mapping)
+    for path in sorted(paths):
         for module_path in _test_module_paths(path, root):
             for name in _test_names_for_file(_read(path) or "", module_path):
                 found.setdefault(name, set()).add(path)

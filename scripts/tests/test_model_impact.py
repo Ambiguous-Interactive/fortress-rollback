@@ -1194,6 +1194,72 @@ def test_workspace_member_crate_tests_are_indexed(tmp_path: Path) -> None:
     assert "renamed_peer::tests::member_test" not in index
 
 
+def test_explicit_test_target_outside_tests_is_indexed(tmp_path: Path) -> None:
+    # Cargo compiles a [[test]] target even when its path is outside tests/.
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\n\n'
+        '[[test]]\nname = "contract"\npath = "checks/contract.rs"\n',
+        encoding="utf-8",
+    )
+    contract = repo / "checks" / "contract.rs"
+    contract.parent.mkdir()
+    contract.write_text("#[test]\nfn contract_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("contract_test") == (contract,)
+
+
+def test_autotests_false_skips_conventional_targets_but_keeps_declared(
+    tmp_path: Path,
+) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\nautotests = false\n\n'
+        '[[test]]\nname = "declared"\npath = "tests/declared.rs"\n',
+        encoding="utf-8",
+    )
+    declared = repo / "tests" / "declared.rs"
+    declared.write_text("#[test]\nfn declared_test() {}\n", encoding="utf-8")
+    extra = repo / "tests" / "extra.rs"
+    extra.write_text("#[test]\nfn extra_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("declared_test") == (declared,)
+    assert "extra_test" not in index
+
+
+def test_custom_lib_path_is_indexed_as_a_crate_root(tmp_path: Path) -> None:
+    # A [lib] path replaces the conventional src/lib.rs root and its test IDs
+    # have no module prefix.
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\n\n'
+        '[lib]\nname = "fixture"\npath = "src/custom.rs"\n',
+        encoding="utf-8",
+    )
+    custom = repo / "src" / "custom.rs"
+    custom.write_text("#[test]\nfn custom_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("custom_test") == (custom,)
+    assert "custom::custom_test" not in index
+
+
+def test_autobins_false_keeps_declared_binary_tests_only(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\nautobins = false\n\n'
+        '[[bin]]\nname = "tool"\npath = "tools/tool.rs"\n',
+        encoding="utf-8",
+    )
+    default = repo / "src" / "main.rs"
+    default.write_text("#[test]\nfn default_bin_test() {}\n", encoding="utf-8")
+    tool = repo / "tools" / "tool.rs"
+    tool.parent.mkdir()
+    tool.write_text("#[test]\nfn tool_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("tool_test") == (tool,)
+    assert "default_bin_test" not in index
+
+
 def test_multiline_attribute_with_braces_is_indexed(tmp_path: Path) -> None:
     repo = build_repo(tmp_path)
     helpers = repo / "src" / "helpers.rs"
