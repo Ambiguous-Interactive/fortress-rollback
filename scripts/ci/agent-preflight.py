@@ -243,6 +243,10 @@ CACHE_WALK_PREFIXES: dict[str, tuple[str, ...]] = {
 # no file in the tree changing, so a cached pass would hide pin drift (#665).
 NON_CACHEABLE_CHECKS = frozenset({"ruff", "tla-tools-digest"})
 
+# `--all` selects checks from the branch diff against this base so a committed
+# pin rotation stays visible to the network-bound reconciliation (#729).
+BRANCH_SELECTION_BASE = "origin/main"
+
 
 @dataclass(frozen=True)
 class PlannedCheck:
@@ -805,6 +809,25 @@ def collect_changed_files(repo_root: Path) -> set[str]:
     return normalize_paths(changed)
 
 
+def collect_full_selection_files(repo_root: Path) -> set[str]:
+    """Collect the files that select checks under `--all`.
+
+    `--all` deliberately passes no extant files to whole-tree tools, but the
+    working-tree diff cannot see a pin rotation that is already committed. The
+    merge-base diff keeps the deliberately non-`run_all` TLA+ pin
+    reconciliation selected for a branch-local rotation (issue #729) without
+    making an unrelated handoff red on upstream drift (issue #665).
+
+    Raises RuntimeError when the branch diff cannot be computed; the caller
+    decides whether to announce the fallback.
+    """
+    changed = collect_changed_files(repo_root)
+    branch = git_output_lines(
+        repo_root, ["diff", "--name-only", f"{BRANCH_SELECTION_BASE}...HEAD"]
+    )
+    return normalize_paths(changed | branch)
+
+
 def plan_checks(
     changed_files: set[str],
     run_all: bool = False,
@@ -1218,10 +1241,10 @@ def plan_checks(
             )
         )
 
-    # Deliberately not part of `--full`: this check needs the GitHub API, and an
+    # Deliberately not part of `run_all`: this check needs the GitHub API, and an
     # upstream TLA+ re-publish must not turn an unrelated handoff red (issue
-    # #665). A pin rotation always shows up as a changed pin surface, so the
-    # check still runs before the PR that rotates the pin is opened.
+    # #665). `--full` still selects it when the branch diff names a pin surface
+    # (issue #729); a synced `main` never does.
     if tla_pin_changed:
         checks.append(
             PlannedCheck(
@@ -2023,10 +2046,22 @@ def main(argv: list[str] | None = None) -> int:
 
     repo_root = repo_root_from_script()
 
+    selection_files: set[str]
     if args.files:
         changed_files = normalize_paths(args.files)
+        selection_files = changed_files
     elif args.all:
         changed_files = set()
+        try:
+            selection_files = collect_full_selection_files(repo_root)
+        except RuntimeError as exc:
+            selection_files = set()
+            print(
+                "note: cannot select branch-local checks "
+                f"({exc}); skipping the network-bound tla-tools-digest "
+                "reconciliation. The PR gate will reconcile the pin.",
+                file=sys.stderr,
+            )
     else:
         try:
             changed_files = collect_changed_files(repo_root)
@@ -2038,6 +2073,7 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+        selection_files = changed_files
 
     if not args.all and not changed_files:
         print("No changed files detected; skipping preflight checks.")
@@ -2059,7 +2095,7 @@ def main(argv: list[str] | None = None) -> int:
         path for path in changed_files if (repo_root / path).is_file()
     }
     planned_checks = plan_checks(
-        changed_files,
+        selection_files,
         run_all=args.all,
         existing_files=existing_files,
     )
