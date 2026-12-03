@@ -1484,6 +1484,21 @@ def test_test_enabled_example_is_indexed(tmp_path: Path) -> None:
     assert index.get("example_test") == (demo,)
 
 
+def test_explicit_lib_table_overrides_autolib_false(tmp_path: Path) -> None:
+    # An explicit [lib] section is a target even without a path, and Cargo
+    # builds the conventional src/lib.rs even when autolib = false.
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\nautolib = false\n\n'
+        '[lib]\nname = "fixture"\n',
+        encoding="utf-8",
+    )
+    lib = repo / "src" / "lib.rs"
+    lib.write_text("#[test]\nfn lib_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("lib_test") == (lib,)
+
+
 def test_multiline_attribute_with_braces_is_indexed(tmp_path: Path) -> None:
     repo = build_repo(tmp_path)
     helpers = repo / "src" / "helpers.rs"

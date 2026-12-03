@@ -1204,13 +1204,17 @@ def _package_target_roots(package_root: Path) -> tuple[Path, ...]:
     targets: list[Path] = []
 
     lib = manifest.get("lib")
-    lib_path = lib.get("path") if isinstance(lib, dict) else None
     lib_tests = not (
         isinstance(lib, dict)
         and (lib.get("test") is False or lib.get("harness") is False)
     )
-    if isinstance(lib_path, str) and lib_path:
-        candidate = package_root / lib_path
+    if isinstance(lib, dict):
+        lib_path = lib.get("path")
+        candidate = (
+            package_root / lib_path
+            if isinstance(lib_path, str) and lib_path
+            else package_root / "src" / "lib.rs"
+        )
         if lib_tests and candidate.is_file():
             targets.append(candidate)
     elif (
