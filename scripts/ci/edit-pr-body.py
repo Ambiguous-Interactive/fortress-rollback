@@ -183,7 +183,9 @@ def _read_body(path: Path) -> str:
     """Read the body file once and reject inputs that cannot be valid."""
     try:
         with path.open("r", encoding="utf-8", newline="") as handle:
-            body = handle.read()
+            # Bound the read so a multi-gigabyte file is never loaded just to
+            # discover that GitHub would reject it.
+            body = handle.read(GITHUB_PR_BODY_LIMIT + 1)
     except UnicodeDecodeError as error:
         raise EditError(f"--body-file {path} is not valid UTF-8: {error}") from error
     except OSError as error:
