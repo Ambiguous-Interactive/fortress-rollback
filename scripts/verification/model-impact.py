@@ -1189,13 +1189,13 @@ def _workspace_package_roots(root: Path) -> tuple[Path, ...]:
 
 
 def _package_target_roots(package_root: Path) -> tuple[Path, ...]:
-    """Return every Cargo target root that can contain Rust tests.
+    """Return the library, binary, and integration-test roots to index.
 
-    Library, binary, and integration-test roots each start a fresh crate, so
-    their module path is empty. Cargo's automatic test/binary discovery is
-    honored (``autotests``/``autobins``), and explicit ``[lib]``, ``[[bin]]``,
-    and ``[[test]]`` paths are included even when they live outside the default
-    layout.
+    Each root starts a fresh crate, so its module path is empty. Cargo's
+    automatic test/binary discovery is honored (``autotests``/``autobins``),
+    and explicit ``[lib]``, ``[[bin]]``, and ``[[test]]`` paths are included even
+    when they live outside the default layout. Example and bench targets are
+    not indexed; they only anchor the package fallback.
     """
     manifest = _manifest_table(package_root)
     package = manifest.get("package")
@@ -1319,10 +1319,10 @@ def _package_module_paths(
     tuple[Path, ...],
     frozenset[Path],
 ]:
-    """Map every Cargo-reachable Rust file to the module paths libtest reports.
+    """Map indexed Cargo target files to the module paths libtest reports.
 
-    The walk starts at each package's crate roots instead of deriving names
-    from the directory tree. That makes ``#[path]`` renames authoritative,
+    The walk starts at each package's library/binary/integration roots instead
+    of deriving names from the directory tree. That makes ``#[path]`` renames authoritative,
     applies the ``cfg`` gating rustc applies to file-backed modules, and
     reaches workspace members under ``tests/`` whose files are not part of the
     root package's integration targets.
