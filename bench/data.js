@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796237933872,
+  "lastUpdate": 1796260924605,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "c7b3f7b1e9bd3b0fa5a1be42a0bc46040b9b9201",
-          "message": "fix: keep coordinated-drop failover live after coordinator silence (#508)\n\n## Summary\n\nCloses the coordinated-drop failover liveness gaps found by a CAP review\nof the newly landed\ncoordinator-failover path, plus the commit-before-cut availability gap\nin the same certificate flow.\n\n1. **The failover grace is now a silence window, not a \"never heard\"\nlatch.** A single early\ncoordinator message used to set `coordinator_heard = true` forever, so a\ncoordinator that\ncommitted/reported once and then disappeared forced a reachable strict\nmajority to fail closed\nat the two-second deadline. The journal now stores the most recent\ncoordinator timestamp per\noperation; fallback admission, promotion, cut adoption, and Ready\nadoption require a full\none-second silence window, and every coordinator message refreshes it.\nAn alive coordinator\nkeeps priority; a late conflicting cut still fails closed; quorum,\ntarget sets, digests,\n   backfill, and transcripts are unchanged.\n2. **A relayed prepare now also reaches the deterministic fallback\ncandidate.** Previously a\nnon-coordinator relay forwarded only to the coordinator. With the\ncoordinator isolated and the\nrequester-to-fallback link broken, the fallback first learned of the\noperation when the relay\ntook over at the grace, starting a fresh grace that expired with the\noperation deadline. The\n   first copy now starts the fallback's timer.\n3. **A commit that overtakes the cut/Ready round is adopted instead of\nrejected.** A valid\n`Committed` report (or direct `Commit`) received while the local attempt\nis still in `Inventory`\nused to return `ConflictingHistory` or stage a cut-less pending commit,\nfailing a reachable\nparticipant closed or timing it out. The certified cut is now adopted,\nthe attempt re-enters\nbackfill to verify local history, and the committed reporter counts as\nits ready transcript.\n4. **Coordinator-heard evidence lives on the live attempt/candidate**,\nnot only\nin the bounded cross-operation journal, so journal eviction can never be\nmistaken for coordinator silence. A regression evicts the journal entry\nand\n   asserts the fallback stays blocked while the coordinator is alive.\n5. **Steady-state drop polling skips empty mailboxes** before cloning\nendpoint handle sets.\n\nNo wire-format change. Out-of-scope findings are tracked as #504 (split\nparticipant-set views),\n#505 (malformed peer artifact fail-closes the receiver), #506\n(cross-platform runtime coverage),\nand #507 (per-advance performance follow-ups). `PLAN.md` queues #504.\n\n## Tests\n\n- `fallback_takes_over_after_the_coordinator_goes_silent`: N=5, 100 ms\nlinks, coordinator heard\nthen isolated; the reachable majority must certify the target before the\n5 s socket timeout and\n  keep confirming. Red on the old latch.\n- `fallback_receives_a_relayed_prepare_through_a_broken_direct_link`:\ncoordinator isolated,\nrequester->fallback direct link broken; the relay must forward the first\ncopy so the fallback\n  takes over on time.\n- `fallback_coordinator_commits_through_rough_loss`: same topology over\n2-10% loss, delay,\n  jitter, duplication, and loss bursts.\n- Unit guards for silence-based adoption/blocking plus direct-commit and\nCommitted-report\nstaging before the local cut, including\n`evicted_coordinator_journal_cannot_release_an_heard_active_attempt`.\n- The PCT lagging-survivor premise vector was updated to its new\ndeterministic value (the\ncontrol-path change shifted the interleaving by a few frames while\npreserving the shape).\n\n## Verification\n\n- `cargo fmt`, `cargo clippy --workspace --all-targets --features\ntokio,json`: clean.\n- Full suite: 3663 passed / 77 skipped.\n- Hot-join feature suite: see CI.\n- Targeted fallback/commit tests: 21 passed.\n- cargo-mutants over the fallback corpus: 23 caught, 4 unviable, 0\nmissed.\n- `check-plan-hygiene.py`, `markdownlint`, `typos`, changelog/version\nchecks: clean.\n- Cross-target `cargo check` for wasm32-unknown-unknown / wasi /\nemscripten, i686, aarch64.\n\n## Type of Change\n\n- [x] Bug fix (non-breaking change which fixes an issue)\n\n## Checklist\n\n- [x] I have read the CONTRIBUTING guide\n- [x] I have followed the zero-panic policy\n- [x] I have added tests that prove the fix is effective\n- [x] `cargo fmt` and clippy are clean\n- [x] Full suite passes",
-          "timestamp": "2026-11-20T06:15:08Z",
-          "tree_id": "bd583ba3ca7ced2717ad1271cf4471cd6c8ebb65",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/c7b3f7b1e9bd3b0fa5a1be42a0bc46040b9b9201"
-        },
-        "date": 1795156069700,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60689,
-            "range": "± 1052",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 33382,
-            "range": "± 705",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1862,
-            "range": "± 107",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1556,
-            "range": "± 107",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3140,
-            "range": "± 182",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5086,
             "range": "± 194",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a3c0f20d56337c2bc7b3e105acf1cfdd17d5d5a1",
+          "message": "fix(verification): index tests from Cargo crate roots and declarations (#759)\n\n## Description\n\nThe verification manifest uses exact libtest/nextest IDs, but\n`test_index` still\nderived `src/` module names from the file layout. A `#[path]`-renamed\nmodule was\nindexed under its file stem, a `#[cfg(not(test))]` module was indexed\neven\nthough rustc never compiles it, workspace-member tests under `tests/`\nwere\nskipped, and name-literal test macros produced names the index could not\nsee.\n\nThis change walks every Cargo package from its own crate roots (library,\nbinaries, and integration tests), following `mod` declarations,\n`#[path]`, and\n`cfg` gating. The root package and every `[workspace] members` package\nare\nincluded. Name-literal config and nightly-shard macros become explicit\n`#[test]` wrappers, so the index and compiler see the same names;\n`proptest!`\nremains the documented exception.\n\nGoal: make the model-impact exact-name contract accept the test names\nnextest\nactually reports and reject names no compiled module defines.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n`python3 scripts/verification/model-impact.py affected --base\norigin/main` reports\n`No mapped verification impact`.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**:\n  - No `unwrap()` in production code\n  - No `expect()` in production code\n  - No `panic!()` or `todo!()`\n  - All fallible operations return `Result`\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`scripts/tests/test_model_impact.py::test_src_path_attribute_uses_the_declared_module_name`\n-\n`scripts/tests/test_model_impact.py::test_src_cfg_disabled_module_is_not_indexed`\n-\n`scripts/tests/test_model_impact.py::test_workspace_member_crate_tests_are_indexed`\n-\n`scripts/tests/test_model_impact.py::test_explicit_wrapper_for_a_name_literal_macro_is_indexed`\n-\n`scripts/tests/test_model_impact.py::test_explicit_test_target_outside_tests_is_indexed`\n-\n`scripts/tests/test_model_impact.py::test_autotests_false_skips_conventional_targets_but_keeps_declared`\n-\n`scripts/tests/test_model_impact.py::test_custom_lib_path_is_indexed_as_a_crate_root`\n-\n`scripts/tests/test_model_impact.py::test_autobins_false_keeps_declared_binary_tests_only`\n- `tests/config.rs`: replaced the `pastey` name-literal macros with\nexplicit\n`#[test]` wrappers for the same `new_equals_default` and `copy_clone`\ncases.\n- `tests/simulation/fleet.rs`: replaced the nightly-shard name-literal\nmacro\n  with eight explicit ignored `#[test]` wrappers.\n\n**RED witness:**\n\nA frozen `HEAD` worktree with only the new test file copied in fails the\nnew\nresolution fixtures for the intended reasons:\n\n```text\n$ git worktree add --detach /tmp/opencode/red-model-impact HEAD\n$ cp scripts/tests/test_model_impact.py /tmp/opencode/red-model-impact/scripts/tests/test_model_impact.py\n$ cd /tmp/opencode/red-model-impact && python3 -m pytest scripts/tests/test_model_impact.py -q \\\n    -k 'src_path_attribute or src_cfg_disabled or workspace_member_crate'\nE   assert None == (.../src/wire_golden_v1.rs)  # declared name missing\nE   assert 'hidden::hidden_test' not in {...}    # cfg(not(test)) indexed\nE   assert None == (.../tests/member/src/main.rs)  # member test missing\n3 failed, 148 deselected\n\n$ git worktree add --detach /tmp/opencode/red-model-impact-targets 093f5490\n$ cp scripts/tests/test_model_impact.py /tmp/opencode/red-model-impact-targets/scripts/tests/test_model_impact.py\n$ cd /tmp/opencode/red-model-impact-targets && python3 -m pytest scripts/tests/test_model_impact.py -q \\\n    -k 'explicit_test_target_outside or autotests_false or custom_lib_path or autobins_false'\n4 failed, 152 deselected\n```\n\n**Green evidence:**\n\n```text\n$ python3 -m pytest scripts/tests/test_model_impact.py -q\n163 passed\n\n$ python3 scripts/verification/model-impact.py check\nmodel-impact check: OK (11 components, 41 symbols, 87 artifacts)\n\n# Cargo behavior checked directly: tests/helper/main.rs is an automatic test\n# target (cargo metadata reports kind=test), so it stays in the target patterns.\n# Explicit [lib]/[[bin]]/[[test]] paths and autobins/autotests opt-outs are\n# covered by the new fixtures above.\n\n# Nextest reports 3867 test IDs across the targeted suites.\n# 145 are missing from test_index, all `proptest!`-generated (#736 exception);\n# every golden #[path], member-crate, config, and nightly-shard name resolves.\n# Indexed-but-not-reported feature-gated names are tracked separately in #761.\n\n$ cargo nextest run --test config\n140 tests run: 140 passed, 0 skipped\n\n$ cargo nextest list --test simulation --run-ignored ignored-only \\\n    -E 'test(nightly_seed_shard_)'\n# lists all eight simulation::fleet::nightly_seed_shard_{0..7}_holds_invariants\n\n# Differential test-ID sets, main before vs branch after:\n# config: 140 == 140, including all 7 new_equals_default/copy_clone IDs\n# nightly shards: 8 == 8, identical names\n\n$ cargo fmt --all -- --check\nexit 0\n$ cargo clippy --workspace --all-targets --features tokio,json\nexit 0, no warnings\n$ cargo tfull\n3824 tests run: 3824 passed (2 slow), 78 skipped\n$ cargo test --doc\n160 passed; 0 failed; 52 ignored\n$ RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features hot-join,tokio,json,sync-send --document-private-items\nexit 0\n$ python3 scripts/ci/agent-preflight.py --full --auto-fix\nAll agent preflight checks passed.\n$ python3 scripts/hooks/validate-agent-skills.py\nValidated 48 Agent Skills.\n$ bash scripts/docs/check-agent-skills.sh\nAll checks passed\n$ python3 scripts/docs/check-links.py\nErrors: 0, Warnings: 0\n$ bash scripts/ci/check-doc-claims.sh\nSUCCESS\n```\n\n## Review Response\n\nCodeRabbit round 1 raised five major findings against the first head.\nFour were\nvalid and are fixed in `c018cf16` with RED-then-green fixtures:\n\n- explicit `[[test]]` paths outside `tests/` are now target roots;\n- `autotests = false` skips conventional integration targets while\nexplicit\n  `[[test]]` targets remain;\n- `[lib].path`, `[[bin]].path`, and `[[test]].path` are honored;\n- automatic integration opt-outs are no longer indexed.\n\nThe nested-`tests/<name>/main.rs` finding is not applicable: `cargo\nmetadata`\nreports that file as an automatic test target, and `5afbbf38` pins it.\nThe\nremaining minor finding (implicit path-dependency workspace members and\n`workspace.exclude`) is filed as #760; no current member uses that\nlayout.\nCodeRabbit round 2 raised six more findings. Five were valid and are\nfixed in\n`25bf818f`:\n\n- `package.autolib = false` skips the conventional library root;\n- `[workspace].exclude` applies to glob-discovered members;\n- a package is anchored as soon as any Cargo target is discovered, so an\n  orphan `src/` file cannot be indexed by path;\n- the two lockfile threads are stale: `Cargo.lock` already removes\n`pastey`\n(7-line deletion in this PR; `git show HEAD:Cargo.lock` has no\n`pastey`).\n\nCodeRabbit round 3 found `test = false` targets were still indexed;\nfixed in\n`09540c42` with `test_targets_with_test_false_are_not_indexed`. Round 4\nfound a\nvirtual workspace root and example-only packages could still use the\nfallback;\nfixed in `8a92c3d3` with `test_virtual_workspace_root_is_not_indexed`\nand\n`test_package_with_only_an_example_does_not_fall_back`. Round 5 found\nthe\nexclude glob crossed directory separators; fixed in `fefdaa02` with\n`test_workspace_exclude_glob_does_not_cross_directories`. All review\nthreads are\nresolved.\n\n## Explain-back\n\nThe old index treated a file's on-disk location as its module path. That\nonly\nworks when the directory layout and `mod` declarations agree. This diff\nreplaces\nthe assumption with a Cargo-aware walk: for each package, discover\ntarget roots\nfrom the manifest and Cargo defaults, follow `mod` declarations\n(including\ninline modules and `#[path]`) to map every reachable file to the module\npath\nlibtest reports, and index `#[test]` functions only in those files.\n`cfg` is\nevaluated for a test build, so `#[cfg(not(test))]` files are excluded.\nWorkspace\nmembers are read from `members` minus `exclude`, so member tests are not\nskipped. `test_index` also scans declared targets outside\n`src/`/`tests/`.\nMacro-generated names stay invisible, so name-literal test macros became\nexplicit `#[test]` wrappers; the remaining `proptest!` exception is\ndocumented.\n\nThe remaining failure modes are a missed or misnamed test name: if Cargo\ntarget\ndiscovery misses a configured path, a compiled test is absent from the\nindex; if\nthe `mod` walk mis-resolves a path, the index can accept or reject the\nwrong\nname. The new fixtures pin explicit `[lib]`/`[[bin]]`/`[[test]]` paths,\n`autolib`/`autobins`/`autotests`, workspace excludes, `#[path]`, `cfg`,\nand\nworkspace members. Production code, the wire format, and runtime\nbehavior are\nuntouched.\n\n## Size Note\n\nThe diff is net +784 lines (883 insertions / 99 deletions), above the\nusual\n400-line review target. It stays one PR because #735, #736, #738, and\n#744 are\nthe same `test_index` exact-name root cause and share\n`scripts/verification/model-impact.py` +\n`scripts/tests/test_model_impact.py`.\nThe Python fixtures are 465 lines, and the review rounds added Cargo\ntarget-configuration cases rather than unrelated work. It remains below\nthe\n1,000-line stop threshold. Splitting now would leave the index\nhalf-correct and\nforce the same test file to be reopened four times.\n\n## Risks and Rollback\n\n- **Risk:** a `src/` file that no crate root declares was previously\nindexable\nby its path and is now rejected. That is the intended fail-closed\nbehavior:\nrustc does not compile it, so libtest cannot report a test from it. The\nsynthetic-fixture fallback keeps fixtures without a\n`src/lib.rs`/`main.rs`\n  working, while the real tree is authoritative.\n- **Risk:** replacing the test macros removes their data-driven\ncompression.\nThe explicit wrappers preserve the exact test names, attributes,\npresets, and\n  assertions; `cargo nextest run --test config` and the full tier pass.\n- **No production, wire, state-format, workflow, required-check, or\npublic API\n  change.**\n- **Rollback:** revert the squash commit. No data or protocol migration.\n\n## Related Issues\n\nFixes #735.\nFixes #736.\nFixes #738.\nFixes #744.\n\nSession: `ses_dc6c51287fferncYvfh3OMA5Dx`.",
+          "timestamp": "2026-12-03T01:09:10Z",
+          "tree_id": "1a83dc76c0a07b11309dd533ef8347fcca3a5b4c",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/a3c0f20d56337c2bc7b3e105acf1cfdd17d5d5a1"
+        },
+        "date": 1796260923009,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 52385,
+            "range": "± 3228",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 30394,
+            "range": "± 574",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1407,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1602,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3203,
+            "range": "± 220",
             "unit": "ns/iter"
           }
         ]
