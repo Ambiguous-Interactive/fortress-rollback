@@ -1445,7 +1445,10 @@ def _test_module_paths(path: Path, root: Path) -> tuple[tuple[str, ...], ...]:
         # compiled and cannot define a test libtest reports.
         return ()
     package_root = _package_root_for(path, package_roots)
-    if package_root is not None and package_root in anchored:
+    if package_root is None:
+        # A virtual workspace has no package target for a root-level src file.
+        return ()
+    if package_root in anchored:
         # The package has a real crate root, but that root does not declare
         # this file (for example it is behind `#[cfg(not(test))]`). Indexing a
         # path-derived name would accept a test that is not compiled.

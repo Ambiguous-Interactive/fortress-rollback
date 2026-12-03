@@ -1440,6 +1440,23 @@ def test_item_level_cfg_not_test_is_not_indexed(tmp_path: Path) -> None:
     assert "cfg_tests::hidden_test" not in index
 
 
+def test_virtual_workspace_src_file_does_not_fall_back(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["member"]\n', encoding="utf-8"
+    )
+    member = repo / "member"
+    (member / "src").mkdir(parents=True)
+    (member / "Cargo.toml").write_text(
+        '[package]\nname = "member"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (member / "src" / "lib.rs").write_text("pub fn member() {}\n", encoding="utf-8")
+    orphan = repo / "src" / "orphan.rs"
+    orphan.write_text("#[test]\nfn phantom() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert "orphan::phantom" not in index
+
+
 def test_multiline_attribute_with_braces_is_indexed(tmp_path: Path) -> None:
     repo = build_repo(tmp_path)
     helpers = repo / "src" / "helpers.rs"
