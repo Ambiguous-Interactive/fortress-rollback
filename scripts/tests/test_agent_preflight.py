@@ -865,10 +865,16 @@ def test_main_full_selects_committed_pin_rotation_for_reconciliation(monkeypatch
     diff alone cannot see a rotation that is already committed. The branch diff
     has to select the deliberately non-`run_all` TLA+ reconciliation.
     """
-    planned: list[set[str]] = []
+    planned: list[tuple[set[str], bool, set[str] | None]] = []
 
-    def capture(changed_files: set[str], **_kwargs) -> list[PlannedCheck]:
-        planned.append(set(changed_files))
+    def capture(
+        changed_files: set[str],
+        *,
+        run_all: bool = False,
+        existing_files: set[str] | None = None,
+        **_kwargs,
+    ) -> list[PlannedCheck]:
+        planned.append((set(changed_files), run_all, existing_files))
         return []
 
     def fake_git(_repo_root: Path, args: list[str]) -> set[str]:
@@ -883,7 +889,9 @@ def test_main_full_selects_committed_pin_rotation_for_reconciliation(monkeypatch
     code = agent_preflight.main(["--full"])
 
     assert code == 0
-    assert planned == [{".tla-tools-digest"}]
+    # `--full` must still ask plan_checks to run every `run_all` check and must
+    # not pass branch-local files as extant whole-tree inputs (#665).
+    assert planned == [({".tla-tools-digest"}, True, set())]
 
 
 def test_collect_full_selection_files_unions_worktree_and_branch(monkeypatch) -> None:
@@ -897,26 +905,57 @@ def test_collect_full_selection_files_unions_worktree_and_branch(monkeypatch) ->
 
     monkeypatch.setattr(agent_preflight, "git_output_lines", fake_git)
 
-    selected = agent_preflight.collect_full_selection_files(Path("/repo"))
+    selected, note = agent_preflight.collect_full_selection_files(Path("/repo"))
 
     assert selected == {"dirty.md", ".tla-tools-digest"}
+    assert note is None
 
 
 def test_main_full_announces_branch_diff_fallback(monkeypatch, capsys) -> None:
+    planned: list[set[str]] = []
+
     def fail_git(_repo_root: Path, _args: list[str]) -> set[str]:
         raise RuntimeError("origin/main is unavailable")
 
-    monkeypatch.setattr(agent_preflight, "collect_changed_files", lambda _root: set())
+    def capture(changed_files: set[str], **_kwargs) -> list[PlannedCheck]:
+        planned.append(set(changed_files))
+        return []
+
+    monkeypatch.setattr(
+        agent_preflight,
+        "collect_changed_files",
+        lambda _root: {".tla-tools-digest"},
+    )
     monkeypatch.setattr(agent_preflight, "git_output_lines", fail_git)
-    monkeypatch.setattr(agent_preflight, "plan_checks", lambda *_a, **_k: [])
+    monkeypatch.setattr(agent_preflight, "plan_checks", capture)
     monkeypatch.setattr(agent_preflight, "execute_checks", lambda *_a, **_k: 0)
 
     code = agent_preflight.main(["--full"])
 
     assert code == 0
+    # A branch-diff failure must not discard an uncommitted pin rotation (#776).
+    assert planned == [{".tla-tools-digest"}]
     captured = capsys.readouterr()
-    assert "tla-tools-digest" in captured.err
+    assert "--full selection is incomplete" in captured.err
     assert "PR gate will reconcile the pin" in captured.err
+
+
+def test_main_full_json_exposes_the_branch_selection(monkeypatch, capsys) -> None:
+    def fake_git(_repo_root: Path, args: list[str]) -> set[str]:
+        assert args == ["diff", "--name-only", "origin/main...HEAD"]
+        return {".tla-tools-digest"}
+
+    monkeypatch.setattr(agent_preflight, "collect_changed_files", lambda _root: set())
+    monkeypatch.setattr(agent_preflight, "git_output_lines", fake_git)
+    monkeypatch.setattr(agent_preflight, "plan_checks", lambda *_a, **_k: [])
+    monkeypatch.setattr(agent_preflight, "execute_checks", lambda *_a, **_k: 0)
+
+    code = agent_preflight.main(["--full", "--json"])
+
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert payload["changed_files"] == []
+    assert payload["selection_files"] == [".tla-tools-digest"]
 
 
 def test_execute_checks_auto_fix_retries_and_passes(monkeypatch) -> None:
