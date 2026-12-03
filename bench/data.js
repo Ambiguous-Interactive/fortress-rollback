@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796260924605,
+  "lastUpdate": 1796323431850,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "e9ca590788b03bb312bbc6c808a048dcf008c72f",
-          "message": "fix: bind coordinated-drop participants to the agreed membership epoch (#509)\n\n## Description\n\nCloses #504, #505, #506, and #507, and carries the three unresolved\nreview\nfindings from merged PR #508.\n\n### 1. Split-view participant sets (#504)\n\n`CoordinatedDropState` now derives the participant set from the **agreed\nmembership epoch** (every configured `Local`/`Remote` slot that has not\nbeen\ncertified dropped; reserved hot-join slots only while a\nserve/reactivation is\nin flight), independent of local endpoint reachability. A\nparticipant-set\ndigest is bound into `DropOperationId`. Two disjoint split-view groups\ncan no\nlonger each hold a strict-majority certificate for one target:\n\n- The epoch uses one canonical voter per endpoint (the lowest local\nhandle;\nthe lowest handle of each remote endpoint) and excludes\ncertified-dropped\n  slots plus slots whose serve/reactivation is still in flight.\n- `StateSnapshot` now carries the era's certified-dropped handle list,\nso a\nfresh N-peer joiner derives the same participant set as existing\nsurvivors;\n  the lifecycle commit clears the exclusion on every peer.\n- `begin_coordinated_drop`, deferred-prepare revalidation, and prepare\n  validation all use the same epoch-derived set.\n- The automatic-drop admission denominator keeps the target slot, so a\nsymmetric 2/2 split cannot become 2/3, and the target's endpoint never\ncounts\n  as one of its own survivors.\n- The removal queue records whether an intent came from the automatic\ntimeout\npath: an explicit request queued behind another operation is not gated\nby the\nautomatic survivor-majority pre-check, and an intent whose target\nalready\n  committed is dropped instead of minting a redundant operation.\n- Operation ordering and the closed-commit-cut watermark include the\n  participant digest.\n- Protocol version is now 4 (`wire_golden_v4.rs` is the active suite; v3\nis a\nrejection suite). The `DropOperationId` wire layout grows by eight\nbytes.\n- `CoordinatorSplitView.tla` models two disjoint groups: the shipped\nepoch\npolicy proves `AtMostOneCommittedCut` and liveness non-vacuously\n(GROUP_B 5\ncommits, GROUP_F 3 cannot); the local-view cfg is a manual demo-fail\n(not\n  auto-run).\n- Deterministic two-requester split-view CAP row plus\nparticipant-derivation\n  and identity-binding unit guards.\n\n**CAP trade-off:** in a `Running` session an explicit removal from a\nminority\nof a larger membership now fails closed; a two-player session keeps its\none-survivor certificate. `Synchronizing` sessions retain the documented\nlocal-reachable behavior because no confirmed history can fork yet. An\nexplicit\nremoval racing an in-flight join now excludes the joining slot and\ncommits a\none-survivor certificate; the N-peer survivor-drop battery pins that the\ncoordinator continues and the joiner activates.\n\n### 2. Peer artifacts no longer halt the receiver (#505)\n\nMalformed/stale prepares, malformed inventory/donor reports, conflicting\ncut/digest claims from non-authority participants, and malformed or\nduplicate\nbackfill chunks are discarded with a `NetworkProtocol` violation\ndiagnostic.\nA deterministic coordinator or acting fallback that conflicts with a\nlocked\ncut/digest still fails closed, as do local invariant/allocation\nfailures,\nconflicts with a locally committed certificate, and failed local\nbackfill\ninstalls. Backfill grid locks are installed only after all shape checks\npass.\n\n### 3. Per-advance performance (#507)\n\n- `UdpProtocol` carries a monotone `peer_connect_status_has_disconnect`\nlatch\nset by gossiped status merges, test seeds, and the joiner-bootstrap\nseeder.\n- `update_player_disconnects` skips the full-mesh fold while every local\nstatus\nis connected, no running non-reserved endpoint latched a disconnect, no\n  hot-join attempt is in flight, and no coordinated-drop state exists.\n- `on_input` classifies the piggybacked ack once and applies it through\nthe\nnew `apply_classified_ack_frame`; `apply_ack_frame` keeps the\nclassifying\nwrapper. A test-only counter pins one classification per accepted\npacket.\n\nBenchmark (`cargo bench --bench h16p_mesh -- 'H-16P advance_frame'` vs\nmain):\nN=8 32.6µs (-14.6%), N=16 155.4µs (-2.2%). The healthy early-out also\nstays\ndisabled while any non-reserved remote endpoint is stopped.\n\n### 4. Cross-platform runtime coverage (#506)\n\n- `codec::wire_codec_digest()` encodes/decodes every coordinated-drop\nbody\nshape plus a sync request. The replay fixture pins the digest; a native\nfixture test, the browser smoke test, and the Godot/Emscripten probe\nassert\nit. The Godot `MemorySocket` now transfers encoded bytes and decodes on\n  receive, so the codec runs under Emscripten.\n- The i686 and aarch64 cross-arch lanes now run the feature-gated\nhot-join\n  session suite in addition to the simulation trace.\n- A new `wasip1-replay-probe` binary runs machine-width parity,\ncompression\nparity, wire-codec digest, and the 4,096-frame replay under wasmtime in\nthe\n  `wasm32-wasip1` lane.\n- Platform notes in `docs/specs/determinism-model.md` corrected.\n\n### 5. PR #508 review follow-ups\n\n- A fallback cut announcement that matches an already-staged commit cut\nis\naccepted and adopts the acting role; a genuinely different cut from the\n  authority still fails closed.\n- The rough-loss row installs an explicit Rough `LinkPolicy` on every\ndirected\nlink (it previously used clean links because hand-built schedules do not\n  sample `config.noise`) and runs 1,800 steps; a 4.5s prefix asserts the\n  removal commits before the five-second socket timeout.\n- Former-joiner seam tests no longer use a quorum-less `remove_player`\nagainst\n  an unpolled coordinator endpoint.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] 💥 Breaking change (wire protocol v4 + explicit-removal CAP\nbehavior)\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Checklist\n\n- [x] I have followed the zero-panic policy\n- [x] I have added tests that prove the fixes are effective\n- [x] `cargo fmt` and `cargo clippy --workspace --all-targets --features\ntokio,json,hot-join` are clean\n- [x] `cargo nextest run --workspace --all-targets --features\ntokio,json,hot-join,violation-census`: 3746 passed, 77 skipped\n- [x] Documentation and `CHANGELOG.md` updated (breaking wire/protocol +\nCAP behavior)\n- [x] `agent-preflight.py --full --auto-fix` passes\n- [x] Cross-target `cargo check` for wasm32-unknown-unknown / wasip1 /\nemscripten, i686, aarch64\n- [x] TLA `CoordinatorSplitView` passes; local-view cfg is an enforced\ndemo-fail\n\n## Related Issues\n\nCloses #504\nCloses #505\nCloses #506\nCloses #507\nAddresses the unresolved review threads on #508",
-          "timestamp": "2026-11-20T19:56:16Z",
-          "tree_id": "2e69a57f7aa46867e8746f640410ed69cbcf1616",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/e9ca590788b03bb312bbc6c808a048dcf008c72f"
-        },
-        "date": 1795205302979,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 38537,
-            "range": "± 320",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 25890,
-            "range": "± 763",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1247,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2761,
-            "range": "± 160",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3203,
             "range": "± 220",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "532e9d18fdec8d4a0ed1ffc19660c2de53c9595e",
+          "message": "fix(sessions): fail closed when a coordinated-drop cut is below held_at (#542) (#771)\n\n## Description\n\nA coordinated-drop certificate could certify a cut below a participant's\nadmitted confirmed\nhigh-water. That participant would then rewind and rewrite inputs it had\nalready reported as final,\nand a commit more than `max_prediction` below its hold would be\npartially applied. This change makes\nthe certificate fail closed instead:\n\n- `coordinated_drop_mark_ready` refuses to emit Ready when `cut <\nheld_at`.\n- `coordinated_drop_apply_commit` refuses to apply the certificate when\n`cut < held_at`.\n- a late inventory report whose `exposed_confirmed` exceeds an\nalready-locked cut is discarded as a\npeer-scoped artifact; the reporter itself refuses the matching\nReady/Commit and stays\n  fail-closed.\n- a hold-gate refusal is participant-local: the session fails closed\nwithout broadcasting an\nauthoritative abort, so the surviving strict majority can still complete\nthe removal while the\n  refusing member stops contributing.\n\n`held_at` is the maximum of the local confirmed frame and the\nexposed-confirmed high-water captured\nwhen the participant admitted the prepare. The active attempt already\nclamps `confirmed_frame()` at\n`held_at`, so later confirmation cannot move the bound. The trade is the\naffected participant's\navailability, never a silent confirmed-history rewrite.\n\nCloses #542. Per the maintainer re-scope recorded on #542, the N=5\nend-to-end one-way-loss fixture\nwith replay/spectator assertions moves to #770; #542 criteria 1, 2, and\n4 are delivered here.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [ ] `none` — no mapped production path or symbol changed\n- [x] `updated: mapped Rust tests` — `provisional-ready` owns\n`coordinated_drop_mark_ready` and is\n      covered by `ready_rejects_a_cut_below_the_admitted_hold` and\n`active_attempt_caps_confirmation_at_the_admitted_hold`;\n`coordinated-barrier` now owns\n`coordinated_drop_apply_commit` / `coordinated_drop_accept_report_from`\nand is covered by\n      `commit_rejects_a_cut_below_the_admitted_hold` and\n`late_inventory_above_the_locked_cut_is_rejected`.\n`docs/specs/formal-spec.md` SAFE-12 records\n      the runtime gate.\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below) —\nno new or changed proof; the mapped change is a session admission guard,\nnot a proven kernel.\n\n`python3 scripts/verification/model-impact.py affected --base\norigin/main` reports\n`provisional-ready [bounded]` and `coordinated-barrier [modeled]`, both\nwith\n`verification update: present`.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**:\n  - No `unwrap()` in production code\n  - No `expect()` in production code\n  - No `panic!()` or `todo!()`\n  - All fallible operations return `Result`\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory —\nN/A, no public API change\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `ready_rejects_a_cut_below_the_admitted_hold` — a five-player attempt\nwhose admitted `held_at`\nexceeds the locked cut: `mark_ready` returns `ConflictingHistory`; the\ndrive path latches\nfail-closed, caps confirmation at `held_at`, emits no removal event, and\nbroadcasts no\n  authoritative `DropAbort`.\n- `active_attempt_caps_confirmation_at_the_admitted_hold` — an active\nattempt clamps\n`confirmed_frame()` to `held_at`; advancing every slot's receipt to 20\nafter admission cannot move\nthe cap. This is a characterization pin that passes pre-fix and answers\nthe stale-hold review\n  concern.\n- `commit_rejects_a_cut_below_the_admitted_hold` — a ready-quorum\ncertificate at a cut below the\n  admitted hold is rejected without freezing or dropping the target.\n- `late_inventory_above_the_locked_cut_is_rejected` — an inventory above\na locked cut is discarded\nand not relayed; a report at the cut is still admitted (positive\ncontrol).\n\n**Red evidence (pre-fix, `main` @ `ce9b26be` + the three behavioural\ntests only):**\n\n```text\ncommit_rejects_a_cut_below_the_admitted_hold:\n  left: Ok(())  right: Err(ConflictingHistory)\nlate_inventory_above_the_locked_cut_is_rejected:\n  \"a late inventory above the locked cut must not be admitted\"\nready_rejects_a_cut_below_the_admitted_hold:\n  left: Ok(())  right: Err(ConflictingHistory)\n```\n\n**Validation run on the final head (`e933b697`):**\n\n- `cargo fmt --all -- --check` — pass\n- `cargo clippy --workspace --all-targets --features tokio,json` — pass\n- `cargo tf` — 3023 passed, 513 skipped\n- `cargo tfull` — 3828 passed (1 slow), 78 skipped\n- `cargo test --doc` — 160 passed, 52 ignored\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` — pass\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` — all checks\npassed\n- `python3 scripts/verification/model-impact.py check` — OK (11\ncomponents, 43 symbols, 91 artifacts)\n- `./scripts/verification/verify-tla.sh CoordinatedReadyDigest` — 3\npassed, 0 failed\n- `cargo check --target wasm32-unknown-unknown --no-default-features` —\npass\n- `cargo check -p wasm-browser-smoke --features hot-join --target\nwasm32-unknown-unknown --lib --tests` — pass\n- `cargo check --target wasm32-unknown-emscripten --no-default-features`\n— pass\n- `cargo +nightly-2026-08-26 check --manifest-path\ntests/godot-emscripten/Cargo.toml --locked --target\nwasm32-unknown-emscripten` — pass\n- `python3 scripts/docs/check-links.py` — 1542 links, 0 errors\n- `bash scripts/ci/check-doc-claims.sh` — pass\n- `python3 scripts/docs/check-wiki-sync.py` — 30 generated files in sync\n- `npx markdownlint ...` on changed Markdown — pass\n- `python3 scripts/hooks/check-changelog-release-ready.py` — 24 entries,\n655 words, longest 272 chars\n\n**Kani (owning harnesses for the mapped symbols):** not runnable in this\ndevcontainer because the\nlocal `cargo kani` is 0.68.0 while `.kani-version` pins 0.67.0; 0.68's\nnightly rejects the\npre-existing `src/sync_layer/mod.rs:1811` `assert!` under\n`#![deny(warnings)]` before any proof\nruns. The pinned PR lane runs the three `proof_ready_*` harnesses. Filed\n#769 for the local version\ndrift.\n\n## Adversarial review (code-review 1F)\n\n**Mode:** Pre-merge high-risk (untrusted drop-control state machine).\n\n**Scope:** `coordinated_drop_mark_ready`,\n`coordinated_drop_apply_commit`,\n`coordinated_drop_accept_report_from`, `coordinated_drop_fail_closed`,\nand the drive commit/Ready\npaths.\n\n**Questions:**\n1. Can a peer-controlled artifact force a cut below `held_at` to be\napplied? No; both gates reject\nbefore any freeze/membership mutation, and a late Inventory above the\nlock is not admitted.\n2. Can a hostile late report or commit DoS a healthy session? A late\nInventory is discarded\n(`Ok`, no relay); a commit is validated against the active\noperation/cut/digest/quorum before\n   the hold gate.\n3. Does the refusal fence the healthy majority? Fixed on `516362fc`: a\nhold-gate refusal is\nparticipant-local and does not broadcast an authoritative `DropAbort`;\nthe majority can still\n   commit, and the refusing member stays fail-closed.\n\n**Findings resolved:** the authoritative-abort liveness race (Major,\nfixed with the local-refusal\npath and a no-abort assertion), stale commit/Ready doc contradictions\n(Minor, fixed), and the\n`apply_commit`/`accept_report_from` manifest mapping gap (Minor, moved\nto `coordinated-barrier`).\n\n**Exit criteria:** no Critical/High finding remains; the behaviour\nchange has a red-first regression\nplus the cap characterization; the fresh-context review reproduced the\nred tests and found no\napply path below `held_at`.\n\n## Risks and rollback\n\n- **Risk:** a participant whose admitted hold exceeds the certified cut\nleaves `Running`\n(fail-closed) instead of continuing on a rewritten history. This is the\nintended CP posture; the\n  recovery boundary is a fresh session.\n- **Risk:** a late inventory above the locked cut is discarded, so that\nreporter cannot contribute\nto this certificate. The surviving strict majority still completes the\nremoval.\n- **Rollback:** revert the squashed merge commit on `main`; no wire or\nstate-format change, so peers on\n  the reverted build interoperate with peers on this build.\n\n## Review-round fixes\n\n- `57b6a3e0`: commit hold gate moved after active-certificate\nvalidation; added the\n  confirmation-cap test.\n- `516362fc`: hold-gate refusal stays participant-local (no\nauthoritative abort), docs accurately\ndistinguish local refusal from an authoritative fence, and the manifest\nmaps the commit/report\n  gates to `coordinated-barrier`.\n- `8b3fd0a9`: the confirmation-cap test advances every slot receipt to\n20, so the clamp is\n  exercised across the whole fold rather than one slot.\n- `e933b697`: the commit hold refusal is classified from the rejected\ncommit cut, independent of\nthe local locked cut; `apply_commit` is unreachable with `active.cut ==\nNone` from the drive path,\n  so this is defense in depth.\n\n## Related Issues\n\nCloses #542 (criteria 1, 2, 4; criterion 3 re-scoped by maintainer\ncomment to #770)\nFollow-up: #770 (N=5 one-way-loss end-to-end fixture)\nFollow-up: #769 (devcontainer Kani pin drift)\nRelates to #746",
+          "timestamp": "2026-12-03T18:31:15Z",
+          "tree_id": "31ff17fabd4db71e17a92952c0e93e42d99fcf25",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/532e9d18fdec8d4a0ed1ffc19660c2de53c9595e"
+        },
+        "date": 1796323430128,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 60484,
+            "range": "± 464",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 31861,
+            "range": "± 460",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1668,
+            "range": "± 124",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1556,
+            "range": "± 113",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2985,
+            "range": "± 184",
             "unit": "ns/iter"
           }
         ]
