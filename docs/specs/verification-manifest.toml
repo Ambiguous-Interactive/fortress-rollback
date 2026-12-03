@@ -22,8 +22,8 @@
 # Cargo target name is not part of the ID, so an integration target root under
 # `tests/` has no module prefix and its tests are named bare. The indexed
 # Cargo target roots (the root package's library, binaries, integration tests,
-# and test-enabled examples/benches, and each workspace member's equivalents)
-# are walked through their `mod` declarations, including inline modules and
+# examples, and benches, and each workspace member's equivalents) are walked
+# through their `mod` declarations, including inline modules and
 # `#[path]`: a `#[path]`-loaded file resolves its children from its parent
 # directory, and `#[path]` on an inline module sets that module's child
 # directory. A statically false `cfg` (including `cfg(not(test))`) skips such a
