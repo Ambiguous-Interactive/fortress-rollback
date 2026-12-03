@@ -809,8 +809,8 @@ def collect_changed_files(repo_root: Path) -> set[str]:
     return normalize_paths(changed)
 
 
-def collect_full_selection_files(repo_root: Path) -> set[str]:
-    """Collect the files that select checks under `--all`.
+def collect_full_selection_files(repo_root: Path) -> tuple[set[str], str | None]:
+    """Collect the files that select checks under `--all`, plus a skip reason.
 
     `--all` deliberately passes no extant files to whole-tree tools, but the
     working-tree diff cannot see a pin rotation that is already committed. The
@@ -818,14 +818,22 @@ def collect_full_selection_files(repo_root: Path) -> set[str]:
     reconciliation selected for a branch-local rotation (issue #729) without
     making an unrelated handoff red on upstream drift (issue #665).
 
-    Raises RuntimeError when the branch diff cannot be computed; the caller
-    decides whether to announce the fallback.
+    A branch-diff failure must not discard the already-computed working-tree
+    selection: an uncommitted pin rotation is still a rotation (issue #776).
+    Returns ``(selection, None)`` on success, or ``(selection, reason)`` when a
+    part of the selection is unavailable.
     """
-    changed = collect_changed_files(repo_root)
-    branch = git_output_lines(
-        repo_root, ["diff", "--name-only", f"{BRANCH_SELECTION_BASE}...HEAD"]
-    )
-    return normalize_paths(changed | branch)
+    try:
+        changed = collect_changed_files(repo_root)
+    except RuntimeError as exc:
+        return set(), f"working tree and branch diff unavailable: {exc}"
+    try:
+        branch = git_output_lines(
+            repo_root, ["diff", "--name-only", f"{BRANCH_SELECTION_BASE}...HEAD"]
+        )
+    except RuntimeError as exc:
+        return normalize_paths(changed), f"branch diff unavailable: {exc}"
+    return normalize_paths(changed | branch), None
 
 
 def plan_checks(
@@ -2052,14 +2060,12 @@ def main(argv: list[str] | None = None) -> int:
         selection_files = changed_files
     elif args.all:
         changed_files = set()
-        try:
-            selection_files = collect_full_selection_files(repo_root)
-        except RuntimeError as exc:
-            selection_files = set()
+        selection_files, selection_note = collect_full_selection_files(repo_root)
+        if selection_note is not None:
             print(
-                "note: cannot select branch-local checks "
-                f"({exc}); skipping the network-bound tla-tools-digest "
-                "reconciliation. The PR gate will reconcile the pin.",
+                "note: --full selection is incomplete "
+                f"({selection_note}); a committed tla-tools-digest rotation may "
+                "be skipped. The PR gate will reconcile the pin.",
                 file=sys.stderr,
             )
     else:
@@ -2084,6 +2090,7 @@ def main(argv: list[str] | None = None) -> int:
                         "passed": True,
                         "checks": [],
                         "changed_files": [],
+                        "selection_files": [],
                         "pytest": None,
                     },
                     sort_keys=True,
@@ -2120,6 +2127,7 @@ def main(argv: list[str] | None = None) -> int:
                         "passed": True,
                         "checks": [],
                         "changed_files": sorted(changed_files),
+                        "selection_files": sorted(selection_files),
                         "pytest": None,
                     },
                     sort_keys=True,
@@ -2161,6 +2169,7 @@ def main(argv: list[str] | None = None) -> int:
                 {
                     "passed": exit_code == 0,
                     "changed_files": sorted(changed_files),
+                    "selection_files": sorted(selection_files),
                     "checks": [asdict(result) for result in results],
                     "pytest": pytest_payload,
                 },
