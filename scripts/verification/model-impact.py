@@ -1252,14 +1252,16 @@ def _package_target_roots(package_root: Path) -> tuple[Path, ...]:
                 continue
             relative = entry.get("path")
             if isinstance(relative, str) and relative:
-                candidate = package_root / relative
+                candidates = [package_root / relative]
             else:
                 target_name = entry.get("name")
                 if not isinstance(target_name, str) or not target_name:
                     continue
-                candidate = package_root / directory / f"{target_name}.rs"
-            if candidate.is_file():
-                targets.append(candidate)
+                candidates = [
+                    package_root / directory / f"{target_name}.rs",
+                    package_root / directory / target_name / "main.rs",
+                ]
+            targets.extend(path for path in candidates if path.is_file())
 
     disabled = {
         path.resolve()

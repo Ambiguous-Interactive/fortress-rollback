@@ -1523,6 +1523,21 @@ def test_default_example_is_not_indexed(tmp_path: Path) -> None:
     assert "example_test" not in index
 
 
+def test_pathless_example_infers_nested_main(tmp_path: Path) -> None:
+    # Cargo infers examples/<name>/main.rs for a pathless [[example]].
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\n\n'
+        '[[example]]\nname = "demo"\ntest = true\n',
+        encoding="utf-8",
+    )
+    demo = repo / "examples" / "demo" / "main.rs"
+    demo.parent.mkdir(parents=True)
+    demo.write_text("fn main() {}\n\n#[test]\nfn example_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("example_test") == (demo,)
+
+
 def test_multiline_attribute_with_braces_is_indexed(tmp_path: Path) -> None:
     repo = build_repo(tmp_path)
     helpers = repo / "src" / "helpers.rs"
