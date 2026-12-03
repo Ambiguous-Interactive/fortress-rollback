@@ -212,6 +212,26 @@ the PR, run
 `python3 scripts/ci/session-budget.py claim-pr --id <session_id from check --json> --number <PR>`
 so the lease records it.
 
+### Enqueue, never `gh pr merge`
+
+`main` uses a merge queue. `gh pr merge <n> --squash --delete-branch` (and every other strategy
+flag) prints `The merge strategy for main is set by the merge queue`, then **closes the pull
+request unmerged** and can delete its head branch (gh 2.46; issue #614). Enqueue instead:
+
+```bash
+scripts/ci/merge-pr.sh <pr-number>
+```
+
+The helper reads the PR, refuses a draft, non-`CLEAN`, or closed PR, enqueues through the GraphQL
+`enqueuePullRequest` mutation (pinned to the reviewed head with `expectedHeadOid`) without a
+strategy or branch deletion, and exits `0` only after `state` is `MERGED` with a non-null
+`mergedAt`. Exit `1` means it refused the head (draft, non-`CLEAN`, or closed PR), the queue entry
+became `UNMERGEABLE` or left the queue without merging, or an API/auth/network call failed; read
+the stderr line. Exit `2` means it did not merge before the timeout (normally it is still
+queued), so keep the branch and poll again. Never use `gh pr merge` or `--delete-branch` on this
+repository; delete a branch only after `mergedAt` is non-null. See #653 for the same gh version
+corrupting `gh pr edit`; patch PR bodies through the REST API and re-read the result.
+
 Review and CI budget:
 
 - At most two review rounds and two CI rounds.
