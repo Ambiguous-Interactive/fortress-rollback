@@ -135,9 +135,10 @@ Membership is **CP** by design:
 - **Confirmed-history hold**: a participant that already exposed a confirmed frame
   above the locked cut does not rewind it. The Ready and commit gates reject
   `cut < held_at`, and a late inventory report above an already-locked cut is
-  discarded as a peer artifact. The surviving strict majority can still complete the
-  removal, so the cost is that participant's availability, never a silent rewrite of
-  confirmed history.
+  discarded as a peer artifact. A hold-gate refusal is participant-local: it fails
+  closed without relaying an abort, so the surviving strict majority can still
+  complete the removal while the refusing member stays fail-closed. The cost is
+  that member's availability, never a silent rewrite of confirmed history.
 - **Partition tolerance**: the network may drop, duplicate, reorder, or delay any
   message. The protocol never assumes a bound to preserve safety; it only uses time to
   decide when to stop waiting.

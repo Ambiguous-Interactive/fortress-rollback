@@ -4831,6 +4831,20 @@ impl<T: Config> P2PSession<T> {
             && now.saturating_duration_since(active.started_at) >= COORDINATED_DROP_FALLBACK_GRACE
     }
 
+    /// Whether the locally locked cut is below this participant's admitted hold.
+    ///
+    /// This is the one refusal that must stay participant-local: the
+    /// certificate is unsafe for this endpoint, but the surviving strict
+    /// majority may still apply it safely. A hold-gate refusal therefore fails
+    /// closed without relaying an authoritative abort that would fence the
+    /// healthy majority (issue #542).
+    fn coordinated_drop_local_hold_violation(&self) -> bool {
+        self.coordinated_drop
+            .active
+            .as_ref()
+            .is_some_and(|active| active.cut.is_some_and(|cut| cut < active.held_at))
+    }
+
     fn coordinated_drop_mark_ready(&mut self) -> Result<(), DropAbortReason> {
         let (operation, participant, targets, cut, held_at) = {
             let active = self
@@ -5632,7 +5646,8 @@ impl<T: Config> P2PSession<T> {
         });
         if should_ready {
             if let Err(reason) = self.coordinated_drop_mark_ready() {
-                self.coordinated_drop_fail_closed(reason, true);
+                let relay = !self.coordinated_drop_local_hold_violation();
+                self.coordinated_drop_fail_closed(reason, relay);
                 return;
             }
         }
@@ -5686,7 +5701,8 @@ impl<T: Config> P2PSession<T> {
                 return;
             }
             if let Err(reason) = self.coordinated_drop_apply_commit(commit) {
-                self.coordinated_drop_fail_closed(reason, true);
+                let relay = !self.coordinated_drop_local_hold_violation();
+                self.coordinated_drop_fail_closed(reason, relay);
             }
         }
     }
@@ -29198,7 +29214,13 @@ mod tests {
         // The drive path turns the same refusal into the documented
         // fail-closed outcome: the session stops confirming and applies no
         // certificate, so it never rewrites the confirmed history it held.
+        let abort_sends_before = drop_abort_sends(&session);
         session.drive_coordinated_drop();
+        assert_eq!(
+            drop_abort_sends(&session),
+            abort_sends_before,
+            "a hold-gate refusal is participant-local and must not relay an authoritative abort"
+        );
         assert_eq!(session.current_state(), SessionState::Synchronizing);
         assert_eq!(
             session.halt_confirmed_ceiling,

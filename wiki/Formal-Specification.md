@@ -793,11 +793,17 @@ confirmed high-water it captured when it admitted the prepare. A late inventory
 report whose exposed high-water exceeds an already-locked cut is discarded as a
 peer-scoped artifact instead of being admitted to the transcript. The affected
 participant therefore stays fail-closed rather than rewinding history it already
-reported as final, while the surviving strict majority can still complete the
-removal. The availability cost is deliberate and tested by
+reported as final. A hold-gate refusal is participant-local: it does not relay an
+authoritative abort, so the surviving strict majority can still complete the
+removal while the refusing member stays fail-closed. The availability cost is
+deliberate and tested at the admission rule by
 `ready_rejects_a_cut_below_the_admitted_hold`,
+`active_attempt_caps_confirmation_at_the_admitted_hold`,
 `commit_rejects_a_cut_below_the_admitted_hold`, and
-`late_inventory_above_the_locked_cut_is_rejected`.
+`late_inventory_above_the_locked_cut_is_rejected`. The end-to-end N=5
+one-way-loss fixture, including replay and spectator assertions, is tracked in
+issue #770; these unit tests pin the admission rule, not the full availability
+outcome.
 
 `specs/tla/CoordinatorFailover.tla` models the bounded coordinator-failover
 transition for that barrier. With the deterministic coordinator partitioned
