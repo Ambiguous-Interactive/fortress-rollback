@@ -132,6 +132,12 @@ Membership is **CP** by design:
   without a reachable authority, or a majority that cannot assemble the required
   reports and backfill does not certify. The grace never authorizes any other
   participant.
+- **Confirmed-history hold**: a participant that already exposed a confirmed frame
+  above the locked cut does not rewind it. The Ready and commit gates reject
+  `cut < held_at`, and a late inventory report above an already-locked cut is
+  discarded as a peer artifact. The surviving strict majority can still complete the
+  removal, so the cost is that participant's availability, never a silent rewrite of
+  confirmed history.
 - **Partition tolerance**: the network may drop, duplicate, reorder, or delay any
   message. The protocol never assumes a bound to preserve safety; it only uses time to
   decide when to stop waiting.

@@ -3473,6 +3473,24 @@ impl<T: Config> P2PSession<T> {
                         );
                         return Ok(());
                     }
+                    if let Some(cut) = active.cut {
+                        // A participant that admitted the prepare after the
+                        // coordinator locked the cut can expose a confirmed
+                        // high-water above it. Admitting that inventory would
+                        // certify a cut that rewinds the participant's own
+                        // confirmed history; the report is peer-scoped, so
+                        // discard it instead of halting a healthy session
+                        // (issue #542). The participant itself refuses the
+                        // matching Ready/Commit in `mark_ready`/`apply_commit`
+                        // and stays fail-closed.
+                        if report.exposed_confirmed > cut {
+                            Self::coordinated_drop_discard_artifact(
+                                "report",
+                                DropAbortReason::ConflictingHistory,
+                            );
+                            return Ok(());
+                        }
+                    }
                     if let Some(existing) = active.reports.get(&report.participant) {
                         if existing != &report {
                             Self::coordinated_drop_discard_artifact(
@@ -4814,7 +4832,7 @@ impl<T: Config> P2PSession<T> {
     }
 
     fn coordinated_drop_mark_ready(&mut self) -> Result<(), DropAbortReason> {
-        let (operation, participant, targets, cut) = {
+        let (operation, participant, targets, cut, held_at) = {
             let active = self
                 .coordinated_drop
                 .active
@@ -4825,8 +4843,17 @@ impl<T: Config> P2PSession<T> {
                 active.local_participant,
                 active.targets.clone(),
                 active.cut.ok_or(DropAbortReason::MissingHistory)?,
+                active.held_at,
             )
         };
+        // The cut may have been chosen before this participant admitted the
+        // prepare (a delayed prepare or a healed link). Rewinding below the
+        // confirmed high-water captured at admission would rewrite history this
+        // endpoint already reported as final, so refuse to become a Ready
+        // witness for that certificate (issue #542).
+        if cut < held_at {
+            return Err(DropAbortReason::ConflictingHistory);
+        }
         let digest = self.coordinated_drop_cut_digest(&targets, cut)?;
         let report = DropReport {
             operation,
@@ -4871,6 +4898,13 @@ impl<T: Config> P2PSession<T> {
                 .as_ref()
                 .ok_or(DropAbortReason::ParticipantLost)?;
             if active.participants.is_empty() {
+                return Err(DropAbortReason::ConflictingHistory);
+            }
+            // Applying this certificate would rewind confirmed history this
+            // endpoint already exposed before admitting the prepare. A
+            // participant that cannot apply the cut safely stays fail-closed
+            // instead of rewriting its confirmed stream (issue #542).
+            if commit.cut < active.held_at {
                 return Err(DropAbortReason::ConflictingHistory);
             }
             if active.operation != commit.operation
@@ -26213,6 +26247,84 @@ mod tests {
     }
 
     #[test]
+    fn late_inventory_above_the_locked_cut_is_rejected() {
+        let mut session = five_player_majority_session(PlayerHandle::new(1));
+        let targets = vec![DropTarget {
+            handle: 3,
+            generation: 0,
+        }];
+        let operation = DropOperationId {
+            coordinator: 0,
+            coordinator_generation: 0,
+            sequence: 1,
+            target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(&targets),
+            participant_set_digest: 0,
+            terminal_epoch: 0,
+        };
+        seed_inventory_attempt(&mut session, operation, &targets);
+        if let Some(active) = session.coordinated_drop.active.as_mut() {
+            active.cut = Some(Frame::new(5));
+            active.phase = CoordinatedDropPhase::Backfill;
+        }
+        let report = |participant: u16, exposed_confirmed: i32| DropReport {
+            operation,
+            participant,
+            stage: DropReportStage::Inventory,
+            exposed_confirmed: Frame::new(exposed_confirmed),
+            cut: Frame::NULL,
+            cut_digest: 0,
+            receipts: vec![DropReceipt {
+                target: 3,
+                available_from: Frame::new(0),
+                contiguous_through: Frame::new(exposed_confirmed),
+            }],
+        };
+        let before = sent_message_count(&session, crate::metrics::MessageKind::DropReport);
+
+        // A participant that admitted the prepare late can expose a confirmed
+        // high-water above the already-locked cut. Admitting that report would
+        // let the cut rewind that participant's confirmed history, so it is a
+        // peer artifact: discard it without failing the healthy session closed.
+        assert_eq!(
+            session.coordinated_drop_accept_report_from(report(2, 6), Some(2)),
+            Ok(())
+        );
+        assert!(
+            !session
+                .coordinated_drop
+                .active
+                .as_ref()
+                .expect("attempt stays active")
+                .reports
+                .contains_key(&2),
+            "a late inventory above the locked cut must not be admitted"
+        );
+        assert_eq!(
+            sent_message_count(&session, crate::metrics::MessageKind::DropReport),
+            before,
+            "a discarded late inventory must not be relayed"
+        );
+        assert!(session.halt_confirmed_ceiling.is_none());
+        assert_eq!(session.current_state(), SessionState::Running);
+
+        // Positive control: a report at the locked cut is still admitted.
+        assert_eq!(
+            session.coordinated_drop_accept_report_from(report(2, 5), Some(2)),
+            Ok(())
+        );
+        assert!(
+            session
+                .coordinated_drop
+                .active
+                .as_ref()
+                .expect("attempt stays active")
+                .reports
+                .contains_key(&2),
+            "a report at the locked cut is not a confirmed-history regression"
+        );
+    }
+
+    #[test]
     fn coordinated_drop_send_prepare_targets_only_running_participants() {
         let session = five_player_majority_session(PlayerHandle::new(0));
         let targets = vec![DropTarget {
@@ -29050,6 +29162,140 @@ mod tests {
         assert!(
             !active.ready.is_counted(1),
             "the conflicting provisional digest must not count"
+        );
+    }
+
+    #[test]
+    fn ready_rejects_a_cut_below_the_admitted_hold() {
+        let mut session = five_player_majority_session(PlayerHandle::new(0));
+        let (_operation, cut) = staged_post_inventory_backfill_attempt(&mut session);
+        let missing: Vec<_> = (3..=5_u8)
+            .map(|value| PlayerInput::new(Frame::new(i32::from(value)), value))
+            .collect();
+        session
+            .sync_layer
+            .install_missing_backfill(PlayerHandle::new(3), &missing)
+            .expect("local history becomes complete");
+        // The coordinator locked a cut below the confirmed high-water this
+        // participant admitted the prepare with. Emitting Ready would rewind
+        // confirmed history, so the attempt must fail closed instead.
+        if let Some(active) = session.coordinated_drop.active.as_mut() {
+            active.held_at = Frame::new(cut.as_i32() + 1);
+        }
+
+        assert_eq!(
+            session.coordinated_drop_mark_ready(),
+            Err(DropAbortReason::ConflictingHistory)
+        );
+        assert_eq!(
+            session.coordinated_drop.active.as_ref().map(|a| a.phase),
+            Some(CoordinatedDropPhase::Backfill),
+            "the rejected Ready must not advance the attempt"
+        );
+        assert_eq!(session.current_state(), SessionState::Running);
+
+        // The drive path turns the same refusal into the documented
+        // fail-closed outcome: the session stops confirming and applies no
+        // certificate, so it never rewrites the confirmed history it held.
+        session.drive_coordinated_drop();
+        assert_eq!(session.current_state(), SessionState::Synchronizing);
+        assert_eq!(
+            session.halt_confirmed_ceiling,
+            Some(Frame::new(cut.as_i32() + 1)),
+            "confirmation is capped at the admitted hold"
+        );
+        assert!(session.coordinated_drop.active.is_none());
+        assert!(
+            !session.events().any(|event| matches!(
+                event,
+                FortressEvent::PeerDropped { .. } | FortressEvent::Disconnected { .. }
+            )),
+            "a participant that cannot apply the cut emits no removal event"
+        );
+    }
+
+    #[test]
+    fn commit_rejects_a_cut_below_the_admitted_hold() {
+        let mut session = five_player_majority_session(PlayerHandle::new(1));
+        // Retain a complete target history at the certified cut so the only
+        // reason the commit can fail is the admitted hold.
+        for frame_index in 0..=1 {
+            let frame = Frame::new(frame_index);
+            for handle in 0..5 {
+                session
+                    .sync_layer
+                    .add_remote_input(PlayerHandle::new(handle), PlayerInput::new(frame, 7_u8));
+            }
+            if frame_index == 0 {
+                session.sync_layer.advance_frame();
+            }
+        }
+        let targets = vec![DropTarget {
+            handle: 3,
+            generation: 0,
+        }];
+        let operation = DropOperationId {
+            coordinator: 0,
+            coordinator_generation: 0,
+            sequence: 1,
+            target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(&targets),
+            participant_set_digest: 0,
+            terminal_epoch: 0,
+        };
+        let cut = Frame::new(0);
+        let commit = DropCommit {
+            operation,
+            cut,
+            cut_digest: 0,
+        };
+        let now = session.coordinated_drop_now();
+        let ready = ReadyTranscripts::from_parts(
+            Some((cut, 0)),
+            [(0, cut, 0), (1, cut, 0), (2, cut, 0)],
+            [],
+            [0_u16, 1, 2],
+        );
+        session.coordinated_drop.active = Some(CoordinatedDropAttempt {
+            operation,
+            target_addr: test_addr(9403),
+            targets,
+            participants: vec![0, 1, 2, 4],
+            quorum: 3,
+            local_participant: 1,
+            // The local participant already exposed frame 1 as confirmed; the
+            // certificate's cut at frame 0 would rewrite it.
+            held_at: Frame::new(1),
+            phase: CoordinatedDropPhase::Ready,
+            reports: BTreeMap::new(),
+            ready,
+            committed_acks: std::collections::BTreeSet::new(),
+            cut: Some(cut),
+            pending_commit: Some(commit),
+            backfill_chunks: BTreeMap::new(),
+            relayed_backfill: BTreeMap::new(),
+            next_backfill_chunk: 0,
+            expected_backfill_chunks: None,
+            expected_backfill_start: None,
+            backfill_grid_source: None,
+            backfill_donor: None,
+            donor_announcements: BTreeMap::new(),
+            acting_coordinator: None,
+            coordinator_heard_at: None,
+            started_at: now,
+            last_broadcast_at: now,
+        });
+
+        assert_eq!(
+            session.coordinated_drop_apply_commit(commit),
+            Err(DropAbortReason::ConflictingHistory)
+        );
+        assert!(
+            !session.local_connect_status[3].disconnected,
+            "a rejected commit must not freeze or drop the target"
+        );
+        assert_eq!(
+            session.coordinated_drop.active.as_ref().map(|a| a.phase),
+            Some(CoordinatedDropPhase::Ready)
         );
     }
 

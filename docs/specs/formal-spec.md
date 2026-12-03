@@ -787,6 +787,18 @@ For every survivor `p`, committed cut `C`, and frame `f` already exposed by
 committed(p, C) ∧ f ≤ exposed_high_water(p) → reported_input(p, f) = input(f)
 ```
 
+The Ready and commit gates enforce the invariant at the participant: a survivor
+refuses to emit Ready or apply a commit when the certified cut is below the
+confirmed high-water it captured when it admitted the prepare. A late inventory
+report whose exposed high-water exceeds an already-locked cut is discarded as a
+peer-scoped artifact instead of being admitted to the transcript. The affected
+participant therefore stays fail-closed rather than rewinding history it already
+reported as final, while the surviving strict majority can still complete the
+removal. The availability cost is deliberate and tested by
+`ready_rejects_a_cut_below_the_admitted_hold`,
+`commit_rejects_a_cut_below_the_admitted_hold`, and
+`late_inventory_above_the_locked_cut_is_rejected`.
+
 `specs/tla/CoordinatorFailover.tla` models the bounded coordinator-failover
 transition for that barrier. With the deterministic coordinator partitioned
 away, the configuration proves the fixed fallback candidate's quorum
