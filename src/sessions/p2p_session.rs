@@ -29396,6 +29396,148 @@ mod tests {
         );
     }
 
+    /// Builds an active Ready attempt whose local participant is the effective
+    /// coordinator and returns the pending commit the drive path will apply.
+    ///
+    /// The participant order puts the local handle first so `drive_coordinated_drop`
+    /// reaches the commit path; `target_generation` lets a test force a
+    /// non-hold `apply_commit` failure (the session's local generation is 0, so
+    /// generations 0 and 1 are acceptable and 2 is not).
+    fn ready_commit_attempt_for_relay_tests(
+        session: &mut P2PSession<TestConfig>,
+        cut: Frame,
+        held_at: Frame,
+        target_generation: u16,
+    ) -> DropCommit {
+        let targets = vec![DropTarget {
+            handle: 3,
+            generation: target_generation,
+        }];
+        let operation = DropOperationId {
+            coordinator: 1,
+            coordinator_generation: 0,
+            sequence: 1,
+            target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(&targets),
+            participant_set_digest: 0,
+            terminal_epoch: 0,
+        };
+        let commit = DropCommit {
+            operation,
+            cut,
+            cut_digest: 0,
+        };
+        let now = session.coordinated_drop_now();
+        session.coordinated_drop.active = Some(CoordinatedDropAttempt {
+            operation,
+            target_addr: test_addr(9403),
+            targets,
+            participants: vec![1, 0, 2, 4],
+            quorum: 3,
+            local_participant: 1,
+            held_at,
+            phase: CoordinatedDropPhase::Ready,
+            reports: BTreeMap::new(),
+            ready: ReadyTranscripts::from_parts(
+                Some((cut, 0)),
+                [(1, cut, 0), (0, cut, 0), (2, cut, 0), (4, cut, 0)],
+                [],
+                [1_u16, 0, 2, 4],
+            ),
+            committed_acks: std::collections::BTreeSet::new(),
+            cut: Some(cut),
+            pending_commit: Some(commit),
+            backfill_chunks: BTreeMap::new(),
+            relayed_backfill: BTreeMap::new(),
+            next_backfill_chunk: 0,
+            expected_backfill_chunks: None,
+            expected_backfill_start: None,
+            backfill_grid_source: None,
+            backfill_donor: None,
+            donor_announcements: BTreeMap::new(),
+            acting_coordinator: None,
+            coordinator_heard_at: None,
+            started_at: now,
+            last_broadcast_at: now,
+        });
+        commit
+    }
+
+    #[test]
+    fn hold_guards_are_strict_about_the_admitted_boundary() {
+        let mut session = five_player_majority_session(PlayerHandle::new(1));
+        let commit =
+            ready_commit_attempt_for_relay_tests(&mut session, Frame::new(5), Frame::new(5), 0);
+
+        // Equality with the admitted hold is safe; only a strictly lower cut
+        // rewinds confirmed history.
+        assert!(!session.coordinated_drop_local_hold_violation());
+        assert!(!session.coordinated_drop_commit_below_held_at(&commit));
+
+        let below = DropCommit {
+            cut: Frame::new(4),
+            ..commit
+        };
+        assert!(session.coordinated_drop_commit_below_held_at(&below));
+        if let Some(active) = session.coordinated_drop.active.as_mut() {
+            active.cut = Some(Frame::new(4));
+        }
+        assert!(session.coordinated_drop_local_hold_violation());
+
+        if let Some(active) = session.coordinated_drop.active.as_mut() {
+            active.cut = Some(Frame::new(6));
+        }
+        assert!(!session.coordinated_drop_local_hold_violation());
+
+        if let Some(active) = session.coordinated_drop.active.as_mut() {
+            active.cut = None;
+        }
+        assert!(!session.coordinated_drop_local_hold_violation());
+
+        let above = DropCommit {
+            cut: Frame::new(6),
+            ..commit
+        };
+        assert!(!session.coordinated_drop_commit_below_held_at(&above));
+    }
+
+    #[test]
+    fn below_hold_commit_failure_stays_participant_local() {
+        let mut session = five_player_majority_session(PlayerHandle::new(1));
+        let _commit =
+            ready_commit_attempt_for_relay_tests(&mut session, Frame::new(0), Frame::new(1), 0);
+        let abort_sends_before = drop_abort_sends(&session);
+
+        session.drive_coordinated_drop();
+
+        assert_eq!(
+            drop_abort_sends(&session),
+            abort_sends_before,
+            "a commit refused for the admitted hold must not relay an authoritative abort"
+        );
+        assert_eq!(session.current_state(), SessionState::Synchronizing);
+        assert_eq!(session.halt_confirmed_ceiling, Some(Frame::new(1)));
+        assert!(session.coordinated_drop.active.is_none());
+    }
+
+    #[test]
+    fn non_hold_commit_failure_relays_an_authoritative_abort() {
+        let mut session = five_player_majority_session(PlayerHandle::new(1));
+        // Local generation 0 accepts target generations 0 and 1; 2 forces the
+        // commit to fail for the generation rather than the admitted hold.
+        let _commit =
+            ready_commit_attempt_for_relay_tests(&mut session, Frame::new(1), Frame::new(1), 2);
+        let abort_sends_before = drop_abort_sends(&session);
+
+        session.drive_coordinated_drop();
+
+        assert!(
+            drop_abort_sends(&session) > abort_sends_before,
+            "a non-hold commit failure must relay an authoritative abort"
+        );
+        assert_eq!(session.current_state(), SessionState::Synchronizing);
+        assert!(session.coordinated_drop.active.is_none());
+    }
+
     #[test]
     fn ready_conflicts_are_authority_scoped() {
         let mut session = five_player_majority_session(PlayerHandle::new(2));
