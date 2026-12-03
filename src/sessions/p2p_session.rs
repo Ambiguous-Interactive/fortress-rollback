@@ -4900,13 +4900,6 @@ impl<T: Config> P2PSession<T> {
             if active.participants.is_empty() {
                 return Err(DropAbortReason::ConflictingHistory);
             }
-            // Applying this certificate would rewind confirmed history this
-            // endpoint already exposed before admitting the prepare. A
-            // participant that cannot apply the cut safely stays fail-closed
-            // instead of rewriting its confirmed stream (issue #542).
-            if commit.cut < active.held_at {
-                return Err(DropAbortReason::ConflictingHistory);
-            }
             if active.operation != commit.operation
                 || active.cut != Some(commit.cut)
                 || active.ready.digest() != Some(commit.cut_digest)
@@ -4914,6 +4907,14 @@ impl<T: Config> P2PSession<T> {
                 || active.ready.count() < active.quorum
                 || active.phase != CoordinatedDropPhase::Ready
             {
+                return Err(DropAbortReason::ConflictingHistory);
+            }
+            // The commit is for this exact attempt and cut. Applying it would
+            // rewind confirmed history this endpoint already exposed before
+            // admitting the prepare. A participant that cannot apply the cut
+            // safely stays fail-closed instead of rewriting its confirmed
+            // stream (issue #542).
+            if commit.cut < active.held_at {
                 return Err(DropAbortReason::ConflictingHistory);
             }
             (
@@ -29212,6 +29213,53 @@ mod tests {
             )),
             "a participant that cannot apply the cut emits no removal event"
         );
+    }
+
+    #[test]
+    fn active_attempt_caps_confirmation_at_the_admitted_hold() {
+        let mut session = five_player_majority_session(PlayerHandle::new(0));
+        let targets = vec![DropTarget {
+            handle: 3,
+            generation: 0,
+        }];
+        let operation = DropOperationId {
+            coordinator: 0,
+            coordinator_generation: 0,
+            sequence: 1,
+            target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(&targets),
+            participant_set_digest: 0,
+            terminal_epoch: 0,
+        };
+        seed_inventory_attempt(&mut session, operation, &targets);
+        if let Some(active) = session.coordinated_drop.active.as_mut() {
+            active.held_at = Frame::new(2);
+        }
+        for status in session.local_connect_status.iter_mut().take(5) {
+            status.last_frame = Frame::new(10);
+        }
+        for endpoint in session.player_reg.remotes.values_mut() {
+            for handle in 0..5 {
+                endpoint.set_peer_connect_status_for_tests(
+                    PlayerHandle::new(handle),
+                    ConnectionStatus {
+                        disconnected: false,
+                        last_frame: Frame::new(10),
+                        epoch: 0,
+                    },
+                );
+            }
+        }
+
+        assert_eq!(
+            session.confirmed_frame(),
+            Frame::new(2),
+            "an active attempt caps confirmation at its admitted hold"
+        );
+        // A peer receipt advancing after admission cannot move the cap: the
+        // high-water is captured at admission and the fold is clamped to it
+        // while the attempt is active.
+        session.local_connect_status[2].last_frame = Frame::new(20);
+        assert_eq!(session.confirmed_frame(), Frame::new(2));
     }
 
     #[test]
