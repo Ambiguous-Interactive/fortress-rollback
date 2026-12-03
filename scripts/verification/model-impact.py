@@ -1194,9 +1194,9 @@ def _package_target_roots(package_root: Path) -> tuple[Path, ...]:
     Each root starts a fresh crate, so its module path is empty. Cargo's
     automatic test/binary discovery is honored (``autotests``/``autobins``),
     and explicit ``[lib]``, ``[[bin]]``, and ``[[test]]`` paths are included even
-    when they live outside the default layout. Automatic and explicit examples
-    and benches are indexed unless their manifest entry disables the libtest
-    harness.
+    when they live outside the default layout. Examples and benches are indexed
+    only when their manifest entry sets ``test = true`` and does not disable the
+    libtest harness; Cargo's default example/bench targets are not test targets.
     """
     manifest = _manifest_table(package_root)
     package = manifest.get("package")
@@ -1241,23 +1241,14 @@ def _package_target_roots(package_root: Path) -> tuple[Path, ...]:
                 path for path in sorted(package_root.glob(pattern)) if path.is_file()
             )
     targets.extend(_declared_target_paths(package_root, "test"))
-    aux_disabled: set[Path] = set()
-    for table, directory, auto_key in (
-        ("example", "examples", "autoexamples"),
-        ("bench", "benches", "autobenches"),
-    ):
-        if package.get(auto_key) is not False:
-            for pattern in ("*.rs", "*/main.rs"):
-                targets.extend(
-                    path
-                    for path in sorted(package_root.glob(f"{directory}/{pattern}"))
-                    if path.is_file()
-                )
+    for table, directory in (("example", "examples"), ("bench", "benches")):
         entries = manifest.get(table)
         if not isinstance(entries, list):
             continue
         for entry in entries:
-            if not isinstance(entry, dict):
+            if not isinstance(entry, dict) or entry.get("test") is not True:
+                continue
+            if entry.get("harness") is False:
                 continue
             relative = entry.get("path")
             if isinstance(relative, str) and relative:
@@ -1267,9 +1258,7 @@ def _package_target_roots(package_root: Path) -> tuple[Path, ...]:
                 if not isinstance(target_name, str) or not target_name:
                     continue
                 candidate = package_root / directory / f"{target_name}.rs"
-            if entry.get("harness") is False:
-                aux_disabled.add(candidate.resolve())
-            elif candidate.is_file():
+            if candidate.is_file():
                 targets.append(candidate)
 
     disabled = {
@@ -1284,7 +1273,6 @@ def _package_target_roots(package_root: Path) -> tuple[Path, ...]:
             for active in _declared_target_paths(package_root, table)
         }
     }
-    disabled |= aux_disabled
     return tuple(
         path for path in dict.fromkeys(targets) if path.resolve() not in disabled
     )

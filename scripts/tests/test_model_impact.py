@@ -1512,14 +1512,15 @@ def test_build_script_only_package_does_not_fall_back(tmp_path: Path) -> None:
     assert "orphan::phantom" not in index
 
 
-def test_automatic_example_is_indexed(tmp_path: Path) -> None:
-    # Examples are automatic Cargo targets; nextest can report their tests.
+def test_default_example_is_not_indexed(tmp_path: Path) -> None:
+    # Cargo examples default to test = false; `cargo test`/nextest do not run
+    # their #[test] functions unless the target opts in.
     repo = build_repo(tmp_path)
     demo = repo / "examples" / "demo.rs"
     demo.parent.mkdir()
     demo.write_text("fn main() {}\n\n#[test]\nfn example_test() {}\n", encoding="utf-8")
     index = model_impact.test_index(repo)
-    assert index.get("example_test") == (demo,)
+    assert "example_test" not in index
 
 
 def test_multiline_attribute_with_braces_is_indexed(tmp_path: Path) -> None:
