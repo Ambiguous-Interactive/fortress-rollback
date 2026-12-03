@@ -141,12 +141,10 @@ def _resolve_target(
     target = _parse_repository_payload(
         _run_gh(["repo", "view", "--json", "nameWithOwner,url"])
     )
-    if explicit_hostname is not None and explicit_hostname != target.hostname:
-        raise EditError(
-            f"--hostname {explicit_hostname} does not match the resolved "
-            f"repository host {target.hostname}"
-        )
-    return target
+    return GitHubTarget(
+        repo=target.repo,
+        hostname=explicit_hostname or target.hostname,
+    )
 
 
 def _read_body(path: Path) -> str:

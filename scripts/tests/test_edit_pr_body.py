@@ -243,6 +243,18 @@ def test_enterprise_host_from_the_checkout_is_used_for_both_calls(
     assert _api_hosts(calls) == ["github.example.com", "github.example.com"]
 
 
+def test_explicit_hostname_overrides_the_resolved_host(tmp_path: Path) -> None:
+    result, calls = _run(
+        tmp_path,
+        scenario={"url": "https://github.example.com/example/fortress-rollback"},
+        cli=("--hostname", "github.com"),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert _api_hosts(calls) == ["github.com", "github.com"]
+    assert _patches_are_targeted(calls, "repos/example/fortress-rollback/pulls/653")
+
+
 def test_explicit_repo_and_hostname_are_used_without_resolution(
     tmp_path: Path,
 ) -> None:
