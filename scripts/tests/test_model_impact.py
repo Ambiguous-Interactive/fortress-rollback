@@ -239,6 +239,7 @@ def test_duplicate_test_name_across_files_fails(tmp_path: Path) -> None:
     # The same reported name can come from a library module and an integration
     # crate's inline module; the exact-name contract must see both files.
     repo = build_repo(tmp_path, _manifest(tests='["collide::same::shared_test"]'))
+    (repo / "src" / "lib.rs").write_text("mod collide;\n", encoding="utf-8")
     (repo / "src" / "collide.rs").write_text(
         "mod same {\n    #[test]\n    fn shared_test() {}\n}\n", encoding="utf-8"
     )
@@ -964,6 +965,26 @@ def test_macro_rules_template_is_not_indexed_as_a_test(tmp_path: Path) -> None:
     assert "macros::phantom" not in index
 
 
+def test_explicit_wrapper_for_a_name_literal_macro_is_indexed(tmp_path: Path) -> None:
+    # Replacing a data-driven test macro with an explicit `#[test]` wrapper
+    # makes the reported name visible to the exact-name index (issue #736).
+    repo = build_repo(
+        tmp_path, _manifest(tests='["config::test_sync_config_new_equals_default"]')
+    )
+    config = repo / "src" / "config.rs"
+    config.write_text(
+        "macro_rules! make_test {\n    ($name:ident) => {\n        #[test]\n"
+        "        fn $name() {}\n    };\n}\n\n"
+        "#[test]\nfn test_sync_config_new_equals_default() {}\n",
+        encoding="utf-8",
+    )
+    index = model_impact.test_index(repo)
+    assert "config::test_sync_config_new_equals_default" in index
+    assert "make_test::test_sync_config_new_equals_default" not in index
+    report = run_check(repo)
+    assert report.errors == [], report.errors
+
+
 @pytest.mark.parametrize("opening,closing", [("{", "}"), ("(", ")"), ("[", "]")])
 def test_macro_invocation_template_is_not_indexed_as_a_test(
     tmp_path: Path, opening: str, closing: str
@@ -1100,6 +1121,421 @@ def test_integration_module_paths_follow_mod_declarations(tmp_path: Path) -> Non
     assert model_impact._module_path(
         repo / "tests" / "demo" / "suite" / "cases.rs", repo
     ) == ("suite", "cases")
+
+
+def test_src_path_attribute_uses_the_declared_module_name(tmp_path: Path) -> None:
+    # `src/codec.rs` loads `wire_golden_v1.rs` as `released_wire_golden_v1`;
+    # the file stem is not the reported module name (issue #735).
+    repo = build_repo(tmp_path)
+    (repo / "src" / "lib.rs").write_text("mod codec;\n", encoding="utf-8")
+    (repo / "src" / "codec.rs").write_text(
+        '#[cfg(test)]\n#[path = "wire_golden_v1.rs"]\nmod released_wire_golden_v1;\n',
+        encoding="utf-8",
+    )
+    golden = repo / "src" / "wire_golden_v1.rs"
+    golden.write_text("#[test]\nfn golden_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("codec::released_wire_golden_v1::golden_test") == (golden,)
+    assert "wire_golden_v1::golden_test" not in index
+
+
+def test_src_cfg_disabled_module_is_not_indexed(tmp_path: Path) -> None:
+    # `#[cfg(not(test))]` modules are not compiled into the test binary, so a
+    # path-derived name must not satisfy a manifest entry (issue #744).
+    repo = build_repo(tmp_path)
+    (repo / "src" / "lib.rs").write_text(
+        "#[cfg(test)]\nmod included;\n#[cfg(not(test))]\nmod hidden;\n",
+        encoding="utf-8",
+    )
+    included = repo / "src" / "included.rs"
+    included.write_text("#[test]\nfn included_test() {}\n", encoding="utf-8")
+    hidden = repo / "src" / "hidden.rs"
+    hidden.write_text("#[test]\nfn hidden_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("included::included_test") == (included,)
+    assert "hidden::hidden_test" not in index
+
+
+def test_workspace_member_crate_tests_are_indexed(tmp_path: Path) -> None:
+    # Cargo integration targets under the root package do not reach workspace
+    # members nested below `tests/`; their own crate roots must (issue #738).
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[workspace]\nmembers = [".", "tests/member", "tests/nested"]\n\n'
+        '[package]\nname = "fixture"\nversion = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    member = repo / "tests" / "member"
+    (member / "src").mkdir(parents=True)
+    (member / "Cargo.toml").write_text(
+        '[package]\nname = "member-test"\nversion = "0.1.0"\n\n'
+        '[[bin]]\nname = "renamed_peer"\npath = "src/main.rs"\n',
+        encoding="utf-8",
+    )
+    member_main = member / "src" / "main.rs"
+    member_main.write_text(
+        "mod tests {\n    #[test]\n    fn member_test() {}\n}\n",
+        encoding="utf-8",
+    )
+    nested = repo / "tests" / "nested"
+    (nested / "src").mkdir(parents=True)
+    (nested / "Cargo.toml").write_text(
+        '[package]\nname = "nested-fixture"\nversion = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    nested_lib = nested / "src" / "lib.rs"
+    nested_lib.write_text(
+        "mod tests {\n    #[test]\n    fn nested_test() {}\n}\n",
+        encoding="utf-8",
+    )
+    index = model_impact.test_index(repo)
+    # libtest omits the Cargo target name, even when [[bin]] renames it.
+    assert index.get("tests::member_test") == (member_main,)
+    assert index.get("tests::nested_test") == (nested_lib,)
+    assert "renamed_peer::tests::member_test" not in index
+
+
+def test_nested_main_rs_is_an_automatic_integration_target(tmp_path: Path) -> None:
+    # Cargo auto-discovers `tests/<name>/main.rs` as an integration target.
+    repo = build_repo(tmp_path)
+    nested = repo / "tests" / "helper" / "main.rs"
+    nested.parent.mkdir()
+    nested.write_text("#[test]\nfn helper_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("helper_test") == (nested,)
+
+
+def test_explicit_test_target_outside_tests_is_indexed(tmp_path: Path) -> None:
+    # Cargo compiles a [[test]] target even when its path is outside tests/.
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\n\n'
+        '[[test]]\nname = "contract"\npath = "checks/contract.rs"\n',
+        encoding="utf-8",
+    )
+    contract = repo / "checks" / "contract.rs"
+    contract.parent.mkdir()
+    contract.write_text("#[test]\nfn contract_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("contract_test") == (contract,)
+
+
+def test_autotests_false_skips_conventional_targets_but_keeps_declared(
+    tmp_path: Path,
+) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\nautotests = false\n\n'
+        '[[test]]\nname = "declared"\npath = "tests/declared.rs"\n',
+        encoding="utf-8",
+    )
+    declared = repo / "tests" / "declared.rs"
+    declared.write_text("#[test]\nfn declared_test() {}\n", encoding="utf-8")
+    extra = repo / "tests" / "extra.rs"
+    extra.write_text("#[test]\nfn extra_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("declared_test") == (declared,)
+    assert "extra_test" not in index
+
+
+def test_custom_lib_path_is_indexed_as_a_crate_root(tmp_path: Path) -> None:
+    # A [lib] path replaces the conventional src/lib.rs root and its test IDs
+    # have no module prefix.
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\n\n'
+        '[lib]\nname = "fixture"\npath = "src/custom.rs"\n',
+        encoding="utf-8",
+    )
+    custom = repo / "src" / "custom.rs"
+    custom.write_text("#[test]\nfn custom_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("custom_test") == (custom,)
+    assert "custom::custom_test" not in index
+
+
+def test_autobins_false_keeps_declared_binary_tests_only(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\nautobins = false\n\n'
+        '[[bin]]\nname = "tool"\npath = "tools/tool.rs"\n',
+        encoding="utf-8",
+    )
+    default = repo / "src" / "main.rs"
+    default.write_text("#[test]\nfn default_bin_test() {}\n", encoding="utf-8")
+    tool = repo / "tools" / "tool.rs"
+    tool.parent.mkdir()
+    tool.write_text("#[test]\nfn tool_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("tool_test") == (tool,)
+    assert "default_bin_test" not in index
+
+
+def test_autolib_false_does_not_index_the_default_library(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\nautolib = false\n',
+        encoding="utf-8",
+    )
+    lib = repo / "src" / "lib.rs"
+    lib.write_text("#[test]\nfn lib_test() {}\n", encoding="utf-8")
+    main = repo / "src" / "main.rs"
+    main.write_text("fn main() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert "lib_test" not in index
+
+
+def test_workspace_exclude_skips_matching_member_packages(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[workspace]\nmembers = [".", "tests/*"]\nexclude = ["tests/excluded"]\n\n'
+        '[package]\nname = "fixture"\nversion = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    included = repo / "tests" / "included"
+    (included / "src").mkdir(parents=True)
+    (included / "Cargo.toml").write_text(
+        '[package]\nname = "included"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    included_lib = included / "src" / "lib.rs"
+    included_lib.write_text(
+        "mod tests {\n    #[test]\n    fn included_test() {}\n}\n",
+        encoding="utf-8",
+    )
+    excluded = repo / "tests" / "excluded"
+    (excluded / "src").mkdir(parents=True)
+    (excluded / "Cargo.toml").write_text(
+        '[package]\nname = "excluded"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (excluded / "src" / "lib.rs").write_text(
+        "mod tests {\n    #[test]\n    fn excluded_test() {}\n}\n",
+        encoding="utf-8",
+    )
+    index = model_impact.test_index(repo)
+    assert index.get("tests::included_test") == (included_lib,)
+    assert "tests::excluded_test" not in index
+
+
+def test_targets_with_test_false_are_not_indexed(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\n\n'
+        '[lib]\npath = "src/lib.rs"\ntest = false\n\n'
+        '[[bin]]\nname = "tool"\npath = "tools/tool.rs"\ntest = false\n',
+        encoding="utf-8",
+    )
+    lib = repo / "src" / "lib.rs"
+    lib.write_text("#[test]\nfn lib_test() {}\n", encoding="utf-8")
+    tool = repo / "tools" / "tool.rs"
+    tool.parent.mkdir()
+    tool.write_text("#[test]\nfn tool_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert "lib_test" not in index
+    assert "tool_test" not in index
+
+
+def test_virtual_workspace_root_is_not_indexed(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["member"]\n', encoding="utf-8"
+    )
+    member = repo / "member"
+    (member / "src").mkdir(parents=True)
+    (member / "Cargo.toml").write_text(
+        '[package]\nname = "member"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    member_lib = member / "src" / "lib.rs"
+    member_lib.write_text(
+        "mod tests {\n    #[test]\n    fn member_test() {}\n}\n", encoding="utf-8"
+    )
+    stray = repo / "tests" / "stray.rs"
+    stray.write_text("#[test]\nfn stray_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("tests::member_test") == (member_lib,)
+    assert "stray_test" not in index
+
+
+def test_package_with_only_an_example_does_not_fall_back(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\n\n'
+        '[[example]]\nname = "demo"\npath = "examples/demo.rs"\n',
+        encoding="utf-8",
+    )
+    (repo / "examples").mkdir()
+    (repo / "examples" / "demo.rs").write_text("fn main() {}\n", encoding="utf-8")
+    hidden = repo / "src" / "hidden.rs"
+    hidden.write_text("#[test]\nfn hidden_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert "hidden::hidden_test" not in index
+
+
+def test_workspace_exclude_glob_does_not_cross_directories(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["crates/**"]\nexclude = ["crates/*"]\n',
+        encoding="utf-8",
+    )
+    excluded = repo / "crates" / "fixture"
+    (excluded / "src").mkdir(parents=True)
+    (excluded / "Cargo.toml").write_text(
+        '[package]\nname = "excluded"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (excluded / "src" / "lib.rs").write_text(
+        "mod tests {\n    #[test]\n    fn excluded_test() {}\n}\n",
+        encoding="utf-8",
+    )
+    included = repo / "crates" / "tools" / "cli"
+    (included / "src").mkdir(parents=True)
+    (included / "Cargo.toml").write_text(
+        '[package]\nname = "included"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    included_lib = included / "src" / "lib.rs"
+    included_lib.write_text(
+        "mod tests {\n    #[test]\n    fn included_test() {}\n}\n",
+        encoding="utf-8",
+    )
+    index = model_impact.test_index(repo)
+    assert index.get("tests::included_test") == (included_lib,)
+    assert "tests::excluded_test" not in index
+
+
+def test_pathless_explicit_test_target_is_inferred(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\nautotests = false\n\n'
+        '[[test]]\nname = "contract"\n',
+        encoding="utf-8",
+    )
+    contract = repo / "tests" / "contract.rs"
+    contract.write_text("#[test]\nfn contract_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("contract_test") == (contract,)
+
+
+def test_disabled_automatic_bin_target_is_filtered(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\n\n'
+        '[[bin]]\nname = "fixture"\npath = "src/main.rs"\ntest = false\n',
+        encoding="utf-8",
+    )
+    main = repo / "src" / "main.rs"
+    main.write_text("#[test]\nfn default_bin_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert "default_bin_test" not in index
+
+
+def test_item_level_cfg_not_test_is_not_indexed(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "src" / "lib.rs").write_text("mod cfg_tests;\n", encoding="utf-8")
+    cfg_tests = repo / "src" / "cfg_tests.rs"
+    cfg_tests.write_text(
+        "#[cfg(test)]\n#[test]\nfn included_test() {}\n\n"
+        "#[cfg(not(test))]\n#[test]\nfn hidden_test() {}\n",
+        encoding="utf-8",
+    )
+    index = model_impact.test_index(repo)
+    assert index.get("cfg_tests::included_test") == (cfg_tests,)
+    assert "cfg_tests::hidden_test" not in index
+
+
+def test_virtual_workspace_src_file_does_not_fall_back(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["member"]\n', encoding="utf-8"
+    )
+    member = repo / "member"
+    (member / "src").mkdir(parents=True)
+    (member / "Cargo.toml").write_text(
+        '[package]\nname = "member"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (member / "src" / "lib.rs").write_text("pub fn member() {}\n", encoding="utf-8")
+    orphan = repo / "src" / "orphan.rs"
+    orphan.write_text("#[test]\nfn phantom() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert "orphan::phantom" not in index
+
+
+def test_lib_harness_false_is_not_indexed(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\n\n'
+        '[lib]\npath = "src/lib.rs"\nharness = false\n',
+        encoding="utf-8",
+    )
+    lib = repo / "src" / "lib.rs"
+    lib.write_text("#[test]\nfn hidden_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert "hidden_test" not in index
+
+
+def test_test_enabled_example_is_indexed(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\n\n'
+        '[[example]]\nname = "demo"\npath = "examples/demo.rs"\ntest = true\n',
+        encoding="utf-8",
+    )
+    demo = repo / "examples" / "demo.rs"
+    demo.parent.mkdir()
+    demo.write_text("fn main() {}\n\n#[test]\nfn example_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("example_test") == (demo,)
+
+
+def test_explicit_lib_table_overrides_autolib_false(tmp_path: Path) -> None:
+    # An explicit [lib] section is a target even without a path, and Cargo
+    # builds the conventional src/lib.rs even when autolib = false.
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\nautolib = false\n\n'
+        '[lib]\nname = "fixture"\n',
+        encoding="utf-8",
+    )
+    lib = repo / "src" / "lib.rs"
+    lib.write_text("#[test]\nfn lib_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("lib_test") == (lib,)
+
+
+def test_build_script_only_package_does_not_fall_back(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\nbuild = "build.rs"\n',
+        encoding="utf-8",
+    )
+    (repo / "build.rs").write_text("fn main() {}\n", encoding="utf-8")
+    orphan = repo / "src" / "orphan.rs"
+    orphan.write_text("#[test]\nfn phantom() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert "orphan::phantom" not in index
+
+
+def test_default_example_is_not_indexed(tmp_path: Path) -> None:
+    # Cargo examples default to test = false; `cargo test`/nextest do not run
+    # their #[test] functions unless the target opts in.
+    repo = build_repo(tmp_path)
+    demo = repo / "examples" / "demo.rs"
+    demo.parent.mkdir()
+    demo.write_text("fn main() {}\n\n#[test]\nfn example_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert "example_test" not in index
+
+
+def test_pathless_example_infers_nested_main(tmp_path: Path) -> None:
+    # Cargo infers examples/<name>/main.rs for a pathless [[example]].
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\n\n'
+        '[[example]]\nname = "demo"\ntest = true\n',
+        encoding="utf-8",
+    )
+    demo = repo / "examples" / "demo" / "main.rs"
+    demo.parent.mkdir(parents=True)
+    demo.write_text("fn main() {}\n\n#[test]\nfn example_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("example_test") == (demo,)
 
 
 def test_multiline_attribute_with_braces_is_indexed(tmp_path: Path) -> None:

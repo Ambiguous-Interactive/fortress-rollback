@@ -20,15 +20,17 @@
 #
 # Rust test entries use the libtest/nextest ID `<module path>::<name>`. The
 # Cargo target name is not part of the ID, so an integration target root under
-# `tests/` has no module prefix and its tests are named bare. Integration-test
-# modules under `tests/` follow `mod` declarations, including inline modules and
+# `tests/` has no module prefix and its tests are named bare. The indexed
+# Cargo target roots (the root package's library, binaries, integration tests,
+# and test-enabled examples/benches, and each workspace member's equivalents)
+# are walked through their `mod` declarations, including inline modules and
 # `#[path]`: a `#[path]`-loaded file resolves its children from its parent
 # directory, and `#[path]` on an inline module sets that module's child
 # directory. A statically false `cfg` (including `cfg(not(test))`) skips such a
-# module. `src/` module files are still indexed by path, so their `mod`-level
-# `cfg` gating is a known gap (#744). Files that no root-package target reaches
-# are not indexed; workspace-member crates under `tests/` are a known gap
-# (#738).
+# module. Files that no target reaches are not indexed. Macro invocation and
+# `macro_rules!` token trees are skipped, so `proptest!`-generated tests are not
+# indexed. Name-literal test macros use explicit `#[test]` wrappers so the index
+# and the compiler see the same names.
 
 schema_version = 1
 

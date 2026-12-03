@@ -337,24 +337,53 @@ fn run_nightly_shard(shard: u64) {
     .expect("violation-sites shard publishes atomically");
 }
 
-macro_rules! nightly_shard_test {
-    ($name:ident, $shard:expr) => {
-        #[test]
-        #[ignore = "long release-mode simulation fleet; nightly CI only"]
-        fn $name() {
-            run_nightly_shard($shard);
-        }
-    };
+#[test]
+#[ignore = "long release-mode simulation fleet; nightly CI only"]
+fn nightly_seed_shard_0_holds_invariants() {
+    run_nightly_shard(0);
 }
 
-nightly_shard_test!(nightly_seed_shard_0_holds_invariants, 0);
-nightly_shard_test!(nightly_seed_shard_1_holds_invariants, 1);
-nightly_shard_test!(nightly_seed_shard_2_holds_invariants, 2);
-nightly_shard_test!(nightly_seed_shard_3_holds_invariants, 3);
-nightly_shard_test!(nightly_seed_shard_4_holds_invariants, 4);
-nightly_shard_test!(nightly_seed_shard_5_holds_invariants, 5);
-nightly_shard_test!(nightly_seed_shard_6_holds_invariants, 6);
-nightly_shard_test!(nightly_seed_shard_7_holds_invariants, 7);
+#[test]
+#[ignore = "long release-mode simulation fleet; nightly CI only"]
+fn nightly_seed_shard_1_holds_invariants() {
+    run_nightly_shard(1);
+}
+
+#[test]
+#[ignore = "long release-mode simulation fleet; nightly CI only"]
+fn nightly_seed_shard_2_holds_invariants() {
+    run_nightly_shard(2);
+}
+
+#[test]
+#[ignore = "long release-mode simulation fleet; nightly CI only"]
+fn nightly_seed_shard_3_holds_invariants() {
+    run_nightly_shard(3);
+}
+
+#[test]
+#[ignore = "long release-mode simulation fleet; nightly CI only"]
+fn nightly_seed_shard_4_holds_invariants() {
+    run_nightly_shard(4);
+}
+
+#[test]
+#[ignore = "long release-mode simulation fleet; nightly CI only"]
+fn nightly_seed_shard_5_holds_invariants() {
+    run_nightly_shard(5);
+}
+
+#[test]
+#[ignore = "long release-mode simulation fleet; nightly CI only"]
+fn nightly_seed_shard_6_holds_invariants() {
+    run_nightly_shard(6);
+}
+
+#[test]
+#[ignore = "long release-mode simulation fleet; nightly CI only"]
+fn nightly_seed_shard_7_holds_invariants() {
+    run_nightly_shard(7);
+}
 
 /// PR-scale smoke for the production live-target removal model (issue #473):
 /// a Rough-loss lifecycle row whose removed target keeps polling and authoring

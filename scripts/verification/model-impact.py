@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fnmatch
 import json
 import re
 import subprocess
@@ -724,6 +725,14 @@ MACRO_INVOCATION_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\s*!\s*(?=[({\[])")
 CFG_ATTRIBUTE_RE = re.compile(r"#\[\s*cfg\s*\(")
 CFG_TOKEN_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*|"(?:[^"\\]|\\.)*"|[(),]')
 _INTEGRATION_MODULE_CACHE: dict[str, dict[Path, tuple[tuple[str, ...], ...]]] = {}
+_PACKAGE_MODULE_CACHE: dict[
+    str,
+    tuple[
+        dict[Path, tuple[tuple[str, ...], ...]],
+        tuple[Path, ...],
+        frozenset[Path],
+    ],
+] = {}
 
 
 def _split_top_level(body: str) -> tuple[str, str]:
@@ -1112,6 +1121,305 @@ def _integration_module_paths(root: Path) -> dict[Path, tuple[tuple[str, ...], .
     return resolved
 
 
+def _workspace_excludes(root: Path) -> tuple[str, ...]:
+    """Return the workspace's excluded member path patterns."""
+    workspace = _manifest_table(root).get("workspace")
+    excluded = workspace.get("exclude") if isinstance(workspace, dict) else None
+    if not isinstance(excluded, list):
+        return ()
+    return tuple(item for item in excluded if isinstance(item, str) and item)
+
+
+def _glob_match(parts: tuple[str, ...], pattern: tuple[str, ...]) -> bool:
+    """Match a path against a Cargo-style glob without crossing separators."""
+    if not pattern:
+        return not parts
+    if pattern[0] == "**":
+        return _glob_match(parts, pattern[1:]) or (
+            bool(parts) and _glob_match(parts[1:], pattern)
+        )
+    return (
+        bool(parts)
+        and fnmatch.fnmatchcase(parts[0], pattern[0])
+        and _glob_match(parts[1:], pattern[1:])
+    )
+
+
+def _workspace_excluded(root: Path, candidate: Path) -> bool:
+    """Return True when *candidate* matches a workspace exclusion pattern."""
+    try:
+        relative = candidate.resolve().relative_to(root.resolve())
+    except ValueError:
+        return False
+    parts = relative.parts
+    return any(
+        _glob_match(parts, tuple(Path(pattern).parts))
+        for pattern in _workspace_excludes(root)
+    )
+
+
+def _workspace_package_roots(root: Path) -> tuple[Path, ...]:
+    """Return the root package and every workspace member package directory.
+
+    Members are read from the root ``Cargo.toml`` and may use globs. A member
+    without its own manifest is skipped: it is not a compiled package, so its
+    files cannot be named by a test binary. ``[workspace].exclude`` wins over
+    a matching member glob.
+    """
+    manifest = _manifest_table(root)
+    roots = [root.resolve()] if isinstance(manifest.get("package"), dict) else []
+    workspace = manifest.get("workspace")
+    members = workspace.get("members") if isinstance(workspace, dict) else None
+    if isinstance(members, list):
+        for member in members:
+            if not isinstance(member, str) or not member or member == ".":
+                continue
+            relative = Path(member)
+            if relative.is_absolute():
+                continue
+            for candidate in sorted(root.glob(member)):
+                if not candidate.is_dir() or not (candidate / "Cargo.toml").is_file():
+                    continue
+                if _workspace_excluded(root, candidate):
+                    continue
+                resolved = candidate.resolve()
+                if resolved not in roots:
+                    roots.append(resolved)
+    return tuple(roots)
+
+
+def _package_target_roots(package_root: Path) -> tuple[Path, ...]:
+    """Return the library, binary, and integration-test roots to index.
+
+    Each root starts a fresh crate, so its module path is empty. Cargo's
+    automatic test/binary discovery is honored (``autotests``/``autobins``),
+    and explicit ``[lib]``, ``[[bin]]``, and ``[[test]]`` paths are included even
+    when they live outside the default layout. Examples and benches are indexed
+    only when their manifest entry sets ``test = true`` and does not disable the
+    libtest harness; Cargo's default example/bench targets are not test targets.
+    """
+    manifest = _manifest_table(package_root)
+    package = manifest.get("package")
+    package = package if isinstance(package, dict) else {}
+    targets: list[Path] = []
+
+    lib = manifest.get("lib")
+    lib_tests = not (
+        isinstance(lib, dict)
+        and (lib.get("test") is False or lib.get("harness") is False)
+    )
+    if isinstance(lib, dict):
+        lib_path = lib.get("path")
+        candidate = (
+            package_root / lib_path
+            if isinstance(lib_path, str) and lib_path
+            else package_root / "src" / "lib.rs"
+        )
+        if lib_tests and candidate.is_file():
+            targets.append(candidate)
+    elif (
+        lib_tests
+        and package.get("autolib") is not False
+        and (package_root / "src" / "lib.rs").is_file()
+    ):
+        targets.append(package_root / "src" / "lib.rs")
+
+    if package.get("autobins") is not False:
+        for name in ("src/main.rs",):
+            candidate = package_root / name
+            if candidate.is_file():
+                targets.append(candidate)
+        for pattern in ("src/bin/*.rs", "src/bin/*/main.rs"):
+            targets.extend(
+                path for path in sorted(package_root.glob(pattern)) if path.is_file()
+            )
+    targets.extend(_declared_target_paths(package_root, "bin"))
+
+    if package.get("autotests") is not False:
+        for pattern in ("tests/*.rs", "tests/*/main.rs"):
+            targets.extend(
+                path for path in sorted(package_root.glob(pattern)) if path.is_file()
+            )
+    targets.extend(_declared_target_paths(package_root, "test"))
+    for table, directory in (("example", "examples"), ("bench", "benches")):
+        entries = manifest.get(table)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict) or entry.get("test") is not True:
+                continue
+            if entry.get("harness") is False:
+                continue
+            relative = entry.get("path")
+            if isinstance(relative, str) and relative:
+                candidates = [package_root / relative]
+            else:
+                target_name = entry.get("name")
+                if not isinstance(target_name, str) or not target_name:
+                    continue
+                candidates = [
+                    package_root / directory / f"{target_name}.rs",
+                    package_root / directory / target_name / "main.rs",
+                ]
+            targets.extend(path for path in candidates if path.is_file())
+
+    disabled = {
+        path.resolve()
+        for table in ("bin", "test")
+        for path in _declared_target_paths(
+            package_root, table, include_disabled=True
+        )
+        if path.resolve()
+        not in {
+            active.resolve()
+            for active in _declared_target_paths(package_root, table)
+        }
+    }
+    return tuple(
+        path for path in dict.fromkeys(targets) if path.resolve() not in disabled
+    )
+
+
+def _declared_target_paths(
+    package_root: Path, table: str, *, include_disabled: bool = False
+) -> list[Path]:
+    """Return the files named by a package's explicit target table.
+
+    Cargo infers ``tests/<name>.rs``/``tests/<name>/main.rs`` for a pathless
+    ``[[test]]`` and the matching ``src/bin`` locations for a ``[[bin]]``. A
+    target with ``test = false`` or ``harness = false`` is not a libtest test
+    unless *include_disabled* is set (used to filter automatic discovery).
+    """
+    manifest = _manifest_table(package_root)
+    entries = manifest.get(table)
+    if not isinstance(entries, list):
+        return []
+    package = manifest.get("package")
+    package = package if isinstance(package, dict) else {}
+    paths: list[Path] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if not include_disabled and (
+            entry.get("test") is False or entry.get("harness") is False
+        ):
+            continue
+        relative = entry.get("path")
+        if isinstance(relative, str) and relative:
+            candidates = [package_root / relative]
+        else:
+            name = entry.get("name")
+            if not isinstance(name, str) or not name:
+                continue
+            if table == "test":
+                candidates = [
+                    package_root / "tests" / f"{name}.rs",
+                    package_root / "tests" / name / "main.rs",
+                ]
+            elif table == "bin":
+                candidates = [
+                    package_root / "src" / "bin" / f"{name}.rs",
+                    package_root / "src" / "bin" / name / "main.rs",
+                ]
+                package_name = package.get("name")
+                if isinstance(package_name, str) and package_name.replace(
+                    "-", "_"
+                ) == name.replace("-", "_"):
+                    candidates.insert(0, package_root / "src" / "main.rs")
+            else:
+                continue
+        paths.extend(candidate for candidate in candidates if candidate.is_file())
+    return paths
+
+
+def _is_under(path: Path, parent: Path) -> bool:
+    """Return True when *path* is inside *parent*."""
+    try:
+        path.resolve().relative_to(parent.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def _package_module_paths(
+    root: Path,
+) -> tuple[
+    dict[Path, tuple[tuple[str, ...], ...]],
+    tuple[Path, ...],
+    frozenset[Path],
+]:
+    """Map indexed Cargo target files to the module paths libtest reports.
+
+    The walk starts at each package's library/binary/integration roots instead
+    of deriving names from the directory tree. That makes ``#[path]`` renames authoritative,
+    applies the ``cfg`` gating rustc applies to file-backed modules, and
+    reaches workspace members under ``tests/`` whose files are not part of the
+    root package's integration targets.
+
+    The returned anchored set names packages that have a real ``src`` crate
+    root. It lets a synthetic fixture without a library keep the legacy
+    path-derived fallback, while the real tree fails closed for a ``src`` file
+    no crate root declares.
+    """
+    key = str(root.resolve())
+    cached = _PACKAGE_MODULE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    package_roots = _workspace_package_roots(root)
+    mapping: dict[Path, set[tuple[str, ...]]] = {}
+    anchored: set[Path] = set()
+    root_package = root.resolve()
+    for package_root in package_roots:
+        targets = _package_target_roots(package_root)
+        manifest = _manifest_table(package_root)
+        package = manifest.get("package")
+        package = package if isinstance(package, dict) else {}
+        build = package.get("build")
+        build_script = (
+            isinstance(build, str)
+            and (package_root / build).is_file()
+            or build is not False
+            and (package_root / "build.rs").is_file()
+        )
+        explicit_targets = (
+            isinstance(manifest.get("lib"), dict)
+            or bool(manifest.get("bin"))
+            or bool(manifest.get("test"))
+            or package.get("autolib") is False
+            or package.get("autobins") is False
+            or package.get("autotests") is False
+            or build_script
+        )
+        aux_targets = any(
+            any((package_root / directory).glob(pattern))
+            for directory in ("examples", "benches")
+            for pattern in ("*.rs", "*/main.rs")
+        )
+        # Workspace members are complete Cargo packages even when their only
+        # targets are examples/benches. The root synthetic fixture keeps the
+        # path fallback until it has at least one discoverable target.
+        if package_root != root_package or targets or explicit_targets or aux_targets:
+            anchored.add(package_root)
+        for target in targets:
+            _collect_module_paths(
+                target, (), target.parent, target.parent, root, mapping, set()
+            )
+    resolved = {path: tuple(sorted(paths)) for path, paths in mapping.items()}
+    result = (resolved, package_roots, frozenset(anchored))
+    _PACKAGE_MODULE_CACHE[key] = result
+    return result
+
+
+def _package_root_for(path: Path, package_roots: tuple[Path, ...]) -> Path | None:
+    """Return the deepest package directory that contains *path*."""
+    for package_root in sorted(
+        package_roots, key=lambda candidate: len(candidate.parts), reverse=True
+    ):
+        if _is_under(path, package_root):
+            return package_root
+    return None
+
+
 def _module_path(path: Path, root: Path) -> tuple[str, ...]:
     """Derive the Rust module path libtest reports for a file's items.
 
@@ -1161,15 +1469,27 @@ def _module_path(path: Path, root: Path) -> tuple[str, ...]:
 def _test_module_paths(path: Path, root: Path) -> tuple[tuple[str, ...], ...]:
     """Return every module path a test file is compiled under."""
     try:
-        parts = path.relative_to(root).parts
+        relative = path.resolve().relative_to(root.resolve())
     except ValueError:
         return ()
+    mapping, package_roots, anchored = _package_module_paths(root)
+    paths = mapping.get(relative)
+    if paths is not None:
+        return paths
+    parts = relative.parts
     if parts and parts[0] == "tests":
-        try:
-            relative = path.resolve().relative_to(root.resolve())
-        except ValueError:
-            return ()
-        return _integration_module_paths(root).get(relative, ())
+        # No Cargo target reaches this integration-test file, so it is not
+        # compiled and cannot define a test libtest reports.
+        return ()
+    package_root = _package_root_for(path, package_roots)
+    if package_root is None:
+        # A virtual workspace has no package target for a root-level src file.
+        return ()
+    if package_root in anchored:
+        # The package has a real crate root, but that root does not declare
+        # this file (for example it is behind `#[cfg(not(test))]`). Indexing a
+        # path-derived name would accept a test that is not compiled.
+        return ()
     return (_module_path(path, root),)
 
 
@@ -1260,9 +1580,12 @@ def _function_entries(
                     line_start = newline + 1
                 column = position - line_start
                 cursor = position
-                entries.append(
-                    (tuple(module for module, _ in modules), name, line, column)
-                )
+                if not _cfg_disabled(
+                    structure, words[index].start(), test_cfg=test_cfg
+                ):
+                    entries.append(
+                        (tuple(module for module, _ in modules), name, line, column)
+                    )
         index += 1
     return entries, lines
 
@@ -1308,7 +1631,10 @@ def kani_proof_index(root: Path) -> dict[str, tuple[tuple[Path, tuple[str, ...]]
 def test_index(root: Path) -> dict[str, tuple[Path, ...]]:
     """Map module-qualified Rust ``#[test]`` names to every defining file."""
     found: dict[str, set[Path]] = {}
-    for path in _rust_files(root):
+    mapping, _package_roots, _anchored = _package_module_paths(root)
+    paths = set(_rust_files(root))
+    paths.update(root / relative for relative in mapping)
+    for path in sorted(paths):
         for module_path in _test_module_paths(path, root):
             for name in _test_names_for_file(_read(path) or "", module_path):
                 found.setdefault(name, set()).add(path)
