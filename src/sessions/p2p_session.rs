@@ -29280,7 +29280,21 @@ mod tests {
         // A peer receipt advancing after admission cannot move the cap: the
         // high-water is captured at admission and the fold is clamped to it
         // while the attempt is active.
-        session.local_connect_status[2].last_frame = Frame::new(20);
+        for status in session.local_connect_status.iter_mut().take(5) {
+            status.last_frame = Frame::new(20);
+        }
+        for endpoint in session.player_reg.remotes.values_mut() {
+            for handle in 0..5 {
+                endpoint.set_peer_connect_status_for_tests(
+                    PlayerHandle::new(handle),
+                    ConnectionStatus {
+                        disconnected: false,
+                        last_frame: Frame::new(20),
+                        epoch: 0,
+                    },
+                );
+            }
+        }
         assert_eq!(session.confirmed_frame(), Frame::new(2));
     }
 
