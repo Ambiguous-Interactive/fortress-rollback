@@ -271,7 +271,8 @@ def main(argv: list[str] | None = None) -> int:
         type=_parse_hostname_argument,
         help=(
             "GitHub hostname for the REST calls (default: resolved from the "
-            "checkout, or github.com with an explicit --repo)"
+            "checkout; an explicit --repo keeps that host and requires "
+            "--hostname outside a checkout)"
         ),
     )
     args = parser.parse_args(argv)
