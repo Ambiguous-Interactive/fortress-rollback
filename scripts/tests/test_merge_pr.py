@@ -281,7 +281,9 @@ def test_transition_grace_survives_the_timeout_boundary(tmp_path: Path) -> None:
         tmp_path,
         pr_states=[_pr(), _pr(queue_state="AWAITING_CHECKS"), _pr(), _merged()],
         timeout="2",
-        poll="1",
+        # poll=2 puts the missing-entry grace at remaining == 0, which is the
+        # boundary the old `remaining > 0` gate broke (#765).
+        poll="2",
     )
 
     assert result.returncode == 0, result.stderr
