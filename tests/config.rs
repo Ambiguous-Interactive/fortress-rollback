@@ -36,71 +36,69 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use web_time::Duration;
 
 // ============================================================================
-// Data-Driven Test Macros
+// Config Contract Tests
 // ============================================================================
 
-/// Generates tests to verify that a config type's `new()` equals `Default::default()`.
-///
-/// This macro reduces duplication for the common pattern of testing that
-/// `ConfigType::new() == ConfigType::default()`.
-macro_rules! test_new_equals_default {
-    ($($config_type:ty),+ $(,)?) => {
-        $(
-            pastey::paste! {
-                #[test]
-                fn [<test_ $config_type:snake _new_equals_default>]() {
-                    assert_eq!(
-                        <$config_type>::new(),
-                        <$config_type>::default(),
-                        concat!(stringify!($config_type), "::new() should equal Default::default()")
-                    );
-                }
-            }
-        )+
-    };
+#[test]
+fn test_sync_config_new_equals_default() {
+    assert_eq!(
+        SyncConfig::new(),
+        SyncConfig::default(),
+        "SyncConfig::new() should equal Default::default()"
+    );
 }
 
-/// Generates tests to verify that a config type implements Copy and Clone correctly.
-///
-/// This macro tests that:
-/// 1. Copying a config produces an equal value (Copy trait)
-/// 2. Cloning a config produces an equal value (Clone trait)
-macro_rules! test_copy_clone {
-    ($($config_type:ty => $preset:expr),+ $(,)?) => {
-        $(
-            pastey::paste! {
-                #[test]
-                fn [<test_ $config_type:snake _copy_clone>]() {
-                    let config1: $config_type = $preset;
-
-                    // Test Copy: assignment should copy, not move
-                    let config2 = config1;
-                    assert_eq!(
-                        config1, config2,
-                        concat!(stringify!($config_type), " should implement Copy correctly")
-                    );
-
-                    // Test Clone: clone should produce equal value
-                    let config3 = config1.clone();
-                    assert_eq!(
-                        config1, config3,
-                        concat!(stringify!($config_type), " should implement Clone correctly")
-                    );
-                }
-            }
-        )+
-    };
+#[test]
+fn test_protocol_config_new_equals_default() {
+    assert_eq!(
+        ProtocolConfig::new(),
+        ProtocolConfig::default(),
+        "ProtocolConfig::new() should equal Default::default()"
+    );
 }
 
-// Generate new_equals_default tests for all config types
-test_new_equals_default!(SyncConfig, ProtocolConfig, SpectatorConfig, TimeSyncConfig);
+#[test]
+fn test_spectator_config_new_equals_default() {
+    assert_eq!(
+        SpectatorConfig::new(),
+        SpectatorConfig::default(),
+        "SpectatorConfig::new() should equal Default::default()"
+    );
+}
 
-// Generate copy_clone tests for config types that implement Copy
-test_copy_clone!(
-    SyncConfig => SyncConfig::high_latency(),
-    SpectatorConfig => SpectatorConfig::fast_paced(),
-    TimeSyncConfig => TimeSyncConfig::responsive(),
-);
+#[test]
+fn test_time_sync_config_new_equals_default() {
+    assert_eq!(
+        TimeSyncConfig::new(),
+        TimeSyncConfig::default(),
+        "TimeSyncConfig::new() should equal Default::default()"
+    );
+}
+
+// This helper intentionally exercises the Clone implementation even though
+// the configs also implement Copy.
+#[allow(clippy::clone_on_copy)]
+fn assert_copy_clone<T: Copy + Clone + PartialEq + std::fmt::Debug>(config1: T, label: &str) {
+    let config2 = config1;
+    assert_eq!(config1, config2, "{label} should implement Copy correctly");
+    let config3 = config1.clone();
+    assert_eq!(config1, config3, "{label} should implement Clone correctly");
+}
+
+#[test]
+fn test_sync_config_copy_clone() {
+    assert_copy_clone(SyncConfig::high_latency(), "SyncConfig");
+}
+
+#[test]
+fn test_spectator_config_copy_clone() {
+    assert_copy_clone(SpectatorConfig::fast_paced(), "SpectatorConfig");
+}
+
+#[test]
+fn test_time_sync_config_copy_clone() {
+    assert_copy_clone(TimeSyncConfig::responsive(), "TimeSyncConfig");
+}
 
 // ProtocolConfig does not implement Copy (due to Option<ClockFn>), test Clone only
 #[test]

@@ -964,6 +964,26 @@ def test_macro_rules_template_is_not_indexed_as_a_test(tmp_path: Path) -> None:
     assert "macros::phantom" not in index
 
 
+def test_explicit_wrapper_for_a_name_literal_macro_is_indexed(tmp_path: Path) -> None:
+    # Replacing a data-driven test macro with an explicit `#[test]` wrapper
+    # makes the reported name visible to the exact-name index (issue #736).
+    repo = build_repo(
+        tmp_path, _manifest(tests='["config::test_sync_config_new_equals_default"]')
+    )
+    config = repo / "src" / "config.rs"
+    config.write_text(
+        "macro_rules! make_test {\n    ($name:ident) => {\n        #[test]\n"
+        "        fn $name() {}\n    };\n}\n\n"
+        "#[test]\nfn test_sync_config_new_equals_default() {}\n",
+        encoding="utf-8",
+    )
+    index = model_impact.test_index(repo)
+    assert "config::test_sync_config_new_equals_default" in index
+    assert "make_test::test_sync_config_new_equals_default" not in index
+    report = run_check(repo)
+    assert report.errors == [], report.errors
+
+
 @pytest.mark.parametrize("opening,closing", [("{", "}"), ("(", ")"), ("[", "]")])
 def test_macro_invocation_template_is_not_indexed_as_a_test(
     tmp_path: Path, opening: str, closing: str
@@ -1100,6 +1120,78 @@ def test_integration_module_paths_follow_mod_declarations(tmp_path: Path) -> Non
     assert model_impact._module_path(
         repo / "tests" / "demo" / "suite" / "cases.rs", repo
     ) == ("suite", "cases")
+
+
+def test_src_path_attribute_uses_the_declared_module_name(tmp_path: Path) -> None:
+    # `src/codec.rs` loads `wire_golden_v1.rs` as `released_wire_golden_v1`;
+    # the file stem is not the reported module name (issue #735).
+    repo = build_repo(tmp_path)
+    (repo / "src" / "lib.rs").write_text("mod codec;\n", encoding="utf-8")
+    (repo / "src" / "codec.rs").write_text(
+        '#[cfg(test)]\n#[path = "wire_golden_v1.rs"]\nmod released_wire_golden_v1;\n',
+        encoding="utf-8",
+    )
+    golden = repo / "src" / "wire_golden_v1.rs"
+    golden.write_text("#[test]\nfn golden_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("codec::released_wire_golden_v1::golden_test") == (golden,)
+    assert "wire_golden_v1::golden_test" not in index
+
+
+def test_src_cfg_disabled_module_is_not_indexed(tmp_path: Path) -> None:
+    # `#[cfg(not(test))]` modules are not compiled into the test binary, so a
+    # path-derived name must not satisfy a manifest entry (issue #744).
+    repo = build_repo(tmp_path)
+    (repo / "src" / "lib.rs").write_text(
+        "#[cfg(test)]\nmod included;\n#[cfg(not(test))]\nmod hidden;\n",
+        encoding="utf-8",
+    )
+    included = repo / "src" / "included.rs"
+    included.write_text("#[test]\nfn included_test() {}\n", encoding="utf-8")
+    hidden = repo / "src" / "hidden.rs"
+    hidden.write_text("#[test]\nfn hidden_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("included::included_test") == (included,)
+    assert "hidden::hidden_test" not in index
+
+
+def test_workspace_member_crate_tests_are_indexed(tmp_path: Path) -> None:
+    # Cargo integration targets under the root package do not reach workspace
+    # members nested below `tests/`; their own crate roots must (issue #738).
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[workspace]\nmembers = [".", "tests/member", "tests/nested"]\n\n'
+        '[package]\nname = "fixture"\nversion = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    member = repo / "tests" / "member"
+    (member / "src").mkdir(parents=True)
+    (member / "Cargo.toml").write_text(
+        '[package]\nname = "member-test"\nversion = "0.1.0"\n\n'
+        '[[bin]]\nname = "renamed_peer"\npath = "src/main.rs"\n',
+        encoding="utf-8",
+    )
+    member_main = member / "src" / "main.rs"
+    member_main.write_text(
+        "mod tests {\n    #[test]\n    fn member_test() {}\n}\n",
+        encoding="utf-8",
+    )
+    nested = repo / "tests" / "nested"
+    (nested / "src").mkdir(parents=True)
+    (nested / "Cargo.toml").write_text(
+        '[package]\nname = "nested-fixture"\nversion = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    nested_lib = nested / "src" / "lib.rs"
+    nested_lib.write_text(
+        "mod tests {\n    #[test]\n    fn nested_test() {}\n}\n",
+        encoding="utf-8",
+    )
+    index = model_impact.test_index(repo)
+    # libtest omits the Cargo target name, even when [[bin]] renames it.
+    assert index.get("tests::member_test") == (member_main,)
+    assert index.get("tests::nested_test") == (nested_lib,)
+    assert "renamed_peer::tests::member_test" not in index
 
 
 def test_multiline_attribute_with_braces_is_indexed(tmp_path: Path) -> None:

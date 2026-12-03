@@ -724,6 +724,14 @@ MACRO_INVOCATION_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\s*!\s*(?=[({\[])")
 CFG_ATTRIBUTE_RE = re.compile(r"#\[\s*cfg\s*\(")
 CFG_TOKEN_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*|"(?:[^"\\]|\\.)*"|[(),]')
 _INTEGRATION_MODULE_CACHE: dict[str, dict[Path, tuple[tuple[str, ...], ...]]] = {}
+_PACKAGE_MODULE_CACHE: dict[
+    str,
+    tuple[
+        dict[Path, tuple[tuple[str, ...], ...]],
+        tuple[Path, ...],
+        frozenset[Path],
+    ],
+] = {}
 
 
 def _split_top_level(body: str) -> tuple[str, str]:
@@ -1112,6 +1120,121 @@ def _integration_module_paths(root: Path) -> dict[Path, tuple[tuple[str, ...], .
     return resolved
 
 
+def _workspace_package_roots(root: Path) -> tuple[Path, ...]:
+    """Return the root package and every workspace member package directory.
+
+    Members are read from the root ``Cargo.toml`` and may use globs. A member
+    without its own manifest is skipped: it is not a compiled package, so its
+    files cannot be named by a test binary.
+    """
+    roots = [root.resolve()]
+    workspace = _manifest_table(root).get("workspace")
+    members = workspace.get("members") if isinstance(workspace, dict) else None
+    if isinstance(members, list):
+        for member in members:
+            if not isinstance(member, str) or not member or member == ".":
+                continue
+            relative = Path(member)
+            if relative.is_absolute():
+                continue
+            for candidate in sorted(root.glob(member)):
+                if not candidate.is_dir() or not (candidate / "Cargo.toml").is_file():
+                    continue
+                resolved = candidate.resolve()
+                if resolved not in roots:
+                    roots.append(resolved)
+    return tuple(roots)
+
+
+def _package_target_roots(package_root: Path) -> tuple[Path, ...]:
+    """Return every Cargo target root that can contain Rust tests.
+
+    Library, binary, and integration-test roots each start a fresh crate, so
+    their module path is empty. The explicit ``[[bin]]`` paths from the
+    package manifest are included even when they live outside ``src/bin``.
+    """
+    targets = [
+        path
+        for name in ("src/lib.rs", "src/main.rs")
+        if (path := package_root / name).is_file()
+    ]
+    for pattern in (
+        "src/bin/*.rs",
+        "src/bin/*/main.rs",
+        "tests/*.rs",
+        "tests/*/main.rs",
+    ):
+        targets.extend(
+            path for path in sorted(package_root.glob(pattern)) if path.is_file()
+        )
+    for relative in _binary_targets(package_root):
+        path = package_root / relative
+        if path.is_file():
+            targets.append(path)
+    return tuple(dict.fromkeys(targets))
+
+
+def _is_under(path: Path, parent: Path) -> bool:
+    """Return True when *path* is inside *parent*."""
+    try:
+        path.resolve().relative_to(parent.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def _package_module_paths(
+    root: Path,
+) -> tuple[
+    dict[Path, tuple[tuple[str, ...], ...]],
+    tuple[Path, ...],
+    frozenset[Path],
+]:
+    """Map every Cargo-reachable Rust file to the module paths libtest reports.
+
+    The walk starts at each package's crate roots instead of deriving names
+    from the directory tree. That makes ``#[path]`` renames authoritative,
+    applies the ``cfg`` gating rustc applies to file-backed modules, and
+    reaches workspace members under ``tests/`` whose files are not part of the
+    root package's integration targets.
+
+    The returned anchored set names packages that have a real ``src`` crate
+    root. It lets a synthetic fixture without a library keep the legacy
+    path-derived fallback, while the real tree fails closed for a ``src`` file
+    no crate root declares.
+    """
+    key = str(root.resolve())
+    cached = _PACKAGE_MODULE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    package_roots = _workspace_package_roots(root)
+    mapping: dict[Path, set[tuple[str, ...]]] = {}
+    anchored: set[Path] = set()
+    for package_root in package_roots:
+        targets = _package_target_roots(package_root)
+        source = package_root / "src"
+        if any(_is_under(target, source) for target in targets):
+            anchored.add(package_root)
+        for target in targets:
+            _collect_module_paths(
+                target, (), target.parent, target.parent, root, mapping, set()
+            )
+    resolved = {path: tuple(sorted(paths)) for path, paths in mapping.items()}
+    result = (resolved, package_roots, frozenset(anchored))
+    _PACKAGE_MODULE_CACHE[key] = result
+    return result
+
+
+def _package_root_for(path: Path, package_roots: tuple[Path, ...]) -> Path | None:
+    """Return the deepest package directory that contains *path*."""
+    for package_root in sorted(
+        package_roots, key=lambda candidate: len(candidate.parts), reverse=True
+    ):
+        if _is_under(path, package_root):
+            return package_root
+    return None
+
+
 def _module_path(path: Path, root: Path) -> tuple[str, ...]:
     """Derive the Rust module path libtest reports for a file's items.
 
@@ -1161,15 +1284,24 @@ def _module_path(path: Path, root: Path) -> tuple[str, ...]:
 def _test_module_paths(path: Path, root: Path) -> tuple[tuple[str, ...], ...]:
     """Return every module path a test file is compiled under."""
     try:
-        parts = path.relative_to(root).parts
+        relative = path.resolve().relative_to(root.resolve())
     except ValueError:
         return ()
+    mapping, package_roots, anchored = _package_module_paths(root)
+    paths = mapping.get(relative)
+    if paths is not None:
+        return paths
+    parts = relative.parts
     if parts and parts[0] == "tests":
-        try:
-            relative = path.resolve().relative_to(root.resolve())
-        except ValueError:
-            return ()
-        return _integration_module_paths(root).get(relative, ())
+        # No Cargo target reaches this integration-test file, so it is not
+        # compiled and cannot define a test libtest reports.
+        return ()
+    package_root = _package_root_for(path, package_roots)
+    if package_root is not None and package_root in anchored:
+        # The package has a real crate root, but that root does not declare
+        # this file (for example it is behind `#[cfg(not(test))]`). Indexing a
+        # path-derived name would accept a test that is not compiled.
+        return ()
     return (_module_path(path, root),)
 
 
