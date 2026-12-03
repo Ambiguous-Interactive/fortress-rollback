@@ -1457,6 +1457,33 @@ def test_virtual_workspace_src_file_does_not_fall_back(tmp_path: Path) -> None:
     assert "orphan::phantom" not in index
 
 
+def test_lib_harness_false_is_not_indexed(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\n\n'
+        '[lib]\npath = "src/lib.rs"\nharness = false\n',
+        encoding="utf-8",
+    )
+    lib = repo / "src" / "lib.rs"
+    lib.write_text("#[test]\nfn hidden_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert "hidden_test" not in index
+
+
+def test_test_enabled_example_is_indexed(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\n\n'
+        '[[example]]\nname = "demo"\npath = "examples/demo.rs"\ntest = true\n',
+        encoding="utf-8",
+    )
+    demo = repo / "examples" / "demo.rs"
+    demo.parent.mkdir()
+    demo.write_text("fn main() {}\n\n#[test]\nfn example_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("example_test") == (demo,)
+
+
 def test_multiline_attribute_with_braces_is_indexed(tmp_path: Path) -> None:
     repo = build_repo(tmp_path)
     helpers = repo / "src" / "helpers.rs"

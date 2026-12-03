@@ -1204,7 +1204,10 @@ def _package_target_roots(package_root: Path) -> tuple[Path, ...]:
 
     lib = manifest.get("lib")
     lib_path = lib.get("path") if isinstance(lib, dict) else None
-    lib_tests = not (isinstance(lib, dict) and lib.get("test") is False)
+    lib_tests = not (
+        isinstance(lib, dict)
+        and (lib.get("test") is False or lib.get("harness") is False)
+    )
     if isinstance(lib_path, str) and lib_path:
         candidate = package_root / lib_path
         if lib_tests and candidate.is_file():
@@ -1233,6 +1236,25 @@ def _package_target_roots(package_root: Path) -> tuple[Path, ...]:
                 path for path in sorted(package_root.glob(pattern)) if path.is_file()
             )
     targets.extend(_declared_target_paths(package_root, "test"))
+    for table, directory in (("example", "examples"), ("bench", "benches")):
+        entries = manifest.get(table)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict) or entry.get("test") is not True:
+                continue
+            if entry.get("harness") is False:
+                continue
+            relative = entry.get("path")
+            if isinstance(relative, str) and relative:
+                candidate = package_root / relative
+            else:
+                target_name = entry.get("name")
+                if not isinstance(target_name, str) or not target_name:
+                    continue
+                candidate = package_root / directory / f"{target_name}.rs"
+            if candidate.is_file():
+                targets.append(candidate)
 
     disabled = {
         path.resolve()
