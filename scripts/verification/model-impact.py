@@ -1194,8 +1194,9 @@ def _package_target_roots(package_root: Path) -> tuple[Path, ...]:
     Each root starts a fresh crate, so its module path is empty. Cargo's
     automatic test/binary discovery is honored (``autotests``/``autobins``),
     and explicit ``[lib]``, ``[[bin]]``, and ``[[test]]`` paths are included even
-    when they live outside the default layout. Example and bench targets are
-    not indexed; they only anchor the package fallback.
+    when they live outside the default layout. Examples and benches are indexed
+    only when their manifest entry declares ``test = true``; otherwise they
+    only anchor the package fallback.
     """
     manifest = _manifest_table(package_root)
     package = manifest.get("package")
