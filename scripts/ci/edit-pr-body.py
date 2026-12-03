@@ -62,6 +62,10 @@ def _run_gh(arguments: list[str], *, stdin: str | None = None) -> str:
         )
     except FileNotFoundError as error:
         raise EditError("gh executable not found on PATH") from error
+    except OSError as error:
+        raise EditError(f"cannot run gh: {error.strerror or error}") from error
+    except UnicodeDecodeError as error:
+        raise EditError(f"gh emitted non-UTF-8 output: {error}") from error
     except subprocess.TimeoutExpired as error:
         raise EditError(
             f"gh {' '.join(arguments)} timed out after {GH_TIMEOUT_SECONDS}s"

@@ -31,6 +31,10 @@ with log_path.open("a", encoding="utf-8") as log:
 scenario = json.loads(Path(os.environ["EDIT_PR_GH_SCENARIO"]).read_text())
 state_path = Path(os.environ["EDIT_PR_GH_STATE"])
 
+if scenario.get("non_utf8_output"):
+    sys.stdout.buffer.write(b"\\xff\\xfe")
+    sys.exit(0)
+
 if args[:2] == ["repo", "view"]:
     if scenario.get("repo_view_error"):
         print(scenario["repo_view_error"], file=sys.stderr)
@@ -74,10 +78,16 @@ def _run(
     body_path: Path | None = None,
     cli: tuple[str, ...] = (),
     scenario: dict[str, object] | None = None,
+    create_gh: bool = True,
+    executable: bool = True,
 ) -> tuple[subprocess.CompletedProcess[str], list[dict[str, object]]]:
-    gh_stub = tmp_path / "gh"
-    gh_stub.write_text(STUB_GH, encoding="utf-8")
-    gh_stub.chmod(gh_stub.stat().st_mode | stat.S_IEXEC)
+    if create_gh:
+        gh_stub = tmp_path / "gh"
+        gh_stub.write_text(STUB_GH, encoding="utf-8")
+        if executable:
+            gh_stub.chmod(gh_stub.stat().st_mode | stat.S_IEXEC)
+        else:
+            gh_stub.chmod(0o644)
 
     scenario_path = tmp_path / "scenario.json"
     scenario_data: dict[str, object] = {
@@ -97,7 +107,11 @@ def _run(
     env = os.environ.copy()
     env.update(
         {
-            "PATH": f"{tmp_path}:{env['PATH']}",
+            "PATH": (
+                f"{tmp_path}:{env['PATH']}"
+                if create_gh and executable
+                else str(tmp_path)
+            ),
             "EDIT_PR_GH_LOG": str(log_path),
             "EDIT_PR_GH_SCENARIO": str(scenario_path),
             "EDIT_PR_GH_STATE": str(state_path),
@@ -344,4 +358,31 @@ def test_repository_resolution_failure_fails_loudly(tmp_path: Path) -> None:
 
     assert result.returncode == 1
     assert "not logged in" in result.stderr
+    assert _patch_calls(calls) == []
+
+
+def test_missing_gh_fails_loudly_without_a_traceback(tmp_path: Path) -> None:
+    result, calls = _run(tmp_path, create_gh=False)
+
+    assert result.returncode == 1
+    assert "gh executable not found on PATH" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert calls == []
+
+
+def test_unexecutable_gh_fails_loudly_without_a_traceback(tmp_path: Path) -> None:
+    result, calls = _run(tmp_path, executable=False)
+
+    assert result.returncode == 1
+    assert "cannot run gh" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert calls == []
+
+
+def test_non_utf8_gh_output_fails_loudly(tmp_path: Path) -> None:
+    result, calls = _run(tmp_path, scenario={"non_utf8_output": True})
+
+    assert result.returncode == 1
+    assert "non-UTF-8" in result.stderr
+    assert "Traceback" not in result.stderr
     assert _patch_calls(calls) == []
