@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fnmatch
 import json
 import re
 import subprocess
@@ -1120,12 +1121,34 @@ def _integration_module_paths(root: Path) -> dict[Path, tuple[tuple[str, ...], .
     return resolved
 
 
+def _workspace_excludes(root: Path) -> tuple[str, ...]:
+    """Return the workspace's excluded member path patterns."""
+    workspace = _manifest_table(root).get("workspace")
+    excluded = workspace.get("exclude") if isinstance(workspace, dict) else None
+    if not isinstance(excluded, list):
+        return ()
+    return tuple(item for item in excluded if isinstance(item, str) and item)
+
+
+def _workspace_excluded(root: Path, candidate: Path) -> bool:
+    """Return True when *candidate* matches a workspace exclusion pattern."""
+    try:
+        relative = candidate.resolve().relative_to(root.resolve())
+    except ValueError:
+        return False
+    return any(
+        fnmatch.fnmatchcase(relative.as_posix(), pattern)
+        for pattern in _workspace_excludes(root)
+    )
+
+
 def _workspace_package_roots(root: Path) -> tuple[Path, ...]:
     """Return the root package and every workspace member package directory.
 
     Members are read from the root ``Cargo.toml`` and may use globs. A member
     without its own manifest is skipped: it is not a compiled package, so its
-    files cannot be named by a test binary.
+    files cannot be named by a test binary. ``[workspace].exclude`` wins over
+    a matching member glob.
     """
     roots = [root.resolve()]
     workspace = _manifest_table(root).get("workspace")
@@ -1139,6 +1162,8 @@ def _workspace_package_roots(root: Path) -> tuple[Path, ...]:
                 continue
             for candidate in sorted(root.glob(member)):
                 if not candidate.is_dir() or not (candidate / "Cargo.toml").is_file():
+                    continue
+                if _workspace_excluded(root, candidate):
                     continue
                 resolved = candidate.resolve()
                 if resolved not in roots:
@@ -1166,7 +1191,9 @@ def _package_target_roots(package_root: Path) -> tuple[Path, ...]:
         candidate = package_root / lib_path
         if candidate.is_file():
             targets.append(candidate)
-    elif (package_root / "src" / "lib.rs").is_file():
+    elif package.get("autolib") is not False and (
+        package_root / "src" / "lib.rs"
+    ).is_file():
         targets.append(package_root / "src" / "lib.rs")
 
     if package.get("autobins") is not False:
@@ -1253,11 +1280,11 @@ def _package_module_paths(
             isinstance(manifest.get("lib"), dict)
             or bool(manifest.get("bin"))
             or bool(manifest.get("test"))
+            or package.get("autolib") is False
             or package.get("autobins") is False
             or package.get("autotests") is False
         )
-        source = package_root / "src"
-        if explicit_targets or any(_is_under(target, source) for target in targets):
+        if targets or explicit_targets:
             anchored.add(package_root)
         for target in targets:
             _collect_module_paths(

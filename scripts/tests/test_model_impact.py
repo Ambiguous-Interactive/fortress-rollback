@@ -239,6 +239,7 @@ def test_duplicate_test_name_across_files_fails(tmp_path: Path) -> None:
     # The same reported name can come from a library module and an integration
     # crate's inline module; the exact-name contract must see both files.
     repo = build_repo(tmp_path, _manifest(tests='["collide::same::shared_test"]'))
+    (repo / "src" / "lib.rs").write_text("mod collide;\n", encoding="utf-8")
     (repo / "src" / "collide.rs").write_text(
         "mod same {\n    #[test]\n    fn shared_test() {}\n}\n", encoding="utf-8"
     )
@@ -1268,6 +1269,51 @@ def test_autobins_false_keeps_declared_binary_tests_only(tmp_path: Path) -> None
     index = model_impact.test_index(repo)
     assert index.get("tool_test") == (tool,)
     assert "default_bin_test" not in index
+
+
+def test_autolib_false_does_not_index_the_default_library(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\nautolib = false\n',
+        encoding="utf-8",
+    )
+    lib = repo / "src" / "lib.rs"
+    lib.write_text("#[test]\nfn lib_test() {}\n", encoding="utf-8")
+    main = repo / "src" / "main.rs"
+    main.write_text("fn main() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert "lib_test" not in index
+
+
+def test_workspace_exclude_skips_matching_member_packages(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[workspace]\nmembers = [".", "tests/*"]\nexclude = ["tests/excluded"]\n\n'
+        '[package]\nname = "fixture"\nversion = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    included = repo / "tests" / "included"
+    (included / "src").mkdir(parents=True)
+    (included / "Cargo.toml").write_text(
+        '[package]\nname = "included"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    included_lib = included / "src" / "lib.rs"
+    included_lib.write_text(
+        "mod tests {\n    #[test]\n    fn included_test() {}\n}\n",
+        encoding="utf-8",
+    )
+    excluded = repo / "tests" / "excluded"
+    (excluded / "src").mkdir(parents=True)
+    (excluded / "Cargo.toml").write_text(
+        '[package]\nname = "excluded"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (excluded / "src" / "lib.rs").write_text(
+        "mod tests {\n    #[test]\n    fn excluded_test() {}\n}\n",
+        encoding="utf-8",
+    )
+    index = model_impact.test_index(repo)
+    assert index.get("tests::included_test") == (included_lib,)
+    assert "tests::excluded_test" not in index
 
 
 def test_multiline_attribute_with_braces_is_indexed(tmp_path: Path) -> None:
