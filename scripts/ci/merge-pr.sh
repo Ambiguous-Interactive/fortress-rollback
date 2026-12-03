@@ -209,6 +209,7 @@ fi
 START_SECONDS=$SECONDS
 last_status=""
 saw_queue_entry=0
+missing_entry_polls=0
 if [[ -n "$queue_state" ]]; then
     saw_queue_entry=1
 fi
@@ -221,6 +222,7 @@ while :; do
     merge_state="$(jq -r '.mergeStateStatus' <<<"$pr_json")"
     if [[ -n "$queue_state" ]]; then
         saw_queue_entry=1
+        missing_entry_polls=0
     fi
 
     if [[ "$pr_state" == "MERGED" ]]; then
@@ -243,7 +245,27 @@ while :; do
         fail "the merge-queue entry for PR #$PR_NUMBER is UNMERGEABLE; it will not merge"
     fi
 
+    elapsed=$((SECONDS - START_SECONDS))
+    remaining=$((TIMEOUT_SECONDS - elapsed))
+
     if [[ "$saw_queue_entry" == "1" && -z "$queue_state" && "$pr_state" == "OPEN" ]]; then
+        # The queue drops the entry just before the PR flips to MERGED. The first
+        # missing-entry read is therefore not proof of a dequeue; recheck once
+        # after a poll before failing.
+        if ((missing_entry_polls == 0)); then
+            missing_entry_polls=1
+            printf 'Waiting: queue entry disappeared; rechecking the PR state...\n'
+            # The recheck is due even at the timeout boundary: the merge may have
+            # completed just as the entry disappeared.
+            if ((remaining > 0)); then
+                if ((POLL_SECONDS < remaining)); then
+                    sleep "$POLL_SECONDS"
+                else
+                    sleep "$remaining"
+                fi
+            fi
+            continue
+        fi
         fail "PR #$PR_NUMBER left the merge queue without merging; inspect it instead of deleting the branch"
     fi
 
@@ -254,8 +276,6 @@ while :; do
         last_status="$status"
     fi
 
-    elapsed=$((SECONDS - START_SECONDS))
-    remaining=$((TIMEOUT_SECONDS - elapsed))
     if ((remaining <= 0)); then
         printf 'merge-pr: PR #%s did not merge after %ss (state=%s, queue=%s).\n' \
             "$PR_NUMBER" "$elapsed" "$pr_state" "${queue_state:-not-queued}" >&2

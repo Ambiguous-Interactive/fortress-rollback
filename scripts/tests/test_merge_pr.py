@@ -263,6 +263,53 @@ def test_leaving_queue_without_merge_fails_loudly(tmp_path: Path) -> None:
     _assert_never_merges_directly(calls)
 
 
+def test_queue_entry_disappearing_before_merge_is_tolerated(tmp_path: Path) -> None:
+    result, calls = _run(
+        tmp_path,
+        pr_states=[_pr(), _pr(queue_state="AWAITING_CHECKS"), _pr(), _merged()],
+        timeout="5",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "rechecking the PR state" in result.stdout
+    assert "merged at" in result.stdout
+    _assert_never_merges_directly(calls)
+
+
+def test_transition_grace_survives_the_timeout_boundary(tmp_path: Path) -> None:
+    result, calls = _run(
+        tmp_path,
+        pr_states=[_pr(), _pr(queue_state="AWAITING_CHECKS"), _pr(), _merged()],
+        timeout="2",
+        poll="1",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "rechecking the PR state" in result.stdout
+    assert "merged at" in result.stdout
+    _assert_never_merges_directly(calls)
+
+
+def test_queue_reentry_gets_another_transition_grace(tmp_path: Path) -> None:
+    result, calls = _run(
+        tmp_path,
+        pr_states=[
+            _pr(),
+            _pr(queue_state="AWAITING_CHECKS"),
+            _pr(),
+            _pr(queue_state="AWAITING_CHECKS"),
+            _pr(),
+            _merged(),
+        ],
+        timeout="10",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.count("rechecking the PR state") == 2
+    assert "merged at" in result.stdout
+    _assert_never_merges_directly(calls)
+
+
 def test_unmergeable_queue_entry_fails_loudly(tmp_path: Path) -> None:
     result, calls = _run(
         tmp_path,
