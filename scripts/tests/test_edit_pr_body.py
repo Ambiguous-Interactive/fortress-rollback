@@ -39,10 +39,7 @@ if args[:2] == ["repo", "view"]:
     if scenario.get("repo_view_error"):
         print(scenario["repo_view_error"], file=sys.stderr)
         sys.exit(1)
-    if "--jq" in args:
-        print(scenario["repo"])
-    else:
-        print(json.dumps({"nameWithOwner": scenario["repo"]}))
+    print(json.dumps({"nameWithOwner": scenario["repo"], "url": scenario["url"]}))
     sys.exit(0)
 
 if args and args[0] == "api":
@@ -54,7 +51,8 @@ if args and args[0] == "api":
             print(scenario["patch_error"], file=sys.stderr)
             sys.exit(1)
         payload = json.loads(stdin)
-        state_path.write_text(payload["body"], encoding="utf-8")
+        with state_path.open("w", encoding="utf-8", newline="") as handle:
+            handle.write(payload["body"])
         print(json.dumps({"number": scenario["number"], "body": payload["body"]}))
         sys.exit(0)
     if scenario.get("get_error"):
@@ -62,7 +60,10 @@ if args and args[0] == "api":
         sys.exit(1)
     body = scenario.get("get_body")
     if body is None:
-        body = state_path.read_text(encoding="utf-8") if state_path.exists() else ""
+        body = ""
+        if state_path.exists():
+            with state_path.open("r", encoding="utf-8", newline="") as handle:
+                body = handle.read()
     print(json.dumps({"number": scenario.get("get_number", scenario["number"]), "body": body}))
     sys.exit(0)
 
@@ -93,6 +94,7 @@ def _run(
     scenario_data: dict[str, object] = {
         "repo": REPO,
         "number": int(PR_NUMBER),
+        "url": f"https://github.com/{REPO}",
     }
     scenario_data.update(scenario or {})
     scenario_path.write_text(json.dumps(scenario_data), encoding="utf-8")
@@ -145,7 +147,9 @@ def _patch_calls(calls: list[dict[str, object]]) -> list[dict[str, object]]:
     return [
         call
         for call in calls
-        if call["args"][:3] == ["api", "--method", "PATCH"]  # type: ignore[index]
+        if call["args"][:1] == ["api"]  # type: ignore[index]
+        and "--method" in call["args"]  # type: ignore[operator]
+        and call["args"][call["args"].index("--method") + 1] == "PATCH"  # type: ignore[union-attr]
     ]
 
 
@@ -166,6 +170,7 @@ def _assert_rest_only(calls: list[dict[str, object]]) -> None:
         if args[:2] == ["repo", "view"]:
             continue
         assert args[:1] == ["api"], f"unexpected invocation: {args!r}"
+        assert "--hostname" in args, f"API call without a host: {args!r}"
 
 
 def test_patches_then_verifies_the_stored_body(tmp_path: Path) -> None:
@@ -181,6 +186,8 @@ def test_patches_then_verifies_the_stored_body(tmp_path: Path) -> None:
     assert len(reads) == 1
     assert patches[0]["args"] == [
         "api",
+        "--hostname",
+        "github.com",
         "--method",
         "PATCH",
         f"repos/{REPO}/pulls/{PR_NUMBER}",
@@ -188,7 +195,12 @@ def test_patches_then_verifies_the_stored_body(tmp_path: Path) -> None:
         "-",
     ]
     assert json.loads(patches[0]["stdin"]) == {"body": body}  # type: ignore[arg-type]
-    assert reads[0]["args"] == ["api", f"repos/{REPO}/pulls/{PR_NUMBER}"]
+    assert reads[0]["args"] == [
+        "api",
+        "--hostname",
+        "github.com",
+        f"repos/{REPO}/pulls/{PR_NUMBER}",
+    ]
     assert calls[1] is patches[0], "the PATCH must precede the read-back"
 
 
@@ -197,7 +209,7 @@ def test_explicit_repo_skips_gh_resolution(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     _assert_rest_only(calls)
-    assert calls[0]["args"][:3] == ["api", "--method", "PATCH"]  # type: ignore[index]
+    assert len(_patch_calls(calls)) == 1
     assert _patches_are_targeted(calls, "repos/other/repo/pulls/653")
 
 
@@ -205,6 +217,71 @@ def _patches_are_targeted(calls: list[dict[str, object]], path: str) -> bool:
     """Return whether every PATCH targets the expected REST path."""
     patches = _patch_calls(calls)
     return bool(patches) and all(path in patch["args"] for patch in patches)  # type: ignore[operator]
+
+
+def _api_hosts(calls: list[dict[str, object]]) -> list[str]:
+    """Return the --hostname argument of every REST call, in order."""
+    hosts = []
+    for call in calls:
+        args = call["args"]
+        assert isinstance(args, list)
+        if args[:1] == ["api"]:
+            assert "--hostname" in args
+            hosts.append(args[args.index("--hostname") + 1])
+    return hosts
+
+
+def test_enterprise_host_from_the_checkout_is_used_for_both_calls(
+    tmp_path: Path,
+) -> None:
+    result, calls = _run(
+        tmp_path,
+        scenario={"url": "https://github.example.com/example/fortress-rollback"},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert _api_hosts(calls) == ["github.example.com", "github.example.com"]
+
+
+def test_explicit_repo_and_hostname_are_used_without_resolution(
+    tmp_path: Path,
+) -> None:
+    result, calls = _run(
+        tmp_path,
+        cli=("--repo", "other/repo", "--hostname", "ghe.example.com"),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert _api_hosts(calls) == ["ghe.example.com", "ghe.example.com"]
+    assert not any(call["args"][:2] == ["repo", "view"] for call in calls)  # type: ignore[index]
+
+
+def test_invalid_hostname_override_is_a_usage_error(tmp_path: Path) -> None:
+    result, calls = _run(tmp_path, cli=("--hostname", "bad/host"))
+
+    assert result.returncode == 2
+    assert "expected a hostname" in result.stderr
+    assert calls == []
+
+
+def test_unparseable_repository_url_fails_loudly(tmp_path: Path) -> None:
+    result, calls = _run(tmp_path, scenario={"url": "not-a-url"})
+
+    assert result.returncode == 1
+    assert "cannot resolve the repository host" in result.stderr
+    assert _patch_calls(calls) == []
+
+
+def test_preserves_crlf_from_the_body_file(tmp_path: Path) -> None:
+    body_path = tmp_path / "pr-body.md"
+    body_path.write_bytes(b"## Goal\r\n\r\nCRLF body\r\n")
+    result, calls = _run(tmp_path, body_path=body_path)
+
+    assert result.returncode == 0, result.stderr
+    patches = _patch_calls(calls)
+    assert len(patches) == 1
+    payload = json.loads(patches[0]["stdin"])  # type: ignore[arg-type]
+    assert payload["body"] == "## Goal\r\n\r\nCRLF body\r\n"
 
 
 def test_patch_failure_fails_loudly_without_reading_back(tmp_path: Path) -> None:

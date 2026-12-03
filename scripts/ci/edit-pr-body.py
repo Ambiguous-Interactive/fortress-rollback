@@ -12,8 +12,10 @@ This helper uses the REST pull-request endpoint instead:
 
 It PATCHes ``{"body": ...}`` through ``gh api``, then GETs the pull request
 and exits non-zero unless the stored body matches the requested body. The
-helper never runs ``gh pr edit``, never guesses a repository, and never echoes
-body contents.
+resolved repository hostname (or an explicit ``--hostname``) is passed to both
+calls, so an Enterprise checkout cannot write a same-named github.com
+repository. The helper never runs ``gh pr edit``, never guesses a repository,
+preserves the body file's line endings, and never echoes body contents.
 
 Exit codes:
     0  the stored body matches the requested body
@@ -28,16 +30,27 @@ import json
 import re
 import subprocess
 import sys
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 
 REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+HOSTNAME_PATTERN = re.compile(r"^[A-Za-z0-9.-]+$")
+DEFAULT_HOSTNAME = "github.com"
 GH_TIMEOUT_SECONDS = 60
 GITHUB_PR_BODY_LIMIT = 65_536
 
 
 class EditError(RuntimeError):
     """An actionable failure that must not escape as a traceback."""
+
+
+@dataclass(frozen=True)
+class GitHubTarget:
+    """The repository and host that both REST calls must address."""
+
+    repo: str
+    hostname: str
 
 
 @dataclass(frozen=True)
@@ -85,23 +98,62 @@ def _parse_repo_argument(value: str) -> str:
     return repo
 
 
-def _resolve_repo(explicit: str | None) -> str:
-    """Return the explicit repository or the one gh reports."""
-    if explicit is not None:
-        return explicit
-    output = _run_gh(
-        ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]
-    )
-    repo = output.strip()
-    if not REPO_PATTERN.fullmatch(repo):
+def _parse_hostname_argument(value: str) -> str:
+    """argparse type for an explicit GitHub hostname override."""
+    hostname = value.strip()
+    if not HOSTNAME_PATTERN.fullmatch(hostname):
+        raise argparse.ArgumentTypeError(
+            f"expected a hostname such as github.com, got {value!r}"
+        )
+    return hostname
+
+
+def _parse_repository_payload(output: str) -> GitHubTarget:
+    """Parse `gh repo view --json nameWithOwner,url` without losing the host."""
+    try:
+        payload = json.loads(output)
+    except json.JSONDecodeError as error:
+        raise EditError(
+            f"gh returned invalid JSON for the repository: {error.msg}"
+        ) from error
+    if not isinstance(payload, dict):
+        raise EditError("gh returned an unexpected repository payload")
+    repo = payload.get("nameWithOwner")
+    url = payload.get("url")
+    if not isinstance(repo, str) or not REPO_PATTERN.fullmatch(repo):
         raise EditError(f"cannot resolve the repository: gh returned {repo!r}")
-    return repo
+    if not isinstance(url, str):
+        raise EditError("cannot resolve the repository host: gh returned no url")
+    hostname = urllib.parse.urlsplit(url).hostname
+    if hostname is None or not HOSTNAME_PATTERN.fullmatch(hostname):
+        raise EditError(f"cannot resolve the repository host from {url!r}")
+    return GitHubTarget(repo=repo, hostname=hostname)
+
+
+def _resolve_target(
+    explicit_repo: str | None, explicit_hostname: str | None
+) -> GitHubTarget:
+    """Resolve the repository and the host that owns it."""
+    if explicit_repo is not None:
+        return GitHubTarget(
+            repo=explicit_repo, hostname=explicit_hostname or DEFAULT_HOSTNAME
+        )
+    target = _parse_repository_payload(
+        _run_gh(["repo", "view", "--json", "nameWithOwner,url"])
+    )
+    if explicit_hostname is not None and explicit_hostname != target.hostname:
+        raise EditError(
+            f"--hostname {explicit_hostname} does not match the resolved "
+            f"repository host {target.hostname}"
+        )
+    return target
 
 
 def _read_body(path: Path) -> str:
     """Read the body file once and reject inputs that cannot be valid."""
     try:
-        body = path.read_text(encoding="utf-8")
+        with path.open("r", encoding="utf-8", newline="") as handle:
+            body = handle.read()
     except UnicodeDecodeError as error:
         raise EditError(f"--body-file {path} is not valid UTF-8: {error}") from error
     except OSError as error:
@@ -118,14 +170,16 @@ def _read_body(path: Path) -> str:
     return body
 
 
-def _patch_body(repo: str, number: int, body: str) -> None:
+def _patch_body(target: GitHubTarget, number: int, body: str) -> None:
     """PATCH the body through REST; never use `gh pr edit`."""
     _run_gh(
         [
             "api",
+            "--hostname",
+            target.hostname,
             "--method",
             "PATCH",
-            f"repos/{repo}/pulls/{number}",
+            f"repos/{target.repo}/pulls/{number}",
             "--input",
             "-",
         ],
@@ -133,9 +187,16 @@ def _patch_body(repo: str, number: int, body: str) -> None:
     )
 
 
-def _read_pr(repo: str, number: int) -> PullRequest:
+def _read_pr(target: GitHubTarget, number: int) -> PullRequest:
     """Read the stored pull request and validate the response shape."""
-    output = _run_gh(["api", f"repos/{repo}/pulls/{number}"])
+    output = _run_gh(
+        [
+            "api",
+            "--hostname",
+            target.hostname,
+            f"repos/{target.repo}/pulls/{number}",
+        ]
+    )
     try:
         payload = json.loads(output)
     except json.JSONDecodeError as error:
@@ -170,14 +231,22 @@ def main(argv: list[str] | None = None) -> int:
         type=_parse_repo_argument,
         help="OWNER/REPO target (default: the current gh repository)",
     )
+    parser.add_argument(
+        "--hostname",
+        type=_parse_hostname_argument,
+        help=(
+            "GitHub hostname for the REST calls (default: resolved from the "
+            "checkout, or github.com with an explicit --repo)"
+        ),
+    )
     args = parser.parse_args(argv)
     if args.pr_number < 1:
         parser.error("pull request number must be a positive integer")
     try:
         body = _read_body(args.body_file)
-        repo = _resolve_repo(args.repo)
-        _patch_body(repo, args.pr_number, body)
-        stored = _read_pr(repo, args.pr_number)
+        target = _resolve_target(args.repo, args.hostname)
+        _patch_body(target, args.pr_number, body)
+        stored = _read_pr(target, args.pr_number)
     except EditError as error:
         print(f"edit-pr-body: error: {error}", file=sys.stderr)
         return 1
