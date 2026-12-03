@@ -1400,6 +1400,46 @@ def test_workspace_exclude_glob_does_not_cross_directories(tmp_path: Path) -> No
     assert "tests::excluded_test" not in index
 
 
+def test_pathless_explicit_test_target_is_inferred(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\nautotests = false\n\n'
+        '[[test]]\nname = "contract"\n',
+        encoding="utf-8",
+    )
+    contract = repo / "tests" / "contract.rs"
+    contract.write_text("#[test]\nfn contract_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert index.get("contract_test") == (contract,)
+
+
+def test_disabled_automatic_bin_target_is_filtered(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\n\n'
+        '[[bin]]\nname = "fixture"\npath = "src/main.rs"\ntest = false\n',
+        encoding="utf-8",
+    )
+    main = repo / "src" / "main.rs"
+    main.write_text("#[test]\nfn default_bin_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert "default_bin_test" not in index
+
+
+def test_item_level_cfg_not_test_is_not_indexed(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "src" / "lib.rs").write_text("mod cfg_tests;\n", encoding="utf-8")
+    cfg_tests = repo / "src" / "cfg_tests.rs"
+    cfg_tests.write_text(
+        "#[cfg(test)]\n#[test]\nfn included_test() {}\n\n"
+        "#[cfg(not(test))]\n#[test]\nfn hidden_test() {}\n",
+        encoding="utf-8",
+    )
+    index = model_impact.test_index(repo)
+    assert index.get("cfg_tests::included_test") == (cfg_tests,)
+    assert "cfg_tests::hidden_test" not in index
+
+
 def test_multiline_attribute_with_braces_is_indexed(tmp_path: Path) -> None:
     repo = build_repo(tmp_path)
     helpers = repo / "src" / "helpers.rs"

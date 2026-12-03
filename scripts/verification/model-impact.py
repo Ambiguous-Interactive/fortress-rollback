@@ -1234,26 +1234,72 @@ def _package_target_roots(package_root: Path) -> tuple[Path, ...]:
             )
     targets.extend(_declared_target_paths(package_root, "test"))
 
-    return tuple(dict.fromkeys(targets))
+    disabled = {
+        path.resolve()
+        for table in ("bin", "test")
+        for path in _declared_target_paths(
+            package_root, table, include_disabled=True
+        )
+        if path.resolve()
+        not in {
+            active.resolve()
+            for active in _declared_target_paths(package_root, table)
+        }
+    }
+    return tuple(
+        path for path in dict.fromkeys(targets) if path.resolve() not in disabled
+    )
 
 
-def _declared_target_paths(package_root: Path, table: str) -> list[Path]:
-    """Return the files named by a package's explicit target table."""
-    entries = _manifest_table(package_root).get(table)
+def _declared_target_paths(
+    package_root: Path, table: str, *, include_disabled: bool = False
+) -> list[Path]:
+    """Return the files named by a package's explicit target table.
+
+    Cargo infers ``tests/<name>.rs``/``tests/<name>/main.rs`` for a pathless
+    ``[[test]]`` and the matching ``src/bin`` locations for a ``[[bin]]``. A
+    target with ``test = false`` or ``harness = false`` is not a libtest test
+    unless *include_disabled* is set (used to filter automatic discovery).
+    """
+    manifest = _manifest_table(package_root)
+    entries = manifest.get(table)
     if not isinstance(entries, list):
         return []
+    package = manifest.get("package")
+    package = package if isinstance(package, dict) else {}
     paths: list[Path] = []
     for entry in entries:
         if not isinstance(entry, dict):
             continue
-        if entry.get("test") is False:
+        if not include_disabled and (
+            entry.get("test") is False or entry.get("harness") is False
+        ):
             continue
         relative = entry.get("path")
-        if not isinstance(relative, str) or not relative:
-            continue
-        candidate = package_root / relative
-        if candidate.is_file():
-            paths.append(candidate)
+        if isinstance(relative, str) and relative:
+            candidates = [package_root / relative]
+        else:
+            name = entry.get("name")
+            if not isinstance(name, str) or not name:
+                continue
+            if table == "test":
+                candidates = [
+                    package_root / "tests" / f"{name}.rs",
+                    package_root / "tests" / name / "main.rs",
+                ]
+            elif table == "bin":
+                candidates = [
+                    package_root / "src" / "bin" / f"{name}.rs",
+                    package_root / "src" / "bin" / name / "main.rs",
+                ]
+                package_name = package.get("name")
+                if isinstance(package_name, str) and package_name.replace(
+                    "-", "_"
+                ) == name.replace("-", "_"):
+                    candidates.insert(0, package_root / "src" / "main.rs")
+            else:
+                continue
+        paths.extend(candidate for candidate in candidates if candidate.is_file())
     return paths
 
 
@@ -1494,9 +1540,12 @@ def _function_entries(
                     line_start = newline + 1
                 column = position - line_start
                 cursor = position
-                entries.append(
-                    (tuple(module for module, _ in modules), name, line, column)
-                )
+                if not _cfg_disabled(
+                    structure, words[index].start(), test_cfg=test_cfg
+                ):
+                    entries.append(
+                        (tuple(module for module, _ in modules), name, line, column)
+                    )
         index += 1
     return entries, lines
 
