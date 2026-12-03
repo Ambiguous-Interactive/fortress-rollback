@@ -229,8 +229,27 @@ strategy or branch deletion, and exits `0` only after `state` is `MERGED` with a
 became `UNMERGEABLE` or left the queue without merging, or an API/auth/network call failed; read
 the stderr line. Exit `2` means it did not merge before the timeout (normally it is still
 queued), so keep the branch and poll again. Never use `gh pr merge` or `--delete-branch` on this
-repository; delete a branch only after `mergedAt` is non-null. See #653 for the same gh version
-corrupting `gh pr edit`; patch PR bodies through the REST API and re-read the result.
+repository; delete a branch only after `mergedAt` is non-null.
+
+### Patch PR bodies, never `gh pr edit`
+
+gh 2.46 also fails `gh pr edit <n> --body-file <file>`, exits non-zero, and **leaves the body
+unchanged** (issue #653):
+
+```text
+GraphQL: Projects (classic) is being deprecated in favor of the new Projects experience, see:
+https://github.blog/changelog/2024-05-23-sunset-notice-projects-classic/.
+(repository.pullRequest.projectCards)
+```
+
+Patch through REST with the helper, which reads the stored body back and fails loudly on a
+mismatch:
+
+```bash
+python3 scripts/ci/edit-pr-body.py <pr-number> --body-file /tmp/opencode/pr-body.md
+```
+
+Never trust a bare `gh pr edit` exit status or a hand-rolled PATCH that does not re-read the body.
 
 Review and CI budget:
 
