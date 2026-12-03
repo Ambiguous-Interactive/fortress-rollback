@@ -1316,6 +1316,24 @@ def test_workspace_exclude_skips_matching_member_packages(tmp_path: Path) -> Non
     assert "tests::excluded_test" not in index
 
 
+def test_targets_with_test_false_are_not_indexed(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "fixture"\nversion = "0.1.0"\n\n'
+        '[lib]\npath = "src/lib.rs"\ntest = false\n\n'
+        '[[bin]]\nname = "tool"\npath = "tools/tool.rs"\ntest = false\n',
+        encoding="utf-8",
+    )
+    lib = repo / "src" / "lib.rs"
+    lib.write_text("#[test]\nfn lib_test() {}\n", encoding="utf-8")
+    tool = repo / "tools" / "tool.rs"
+    tool.parent.mkdir()
+    tool.write_text("#[test]\nfn tool_test() {}\n", encoding="utf-8")
+    index = model_impact.test_index(repo)
+    assert "lib_test" not in index
+    assert "tool_test" not in index
+
+
 def test_multiline_attribute_with_braces_is_indexed(tmp_path: Path) -> None:
     repo = build_repo(tmp_path)
     helpers = repo / "src" / "helpers.rs"

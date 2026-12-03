@@ -1187,13 +1187,16 @@ def _package_target_roots(package_root: Path) -> tuple[Path, ...]:
 
     lib = manifest.get("lib")
     lib_path = lib.get("path") if isinstance(lib, dict) else None
+    lib_tests = not (isinstance(lib, dict) and lib.get("test") is False)
     if isinstance(lib_path, str) and lib_path:
         candidate = package_root / lib_path
-        if candidate.is_file():
+        if lib_tests and candidate.is_file():
             targets.append(candidate)
-    elif package.get("autolib") is not False and (
-        package_root / "src" / "lib.rs"
-    ).is_file():
+    elif (
+        lib_tests
+        and package.get("autolib") is not False
+        and (package_root / "src" / "lib.rs").is_file()
+    ):
         targets.append(package_root / "src" / "lib.rs")
 
     if package.get("autobins") is not False:
@@ -1225,6 +1228,8 @@ def _declared_target_paths(package_root: Path, table: str) -> list[Path]:
     paths: list[Path] = []
     for entry in entries:
         if not isinstance(entry, dict):
+            continue
+        if entry.get("test") is False:
             continue
         relative = entry.get("path")
         if not isinstance(relative, str) or not relative:
