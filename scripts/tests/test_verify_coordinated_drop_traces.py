@@ -1457,11 +1457,11 @@ def test_main_resolves_a_relative_jar_path_for_tlc(
     jar = tmp_path / "tools" / "tla2tools.jar"
     jar.parent.mkdir()
     _write_stub_jar(jar)
-    seen: list[Path] = []
+    seen: list[tuple[str, Path]] = []
     monkeypatch.setattr(
         trace_verifier,
         "run_tlc",
-        lambda *arguments, **keywords: seen.append(arguments[2]),
+        lambda *arguments, **keywords: seen.append((arguments[0], arguments[2])),
     )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
@@ -1478,12 +1478,17 @@ def test_main_resolves_a_relative_jar_path_for_tlc(
     )
 
     assert trace_verifier.main() == 0
-    assert len(seen) == 4, (
+    assert [name for name, _path in seen] == [
+        "runtime-drop.ndjson",
+        "runtime-drop.ndjson-digest-mutation",
+        "runtime-drop.ndjson-digest-mutation-control",
+        "runtime-drop.ndjson-uncommitted-clear-mutation",
+    ], (
         "the trace wrapper must run the accept case, the digest mutation, the "
         "digest mutation control, and the uncommitted-clear mutation"
     )
-    assert set(seen) == {jar}
-    assert all(path.is_absolute() for path in seen)
+    assert all(path == jar for _name, path in seen)
+    assert all(path.is_absolute() for _name, path in seen)
 
 
 def test_main_rejects_a_missing_relative_jar_before_resolving_it(
