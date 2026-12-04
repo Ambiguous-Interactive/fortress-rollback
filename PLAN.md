@@ -8,7 +8,7 @@
 
 ## In progress
 
-_None._
+- [ ] #750 Make nightly census publishes idempotent for identical bytes and diagnostic for different duplicates. Claimed: ses_dbdf35edeffeTNGGnslj132H63 2026-12-04T17:18Z. Expires: 2026-12-04T20:18Z. Exit: identical duplicates return `Ok` with one artifact and no temp files, different duplicates fail with a duplicate-artifact diagnostic, concurrent identical/different writers have the pinned outcomes, and the simulation tests pass.
 
 ## Future
 

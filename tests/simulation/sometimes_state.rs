@@ -771,15 +771,43 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         }
     }
     let temporary = temporary.ok_or_else(|| "failed to allocate census temp file".to_owned())?;
-    if let Err(error) = std::fs::hard_link(&temporary, path) {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(format!(
-            "failed to atomically publish {}: {error}",
-            path.display()
-        ));
+    match std::fs::hard_link(&temporary, path) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&temporary);
+            Ok(())
+        },
+        // A retried shard or two shard processes sharing a census directory can
+        // race to publish identical bytes; that is a successful idempotent
+        // publish. Different bytes for one path mean two writers disagree about
+        // the shard, which must fail loudly instead of replacing the winner.
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let existing = read_bounded(path);
+            let _ = std::fs::remove_file(&temporary);
+            match existing {
+                Ok(existing) if existing == bytes => Ok(()),
+                Ok(existing) => Err(format!(
+                    "duplicate census artifact at {}: existing artifact has {} bytes and the new \
+                     publish has {} bytes, but their content differs; preserving the existing \
+                     artifact",
+                    path.display(),
+                    existing.len(),
+                    bytes.len()
+                )),
+                Err(error) => Err(format!(
+                    "duplicate census artifact at {}: failed to compare the existing artifact: \
+                     {error}",
+                    path.display()
+                )),
+            }
+        },
+        Err(error) => {
+            let _ = std::fs::remove_file(&temporary);
+            Err(format!(
+                "failed to atomically publish {}: {error}",
+                path.display()
+            ))
+        },
     }
-    let _ = std::fs::remove_file(temporary);
-    Ok(())
 }
 
 fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
@@ -1369,11 +1397,13 @@ mod tests {
     }
 
     #[test]
-    fn atomic_shard_writer_refuses_duplicate_destination() {
+    fn atomic_shard_writer_is_idempotent_for_identical_duplicates() {
         let root = temp_root("atomic");
         let report = organic_report(0);
         let path = write_organic_shard_at(&root, &report).expect("first shard write succeeds");
-        assert!(write_organic_shard_at(&root, &report).is_err());
+        let repeated = write_organic_shard_at(&root, &report)
+            .expect("identical duplicate publish is idempotent");
+        assert_eq!(repeated, path);
         let decoded: OrganicShardReport =
             serde_json::from_slice(&read_bounded(&path).expect("shard reads"))
                 .expect("shard decodes");
@@ -1386,7 +1416,35 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_atomic_shard_writers_have_exactly_one_winner() {
+    fn atomic_shard_writer_rejects_duplicate_with_different_bytes() {
+        let root = temp_root("atomic-different");
+        let first = organic_report(0);
+        let mut different = first.clone();
+        different.run_id += 1;
+        let path = write_organic_shard_at(&root, &different).expect("first shard write succeeds");
+        let error = write_organic_shard_at(&root, &first)
+            .expect_err("different duplicate publish is rejected");
+        assert!(
+            error.contains("duplicate census artifact"),
+            "diagnostic must name the duplicate: {error}"
+        );
+        assert!(
+            error.contains("content differs"),
+            "diagnostic must explain the byte mismatch: {error}"
+        );
+        let decoded: OrganicShardReport =
+            serde_json::from_slice(&read_bounded(&path).expect("shard reads"))
+                .expect("shard decodes");
+        assert_eq!(decoded, different, "existing artifact must be preserved");
+        let entries = std::fs::read_dir(path.parent().expect("shard has parent"))
+            .expect("published directory reads")
+            .count();
+        assert_eq!(entries, 1, "atomic writer must not leak temp files");
+        std::fs::remove_dir_all(root).expect("different fixture removes");
+    }
+
+    #[test]
+    fn concurrent_identical_atomic_shard_writers_all_succeed() {
         let root = temp_root("atomic-concurrent");
         let report = organic_report(0);
         let outcomes = std::thread::scope(|scope| {
@@ -1397,14 +1455,64 @@ mod tests {
                 .map(|handle| handle.join().expect("writer thread joins"))
                 .collect::<Vec<_>>()
         });
-        assert_eq!(outcomes.iter().filter(|result| result.is_ok()).count(), 1);
-        assert_eq!(outcomes.iter().filter(|result| result.is_err()).count(), 7);
+        assert!(outcomes.iter().all(Result::is_ok), "{outcomes:?}");
         let published = root.join("published/shard-0.json");
         let decoded: OrganicShardReport =
             serde_json::from_slice(&read_bounded(&published).expect("winning shard reads"))
                 .expect("winning shard decodes");
         assert_eq!(decoded, report);
+        let entries = std::fs::read_dir(published.parent().expect("shard has parent"))
+            .expect("published directory reads")
+            .count();
+        assert_eq!(entries, 1, "atomic writer must not leak temp files");
         std::fs::remove_dir_all(root).expect("concurrent fixture removes");
+    }
+
+    #[test]
+    fn concurrent_different_atomic_shard_writers_publish_one_consistent_report() {
+        let root = temp_root("atomic-concurrent-different");
+        let report_a = organic_report(0);
+        let mut report_b = report_a.clone();
+        report_b.run_id += 1;
+        let reports = [report_a.clone(), report_b.clone()];
+        let root_ref = &root;
+        let outcomes = std::thread::scope(|scope| {
+            (0..8)
+                .map(|index| {
+                    let report = reports[index % reports.len()].clone();
+                    scope.spawn(move || write_organic_shard_at(root_ref, &report))
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|handle| handle.join().expect("writer thread joins"))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            outcomes.iter().filter(|result| result.is_ok()).count(),
+            4,
+            "every writer of the winning bytes must succeed: {outcomes:?}"
+        );
+        let failures = outcomes
+            .iter()
+            .filter_map(|result| result.as_ref().err())
+            .collect::<Vec<_>>();
+        assert_eq!(failures.len(), 4);
+        assert!(
+            failures
+                .iter()
+                .all(|error| error.contains("duplicate census artifact")),
+            "{failures:?}"
+        );
+        let published = root.join("published/shard-0.json");
+        let decoded: OrganicShardReport =
+            serde_json::from_slice(&read_bounded(&published).expect("winning shard reads"))
+                .expect("winning shard decodes");
+        assert!(decoded == report_a || decoded == report_b);
+        let entries = std::fs::read_dir(published.parent().expect("shard has parent"))
+            .expect("published directory reads")
+            .count();
+        assert_eq!(entries, 1, "atomic writer must not leak temp files");
+        std::fs::remove_dir_all(root).expect("concurrent different fixture removes");
     }
 
     #[test]
