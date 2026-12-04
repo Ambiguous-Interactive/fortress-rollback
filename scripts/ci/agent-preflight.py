@@ -785,19 +785,25 @@ def is_mypy_pin_surface_file(path: str) -> bool:
 
 
 CARGO_SHEAR_DISCOVERY_SCRIPT = "scripts/release/workspace_locks.py"
+CARGO_SHEAR_SOURCE_EXTENSIONS = (".rs",)
+CARGO_SHEAR_CONFIG_NAMES = (".cargo/config.toml", ".cargo/config")
 
 
 def is_cargo_shear_surface_file(path: str) -> bool:
     """Return True for files that can change the blocking cargo-shear result.
 
-    Every tracked workspace's manifest and lock file changes the dependency
-    graph cargo-shear inspects, and `workspace_locks.py` defines which workspaces
-    the CI job visits. `.cargo/config.toml` can redirect the registry or target
-    resolution, so it is included conservatively.
+    A source-only edit can remove the last use of a dependency without touching
+    a manifest, so every Rust source file is a surface. Every tracked
+    workspace's manifest and lock file changes the dependency graph cargo-shear
+    inspects, and `workspace_locks.py` defines which workspaces the CI job
+    visits. `.cargo/config`/`.cargo/config.toml` anywhere in the tree can
+    redirect the registry or target resolution, so those are included too.
     """
     return (
         path.endswith(("Cargo.toml", "Cargo.lock"))
-        or path in {".cargo/config.toml", CARGO_SHEAR_DISCOVERY_SCRIPT}
+        or path.endswith(CARGO_SHEAR_SOURCE_EXTENSIONS)
+        or path.endswith(CARGO_SHEAR_CONFIG_NAMES)
+        or path == CARGO_SHEAR_DISCOVERY_SCRIPT
     )
 
 
