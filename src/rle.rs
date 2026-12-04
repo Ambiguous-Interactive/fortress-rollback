@@ -159,35 +159,35 @@ fn single_pass_encode_capacity(input_len: usize) -> usize {
 
 /// Writes the RLE encoding of `slice` into `enc`.
 fn write_encoded(slice: &[u8], enc: &mut Vec<u8>) {
-    // Drive the scan with an iterator so termination never depends on mutable
-    // cursor arithmetic: `cursor += 1` mutations (`*=`/`-=`) otherwise spin
-    // forever, which the mutation lane can only report as a timeout.
-    let mut iter = slice.iter().copied().enumerate().peekable();
-    while let Some((start, byte)) = iter.next() {
+    // Walk the input one run at a time. The scan is deliberately cursor-based:
+    // the #727 `enumerate().peekable()` episode scan made long runs ~2x slower
+    // (#756). Termination comes from the `while let` pattern, not from a cursor
+    // comparison: an inverted run predicate can only stop or extend a run to
+    // end-of-input, and `wrapping_add` keeps the advance a plain add that the
+    // mutation lane does not rewrite, so a mutant is caught by the exact-output
+    // tests instead of spinning until the mutation timeout (#727).
+    let mut cursor = 0_usize;
+    while let Some(&byte) = slice.get(cursor) {
+        let start = cursor;
+        cursor = cursor.wrapping_add(1);
         if byte == 0 || byte == 255 {
-            let mut run_len = 1u64;
-            // Terminate on the iterator, not on a comparison that a mutant can
-            // invert into `None != Some(byte)` (always true at end of input).
-            while let Some(&(_, next)) = iter.peek() {
+            while let Some(&next) = slice.get(cursor) {
                 if next != byte {
                     break;
                 }
-                iter.next();
-                run_len += 1;
+                cursor = cursor.wrapping_add(1);
             }
-            write_contiguous(enc, run_len, byte);
+            write_contiguous(enc, (cursor - start) as u64, byte);
         } else {
-            let mut end = start + 1;
-            while let Some(&(index, next)) = iter.peek() {
+            while let Some(&next) = slice.get(cursor) {
                 if next == 0 || next == 255 {
                     break;
                 }
-                end = index + 1;
-                iter.next();
+                cursor = cursor.wrapping_add(1);
             }
-            // `start < end <= slice.len()` by construction, so this range is
+            // `start < cursor <= slice.len()` by construction, so this range is
             // always valid; `unwrap_or_default()` is an unreachable safety net.
-            write_noncontiguous_slice(enc, slice.get(start..end).unwrap_or_default());
+            write_noncontiguous_slice(enc, slice.get(start..cursor).unwrap_or_default());
         }
     }
 }
@@ -823,6 +823,95 @@ mod tests {
                 encoded.len(),
                 "Length mismatch for data {:?}",
                 data
+            );
+        }
+    }
+
+    /// Straightforward cursor form of the encoder, kept only as the
+    /// characterization oracle for [`write_encoded`] (pre-#727 shape).
+    fn reference_write_encoded(slice: &[u8], enc: &mut Vec<u8>) {
+        let mut cursor = 0_usize;
+        while let Some(&byte) = slice.get(cursor) {
+            let start = cursor;
+            cursor += 1;
+            if byte == 0 || byte == 255 {
+                while slice.get(cursor) == Some(&byte) {
+                    cursor += 1;
+                }
+                write_contiguous(enc, (cursor - start) as u64, byte);
+            } else {
+                while let Some(&next) = slice.get(cursor) {
+                    if next == 0 || next == 255 {
+                        break;
+                    }
+                    cursor += 1;
+                }
+                write_noncontiguous_slice(enc, slice.get(start..cursor).unwrap_or_default());
+            }
+        }
+    }
+
+    #[test]
+    fn write_encoded_matches_the_cursor_reference_on_exhaustive_short_inputs() {
+        // Differential oracle: every byte string of length 0..=6 over the
+        // run-relevant alphabet, compared byte-for-byte against the pre-#727
+        // cursor implementation. This also covers every run/transition shape
+        // the fast scan can take at the input boundary.
+        let alphabet = [0_u8, 1, 254, 255];
+        let mut checked = 0_usize;
+        for len in 0..=6 {
+            let combinations = alphabet.len().pow(len as u32);
+            for mut index in 0..combinations {
+                let mut input = Vec::with_capacity(len);
+                for _ in 0..len {
+                    input.push(alphabet[index % alphabet.len()]);
+                    index /= alphabet.len();
+                }
+
+                let mut expected = Vec::new();
+                reference_write_encoded(&input, &mut expected);
+                assert_eq!(
+                    encode(&input),
+                    expected,
+                    "encoding diverged from the cursor reference for {input:?}"
+                );
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 5_461, "exhaustive input count changed");
+    }
+
+    #[test]
+    fn write_encoded_matches_the_cursor_reference_on_deterministic_patterns() {
+        // Longer mixed patterns exercise multi-run scans past the single-pass
+        // limit, including long zero/0xFF runs and interleaved raw bytes.
+        let mut state = 0x1234_5678_u32;
+        let mut inputs = Vec::new();
+        for size in [7, 31, 64, 255, 256, 4096, 4097] {
+            let mut input = Vec::with_capacity(size);
+            for _ in 0..size {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                input.push(match state % 5 {
+                    0 => 0,
+                    1 => 255,
+                    2 => 254,
+                    _ => (state >> 24) as u8,
+                });
+            }
+            inputs.push(input);
+        }
+        inputs.push(vec![0_u8; 4096]);
+        inputs.push(vec![255_u8; 4096]);
+        inputs.push((1..=250).collect());
+
+        for input in inputs {
+            let mut expected = Vec::new();
+            reference_write_encoded(&input, &mut expected);
+            assert_eq!(
+                encode(&input),
+                expected,
+                "encoding diverged from the cursor reference for a {}-byte pattern",
+                input.len()
             );
         }
     }
