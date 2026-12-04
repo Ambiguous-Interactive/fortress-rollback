@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796407280112,
+  "lastUpdate": 1796422890625,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "bd4a3d2bb0286dbf25617966186475073e689156",
-          "message": "test: guard the diagnostic epoch surface (#518)\n\n## Description\n\nPost-merge red-main follow-up for `caa387b1` (#517). The `Mutation\nTesting Summary` job failed with two missed mutants:\n\n```text\nwarning Missed mutant  replace P2PSession<T>::diagnostic_coordinated_drop_membership_epoch -> Vec<PlayerHandle> with vec![Default::default()]\nwarning Missed mutant  replace P2PSession<T>::diagnostic_coordinated_drop_membership_epoch -> Vec<PlayerHandle> with vec![]\n```\n\nThe doc-hidden diagnostic added by #517 was exercised only by the\nbrowser/Emscripten probes, not by a native test. Add\n`diagnostic_epoch_matches_the_derived_epoch`, which asserts the\ndiagnostic exposes `[0, 1]` for a two-player session. Targeted mutation\non the function is **2/2 caught**.\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n\n## Checklist\n\n### Required\n\n- [x] I have followed the zero-panic policy\n- [x] I have added a test that proves the fix is effective\n- [x] `cargo fmt && cargo clippy --workspace --all-targets --features\ntokio,json,hot-join` are clean\n- [x] `cargo nextest run` passes\n\n## Testing\n\n| Check | Result |\n| --- | --- |\n| `diagnostic_epoch_matches_the_derived_epoch` | 1 passed |\n| Targeted `cargo mutants -F\ndiagnostic_coordinated_drop_membership_epoch` | 2 mutants, **2 caught**\n|\n| Full workspace (`tokio,json,hot-join,violation-census`) | **3,702\npassed, 77 skipped** |\n| `cargo clippy --workspace --all-targets --features tokio,json,hot-join\n-- -D warnings` | clean |\n\n## Related Issues\n\n- Follow-up to #517 / red-main mutation failure on `caa387b1`.",
-          "timestamp": "2026-11-21T06:12:21Z",
-          "tree_id": "45899e697609841383b3128b82eadc5490a365fe",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/bd4a3d2bb0286dbf25617966186475073e689156"
-        },
-        "date": 1795242388672,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 62062,
-            "range": "± 1450",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 31767,
-            "range": "± 784",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1861,
-            "range": "± 111",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1556,
-            "range": "± 63",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3133,
-            "range": "± 181",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3130,
             "range": "± 173",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "e7835727dbf00378bd3060e5ba5ac238be0ceebc",
+          "message": "test(rle): pin encode against an independent golden corpus (#786) (#808)\n\n## Description\n\nFixes #786.\n\n`rle::encode` is checked by two differential tests that both compare it\nagainst\n`reference_write_encoded` — a hand-copied reference **in the same file**\n(`src/rle.rs:833`). A mistake copied into both passes both tests, and\nthe\nexhaustive corpus stops at length 6 over `{0x00, 0x01, 0xFE, 0xFF}`.\n\nThis adds a third, independent witness: a checked-in golden corpus whose\nexpected\nbytes are produced by `scripts/dev/rle_encode_golden.py`, a plain\nre-implementation of the wire format documented in the module header. It\nshares no\ncode with the encoder — not `write_contiguous`, not the cursor scan, not\nthe\nvarint helper.\n\nCases (30): empty input; single-byte shapes; run-at-EOF; `0x00`/`0xFF`\ntransitions; raw blocks between runs; the `length << 1` varint\nboundaries at\n63/64/127/128; the `length << 2 | flags` boundaries at\n31/32/127/128/255/256; the\n`SINGLE_PASS_ENCODE_LIMIT` boundary at 4096/4097 bytes; a run with a raw\ntail; and\nan alternating multi-run pattern.\n\nNo production behavior, wire format, allocation, or API change. The #784\ndifferential tests are untouched and still run.\n\nThe corpus is generated into `src/rle/encode_golden.rs` (a\n`#[cfg(test)]` module)\nrather than a separate data file: the crate's `include` allowlist is\ndeliberately\npinned by `scripts/tests/test_package_payload.py`, and `/src/**/*.rs`\nalready\ncovers it, so no package-payload change is needed.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (change that neither fixes a bug nor adds a feature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n`python3 scripts/verification/model-impact.py affected --base\norigin/main` →\n`No mapped verification impact (base origin/main).`\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production Rust\nchanged; the new\n`expect`/`panic!`/`unwrap` uses are inside `#[cfg(test)]`, which the\ntest module already allows)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass (`cargo tfull`:\n3,843 passed, 78 skipped)\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (the generator\ndocstring and the corpus\n  module docs document the format and the regeneration command)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(N/A: test-only;\n  excluded by the changelog policy)\n- [ ] I have updated relevant examples in the `examples/` directory\n(N/A)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Red evidence (intended failure, final tree):**\n\n`write_contiguous` is the one helper both the production scan and the\nin-file\nreference helper call, so mutating it simulates the exact shared-drift\nclass #786\nnames. Changing `value |= 2` to `value |= 0` in `src/rle.rs:225`:\n\n```text\n$ cargo nextest run --lib write_encoded_matches_the_cursor_reference \\\n      encode_matches_the_independent_golden_corpus\nPASS [0.007s] rle::tests::write_encoded_matches_the_cursor_reference_on_deterministic_patterns\nPASS [0.014s] rle::tests::write_encoded_matches_the_cursor_reference_on_exhaustive_short_inputs\nFAIL [0.119s] rle::tests::encode_matches_the_independent_golden_corpus\n  assertion `left == right` failed: encoding diverged from the independent golden corpus\n  for single_ff (1 input bytes)\nSummary [0.119s] 3 tests run: 2 passed, 1 failed\n```\n\nBoth differential tests accept the shared mistake; the independent\ncorpus rejects\nit. The mutation was then reverted (`src/rle.rs:225` is `value |= 2`\nagain, and the\n`rle` module is green). Log: `/tmp/opencode/786-shared-drift-final.log`\n(session-local).\n\n**Green evidence:**\n\n```text\n$ cargo nextest run --lib rle::\nSummary [0.314s] 74 tests run: 74 passed, 2044 skipped\n\n$ cargo tfull\nSummary [83.800s] 3843 tests run: 3843 passed, 78 skipped\n\n$ cargo test --doc\ntest result: ok. 160 passed; 0 failed; 52 ignored\n\n$ RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features \\\n    hot-join,tokio,json,sync-send --document-private-items\nexit 0\n\n$ cargo fmt --all -- --check\nexit 0\n$ cargo clippy --workspace --all-targets --features tokio,json -- -D warnings\nexit 0\n$ cargo check --target wasm32-unknown-unknown --no-default-features\nexit 0\n$ python3 scripts/ci/agent-preflight.py --full --auto-fix\nAll agent preflight checks passed.\n\n$ python3 scripts/dev/rle_encode_golden.py --emit | diff - src/rle/encode_golden.rs\n(no output — the generator reproduces the checked-in corpus byte-for-byte after\n`cargo fmt`)\n\n$ cargo package --list --allow-dirty | grep encode_golden\nsrc/rle/encode_golden.rs\n```\n\nTest count delta: +1 (3,842 → 3,843 in the full tier; 73 → 74 in the\n`rle` module).\n\n**Tests added/modified:**\n\n- `src/rle.rs`:\n`rle::tests::encode_matches_the_independent_golden_corpus` plus the\n  corpus parser helpers. All inside `#[cfg(test)]`.\n- `src/rle/encode_golden.rs`: generated 30-case corpus module (new).\n- `scripts/dev/rle_encode_golden.py`: the independent generator (new).\n\n**Manual testing performed:**\n\n- Confirmed `python3 scripts/dev/rle_encode_golden.py --emit` reproduces\n  `src/rle/encode_golden.rs` exactly (`diff` is empty), including after\n  `cargo fmt --all`.\n- Confirmed `cargo package --list` includes the corpus (it matches\n`/src/**/*.rs`).\n- Spot-checked the 30 encodings by hand against the documented format\nfor the\n  varint boundaries (`63→7e`, `64→8001`, `31→7d`, `32→8101`, `128→8104`,\n  `4096→818001`, `4097→858001`) and the `0xFF` flag bit (`single_ff→07`,\n  `ff_run_128→8304`).\n\n## CI note\n\nThe first push added the corpus as `src/rle/encode_golden.tsv` with a\n`Cargo.toml`\n`include` entry. `Script Tests & Wiki Dry-Run` failed because\n\n`scripts/tests/test_package_payload.py::test_manifest_uses_one_anchored_package_allowlist`\ndeliberately pins the exact allowlist. Rather than edit that guard, the\ncorpus\nmoved to `src/rle/encode_golden.rs`, which `/src/**/*.rs` already\npackages, so\n`Cargo.toml` is unchanged. First CI round: 1 failed required check,\nfixed by that\ndesign correction.\n\n## Risks and rollback\n\n- **Risk:** the corpus is a snapshot; an intentional wire change must\nregenerate it\n  rather than delete it. The generator is the migration path, and the\n  `checked == 30` assertion forces the count to be updated deliberately.\n- **Risk:** the Python generator is not run in CI, so it could drift\nfrom the Rust\n  format without the checked-in corpus noticing. A CI job that runs\n`--emit | diff` is a separate script-lane decision; noted as a\nfollow-up.\n- **Risk:** `src/rle/encode_golden.rs` is generated source in a `.rs`\nfile. It is\n  marked generated in its module docs and the header names the command.\n- **Rollback:** `git revert <merge-sha>` — test-only, no wire, state, or\nAPI impact.\n\n## Related Issues\n\nFixes #786. Relates to #756, #727, #784, #787.\n\nClaim:\nhttps://github.com/Ambiguous-Interactive/fortress-rollback/issues/786#issuecomment-7424984610",
+          "timestamp": "2026-12-04T22:11:21Z",
+          "tree_id": "1c66977ba9ba6d81e290d05028da55c91dfb61d2",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/e7835727dbf00378bd3060e5ba5ac238be0ceebc"
+        },
+        "date": 1796422889030,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 24244,
+            "range": "± 109",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 14952,
+            "range": "± 123",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 448,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 558,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5062,
+            "range": "± 157",
             "unit": "ns/iter"
           }
         ]
