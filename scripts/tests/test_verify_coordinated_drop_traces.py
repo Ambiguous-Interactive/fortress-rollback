@@ -1478,9 +1478,40 @@ def test_main_resolves_a_relative_jar_path_for_tlc(
     )
 
     assert trace_verifier.main() == 0
-    assert seen
+    assert len(seen) == 4, (
+        "the trace wrapper must run the accept case, the digest mutation, the "
+        "digest mutation control, and the uncommitted-clear mutation"
+    )
     assert set(seen) == {jar}
     assert all(path.is_absolute() for path in seen)
+
+
+def test_main_rejects_a_missing_relative_jar_before_resolving_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # A missing jar must be rejected with the caller's relative path before
+    # `resolve()` runs. Resolving first would print an absolute path and change
+    # the documented diagnostic.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "verify-coordinated-drop-traces.py",
+            "--no-produce",
+            "--trace-dir",
+            "traces",
+            "--jar",
+            "tools/missing.jar",
+        ],
+    )
+
+    assert trace_verifier.main() == 1
+    captured = capsys.readouterr()
+    assert captured.err.strip() == "error: missing TLA tools jar at tools/missing.jar"
+    assert "Traceback" not in captured.err
 
 
 def _run_main_with_jar(
