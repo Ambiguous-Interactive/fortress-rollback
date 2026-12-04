@@ -186,15 +186,17 @@ def read_version(executable: Path, run: Runner | None = None) -> str | None:
     return parts[1]
 
 
-def interpreter_for(executable: Path) -> Path | None:
+def interpreter_for(executable: Path, which: Which | None = None) -> Path | None:
     """Return the Python interpreter that runs the mypy executable.
 
     A pip console script starts with a shebang naming the exact interpreter that
-    runs it, so that is authoritative. A Windows launcher has no shebang; its
-    virtualenv places `python.exe` next to it. A compiled launcher with neither
-    cannot be asked for support-package versions, so the caller fails closed
-    rather than guessing.
+    runs it, so that is authoritative. `#!/usr/bin/env python3` names the `env`
+    wrapper, not Python, so the env payload is resolved through PATH. A Windows
+    launcher has no shebang; its virtualenv places `python.exe` next to it. A
+    compiled launcher with neither cannot be asked for support-package versions,
+    so the caller fails closed rather than guessing.
     """
+    finder = shutil.which if which is None else which
     try:
         first_line = executable.read_text(
             encoding="utf-8", errors="replace"
@@ -204,8 +206,18 @@ def interpreter_for(executable: Path) -> Path | None:
     if first_line.startswith("#!"):
         shebang = first_line[2:].strip().split()
         if shebang:
-            candidate = Path(shebang[0])
-            if candidate.is_file():
+            first = Path(shebang[0])
+            candidate: Path | None = first
+            if first.name == "env":
+                # `env` options (`-S`, `-i`, `--`) are not the command; the
+                # first non-option token is the interpreter name.
+                payload = [token for token in shebang[1:] if not token.startswith("-")]
+                discovered = finder(payload[0]) if payload else None
+                candidate = Path(discovered) if discovered else None
+            elif not first.is_file():
+                discovered = finder(first.name)
+                candidate = Path(discovered) if discovered else None
+            if candidate is not None and candidate.is_file():
                 return candidate
     for name in ("python3", "python", "python3.exe", "python.exe"):
         candidate = executable.parent / name

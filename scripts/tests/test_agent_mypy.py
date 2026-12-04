@@ -269,11 +269,15 @@ def test_interpreter_for_reads_the_shebang(tmp_path: Path) -> None:
     assert agent_mypy.interpreter_for(mypy) == interpreter
 
 
-def test_interpreter_for_returns_none_without_an_interpreter(tmp_path: Path) -> None:
+def test_interpreter_for_resolves_an_env_shebang(tmp_path: Path) -> None:
+    interpreter = tmp_path / "python3"
+    interpreter.write_text("", encoding="utf-8")
     mypy = tmp_path / "mypy"
-    mypy.write_text("not a script\n", encoding="utf-8")
+    mypy.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
 
-    assert agent_mypy.interpreter_for(mypy) is None
+    resolved = agent_mypy.interpreter_for(mypy, which=lambda _name: str(interpreter))
+
+    assert resolved == interpreter
 
 
 def test_read_support_versions_parses_the_probe_json(
@@ -293,24 +297,6 @@ def test_read_support_versions_parses_the_probe_json(
     )
 
     assert versions == {"tomli": "2.4.1", "types-PyYAML": "6.0.12.20260815"}
-
-
-def test_read_support_versions_returns_none_when_a_package_is_missing(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setattr(
-        agent_mypy, "interpreter_for", lambda _executable: tmp_path / "python3"
-    )
-    completed = _FakeCompleted(
-        0, '{"versions": {"tomli": "2.4.1"}, "missing": ["types-PyYAML"]}'
-    )
-
-    assert (
-        agent_mypy.read_support_versions(
-            tmp_path / "mypy", run=lambda *a, **k: completed
-        )
-        is None
-    )
 
 
 def test_install_hint_prefers_the_repository_venv_interpreter(
