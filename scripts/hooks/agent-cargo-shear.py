@@ -109,7 +109,10 @@ def resolve_cargo_shear(
         # through to a different binary; report it as unavailable instead.
         return candidate if candidate.is_file() else None
     discovered = finder("cargo-shear")
-    return Path(discovered) if discovered else None
+    # `shutil.which` can return a relative path when PATH contains a relative
+    # directory. Anchor it before `main` changes to the repository root so the
+    # validated binary and the executed binary are the same file.
+    return Path(os.path.abspath(discovered)) if discovered else None
 
 
 def read_version(executable: Path, run: Runner | None = None) -> str | None:

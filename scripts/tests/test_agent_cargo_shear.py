@@ -295,12 +295,21 @@ def test_resolve_cargo_shear_uses_path(
     assert resolved.is_absolute()
 
 
-def test_resolve_cargo_shear_falls_back_to_path(tmp_path: Path) -> None:
-    resolved = resolve_cargo_shear(
-        environ={}, which=lambda _name: "/usr/local/bin/cargo-shear"
-    )
+def test_resolve_cargo_shear_anchors_the_path_result(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    binary = tmp_path / "tools" / "cargo-shear"
+    binary.parent.mkdir()
+    binary.write_text("", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
 
-    assert resolved == Path("/usr/local/bin/cargo-shear")
+    assert (
+        resolve_cargo_shear(environ={}, which=lambda _name: "tools/cargo-shear")
+        == binary
+    )
+    assert resolve_cargo_shear(
+        environ={}, which=lambda _name: "/usr/local/bin/cargo-shear"
+    ) == Path("/usr/local/bin/cargo-shear")
 
 
 def test_list_workspace_roots_parses_workspace_lines(tmp_path: Path) -> None:
