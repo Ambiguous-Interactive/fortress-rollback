@@ -36,8 +36,8 @@ labels or a previous workflow run's memory.
 
 ## Controls and kill switches
 
-Every scheduled run follows the same prepare, merge, and publish path. No shadow,
-prepare-only, or dry-run mode exists.
+When enabled and a release is due, the conductor uses the same prepare, merge, and publish path.
+No shadow, prepare-only, or dry-run mode exists.
 
 | Control | Values | Effect |
 | --- | --- | --- |
