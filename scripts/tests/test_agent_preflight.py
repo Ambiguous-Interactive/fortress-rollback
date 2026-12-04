@@ -113,6 +113,13 @@ CHECK_TRIGGER_CASES: list[tuple[str, str]] = [
     ("mypy-contract", ".github/workflows/ci-quality.yml"),
     ("mypy-contract", "scripts/hooks/agent-mypy.py"),
     ("mypy-contract", "scripts/tests/test_agent_mypy.py"),
+    ("cargo-shear", "Cargo.toml"),
+    ("cargo-shear", "fuzz/Cargo.lock"),
+    ("cargo-shear", ".cargo/config.toml"),
+    ("cargo-shear", "scripts/release/workspace_locks.py"),
+    ("cargo-shear-contract", ".github/workflows/ci-quality.yml"),
+    ("cargo-shear-contract", "scripts/hooks/agent-cargo-shear.py"),
+    ("cargo-shear-contract", "scripts/tests/test_agent_cargo_shear.py"),
     ("typos", "src/lib.rs"),
     ("typos", "README.md"),
 ]
@@ -341,6 +348,107 @@ def test_mypy_contract_cache_inputs_match_the_pin_surface() -> None:
     assert set(agent_preflight.CHECK_INPUT_PREFIXES["mypy-contract"]) == surfaces
     assert all(agent_preflight.is_mypy_pin_surface_file(path) for path in surfaces)
     assert not agent_preflight.is_mypy_pin_surface_file(
+        "scripts/ci/agent-preflight.py"
+    )
+
+
+def test_plan_checks_runs_ci_cargo_shear_gate_for_manifest_changes() -> None:
+    checks = plan_checks({"Cargo.toml"})
+    shear_check = next(check for check in checks if check.check_id == "cargo-shear")
+
+    assert shear_check.command == [
+        PYTHON_EXECUTABLE,
+        "scripts/hooks/agent-cargo-shear.py",
+    ]
+    # Removing a dependency changes the workspace graph and can need a lock
+    # update; the correct fix depends on intent, so no blind auto-fix.
+    assert shear_check.fix_command is None
+    assert "--deny-warnings" in (shear_check.fix_hint or "")
+
+
+@pytest.mark.parametrize(
+    "changed_file",
+    [
+        "fuzz/Cargo.toml",
+        "loom-tests/Cargo.lock",
+        "tests/godot-emscripten/Cargo.toml",
+        ".cargo/config.toml",
+        "scripts/release/workspace_locks.py",
+    ],
+)
+def test_cargo_shear_surface_covers_every_workspace_input(changed_file: str) -> None:
+    assert "cargo-shear" in _ids(plan_checks({changed_file}))
+
+
+@pytest.mark.parametrize(
+    "changed_file",
+    [
+        "README.md",
+        "src/lib.rs",
+        "scripts/hooks/check-toml.py",
+        "tests/godot-emscripten/src/lib.rs",
+    ],
+)
+def test_plan_checks_skips_cargo_shear_for_unrelated_changes(
+    changed_file: str,
+) -> None:
+    assert "cargo-shear" not in _ids(plan_checks({changed_file}))
+
+
+def test_cargo_shear_gate_is_never_cache_keyed() -> None:
+    """The version gate depends on external tool state, so it must always run."""
+    assert "cargo-shear" in agent_preflight.NON_CACHEABLE_CHECKS
+    # A check that always executes needs no content-addressed input prefixes.
+    assert "cargo-shear" not in agent_preflight.CHECK_INPUT_PREFIXES
+
+
+def test_plan_checks_runs_the_cargo_shear_pin_contract_for_the_workflow_pin() -> None:
+    """A ci-quality.yml-only pin bump must run the drift assertion."""
+    checks = plan_checks({".github/workflows/ci-quality.yml"})
+    contract = next(
+        check for check in checks if check.check_id == "cargo-shear-contract"
+    )
+
+    assert contract.command[:3] == [
+        PYTHON_EXECUTABLE,
+        "-m",
+        "pytest",
+    ]
+    assert "scripts/tests/test_agent_cargo_shear.py" in contract.command
+    assert "pinned_version_and_command" in contract.command
+    assert "ci-quality.yml" in (contract.fix_hint or "")
+
+
+def test_cargo_shear_contract_cache_covers_workflow_wrapper_and_test() -> None:
+    paths = agent_preflight._check_input_paths(
+        "cargo-shear-contract",
+        [
+            ".github/workflows/ci-quality.yml",
+            "scripts/hooks/agent-cargo-shear.py",
+            "scripts/tests/test_agent_cargo_shear.py",
+            "src/lib.rs",
+        ],
+    )
+
+    assert ".github/workflows/ci-quality.yml" in paths
+    assert "scripts/hooks/agent-cargo-shear.py" in paths
+    assert "scripts/tests/test_agent_cargo_shear.py" in paths
+    assert "src/lib.rs" not in paths
+
+
+def test_cargo_shear_contract_cache_inputs_match_the_pin_surface() -> None:
+    """The trigger set and the cache-input set must not drift apart."""
+    surfaces = {
+        ".github/workflows/ci-quality.yml",
+        "scripts/hooks/agent-cargo-shear.py",
+        "scripts/tests/test_agent_cargo_shear.py",
+    }
+
+    assert set(agent_preflight.CHECK_INPUT_PREFIXES["cargo-shear-contract"]) == surfaces
+    assert all(
+        agent_preflight.is_cargo_shear_pin_surface_file(path) for path in surfaces
+    )
+    assert not agent_preflight.is_cargo_shear_pin_surface_file(
         "scripts/ci/agent-preflight.py"
     )
 
