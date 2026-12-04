@@ -107,6 +107,12 @@ CHECK_TRIGGER_CASES: list[tuple[str, str]] = [
     ("ruff-contract", ".github/workflows/ci-quality.yml"),
     ("ruff-contract", "scripts/hooks/agent-ruff.py"),
     ("ruff-contract", "scripts/tests/test_agent_ruff.py"),
+    ("mypy", "scripts/hooks/check-toml.py"),
+    ("mypy", "scripts/example.pyi"),
+    ("mypy", "mypy.ini"),
+    ("mypy-contract", ".github/workflows/ci-quality.yml"),
+    ("mypy-contract", "scripts/hooks/agent-mypy.py"),
+    ("mypy-contract", "scripts/tests/test_agent_mypy.py"),
     ("typos", "src/lib.rs"),
     ("typos", "README.md"),
 ]
@@ -152,11 +158,11 @@ def test_plan_checks_python_file_triggers_python_gates() -> None:
 
     `.py` is deliberately NOT a sync-version surface extension, so neither
     sync-version-check nor the Rust/docs checks fire -- this isolates the
-    Python gates: the tomllib fallback scanner, the blocking CI Ruff gate, and
-    the spell check.
+    Python gates: the tomllib fallback scanner, the blocking CI Ruff gate, the
+    blocking CI mypy gate, and the spell check.
     """
     checks = plan_checks({"scripts/hooks/check-toml.py"})
-    assert _ids(checks) == ["tomllib-fallback", "ruff", "typos"]
+    assert _ids(checks) == ["tomllib-fallback", "ruff", "mypy", "typos"]
 
 
 def test_plan_checks_runs_ci_ruff_gate_for_python_files() -> None:
@@ -250,6 +256,93 @@ def test_ruff_ignore_files_trigger_only_inside_the_linted_trees() -> None:
     assert "ruff" in _ids(plan_checks({"scripts/package/.ignore"}))
     assert "ruff" in _ids(plan_checks({".ignore"}))
     assert "ruff" not in _ids(plan_checks({"fuzz/.ignore"}))
+
+
+def test_plan_checks_runs_ci_mypy_gate_for_production_python() -> None:
+    checks = plan_checks({"scripts/hooks/check-toml.py"})
+    mypy_check = next(check for check in checks if check.check_id == "mypy")
+
+    assert mypy_check.command == [PYTHON_EXECUTABLE, "scripts/hooks/agent-mypy.py"]
+    # A strict-mode type error needs a human decision; there is no safe blind
+    # auto-fix.
+    assert mypy_check.fix_command is None
+    assert "mypy.ini" in (mypy_check.fix_hint or "")
+
+
+def test_plan_checks_runs_mypy_when_the_config_changes() -> None:
+    assert "mypy" in _ids(plan_checks({"mypy.ini"}))
+
+
+@pytest.mark.parametrize(
+    "changed_file",
+    [
+        "README.md",
+        "docs/index.md",
+        "src/lib.rs",
+        "Cargo.toml",
+        # CI's mypy config does not type-check the actions tree.
+        ".github/actions/example/script.py",
+        # Neither does it type-check the excluded test tree via a nested config;
+        # only `mypy.ini` selects the file set.
+        "fuzz/pyproject.toml",
+    ],
+)
+def test_plan_checks_skips_mypy_outside_the_scripts_tree(changed_file: str) -> None:
+    assert "mypy" not in _ids(plan_checks({changed_file}))
+
+
+def test_mypy_gate_is_never_cache_keyed() -> None:
+    """The version gate depends on external tool state, so it must always run."""
+    assert "mypy" in agent_preflight.NON_CACHEABLE_CHECKS
+    # A check that always executes needs no content-addressed input prefixes.
+    assert "mypy" not in agent_preflight.CHECK_INPUT_PREFIXES
+
+
+def test_plan_checks_runs_the_mypy_pin_contract_for_the_workflow_pin() -> None:
+    """A ci-quality.yml-only pin bump must run the drift assertion."""
+    checks = plan_checks({".github/workflows/ci-quality.yml"})
+    contract = next(check for check in checks if check.check_id == "mypy-contract")
+
+    assert contract.command[:3] == [
+        PYTHON_EXECUTABLE,
+        "-m",
+        "pytest",
+    ]
+    assert "scripts/tests/test_agent_mypy.py" in contract.command
+    assert "pinned_requirements_and_command" in contract.command
+    assert "ci-quality.yml" in (contract.fix_hint or "")
+
+
+def test_mypy_contract_cache_covers_workflow_wrapper_and_test() -> None:
+    paths = agent_preflight._check_input_paths(
+        "mypy-contract",
+        [
+            ".github/workflows/ci-quality.yml",
+            "scripts/hooks/agent-mypy.py",
+            "scripts/tests/test_agent_mypy.py",
+            "src/lib.rs",
+        ],
+    )
+
+    assert ".github/workflows/ci-quality.yml" in paths
+    assert "scripts/hooks/agent-mypy.py" in paths
+    assert "scripts/tests/test_agent_mypy.py" in paths
+    assert "src/lib.rs" not in paths
+
+
+def test_mypy_contract_cache_inputs_match_the_pin_surface() -> None:
+    """The trigger set and the cache-input set must not drift apart."""
+    surfaces = {
+        ".github/workflows/ci-quality.yml",
+        "scripts/hooks/agent-mypy.py",
+        "scripts/tests/test_agent_mypy.py",
+    }
+
+    assert set(agent_preflight.CHECK_INPUT_PREFIXES["mypy-contract"]) == surfaces
+    assert all(agent_preflight.is_mypy_pin_surface_file(path) for path in surfaces)
+    assert not agent_preflight.is_mypy_pin_surface_file(
+        "scripts/ci/agent-preflight.py"
+    )
 
 
 def test_execute_checks_reruns_ruff_after_another_fix(
@@ -488,7 +581,7 @@ def test_plan_checks_does_not_pass_deleted_python_paths_to_scanner() -> None:
     )
 
     assert "tomllib-fallback" not in _ids(checks)
-    assert _ids(checks) == ["ruff", "typos"]
+    assert _ids(checks) == ["ruff", "mypy", "typos"]
 
 
 def test_plan_checks_does_not_pass_deleted_rust_paths_to_scanners() -> None:
