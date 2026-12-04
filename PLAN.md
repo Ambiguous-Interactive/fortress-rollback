@@ -8,7 +8,7 @@
 
 ## In progress
 
-_None._
+- [ ] #786 Add an independent golden corpus for `rle::encode` boundary shapes. Claimed: ses_dbd08e69dffeEw7GJEKaQvg8iz 2026-12-04T21:38Z. Expires: 2026-12-05T00:38Z. Exit: a `write_contiguous` mutation that both in-file differential tests still accept fails the new corpus test, and `python3 scripts/dev/rle_encode_golden.py --emit` reproduces `src/rle/encode_golden.rs` byte-for-byte.
 
 ## Future
 
