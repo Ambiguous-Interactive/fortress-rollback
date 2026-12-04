@@ -171,8 +171,8 @@ Releases use the weekly conductor with manual recovery workflows:
    09:17 UTC. It decides whether a release is needed, prepares the reviewed
    `release/vX.Y.Z` pull request, waits for required checks, merges it alone
    through the queue, and dispatches publication with the exact merged SHA.
-   Repository variables `RELEASE_AUTOMATION_MODE` (`shadow`, `prepare`, `full`)
-   and `RELEASE_AUTOMATION_ENABLED` are the rollout and kill switches.
+   The `RELEASE_AUTOMATION_ENABLED` repository variable is the kill switch;
+   there is no separate shadow, prepare-only, or dry-run mode.
 2. For manual recovery, run **Release - Prepare PR** from the default branch
    with `auto`, `refresh`, or an explicit bump, merge the pull request to the
    default branch, then run **Release - Publish Crate** with the exact `X.Y.Z`

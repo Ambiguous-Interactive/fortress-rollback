@@ -155,12 +155,11 @@ Fortress Rollback has one reviewed release state machine with two entry points:
 1. **Weekly (zero-touch):** `Release - Weekly Conductor` runs Sunday at 09:17
    UTC or by dispatch. It uses `scripts/release/weekly_release.py decide` to
    classify durable state as `skip`, `prepare`, `resume`, `publish`, or
-   `blocked`; `prepare` uses the same reviewed release PR; `full` mode waits for
-   `CI Gate` and `Verify prepared release state`, merges through the queue, and
-   dispatches `publish.yml` with the exact merged SHA. Scheduled mode defaults to
-   `full`; `RELEASE_AUTOMATION_MODE=shadow|prepare` and
-   `RELEASE_AUTOMATION_ENABLED=false` are optional rollout and kill switches.
-   The conductor uses `GITHUB_TOKEN` and dispatches the required PR checks
+   `blocked`; `prepare` uses the same reviewed release PR, waits for `CI Gate`
+   and `Verify prepared release state`, merges through the queue, and dispatches
+   `publish.yml` with the exact merged SHA. Every scheduled run follows that
+   path; `RELEASE_AUTOMATION_ENABLED=false` is the only kill switch. The
+   conductor uses `GITHUB_TOKEN` and dispatches the required PR checks
    explicitly.
 2. **Manual:** dispatch **Release - Prepare PR** from `main` with `auto`,
    `refresh`, or an explicit bump, then dispatch **Release - Publish Crate** with
