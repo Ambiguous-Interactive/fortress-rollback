@@ -1457,11 +1457,11 @@ def test_main_resolves_a_relative_jar_path_for_tlc(
     jar = tmp_path / "tools" / "tla2tools.jar"
     jar.parent.mkdir()
     _write_stub_jar(jar)
-    seen: list[Path] = []
+    seen: list[tuple[str, Path]] = []
     monkeypatch.setattr(
         trace_verifier,
         "run_tlc",
-        lambda *arguments, **keywords: seen.append(arguments[2]),
+        lambda *arguments, **keywords: seen.append((arguments[0], arguments[2])),
     )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
@@ -1478,9 +1478,45 @@ def test_main_resolves_a_relative_jar_path_for_tlc(
     )
 
     assert trace_verifier.main() == 0
-    assert seen
-    assert set(seen) == {jar}
-    assert all(path.is_absolute() for path in seen)
+    assert [name for name, _path in seen] == [
+        "runtime-drop.ndjson",
+        "runtime-drop.ndjson-digest-mutation",
+        "runtime-drop.ndjson-digest-mutation-control",
+        "runtime-drop.ndjson-uncommitted-clear-mutation",
+    ], (
+        "the trace wrapper must run the accept case, the digest mutation, the "
+        "digest mutation control, and the uncommitted-clear mutation"
+    )
+    assert all(path == jar for _name, path in seen)
+    assert all(path.is_absolute() for _name, path in seen)
+
+
+def test_main_rejects_a_missing_relative_jar_before_resolving_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # A missing jar must be rejected with the caller's relative path before
+    # `resolve()` runs. Resolving first would print an absolute path and change
+    # the documented diagnostic.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "verify-coordinated-drop-traces.py",
+            "--no-produce",
+            "--trace-dir",
+            "traces",
+            "--jar",
+            "tools/missing.jar",
+        ],
+    )
+
+    assert trace_verifier.main() == 1
+    captured = capsys.readouterr()
+    assert captured.err.strip() == "error: missing TLA tools jar at tools/missing.jar"
+    assert "Traceback" not in captured.err
 
 
 def _run_main_with_jar(
