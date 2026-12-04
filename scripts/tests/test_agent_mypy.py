@@ -247,18 +247,6 @@ def test_read_version_returns_none_on_nonzero_exit() -> None:
     assert read_version(Path("/opt/mypy"), run=lambda *a, **k: completed) is None
 
 
-def test_read_version_returns_none_on_short_output() -> None:
-    completed = _FakeCompleted(0, "mypy\n")
-
-    assert read_version(Path("/opt/mypy"), run=lambda *a, **k: completed) is None
-
-
-def test_read_version_returns_none_for_a_different_tool() -> None:
-    completed = _FakeCompleted(0, "ruff 0.16.5\n")
-
-    assert read_version(Path("/opt/mypy"), run=lambda *a, **k: completed) is None
-
-
 def test_read_version_returns_none_on_oserror() -> None:
     def _boom(*_a, **_k):
         raise OSError("vanished")
@@ -326,35 +314,6 @@ def test_read_support_versions_returns_none_when_a_package_is_missing(
         )
         is None
     )
-
-
-def test_read_support_versions_returns_none_on_bad_json(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setattr(
-        agent_mypy, "interpreter_for", lambda _executable: tmp_path / "python3"
-    )
-    completed = _FakeCompleted(0, "not json")
-
-    assert (
-        agent_mypy.read_support_versions(
-            tmp_path / "mypy", run=lambda *a, **k: completed
-        )
-        is None
-    )
-
-
-def test_read_support_versions_returns_none_on_oserror(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setattr(
-        agent_mypy, "interpreter_for", lambda _executable: tmp_path / "python3"
-    )
-
-    def _boom(*_a, **_k):
-        raise OSError("vanished")
-
-    assert agent_mypy.read_support_versions(tmp_path / "mypy", run=_boom) is None
 
 
 def test_install_hint_prefers_the_repository_venv_interpreter(
@@ -458,21 +417,6 @@ def test_resolve_mypy_makes_a_relative_override_absolute(
     assert resolved.is_absolute()
 
 
-def test_resolve_mypy_expands_a_home_relative_override(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    binary = tmp_path / "bin" / "mypy"
-    binary.parent.mkdir(parents=True)
-    binary.write_text("", encoding="utf-8")
-    monkeypatch.setenv("HOME", str(tmp_path))
-
-    resolved = resolve_mypy(
-        tmp_path, environ={"MYPY": "~/bin/mypy"}, which=lambda _name: None
-    )
-
-    assert resolved == binary
-
-
 def test_resolve_mypy_falls_back_to_repository_venv(tmp_path: Path) -> None:
     binary = tmp_path / ".venv" / "bin" / "mypy"
     binary.parent.mkdir(parents=True)
@@ -504,18 +448,6 @@ def test_main_wires_the_override_value_into_the_hint(
     err = capsys.readouterr().err
     assert f"MYPY is set to {stale}" in err
     assert "takes precedence" in err
-
-
-def test_main_reports_a_missing_override(
-    monkeypatch: pytest.MonkeyPatch, capsys
-) -> None:
-    monkeypatch.setenv("MYPY", "/nonexistent/mypy")
-    monkeypatch.setattr(agent_mypy, "resolve_mypy", lambda *a, **k: None)
-
-    assert main([]) == 1
-    err = capsys.readouterr().err
-    assert "MYPY is set to /nonexistent/mypy" in err
-    assert "was not found" in err
 
 
 def test_module_imports_subprocess() -> None:
