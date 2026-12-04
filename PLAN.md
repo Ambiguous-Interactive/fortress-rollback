@@ -8,7 +8,7 @@
 
 ## In progress
 
-- [ ] #657 Pin the missing-jar guard-before-resolve ordering and the four TLC call topology in the coordinated-drop trace wrapper tests. Claimed: ses_dc07024c2ffewVINjDrFWsHR5w 2026-12-04T05:38Z. Expires: 2026-12-04T08:38Z. Exit: both assertions fail on the targeted mutation and pass on the current tree; focused pytest file and preflight stay green.
+_None._
 
 ## Future
 
