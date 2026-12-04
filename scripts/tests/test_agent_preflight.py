@@ -116,7 +116,12 @@ CHECK_TRIGGER_CASES: list[tuple[str, str]] = [
     ("cargo-shear", "Cargo.toml"),
     ("cargo-shear", "fuzz/Cargo.lock"),
     ("cargo-shear", ".cargo/config.toml"),
+    ("cargo-shear", "tests/godot-emscripten/.cargo/config.toml"),
     ("cargo-shear", "scripts/release/workspace_locks.py"),
+    ("cargo-shear", "src/lib.rs"),
+    ("cargo-shear", "tests/godot-emscripten/src/lib.rs"),
+    ("cargo-shear", "fuzz/fuzz_targets/fuzz_target_1.rs"),
+    ("cargo-shear", "loom-tests/src/lib.rs"),
     ("cargo-shear-contract", ".github/workflows/ci-quality.yml"),
     ("cargo-shear-contract", "scripts/hooks/agent-cargo-shear.py"),
     ("cargo-shear-contract", "scripts/tests/test_agent_cargo_shear.py"),
@@ -373,7 +378,14 @@ def test_plan_checks_runs_ci_cargo_shear_gate_for_manifest_changes() -> None:
         "loom-tests/Cargo.lock",
         "tests/godot-emscripten/Cargo.toml",
         ".cargo/config.toml",
+        "tests/godot-emscripten/.cargo/config.toml",
         "scripts/release/workspace_locks.py",
+        # Source-only edits can remove the last use of a dependency without
+        # touching a manifest; CI runs cargo-shear for these trees.
+        "src/lib.rs",
+        "tests/godot-emscripten/src/lib.rs",
+        "fuzz/fuzz_targets/fuzz_target_1.rs",
+        "loom-tests/src/lib.rs",
     ],
 )
 def test_cargo_shear_surface_covers_every_workspace_input(changed_file: str) -> None:
@@ -384,9 +396,8 @@ def test_cargo_shear_surface_covers_every_workspace_input(changed_file: str) -> 
     "changed_file",
     [
         "README.md",
-        "src/lib.rs",
+        "docs/index.md",
         "scripts/hooks/check-toml.py",
-        "tests/godot-emscripten/src/lib.rs",
     ],
 )
 def test_plan_checks_skips_cargo_shear_for_unrelated_changes(
