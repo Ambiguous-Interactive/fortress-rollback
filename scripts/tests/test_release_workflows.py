@@ -781,6 +781,83 @@ def _load_workflow(text: str) -> dict:
     return workflow
 
 
+RELEASE_AUTOMATION_DOC = REPO_ROOT / "docs" / "release-automation.md"
+WIKI_RELEASE_AUTOMATION_DOC = REPO_ROOT / "wiki" / "Release-Automation.md"
+CONTRIBUTING = REPO_ROOT / "docs" / "contributing.md"
+RELEASE_CONTROLS_HEADING = "## Controls and kill switches"
+
+
+def _release_automation_table_controls(text: str) -> tuple[set[str], set[str]]:
+    """Return the repository variables and dispatch inputs named by the table."""
+    assert RELEASE_CONTROLS_HEADING in text, (
+        "release-automation docs lost the controls section"
+    )
+    section = text.split(RELEASE_CONTROLS_HEADING, 1)[1].split("\n## ", 1)[0]
+    variables: set[str] = set()
+    inputs: set[str] = set()
+    for line in section.splitlines():
+        if not line.startswith("|"):
+            continue
+        first_cell = line.strip().strip("|").split("|", 1)[0].strip()
+        variables.update(re.findall(r"`(RELEASE_AUTOMATION_[A-Z0-9_]+)`", first_cell))
+        dispatch_input = re.fullmatch(r"`workflow_dispatch` `([a-z0-9_]+)`", first_cell)
+        if dispatch_input is not None:
+            inputs.add(dispatch_input.group(1))
+    return variables, inputs
+
+
+def _weekly_conductor_controls() -> tuple[set[str], set[str]]:
+    """Return the repository variables and dispatch inputs the conductor reads."""
+    text = WEEKLY.read_text(encoding="utf-8")
+    workflow = _load_workflow(text)
+    triggers = workflow.get("on", workflow.get(True))
+    assert isinstance(triggers, dict), "release-weekly.yml has no trigger mapping"
+    dispatch = triggers.get("workflow_dispatch")
+    assert isinstance(dispatch, dict), (
+        "release-weekly.yml has no workflow_dispatch trigger"
+    )
+    inputs = dispatch.get("inputs")
+    assert isinstance(inputs, dict), "release-weekly.yml has no dispatch inputs"
+    variables = set(re.findall(r"\bvars\.(RELEASE_AUTOMATION_[A-Z0-9_]+)", text))
+    return variables, set(inputs)
+
+
+def test_release_automation_docs_match_the_weekly_conductor_controls() -> None:
+    implemented = _weekly_conductor_controls()
+
+    assert implemented == ({"RELEASE_AUTOMATION_ENABLED"}, {"bump"}), implemented
+    for path in (RELEASE_AUTOMATION_DOC, WIKI_RELEASE_AUTOMATION_DOC):
+        documented = _release_automation_table_controls(
+            path.read_text(encoding="utf-8")
+        )
+        assert documented == implemented, (
+            f"{path} documents {documented}, code has {implemented}"
+        )
+
+
+def test_release_automation_prose_does_not_advertise_unimplemented_controls() -> None:
+    stale_markers = (
+        "RELEASE_AUTOMATION_MODE",
+        "`workflow_dispatch` `mode`",
+        "`workflow_dispatch` `dry_run`",
+        "`full` mode",
+        "Scheduled mode",
+        "`shadow`",
+    )
+
+    for path in (
+        RELEASE_AUTOMATION_DOC,
+        WIKI_RELEASE_AUTOMATION_DOC,
+        CONTRIBUTING,
+        PUBLISHING_SKILL,
+    ):
+        text = path.read_text(encoding="utf-8")
+        for marker in stale_markers:
+            assert marker not in text, (
+                f"{path} still advertises unimplemented control {marker}"
+            )
+
+
 def _prepare_permission_violations(weekly_text: str, prepare_text: str) -> list[str]:
     """Return every violation of the weekly -> reusable prepare permission contract.
 

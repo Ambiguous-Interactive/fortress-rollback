@@ -34,15 +34,15 @@ The decision is derived from durable state: the latest annotated `vX.Y.Z` tag, `
 `CHANGELOG.md`, crates.io, GitHub Releases, and any open `release/vX.Y.Z` PR. It never relies on
 labels or a previous workflow run's memory.
 
-## Modes and kill switches
+## Controls and kill switches
+
+Every scheduled run follows the same prepare, merge, and publish path. No shadow,
+prepare-only, or dry-run mode exists.
 
 | Control | Values | Effect |
 | --- | --- | --- |
-| `RELEASE_AUTOMATION_MODE` repository variable | `full` (default), `shadow`, `prepare` | Scheduled runs merge and publish; `shadow`/`prepare` are optional rollout modes |
 | `RELEASE_AUTOMATION_ENABLED` repository variable | `true` (default), `false` | Stops the conductor before any write |
-| `workflow_dispatch` `mode` | `shadow`, `prepare`, `full` | Manual override for one run |
 | `workflow_dispatch` `bump` | `auto`, `refresh`, `patch`, `minor`, `major` | Manual bump override |
-| `workflow_dispatch` `dry_run` | boolean | Force preparation dry run |
 
 A blocked decision fails the run with an annotation; `skip` is a green no-op. The run summary
 records the decision, reason, previous/target version, PR, merged source, and publication result.
@@ -70,8 +70,8 @@ records the decision, reason, previous/target version, PR, merged source, and pu
 - **Checks failed:** leave the release PR open, fix `main` through a normal PR, then rerun the
   conductor. A stale PR is never force-merged.
 - **Merged but publication failed:** run `Release - Publish Crate` with the merged version, or
-  rerun the weekly conductor in `full` mode; the decision returns `publish` and reuses the
-  checkpoint reconciliation.
+  rerun the weekly conductor; the decision returns `publish` and reuses the checkpoint
+  reconciliation.
 - **Tag/crate mismatch:** publication fails closed on checksum or tag identity mismatch. Do not
   delete or rewrite a published tag; ship a corrective version.
 
