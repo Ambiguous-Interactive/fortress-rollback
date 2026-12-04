@@ -48,6 +48,19 @@ class _FakeCompleted:
         self.stderr = stderr
 
 
+def _patch_support_versions(
+    monkeypatch: pytest.MonkeyPatch, versions: dict[str, str] | None = None
+) -> None:
+    defaults = {
+        name: version for name, version in agent_mypy.MYPY_PINNED_SUPPORT_PACKAGES
+    }
+    monkeypatch.setattr(
+        agent_mypy,
+        "read_support_versions",
+        lambda *a, **k: dict(defaults) if versions is None else versions,
+    )
+
+
 def test_missing_mypy_fails_closed(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     monkeypatch.setattr(agent_mypy, "resolve_mypy", lambda *a, **k: None)
 
@@ -99,6 +112,51 @@ def test_missing_config_fails_closed(
     assert "missing" in err.lower()
 
 
+def test_support_version_mismatch_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setattr(agent_mypy, "resolve_mypy", lambda *a, **k: Path("/opt/mypy"))
+    monkeypatch.setattr(
+        agent_mypy, "read_version", lambda *a, **k: agent_mypy.MYPY_PINNED_VERSION
+    )
+    _patch_support_versions(
+        monkeypatch, {"tomli": "2.4.1", "types-PyYAML": "6.0.12.20240101"}
+    )
+
+    assert main([]) == 1
+    err = capsys.readouterr().err
+    assert "types-PyYAML" in err
+    assert "6.0.12.20260815" in err
+
+
+def test_missing_support_package_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setattr(agent_mypy, "resolve_mypy", lambda *a, **k: Path("/opt/mypy"))
+    monkeypatch.setattr(
+        agent_mypy, "read_version", lambda *a, **k: agent_mypy.MYPY_PINNED_VERSION
+    )
+    _patch_support_versions(monkeypatch, {"tomli": "2.4.1"})
+
+    assert main([]) == 1
+    err = capsys.readouterr().err
+    assert "types-PyYAML" in err
+    assert "is not installed" in err
+
+
+def test_unreadable_support_versions_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setattr(agent_mypy, "resolve_mypy", lambda *a, **k: Path("/opt/mypy"))
+    monkeypatch.setattr(
+        agent_mypy, "read_version", lambda *a, **k: agent_mypy.MYPY_PINNED_VERSION
+    )
+    monkeypatch.setattr(agent_mypy, "read_support_versions", lambda *a, **k: None)
+
+    assert main([]) == 1
+    assert "support-package" in capsys.readouterr().err.lower()
+
+
 def test_matching_version_runs_ci_equivalent_command(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -106,6 +164,7 @@ def test_matching_version_runs_ci_equivalent_command(
     monkeypatch.setattr(
         agent_mypy, "read_version", lambda *a, **k: agent_mypy.MYPY_PINNED_VERSION
     )
+    _patch_support_versions(monkeypatch)
     captured: dict[str, object] = {}
 
     def _capture(cmd, **kwargs):
@@ -131,6 +190,7 @@ def test_extra_arguments_are_appended_to_the_ci_command(
     monkeypatch.setattr(
         agent_mypy, "read_version", lambda *a, **k: agent_mypy.MYPY_PINNED_VERSION
     )
+    _patch_support_versions(monkeypatch)
     captured: dict[str, list[str]] = {}
 
     def _capture(cmd, **kwargs):
@@ -153,6 +213,7 @@ def test_mypy_findings_propagate_nonzero(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(
         agent_mypy, "read_version", lambda *a, **k: agent_mypy.MYPY_PINNED_VERSION
     )
+    _patch_support_versions(monkeypatch)
     monkeypatch.setattr(agent_mypy.subprocess, "run", lambda *a, **k: _FakeCompleted(1))
 
     assert main([]) == 1
@@ -163,6 +224,7 @@ def test_invoke_oserror_fails_closed(monkeypatch: pytest.MonkeyPatch, capsys) ->
     monkeypatch.setattr(
         agent_mypy, "read_version", lambda *a, **k: agent_mypy.MYPY_PINNED_VERSION
     )
+    _patch_support_versions(monkeypatch)
 
     def _boom(*_a, **_k):
         raise OSError("vanished")
@@ -202,6 +264,97 @@ def test_read_version_returns_none_on_oserror() -> None:
         raise OSError("vanished")
 
     assert read_version(Path("/opt/mypy"), run=_boom) is None
+
+
+def test_interpreter_for_prefers_the_adjacent_python(tmp_path: Path) -> None:
+    mypy = tmp_path / "mypy"
+    mypy.write_text("", encoding="utf-8")
+    interpreter = tmp_path / "python"
+    interpreter.write_text("", encoding="utf-8")
+
+    assert agent_mypy.interpreter_for(mypy) == interpreter
+
+
+def test_interpreter_for_reads_the_shebang(tmp_path: Path) -> None:
+    interpreter = tmp_path / "python3.10"
+    interpreter.write_text("", encoding="utf-8")
+    mypy = tmp_path / "mypy"
+    mypy.write_text(f"#!{interpreter}\n", encoding="utf-8")
+
+    assert agent_mypy.interpreter_for(mypy) == interpreter
+
+
+def test_interpreter_for_returns_none_without_an_interpreter(tmp_path: Path) -> None:
+    mypy = tmp_path / "mypy"
+    mypy.write_text("not a script\n", encoding="utf-8")
+
+    assert agent_mypy.interpreter_for(mypy) is None
+
+
+def test_read_support_versions_parses_the_probe_json(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        agent_mypy, "interpreter_for", lambda _executable: tmp_path / "python3"
+    )
+    completed = _FakeCompleted(
+        0,
+        '{"versions": {"tomli": "2.4.1", "types-PyYAML": "6.0.12.20260815"}, '
+        '"missing": []}',
+    )
+
+    versions = agent_mypy.read_support_versions(
+        tmp_path / "mypy", run=lambda *a, **k: completed
+    )
+
+    assert versions == {"tomli": "2.4.1", "types-PyYAML": "6.0.12.20260815"}
+
+
+def test_read_support_versions_returns_none_when_a_package_is_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        agent_mypy, "interpreter_for", lambda _executable: tmp_path / "python3"
+    )
+    completed = _FakeCompleted(
+        0, '{"versions": {"tomli": "2.4.1"}, "missing": ["types-PyYAML"]}'
+    )
+
+    assert (
+        agent_mypy.read_support_versions(
+            tmp_path / "mypy", run=lambda *a, **k: completed
+        )
+        is None
+    )
+
+
+def test_read_support_versions_returns_none_on_bad_json(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        agent_mypy, "interpreter_for", lambda _executable: tmp_path / "python3"
+    )
+    completed = _FakeCompleted(0, "not json")
+
+    assert (
+        agent_mypy.read_support_versions(
+            tmp_path / "mypy", run=lambda *a, **k: completed
+        )
+        is None
+    )
+
+
+def test_read_support_versions_returns_none_on_oserror(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        agent_mypy, "interpreter_for", lambda _executable: tmp_path / "python3"
+    )
+
+    def _boom(*_a, **_k):
+        raise OSError("vanished")
+
+    assert agent_mypy.read_support_versions(tmp_path / "mypy", run=_boom) is None
 
 
 def test_install_hint_prefers_the_repository_venv_interpreter(
@@ -383,6 +536,12 @@ def test_pinned_requirements_and_command_match_the_blocking_ci_job() -> None:
         install_steps[0]["run"],
     )
     assert installed == list(agent_mypy.MYPY_PINNED_REQUIREMENTS)
+    support_pins = dict(
+        requirement.split("==", 1)
+        for requirement in installed
+        if not requirement.startswith("mypy==")
+    )
+    assert dict(agent_mypy.MYPY_PINNED_SUPPORT_PACKAGES) == support_pins
 
     check_steps = [
         step for step in steps if "mypy --config-file" in str(step.get("run", ""))

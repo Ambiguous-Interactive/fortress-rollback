@@ -25,6 +25,7 @@ Cross-platform: Linux, macOS, Windows.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -45,6 +46,25 @@ MYPY_PINNED_REQUIREMENTS = (
     "mypy==2.3.1",
     "tomli==2.4.1",
     "types-PyYAML==6.0.12.20260815",
+)
+# The support packages change what mypy can resolve. Checking only the mypy
+# release would let an older `types-PyYAML` or missing `tomli` pass locally and
+# fail CI, so the owning interpreter is asked for each installed version.
+MYPY_PINNED_SUPPORT_PACKAGES = (
+    ("tomli", "2.4.1"),
+    ("types-PyYAML", "6.0.12.20260815"),
+)
+MYPY_SUPPORT_VERSION_PROBE = (
+    "import importlib.metadata as metadata, json\n"
+    "names = ('tomli', 'types-PyYAML')\n"
+    "versions = {}\n"
+    "missing = []\n"
+    "for name in names:\n"
+    "    try:\n"
+    "        versions[name] = metadata.version(name)\n"
+    "    except metadata.PackageNotFoundError:\n"
+    "        missing.append(name)\n"
+    "print(json.dumps({'versions': versions, 'missing': missing}))\n"
 )
 
 # The exact CI invocation. `mypy.ini` selects `files = scripts`, its strictness,
@@ -163,6 +183,72 @@ def read_version(executable: Path, run: Runner | None = None) -> str | None:
     return parts[1]
 
 
+def interpreter_for(executable: Path) -> Path | None:
+    """Return the Python interpreter that owns the mypy executable.
+
+    A virtualenv install places `python` next to `mypy`; a pip console script
+    starts with a shebang naming its interpreter. A compiled launcher with
+    neither cannot be asked for support-package versions, so the caller fails
+    closed rather than guessing.
+    """
+    for name in ("python3", "python", "python3.exe", "python.exe"):
+        candidate = executable.parent / name
+        if candidate.is_file():
+            return candidate
+    try:
+        first_line = executable.read_text(
+            encoding="utf-8", errors="replace"
+        ).splitlines()[0]
+    except (OSError, IndexError):
+        return None
+    if not first_line.startswith("#!"):
+        return None
+    shebang = first_line[2:].strip().split()
+    if not shebang:
+        return None
+    candidate = Path(shebang[0])
+    return candidate if candidate.is_file() else None
+
+
+def read_support_versions(
+    executable: Path,
+    run: Runner | None = None,
+) -> dict[str, str] | None:
+    """Return the installed support-package versions from mypy's environment."""
+    interpreter = interpreter_for(executable)
+    if interpreter is None:
+        return None
+    runner = subprocess.run if run is None else run
+    try:
+        completed = runner(
+            [str(interpreter), "-c", MYPY_SUPPORT_VERSION_PROBE],
+            capture_output=True,
+            text=True,
+            check=False,
+        )  # noqa: S603 - resolved interpreter, no shell
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    try:
+        payload = json.loads(completed.stdout or "")
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    versions = payload.get("versions")
+    missing = payload.get("missing")
+    if not isinstance(versions, dict) or not isinstance(missing, list):
+        return None
+    if missing:
+        return None
+    return {
+        str(name): str(version)
+        for name, version in versions.items()
+        if isinstance(name, str) and isinstance(version, str)
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the CI-equivalent mypy check; return its exit code."""
     targets = list(sys.argv[1:] if argv is None else argv)
@@ -204,6 +290,30 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+
+    support_versions = read_support_versions(executable)
+    if support_versions is None:
+        print(
+            "[fail] could not read the installed support-package versions from "
+            f"the interpreter that owns {executable}. CI installs "
+            f"{', '.join(f'{name}=={version}' for name, version in MYPY_PINNED_SUPPORT_PACKAGES)}; "
+            "use a MYPY binary whose adjacent interpreter owns those pins. "
+            f"{install_hint(executable, explicit_override=override_value)}",
+            file=sys.stderr,
+        )
+        return 1
+    for name, expected in MYPY_PINNED_SUPPORT_PACKAGES:
+        actual = support_versions.get(name)
+        if actual != expected:
+            print(
+                f"[fail] {name} {actual or 'is not installed'} in the mypy "
+                f"environment at {executable} does not match the CI pin "
+                f"{expected}. An older stub package can pass a local check that "
+                f"fails CI. "
+                f"{install_hint(executable, explicit_override=override_value)}",
+                file=sys.stderr,
+            )
+            return 1
 
     command = [str(executable), *MYPY_COMMAND_ARGS, *targets]
     try:
