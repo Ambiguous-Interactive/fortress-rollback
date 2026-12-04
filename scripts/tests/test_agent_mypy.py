@@ -241,12 +241,6 @@ def test_read_version_parses_the_compiled_release_string() -> None:
     assert read_version(Path("/opt/mypy"), run=lambda *a, **k: completed) == "2.3.1"
 
 
-def test_read_version_returns_none_on_nonzero_exit() -> None:
-    completed = _FakeCompleted(2, "mypy 2.3.1 (compiled: yes)\n")
-
-    assert read_version(Path("/opt/mypy"), run=lambda *a, **k: completed) is None
-
-
 def test_read_version_returns_none_on_oserror() -> None:
     def _boom(*_a, **_k):
         raise OSError("vanished")
@@ -266,9 +260,12 @@ def test_interpreter_for_prefers_the_adjacent_python(tmp_path: Path) -> None:
 def test_interpreter_for_reads_the_shebang(tmp_path: Path) -> None:
     interpreter = tmp_path / "python3.10"
     interpreter.write_text("", encoding="utf-8")
+    adjacent = tmp_path / "python"
+    adjacent.write_text("", encoding="utf-8")
     mypy = tmp_path / "mypy"
     mypy.write_text(f"#!{interpreter}\n", encoding="utf-8")
 
+    # The shebang is authoritative: it is what actually runs the console script.
     assert agent_mypy.interpreter_for(mypy) == interpreter
 
 

@@ -187,30 +187,31 @@ def read_version(executable: Path, run: Runner | None = None) -> str | None:
 
 
 def interpreter_for(executable: Path) -> Path | None:
-    """Return the Python interpreter that owns the mypy executable.
+    """Return the Python interpreter that runs the mypy executable.
 
-    A virtualenv install places `python` next to `mypy`; a pip console script
-    starts with a shebang naming its interpreter. A compiled launcher with
-    neither cannot be asked for support-package versions, so the caller fails
-    closed rather than guessing.
+    A pip console script starts with a shebang naming the exact interpreter that
+    runs it, so that is authoritative. A Windows launcher has no shebang; its
+    virtualenv places `python.exe` next to it. A compiled launcher with neither
+    cannot be asked for support-package versions, so the caller fails closed
+    rather than guessing.
     """
-    for name in ("python3", "python", "python3.exe", "python.exe"):
-        candidate = executable.parent / name
-        if candidate.is_file():
-            return candidate
     try:
         first_line = executable.read_text(
             encoding="utf-8", errors="replace"
         ).splitlines()[0]
     except (OSError, IndexError):
-        return None
-    if not first_line.startswith("#!"):
-        return None
-    shebang = first_line[2:].strip().split()
-    if not shebang:
-        return None
-    candidate = Path(shebang[0])
-    return candidate if candidate.is_file() else None
+        first_line = ""
+    if first_line.startswith("#!"):
+        shebang = first_line[2:].strip().split()
+        if shebang:
+            candidate = Path(shebang[0])
+            if candidate.is_file():
+                return candidate
+    for name in ("python3", "python", "python3.exe", "python.exe"):
+        candidate = executable.parent / name
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def read_support_versions(
