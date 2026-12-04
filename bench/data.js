@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796330324188,
+  "lastUpdate": 1796343310484,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "eaad20973a6eb8946b7a56c53a1750a4ce7d4b90",
-          "message": "ci: keep the cross-arch default suite free of hot-join (#513)\n\n## Description\n\nRestores green `main` after the post-merge `CI - Rust` failure on\n`0085c493`. The only failed check was **Cross-Arch Runtime\n(aarch64-qemu)**, step **Run deterministic suite** (`exit code 100`,\n7m03s); the two dedicated hot-join steps never ran. Run:\nhttps://github.com/Ambiguous-Interactive/fortress-rollback/actions/runs/44825116296/job/136595656123\n\n### Root cause\n\nThe step ran `cargo nextest ... --workspace --features tokio,json`, but\n`network-test-peer` unconditionally enables\n`fortress-rollback/hot-join`. Cargo feature unification therefore built\nthe root package **with hot-join**, so the suite that the workflow\ncomment says \"compiles it out\" actually ran 3,246 tests including\n`network::soak::*` and `sessions::hot_join::*`.\n\nTwo consequences in the same step:\n\n- `sessions::hot_join::hot_join_phase4_abort_does_not_spam_send_queue`\ndrives 120,000 polls and takes **73.2s** under `qemu-aarch64` on the\ndevelopment host. The `ci-cross-arch` profile terminates a test after\n240s; a slower CI runner crosses that budget and nextest exits 100.\n- `stats_alloc_realloc_growth_is_already_embedded_in_allocated_bytes`\nreads a process-global `Region`, so its exact `allocations`/net-live\nassertions race with harness allocations on another thread (observed\nunder QEMU).\n\n### Fix\n\n- Scope the deterministic suite to `-p fortress-rollback`, so `hot-join`\nreally is compiled out and the feature-gated rows run only in their\ndedicated steps. The workflow comment now explains the unification\nhazard.\n- Deflake the allocator contract: 1 MiB -> 2 MiB growth, no exact\nprocess-global counter assertions, 64 KiB slack for allocator noise, and\nthe double-count guard still distinguishes 2 MiB from 3 MiB. The\nend-to-end test moved to `tests/stats_alloc_contract.rs`, a single-test\nprocess, so `cargo test` cannot run another test concurrently against\nthe same global allocator. A deterministic alloc/realloc noise thread\npasses 20/20 under qemu-aarch64.\n\n### Regression coverage\n\n- `scripts/tests/test_ci_rust_workflow.py` now requires package scope\nand rejects `--workspace` for that step.\n- A deterministic 4 KiB cross-thread allocation reproduced the soak\nfailure on the old assertions and passes with the fix.\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json,hot-join` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] My changes generate no new compiler warnings\n- [ ] Documentation updated (not user-facing)\n- [ ] CHANGELOG entry (test/CI only, no `pub` or user-observable change)\n\n## Testing\n\n**Tests added/modified:**\n\n- `test_cross_arch_runtime_executes_arm_and_32_bit_usize_targets` now\npins `-p fortress-rollback` and the absence of `--workspace`.\n-\n`tests/stats_alloc_contract.rs::stats_alloc_realloc_growth_is_already_embedded_in_allocated_bytes`\ntolerates harness noise while keeping the growth-embedding and\ndouble-count bounds; it runs as the only test in its process.\n\n**Manual testing performed:**\n\n| Lane | Command | Result |\n| --- | --- | --- |\n| aarch64 QEMU (new command) | exact CI filter, `-p fortress-rollback` |\n**2,945 passed, 503 skipped, 166.5s** |\n| i686 (new command) | exact CI filter, `-p fortress-rollback` | **2,943\npassed, 503 skipped, 7.9s** |\n| host workspace | `tokio,json,hot-join,violation-census` | **3,692\npassed, 77 skipped, 39.3s** |\n| static | `actionlint`, `pytest scripts/tests/test_ci_rust_workflow.py`\n(31), `agent-preflight.py --full --auto-fix` | pass |\n\nRed/green for the soak test with deterministic helper-thread noise:\nbaseline `allocations: 12 != 1` (exit 101); the current test passes\n20/20 with an alloc + realloc + promote noise thread under qemu-aarch64\n(exit 0).\n\n## Related Issues\n\n- Relates to #512 (coordinated-drop terminal-operation eviction; filed\nas a follow-up finding).\n- Review follow-up: the three unresolved #508 threads were verified\nagainst `e9ca5907` and resolved with pointers to the fixing tests.",
-          "timestamp": "2026-11-20T23:56:12Z",
-          "tree_id": "a8508bb00bddb4d1816e1e168a33d51d2cca52e0",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/eaad20973a6eb8946b7a56c53a1750a4ce7d4b90"
-        },
-        "date": 1795219674375,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 44338,
-            "range": "± 1128",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 28516,
-            "range": "± 498",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 791,
-            "range": "± 86",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1011,
-            "range": "± 8",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 7942,
-            "range": "± 130",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3225,
             "range": "± 224",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "94d8cf2c552e2a24b20a86243ba1ffe803405b8c",
+          "message": "fix(sessions): defer hot-join removal until the snapshot epoch is imported (#749) (#783)\n\n## Description\n\nCloses #749.\n\nA hot-join joiner starts with an empty `certified_dropped` set; the\nsurvivors' list arrives only when\nthe initial state snapshot is applied. If the application called\n`remove_player` before that apply,\nthe joiner derived its participant set from the full configured roster,\nsent a prepare naming a slot\nthe survivors had already certified dropped, and every survivor\ndiscarded it. The joiner then failed\nclosed at the two-second operation deadline and latched the terminal\nhalt, forcing a session rebuild\neven though the removal was otherwise valid.\n\nThis PR queues an explicit removal intent until the snapshot apply\nimports the certified exclusions,\nthen starts it against the imported epoch. `remove_player` still returns\n`Ok` (intent accepted, not\ncommitted), and no `PeerDropped` is emitted before the apply. Automatic\ntimeout removals keep their\nexisting fail-closed path: when the missing endpoint is the coordinator\nthe join cannot complete, and\nthe buffered-joiner teardown must not be delayed by a queued removal.\n\nThe regression test stages a real N-peer serve whose snapshot certifies\none slot dropped, requests a\nremoval before the apply, proves no attempt opens against the\npre-snapshot epoch, then concludes the\nbuffered attempt and proves the deferred operation starts with\nparticipants `[0, 3]` (imported epoch\n`[0, 2, 3]` minus target 2).\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main` → \"No mapped\n  verification impact (base origin/main).\")\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\nNo Kani/TLA+/Z3 proof was added or changed. The regression's non-vacuity\nwitness is the targeted\nrevert recorded below.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**:\n  - No `unwrap()` in production code\n  - No `expect()` in production code\n  - No `panic!()` or `todo!()`\n  - All fallible operations return `Result`\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n(`docs/user-guide.md`,\n  `docs/specs/api-contracts.md`, rustdoc, generated `wiki/` mirror)\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory (no\nexample uses this path)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- Added\n`sessions::p2p_session::tests::hot_join_joiner_defers_remove_player_until_the_snapshot_imports_exclusions`\n(hot-join feature): stages a 4-player N-peer joiner, buffers a snapshot\ncertifying slot 1 dropped,\nrequests `remove_player(2)` before the apply, asserts no attempt opens,\nconcludes the buffered\nattempt with `JoinCommitted`, and asserts the imported epoch is `[0, 2,\n3]` and the deferred\n  attempt opens with participants `[0, 3]`.\n- Added\n`sessions::p2p_session::tests::hot_join_joiner_drains_queued_automatic_intent_before_snapshot_import`\n(hot-join feature): stages explicit handle 0 and automatic handle 2 so\nthe automatic intent sorts\nbehind the explicit one, proves the automatic one still drains before\nthe snapshot while the\nexplicit one waits, and pins the review finding that the snapshot gate\nmust not delay the\n  buffered-coordinator-loss teardown.\n- Added\n`sessions::p2p_session::tests::hot_join_joiner_drains_queued_automatic_coordinator_intent_before_snapshot_import`\n(hot-join feature): the automatic intent targets the coordinator (handle\n0), pinning the\n  coordinator-loss teardown path directly.\n- Added\n`sessions::p2p_session::tests::hot_join_joiner_abandons_deferred_intents_on_terminal_teardown`\n(hot-join feature): proves a queued intent is dropped on terminal\nteardown and `remove_player`\nthen reports `WrongProtocolState` instead of accepting an intent that\ncan never start.\n- Targeted revert (non-vacuity): disabling the early queue guard and the\ndrain gate makes the\ndeferral test fail with `left: Some(1), right: None` at \"no attempt may\nstart before the snapshot\nimports the exclusions\" — the pre-fix joiner opened operation sequence 1\nimmediately. Reverting\nthe drain selection to first-handle-only makes the ordering test fail\nwith \"the queued automatic\nintent must drain before the snapshot even when an explicit intent sorts\nfirst\".\n\n**Manual testing performed:**\n\n- Targeted hot-join tests: 5 passed.\n- `cargo nextest run -p fortress-rollback --features hot-join --lib\nsessions::p2p_session::tests`:\n  482 passed, 0 failed.\n- `cargo nextest run -p fortress-rollback --features tokio,json,hot-join\n--test sessions`:\n  308 passed, 0 failed.\n- Fast tier `cargo tf`: 3026 passed, 513 skipped.\n- Full tier `cargo tfull`: 3835 passed, 78 skipped, 1 slow.\n- `cargo test --doc`: 160 passed, 52 ignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send\n  --document-private-items`: passed.\n- `cargo clippy --workspace --all-targets --features\ntokio,json,hot-join`: passed.\n- `cargo clippy -p fortress-rollback --lib --features tokio,json -- -D\nwarnings` and\n`cargo clippy -p fortress-rollback --lib --no-default-features -- -D\nwarnings`: passed\n(the fresh-context review's Major finding: the no-`hot-join` build\npreviously hit\n  `clippy::unused_self`).\n- WASM portability: `cargo check --target wasm32-unknown-unknown\n--no-default-features` and\n`cargo check -p wasm-browser-smoke --features hot-join --target\nwasm32-unknown-unknown --lib\n  --tests`: passed.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: all checks\npassed.\n- Docs: `check-links.py`, `check-wiki-sync.py`, `check-doc-claims.sh`,\nmarkdownlint, `typos`,\n`check-changelog-unreleased.py`, `check-changelog-release-ready.py`, and\n`sync-version.sh\n  --check`: passed.\n\n**Fresh-context review performed:**\n\nA separate reviewer audited the diff against `origin/main` and reported\none Major and four Minor\nfindings; all were resolved on the final head:\n- **Major:** `clippy::unused_self` in the no-`hot-join` build (workspace\nclippy passed only via\nfeature unification). Fixed with `cfg_attr(not(feature = \"hot-join\"),\nallow(clippy::unused_self))`;\n  both single-package `-D warnings` lanes pass.\n- **Minor:** a deferred intent for a target the snapshot already\ncertifies dropped was silently\nconsumed. Documented the snapshot-authority outcome in rustdoc, the user\nguide, and the API\n  contract.\n- **Minor:** a queued intent could survive a terminal joiner teardown.\nTeardown now clears the queue\n  and `remove_player` reports `WrongProtocolState`; regression added.\n- **Minor:** the automatic-drain test rationale did not distinguish the\ncoordinator case. Added the\ncoordinator-target regression, generalized the rationale comment, and\nkept the ordering test.\n- **Minor:** the changelog dropped \"strict\" from the certificate\nthreshold. Restored \"participant-set\nstrict majority\" while keeping the release-ready budget (24 entries,\nlongest 272 chars).\n\n## Risks and Rollback\n\n- **Risk:** a deferred intent can wait until the join completes; if the\njoin tears down instead, the\nqueued intent is dropped with the session and the application must\nrebuild, which is the existing\n  documented teardown recovery.\n- **Note:** if the imported snapshot already certifies the queued target\ndropped, the intent is\nsatisfied by the snapshot's authority without minting a second operation\nfor that sequence space.\n- **Risk:** automatic timeout removals are deliberately not deferred;\nthey keep the pre-existing\nfail-closed path so coordinator loss during a buffered join still tears\ndown promptly.\n- **Rollback:** revert commit `c688e45f`; no wire, state-format, or\npublic-signature change.\n\n## Related Issues\n\n- Fixes #749\n- Relates to #542, #771, #779\n- Follow-up filed: #782 (big-endian s390x lane's 20-minute budget vs. a\nslow apt mirror; the\n`CI - Rust` run at `45484ebf` was cancelled for that infrastructure\nreason and passed on re-run)\n- Session: `ses_dc1f468caffewRpHbEA6ICAxmC`",
+          "timestamp": "2026-12-04T00:02:42Z",
+          "tree_id": "7720627119647bccb92f7721173a1b3f08eb0415",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/94d8cf2c552e2a24b20a86243ba1ffe803405b8c"
+        },
+        "date": 1796343309154,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39551,
+            "range": "± 1010",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 22861,
+            "range": "± 106",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1243,
+            "range": "± 14",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2762,
+            "range": "± 165",
             "unit": "ns/iter"
           }
         ]
