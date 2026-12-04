@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796351983099,
+  "lastUpdate": 1796407280112,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "caa387b1901c310719f99954b3897212dbd524b7",
-          "message": "test: exercise certified-dropped hot-join snapshots in wasm (#517)\n\n## Description\n\nCloses #515.\n\nAdds a runtime 3-peer probe to both wasm lanes: the host owns a live\nremote and a reserved hot-join slot, removes the remote, drains the\nremoved target's speculative tail, then serves the reserved slot. The\njoiner must import the snapshot's non-empty `certified_dropped` list and\nderive the epoch `[0, 2]`, not `[0, 1, 2]`.\n\n### Production bug exposed by the scenario\n\nThe first run failed the host removal with:\n\n```text\ncoordinated graceful drop ... failed closed: ParticipantLost;\nphase=Inventory, report_count=1\nhost epoch = [0, 1, 2]\n```\n\n`coordinated_drop_membership_epoch` counted a **never-joined reserved\nhot-join slot** as a voter. The reserved slot cannot report, so the\nremoval waited for a quorum that could never assemble and the healthy\nsession failed closed. The epoch now excludes every reserved slot until\nits join/reactivation commit activates it. Local in-flight state is not\nconsulted, so a peer that has observed a serve cannot derive a different\nquorum from one that has not. The roster and reserved flags are agreed\nconfiguration on every peer, now documented on `add_reserved_player`.\n\nThe scenario also needed two post-removal advances before serving,\nbecause the N-peer serve captures `last_saved_frame` and waits for it to\nconfirm; the removed target can leave a speculative tail. This is app\npacing, not a production bug; the serve gate already fails closed rather\nthan serving an unconfirmed frame.\n\n### Coverage changes\n\n- Browser `RawBus` generalized from two fixed queues to a mesh; `pair()`\nis retained.\n- New browser test\n`hot_join_imports_certified_dropped_epoch_in_browser`, with a scoped\n`CollectingObserver` that prints violations on failure.\n- New Emscripten `MeshSocket` routes wire-encoded bytes between 3\naddresses; `run_certified_epoch_probe` mirrors the flow and `run_probe`\nreports `certified_epoch_imported`; the Playwright spec asserts it.\n- Doc-hidden `P2PSession::diagnostic_coordinated_drop_membership_epoch`\nexposes the derived epoch to the probes; the public API snapshot is\nregenerated.\n- Native regression\n`membership_epoch_excludes_never_joined_reserved_slots`.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] 🧪 Test (adding or updating tests)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json,hot-join` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] CHANGELOG updated (epoch fix folded into the split-view entry; the\ndiagnostic is in Added)\n- [x] Public API snapshot regenerated and checked (`2,769` symbols)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `membership_epoch_excludes_never_joined_reserved_slots`\n- `hot_join_imports_certified_dropped_epoch_in_browser`\n- `run_certified_epoch_probe` + `certified_epoch_imported` in the\nGodot/Emscripten probe and Playwright spec\n\n**Manual testing performed:**\n\n| Check | Result |\n| --- | --- |\n| Browser suite (Chrome 158 headless, wasm32-unknown-unknown, hot-join)\n| **11 passed, 0 failed** |\n| Native full workspace (`tokio,json,hot-join,violation-census`) |\n**3,701 passed, 77 skipped** |\n| Scoped aarch64 QEMU suite | **2,953 passed, 503 skipped** |\n| Targeted aarch64 hot-join epoch test | 1 passed |\n| Emscripten probe `cargo +nightly-2026-08-26 check` | pass |\n| Emscripten probe clippy (all targets/features, `-D warnings`) | pass |\n| `cargo clippy --workspace --all-targets --features tokio,json,hot-join\n-- -D warnings` | clean |\n| `cargo test --doc` | 160 passed, 51 ignored |\n| `public_api_census.py --check` | 2,769 symbols match |\n| `agent-preflight.py --full --auto-fix` | all checks pass |\n\n## Related Issues\n\n- Fixes #515\n- Relates to #516 (bounded terminal-history epoch design)",
-          "timestamp": "2026-11-21T05:48:52Z",
-          "tree_id": "5d397e04d0c09c9d5ccfadfa7982d676477b0c7c",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/caa387b1901c310719f99954b3897212dbd524b7"
-        },
-        "date": 1795240923556,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 42318,
-            "range": "± 368",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 25236,
-            "range": "± 470",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 682,
-            "range": "± 73",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 870,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 6797,
-            "range": "± 141",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3065,
             "range": "± 185",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ca9ac1f444426f535819534b919543bef91e6962",
+          "message": "test(simulation): make duplicate census publishes idempotent (#750) (#799)\n\n## Description\n\nFixes #750. The nightly census harness publishes shard artifacts with\n`std::fs::hard_link`; when\nthe destination already exists (a retried shard or two shard processes\nsharing one\n`FORTRESS_SIM_CENSUS_DIR`), `hard_link` returns `EEXIST` and\n`run_nightly_shard` panics even though\nthe existing artifact is identical and all simulation assertions passed.\n\nThe writer now compares the existing artifact through the existing\nbounded reader after `EEXIST`:\n\n- identical bytes are an idempotent success (`Ok`, one artifact, no temp\nfiles);\n- different bytes fail with\n`duplicate census artifact at <path>: existing artifact has N bytes and\nthe new publish has M\n  bytes, but their content differs; preserving the existing artifact`;\n- every other error keeps the previous atomic-publish diagnostic.\n\nThe hard-link publish stays: the link target is a fully written and\nsynced temp file, so the\ncomparison cannot observe partial bytes. `merge_nightly_at` still\nrejects duplicate shard indices.\nNo production code, wire format, or public API changed.\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main` prints \"No mapped\n  verification impact\").\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness — the four new tests\nfailed against the unchanged writer with generic `EEXIST` diagnostics,\nthen passed after the\n  comparison was added.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** — no production code\nchanged; test-only harness code\n- [x] I have added tests that prove my fix is effective or my feature\nworks — duplicate identical,\nduplicate different, concurrent identical, and concurrent different\ncases\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no\n  warnings — `cargo fmt --all -- --check` and `cargo c` both exit 0\n- [x] I have run `cargo nextest run` and all tests pass — `cargo tfull`:\n3842 passed, 78 skipped\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly — N/A; no public\nbehavior or user-facing docs\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes —\nN/A; test-only change\n- [ ] I have updated relevant examples in the `examples/` directory —\nN/A\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `atomic_shard_writer_is_idempotent_for_identical_duplicates` — two\nidentical publishes both\n  return `Ok`, the artifact is unchanged, and no temp file leaks.\n- `atomic_shard_writer_rejects_duplicate_with_different_bytes` — a\nsame-index artifact with\ndifferent bytes fails with the duplicate-artifact diagnostic and the\nfirst artifact is preserved.\n- `concurrent_identical_atomic_shard_writers_all_succeed` — eight\nsimultaneous identical writers\n  all succeed and publish one artifact.\n-\n`concurrent_different_atomic_shard_writers_publish_one_consistent_report`\n— eight writers split\nacross two payloads produce four successes for the winning bytes, four\nduplicate diagnostics, and\n  one consistent artifact.\n- `organic_report_with_different_run_id` pins that the two differing\npayloads keep an equal encoded\nlength, so a future length-only comparison cannot make the\nduplicate-different tests pass\n  vacuously.\n- Removed the two old tests that pinned the non-idempotent `EEXIST`\nbehavior this issue asks to\n  change; the new tests replace their coverage rather than weakening it.\n- Addressed the fresh-context review's only note (equal-length fixture\nproperty); it found no\n  blocking correctness, race, portability, or oracle findings.\n\n**Commands and observed output:**\n\n```text\n# RED (before the writer change)\ncargo nextest run -p fortress-rollback --test simulation \\\n  -E 'test(simulation::sometimes_state::tests::atomic_shard_writer) \\\n      | test(simulation::sometimes_state::tests::concurrent_identical) \\\n      | test(simulation::sometimes_state::tests::concurrent_different)'\n  Summary: 4 run, 0 passed, 4 failed\n  identical duplicate: Err(\"failed to atomically publish ...: File exists (os error 17)\")\n  different duplicate: Err(\"failed to atomically publish ...: File exists (os error 17)\")\n\n# GREEN (after the writer change)\nsame command\n  Summary [0.016s] 4 tests run: 4 passed, 509 skipped\n\ncargo nextest run -p fortress-rollback --test simulation -E 'test(simulation::sometimes_state)'\n  Summary [0.118s] 27 tests run: 27 passed, 486 skipped\n\ncargo fmt --all -- --check   # exit 0\ncargo c                      # exit 0\ncargo tfull                  # 3842 passed, 78 skipped; 74.872s\npython3 scripts/hooks/check-plan-hygiene.py   # exit 0\nnpx markdownlint PLAN.md --config .markdownlint.json   # exit 0\npython3 scripts/verification/model-impact.py affected --base origin/main   # no mapped impact\npython3 scripts/verification/model-impact.py check   # OK (11 components, 43 symbols, 91 artifacts)\n```\n\n**Manual / end-to-end testing:**\n\n- Ran the issue's repro twice against one census directory\n  (`/tmp/opencode/census-750`, `FORTRESS_SIM_TIER=nightly`,\n`FORTRESS_SIM_SEED_BASE=46808551131`,\n`nightly_seed_shard_1_holds_invariants`, release,\n`--features hot-join --run-ignored ignored-only`). The literal issue\ncommand uses the default\nnextest profile, whose 60s slow-timeout kills the shard before it\npublishes; the CI profile\n(`--profile ci-simulation-nightly`) is required. The second run then\nrepublishes\n`published/shard-1.json` and the violation-sites shard without clearing\nthe directory.\n\n  Result: both runs exited 0.\n\n  ```text\n  run 1: PASS [234.925s] 1 test run: 1 passed (1 slow), 528 skipped\n  run 2: PASS [216.873s] 1 test run: 1 passed (1 slow), 528 skipped\n  ```\n\nThe second run found the existing `published/shard-1.json` (668 bytes)\nand\n`violation-sites/shard-1.json` (141 bytes), compared them, and returned\n`Ok` without rewriting\n  them. The first artifact's mtime and SHA-256 stayed unchanged.\n\n## Risks and rollback\n\n- Risk: a genuinely divergent successful rerun now fails with a longer\ndiagnostic instead of a\ngeneric `EEXIST`; the exit status stays `Err`, so the harness still\nfails closed.\n- Risk: the post-`EEXIST` read adds one bounded read only on the\ncollision path, never on the\n  successful first publish.\n- Rollback: revert this commit. No production code, schema, or wire\nformat changes.\n\n## Related Issues\n\nFixes #750. Relates to #746 (nightly simulation harness) and #543.",
+          "timestamp": "2026-12-04T17:48:09Z",
+          "tree_id": "5c455ae85dcdf4bfce659f64168767da9db9294a",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/ca9ac1f444426f535819534b919543bef91e6962"
+        },
+        "date": 1796407278438,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 60584,
+            "range": "± 790",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 30156,
+            "range": "± 461",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1693,
+            "range": "± 109",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1556,
+            "range": "± 110",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3130,
+            "range": "± 173",
             "unit": "ns/iter"
           }
         ]
