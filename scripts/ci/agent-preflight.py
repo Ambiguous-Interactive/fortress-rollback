@@ -229,6 +229,11 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
         "scripts/hooks/agent-mypy.py",
         "scripts/tests/test_agent_mypy.py",
     ),
+    "cargo-shear-contract": (
+        ".github/workflows/ci-quality.yml",
+        "scripts/hooks/agent-cargo-shear.py",
+        "scripts/tests/test_agent_cargo_shear.py",
+    ),
 }
 
 
@@ -249,7 +254,9 @@ CACHE_WALK_PREFIXES: dict[str, tuple[str, ...]] = {
 # `mypy` joins them for the same reason: the wrapper fails closed on a missing
 # or mismatched pinned binary, and that state is invisible to a
 # content-addressed key (#723).
-NON_CACHEABLE_CHECKS = frozenset({"ruff", "mypy", "tla-tools-digest"})
+# `cargo-shear` has the same external-tool and workspace-discovery failure
+# modes, so it must also execute on every selected run (#723).
+NON_CACHEABLE_CHECKS = frozenset({"ruff", "mypy", "cargo-shear", "tla-tools-digest"})
 
 # `--all` selects checks from the branch diff against this base so a committed
 # pin rotation stays visible to the network-bound reconciliation (#729).
@@ -777,6 +784,32 @@ def is_mypy_pin_surface_file(path: str) -> bool:
     }
 
 
+CARGO_SHEAR_DISCOVERY_SCRIPT = "scripts/release/workspace_locks.py"
+
+
+def is_cargo_shear_surface_file(path: str) -> bool:
+    """Return True for files that can change the blocking cargo-shear result.
+
+    Every tracked workspace's manifest and lock file changes the dependency
+    graph cargo-shear inspects, and `workspace_locks.py` defines which workspaces
+    the CI job visits. `.cargo/config.toml` can redirect the registry or target
+    resolution, so it is included conservatively.
+    """
+    return (
+        path.endswith(("Cargo.toml", "Cargo.lock"))
+        or path in {".cargo/config.toml", CARGO_SHEAR_DISCOVERY_SCRIPT}
+    )
+
+
+def is_cargo_shear_pin_surface_file(path: str) -> bool:
+    """Return True for the files that define the local/CI cargo-shear contract."""
+    return path in {
+        ".github/workflows/ci-quality.yml",
+        "scripts/hooks/agent-cargo-shear.py",
+        "scripts/tests/test_agent_cargo_shear.py",
+    }
+
+
 def is_spellcheck_surface_file(path: str) -> bool:
     """Return True for text files whose change should trigger the spell check."""
     return Path(path).suffix in SPELLCHECK_EXTENSIONS
@@ -990,6 +1023,12 @@ def plan_checks(
     ruff_pin_changed = any(is_ruff_pin_surface_file(path) for path in changed_files)
     mypy_changed = any(is_mypy_surface_file(path) for path in changed_files)
     mypy_pin_changed = any(is_mypy_pin_surface_file(path) for path in changed_files)
+    cargo_shear_changed = any(
+        is_cargo_shear_surface_file(path) for path in changed_files
+    )
+    cargo_shear_pin_changed = any(
+        is_cargo_shear_pin_surface_file(path) for path in changed_files
+    )
     spellcheck_changed = any(
         is_spellcheck_surface_file(path) for path in changed_files
     )
@@ -1623,6 +1662,52 @@ def plan_checks(
                 ),
                 # The fix depends on the type error; there is no safe blind
                 # auto-fix for a strict-mode production type check.
+                fix_command=None,
+            )
+        )
+
+    if run_all or cargo_shear_pin_changed:
+        add_pytest_check(
+            check_id="cargo-shear-contract",
+            description=(
+                "pin the local cargo-shear version, release digest, workspace "
+                "discovery, and flags to the blocking ci-quality.yml job, so "
+                "the local gate cannot drift from CI"
+            ),
+            pytest_args=[
+                "scripts/tests/test_agent_cargo_shear.py",
+                "-k",
+                "pinned_version_and_command",
+                "--no-header",
+                "-q",
+            ],
+            fix_hint=(
+                "Update CARGO_SHEAR_PINNED_VERSION, CARGO_SHEAR_COMMAND_FLAGS, "
+                "and scripts/tests/test_agent_cargo_shear.py to match the "
+                "'Install cargo-shear' and 'Check for unused dependencies' steps "
+                "in .github/workflows/ci-quality.yml."
+            ),
+        )
+
+    if run_all or cargo_shear_changed:
+        checks.append(
+            PlannedCheck(
+                check_id="cargo-shear",
+                description=(
+                    "run the blocking CI cargo-shear gate over every tracked "
+                    "workspace (mirrors the 'Unused Dependencies (cargo-shear)' "
+                    "job)"
+                ),
+                command=[PYTHON_EXECUTABLE, "scripts/hooks/agent-cargo-shear.py"],
+                fix_hint=(
+                    "Remove the unused dependency, or record a scoped exception "
+                    "in that workspace's [package.metadata.cargo-shear] (or "
+                    "[workspace.metadata.cargo-shear]) with a justification. Do "
+                    "not add a blanket exclusion or drop --deny-warnings."
+                ),
+                # Removing a dependency changes the workspace graph and may need
+                # a lock update; the correct fix depends on intent, so there is
+                # no safe blind auto-fix.
                 fix_command=None,
             )
         )
