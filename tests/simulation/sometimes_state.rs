@@ -1271,6 +1271,26 @@ mod tests {
         OrganicShardReport::new(17, index, &accumulator)
     }
 
+    /// Builds a same-shard report whose encoded bytes differ but keep the same
+    /// length, so the duplicate writer tests cannot pass on a length-only
+    /// comparison.
+    fn organic_report_with_different_run_id(report: &OrganicShardReport) -> OrganicShardReport {
+        let mut different = report.clone();
+        different.run_id += 1;
+        let original = encode(report).expect("original report encodes");
+        let changed = encode(&different).expect("different report encodes");
+        assert_eq!(
+            original.len(),
+            changed.len(),
+            "different-bytes fixture must keep equal encoded lengths"
+        );
+        assert_ne!(
+            original, changed,
+            "different-bytes fixture must differ in content"
+        );
+        different
+    }
+
     fn targeted_report(spec: ProbeSpec) -> TargetedProbeReport {
         let mut accumulator = CensusAccumulator::default();
         let peer_counts: Vec<usize> = match spec.id {
@@ -1419,8 +1439,7 @@ mod tests {
     fn atomic_shard_writer_rejects_duplicate_with_different_bytes() {
         let root = temp_root("atomic-different");
         let first = organic_report(0);
-        let mut different = first.clone();
-        different.run_id += 1;
+        let different = organic_report_with_different_run_id(&first);
         let path = write_organic_shard_at(&root, &different).expect("first shard write succeeds");
         let error = write_organic_shard_at(&root, &first)
             .expect_err("different duplicate publish is rejected");
@@ -1472,8 +1491,7 @@ mod tests {
     fn concurrent_different_atomic_shard_writers_publish_one_consistent_report() {
         let root = temp_root("atomic-concurrent-different");
         let report_a = organic_report(0);
-        let mut report_b = report_a.clone();
-        report_b.run_id += 1;
+        let report_b = organic_report_with_different_run_id(&report_a);
         let reports = [report_a.clone(), report_b.clone()];
         let root_ref = &root;
         let outcomes = std::thread::scope(|scope| {
