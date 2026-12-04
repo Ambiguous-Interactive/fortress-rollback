@@ -63,8 +63,7 @@ SCP_LIKE_REMOTE = re.compile(
 REPO_PATH = re.compile(
     r"^(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?$"
 )
-API_HOST = re.compile(r"^[A-Za-z0-9.-]+$")
-INVALID_API_URL_CHARACTERS = re.compile(r"[\x00-\x20\x7f-\x9f]")
+API_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 
 
 class TriageError(RuntimeError):
@@ -361,12 +360,20 @@ def default_repo(root: Path) -> str:
     return f"{match.group('owner')}/{match.group('repo')}"
 
 
+def _valid_dns_name(host: str) -> bool:
+    """Accept a DNS name whose labels are 1-63 characters and hyphen-safe."""
+    name = host[:-1] if host.endswith(".") else host
+    if not name or len(name) > 253:
+        return False
+    return all(API_LABEL.fullmatch(label) is not None for label in name.split("."))
+
+
 def _valid_api_host(host: str) -> bool:
     """Accept a DNS name, IPv4 literal, or IPv6 literal and nothing else."""
-    if API_HOST.fullmatch(host) is not None:
+    if _valid_dns_name(host):
         return True
     try:
-        ipaddress.IPv6Address(host)
+        ipaddress.ip_address(host)
     except ValueError:
         return False
     return True
@@ -376,15 +383,15 @@ def validate_api_url(api_url: str) -> str:
     """Return the API base URL without a trailing slash, or fail closed.
 
     Bearer tokens must never cross an unencrypted connection, so plain HTTP is
-    accepted only for a loopback test endpoint. Whitespace and control
+    accepted only for a loopback test endpoint. Whitespace and non-printable
     characters are rejected before parsing because ``urlsplit`` silently strips
     some of them and would turn a malformed endpoint into a different host
     (#722).
     """
-    if INVALID_API_URL_CHARACTERS.search(api_url):
+    if any(character.isspace() or not character.isprintable() for character in api_url):
         raise TriageError(
             f"--api-url is not a valid URL: {api_url!r}: "
-            "whitespace and control characters are not allowed"
+            "whitespace and non-printable characters are not allowed"
         )
     try:
         parsed = urllib.parse.urlsplit(api_url)

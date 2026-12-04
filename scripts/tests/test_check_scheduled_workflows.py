@@ -482,6 +482,29 @@ def test_api_url_rejects_whitespace_and_control_characters() -> None:
         "https://a\x1b[2Jb",
         "https://a\x7fb",
         "https://a\u0085b",
+        "https://api.github.com/\u2003",
+        "https://api.github.com/\u00a0",
+        "https://api.github.com/\u2028",
+    ):
+        with pytest.raises(module.TriageError, match="not a valid URL"):
+            module.validate_api_url(rejected)
+
+
+def test_api_url_rejects_invalid_dns_label_shapes() -> None:
+    module = _load_module()
+
+    for allowed in (
+        "https://api.github.com",
+        "https://a-b.example",
+        "http://localhost:8080",
+    ):
+        assert module.validate_api_url(allowed) == allowed
+    for rejected in (
+        "https://-bad.example",
+        "https://bad-.example",
+        "https://a..b",
+        "https://a_b.example",
+        "https://" + "a" * 64 + ".example",
     ):
         with pytest.raises(module.TriageError, match="not a valid URL"):
             module.validate_api_url(rejected)
