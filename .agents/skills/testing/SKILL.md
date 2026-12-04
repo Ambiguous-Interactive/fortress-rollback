@@ -93,6 +93,29 @@ fn add_player_with_invalid_handle_returns_error() {
 }
 ```
 
+### Injected-Clock Witnesses
+
+Time-gated work (quality reports, keepalives, retransmit intervals) makes a measured test
+load-dependent: an idle runner may never cross the boundary, while a loaded runner drains periodic
+work inside the measured region. Freeze the clock instead of sleeping, and prove the injection took
+effect:
+
+- Add a call counter to the injected clock closure. A frozen clock alone is not a guard; the
+  allocation and repetition assertions still pass when the platform clock happens to be quiet.
+- Sample the counter only across the region that needs it (`reads_before`/`reads_after`), and give
+  each endpoint its own counter. If a fixture deletes only one session's
+  `.with_protocol_config(...)` call, a shared counter stays nonzero, so that peer keeps the real
+  clock.
+- Assert a positive count with a `#[track_caller]` helper. For the send-path fixture, whose contract
+  is that a settle poll must not change the measured frame, assert the settle-poll comparison
+  instead of a clock count.
+- Prove the witness by deleting the injection: the fixture must fail on every run, not only under
+  load. A witness that cannot fail is not evidence.
+
+Worked example: `tests/allocation_contract.rs` (`frozen_protocol_config_at`,
+`assert_injected_clock_read`, and the settle-poll witness in
+`warmed_networked_p2p_send_settled_stats`).
+
 ## Tool Selection Guide
 
 | Need | Tool | Usage |

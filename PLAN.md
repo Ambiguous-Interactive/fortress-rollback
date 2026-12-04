@@ -8,7 +8,7 @@
 
 ## In progress
 
-_None._
+- [ ] #678 Document deterministic witnesses for injected-clock test fixtures. Claimed: ses_dbdf35edeffeTNGGnslj132H63 2026-12-04T17:58Z. Expires: 2026-12-04T20:14Z. Exit: testing skill subsection links the four evidence points to `tests/allocation_contract.rs`, agent-skill validators and markdownlint pass, and no code/test changes.
 
 ## Future
 
