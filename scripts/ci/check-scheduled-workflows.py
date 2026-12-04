@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -62,6 +63,7 @@ SCP_LIKE_REMOTE = re.compile(
 REPO_PATH = re.compile(
     r"^(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?$"
 )
+API_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 
 
 class TriageError(RuntimeError):
@@ -358,18 +360,54 @@ def default_repo(root: Path) -> str:
     return f"{match.group('owner')}/{match.group('repo')}"
 
 
+def _valid_dns_name(host: str) -> bool:
+    """Accept a DNS name whose labels are 1-63 characters and hyphen-safe."""
+    name = host[:-1] if host.endswith(".") else host
+    if not name or len(name) > 253:
+        return False
+    return all(API_LABEL.fullmatch(label) is not None for label in name.split("."))
+
+
+def _valid_api_host(host: str) -> bool:
+    """Accept a DNS name, IPv4 literal, or IPv6 literal and nothing else."""
+    if _valid_dns_name(host):
+        return True
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
 def validate_api_url(api_url: str) -> str:
     """Return the API base URL without a trailing slash, or fail closed.
 
     Bearer tokens must never cross an unencrypted connection, so plain HTTP is
-    accepted only for a loopback test endpoint.
+    accepted only for a loopback test endpoint. Whitespace and non-printable
+    characters are rejected before parsing because ``urlsplit`` silently strips
+    some of them and would turn a malformed endpoint into a different host
+    (#722).
     """
+    if any(character.isspace() or not character.isprintable() for character in api_url):
+        raise TriageError(
+            f"--api-url is not a valid URL: {api_url!r}: "
+            "whitespace and non-printable characters are not allowed"
+        )
     try:
         parsed = urllib.parse.urlsplit(api_url)
         host = parsed.hostname
+        _ = parsed.port  # Raises ValueError on a malformed port.
     except ValueError as error:
-        raise TriageError(f"--api-url is not a valid URL: {api_url!r}: {error}") from error
-    if parsed.scheme == "https" and parsed.netloc and host is not None:
+        raise TriageError(
+            f"--api-url is not a valid URL: {api_url!r}: {error}"
+        ) from error
+    if host is None:
+        raise TriageError(f"--api-url is not a valid URL: {api_url!r}: no host")
+    if not _valid_api_host(host):
+        raise TriageError(
+            f"--api-url is not a valid URL: {api_url!r}: invalid host {host!r}"
+        )
+    if parsed.scheme == "https":
         return api_url.rstrip("/")
     if parsed.scheme == "http" and host in LOOPBACK_HOSTS:
         return api_url.rstrip("/")
@@ -545,17 +583,50 @@ def summarize(lanes: Sequence[Lane]) -> dict[str, int]:
     return summary
 
 
+def sanitize_text(value: str) -> str:
+    """Escape non-printable characters so untrusted fields cannot control a terminal.
+
+    Workflow names, paths, remote run fields, and API error text can come from a
+    repository or a loopback ``--api-url`` stub. Escaping every non-printable
+    character keeps a terminal escape sequence from being interpreted while
+    remaining readable (``\\x1b``, ``\\u200b``, and so on); #722.
+    """
+    escaped: list[str] = []
+    for character in value:
+        if character.isprintable():
+            escaped.append(character)
+            continue
+        code = ord(character)
+        if code <= 0xFF:
+            escaped.append(f"\\x{code:02x}")
+        elif code <= 0xFFFF:
+            escaped.append(f"\\u{code:04x}")
+        else:
+            escaped.append(f"\\U{code:08x}")
+    return "".join(escaped)
+
+
 def render_text(lanes: Sequence[Lane], repo: str, branch: str) -> str:
     """Render the human-readable triage table."""
-    lines = [f"scheduled workflow triage: {repo} @ {branch}", ""]
+    lines = [
+        f"scheduled workflow triage: {sanitize_text(repo)} @ {sanitize_text(branch)}",
+        "",
+    ]
     for lane in lanes:
-        lines.append(f"{lane.verdict:<8} {lane.workflow.name} ({lane.workflow.path})")
-        details = [lane.detail]
+        lines.append(
+            f"{lane.verdict:<8} {sanitize_text(lane.workflow.name)} "
+            f"({sanitize_text(lane.workflow.path)})"
+        )
+        details = [sanitize_text(lane.detail)]
         if lane.run is not None:
-            conclusion = lane.run.conclusion if lane.run.conclusion is not None else "none"
+            conclusion = (
+                lane.run.conclusion if lane.run.conclusion is not None else "none"
+            )
             details.append(
-                f"event={lane.run.event} status={lane.run.status} "
-                f"conclusion={conclusion} created={lane.run.created_at} "
+                f"event={sanitize_text(lane.run.event)} "
+                f"status={sanitize_text(lane.run.status)} "
+                f"conclusion={sanitize_text(conclusion)} "
+                f"created={sanitize_text(lane.run.created_at)} "
                 f"run={lane.run.id}"
             )
         lines.append("         " + " | ".join(details))
@@ -610,10 +681,12 @@ def _print_lane_errors(lanes: Sequence[Lane]) -> None:
         qualifier = "is pending" if lane.verdict == "pending" else "is not green"
         run = ""
         if lane.run is not None:
-            run = f" (run {lane.run.id}: {lane.run.url})"
+            run = f" (run {lane.run.id}: {sanitize_text(lane.run.url)})"
         print(
-            f"error: scheduled lane {qualifier}: {lane.workflow.name} "
-            f"({lane.workflow.path}): {lane.detail}{run}",
+            f"error: scheduled lane {qualifier}: "
+            f"{sanitize_text(lane.workflow.name)} "
+            f"({sanitize_text(lane.workflow.path)}): "
+            f"{sanitize_text(lane.detail)}{run}",
             file=sys.stderr,
         )
 
@@ -727,10 +800,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return triage(args)
     except TriageError as error:
-        print(f"scheduled-lane-triage: error: {error}", file=sys.stderr)
+        print(
+            f"scheduled-lane-triage: error: {sanitize_text(str(error))}",
+            file=sys.stderr,
+        )
         return 1
     except (OSError, UnicodeError, http.client.HTTPException) as error:
-        print(f"scheduled-lane-triage: error: {error}", file=sys.stderr)
+        print(
+            f"scheduled-lane-triage: error: {sanitize_text(str(error))}",
+            file=sys.stderr,
+        )
         return 1
 
 

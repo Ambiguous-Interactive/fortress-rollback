@@ -184,7 +184,7 @@ def _write_workflow(root: Path, filename: str, *, schedule: bool, name: str) -> 
         triggers = "on:\n  schedule:\n    - cron: '0 3 * * *'\n"
     path = workflows / filename
     path.write_text(
-        f"name: {name}\n{triggers}\njobs:\n  noop:\n    runs-on: ubuntu-latest\n",
+        f"name: {json.dumps(name)}\n{triggers}\njobs:\n  noop:\n    runs-on: ubuntu-latest\n",
         encoding="utf-8",
     )
     return f".github/workflows/{filename}"
@@ -468,6 +468,91 @@ def test_api_url_requires_https_except_for_loopback_test_endpoints() -> None:
     for rejected in ("http://api.github.com", "http://[::1", "file:///etc/passwd", "https://"):
         with pytest.raises(module.TriageError):
             module.validate_api_url(rejected)
+
+
+def test_api_url_rejects_whitespace_and_control_characters() -> None:
+    module = _load_module()
+
+    assert module.validate_api_url("http://[::1]:8080") == "http://[::1]:8080"
+    for rejected in (
+        "https://a b",
+        "https://a\tb",
+        "https://a\nb",
+        "https://a\rb",
+        "https://a\x1b[2Jb",
+        "https://a\x7fb",
+        "https://a\u0085b",
+        "https://api.github.com/\u2003",
+        "https://api.github.com/\u00a0",
+        "https://api.github.com/\u2028",
+    ):
+        with pytest.raises(module.TriageError, match="not a valid URL"):
+            module.validate_api_url(rejected)
+
+
+def test_api_url_rejects_invalid_dns_label_shapes() -> None:
+    module = _load_module()
+
+    for allowed in (
+        "https://api.github.com",
+        "https://a-b.example",
+        "http://localhost:8080",
+    ):
+        assert module.validate_api_url(allowed) == allowed
+    for rejected in (
+        "https://-bad.example",
+        "https://bad-.example",
+        "https://a..b",
+        "https://a_b.example",
+        "https://" + "a" * 64 + ".example",
+    ):
+        with pytest.raises(module.TriageError, match="not a valid URL"):
+            module.validate_api_url(rejected)
+
+
+def test_sanitize_text_escapes_control_characters() -> None:
+    module = _load_module()
+
+    assert module.sanitize_text("plain") == "plain"
+    assert module.sanitize_text("a\x1b[2Jb") == r"a\x1b[2Jb"
+    assert module.sanitize_text("a\nb\tc") == r"a\x0ab\x09c"
+    assert module.sanitize_text("a\u0085b") == r"a\x85b"
+    assert module.sanitize_text("a\u200bb") == r"a\u200bb"
+
+
+def test_scheduled_lane_diagnostics_escape_control_characters(tmp_path: Path) -> None:
+    path = _write_workflow(
+        tmp_path, "nightly.yml", schedule=True, name="Nightly\x1b[2Jpwn"
+    )
+    run = _run_record(conclusion="failure\x1b[2J")
+    run["html_url"] = "https://example.invalid/actions/runs/1\x1b[2J"
+    fixture = _write_fixture(tmp_path, [_remote_workflow(path)], {path: run})
+
+    result = _run(["--workflow-root", str(tmp_path), "--fixture", str(fixture)])
+
+    assert result.returncode == 1
+    assert "\x1b" not in result.stdout
+    assert "\x1b" not in result.stderr
+    assert "\\x1b[2J" in result.stdout
+    assert "\\x1b[2J" in result.stderr
+
+
+def test_json_report_escapes_control_characters_without_changing_data(
+    tmp_path: Path,
+) -> None:
+    path = _write_workflow(
+        tmp_path, "nightly.yml", schedule=True, name="Nightly\x1b[2Jpwn"
+    )
+    fixture = _write_fixture(tmp_path, [_remote_workflow(path)], {path: _run_record()})
+
+    result = _run(
+        ["--workflow-root", str(tmp_path), "--fixture", str(fixture), "--json"]
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "\x1b" not in result.stdout
+    report = json.loads(result.stdout)
+    assert report["lanes"][0]["workflow"] == "Nightly\x1b[2Jpwn"
 
 
 def test_json_report_names_the_workflow_run_and_head(tmp_path: Path) -> None:
