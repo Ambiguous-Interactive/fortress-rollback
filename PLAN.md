@@ -8,7 +8,7 @@
 
 ## In progress
 
-- [ ] #786 Add an independent golden corpus for `rle::encode` boundary shapes. Claimed: ses_dbd08e69dffeEw7GJEKaQvg8iz 2026-12-04T21:38Z. Expires: 2026-12-05T00:38Z. Exit: a `write_contiguous` mutation that both in-file differential tests still accept fails the new corpus test, and `python3 scripts/dev/rle_encode_golden.py --emit` reproduces `src/rle/encode_golden.rs` byte-for-byte.
+- [ ] #674 Put the periodic quality-report/keepalive path under an allocation contract with an advanceable clock. Claimed: ses_dbd08e69dffeEw7GJEKaQvg8iz 2026-12-04T22:36Z. Expires: 2026-12-05T00:36Z. Exit: one measured report exchange is pinned at 1 allocation / 960 bytes with a `sends_delta > 0` witness, two measured cycles do not grow, and an extra in-region allocation trips the ceiling.
 
 ## Future
 
