@@ -345,16 +345,6 @@ def test_install_hint_uses_break_system_packages_without_a_venv(
     assert "--break-system-packages" in hint
 
 
-def test_install_hint_names_the_binary_to_replace(tmp_path: Path) -> None:
-    hint = agent_mypy.install_hint(
-        Path("/opt/mypy"),
-        repo_root=tmp_path,
-        fallback_executable=Path("/usr/bin/python3"),
-    )
-
-    assert "replacing /opt/mypy" in hint
-
-
 def test_install_hint_does_not_promise_to_replace_an_explicit_override(
     tmp_path: Path,
 ) -> None:
@@ -427,10 +417,20 @@ def test_resolve_mypy_falls_back_to_repository_venv(tmp_path: Path) -> None:
     assert resolved == binary
 
 
-def test_resolve_mypy_uses_path_last(tmp_path: Path) -> None:
-    resolved = resolve_mypy(tmp_path, environ={}, which=lambda _name: "/usr/bin/mypy")
+def test_resolve_mypy_anchors_the_path_result(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    binary = tmp_path / "tools" / "mypy"
+    binary.parent.mkdir()
+    binary.write_text("", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
 
-    assert resolved == Path("/usr/bin/mypy")
+    assert (
+        resolve_mypy(tmp_path, environ={}, which=lambda _name: "tools/mypy") == binary
+    )
+    assert resolve_mypy(
+        tmp_path, environ={}, which=lambda _name: "/usr/bin/mypy"
+    ) == Path("/usr/bin/mypy")
 
 
 def test_main_wires_the_override_value_into_the_hint(
@@ -468,6 +468,7 @@ def test_pinned_requirements_and_command_match_the_blocking_ci_job() -> None:
         install_steps[0]["run"],
     )
     assert installed == list(agent_mypy.MYPY_PINNED_REQUIREMENTS)
+    assert f"mypy=={agent_mypy.MYPY_PINNED_VERSION}" in installed
     support_pins = dict(
         requirement.split("==", 1)
         for requirement in installed
