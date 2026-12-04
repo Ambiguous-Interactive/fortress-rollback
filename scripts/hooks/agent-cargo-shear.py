@@ -14,8 +14,9 @@ This wrapper closes that gap:
 
 - resolution order: the `CARGO_SHEAR` override, then `PATH`;
 - the resolved binary must report the CI-pinned release. The published 1.13.3
-  asset reports the placeholder `Version: dev` (verified against the CI-pinned
-  SHA-256 asset), so `dev` is accepted and recorded as the upstream limitation;
+  asset reports the placeholder `Version: dev`, so a `dev` binary is accepted
+  only when its SHA-256 matches the CI asset, or when
+  `CARGO_SHEAR_UNVERIFIED=1` explicitly trusts a local build;
 - every tracked workspace is checked with the same flags CI uses;
 - a missing tool or workspace-discovery failure FAILS CLOSED.
 
@@ -28,6 +29,7 @@ Cross-platform: Linux, macOS, Windows (the CI asset is Linux-only, but
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -51,6 +53,16 @@ CARGO_SHEAR_PINNED_VERSION = "1.13.3"
 CARGO_SHEAR_PINNED_SHA256 = (
     "21ba04662e0eaa6059ca7e1adf48f3bdf1c6656b613b926f3bda0dc6f5b38f82"
 )
+# SHA-256 of the uncompressed `cargo-shear` binary inside that asset. The
+# release prints `Version: dev`, so this digest is the identity check used when
+# the version string cannot distinguish the pinned build.
+CARGO_SHEAR_PINNED_BINARY_SHA256 = (
+    "de161437f2a04272e191b593e46453acca33d9e408371107b7b2790077d1359b"
+)
+# Explicit opt-in for a binary that reports `dev` but cannot be identified
+# (for example a local source build). Without it, an unidentifiable `dev`
+# binary fails closed.
+CARGO_SHEAR_UNVERIFIED_ENV = "CARGO_SHEAR_UNVERIFIED"
 # The upstream v1.13.3 release asset reports `Version: dev`; there is no
 # version string to compare. Accepting only this documented marker keeps a
 # future release string (for example `1.14.0`) failing closed until the pin is
@@ -139,9 +151,21 @@ def read_version(executable: Path, run: Runner | None = None) -> str | None:
     return None
 
 
-def version_is_acceptable(version: str) -> bool:
-    """Return True when the marker identifies the pinned release or its asset."""
-    return version in {CARGO_SHEAR_PINNED_VERSION, CARGO_SHEAR_DEV_VERSION}
+def version_is_pinned(version: str) -> bool:
+    """Return True when the version string identifies the pinned release."""
+    return version == CARGO_SHEAR_PINNED_VERSION
+
+
+def sha256_file(path: Path) -> str | None:
+    """Return the file's SHA-256 hex digest, or None when it cannot be read."""
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return digest.hexdigest()
 
 
 def list_workspace_roots(
@@ -200,16 +224,42 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
-    if not version_is_acceptable(version):
-        print(
-            f"[fail] cargo-shear {version} at {executable} does not match the CI "
-            f"pin {CARGO_SHEAR_PINNED_VERSION} (or its published `Version: "
-            f"{CARGO_SHEAR_DEV_VERSION}` asset). Running a different release "
-            f"locally makes a green result meaningless. "
-            f"{install_hint(executable, explicit_override=override_value)}",
-            file=sys.stderr,
-        )
-        return 1
+    if not version_is_pinned(version):
+        if version != CARGO_SHEAR_DEV_VERSION:
+            print(
+                f"[fail] cargo-shear {version} at {executable} does not match the "
+                f"CI pin {CARGO_SHEAR_PINNED_VERSION}. Running a different release "
+                f"locally makes a green result meaningless. "
+                f"{install_hint(executable, explicit_override=override_value)}",
+                file=sys.stderr,
+            )
+            return 1
+        # The published 1.13.3 asset reports `Version: dev`; the only identity
+        # it exposes is the binary digest. Accept the CI asset exactly, or an
+        # explicit opt-in for a local build that cannot match the asset.
+        digest = sha256_file(executable)
+        if digest != CARGO_SHEAR_PINNED_BINARY_SHA256:
+            if os.environ.get(CARGO_SHEAR_UNVERIFIED_ENV) == "1":
+                print(
+                    f"[warn] {CARGO_SHEAR_UNVERIFIED_ENV}=1 trusts the "
+                    f"unidentified cargo-shear build at {executable} (SHA-256 "
+                    f"{digest or 'unreadable'}); the CI asset is "
+                    f"{CARGO_SHEAR_PINNED_BINARY_SHA256}.",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    f"[fail] cargo-shear at {executable} reports the upstream "
+                    f"placeholder `Version: {CARGO_SHEAR_DEV_VERSION}` and its "
+                    f"SHA-256 {digest or 'could not be read'} does not match the "
+                    f"CI-pinned 1.13.3 asset "
+                    f"{CARGO_SHEAR_PINNED_BINARY_SHA256}. Install the pinned "
+                    f"asset, or set {CARGO_SHEAR_UNVERIFIED_ENV}=1 to trust a "
+                    f"local build explicitly. "
+                    f"{install_hint(executable, explicit_override=override_value)}",
+                    file=sys.stderr,
+                )
+                return 1
 
     roots = list_workspace_roots()
     if roots is None:

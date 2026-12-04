@@ -106,10 +106,10 @@ def test_unreadable_version_fails_closed(
     assert "version" in capsys.readouterr().err.lower()
 
 
-def test_published_dev_marker_is_accepted(
+def test_published_dev_marker_with_the_pinned_digest_is_accepted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The v1.13.3 release asset reports `Version: dev`; do not fail on it."""
+    """The v1.13.3 asset reports `Version: dev`; its digest identifies it."""
     _patch_happy_path(monkeypatch)
     monkeypatch.setattr(
         agent_cargo_shear,
@@ -117,10 +117,52 @@ def test_published_dev_marker_is_accepted(
         lambda *a, **k: agent_cargo_shear.CARGO_SHEAR_DEV_VERSION,
     )
     monkeypatch.setattr(
+        agent_cargo_shear,
+        "sha256_file",
+        lambda *a, **k: agent_cargo_shear.CARGO_SHEAR_PINNED_BINARY_SHA256,
+    )
+    monkeypatch.setattr(
         agent_cargo_shear.subprocess, "run", lambda *a, **k: _FakeCompleted(0)
     )
 
     assert main() == 0
+
+
+def test_unidentified_dev_binary_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    _patch_happy_path(monkeypatch)
+    monkeypatch.setattr(
+        agent_cargo_shear,
+        "read_version",
+        lambda *a, **k: agent_cargo_shear.CARGO_SHEAR_DEV_VERSION,
+    )
+    monkeypatch.setattr(agent_cargo_shear, "sha256_file", lambda *a, **k: "0" * 64)
+    monkeypatch.delenv(agent_cargo_shear.CARGO_SHEAR_UNVERIFIED_ENV, raising=False)
+
+    assert main() == 1
+    err = capsys.readouterr().err
+    assert "placeholder" in err
+    assert agent_cargo_shear.CARGO_SHEAR_PINNED_BINARY_SHA256 in err
+
+
+def test_unverified_override_trusts_a_local_dev_build(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    _patch_happy_path(monkeypatch)
+    monkeypatch.setattr(
+        agent_cargo_shear,
+        "read_version",
+        lambda *a, **k: agent_cargo_shear.CARGO_SHEAR_DEV_VERSION,
+    )
+    monkeypatch.setattr(agent_cargo_shear, "sha256_file", lambda *a, **k: "0" * 64)
+    monkeypatch.setenv(agent_cargo_shear.CARGO_SHEAR_UNVERIFIED_ENV, "1")
+    monkeypatch.setattr(
+        agent_cargo_shear.subprocess, "run", lambda *a, **k: _FakeCompleted(0)
+    )
+
+    assert main() == 0
+    assert "warn" in capsys.readouterr().err.lower()
 
 
 def test_discovery_failure_fails_closed(
@@ -231,14 +273,14 @@ def test_read_version_returns_none_on_oserror() -> None:
     assert read_version(Path("/opt/cargo-shear"), run=_boom) is None
 
 
-def test_version_is_acceptable_accepts_only_the_pin_or_dev_marker() -> None:
-    assert agent_cargo_shear.version_is_acceptable(
+def test_version_is_pinned_accepts_only_the_exact_release() -> None:
+    assert agent_cargo_shear.version_is_pinned(
         agent_cargo_shear.CARGO_SHEAR_PINNED_VERSION
     )
-    assert agent_cargo_shear.version_is_acceptable(
+    assert not agent_cargo_shear.version_is_pinned(
         agent_cargo_shear.CARGO_SHEAR_DEV_VERSION
     )
-    assert not agent_cargo_shear.version_is_acceptable("1.14.0")
+    assert not agent_cargo_shear.version_is_pinned("1.14.0")
 
 
 def test_install_hint_names_the_pinned_release(tmp_path: Path) -> None:
@@ -398,6 +440,7 @@ def test_pinned_version_and_command_match_the_blocking_ci_job() -> None:
     assert len(check_steps) == 1, "fixture drift: expected one cargo shear step"
     check_run = check_steps[0]["run"]
     assert agent_cargo_shear.WORKSPACE_LIST_SCRIPT in check_run
+    assert len(agent_cargo_shear.CARGO_SHEAR_PINNED_BINARY_SHA256) == 64
     assert "workspace_locks.py list" in check_run
     for flag in agent_cargo_shear.CARGO_SHEAR_COMMAND_FLAGS:
         assert flag in check_run
