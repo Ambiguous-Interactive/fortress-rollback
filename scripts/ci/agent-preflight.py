@@ -709,6 +709,7 @@ def is_doc_claims_surface_file(path: str) -> bool:
     """Return True for files that can affect check-doc-claims output."""
     return is_rust_file(path) or path in {
         "scripts/ci/check-doc-claims.sh",
+        "scripts/docs/check-protocol-version-claims.py",
         "scripts/hooks/check-rust-semantic-claims.py",
     }
 

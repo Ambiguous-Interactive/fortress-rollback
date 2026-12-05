@@ -979,6 +979,7 @@ def test_plan_checks_runs_doc_claims_for_rust_files() -> None:
     "changed_file",
     [
         "scripts/ci/check-doc-claims.sh",
+        "scripts/docs/check-protocol-version-claims.py",
         "scripts/hooks/check-rust-semantic-claims.py",
     ],
 )
