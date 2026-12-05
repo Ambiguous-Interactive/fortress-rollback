@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796444018670,
+  "lastUpdate": 1796451323001,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "d88b898c6b767d2f29852f829e7dbd00e717ea76",
-          "message": "test: keep the wire-size assertion free of formatted values (#526)\n\n## Description\n\nPost-merge red-main follow-up for `ba97a360`. The `CI - CodeQL` job\nfailed at `Fail on CodeQL findings` with a new `rust/cleartext-logging`\nresult in `src/network/codec.rs`:\n\n- The assertion message in\n`size_of_val_is_constant_while_wire_size_is_not_d1` passed\n`encoded_len()` values as format arguments. CodeQL models the `assert!`\npanic text as a logging sink and reports the lengths as cleartext\nlogging of sensitive information.\n- This is a test-only diagnostic, not sensitive data. Compute the two\nlengths first and assert with a fixed message; the comparison and its\ncoverage are unchanged.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix\n- [ ] ✨ New feature\n- [ ] 💥 Breaking change\n- [ ] 📚 Documentation\n- [ ] ♻️ Refactor\n- [x] 🧪 Test\n- [ ] 🔧 CI/Build\n\n## Checklist\n\n### Required\n\n- [x] I have read the CONTRIBUTING guide\n- [x] I have followed the zero-panic policy\n- [x] I have added tests that prove the fix is effective (the existing\nwire-size regression is unchanged and still runs)\n- [x] `cargo fmt --all -- --check` and `cargo clippy --workspace\n--all-targets --features tokio,json` are clean\n- [x] `cargo nextest run` passes\n\n### If Applicable\n\n- [ ] Documentation updated (test-only; not required)\n- [ ] CHANGELOG entry (test-only; not required)\n- [x] No new compiler warnings\n\n## Testing\n\n| Check | Result |\n| --- | --- |\n| `size_of_val_is_constant_while_wire_size_is_not_d1` | 1 passed |\n| `cargo tfull` | **3,740 passed, 77 skipped, 0 failed** |\n| `cargo fmt --all -- --check` | pass |\n| `cargo clippy --workspace --all-targets --features tokio,json` | clean\n|\n| `.venv/bin/python scripts/ci/agent-preflight.py --full --auto-fix` |\nall checks pass |\n\n## Risks and rollback\n\n- Test-only assertion-message change; no production code, wire format,\nor behavior changes.\n- Roll back by reverting this PR; the old formatted message returns and\nCodeQL flags it again.\n\n## Related Issues\n\n- Post-merge red-main follow-up to `ba97a360` / CodeQL alert #8.",
-          "timestamp": "2026-11-22T05:11:58Z",
-          "tree_id": "20b465d121db18aef7fb3e793d0e843d7cda511d",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/d88b898c6b767d2f29852f829e7dbd00e717ea76"
-        },
-        "date": 1795325050629,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 47665,
-            "range": "± 678",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 27185,
-            "range": "± 137",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 766,
-            "range": "± 105",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 983,
-            "range": "± 11",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 7745,
-            "range": "± 111",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3130,
             "range": "± 177",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a388c39cf2c7e15a71061b71b1526895f244d539",
+          "message": "chore(protocol): consolidate active-version claims on v3 (#671) (#817)\n\n## Description\n\nFinishes #671's protocol-version consolidation. #686 already collapsed\nthe\nunreleased wire revisions into the single v3 contract, deleted the\nv4/v5/v6\ngoldens, and made `[Unreleased]` a budgeted user-facing delta. This PR\nremoves\nthe last duplicate version surface and pins the remaining claims to\n`PROTOCOL_VERSION`:\n\n- Removes the `pub(crate)` `MIN_SUPPORTED_PROTOCOL_VERSION` alias.\n`decode_message` now performs the exact-version check it already\nimplemented\n(`MIN == MAX == 3`), and `HandshakeConfig::new` reads `PROTOCOL_VERSION`\n  directly.\n- Pins the unreleased v3 sync-request/reply golden bytes and the codec\nfixture\nto the production compatibility floor (`3`), and adds a regression test\nthat\n  the handshake floor is the active wire version.\n- Corrects stale current-tense v1/v2 claims in `docs/architecture.md`,\n  `docs/threat-model.md`, `docs/specs/api-contracts.md`, and\n`docs/specs/formal-spec.md` (including the handshake, connection-ID, and\n  \"not part of vN\" phrasing); regenerates the `wiki/` mirrors.\n- Adds `scripts/docs/check-protocol-version-claims.py` and wires it into\n`scripts/ci/check-doc-claims.sh`, so a current-tense protocol claim\ncannot\ndrift from `PROTOCOL_VERSION` again. Historical wording in the migration\n  guide is intentionally not matched. The checker now runs for docs-only\n  preflight changes too.\n- Prunes a release-tooling lockfile clause from the bundled\n`[Unreleased]`\nWASM/timer entry so the changelog delta stays user-facing-only, per\n#671.\n\nNo user-observable wire change: production already emitted\n`min_compat_version = 3`; the active golden fixture was the drifting\nartifact.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n`python3 scripts/verification/model-impact.py affected --base\norigin/main`\nreports `No mapped verification impact (base origin/main).`\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**:\n  - No `unwrap()` in production code\n  - No `expect()` in production code\n  - No `panic!()` or `todo!()`\n  - All fallible operations return `Result`\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(no user-facing behavior change; this is an internal consolidation plus\n  corrected protocol docs, so the changelog policy excludes it)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`src/network/protocol/mod.rs::handshake_floor_is_the_current_protocol_version`\n  pins the handshake floor to `PROTOCOL_VERSION`.\n- `scripts/tests/test_check_protocol_version_claims.py` (30 cases)\nexercises\n  every current-tense pattern (including `The vN handshake`,\n`not part of vN`, `Protocol-vN connection ID`, `conforming vN sessions`,\nthe message-diagram version, and `protocol-vN bytes`), a stale v2 claim,\na\nsoft-wrapped claim, both numbers in `Vn accepts exactly version n`, Rust\ndoc\n  comments, frozen-golden exclusions, historical migration wording, wiki\n  mirrors, and malformed `PROTOCOL_VERSION` declarations.\n- The existing v3 golden suite and codec fixture now pin\n  `min_compat_version = 3` in the exact bytes.\n\n**Manual testing performed:**\n\n- `cargo tf` — 3,034 passed, 515 skipped (9.8 s).\n- `cargo tfull` — 3,848 passed (1 slow), 78 skipped (91.2 s).\n- `cargo nextest run --lib` — 2,122 passed.\n- `cargo test --doc` — 160 passed, 52 ignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` — pass.\n- `cargo clippy --workspace --all-targets --features tokio,json` — pass.\n- `CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_LINKER=s390x-linux-gnu-gcc\nCARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_RUNNER=\"qemu-s390x -L\n/usr/s390x-linux-gnu\" cargo test -p fortress-rollback --locked\n--features hot-join --target s390x-unknown-linux-gnu --lib\nwire_golden_v3` — 1 passed.\n- `cargo check --target wasm32-unknown-unknown --no-default-features\n--features hot-join` and the same for `wasm32-wasip1` — pass.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` — all checks\npassed.\n- `python3 -m pytest scripts/tests/test_agent_preflight.py\nscripts/tests/test_check_protocol_version_claims.py\nscripts/tests/test_check_doc_claims_floor_ids.py\nscripts/tests/test_ci_regex_portability.py -q` — 272 passed.\n- `python3 scripts/docs/check-links.py` — 1,544 links, 0 errors;\n`check-wiki-sync.py` — 30 generated files in sync.\n- `python3 scripts/hooks/check-wire-golden-immutable.py --local` — pass.\n- `python3 scripts/hooks/check-changelog-release-ready.py` — `entries=24\nwords=648 max_entry_chars=272` (the #671 budget remains green and the\ndelta is user-facing-only).\n- `python3 scripts/release/protocol_baseline.py` — released v2, maximum\nv3, current v3.\n- `npx markdownlint ...`, `typos`, `bash\nscripts/ci/check-shell-portability.sh` — pass.\n- `python3 scripts/docs/check-protocol-version-claims.py` — `OK:\ncurrent-facing protocol claims name v3 (111 file(s) checked)` (docs,\nwiki, and src doc comments; frozen goldens excluded).\n\n**RED evidence for the new checker:** the committed test fixtures in\n`test_check_protocol_version_claims.py` fail on a stale v2 claim (exit 1\nwith\nfile/line), and the repository scan was red before the docs correction\n(the\n`wiki/` mirrors reported the stale v1/v2 lines) and is green after it.\n\n## Size\n\n`615 insertions, 72 deletions` (543 net) — above the ~400-line guideline\nfor one\nitem. The production Rust change is 8 lines; the rest is the new claim\nchecker\n(~200 lines), its 30-case regression suite (~250 lines), the\npreflight/docs\ntrigger wiring, and the generated wiki mirror. The work is one cohesive\nitem\n(#671's remaining consolidation), so splitting it would leave the docs\nguard\nwithout its checker or tests.\n\n## Related Issues\n\nFixes #671\n\nRelates to #686, #580.",
+          "timestamp": "2026-12-05T06:03:08Z",
+          "tree_id": "729dadb1cfd7c60e59ebad7ee23edb9860156534",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/a388c39cf2c7e15a71061b71b1526895f244d539"
+        },
+        "date": 1796451321612,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 60775,
+            "range": "± 1688",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 31574,
+            "range": "± 1638",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1800,
+            "range": "± 130",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1555,
+            "range": "± 95",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2825,
+            "range": "± 211",
             "unit": "ns/iter"
           }
         ]
