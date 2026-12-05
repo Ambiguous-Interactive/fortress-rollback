@@ -19,6 +19,13 @@ EXPECTED_BENCHMARKS = (
     "Message serialization/input_serialize",
     "Message serialization/round_trip_input_msg",
     "SyncLayer/256_frame_save_advance",
+    "RLE encode/random/256",
+    "RLE encode/random/64",
+    "RLE encode/zeros/256",
+    "RLE encode/zeros/64",
+)
+RLE_BENCHMARKS = tuple(
+    benchmark for benchmark in EXPECTED_BENCHMARKS if benchmark.startswith("RLE encode/")
 )
 
 
@@ -47,12 +54,17 @@ def _make_runs(
     return base_roots, candidate_roots
 
 
-def _run(base: list[Path], candidate: list[Path]) -> subprocess.CompletedProcess[str]:
+def _run(
+    base: list[Path],
+    candidate: list[Path],
+    extra_args: tuple[str, ...] = (),
+) -> subprocess.CompletedProcess[str]:
     command = ["python3", str(CHECKER)]
     for root in base:
         command.extend(("--base", str(root)))
     for root in candidate:
         command.extend(("--candidate", str(root)))
+    command.extend(extra_args)
     return subprocess.run(command, cwd=REPO_ROOT, capture_output=True, text=True, check=False)
 
 
@@ -80,6 +92,42 @@ def test_gate_accepts_exact_threshold(tmp_path: Path) -> None:
     result = _run(base, head)
 
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_gate_applies_the_documented_rle_threshold(tmp_path: Path) -> None:
+    base, head = _make_runs(tmp_path, [100.0] * 3, [120.0] * 3)
+
+    result = _run(base, head, ("--threshold-prefix", "RLE encode/=1.10"))
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    for benchmark_id in RLE_BENCHMARKS:
+        assert (
+            f"{benchmark_id} | 1.200 | 1.200, 1.200, 1.200 | REGRESSION"
+            in result.stdout
+        )
+    assert (
+        "Message serialization/input_deserialize | 1.200 | "
+        "1.200, 1.200, 1.200 | ok" in result.stdout
+    )
+
+
+def test_gate_accepts_the_rle_threshold_boundary(tmp_path: Path) -> None:
+    base, head = _make_runs(tmp_path, [100.0] * 3, [110.0] * 3)
+
+    result = _run(base, head, ("--threshold-prefix", "RLE encode/=1.10"))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    for benchmark_id in RLE_BENCHMARKS:
+        assert f"{benchmark_id} | 1.100 | 1.100, 1.100, 1.100 | ok" in result.stdout
+
+
+def test_gate_rejects_a_malformed_threshold_prefix(tmp_path: Path) -> None:
+    base, head = _make_runs(tmp_path, [100.0] * 3, [100.0] * 3)
+
+    result = _run(base, head, ("--threshold-prefix", "RLE encode/=noise"))
+
+    assert result.returncode == 2
+    assert "invalid --threshold-prefix" in result.stderr
 
 
 def test_gate_uses_median_of_paired_ratios_for_confirmed_regression(
@@ -222,10 +270,25 @@ def test_workflow_compares_base_with_tested_merge_and_guards_harnesses() -> None
     assert 'echo "TESTED_MERGE_SHA=$TESTED_MERGE_SHA"' in run
     assert 'measure merge-1 "$TESTED_MERGE_SHA"' in run
     assert 'measure merge-1 "$RAW_HEAD_SHA"' not in run
-    assert "benches/p2p_session.rs benches/sync_layer.rs" in run
+    assert "benches/p2p_session.rs benches/sync_layer.rs benches/compression.rs" in run
     assert 'git cat-file -e "$BASE_SHA:$harness"' in run
     assert 'git cat-file -e "$TESTED_MERGE_SHA:$harness"' in run
     assert 'git diff --quiet "$BASE_SHA" "$TESTED_MERGE_SHA"' in run
+
+
+def test_workflow_gates_rle_encode_with_the_documented_threshold() -> None:
+    gate = _workflow_jobs()["benchmark"]
+    run = _step(gate, "Run paired Criterion regression gate")["run"]
+
+    assert "for filter in" in run
+    for benchmark_id in RLE_BENCHMARKS:
+        assert f"'{benchmark_id}'" in run
+    assert "'RLE encode/(zeros|random)/(64|256)'" not in run
+    assert "--threshold-prefix 'RLE encode/=1.10'" in run
+    assert "cat /proc/loadavg" in run
+    assert "cargo bench --bench compression" in (
+        _step(_workflow_jobs()["benchmark-quick"], "Smoke test benchmarks")["run"]
+    )
 
 
 def test_workflow_preserves_ab_ba_ab_order_and_restores_checkout() -> None:

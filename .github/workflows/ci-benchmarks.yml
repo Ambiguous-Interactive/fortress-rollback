@@ -75,7 +75,10 @@ jobs:
 
       # Alternate base/merge order to offset thermal and shared-runner drift.
       # Criterion's median estimates are compared only with measurements from
-      # this runner; a regression needs both a >1.50 median ratio and two votes.
+      # this runner; a regression needs both a median ratio above the per-row
+      # threshold and two votes. The default 1.50 gate absorbs session-harness
+      # noise; the RLE encode 64/256 rows use a documented 10% prefix threshold
+      # because #727 regressed them by 33-88% and #756 restored them.
       - name: Run paired Criterion regression gate
         env:
           BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
@@ -103,11 +106,13 @@ jobs:
             echo "RAW_HEAD_SHA=$RAW_HEAD_SHA"
             echo "TESTED_MERGE_SHA=$TESTED_MERGE_SHA"
             echo "PAIR_ORDER=base-1/merge-1,merge-2/base-2,base-3/merge-3"
+            echo "COMMANDS=cargo bench --bench p2p_session -- 'Message serialization'; cargo bench --bench sync_layer; cargo bench --bench compression -- <exact RLE encode/zeros|random/64|256 ID>"
             rustc --version --verbose
             lscpu
+            cat /proc/loadavg
           } | tee "$results/metadata.txt"
 
-          for harness in benches/p2p_session.rs benches/sync_layer.rs; do
+          for harness in benches/p2p_session.rs benches/sync_layer.rs benches/compression.rs; do
             if ! git cat-file -e "$BASE_SHA:$harness" || \
                ! git cat-file -e "$TESTED_MERGE_SHA:$harness" || \
                ! git diff --quiet "$BASE_SHA" "$TESTED_MERGE_SHA" -- "$harness"; then
@@ -128,6 +133,15 @@ jobs:
             rm -rf target/criterion
             cargo bench --bench p2p_session -- 'Message serialization'
             cargo bench --bench sync_layer
+            # Use exact IDs instead of a regex-like filter so the selected
+            # rows cannot depend on Criterion's filter interpretation.
+            for filter in \
+              'RLE encode/zeros/64' \
+              'RLE encode/zeros/256' \
+              'RLE encode/random/64' \
+              'RLE encode/random/256'; do
+              cargo bench --bench compression -- "$filter"
+            done
             cp -R target/criterion "$results/$label"
           }
 
@@ -144,7 +158,8 @@ jobs:
             --base "$results/base-1" --candidate "$results/merge-1" \
             --base "$results/base-2" --candidate "$results/merge-2" \
             --base "$results/base-3" --candidate "$results/merge-3" \
-            --threshold 1.50
+            --threshold 1.50 \
+            --threshold-prefix 'RLE encode/=1.10'
 
       # Issue #443: the allocation contracts cannot see the CPU-only mesh
       # folds (they allocate nothing), so the warmed N>=8 advance_frame row has

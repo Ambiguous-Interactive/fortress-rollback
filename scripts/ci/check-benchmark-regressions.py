@@ -18,6 +18,10 @@ EXPECTED_BENCHMARK_IDS = frozenset(
         "Message serialization/input_serialize",
         "Message serialization/round_trip_input_msg",
         "SyncLayer/256_frame_save_advance",
+        "RLE encode/random/256",
+        "RLE encode/random/64",
+        "RLE encode/zeros/256",
+        "RLE encode/zeros/64",
     }
 )
 
@@ -67,8 +71,51 @@ def load_measurements(root: Path) -> dict[str, float]:
     return measurements
 
 
+def parse_threshold_prefixes(values: list[str]) -> tuple[tuple[str, float], ...]:
+    """Parse repeatable ``PREFIX=RATIO`` threshold overrides.
+
+    The first matching prefix wins. An override lets the workflow keep the
+    deliberately wide 1.50 noise gate for host-sensitive session benchmarks
+    while enforcing the documented 10% ceiling on the RLE encode rows.
+    """
+    parsed: list[tuple[str, float]] = []
+    for value in values:
+        prefix, separator, raw_ratio = value.rpartition("=")
+        if not separator or not prefix or not raw_ratio:
+            raise MeasurementError(
+                f"invalid --threshold-prefix {value!r}: expected PREFIX=RATIO"
+            )
+        try:
+            ratio = float(raw_ratio)
+        except ValueError as error:
+            raise MeasurementError(
+                f"invalid --threshold-prefix {value!r}: expected PREFIX=RATIO"
+            ) from error
+        if not math.isfinite(ratio) or ratio <= 0.0:
+            raise MeasurementError(
+                f"invalid --threshold-prefix {value!r}: ratio must be finite and positive"
+            )
+        parsed.append((prefix, ratio))
+    return tuple(parsed)
+
+
+def _threshold_for(
+    benchmark_id: str,
+    default: float,
+    overrides: tuple[tuple[str, float], ...],
+) -> float:
+    """Return the first matching prefix threshold, or the default."""
+    for prefix, threshold in overrides:
+        if benchmark_id.startswith(prefix):
+            return threshold
+    return default
+
+
 def compare_runs(
-    base_roots: list[Path], candidate_roots: list[Path], threshold: float
+    base_roots: list[Path],
+    candidate_roots: list[Path],
+    threshold: float,
+    threshold_prefixes: tuple[tuple[str, float], ...] = (),
 ) -> bool:
     """Return whether all benchmarks stay below the paired regression gate."""
     if len(base_roots) != 3 or len(candidate_roots) != 3:
@@ -90,6 +137,13 @@ def compare_runs(
             )
 
     regressions = []
+    override_text = ", ".join(
+        f"{prefix}={ratio:.2f}" for prefix, ratio in threshold_prefixes
+    )
+    print(
+        f"threshold default={threshold:.2f}"
+        + (f" overrides={override_text}" if override_text else "")
+    )
     print("benchmark | median candidate/base | paired ratios | verdict")
     for benchmark_id in sorted(EXPECTED_BENCHMARK_IDS):
         base_values = [run[benchmark_id] for run in base_runs]
@@ -102,8 +156,9 @@ def compare_runs(
             math.isfinite(ratio) for ratio in paired_ratios
         ):
             raise MeasurementError(f"non-finite ratio for {benchmark_id!r}")
-        votes = sum(ratio > threshold for ratio in paired_ratios)
-        regressed = median_ratio > threshold and votes >= 2
+        row_threshold = _threshold_for(benchmark_id, threshold, threshold_prefixes)
+        votes = sum(ratio > row_threshold for ratio in paired_ratios)
+        regressed = median_ratio > row_threshold and votes >= 2
         verdict = "REGRESSION" if regressed else "ok"
         ratios = ", ".join(f"{ratio:.3f}" for ratio in paired_ratios)
         print(f"{benchmark_id} | {median_ratio:.3f} | {ratios} | {verdict}")
@@ -112,8 +167,7 @@ def compare_runs(
 
     if regressions:
         print(
-            f"regression threshold {threshold:.2f} exceeded by: "
-            + ", ".join(regressions),
+            "regression threshold exceeded by: " + ", ".join(regressions),
             file=sys.stderr,
         )
         return False
@@ -126,9 +180,21 @@ def main() -> int:
     parser.add_argument("--base", action="append", required=True, type=Path)
     parser.add_argument("--candidate", action="append", required=True, type=Path)
     parser.add_argument("--threshold", type=float, default=1.5)
+    parser.add_argument(
+        "--threshold-prefix",
+        action="append",
+        default=[],
+        metavar="PREFIX=RATIO",
+        help="override --threshold for benchmark IDs with this prefix (first match wins)",
+    )
     args = parser.parse_args()
     try:
-        return 0 if compare_runs(args.base, args.candidate, args.threshold) else 1
+        overrides = parse_threshold_prefixes(args.threshold_prefix)
+        return (
+            0
+            if compare_runs(args.base, args.candidate, args.threshold, overrides)
+            else 1
+        )
     except MeasurementError as error:
         print(f"benchmark gate: error: {error}", file=sys.stderr)
         return 2
