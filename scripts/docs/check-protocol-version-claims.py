@@ -23,6 +23,8 @@ VERSION_RE = re.compile(r"(?m)^pub const PROTOCOL_VERSION: u8 = (?P<version>\d+)
 # Each pattern captures every protocol version number that the sentence asserts
 # as the live contract. Keep this list aligned with the current-facing claims in
 # docs/ and wiki/; add a pattern when a new current-tense claim is introduced.
+DIAGRAM_VERSION_PATTERN = re.compile(r"\bversion: u8<br/>\(exactly (?P<version>\d+)\)")
+
 CLAIM_PATTERNS = (
     re.compile(r"\bEach protocol-v(?P<version>\d+) sync request and reply\b"),
     re.compile(r"\bProtocol-v(?P<version>\d+) framing rejects\b"),
@@ -39,9 +41,19 @@ CLAIM_PATTERNS = (
     re.compile(r"\bnot part of v(?P<version>\d+)\b"),
     re.compile(r"\b[Pp]rotocol-v(?P<version>\d+) connection ID\b"),
     re.compile(r"\bconforming v(?P<version>\d+) sessions\b"),
-    re.compile(r"\bversion: u8<br/>\(exactly (?P<version>\d+)\)"),
+    DIAGRAM_VERSION_PATTERN,
     re.compile(r"\bprotocol-v(?P<version>\d+) bytes\b"),
 )
+
+# Some claims are authoritative only on the page that describes the live wire
+# contract. The message-diagram label is not a current claim on a historical
+# page (for example a future migration example), so scanning it there would be
+# a false positive.
+PATTERN_SCOPES: dict[re.Pattern[str], frozenset[str]] = {
+    DIAGRAM_VERSION_PATTERN: frozenset(
+        {"docs/architecture.md", "wiki/Architecture.md"}
+    ),
+}
 
 SCAN_GLOBS = ("docs/**/*.md", "wiki/**/*.md", "src/**/*.rs", "README.md")
 
@@ -128,13 +140,18 @@ def _paragraph_windows(text: str) -> Iterable[tuple[str, list[int]]]:
         yield _join_paragraph(current, start_line)
 
 
-def find_claims(text: str, current_version: int) -> list[tuple[int, str, int]]:
+def find_claims(
+    text: str, current_version: int, rel_path: str = ""
+) -> list[tuple[int, str, int]]:
     """Return `(line_number, line, claimed_version)` for stale current claims."""
     lines = text.splitlines()
     stale: list[tuple[int, str, int]] = []
     seen: set[tuple[int, int]] = set()
     for joined, line_map in _paragraph_windows(text):
         for pattern in CLAIM_PATTERNS:
+            scope = PATTERN_SCOPES.get(pattern)
+            if scope is not None and rel_path not in scope:
+                continue
             for match in pattern.finditer(joined):
                 claimed_values = {
                     int(value)
@@ -167,7 +184,9 @@ def check(repo_root: Path) -> int:
         except OSError as error:
             print(f"error: cannot read {path}: {error}", file=sys.stderr)
             return 2
-        for line_number, line, claimed in find_claims(text, current_version):
+        for line_number, line, claimed in find_claims(
+            text, current_version, path.relative_to(repo_root).as_posix()
+        ):
             rel_path = path.relative_to(repo_root)
             print(
                 f"{rel_path}:{line_number}: current protocol is v{current_version}, "

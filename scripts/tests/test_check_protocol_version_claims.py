@@ -131,6 +131,19 @@ def test_released_wire_golden_is_excluded(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_historical_diagram_is_not_flagged(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _write(
+        repo,
+        "docs/migration.md",
+        'VERSION["version: u8<br/>(exactly 1)"]\n',
+    )
+
+    result = _run(repo)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_soft_wrapped_claim_is_detected(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     _write(
@@ -214,7 +227,7 @@ def test_every_current_claim_pattern_is_checked(
     tmp_path: Path, claim: str, expected: int
 ) -> None:
     repo = _repo(tmp_path)
-    _write(repo, "docs/current.md", claim + "\n")
+    _write(repo, "docs/architecture.md", claim + "\n")
 
     result = _run(repo)
 
