@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796457771097,
+  "lastUpdate": 1796494765237,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "38f52761e31496b55f54b9efe33930938304b74f",
-          "message": "fix: clear latched checksum mismatches on history rewrites (#532)\n\n## Description\n\nCloses #531, the remaining out-of-diff review follow-up from #462.\n\nA confirmed checksum mismatch is latched in\n`remote.checksum_mismatch_frame`, and `sync_health` reports that latch\nbefore every other branch. Freeze convergence, certified-cut\nresimulation, and reserved-slot convergence remove the local checksum\nentries at or above a rewritten frame (the F11 stale-checksum fix), but\nthe latch survived. After both peers converged and exchanged matching\npost-rewrite checksums, `sync_health` still returned `DesyncDetected`\nand `is_synchronized()` could not recover from a basis that no longer\nexisted.\n\n- Added `invalidate_checksum_mismatch_from(frame)`, which clears a\npeer's latch and any still-pending comparison report at or above the\nrewritten floor, while leaving mismatches and pending reports below it\ncomparable.\n- Applied it at every confirmed-history rewrite site: disconnect/freeze\nconvergence, certified-cut resimulation, and reserved-slot freeze\nconvergence.\n- Kept old-checksum **eviction** separate: a real divergence remains\nlatched when its basis is merely aged out, not rewritten.\n- A checksum report carries only `(frame, checksum)`; a delayed\npre-rewrite report can therefore still arrive after the rewrite. A\nvalue-equality heuristic was tried and removed because it could hide a\ngenuine post-rewrite mismatch. The protocol-generation fix is tracked in\n#533.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no new production\n`unwrap`/`expect`/`panic!`/`todo!`; errors remain `Result`)\n- [x] I have added tests that prove the fix is effective (red-before\noutput below)\n- [x] I have run `cargo fmt --all -- --check && cargo clippy --workspace\n--all-targets --features tokio,json -- -D warnings` with no warnings\n- [x] I have run `cargo nextest run --workspace --features tokio,json\n--no-fail-fast` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (rustdoc/comment\ncontract, user guide, generated wiki mirror)\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory (not\napplicable)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Red evidence before the fix:**\n\n```text\nfreeze_rewrite_clears_a_latched_mismatch_whose_basis_was_invalidated:\nleft: Some((Frame(8), 4104, 8200))\nright: None\n```\n\n**Tests added:**\n\n- `freeze_rewrite_clears_a_latched_mismatch_whose_basis_was_invalidated`\n— latches a pre-convergence mismatch, adds pending reports at/above the\nfloor, runs the disconnect/freeze rewrite, asserts both comparison\nstates clear, and then restores `InSync` with the post-rewrite match.\n- `freeze_rewrite_keeps_a_mismatch_below_the_invalidated_floor` — a real\ndivergence and its pending basis below the floor stay comparable.\n- `certified_cut_resimulation_clears_a_latched_mismatch_at_the_cut`\n-\n`reserved_slot_freeze_convergence_clears_a_latched_mismatch_above_floor`\n(`hot-join`)\n\n**Manual testing performed:**\n\n| Check | Result |\n| --- | --- |\n| Targeted tests | 6/6 pass |\n| Full lib nextest with `tokio,json,hot-join` | **2,326 passed, 0\nskipped** |\n| Full workspace nextest (`--workspace --features tokio,json\n--no-fail-fast`) | **3,748 passed, 77 skipped, 0 failed** |\n| `cargo fmt --all -- --check` | pass |\n| `cargo clippy --workspace --all-targets --features tokio,json -- -D\nwarnings` | clean |\n| `.venv/bin/python scripts/ci/agent-preflight.py --full --auto-fix` |\nall checks pass |\n| Targeted mutation on the new helper\n(`invalidate_checksum_mismatch_from`) | **5 mutants: 4 caught, 1\nunviable, 0 missed** |\n| Wiki sync/consistency, links, changelog rule, typos, markdownlint |\npass |\n\n## Risks and rollback\n\n- Clearing a latch at/above a rewritten floor can discard a real\nmismatch at that frame. The rewrite changed the local basis, so the old\ncomparison is no longer valid; the next post-rewrite comparison\nre-latches a genuine divergence. Mismatches below the floor stay\nlatched.\n- A delayed pre-rewrite checksum report can still relatch after a\nrewrite because checksum reports carry no generation. #533 tracks the\nprotocol metadata; this PR deliberately does not suppress reports by\nvalue, which could hide a genuine mismatch.\n- Eviction is intentionally not treated as a rewrite, so aging out an\nold checksum cannot clear a real divergence.\n- Roll back by reverting this PR. No wire format or protocol version\nchange.\n\n## Related Issues\n\n- Closes #531\n- Follow-up to #462.\n- Tracked protocol-generation follow-up: #533.\n- Independent of #530 / #528 / #529.",
-          "timestamp": "2026-11-22T17:36:58Z",
-          "tree_id": "b4e8555b2c741135b4418c6f298ff26cdf14e1b3",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/38f52761e31496b55f54b9efe33930938304b74f"
-        },
-        "date": 1795369840024,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 47423,
-            "range": "± 1326",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 29529,
-            "range": "± 475",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 748,
-            "range": "± 107",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 982,
-            "range": "± 9",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 7708,
-            "range": "± 100",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2843,
             "range": "± 271",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "d9a0740fec597a4cc785b7fc85cfa7a85dbf3ed7",
+          "message": "fix(rle): bound write_encoded advance in debug/paranoid builds (#787) (#825)\n\n## Description\n\nCloses #787 with **option 2**: make the `rle::write_encoded` scan\ndefensively\nbounded so a future cargo-mutants release that rewrites the cursor\nadvance\n(`wrapping_add` to a no-op or a multiply) fails the exact-output oracle\ninstead\nof spinning until the mutation-lane timeout.\n\nThe bound is a saturating byte budget charged at every advance site. It\nis\ncompiled only when `debug_assertions` or the `paranoid` feature is\nenabled,\nbecause that is where mutation tests and hardened builds run. Ordinary\nrelease\ncodegen is byte-identical to the pre-change build, so the #756\nthroughput target\nis met by construction (0% change).\n\nNo wire format, decode path, allocation behavior, public API, or encoded\nbytes\nchange.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (mutation-lane termination guard)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main`\n  -> `No mapped verification impact`)\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**:\n- No `unwrap()` in production code (the guard uses `saturating_add` and\na\n    plain `return`)\n  - No `expect()` in production code\n  - No `panic!()` or `todo!()`\n  - All fallible operations return `Result`\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n(the new budget-threshold test plus the existing exact-output\ndifferential/golden\nsuite are the controls; the hand-mutated no-op advance below\ndemonstrates them)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (internal hardening;\nthe\n  source comment records the invariant)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(none:\n  encoded bytes and public behavior are unchanged)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `rle::tests::scan_advance_budget_allows_exactly_the_input_length` pins\nthe\ndebug/paranoid budget threshold: exactly `input_len` advances are valid,\nthe\n  next one stops the scan. It kills a `charge_scan_advance -> true` body\n  mutant and the `>` boundary rewrites.\n- The end-to-end control is the existing\n\n`rle::tests::write_encoded_matches_the_cursor_reference_on_exhaustive_short_inputs`\nand the independent golden/property suites, which reject a truncated or\n  misaligned encoding.\n\n**Manual testing performed:**\n\nHand no-op advance control (the failure class from #787, which\ncargo-mutants\n27.1 does not generate today): mutate the inner contiguous advance from\n`wrapping_add(1)` to `wrapping_add(0)`, then run the targeted\nexact-output test.\n\n- Before this change: `TIMEOUT [60.003s]`, exit 100.\n- After this change: `FAIL [0.119s]`, `encoding diverged from the cursor\n  reference for [0, 0]`, exit 100. It fails instead of timing out.\n\nRelease overhead: the baseline and fixed `cargo bench --bench\ncompression`\nbinaries have a byte-identical `.text` section\n(`sha256\n33dcb3a8f530001464e63158b5b361fa92d6b1a0b82c1df01367978acd12b34c`).\nCriterion run 1 against the saved `pre-bound` baseline had a max median\nchange\nof +3.64% (`random/8`); all other rows were within +-4.6% on a host with\nload\naverage ~9. Run 2 was host-noise dominated (load ~10), so the `.text`\nidentity\nis the authoritative 0% codegen witness.\n\nValidation commands and results:\n\n- `cargo fmt --all -- --check` -> clean\n- `cargo c` -> clean\n- `cargo tf` -> 3,039 passed / 515 skipped\n- `cargo tfull` -> 3,853 passed / 78 skipped\n- `cargo test --doc` -> 160 passed\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` -> pass\n- `cargo check --target wasm32-unknown-unknown --no-default-features` ->\npass\n- `cargo check --target s390x-unknown-linux-gnu` -> pass\n- `cargo check --release --features paranoid` -> pass\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` -> all\nchecks passed\n- `python3 scripts/simulation/violation_sites.py --check` -> 301\nbaseline entries match (one new `InternalError` entry for the guard)\n- `cargo mutants -f src/rle.rs --re 'write_encoded' --timeout 120` ->\n13 mutants tested in 15m: 12 caught, 1 unviable, 0 missed, 0 timeout.\nThe\nunviable mutant is the `replace write_encoded with ()` body replacement\n(does not compile). This is the #787 acceptance result for the scan\nline.\n- Diff-scoped list for the merge queue (`cargo mutants --list\n--in-diff`):\n  9 mutants -- 5 `charge_scan_advance` mutants, 3 `delete !` call-site\n  mutants, and the `write_encoded` body replacement.\n- `cargo mutants -f src/rle.rs --re 'charge_scan_advance' --timeout 120`\n->\n5 mutants tested in 6m: 3 caught (the `>` boundary rewrites), 2 unviable\n(`replace ... with true/false`; unused-parameter/deny warnings), 0\nmissed,\n0 timeout. The `write_encoded` run above caught the 3 `delete !`\ncall-site\n  mutants. Combined diff-scoped result: 6 caught, 3 unviable, 0 missed,\n  0 timeout.\n\n## Goal\n\nClose #787 via option 2 without paying per-byte release overhead: a\nfuture\nmutation-lane advance rewrite terminates with a caught wrong-output\nfailure, and\nthe #756 RLE throughput is unchanged.\n\n## Evidence\n\n- Red/green control above (60 s timeout -> 0.12 s exact-output failure).\n- Byte-identical release `.text` section.\n- Fast/full/doctest/rustdoc/WASM/s390x/preflight results above.\n- Filtered mutation result above (12 caught / 1 unviable / 0 timeout).\n\n## Risks\n\n- Ordinary release builds still rely on the `wrapping_add` advance for\ntermination. The conditional budget covers debug (where mutation tests\nrun)\nand `paranoid` builds; release is unchanged from the reviewed #756\nshape.\n- cargo-mutants 27.1 does not currently generate advance mutants, so the\nnext\nfull sweep will not exercise the budget; the hand mutation is the\ncontrol.\n\n## Rollback\n\nRevert this single commit. There is no wire, state, config, or public\nAPI change.\n\n## Related Issues\n\nFixes #787. Relates to #756 (throughput target), #727 (the original\nmutation-hang removal), and #815 (the separate modulo-equivalent relay\ncursor\ndecision).\n\n---\n\nSession: `ses_db8e09cdaffeYETrNQEkMeDrwM`",
+          "timestamp": "2026-12-05T18:06:46Z",
+          "tree_id": "01c4d2661e2d31d4102db07fe12535d83a595c7f",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/d9a0740fec597a4cc785b7fc85cfa7a85dbf3ed7"
+        },
+        "date": 1796494764025,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 60898,
+            "range": "± 569",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 31496,
+            "range": "± 489",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1684,
+            "range": "± 112",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1556,
+            "range": "± 94",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2951,
+            "range": "± 187",
             "unit": "ns/iter"
           }
         ]
