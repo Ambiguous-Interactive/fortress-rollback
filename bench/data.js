@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796432094609,
+  "lastUpdate": 1796433370670,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "cc2f4b8e78094042dfdd06711579e8a559b09e29",
-          "message": "test: close the #519 mutation survivors (#520)\n\n## Description\n\nPost-merge red-main follow-up for #519 (merged as `2503ddd4`). The\n`Mutation Testing Summary` job failed with **16 missed mutants** in the\nnew\ncoordinated-drop terminal-epoch diff. This PR adds discriminating\nregressions\nand removes two redundant paths so the gate is clean.\n\n### Fixes\n\n- **Target-set currency:** test the predicate with a co-located\nspectator; a\n  spectator at the target address is not part of the remote target set.\n- **Epoch table:** test replacing a behind coordinator era when the\nlocal view\n  has advanced.\n- **Active retransmission:** consume the admitted epoch on the early\nretransmission path and cover the authority's retransmission. The later\n  duplicate exact-match branch was unreachable and is removed.\n- **Epoch supersession:** compare canonical handles (not the digest,\nwhich\n  includes target generations); pin both the different-generation and\n  equal-epoch mid-backfill cases.\n- **Abort target validation:** reject unsorted/duplicate lists and\nlocal-slot\nnames; drop the redundant roster-length check (a remote-only target set\nhas\n  at most `num_players - 1` handles).\n- **Fallback authority:** cover the three-participant boundary.\n- **Wire decoder errors:** name every operation field for every\n  coordinated-drop body, covering the per-prefix match arms.\n- **Review follow-ups:** keep retransmissions report-free (the active\nattempt\n  already rebroadcasts its inventory report every poll), record the\n  retransmission epoch only from the named coordinator, and reject a\nretransmission whose target list differs from the retained active\ntargets.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix\n- [ ] ✨ New feature\n- [ ] 💥 Breaking change\n- [ ] 📚 Documentation\n- [x] 🧪 Test\n- [ ] 🔧 CI/Build\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove the fix is effective\n- [x] `cargo fmt && cargo clippy --workspace --all-targets --features\n  tokio,json,hot-join -- -D warnings` is clean\n- [x] `cargo nextest run` passes\n\n### If Applicable\n\n- [x] Documentation unchanged (test-only plus two redundant-path\nremovals)\n- [x] No new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `target_set_currency_ignores_a_colocated_spectator`\n- `record_epoch_replaces_a_behind_era_when_the_local_view_advanced`\n- `authority_retransmission_of_its_active_operation_is_not_rejected`\n-\n`newer_epoch_for_the_same_handles_at_a_new_generation_yields_mid_backfill`\n- `equal_epoch_for_the_same_handles_does_not_force_a_mid_backfill_yield`\n- `abort_target_set_must_name_remote_slots`\n- `abort_target_list_must_be_strictly_ordered`\n- `three_participant_fallback_abort_is_authoritative_after_grace`\n- `drop_operation_decode_errors_name_each_body_prefix` (every\nfield/body)\n\n**Manual testing performed:**\n\n| Check | Result |\n| --- | --- |\n| Full workspace nextest (`tokio,json,hot-join,violation-census`) |\n**3,726 passed, 77 skipped, 0 failed** |\n| `cargo clippy --workspace --all-targets --features tokio,json,hot-join\n-- -D warnings` | clean |\n| `python3 scripts/ci/agent-preflight.py --full --auto-fix` | all checks\npass |\n| Manual mutation checks (each survivor patched in turn) | every\nnon-equivalent survivor fails a targeted test |\n| Local diff-scope mutation gate (`--in-diff origin/main...HEAD`) | 6\nmutants: 3 caught, 3 unviable, 0 missed |\n\n## Risks and rollback\n\n- Test-only plus two path removals: the early retransmission now records\nthe\nadmitted epoch (previously the unreachable duplicate branch did), and\nthe\nredundant roster-length check is covered by the remote-slot check. Roll\nback\n  by reverting this PR; it does not change the wire format.\n\n## Related Issues\n\n- Follow-up to #519 / #516.",
-          "timestamp": "2026-11-22T00:35:43Z",
-          "tree_id": "1925c854eefb1df626dd8e575011610024d43950",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/cc2f4b8e78094042dfdd06711579e8a559b09e29"
-        },
-        "date": 1795308567187,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 47149,
-            "range": "± 819",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 29781,
-            "range": "± 220",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 755,
-            "range": "± 91",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 987,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 7752,
-            "range": "± 134",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2998,
             "range": "± 183",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "96b21a2e3af4a2b8fd425931aa1dd3373dc0e133",
+          "message": "perf(sessions): bound coordinated-drop journal relay per poll (#812)\n\n## Description\n\nFixes #543.\n\nCoordinated-drop retransmission is deliberately poll-driven because the\n2-second\nhold consumes the prediction window and the pinned lossy/reordered\nsimulations\nrequire same-step retransmission. The problem was not that local\nartifacts were\nretried, but that every session re-broadcast **every journal entry it\nhad learned\nfrom anyone** to every endpoint on every poll. A 16-player operation\nwith ~15\ninventory reports, ~15 Ready transcripts, and ~10 backfill chunks\ntherefore\nqueued hundreds of messages per poll, competing with `Input`/`InputAck`\nand\nrisking a recoverable removal timing out.\n\nThis keeps local phase artifacts (inventory, cut announcement, Ready,\ncommit)\non every poll, which is the row the negative result in #543 showed the\nsimulations depend on. Entries learned from other participants are now\nrelayed\nthrough a rotating per-poll budget:\n\n- `COORDINATED_DROP_RELAY_BUDGET = 128`, divided by the participant\ncount, so\nN=16 relays at most 8 journal entries per poll and N=3 still relays a\nshort\n  journal in full.\n- A full-journal slice keeps the original artifact order exactly, so\nsmall\n  rosters with a short journal are behavior-identical.\n- The cursor advances modulo the current journal length after every\nbounded\nslice, so every relayable entry still reaches every endpoint over a few\npolls\n  (about five at N=16), preserving partition-healing relay.\n- The unused `last_broadcast_at` field is removed (acceptance item 4):\nno time\ncadence was adopted, because #543's recorded negative result showed the\n  pinned simulations need same-step retransmission.\n\nNo wire, API, state, or determinism contract changes.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (change that would cause existing functionality\nto change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (change that neither fixes a bug nor adds a feature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n```text\n$ python3 scripts/verification/model-impact.py affected --base origin/main\nNo mapped verification impact (base origin/main).\n```\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no new `unwrap()`,\n`expect()`, `panic!()`, or `todo!()` in production code;\n`get`/`saturating_*` used on the new paths)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass (`cargo tfull`:\n3,845 passed, 78 skipped)\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (the constants and\nrelay cursor document the bound and the small-roster exception)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(N/A: coordinated removal is part of the unreleased v3 wire contract, so\nthe per-policy fix belongs in that feature's existing `[Unreleased]`\nentry; no separate `Fixed`/non-breaking `Changed` entry is allowed)\n- [ ] I have updated relevant examples in the `examples/` directory\n(N/A)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Red mutation (oracle liveness, final tree):**\n\nRemoving the bound by setting `COORDINATED_DROP_RELAY_BUDGET =\nusize::MAX`\nrestores the whole-journal broadcast:\n\n```text\n$ cargo nextest run --lib n16_removal_bounds_relayed_drop_control_journal_per_poll\ntest ... FAILED\none N=16 poll sent 560 journal messages to 14 endpoints; the bounded relay\ncontract allows at most 140\n```\n\n**Green evidence:**\n\n```text\n$ cargo nextest run --lib n16_removal_bounds_relayed_drop_control_journal_per_poll\nPASS sessions::p2p_session::tests::n16_removal_bounds_relayed_drop_control_journal_per_poll\n\n# The fixture seeds 15 inventory reports, 14 locked Ready transcripts, and 10\n# relayed backfill chunks. With the bound the same poll queues 140 journal\n# messages (10 entries x 14 non-target endpoints) instead of 560 (40 x 14).\n\n$ cargo nextest run --test simulation --test sessions\nSummary [62.524s] 749 tests run: 749 passed, 29 skipped\n\n# The exact rows named in #543's negative result:\nPASS simulation::differential::\n     spectator_host_outage_after_removal_fails_over_to_surviving_host\nPASS simulation::fleet::\n     lossy_graceful_removal_rows_keep_one_history_and_recover\nPASS sessions::peer_drop::\n     p2p_n0_detect_first_remove_player_under_asymmetric_loss_converges\n\n$ cargo nextest run --test simulation -E 'test(sixteen_player)'\nSummary 4 tests run: 4 passed (includes the N=16 mesh and bit-identical replay)\n\n$ cargo tfull\nSummary [76.105s] 3,845 tests run: 3,845 passed (1 slow), 78 skipped\n\n$ cargo test --doc\ntest result: ok. 160 passed; 0 failed; 52 ignored\n\n$ RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features \\\n    hot-join,tokio,json,sync-send --document-private-items\nFinished with no warnings\n\n$ cargo check --target wasm32-unknown-unknown --no-default-features\n$ cargo check -p wasm-browser-smoke --features hot-join \\\n    --target wasm32-unknown-unknown --lib --tests\n$ cargo check --target wasm32-unknown-emscripten --no-default-features\n$ ./scripts/ci/check-emscripten-dependencies.sh\nEmscripten dependency graph is free of browser-only JS bridge crates.\n\n$ cargo fmt --all -- --check\n$ cargo clippy --workspace --all-targets --features tokio,json -- -D warnings\n$ python3 scripts/ci/agent-preflight.py --full --auto-fix\nAll agent preflight checks passed.\n```\n\n**Tests added/modified:**\n\n- `src/sessions/p2p_session.rs`: added\n`n16_removal_bounds_relayed_drop_control_journal_per_poll`, an N=16\nper-poll\ncensus that seeds the inventory/Ready/backfill journal, drives one poll,\nand\nasserts at most 10 journal messages per non-target endpoint. The literal\nbound is independent of the production constant so raising or removing\nthe\n  bound fails the oracle.\n- The `n_player_majority_session` helper generalizes the existing\nfive-player\n  fixture; the five-player wrapper is unchanged.\n\n**Manual testing performed:**\n\n- Confirmed the three pinned rows from #543's negative result stay green\nwith\n  the bounded relay; all simulation and sessions tests pass.\n- Ran the WASM compile lanes locally because this touches session state.\n\n## Risks and rollback\n\n- **Residual:** the time-cadence row in #543 is not adopted. The issue's\nnegative result showed a 100-200 ms cadence (and 50/20/16 ms) changes or\nremoves announced-donor coverage, and only unconditional same-step local\nretransmission restored every row. The bounded relay addresses the\nmeasured\namplification without changing local retry cadence; #797 still tracks\npinning\n  that same-step dependency before any future cadence attempt.\n- **Risk:** the relay interval grows with roster size. At N=16 a\n40-entry\njournal is covered about every five polls (~83 ms at 60 fps), which is\ninside\n  the 100-200 ms range proposed in the issue. Small rosters stay on the\n  original full-journal path.\n- **Risk:** the fixture's 140-message bound counts journal reports and\nbackfills; prepare/commit carriers are separate and already bounded by\ntheir\n  own contracts.\n- **Rollback:** `git revert <merge-sha>` restores the previous\nunconditional\n  journal relay; no wire or state migration is involved.\n\n## Related Issues\n\nFixes #543. Relates to #797 (same-step retransmission dependency), #542,\n#771,\n#779.",
+          "timestamp": "2026-12-05T01:03:42Z",
+          "tree_id": "4474b70dbcd491617e72613765e672ee300d786e",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/96b21a2e3af4a2b8fd425931aa1dd3373dc0e133"
+        },
+        "date": 1796433369569,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 40008,
+            "range": "± 412",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 24184,
+            "range": "± 569",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1242,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2762,
+            "range": "± 169",
             "unit": "ns/iter"
           }
         ]
