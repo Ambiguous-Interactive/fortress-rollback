@@ -268,26 +268,21 @@ fn warmed_all_local_p2p_frame_stats(num_players: usize) -> [(Frame, Stats); 3] {
         .start_p2p_session(AllocationSocket)
         .expect("construct allocation-contract P2P session");
 
-    // Warm through the early frames, not just the first. #823's CI red landed
-    // on the second measured frame (5 allocations/1028 bytes versus 1/128 on
-    // the first), and the discarded first fixture call only covers
-    // process-global state. A local 16-player probe did not reproduce the
-    // event, so #823 stays open: the three warmed frames are a mitigation, not
-    // a proven root cause. All-local construction starts in `Running` and
-    // creates no protocol endpoint, so `poll_remote_clients` returns before
-    // any protocol poll and the injected protocol clock is never read (unlike
-    // the networked fixtures).
-    for _ in 0..3 {
-        for player in 0..num_players {
-            session
-                .add_local_input(
-                    PlayerHandle::new(player),
-                    u32::try_from(player).expect("allocation-contract handle fits u32"),
-                )
-                .expect("add P2P warm-up input");
-        }
-        fulfill_save_requests(session.advance_frame().expect("advance P2P warm-up frame"));
+    // Keep the original single warm-up frame so the measured repetitions still
+    // include the frame #823 observed flaking; the assertion below now reports
+    // the absolute frame so a recurrence is diagnosable. All-local
+    // construction starts in `Running` and creates no protocol endpoint, so
+    // `poll_remote_clients` returns before any protocol poll and the injected
+    // protocol clock is never read (unlike the networked fixtures).
+    for player in 0..num_players {
+        session
+            .add_local_input(
+                PlayerHandle::new(player),
+                u32::try_from(player).expect("allocation-contract handle fits u32"),
+            )
+            .expect("add P2P warm-up input");
     }
+    fulfill_save_requests(session.advance_frame().expect("advance P2P warm-up frame"));
 
     std::array::from_fn(|_| {
         let (requests, stats) = measure(|| {
