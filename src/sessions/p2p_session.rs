@@ -25589,8 +25589,8 @@ mod tests {
 
     /// The coordinated-drop methods moved to the child module must stay callable
     /// from the parent test module. Referencing the function items is a
-    /// compile-time guard against a future module split silently changing the
-    /// test-visible visibility or moving a mapped symbol again (#593).
+    /// compile-time guard for test-visible method availability; it does not
+    /// assert where each method is defined.
     #[test]
     fn coordinated_drop_module_keeps_mapped_entry_points_test_visible() {
         let _ = P2PSession::<TestConfig>::coordinated_drop_target_digest;
