@@ -56,7 +56,7 @@ paths = ["src/input_queue/mod.rs"]
 symbols = ["src/input_queue/mod.rs::freeze_at", "src/input_queue/mod.rs::freeze_at_prevalidated_cut", "src/input_queue/mod.rs::refreeze_with_value", "src/input_queue/mod.rs::roll_confirmed_input_to"]
 specs = ["specs/tla/InputQueue.tla", "specs/tla/FreezeConvergence.tla"]
 kani = ["proof_freeze_add_input_no_mutation", "proof_freeze_player_preserves_frame_state"]
-z3 = ["z3_proof_frozen_peer_input_is_constant_after_drop"]
+z3 = []
 tests = ["input_queue::input_queue_tests::freeze_at_rolls_last_confirmed_input_back_to_earlier_frame"]
 scope = "single ring, agreed freeze frame, converged freeze value; cross-peer convergence is modeled separately"
 residuals = []
@@ -70,7 +70,7 @@ paths = ["src/sessions/checksum_basis.rs", "src/sessions/p2p_session.rs", "src/n
 symbols = ["src/sessions/checksum_basis.rs::record_freeze", "src/sessions/checksum_basis.rs::token_at", "src/sessions/checksum_basis.rs::history_token_for", "src/sessions/p2p_session.rs::invalidate_checksum_mismatch_from"]
 specs = ["specs/tla/ChecksumExchange.tla", "specs/tla/ChecksumBasis.tla"]
 kani = ["proof_checksum_basis_same_converged_history_same_token", "proof_checksum_basis_lower_boundary_replaces_term", "proof_checksum_basis_higher_or_equal_redetection_idempotent", "proof_checksum_basis_token_unchanged_below_boundary", "proof_checksum_basis_adopt_preserves_tokens_above_snapshot"]
-z3 = ["z3_proof_checksum_comparison_guard", "z3_proof_different_basis_is_never_compared"]
+z3 = ["z3_proof_different_basis_is_never_compared"]
 tests = ["sessions::checksum_basis::tests::old_additive_floor_multiset_diverges_from_converged_token", "sessions::p2p_session::tests::converged_freeze_histories_share_one_basis_token", "sessions::p2p_session::tests::unknown_basis_tokens_are_never_compared", "sessions::p2p_session::tests::p2p_session_module_boundaries_keep_mapped_entry_points_test_visible"]
 scope = "converged per-slot freeze boundaries; bounded TLA (2 peers, 2 frames) plus pure-kernel Kani; the 64-bit collision bound and the folded/adopted basis exception are documented, not proved"
 residuals = []
@@ -245,33 +245,7 @@ witness_only = [
   "z3_proof_fnv1a_single_byte_no_collision",
   "z3_proof_fnv1a_value_always_64bit",
 ]
-tautology = [
-  "z3_proof_frozen_peer_input_is_constant_after_drop",
-  "z3_proof_halt_and_continue_without_are_mutually_exclusive_policies",
-  "z3_proof_head_wraparound_to_zero",
-  "z3_proof_frame_zero_misprediction_skips_rollback",
-  "z3_proof_desync_detection_no_false_positives",
-  "z3_proof_checksum_comparison_guard",
-  "z3_proof_last_verified_frame_monotonic",
-  "z3_proof_invariant_checker_soundness",
-  "z3_proof_invariant_checker_completeness",
-  "z3_desync_detection_proofs_summary",
-  "z3_verified_properties_summary",
-  "z3_proof_fnv1a_determinism",
-  "z3_proof_fnv1a_empty_input_identity",
-  "z3_proof_fnv1a_incremental_consistency",
-  "z3_proof_fnv1a_prime_properties",
-  "z3_hash_proofs_summary",
-  "z3_proof_pcg32_state_transition_deterministic",
-  "z3_proof_pcg32_multiplier_is_odd",
-  "z3_proof_pcg32_default_increment_is_odd",
-  "z3_rng_proofs_summary",
-  "z3_proof_confirmed_frame_ignores_disconnected_players",
-  "z3_proof_rollback_within_prediction_window",
-  "z3_proof_pending_checksum_becomes_comparable",
-  "z3_proof_prediction_threshold",
-  "z3_proof_frame_delay_decrease_rejected_preserves_state",
-  "z3_proof_sequential_frames_with_delay",
-  "z3_proof_rollback_target_in_past",
-  "z3_proof_skip_rollback_when_frame_equal",
-]
+# Retired by #609: the 28 tautologies were removed rather than counted as
+# coverage. The remaining rows are model_only/witness_only and still need the
+# controls tracked by #609.
+tautology = []
