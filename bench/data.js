@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796510963329,
+  "lastUpdate": 1796512080088,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "8810508197d7d98c0a8417eee7ce2c49e7937c87",
-          "message": "test: accept the exact u16 player-domain boundary (#549)\n\n## Description\n\nThe #545 tests only proved that player handles and counts **above**\n`u16::MAX` reject. A targeted mutation run over the changed functions\nfound a real survivor:\n\n- `src/network/codec.rs:651` `replace > with >= in read_player_domain`\nwas **missed** because no test decoded the inclusive `u16::MAX`\nboundary.\n\nThis adds the inclusive boundary cases for both readers:\n\n- a hot-join `JoinRequest` with `player_handle == u16::MAX` decodes\nfully and preserves the handle;\n- an empty `Replay<u32>` with `num_players == u16::MAX` validates,\nencodes, and round-trips.\n\nTest-only; no production behavior change.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt --all -- --check` (pre-commit hook also\npassed)\n- [x] The two touched tests pass on x86_64 and i686\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`network::codec::hot_join_tests::decode_message_rejects_handles_and_counts_outside_the_u16_domain`\n-\n`replay::tests::from_bytes_rejects_player_counts_outside_the_u16_domain`\n\n**Manual testing performed:**\n\n- `cargo test --lib --features tokio,json,hot-join ...` on x86_64: 1\npassed each.\n- `cargo test --target i686-unknown-linux-gnu --lib --features\ntokio,json,hot-join ...`: 1 passed.\n- Targeted `cargo mutants -F\n'read_player_domain|read_replay_player_count'`:\n- before: 6 caught, 1 missed, 14 unviable (`replace > with >=` missed);\n  - after: 21 mutants tested, 7 caught, 0 missed, 14 unviable.\n\n## Related Issues\n\nRelates to #545. The production fix is already merged; this closes the\npost-merge mutation gap.",
-          "timestamp": "2026-11-23T19:06:57Z",
-          "tree_id": "37ebde7bb296d82afeea5268892d10f7778f5b0b",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/8810508197d7d98c0a8417eee7ce2c49e7937c87"
-        },
-        "date": 1795461983991,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 24604,
-            "range": "± 2099",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 15385,
-            "range": "± 558",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 450,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 560,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5109,
-            "range": "± 151",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2858,
             "range": "± 181",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3f738cc1a2ae3c9205a7a9072d106a6bec12ebc1",
+          "message": "refactor(sessions): extract lifecycle and floor logic into a child module (#593) (#835)\n\n## Description\n\nFourth bounded slice of #593 / #830.\n\nThe contiguous connection-lifecycle / sync-health / pessimistic-floor\nblock in\n`src/sessions/p2p_session.rs` (`remote_is_connected` through\n`resolve_disconnect_handle`, 2,720 lines) now lives in\n`src/sessions/p2p_session/lifecycle.rs`.\n\nOnly two kinds of edit were needed inside the moved text:\n\n- 32 private methods became `pub(super)` so the parent and its test\nmodule can\n  still call them;\n- rustfmt wrapped three signatures that were already over the line\nwidth.\n\nBefore formatting, the moved block was identical to the original. File\nsizes:\n\n| File | Before | After |\n| --- | ---: | ---: |\n| `src/sessions/p2p_session.rs` | 8,324 lines | 5,610 lines |\n| `src/sessions/p2p_session/lifecycle.rs` | 0 | 2,732 lines |\n\nThe `double-failure-relay` manifest now maps\n`pessimistic_floor_relay_topology`\nand `remote_slot_confirmed_bound` to the child module. The\nmapped-entry-point\nguard was generalized/renamed so the path-level components still\nregister a\nverification update. `docs/api/public-api-snapshot.tsv` changed only the\nsource\npath of the one moved public method (`all_sync_health`); the symbol\ncount stays\n2,940.\n\nNo production logic, wire format, allocation behavior, or public API\nchanged.\nRemaining #593 slices are tracked in #830.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [ ] `none` — no mapped production path or symbol changed\n- [x] `updated: verification-manifest` — moved-symbol paths and the\n  mapped-entry-point guard are updated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production logic\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (existing lifecycle/floor suite plus the mapped-entry-point guard)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (module docs added;\nno user-facing behavior change)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(none)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Characterization evidence:**\n\n- Original block: 2,720 lines; moved block identical before `cargo fmt`.\n- Targeted lifecycle/floor filter → 98/98 pass.\n- `cargo tf` → 3,040 passed / 515 skipped, identical to baseline.\n- `cargo nextest run --workspace --features hot-join,tokio,json` → 3,855\n  passed / 78 skipped, identical to baseline.\n- `python3 scripts/api/public_api_census.py --check` → 2,940 symbols,\nmatches\n  after the source-path snapshot update.\n- `python3 scripts/verification/model-impact.py affected --base\norigin/main` →\n  six components, all `verification update: present`.\n\n**Validation on the final head:**\n\n- `cargo fmt --all -- --check` → clean.\n- `cargo test --doc --features hot-join,tokio,json` → 169 passed, 56\nignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` → pass.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` → all checks\npassed.\n- `python3 scripts/verification/model-impact.py check` → OK.\n\n## Goal\n\nMake `p2p_session.rs` smaller on the\nconnection-lifecycle/pessimistic-floor\nresponsibility boundary without changing behavior or the public API, as\nthe next\nbounded slice of #593.\n\n## Evidence\n\n- Text-equivalence and file-size table above.\n- Identical test counts and unchanged public symbol count.\n- Model-impact present for every affected component.\n\n## Risks\n\n- Visibility/import mistakes are the main risk; the full suite, targeted\nfilter,\n  public API census, and preflight are the controls.\n- Moving private methods does not shrink the crate payload; remaining\nwork is in\n  #830.\n- No production behavior or wire change.\n\n## Rollback\n\nRevert the single move commit. No state, wire, or public API migration\nis\ninvolved.\n\n## Related Issues\n\nRelates to #593. Follow-up modularization slices: #830.\n\n---\n\nSession: `ses_db85f0b8affeRG6sX4dDUMhVMj`",
+          "timestamp": "2026-12-05T22:57:33Z",
+          "tree_id": "32fcaee2437508ca352685cb90b4607d4e2881ba",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/3f738cc1a2ae3c9205a7a9072d106a6bec12ebc1"
+        },
+        "date": 1796512078966,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 40078,
+            "range": "± 136",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 25300,
+            "range": "± 335",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 12",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1244,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2770,
+            "range": "± 159",
             "unit": "ns/iter"
           }
         ]
