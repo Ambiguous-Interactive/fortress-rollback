@@ -6,6 +6,7 @@
 # - bounded decode docs must not point callers at unbounded decode helpers
 # - `codec::decode_*` references in docs/allocation comments must name real helpers
 # - Rustdoc range contracts and test names must match implementation clues
+# - Current-tense protocol-version claims must name the active wire version
 #
 # Usage: ./scripts/ci/check-doc-claims.sh [options]
 #   ./scripts/ci/check-doc-claims.sh            # Check all Rust files
@@ -117,6 +118,20 @@ check_removed_floor_identifiers() {
     fi
     echo -e "${GREEN}OK${NC}: no removed floor identifiers claimed as current production."
     return 0
+}
+
+# Guard against stale CURRENT wire-protocol claims in docs and wiki mirrors.
+# Historical sections (for example the 0.10 migration notes) use different
+# phrasing and are intentionally not matched.
+check_protocol_version_claims() {
+    local project_root="$1"
+    local checker="$project_root/scripts/docs/check-protocol-version-claims.py"
+    if [[ ! -f "$checker" ]]; then
+        echo -e "${RED}ERROR${NC}: missing protocol-version claim checker: $checker"
+        echo -e "  ${BLUE}Fix:${NC} Restore scripts/docs/check-protocol-version-claims.py."
+        return 1
+    fi
+    python3 "$checker" --repo-root "$project_root"
 }
 
 main() {
@@ -305,6 +320,12 @@ main() {
     echo ""
 
     if ! check_removed_floor_identifiers "$PROJECT_ROOT"; then
+        issues=$((issues + 1))
+    fi
+
+    echo ""
+
+    if ! check_protocol_version_claims "$PROJECT_ROOT"; then
         issues=$((issues + 1))
     fi
 

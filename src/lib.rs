@@ -313,7 +313,6 @@ pub mod sessions {
 pub mod network {
     pub(crate) const MAX_RECEIVE_MESSAGES_PER_POLL: usize = 256;
     pub(crate) const WIRE_SENTINEL: [u8; 2] = [0xF5, 0x52];
-    pub(crate) const MIN_SUPPORTED_PROTOCOL_VERSION: u8 = crate::PROTOCOL_VERSION;
 
     pub(crate) const fn is_valid_conn_id(conn_id: u32) -> bool {
         conn_id != 0 && conn_id & 0xFFFF != 0

@@ -621,7 +621,7 @@ inside the unambiguous half range.
 
 The 1,200- and 1,472-byte rules are telemetry, not acceptance bounds: endpoints still queue a
 valid message, while diagnosing each threshold once per endpoint era. The stream prefix is a transport envelope and therefore does
-not alter the deterministic protocol-v1 message format.
+not alter the deterministic protocol-v3 message format.
 
 ### SAFE-2: No Invalid Frame Access
 
@@ -700,7 +700,7 @@ the conforming (non-folding) case (2 peers, 2 frames), and the five Kani
 harnesses on the extracted `ChecksumBasisTracker` cover the freeze transition,
 the fold, and the adopt/retained-token kernel (`src/sessions/checksum_basis.rs`).
 
-The equality above covers conforming v6 sessions that never fold. A host with
+The equality above covers conforming v3 sessions that never fold. A host with
 more simultaneously frozen slots than the wire event cap folds below-floor terms
 into the adopted `checksum_basis_base` (`record_checksum_freeze`), and
 `adopt_checksum_basis` cannot subtract an inherited folded term. A peer on that
@@ -771,7 +771,7 @@ does not model the rewrite.
 
 ### SAFE-12: Coordinated graceful-drop history immutability
 
-The protocol-v1 graceful-removal implementation under review is a distributed
+The protocol-v3 graceful-removal implementation under review is a distributed
 barrier, not an immediate local freeze. Each survivor first holds its
 exposed-confirmed high-water and reports that value plus every target's receipt
 and retained input range. The certified cut is the maximum over every reported

@@ -172,7 +172,9 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
         "docs/",
         "specs/",
         "wiki/",
+        "README.md",
         "scripts/ci/check-doc-claims.sh",
+        "scripts/docs/check-protocol-version-claims.py",
         "scripts/hooks/check-rust-semantic-claims.py",
     ),
     "tla-config-consistency": (
@@ -707,8 +709,9 @@ def is_link_check_surface_file(path: str) -> bool:
 
 def is_doc_claims_surface_file(path: str) -> bool:
     """Return True for files that can affect check-doc-claims output."""
-    return is_rust_file(path) or path in {
+    return is_rust_file(path) or is_markdown_file(path) or path in {
         "scripts/ci/check-doc-claims.sh",
+        "scripts/docs/check-protocol-version-claims.py",
         "scripts/hooks/check-rust-semantic-claims.py",
     }
 
