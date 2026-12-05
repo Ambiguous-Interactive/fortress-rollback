@@ -417,8 +417,9 @@ fn periodic_quality_report_allocations_are_bounded_and_do_not_accumulate() {
     let (batched, batched_sends) =
         measure_one_quality_report_exchange(&mut session_a, &mut session_b, &sends_a);
     assert!(
-        batched_sends > 0,
-        "the batched poll processed no quality report: {batched:?}"
+        batched_sends >= queued,
+        "the batched poll answered {batched_sends} of {queued} queued quality reports, \
+         so it did not process the intended batch: {batched:?}"
     );
     assert_allocation_ceiling("three queued quality reports", batched, 1, 1_024);
 
