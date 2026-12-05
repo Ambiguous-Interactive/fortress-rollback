@@ -26,6 +26,7 @@ use crate::sessions::coordinated_drop::{
     CoordinatedDropPhase, CoordinatedDropState, DeferredDropPrepare, DonorAnnouncement,
     FallbackDropPrepare, PendingTargetCommit, RejectedDropOperation, TerminalTargetWatermark,
     UnseenCommitEvidence, COORDINATED_DROP_COMMIT_RETRY_WINDOW, COORDINATED_DROP_FALLBACK_GRACE,
+    COORDINATED_DROP_RELAY_BUDGET,
 };
 #[cfg(feature = "trace-validation")]
 use crate::sessions::coordinated_drop_trace::{
@@ -2772,7 +2773,6 @@ impl<T: Config> P2PSession<T> {
             acting_coordinator: None,
             coordinator_heard_at,
             started_at,
-            last_broadcast_at: now,
         });
         self.coordinated_drop_send_prepare(prepare, &targets);
         self.coordinated_drop_broadcast(DropControlMessage::Report(report), &targets);
@@ -3375,7 +3375,6 @@ impl<T: Config> P2PSession<T> {
             acting_coordinator: acting,
             coordinator_heard_at,
             started_at: now,
-            last_broadcast_at: now,
         });
         self.coordinated_drop_broadcast(DropControlMessage::Report(report), &prepare.targets);
         Ok(())
@@ -5520,20 +5519,29 @@ impl<T: Config> P2PSession<T> {
 
         // A graceful-drop hold consumes the prediction window, so lifecycle
         // retransmission is deliberately poll-driven while the bounded
-        // operation is active. Each endpoint queues at most one copy of its
-        // current phase artifact per poll; the carrier and operation journal
-        // retain independent hard bounds.
-        let retry_due = true;
-        if retry_due {
+        // operation is active. Local phase artifacts are queued on every poll:
+        // the carrier and operation journal retain independent hard bounds.
+        // Journal entries learned from other participants are relayed in
+        // bounded slices instead of re-broadcasting the whole journal to every
+        // endpoint each poll (issue #543). The rotating cursor means every
+        // relayable entry still reaches every endpoint over a few polls, which
+        // preserves the partition-healing relay without the quadratic burst.
+        {
             let operation = active.operation;
             let targets = active.targets.clone();
             let participants = active.participants.clone();
+            let phase = active.phase;
+            let cut = active.cut;
+            let cut_digest = active.ready.digest();
+            let local_participant = active.local_participant;
+            let coordinator = active.effective_coordinator().unwrap_or(local_participant);
+            let is_coordinator = coordinator == local_participant;
             let inventory_reports: Vec<_> = active.reports.values().cloned().collect();
             let ready_reports: Vec<_> = active
                 .ready
                 .locked_transcripts()
                 .map(|(participant, cut, cut_digest)| DropReport {
-                    operation: active.operation,
+                    operation,
                     participant,
                     stage: DropReportStage::Ready,
                     exposed_confirmed: Frame::NULL,
@@ -5543,12 +5551,63 @@ impl<T: Config> P2PSession<T> {
                 })
                 .collect();
             let relayed_backfills: Vec<_> = active.relayed_backfill.values().cloned().collect();
-            let phase = active.phase;
-            let cut = active.cut;
-            let cut_digest = active.ready.digest();
-            let local_participant = active.local_participant;
-            let coordinator = active.effective_coordinator().unwrap_or(local_participant);
-            let is_coordinator = coordinator == local_participant;
+            let local_inventory = active.reports.get(&local_participant).cloned();
+            let local_ready = active
+                .ready
+                .locked_transcripts()
+                .find(|(participant, _, _)| *participant == local_participant)
+                .map(|(participant, cut, cut_digest)| DropReport {
+                    operation,
+                    participant,
+                    stage: DropReportStage::Ready,
+                    exposed_confirmed: Frame::NULL,
+                    cut,
+                    cut_digest,
+                    receipts: Vec::new(),
+                });
+            let mut relay_journal = Vec::new();
+            relay_journal.extend(
+                active
+                    .reports
+                    .values()
+                    .filter(|report| report.participant != local_participant)
+                    .map(|report| DropControlMessage::Report(report.clone())),
+            );
+            relay_journal.extend(
+                active
+                    .ready
+                    .locked_transcripts()
+                    .filter(|(participant, _, _)| *participant != local_participant)
+                    .map(|(participant, cut, cut_digest)| {
+                        DropControlMessage::Report(DropReport {
+                            operation,
+                            participant,
+                            stage: DropReportStage::Ready,
+                            exposed_confirmed: Frame::NULL,
+                            cut,
+                            cut_digest,
+                            receipts: Vec::new(),
+                        })
+                    }),
+            );
+            relay_journal.extend(
+                active
+                    .relayed_backfill
+                    .values()
+                    .map(|backfill| DropControlMessage::Backfill(backfill.clone())),
+            );
+            let relay_start = self.coordinated_drop.journal_cursor;
+            let participant_count = participants.len().max(1);
+            let relay_budget = (COORDINATED_DROP_RELAY_BUDGET / participant_count).max(1);
+            let full_journal_count = inventory_reports
+                .len()
+                .saturating_add(ready_reports.len())
+                .saturating_add(relayed_backfills.len())
+                .saturating_add(usize::from(
+                    phase == CoordinatedDropPhase::Backfill && is_coordinator && cut.is_some(),
+                ))
+                .saturating_add(usize::from(phase == CoordinatedDropPhase::Ready))
+                .saturating_add(usize::from(phase == CoordinatedDropPhase::Committed) * 2);
             self.coordinated_drop_send_prepare(
                 DropPrepare {
                     operation,
@@ -5557,74 +5616,156 @@ impl<T: Config> P2PSession<T> {
                 },
                 &targets,
             );
-            for report in inventory_reports {
-                self.coordinated_drop_broadcast(DropControlMessage::Report(report), &targets);
-            }
-            // Announce the cut while it is still being backfilled so every
-            // participant can compute the same required start and donors can
-            // send their chunks before the coordinator becomes Ready.
-            if phase == CoordinatedDropPhase::Backfill && is_coordinator {
-                if let Some(cut) = cut {
+            if full_journal_count <= relay_budget {
+                // Small rosters with a short journal keep the original
+                // artifact order exactly: the bound only removes amplification
+                // once the full journal would exceed it.
+                for report in inventory_reports {
+                    self.coordinated_drop_broadcast(DropControlMessage::Report(report), &targets);
+                }
+                if phase == CoordinatedDropPhase::Backfill && is_coordinator {
+                    if let Some(cut) = cut {
+                        self.coordinated_drop_broadcast(
+                            DropControlMessage::Report(DropReport {
+                                operation,
+                                participant: local_participant,
+                                stage: DropReportStage::Inventory,
+                                exposed_confirmed: Frame::NULL,
+                                cut,
+                                cut_digest: 0,
+                                receipts: Vec::new(),
+                            }),
+                            &targets,
+                        );
+                    }
+                }
+                for report in ready_reports {
+                    self.coordinated_drop_broadcast(DropControlMessage::Report(report), &targets);
+                }
+                for backfill in relayed_backfills {
                     self.coordinated_drop_broadcast(
-                        DropControlMessage::Report(DropReport {
-                            operation,
-                            participant: local_participant,
-                            stage: DropReportStage::Inventory,
-                            exposed_confirmed: Frame::NULL,
-                            cut,
-                            cut_digest: 0,
-                            receipts: Vec::new(),
-                        }),
+                        DropControlMessage::Backfill(backfill),
                         &targets,
                     );
                 }
-            }
-            for report in ready_reports {
-                self.coordinated_drop_broadcast(DropControlMessage::Report(report), &targets);
-            }
-            for backfill in relayed_backfills {
-                self.coordinated_drop_broadcast(DropControlMessage::Backfill(backfill), &targets);
-            }
-            if phase == CoordinatedDropPhase::Ready {
-                if let (Some(cut), Some(cut_digest)) = (cut, cut_digest) {
-                    self.coordinated_drop_broadcast(
-                        DropControlMessage::Report(DropReport {
-                            operation,
-                            participant: local_participant,
-                            stage: DropReportStage::Ready,
-                            exposed_confirmed: Frame::NULL,
-                            cut,
-                            cut_digest,
-                            receipts: Vec::new(),
-                        }),
-                        &targets,
-                    );
+                if phase == CoordinatedDropPhase::Ready {
+                    if let (Some(cut), Some(cut_digest)) = (cut, cut_digest) {
+                        self.coordinated_drop_broadcast(
+                            DropControlMessage::Report(DropReport {
+                                operation,
+                                participant: local_participant,
+                                stage: DropReportStage::Ready,
+                                exposed_confirmed: Frame::NULL,
+                                cut,
+                                cut_digest,
+                                receipts: Vec::new(),
+                            }),
+                            &targets,
+                        );
+                    }
                 }
-            }
-            if phase == CoordinatedDropPhase::Committed {
-                if let (Some(cut), Some(cut_digest)) = (cut, cut_digest) {
-                    let commit = DropCommit {
-                        operation,
-                        cut,
-                        cut_digest,
-                    };
-                    self.coordinated_drop_broadcast(DropControlMessage::Commit(commit), &targets);
-                    self.coordinated_drop_broadcast(
-                        DropControlMessage::Report(DropReport {
+                if phase == CoordinatedDropPhase::Committed {
+                    if let (Some(cut), Some(cut_digest)) = (cut, cut_digest) {
+                        let commit = DropCommit {
                             operation,
-                            participant: local_participant,
-                            stage: DropReportStage::Committed,
-                            exposed_confirmed: Frame::NULL,
                             cut,
                             cut_digest,
-                            receipts: Vec::new(),
-                        }),
-                        &targets,
-                    );
+                        };
+                        self.coordinated_drop_broadcast(
+                            DropControlMessage::Commit(commit),
+                            &targets,
+                        );
+                        self.coordinated_drop_broadcast(
+                            DropControlMessage::Report(DropReport {
+                                operation,
+                                participant: local_participant,
+                                stage: DropReportStage::Committed,
+                                exposed_confirmed: Frame::NULL,
+                                cut,
+                                cut_digest,
+                                receipts: Vec::new(),
+                            }),
+                            &targets,
+                        );
+                    }
                 }
-            }
-            if let Some(active) = self.coordinated_drop.active.as_mut() {
-                active.last_broadcast_at = now;
+                self.coordinated_drop.journal_cursor = 0;
+            } else {
+                if phase == CoordinatedDropPhase::Committed {
+                    if let (Some(cut), Some(cut_digest)) = (cut, cut_digest) {
+                        let commit = DropCommit {
+                            operation,
+                            cut,
+                            cut_digest,
+                        };
+                        self.coordinated_drop_broadcast(
+                            DropControlMessage::Commit(commit),
+                            &targets,
+                        );
+                        self.coordinated_drop_broadcast(
+                            DropControlMessage::Report(DropReport {
+                                operation,
+                                participant: local_participant,
+                                stage: DropReportStage::Committed,
+                                exposed_confirmed: Frame::NULL,
+                                cut,
+                                cut_digest,
+                                receipts: Vec::new(),
+                            }),
+                            &targets,
+                        );
+                    }
+                }
+                if let Some(report) = local_inventory {
+                    self.coordinated_drop_broadcast(DropControlMessage::Report(report), &targets);
+                }
+                if phase == CoordinatedDropPhase::Backfill && is_coordinator {
+                    if let Some(cut) = cut {
+                        self.coordinated_drop_broadcast(
+                            DropControlMessage::Report(DropReport {
+                                operation,
+                                participant: local_participant,
+                                stage: DropReportStage::Inventory,
+                                exposed_confirmed: Frame::NULL,
+                                cut,
+                                cut_digest: 0,
+                                receipts: Vec::new(),
+                            }),
+                            &targets,
+                        );
+                    }
+                }
+                if phase == CoordinatedDropPhase::Ready {
+                    if let (Some(cut), Some(cut_digest)) = (cut, cut_digest) {
+                        self.coordinated_drop_broadcast(
+                            DropControlMessage::Report(DropReport {
+                                operation,
+                                participant: local_participant,
+                                stage: DropReportStage::Ready,
+                                exposed_confirmed: Frame::NULL,
+                                cut,
+                                cut_digest,
+                                receipts: Vec::new(),
+                            }),
+                            &targets,
+                        );
+                    }
+                } else if let Some(report) = local_ready {
+                    self.coordinated_drop_broadcast(DropControlMessage::Report(report), &targets);
+                }
+                let relay_count = relay_journal.len();
+                if relay_count > 0 {
+                    let budget = relay_budget.min(relay_count);
+                    let start = relay_start % relay_count;
+                    for offset in 0..budget {
+                        let index = (start + offset) % relay_count;
+                        if let Some(message) = relay_journal.get(index).cloned() {
+                            self.coordinated_drop_broadcast(message, &targets);
+                        }
+                    }
+                    self.coordinated_drop.journal_cursor =
+                        start.saturating_add(budget) % relay_count;
+                }
             }
         }
 
@@ -23305,13 +23446,16 @@ mod tests {
         );
     }
 
-    fn five_player_majority_session(local: PlayerHandle) -> P2PSession<TestConfig> {
+    fn n_player_majority_session(
+        local: PlayerHandle,
+        num_players: usize,
+    ) -> P2PSession<TestConfig> {
         let mut builder = SessionBuilder::<TestConfig>::new()
-            .with_num_players(5)
-            .expect("five players")
+            .with_num_players(num_players)
+            .expect("player count")
             .add_player(PlayerType::Local, local)
             .expect("local player");
-        for handle in 0..5 {
+        for handle in 0..num_players {
             if handle != local.as_usize() {
                 builder = builder
                     .add_player(
@@ -23323,11 +23467,11 @@ mod tests {
         }
         let mut session = builder
             .start_p2p_session(DummySocket)
-            .expect("five-player session");
+            .expect("n-player session");
         for endpoint in session.player_reg.remotes.values_mut() {
             endpoint.force_running_for_tests();
         }
-        for status in session.local_connect_status.iter_mut().take(5) {
+        for status in session.local_connect_status.iter_mut().take(num_players) {
             *status = ConnectionStatus {
                 disconnected: false,
                 last_frame: Frame::new(10),
@@ -23336,6 +23480,10 @@ mod tests {
         }
         session.state = SessionState::Running;
         session
+    }
+
+    fn five_player_majority_session(local: PlayerHandle) -> P2PSession<TestConfig> {
+        n_player_majority_session(local, 5)
     }
 
     /// Total datagrams of one kind queued by every remote endpoint. Tests use
@@ -23365,6 +23513,137 @@ mod tests {
 
     fn drop_abort_sends(session: &P2PSession<TestConfig>) -> u64 {
         sent_message_count(session, crate::metrics::MessageKind::DropAbort)
+    }
+
+    /// N=16 per-poll drop-control journal bound (#543).
+    ///
+    /// A Ready-phase attempt with fifteen inventory reports and fourteen locked
+    /// Ready transcripts would previously re-broadcast the whole journal to
+    /// every endpoint each poll. Local artifacts still go out every poll, but
+    /// entries learned from other participants must fit the bounded relay
+    /// slice. The attempt deliberately leaves the local Ready uncounted and
+    /// raises the quorum to the full participant set so the drive call cannot
+    /// commit mid-measurement.
+    #[test]
+    fn n16_removal_bounds_relayed_drop_control_journal_per_poll() {
+        const PLAYERS: usize = 16;
+        const LOCAL: u16 = 0;
+        const TARGET_HANDLE: u16 = 15;
+        const PARTICIPANTS: u16 = 15;
+
+        let mut session = n_player_majority_session(PlayerHandle::new(usize::from(LOCAL)), PLAYERS);
+        let target = DropTarget {
+            handle: TARGET_HANDLE,
+            generation: 0,
+        };
+        let targets = vec![target];
+        let operation = DropOperationId {
+            coordinator: LOCAL,
+            coordinator_generation: 0,
+            sequence: 7,
+            target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(&targets),
+            participant_set_digest: 0,
+            terminal_epoch: 0,
+        };
+        let cut = Frame::new(0);
+        let mut reports = BTreeMap::new();
+        let mut locked = Vec::new();
+        for participant in 0..PARTICIPANTS {
+            reports.insert(
+                participant,
+                DropReport {
+                    operation,
+                    participant,
+                    stage: DropReportStage::Inventory,
+                    exposed_confirmed: Frame::NULL,
+                    cut: Frame::NULL,
+                    cut_digest: 0,
+                    receipts: vec![DropReceipt {
+                        target: TARGET_HANDLE,
+                        available_from: cut,
+                        contiguous_through: cut,
+                    }],
+                },
+            );
+            if participant != LOCAL {
+                locked.push((participant, cut, 0_u64));
+            }
+        }
+        let now = session.coordinated_drop_now();
+        let mut relayed_backfill = BTreeMap::new();
+        for chunk_index in 0..10_u16 {
+            relayed_backfill.insert(
+                chunk_index,
+                DropBackfill {
+                    operation,
+                    donor: 1,
+                    range_start: cut,
+                    chunk_index,
+                    chunk_count: 10,
+                    start_frame: cut,
+                    frame_count: 0,
+                    bytes: Vec::new(),
+                },
+            );
+        }
+        session.coordinated_drop.active = Some(CoordinatedDropAttempt {
+            operation,
+            target_addr: test_addr(9400 + TARGET_HANDLE),
+            targets,
+            participants: (0..PARTICIPANTS).collect(),
+            quorum: usize::from(PARTICIPANTS),
+            local_participant: LOCAL,
+            held_at: cut,
+            phase: CoordinatedDropPhase::Ready,
+            reports,
+            ready: ReadyTranscripts::from_parts(Some((cut, 0)), locked, [], []),
+            committed_acks: std::collections::BTreeSet::new(),
+            cut: Some(cut),
+            pending_commit: None,
+            backfill_chunks: BTreeMap::new(),
+            relayed_backfill,
+            next_backfill_chunk: 0,
+            expected_backfill_chunks: None,
+            expected_backfill_start: None,
+            backfill_grid_source: None,
+            backfill_donor: None,
+            donor_announcements: BTreeMap::new(),
+            acting_coordinator: None,
+            coordinator_heard_at: None,
+            started_at: now,
+        });
+
+        let before_reports = sent_message_count(&session, crate::metrics::MessageKind::DropReport);
+        let before_backfills =
+            sent_message_count(&session, crate::metrics::MessageKind::DropBackfill);
+        session.drive_coordinated_drop();
+        let journal_sent = sent_message_count(&session, crate::metrics::MessageKind::DropReport)
+            .saturating_sub(before_reports)
+            .saturating_add(
+                sent_message_count(&session, crate::metrics::MessageKind::DropBackfill)
+                    .saturating_sub(before_backfills),
+            );
+
+        // The removed target endpoint is excluded from every broadcast.
+        let endpoints = u64::try_from(PLAYERS - 2).expect("endpoint count fits u64");
+        // Local inventory + local Ready + one bounded relay slice of eight
+        // journal entries. This literal is deliberately independent of the
+        // production constant so removing the bound (or raising it) fails the
+        // oracle instead of moving the goalposts.
+        let per_poll_bound = 10_u64.saturating_mul(endpoints);
+        assert!(
+            journal_sent <= per_poll_bound,
+            "one N=16 poll sent {journal_sent} journal messages to {endpoints} endpoints; \
+             the bounded relay contract allows at most {per_poll_bound}"
+        );
+        assert!(
+            journal_sent > 0,
+            "the fixture must actually queue local and relayed messages"
+        );
+        assert!(
+            session.coordinated_drop.active.is_some(),
+            "the bounded-journal fixture must not commit during the measured poll"
+        );
     }
 
     #[test]
@@ -23426,7 +23705,6 @@ mod tests {
             acting_coordinator: None,
             coordinator_heard_at: None,
             started_at: now,
-            last_broadcast_at: now,
         });
         assert_eq!(
             session.coordinated_drop_apply_commit(commit),
@@ -23602,7 +23880,6 @@ mod tests {
             acting_coordinator: None,
             coordinator_heard_at: None,
             started_at: now,
-            last_broadcast_at: now,
         });
 
         // E=4 is still reachable, so a bare Ready quorum must not commit yet.
@@ -23705,7 +23982,6 @@ mod tests {
             acting_coordinator: None,
             coordinator_heard_at: None,
             started_at: now,
-            last_broadcast_at: now,
         });
         (operation, cut)
     }
@@ -25268,7 +25544,6 @@ mod tests {
             acting_coordinator: None,
             coordinator_heard_at: None,
             started_at: now,
-            last_broadcast_at: now,
         });
         session
             .coordinated_drop_accept_report_from(donor_report(operation, 0, Frame::new(1)), Some(0))
@@ -25397,7 +25672,6 @@ mod tests {
             acting_coordinator: None,
             coordinator_heard_at: None,
             started_at: now,
-            last_broadcast_at: now,
         });
         // Donor 1 announces a later start that does not cover the required
         // start (1); donor 2 announces the covering range. The deterministic
@@ -25579,7 +25853,6 @@ mod tests {
             acting_coordinator: None,
             coordinator_heard_at: None,
             started_at: now,
-            last_broadcast_at: now,
         });
         for donor in [1_u16, 2] {
             session
@@ -25774,7 +26047,6 @@ mod tests {
             acting_coordinator: None,
             coordinator_heard_at: None,
             started_at: now,
-            last_broadcast_at: now,
         });
         let plan = P2PSession::<TestConfig>::coordinated_drop_backfill_plan(
             targets.len(),
@@ -26717,7 +26989,6 @@ mod tests {
             acting_coordinator: None,
             coordinator_heard_at: None,
             started_at: now,
-            last_broadcast_at: now,
         });
     }
 
@@ -27054,7 +27325,6 @@ mod tests {
                 acting_coordinator: None,
                 coordinator_heard_at: None,
                 started_at: now,
-                last_broadcast_at: now,
             });
         };
         let announcement = |participant: u16,
@@ -27246,7 +27516,6 @@ mod tests {
             acting_coordinator: None,
             coordinator_heard_at: None,
             started_at: now,
-            last_broadcast_at: now,
         });
 
         majority
@@ -27386,7 +27655,6 @@ mod tests {
             acting_coordinator: None,
             coordinator_heard_at: None,
             started_at: now,
-            last_broadcast_at: now,
         });
 
         let result = session.coordinated_drop_apply_commit(DropCommit {
@@ -27642,7 +27910,6 @@ mod tests {
             acting_coordinator: None,
             coordinator_heard_at: None,
             started_at: now,
-            last_broadcast_at: now,
         });
         // The target timed out while the removal was in flight: it is already
         // disconnected at the exact committed generation.
@@ -29930,7 +30197,6 @@ mod tests {
             acting_coordinator: None,
             coordinator_heard_at: None,
             started_at: now,
-            last_broadcast_at: now,
         });
 
         assert_eq!(
@@ -30008,7 +30274,6 @@ mod tests {
             acting_coordinator: None,
             coordinator_heard_at: None,
             started_at: now,
-            last_broadcast_at: now,
         });
         commit
     }
@@ -30818,7 +31083,6 @@ mod tests {
             acting_coordinator: None,
             coordinator_heard_at: None,
             started_at: now,
-            last_broadcast_at: now,
         });
         assert!(
             session.coordinated_drop_may_change_confirmation(),
