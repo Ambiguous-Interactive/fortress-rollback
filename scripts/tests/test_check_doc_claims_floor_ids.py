@@ -17,19 +17,32 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHECKER_SOURCE = REPO_ROOT / "scripts" / "ci" / "check-doc-claims.sh"
+PROTOCOL_CLAIMS_SOURCE = (
+    REPO_ROOT / "scripts" / "docs" / "check-protocol-version-claims.py"
+)
 
 
 def _setup_repo(tmp_path: Path) -> Path:
     """Create a temp tree with the checker plus the stubs it needs to run.
 
-    The script also runs a codec-helper scan and shells out to the Rust
-    semantic-claim checker; provide minimal stand-ins so execution reaches the
-    floor-identifier guard regardless of those unrelated checks.
+    The script also runs a codec-helper scan, a protocol-version claim scan, and
+    shells out to the Rust semantic-claim checker; provide minimal stand-ins so
+    execution reaches the floor-identifier guard regardless of those unrelated
+    checks.
     """
     repo = tmp_path / "repo"
     checker = repo / "scripts" / "ci" / CHECKER_SOURCE.name
     checker.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(CHECKER_SOURCE, checker)
+
+    protocol_claims = (
+        repo / "scripts" / "docs" / PROTOCOL_CLAIMS_SOURCE.name
+    )
+    protocol_claims.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(PROTOCOL_CLAIMS_SOURCE, protocol_claims)
+    lib = repo / "src" / "lib.rs"
+    lib.parent.mkdir(parents=True, exist_ok=True)
+    lib.write_text("pub const PROTOCOL_VERSION: u8 = 3;\n", encoding="utf-8")
 
     # Minimal codec.rs so the decode-helper discovery has a file to read.
     codec = repo / "src" / "network" / "codec.rs"

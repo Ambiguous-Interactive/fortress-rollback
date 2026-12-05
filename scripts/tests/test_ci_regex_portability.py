@@ -9,6 +9,9 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOC_CLAIMS_SOURCE = REPO_ROOT / "scripts" / "ci" / "check-doc-claims.sh"
+PROTOCOL_CLAIMS_SOURCE = (
+    REPO_ROOT / "scripts" / "docs" / "check-protocol-version-claims.py"
+)
 DERIVE_BOUNDS_SOURCE = REPO_ROOT / "scripts" / "ci" / "check-derive-bounds.sh"
 RUST_SEMANTIC_CLAIMS_SOURCE = (
     REPO_ROOT / "scripts" / "hooks" / "check-rust-semantic-claims.py"
@@ -25,6 +28,14 @@ def _setup_repo_with_script(tmp_path: Path, script_source: Path) -> tuple[Path, 
         hook_path = repo / "scripts" / "hooks" / RUST_SEMANTIC_CLAIMS_SOURCE.name
         hook_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(RUST_SEMANTIC_CLAIMS_SOURCE, hook_path)
+        protocol_claims = (
+            repo / "scripts" / "docs" / PROTOCOL_CLAIMS_SOURCE.name
+        )
+        protocol_claims.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(PROTOCOL_CLAIMS_SOURCE, protocol_claims)
+        lib = repo / "src" / "lib.rs"
+        lib.parent.mkdir(parents=True, exist_ok=True)
+        lib.write_text("pub const PROTOCOL_VERSION: u8 = 3;\n", encoding="utf-8")
     return repo, script_path
 
 
