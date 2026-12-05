@@ -124,6 +124,7 @@ site_id	kind	message_json
 65b29893b0844b5f	FrameSync	"\"seek_to_frame requires a fresh SyncLayer (current_frame {}, last_confirmed_frame {}, last_saved_frame {}, dirty_queue {:?})\""
 675260413802eea9	NetworkProtocol	"\"2-peer hot-join snapshot at frame {} carries a malformed certified-dropped handle list ({:?} for {} players); rejecting it fail-closed\""
 679c1c2387c714a0	Invariant	"\"round_floor length {} differs from peer_connect_status length {}\""
+680a7ab6f98d6499	InternalError	"\"RLE encode scan exceeded the input length\""
 683eb7cb50c31215	FrameSync	"\"current frame mismatch after load: expected={}, actual={}\""
 6851f93bfc77d34e	InternalError	"\"coordinated drop could not retain a rejected operation for abort retransmission; the losing participant may only learn via its timeout\""
 686078614cda682f	InternalError	"\"Failed to serialize default input type: {}\""
