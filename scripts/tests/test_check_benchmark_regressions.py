@@ -280,7 +280,10 @@ def test_workflow_gates_rle_encode_with_the_documented_threshold() -> None:
     gate = _workflow_jobs()["benchmark"]
     run = _step(gate, "Run paired Criterion regression gate")["run"]
 
-    assert "cargo bench --bench compression -- 'RLE encode/(zeros|random)/(64|256)'" in run
+    assert "for filter in" in run
+    for benchmark_id in RLE_BENCHMARKS:
+        assert f"'{benchmark_id}'" in run
+    assert "'RLE encode/(zeros|random)/(64|256)'" not in run
     assert "--threshold-prefix 'RLE encode/=1.10'" in run
     assert "cat /proc/loadavg" in run
     assert "cargo bench --bench compression" in (

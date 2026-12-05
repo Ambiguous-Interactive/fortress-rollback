@@ -106,7 +106,7 @@ jobs:
             echo "RAW_HEAD_SHA=$RAW_HEAD_SHA"
             echo "TESTED_MERGE_SHA=$TESTED_MERGE_SHA"
             echo "PAIR_ORDER=base-1/merge-1,merge-2/base-2,base-3/merge-3"
-            echo "COMMANDS=cargo bench --bench p2p_session -- 'Message serialization'; cargo bench --bench sync_layer; cargo bench --bench compression -- 'RLE encode/(zeros|random)/(64|256)'"
+            echo "COMMANDS=cargo bench --bench p2p_session -- 'Message serialization'; cargo bench --bench sync_layer; cargo bench --bench compression -- <exact RLE encode/zeros|random/64|256 ID>"
             rustc --version --verbose
             lscpu
             cat /proc/loadavg
@@ -133,7 +133,15 @@ jobs:
             rm -rf target/criterion
             cargo bench --bench p2p_session -- 'Message serialization'
             cargo bench --bench sync_layer
-            cargo bench --bench compression -- 'RLE encode/(zeros|random)/(64|256)'
+            # Use exact IDs instead of a regex-like filter so the selected
+            # rows cannot depend on Criterion's filter interpretation.
+            for filter in \
+              'RLE encode/zeros/64' \
+              'RLE encode/zeros/256' \
+              'RLE encode/random/64' \
+              'RLE encode/random/256'; do
+              cargo bench --bench compression -- "$filter"
+            done
             cp -R target/criterion "$results/$label"
           }
 
