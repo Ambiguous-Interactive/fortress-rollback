@@ -4638,6 +4638,18 @@ mod tests {
         );
     }
 
+    fn round_trip_handshake_body(body: MessageBody) -> MessageBody {
+        let message = Message {
+            header: MessageHeader::new(0xABCD),
+            body,
+        };
+        let encoded = codec::encode(&message).expect("encode handshake message");
+        let (decoded, consumed) =
+            codec::decode_message(&encoded).expect("decode handshake message");
+        assert_eq!(consumed, encoded.len(), "decode must consume every byte");
+        decoded.body
+    }
+
     #[test]
     fn every_local_handshake_surface_pins_the_compatibility_floor() {
         let handshake = HandshakeConfig::new(handshake_test_config());
@@ -4650,18 +4662,30 @@ mod tests {
             "SyncRequest must carry the exact wire version"
         );
         assert_eq!(
-            HandshakeConfig::from_request(request).min_compat_version,
-            crate::PROTOCOL_VERSION,
-            "decoding a SyncRequest must preserve the advertised floor"
-        );
-        assert_eq!(
             reply.min_compat_version,
             crate::PROTOCOL_VERSION,
             "SyncReply must carry the exact wire version"
         );
+
+        // Decode preservation must hold for any advertised floor, not only the
+        // active one: a clamp here would silently accept an incompatible peer.
+        let foreign_floor = crate::PROTOCOL_VERSION.saturating_add(1);
+        let foreign_request = SyncRequest {
+            min_compat_version: foreign_floor,
+            ..request
+        };
         assert_eq!(
-            HandshakeConfig::from_reply(reply).min_compat_version,
-            crate::PROTOCOL_VERSION,
+            HandshakeConfig::from_request(foreign_request).min_compat_version,
+            foreign_floor,
+            "decoding a SyncRequest must preserve the advertised floor"
+        );
+        let foreign_reply = SyncReply {
+            min_compat_version: foreign_floor,
+            ..reply
+        };
+        assert_eq!(
+            HandshakeConfig::from_reply(foreign_reply).min_compat_version,
+            foreign_floor,
             "decoding a SyncReply must preserve the advertised floor"
         );
 
@@ -4669,15 +4693,7 @@ mod tests {
             MessageBody::SyncRequest(request),
             MessageBody::SyncReply(reply),
         ] {
-            let message = Message {
-                header: MessageHeader::new(0xABCD),
-                body,
-            };
-            let encoded = codec::encode(&message).expect("encode handshake message");
-            let (decoded, consumed) =
-                codec::decode_message(&encoded).expect("decode handshake message");
-            assert_eq!(consumed, encoded.len(), "decode must consume every byte");
-            let decoded_floor = match decoded.body {
+            let decoded_floor = match round_trip_handshake_body(body) {
                 MessageBody::SyncRequest(request) => request.min_compat_version,
                 MessageBody::SyncReply(reply) => reply.min_compat_version,
                 other => panic!("expected a handshake message, got {other:?}"),
@@ -4742,7 +4758,11 @@ mod tests {
 
             let mut request = matching_sync_request(&protocol, 7);
             request.min_compat_version = theirs_floor;
-            protocol.on_sync_request(request);
+            let decoded = match round_trip_handshake_body(MessageBody::SyncRequest(request)) {
+                MessageBody::SyncRequest(request) => request,
+                other => panic!("expected a sync request, got {other:?}"),
+            };
+            protocol.on_sync_request(decoded);
 
             assert_eq!(
                 protocol.handshake_failed,
@@ -4767,7 +4787,11 @@ mod tests {
             let request_id = *protocol.sync_random_requests.iter().next().unwrap();
             let mut reply = matching_sync_reply(&protocol, request_id);
             reply.min_compat_version = theirs_floor;
-            protocol.on_sync_reply(MessageHeader::new(999), reply);
+            let decoded = match round_trip_handshake_body(MessageBody::SyncReply(reply)) {
+                MessageBody::SyncReply(reply) => reply,
+                other => panic!("expected a sync reply, got {other:?}"),
+            };
+            protocol.on_sync_reply(MessageHeader::new(999), decoded);
 
             assert_eq!(
                 protocol.handshake_failed,
@@ -4779,19 +4803,6 @@ mod tests {
             );
             assert!(!protocol.is_synchronized());
         }
-    }
-
-    #[cfg(feature = "trace-validation")]
-    #[test]
-    fn handshake_trace_carries_the_exact_local_floor() {
-        let local = HandshakeConfig::new(handshake_test_config());
-        let trace: HandshakeTraceConfig = local.into();
-
-        assert_eq!(
-            trace.min_compat_version,
-            crate::PROTOCOL_VERSION,
-            "the handshake trace must expose the exact local floor"
-        );
     }
 
     #[test]

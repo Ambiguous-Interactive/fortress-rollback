@@ -511,14 +511,16 @@ loop {
 Each protocol-v3 sync request and reply carries the peer's compatibility floor,
 player count, fixed serialized input width, frame rate, maximum prediction
 window, checksum interval, protocol feature bits, and a canonical FNV-1a
-digest. Fields are compared in that order. The compatibility floor is always the
-active protocol version: exact match is the only policy, range negotiation is
-not implemented, and the field is a reserve for a future protocol revision. A
-mismatch is terminal for that endpoint: it emits `IncompatibleSession` once,
-stops retry and timeout activity, never reports `Synchronized`, and continues
-answering sync requests with its own configuration so the other peer can
-diagnose the same problem. The session remains in `Synchronizing` until the
-application tears it down or rebuilds it with matching settings.
+digest. Fields are compared in that order. The compatibility floor advertised by
+this endpoint is always the active protocol version: exact match is the only
+policy, range negotiation is not implemented, and the field is a reserve for a
+future protocol revision. A received floor other than the active version is a
+terminal mismatch, not a compatible downgrade. A mismatch is terminal for that
+endpoint: it emits `IncompatibleSession` once, stops retry and timeout activity,
+never reports `Synchronized`, and continues answering sync requests with its own
+configuration so the other peer can diagnose the same problem. The session
+remains in `Synchronizing` until the application tears it down or rebuilds it
+with matching settings.
 
 `DisconnectBehavior` is deliberately absent because it controls only local
 post-disconnect policy. The digest detects accidental configuration drift; it
