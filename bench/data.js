@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796451323001,
+  "lastUpdate": 1796454905859,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "e22468cad73e0a15ec9b28e10bf3f89281784bd7",
-          "message": "test: warm one-time allocation-contract diagnostics before measuring (#527)\n\n## Description\n\nPost-merge red-main follow-up for `d88b898c`. The `Mutation Baseline and\nPlan` job failed at `Run authoritative baseline`:\n\n```text\nwarmed_hot_paths_obey_allocation_contracts\nwarmed 2-player networked P2P send repetition 1\nleft:  Stats { allocations: 7, bytes_allocated: 958, ... }\nright: Stats { allocations: 3, bytes_allocated: 58, ... }\n```\n\nThe extra 4 allocations / 900 bytes are one-time lazy diagnostic\ninitialization on the first measured call, not a per-frame allocation\nregression. The test already warms construction and a few frames, but\nnot the first full measured shape. It passed 50+ isolated runs and the\nexact authoritative baseline command locally; the same merge group\npassed. A rerun alone would not fix the underlying first-use\nsensitivity.\n\nFix: discard one full call per measurement shape before the compared\nrepetitions. The contract still asserts the warmed steady state and all\nceilings are unchanged; one-time initialization is simply charged\noutside the measured region.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix\n- [ ] ✨ New feature\n- [ ] 💥 Breaking change\n- [ ] 📚 Documentation\n- [ ] ♻️ Refactor\n- [x] 🧪 Test\n- [ ] 🔧 CI/Build\n\n## Checklist\n\n### Required\n\n- [x] I have read the CONTRIBUTING guide\n- [x] I have followed the zero-panic policy\n- [x] I have added tests that prove the fix is effective (the allocation\ncontract remains unchanged and is now first-use stable)\n- [x] `cargo fmt --all -- --check` and `cargo clippy --workspace\n--all-targets --features tokio,json` are clean\n- [x] `cargo nextest run` passes\n\n### If Applicable\n\n- [ ] Documentation updated (test-only; not required)\n- [ ] CHANGELOG entry (test-only; not required)\n- [x] No new compiler warnings\n\n## Testing\n\n| Check | Result |\n| --- | --- |\n| Allocation contract test, 20 repeated runs | 20/20 pass |\n| `cargo nextest run --locked --all-targets --features\ntokio,json,hot-join,violation-census` | **3,798 passed, 77 skipped, 0\nfailed** |\n| `cargo tfull` | **3,740 passed, 77 skipped, 0 failed** |\n| `cargo fmt --all -- --check` | pass |\n| `cargo clippy --workspace --all-targets --features tokio,json` | clean\n|\n| `.venv/bin/python scripts/ci/agent-preflight.py --full --auto-fix` |\nall checks pass |\n\n## Risks and rollback\n\n- Test-only warm-up; the measured assertions and allocation ceilings are\nunchanged.\n- If the first measured call still differs after a discarded call, the\nflake is not one-time initialization and this PR should be reverted in\nfavor of isolating the path further.\n\n## Related Issues\n\n- Post-merge red-main follow-up to `d88b898c` / Mutation Baseline.",
-          "timestamp": "2026-11-22T05:35:00Z",
-          "tree_id": "b84e878686d0b1860a3cfdc77c99c346cf3fbcbf",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/e22468cad73e0a15ec9b28e10bf3f89281784bd7"
-        },
-        "date": 1795326447551,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 38885,
-            "range": "± 435",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 24118,
-            "range": "± 123",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1243,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2765,
-            "range": "± 160",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2825,
             "range": "± 211",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "0f1a19ed2e438713e55bb53a5b554204534a4f48",
+          "message": "test(protocol): pin every handshake compatibility floor (#818) (#820)\n\n## Description\n\nCloses #818 with its option 2: keep `min_compat_version` on\n`SyncRequest`/`SyncReply` and make its\ncurrent policy explicit and testable. Production already sends\n`PROTOCOL_VERSION` on every outbound\nhandshake, but only `HandshakeConfig::new` was asserted. This change\npins the request/reply builders,\nthe inbound decoders, the wire codec round trip, and the live\n`UdpProtocol` send/reply queues. The\nmismatch tests encode and decode a real wire `Message` with a lower or\nhigher floor and require\n`IncompatibleSessionReason::ProtocolVersion` rather than silent\ncoercion. Documentation now states\nthat the locally advertised floor is always the active protocol version,\nthat exact match is the\nonly policy, and that range negotiation is not implemented.\n\nNo wire bytes, released goldens, or public APIs change. A field removal\nneeds the v4 protocol bump\n(the released v1/v2 fixtures construct the struct), so option 1 is\nintentionally deferred.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main` -> no mapped impact)\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\nNon-vacuity witnesses: targeted mutations were applied to\n`HandshakeConfig` and reverted:\n(1) `new` floor -> `PROTOCOL_VERSION - 1` fails 4 tests; (2) `request`\nfloor -> `- 1` fails the\nrequest-facing tests; (3) `from_request` clamps to `PROTOCOL_VERSION`\nfails the preservation\nassertion directly; (4) `from_reply` clamps fails the preservation\nassertion directly. Restored\ntree: 175/175 protocol tests pass.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (test-only Rust changes;\nno production code change)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(not applicable: test/doc-only)\n- [ ] I have updated relevant examples in the `examples/` directory (not\napplicable)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `every_local_handshake_surface_pins_the_compatibility_floor` — `new`\n-> request/reply floors, a\nforeign (`PROTOCOL_VERSION + 1`) floor preserved by both decoders, and a\n  `codec::encode`/`decode_message` round trip.\n- `live_protocol_queues_handshake_messages_with_the_exact_floor` — real\n`UdpProtocol`\n  `synchronize()` and `on_sync_request` queue paths.\n- `sync_request_with_a_different_floor_fails_as_protocol_version` and\n`sync_reply_with_a_different_floor_fails_as_protocol_version` —\nencode/decode a wire message with\n  a lower and higher floor, dispatch it, and require `ProtocolVersion`.\n- `handshake_floor_is_the_current_protocol_version` reuses the new\nconfig helper.\n- Removed the `trace-validation` floor test during review: the required\ntrace lane does not execute\n  handshake trace tests; follow-up #822 tracks adding that lane.\n\n**Manual testing performed:**\n\n- `cargo fmt --all -- --check` -> clean\n- `cargo tf` -> 3,038 passed / 515 skipped in 8.36 s\n- `cargo tfull` -> 3,852 passed / 78 skipped in 68.65 s (pre-review\nhead; re-run on the review-fix\n  head is green in CI)\n- `cargo test --doc` -> 160 passed / 52 ignored\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` -> pass\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` -> all\nchecks passed\n- `cargo check --target wasm32-unknown-unknown --no-default-features\n--features hot-join` -> pass\n- s390x QEMU: `wire_golden_v3` and the new handshake-floor test -> 1\npassed each\n- `bash scripts/ci/check-doc-claims.sh`,\n`check-protocol-version-claims.py`, `check-links.py`,\n`check-wiki-sync.py`, `protocol_baseline.py`,\n`check-wire-golden-immutable.py --local`,\n  `typos`, `markdownlint` -> all pass\n\n**Review rounds:** 1 (fresh-context subagent). No Critical/Major\nfindings; three Minor findings\nwere resolved: foreign-floor preservation is now direct, the mismatch\ntests are end-to-end wire\ntests, and the documentation qualifies \"advertised by this endpoint\".\nThe trace-lane gap is filed\nas #822. Follow-up #821 records a model-impact path over-trigger found\nwhile producing this change.\n\n## Risks and Rollback\n\n- **Risk:** the floor remains a duplicated field; a future edit could\nstill split the local\ncomparison value from the serialized value. The new tests pin both, and\nthe doc records the\n  policy. A v4 bump intentionally updates the pins.\n- **Rollback:** `git revert <merge-sha>`; no runtime behavior to roll\nback.\n\n## Size\n\n- 3 files, +204/-16 (net 188). No released golden or public API changes.\n\n## Related Issues\n\nCloses #818\n\nRelates to #671, #686, #817. Follow-ups: #821, #822.",
+          "timestamp": "2026-12-05T07:03:04Z",
+          "tree_id": "7e9a470aad540dcb7a7b3b839cc4aa8c1003129a",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/0f1a19ed2e438713e55bb53a5b554204534a4f48"
+        },
+        "date": 1796454904542,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39754,
+            "range": "± 210",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 24062,
+            "range": "± 420",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1090,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1243,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2780,
+            "range": "± 194",
             "unit": "ns/iter"
           }
         ]
