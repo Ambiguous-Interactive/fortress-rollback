@@ -128,6 +128,15 @@ impl DropControlMessage {
     }
 }
 
+/// The compatibility block exchanged by `SyncRequest` and `SyncReply`.
+///
+/// `min_compat_version` is always [`crate::PROTOCOL_VERSION`] for a locally
+/// constructed block: the wire prelude rejects any other protocol version, and
+/// the handshake comparison requires an exact floor match. The field is a
+/// reserve for a future speak-down policy; range negotiation is not
+/// implemented, so a received floor other than the active version is a
+/// terminal [`IncompatibleSessionReason::ProtocolVersion`] rather than a
+/// compatible downgrade.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct HandshakeConfig {
     min_compat_version: u8,
@@ -4608,20 +4617,180 @@ mod tests {
         assert_ne!(config_digest(config, 0), config_digest(config, 1));
     }
 
-    #[test]
-    fn handshake_floor_is_the_current_protocol_version() {
-        let handshake = HandshakeConfig::new(SessionConfigBlock {
+    fn handshake_test_config() -> SessionConfigBlock {
+        SessionConfigBlock {
             num_players: 2,
             input_bytes_per_player: 4,
             fps: 60,
             max_prediction: 8,
             desync_interval: 60,
-        });
+        }
+    }
+
+    #[test]
+    fn handshake_floor_is_the_current_protocol_version() {
+        let handshake = HandshakeConfig::new(handshake_test_config());
 
         assert_eq!(
             handshake.min_compat_version,
             crate::PROTOCOL_VERSION,
             "the handshake compatibility floor must match the exact wire version"
+        );
+    }
+
+    #[test]
+    fn every_local_handshake_surface_pins_the_compatibility_floor() {
+        let handshake = HandshakeConfig::new(handshake_test_config());
+        let request = handshake.request(0xA1B2_C3D4);
+        let reply = handshake.reply(0x0F1E_2D3C);
+
+        assert_eq!(
+            request.min_compat_version,
+            crate::PROTOCOL_VERSION,
+            "SyncRequest must carry the exact wire version"
+        );
+        assert_eq!(
+            HandshakeConfig::from_request(request).min_compat_version,
+            crate::PROTOCOL_VERSION,
+            "decoding a SyncRequest must preserve the advertised floor"
+        );
+        assert_eq!(
+            reply.min_compat_version,
+            crate::PROTOCOL_VERSION,
+            "SyncReply must carry the exact wire version"
+        );
+        assert_eq!(
+            HandshakeConfig::from_reply(reply).min_compat_version,
+            crate::PROTOCOL_VERSION,
+            "decoding a SyncReply must preserve the advertised floor"
+        );
+
+        for body in [
+            MessageBody::SyncRequest(request),
+            MessageBody::SyncReply(reply),
+        ] {
+            let message = Message {
+                header: MessageHeader::new(0xABCD),
+                body,
+            };
+            let encoded = codec::encode(&message).expect("encode handshake message");
+            let (decoded, consumed) =
+                codec::decode_message(&encoded).expect("decode handshake message");
+            assert_eq!(consumed, encoded.len(), "decode must consume every byte");
+            let decoded_floor = match decoded.body {
+                MessageBody::SyncRequest(request) => request.min_compat_version,
+                MessageBody::SyncReply(reply) => reply.min_compat_version,
+                other => panic!("expected a handshake message, got {other:?}"),
+            };
+            assert_eq!(
+                decoded_floor,
+                crate::PROTOCOL_VERSION,
+                "the wire round trip must preserve the exact floor"
+            );
+        }
+    }
+
+    #[test]
+    fn live_protocol_queues_handshake_messages_with_the_exact_floor() {
+        let mut protocol: UdpProtocol<TestConfig> =
+            create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
+        protocol.synchronize().unwrap();
+
+        let queued_request = match &protocol
+            .send_queue
+            .front()
+            .expect("synchronize must queue a sync request")
+            .body
+        {
+            MessageBody::SyncRequest(request) => request,
+            other => panic!("expected a sync request, got {other:?}"),
+        };
+        assert_eq!(
+            queued_request.min_compat_version,
+            crate::PROTOCOL_VERSION,
+            "the queued SyncRequest must carry the exact floor"
+        );
+
+        protocol.send_queue.clear();
+        protocol.on_sync_request(matching_sync_request(&protocol, 77));
+        let queued_reply = match &protocol
+            .send_queue
+            .front()
+            .expect("a sync request must queue a sync reply")
+            .body
+        {
+            MessageBody::SyncReply(reply) => reply,
+            other => panic!("expected a sync reply, got {other:?}"),
+        };
+        assert_eq!(
+            queued_reply.min_compat_version,
+            crate::PROTOCOL_VERSION,
+            "the queued SyncReply must carry the exact floor"
+        );
+    }
+
+    #[test]
+    fn sync_request_with_a_different_floor_fails_as_protocol_version() {
+        for theirs_floor in [
+            crate::PROTOCOL_VERSION.saturating_sub(1),
+            crate::PROTOCOL_VERSION.saturating_add(1),
+        ] {
+            let mut protocol: UdpProtocol<TestConfig> =
+                create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
+            protocol.synchronize().unwrap();
+            protocol.send_queue.clear();
+
+            let mut request = matching_sync_request(&protocol, 7);
+            request.min_compat_version = theirs_floor;
+            protocol.on_sync_request(request);
+
+            assert_eq!(
+                protocol.handshake_failed,
+                Some(IncompatibleSessionReason::ProtocolVersion {
+                    ours: crate::PROTOCOL_VERSION,
+                    theirs: theirs_floor,
+                }),
+                "a received floor must be compared exactly, never coerced"
+            );
+        }
+    }
+
+    #[test]
+    fn sync_reply_with_a_different_floor_fails_as_protocol_version() {
+        for theirs_floor in [
+            crate::PROTOCOL_VERSION.saturating_sub(1),
+            crate::PROTOCOL_VERSION.saturating_add(1),
+        ] {
+            let mut protocol: UdpProtocol<TestConfig> =
+                create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
+            protocol.synchronize().unwrap();
+            let request_id = *protocol.sync_random_requests.iter().next().unwrap();
+            let mut reply = matching_sync_reply(&protocol, request_id);
+            reply.min_compat_version = theirs_floor;
+            protocol.on_sync_reply(MessageHeader::new(999), reply);
+
+            assert_eq!(
+                protocol.handshake_failed,
+                Some(IncompatibleSessionReason::ProtocolVersion {
+                    ours: crate::PROTOCOL_VERSION,
+                    theirs: theirs_floor,
+                }),
+                "a received floor must be compared exactly, never coerced"
+            );
+            assert!(!protocol.is_synchronized());
+        }
+    }
+
+    #[cfg(feature = "trace-validation")]
+    #[test]
+    fn handshake_trace_carries_the_exact_local_floor() {
+        let local = HandshakeConfig::new(handshake_test_config());
+        let trace: HandshakeTraceConfig = local.into();
+
+        assert_eq!(
+            trace.min_compat_version,
+            crate::PROTOCOL_VERSION,
+            "the handshake trace must expose the exact local floor"
         );
     }
 
