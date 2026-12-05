@@ -145,7 +145,7 @@ impl HandshakeConfig {
         };
         let config_digest = config_digest(config, features);
         Self {
-            min_compat_version: super::MIN_SUPPORTED_PROTOCOL_VERSION,
+            min_compat_version: crate::PROTOCOL_VERSION,
             features,
             config,
             config_digest,
@@ -4606,6 +4606,23 @@ mod tests {
 
         assert_eq!(config_digest(config, 1), 0x5082_C060_858A_E1C8);
         assert_ne!(config_digest(config, 0), config_digest(config, 1));
+    }
+
+    #[test]
+    fn handshake_floor_is_the_current_protocol_version() {
+        let handshake = HandshakeConfig::new(SessionConfigBlock {
+            num_players: 2,
+            input_bytes_per_player: 4,
+            fps: 60,
+            max_prediction: 8,
+            desync_interval: 60,
+        });
+
+        assert_eq!(
+            handshake.min_compat_version,
+            crate::PROTOCOL_VERSION,
+            "the handshake compatibility floor must match the exact wire version"
+        );
     }
 
     #[test]

@@ -336,7 +336,7 @@ the notification delay is greater than the disconnect timeout.
 - `InvalidRequestStructured { kind: NotEnoughPlayers { expected, actual } }` - not all player handles `0..num_players` have been registered
 - `InvalidRequestStructured { kind: ConfigValueOutOfRange { .. } }` - a
   player count, serialized input width, FPS, prediction window, or desync
-  interval cannot be represented by the fixed protocol-v1 handshake
+  interval cannot be represented by the fixed protocol-v3 handshake
 
 **Panics:** Never
 
@@ -1084,7 +1084,7 @@ fallible reservation, malformed/trailing message bytes, poisoned state, and inco
 
 **Panics:** Never
 
-**Invariant:** Stream framing is a transport envelope only. It does not change protocol-v2
+**Invariant:** Stream framing is a transport envelope only. It does not change protocol-v3
 datagram bytes, rollback determinism, or the `Message` body format.
 
 ### `NonBlockingSocket::send_to(message, address)`

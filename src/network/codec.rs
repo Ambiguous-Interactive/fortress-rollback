@@ -1712,9 +1712,7 @@ pub fn decode_message(bytes: &[u8]) -> CodecResult<(Message, usize)> {
     }
     let protocol_version =
         read_array::<1>(bytes, &mut cursor, "message.header.protocol_version")?[0];
-    if protocol_version < super::MIN_SUPPORTED_PROTOCOL_VERSION
-        || protocol_version > crate::PROTOCOL_VERSION
-    {
+    if protocol_version != crate::PROTOCOL_VERSION {
         return Err(decode_message_error(format!(
             "unsupported protocol version {protocol_version}"
         )));
@@ -2391,7 +2389,7 @@ mod tests {
                     header: MessageHeader::new(0xABCD),
                     body: MessageBody::SyncRequest(SyncRequest {
                         random_request: 999,
-                        min_compat_version: 1,
+                        min_compat_version: crate::PROTOCOL_VERSION,
                         features: 1,
                         config: SessionConfigBlock {
                             num_players: 2,
@@ -2408,7 +2406,7 @@ mod tests {
                     0xCD, 0xAB, 0x00, 0x00, // conn_id
                     0x00, 0x00, 0x00, 0x00, // MessageBody::SyncRequest tag
                     0xE7, 0x03, 0x00, 0x00, // random_request
-                    0x01, // min_compat_version
+                    0x03, // min_compat_version
                     0x01, 0x00, 0x00, 0x00, // features
                     0x02, 0x00, // config.num_players
                     0x04, 0x00, // config.input_bytes_per_player
