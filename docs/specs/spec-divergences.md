@@ -53,8 +53,8 @@ runtime refinement link:
 | Component | Status | Model / proof artifacts | Production paths | Residual risks |
 | --------- | ------ | ----------------------- | ---------------- | -------------- |
 | `sync-handshake` | modeled | `SyncHandshakeV1.tla`, `SyncHandshakeV1Fair.tla`, `SyncHandshakeV1Mismatch.tla`, `SyncHandshakeV1Trace.tla`; 2 Kani; 2 Rust tests | `src/network/protocol/mod.rs`, `src/network/protocol/state.rs`, `src/network/protocol/handshake_trace.rs` | none |
-| `input-queue-freeze` | modeled | `InputQueue.tla`, `FreezeConvergence.tla`; 2 Kani; 1 Z3; 1 Rust test | `src/input_queue/mod.rs` | none |
-| `checksum-basis` | bounded | `ChecksumExchange.tla`, `ChecksumBasis.tla`; 5 Kani; 2 Z3; 4 Rust tests | `src/sessions/checksum_basis.rs`, `src/sessions/p2p_session.rs`, `src/network/messages.rs` | none |
+| `input-queue-freeze` | modeled | `InputQueue.tla`, `FreezeConvergence.tla`; 2 Kani; 1 Rust test | `src/input_queue/mod.rs` | none |
+| `checksum-basis` | bounded | `ChecksumExchange.tla`, `ChecksumBasis.tla`; 5 Kani; 1 Z3; 4 Rust tests | `src/sessions/checksum_basis.rs`, `src/sessions/p2p_session.rs`, `src/network/messages.rs` | none |
 | `checksum-latch` | bounded | `ChecksumExchange.tla`, `ChecksumBasis.tla`; 3 Rust tests | `src/sessions/p2p_session.rs` | none |
 | `provisional-ready` | bounded | `CoordinatedReadyDigest.tla`; 3 Kani; 15 Rust tests | `src/sessions/ready_transcripts.rs`, `src/sessions/p2p_session/coordinated_drop.rs`, `src/sessions/p2p_session.rs` | ready-transcript-map (2027-02-01) |
 | `terminal-epoch` | bounded | 5 Kani; 10 Rust tests | `src/sessions/terminal_epoch.rs`, `src/sessions/p2p_session/coordinated_drop.rs`, `src/sessions/p2p_session.rs` | terminal-epoch-key-ord (2027-02-01) |
