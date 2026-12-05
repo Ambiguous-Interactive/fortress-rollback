@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796422890625,
+  "lastUpdate": 1796432094609,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "2503ddd4352b87d385b07d640cef4b02defdfc41",
-          "message": "fix: make coordinated-drop terminal replay unbounded-safe (#519)\n\n## Description\n\nCloses #516. The bounded per-target exact-identity history from #514\ncould evict\nan aborted or superseded coordinated-drop operation. A delayed `Prepare`\nfor\nthat operation then reopened `Inventory`, peers that still remembered it\nas\nclosed did not answer, the two-second deadline fired, and the whole\nhealthy\nsession entered the fail-closed disconnect state. A delayed abort could\nalso\nend an admitted attempt from any peer, giving one faulty endpoint a\nsession-kill\nprimitive.\n\nProtocol v5 gives terminal history a protocol-level, monotone\nterminal-attempt\nepoch:\n\n- `DropOperationId` carries `terminal_epoch`; `DropAbort` carries the\nsender's\n  next acceptable epoch.\n- The authority (deterministic coordinator, or the acting fallback after\nthe\ngrace) admits only its next epoch. A stale or future proposal is\njournaled\nand answered with `Superseded` carrying the next epoch, so the requester\n  advances and retries instead of reopening a terminal operation.\n- Participants follow the authority: they consume the epoch on\nadmission,\nadvance it from an authoritative abort or commit, and discard any\nauthority\nprepare below their next epoch even after every bounded exact history\nhas\n  evicted the operation.\n- Epochs are scoped to `(coordinator, coordinator_generation)` and keyed\nby the\ncanonical target handle set. A new coordinator generation or a\ncoordinator\nchange starts a fresh space; a reactivated target carries the epoch\nforward.\n- Prepares now validate the coordinator generation against the current\n  connected era, closing the rejoin-generation replay path.\n- Only the authority can terminate an admitted attempt. A non-authority\n  participant's abort is a discarded artifact instead of a session-wide\nfail-close, and a peer proposal cannot replace an attempt that already\nleft\n  inventory. Neither change weakens the strict-majority quorum.\n\nThe exact-identity watermark remains as a secondary fast-path guard and\nnow\nincludes the epoch so a fresh retry is never mistaken for a stale\nproposal's\nidentity.\n\n### CAP posture\n\nThe epoch is admission state, not agreed state: it only rejects stale\nprepares\nand never admits an operation that the participant-set,\ntarget-generation, or\ncoordinator-generation rules would reject. Commits still require the\nstrict-majority ready quorum, so `AtMostOneCommittedCut` and the\nexisting TLA\nmodels are unchanged (argument recorded in `docs/specs/formal-spec.md`).\nA\nsplit-view heal where the acting fallback advanced an epoch beyond the\nreal\ncoordinator's view still fails closed, which is the intended CP choice.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [x] 💥 Breaking change (fix or feature that would cause existing\n  functionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\nThe wire version bump is breaking for mixed-version sessions: v5 rejects\nv4\nheaders at the handshake, as v4 did to v3.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective\n- [x] `cargo fmt && cargo clippy --workspace --all-targets --features\n  tokio,json,hot-join -- -D warnings` is clean\n- [x] `cargo nextest run` passes\n\n### If Applicable\n\n- [x] Documentation updated (`CHANGELOG.md`,\n`docs/specs/api-contracts.md`,\n  `docs/specs/formal-spec.md`, wiki mirrors, design-decision log)\n- [x] `CHANGELOG.md` entry for the user-facing wire/behavior change\n- [x] No new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `evicted_terminal_prepare_is_rejected_by_the_terminal_epoch`\n(authority\nevicts both bounded histories, stale replay stays a peer artifact, retry\n  consumes the next epoch)\n- `stale_terminal_epoch_prepare_is_rejected_at_a_participant`\n- `new_coordinator_generation_starts_a_fresh_epoch_space`\n- `reactivated_target_generation_carries_the_terminal_epoch_forward`\n- `record_epoch_is_monotone_for_one_authority`\n- `participant_accepts_an_authority_epoch_ahead_of_its_view`\n- `authority_rejects_a_future_epoch_without_consuming_it`\n- `non_authority_abort_cannot_terminate_a_live_attempt`\n- `non_authority_abort_after_the_fallback_grace_remains_rejected`\n- `fallback_abort_requires_silence_and_the_full_grace` (3-row table)\n- `peer_prepare_cannot_fail_close_a_mid_backfill_attempt`\n-\n`authority_prepare_with_a_newer_epoch_still_yields_a_mid_backfill_attempt`\n- `stale_coordinator_generation_prepare_cannot_reopen_an_attempt`\n- `abort_before_prepare_fences_a_delayed_replay`\n- `epoch_table_reclaims_stale_target_sets_before_refusing`\n- `rejected_proposal_abort_does_not_walk_the_requester_epoch`\n- `fallback_abort_without_a_local_attempt_fences_the_replay`\n- `fallback_abort_without_a_local_attempt_requires_coordinator_silence`\n- `fallback_abort_without_a_local_attempt_requires_a_known_heard_time`\n- `stale_coordinator_generation_abort_cannot_reset_a_newer_epoch`\n- `abort_fence_at_the_epoch_ceiling_fences_the_replay`\n-\n`newer_epoch_for_the_same_handles_at_a_new_generation_yields_mid_backfill`\n- `two_participant_fallback_abort_is_not_authoritative`\n-\n`authority_prepare_for_a_different_target_set_does_not_force_a_mid_backfill_yield`\n-\n`empty_target_abort_for_a_different_operation_does_not_touch_the_active_epoch`\n- `promoted_fallback_consumes_the_operation_epoch`\n- `wire_golden_v5` active suite; v4 is a released rejection suite; the\n  cross-platform replay-fixture wire digest is refreshed.\n\n**Manual testing performed:**\n\n| Check | Result |\n| --- | --- |\n| Epoch checks disabled (red) | 3/3 epoch tests fail; aborts\nsource-scoping and generation fence each fail their guard |\n| Epoch checks enabled (green) | 3/3 epoch tests pass |\n| Full workspace nextest (`tokio,json,hot-join,violation-census`) |\n**3,716 passed, 77 skipped, 0 failed** |\n| `cargo clippy --workspace --all-targets --features tokio,json,hot-join\n-- -D warnings` | clean |\n| `cargo test --doc` | 169 passed, 55 ignored |\n| `cargo doc --no-deps --workspace` | clean |\n| `python3 scripts/ci/agent-preflight.py --full --auto-fix` | all checks\npass, including the new private/feature-gated rustdoc pass now wired for\nRust source changes |\n| `public_api_census.py --check` | 2,769 symbols match |\n| `check-links.py`, `check-doc-claims.sh`, `markdownlint` | clean |\n| Cross-target `cargo check` (wasm32-unknown-unknown, wasm32-wasip1,\nwasm32-unknown-emscripten, aarch64-linux, i686-linux) | pass |\n| aarch64 QEMU epoch tests | 3/3 pass |\n| aarch64 QEMU `wire_golden_v5` | 1/1 pass |\n| i686 native epoch tests + `wire_codec_digest_is_pinned` | 3/3 and 1/1\npass |\n| Browser/Emscripten probe builds | pass (browser runtime lane remains\nCI evidence; no local Chrome) |\n| `fortress-replay-fixture` | 6 passed |\n| `staggered_two_drops_opposite_order_survivors_converge_no_desync` | 1\npassed (regression fixed by trusting the sender epoch verbatim) |\n| Targeted epoch/abort mutation run | 67 mutants: 51 caught, 12\nunviable, 4 initially missed. Three were killed with dedicated\ntests/deduplication; the focused re-run (20 mutants) has 16 caught, 3\nunviable, and one equivalent survivor (`targets.len() > num_players` ->\n`>=`; a valid remote-only target set has at most `num_players - 1`\nhandles). |\n\n## Risks and rollback\n\n- The wire bump means a mixed v4/v5 session fails at the handshake;\nupgrade all\npeers together. Roll back by reverting this PR (the v4 golden remains in\nthe\n  tree as a rejection suite, so a revert needs no fixture regeneration).\n- A participant that missed every prepare/abort copy for an operation\ncan still\naccept a delayed authority prepare when its own next epoch is lower; it\nthen\ntimes out and fails closed unless the authority answers its report. The\ndemonstrated authority-side replay is closed; this partition/reorder\ncorner\n  stays fail-closed by design.\n- The bounded epoch map is capped at `2 * num_players`; overflow refuses\nthe\n  operation instead of evicting a live epoch.\n\n## Related Issues\n\n- Closes #516\n- Follow-up to #514 / #512.",
-          "timestamp": "2026-11-21T22:47:46Z",
-          "tree_id": "9e2d128e6dc2659288d10bf4e0282c399fb7fd88",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/2503ddd4352b87d385b07d640cef4b02defdfc41"
-        },
-        "date": 1795302019196,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 40050,
-            "range": "± 206",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 25419,
-            "range": "± 686",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1245,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2764,
-            "range": "± 171",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5062,
             "range": "± 157",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "1b2f275a052f52ebb186f42b512ebf83feecbad3",
+          "message": "test(alloc): contract the periodic quality-report allocation path (#674) (#810)\n\n## Description\n\nFixes #674.\n\n#666 froze the protocol clock in the per-frame allocation fixtures so\nwall-clock-gated\ntraffic could not land inside a measured region. That fixed the\nmerge-queue flake but\nremoved the **periodic** path from the allocation contract entirely: one\nprocessed\nquality report was observed to add a ~960-byte step for N=2, and nothing\npinned it.\n\nThis adds an additive fixture that puts the periodic path back under\ncontract without\nre-loosening the frozen-clock fixtures.\n`warmed_hot_paths_obey_allocation_contracts` is\nuntouched and keeps `frozen_protocol_config`.\n\nThe fixture lives in its own test binary,\n`tests/periodic_allocation_contract.rs`.\n`stats_alloc` measures the process-wide allocator, and under plain\n`cargo test` libtest\nruns same-binary tests on parallel threads and allocates from its own\nharness; a second\ntest in `tests/allocation_contract.rs` failed 1 of 3 `cargo test` runs\neven with a\ntest-level mutex, so one test per binary is required.\n\n- `AdvancedClock`: starts frozen, is advanced explicitly, and counts\nreads (the #676\ninjection witness). One instance per session, so only the peer is ever\ndue.\n- `advanced_clock_session_pair()`: two-player `SwitchableSocket` pair,\nhandshake to\n  `Running`, two warm-up frames, `pending_output_len == 0` asserted.\n- `measure_one_quality_report_exchange()`: polls the peer **outside**\nthe measured region\nand measures only the receiving session's poll. Returns `sends_delta` as\nthe\nnon-vacuity witness — no report processed means no reply, so the test\nfails instead of\n  measuring an empty region.\n-\n`periodic_quality_report_allocations_are_bounded_and_do_not_accumulate`:\ndiscards one\nexchange for first-use scratch (the #527 shape), measures two more,\nasserts non-growth,\napplies `assert_allocation_ceiling(.., 1, 1024)`, and then queues\n**three** due reports\ninto one poll and applies the same ceiling so cost cannot grow with the\nreport count.\n\nMeasured shape on this tree for N=2: `allocations: 1, bytes_allocated:\n960` on every\nmeasured cycle.\n\nTest-only change. No production behavior, wire format, allocation, or\nAPI change.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (change that would cause existing functionality\nto change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (change that neither fixes a bug nor adds a feature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n`python3 scripts/verification/model-impact.py affected --base\norigin/main` →\n`No mapped verification impact (base origin/main).`\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production Rust\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass (`cargo tfull`:\n3,844 passed, 78 skipped)\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (the fixture doc\ncomments record the\nstaging, the clock contract, and why the peer poll is outside the\nmeasured region)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(N/A: test-only;\n  excluded by the changelog policy)\n- [ ] I have updated relevant examples in the `examples/` directory\n(N/A)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Red evidence (oracle liveness, final tree):**\n\nInserting one allocation inside the measured region:\n\n```text\n$ # mutation: black_box(Vec::<u8>::with_capacity(4_096)) inside measure(..)\n$ cargo nextest run --test periodic_allocation_contract\ncycle 0 quality report used 2 allocation operations (ceiling 1):\n  Stats { allocations: 2, deallocations: 1, reallocations: 0,\n          bytes_allocated: 5056, bytes_deallocated: 960, bytes_reallocated: 0 }\ntest result: FAILED. 0 passed; 1 failed\n```\n\nReverted; the source no longer contains the mutation and the test is\ngreen.\nLog: `/tmp/opencode/674-red-live.log` (session-local).\n\n**Negative result (recorded in the issue):**\n\nThe issue's acceptance asks the fixture to fail if the processing\nbecomes \"proportional to\na retransmission count\". Two attempts to reach that state showed it is\nnot reachable by\nadding reports:\n\n```text\n# advance the clock twice, poll the peer twice, then measure the receiver\nmeasured = [(0, Stats { allocations: 1, bytes_allocated: 960, ... }),\n            (1, Stats { allocations: 1, bytes_allocated: 960, ... })]\n\n# three reports queued into the same measured poll: identical\nmeasured = [(0, Stats { allocations: 1, bytes_allocated: 960, ... }),\n            (1, Stats { allocations: 1, bytes_allocated: 960, ... })]\n```\n\nThe 960 bytes is a single fixed reply/send-queue reservation, not\nper-report work, so the\nperiodic path is already count-insensitive. The fixture pins the\nproperties that exist:\na bounded per-exchange cost and no growth across cycles. This is\nrecorded as a negative\nresult rather than claimed as a proportional-count guard.\n\n**Green evidence:**\n\n```text\n$ cargo nextest run --test allocation_contract --test periodic_allocation_contract\nPASS periodic_quality_report_allocations_are_bounded_and_do_not_accumulate [0.009s]\nPASS warmed_hot_paths_obey_allocation_contracts [0.426s]\nSummary [0.427s] 2 tests run: 2 passed\n\n$ cargo nextest run --test periodic_allocation_contract   # final head 55f2ed05\nPASS periodic_quality_report_allocations_are_bounded_and_do_not_accumulate [0.007s]\nSummary [0.008s] 1 test run: 1 passed\n\n$ cargo test --test periodic_allocation_contract   # plain libtest, repeated\ntest result: ok. 1 passed   (5 of 5 consecutive runs)\n\n$ cargo fmt --all -- --check                       -> exit 0\n$ cargo clippy --workspace --all-targets --features tokio,json -- -D warnings\n                                                   -> exit 0\n$ cargo tfull                                      -> 3,844 passed, 78 skipped\n$ cargo test --doc                                 -> 160 passed\n$ RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features \\\n    hot-join,tokio,json,sync-send --document-private-items\n                                                   -> exit 0\n$ python3 scripts/ci/agent-preflight.py --full --auto-fix\nAll agent preflight checks passed.\n\n$ python3 scripts/verification/model-impact.py affected --base origin/main\nNo mapped verification impact (base origin/main).\n```\n\nTest count delta: +1 (3,843 → 3,844 in the full tier).\n\n**Tests added/modified:**\n\n- `tests/periodic_allocation_contract.rs`: new single-test binary with\nthe harness,\n`AdvancedClock`, `advanced_clock_session_pair`,\n`measure_one_quality_report_exchange`,\nand\n`periodic_quality_report_allocations_are_bounded_and_do_not_accumulate`.\n409 lines.\n  `tests/allocation_contract.rs` is unchanged.\n- `PLAN.md`: removed the finished `#674` claim in `9a857648` (plan\nhygiene).\n\n**Manual testing performed:**\n\n- Instrumented the fixture once to read the exact shape\n(`allocations: 1, bytes_allocated: 960` for warm-up and both measured\ncycles), then\n  removed the instrumentation.\n- Confirmed the `sends_delta > 0` witness fires on every cycle (a report\nis processed) and\n  the `AdvancedClock` read counter is non-zero at the end.\n- Confirmed `warmed_hot_paths_obey_allocation_contracts` still passes\nwith its frozen clock\n  and was not modified.\n\n## Risks and rollback\n\n- **Risk:** the exact `allocations == 1` bound couples the fixture to\nthe reply-buffer\nreservation. A future split of that reservation fails the test —\nintended, but it is an\nimplementation-detail coupling. The byte bound carries 64 bytes of\nheadroom.\n- **Risk:** `AdvancedClock` and the socket harness are duplicated from\n`tests/allocation_contract.rs`; extracting them would need a shared\nmodule that both\nsingle-test binaries link, which changes the existing binary. Noted as\nthe promotion\n  trigger if a third allocation fixture appears.\n- **Known gap:** the keepalive row #674 also names is not covered here\n(keepalives are\nsuppressed for the report witness). Filed as #811 with the constraint\nand acceptance.\n- **Rollback:** `git revert <merge-sha>` — test-only, no wire, state, or\nAPI impact.\n\n## Related Issues\n\nFixes #674 (quality-report row; the keepalive row is #811). Relates to\n#666, #527, #676.\nFinal head `55f2ed05` removes the completed plan claim so the merged\ntree has no stale\n`In progress` entry, and requires the batched poll to answer every\nqueued report.\n\nSecond item of session `ses_dbd08e69dffeEw7GJEKaQvg8iz` under the two-PR\nexception: #808\nmerged at 2026-12-04T22:14:31Z (`e7835727`) with 141 minutes remaining.\nClaim:\n\nhttps://github.com/Ambiguous-Interactive/fortress-rollback/issues/674#issuecomment-7425817050",
+          "timestamp": "2026-12-05T00:41:05Z",
+          "tree_id": "3623b49f84f16982637e9f6b6bc62d8bbf074652",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/1b2f275a052f52ebb186f42b512ebf83feecbad3"
+        },
+        "date": 1796432092946,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 60680,
+            "range": "± 514",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 32689,
+            "range": "± 536",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1686,
+            "range": "± 112",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1555,
+            "range": "± 93",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2998,
+            "range": "± 183",
             "unit": "ns/iter"
           }
         ]
