@@ -23864,6 +23864,7 @@ mod tests {
         // Start the rotating slice mid-journal so the census observes the
         // cursor normalization, not only the zero-cursor prefix.
         session.coordinated_drop.journal_cursor = 2;
+        pin_active_drop_attempt_start(&mut session);
 
         let before_reports = sent_message_count(&session, crate::metrics::MessageKind::DropReport);
         let before_backfills =
@@ -24140,6 +24141,7 @@ mod tests {
         });
 
         // E=4 is still reachable, so a bare Ready quorum must not commit yet.
+        pin_active_drop_attempt_start(&mut session);
         session.drive_coordinated_drop();
         assert_eq!(
             session.coordinated_drop.active.as_ref().map(|a| a.phase),
@@ -24155,6 +24157,7 @@ mod tests {
             .get_mut(&test_addr(9404))
             .expect("E endpoint")
             .disconnect_remote();
+        pin_active_drop_attempt_start(&mut session);
         session.drive_coordinated_drop();
         assert_eq!(
             session.coordinated_drop.active.as_ref().map(|a| a.phase),
@@ -30535,6 +30538,18 @@ mod tests {
         commit
     }
 
+    /// Pins the active attempt's operation clock immediately before a test
+    /// drives it. `drive_coordinated_drop` fails closed with `Timeout` after
+    /// two seconds of wall-clock time, so a loaded runner must not be able to
+    /// turn a fixture into a timeout between construction and the drive call
+    /// (issue #781).
+    fn pin_active_drop_attempt_start(session: &mut P2PSession<TestConfig>) {
+        let now = session.coordinated_drop_now();
+        if let Some(active) = session.coordinated_drop.active.as_mut() {
+            active.started_at = now;
+        }
+    }
+
     #[test]
     fn hold_guards_are_strict_about_the_admitted_boundary() {
         let mut session = five_player_majority_session(PlayerHandle::new(1));
@@ -30579,6 +30594,7 @@ mod tests {
         let _commit =
             ready_commit_attempt_for_relay_tests(&mut session, Frame::new(0), Frame::new(1), 0);
         let abort_sends_before = drop_abort_sends(&session);
+        pin_active_drop_attempt_start(&mut session);
 
         session.drive_coordinated_drop();
 
@@ -30594,18 +30610,46 @@ mod tests {
 
     #[test]
     fn non_hold_commit_failure_relays_an_authoritative_abort() {
-        let mut session = five_player_majority_session(PlayerHandle::new(1));
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut session = n_player_majority_session_with_socket(
+            PlayerHandle::new(1),
+            5,
+            RecordingSocket {
+                sent: Arc::clone(&sent),
+            },
+        );
         // Local generation 0 accepts target generations 0 and 1; 2 forces the
         // commit to fail for the generation rather than the admitted hold.
-        let _commit =
+        let commit =
             ready_commit_attempt_for_relay_tests(&mut session, Frame::new(1), Frame::new(1), 2);
         let abort_sends_before = drop_abort_sends(&session);
+        flush_session_sends(&mut session);
+        sent.lock().expect("recording socket lock").clear();
+        pin_active_drop_attempt_start(&mut session);
 
         session.drive_coordinated_drop();
+        flush_session_sends(&mut session);
 
         assert!(
             drop_abort_sends(&session) > abort_sends_before,
             "a non-hold commit failure must relay an authoritative abort"
+        );
+        let captured = sent.lock().expect("recording socket lock");
+        assert!(
+            captured.iter().any(|message| matches!(
+                &message.body,
+                MessageBody::DropAbort(abort)
+                    if abort.operation == commit.operation
+                        && abort.reason == DropAbortReason::GenerationChanged
+            )),
+            "a non-hold commit failure must relay GenerationChanged for the pending operation"
+        );
+        assert!(
+            !captured.iter().any(|message| matches!(
+                &message.body,
+                MessageBody::DropAbort(abort) if abort.reason == DropAbortReason::Timeout
+            )),
+            "the relayed abort must not come from the bounded operation timeout"
         );
         assert_eq!(session.current_state(), SessionState::Synchronizing);
         assert!(session.coordinated_drop.active.is_none());
