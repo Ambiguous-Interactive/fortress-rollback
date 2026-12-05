@@ -164,25 +164,63 @@ fn single_pass_encode_capacity(input_len: usize) -> usize {
         .saturating_add(16)
 }
 
+/// Charges one cursor advance against the debug/paranoid scan budget.
+///
+/// Returns `false` once the scan has examined more bytes than the input
+/// contains, which means an advance did not move (or moved too far) and is
+/// only reachable in a mutated source tree. The caller stops the scan so the
+/// exact-output tests fail instead of the mutation lane timing out (#787).
+#[cfg(any(debug_assertions, feature = "paranoid"))]
+fn charge_scan_advance(scanned: &mut usize, input_len: usize) -> bool {
+    *scanned = scanned.saturating_add(1);
+    if *scanned > input_len {
+        report_violation!(
+            ViolationSeverity::Critical,
+            ViolationKind::InternalError,
+            "RLE encode scan exceeded the input length"
+        );
+        return false;
+    }
+    true
+}
+
 /// Writes the RLE encoding of `slice` into `enc`.
 fn write_encoded(slice: &[u8], enc: &mut Vec<u8>) {
     // Walk the input one run at a time. The scan is deliberately cursor-based:
     // the #727 `enumerate().peekable()` episode scan made long runs ~2x slower
-    // (#756). Termination comes from the `while let` pattern, not from a cursor
-    // comparison: an inverted run predicate can only stop or extend a run to
-    // end-of-input, and `wrapping_add` keeps the advance a plain add that the
-    // mutation lane does not rewrite, so a mutant is caught by the exact-output
-    // tests instead of spinning until the mutation timeout (#727).
+    // (#756). In release, termination comes from the `while let` pattern, not
+    // from a cursor comparison: an inverted run predicate can only stop or
+    // extend a run to end-of-input, and `wrapping_add` keeps the advance a
+    // plain add that the current mutation lane does not rewrite.
+    //
+    // cargo-mutants 27.1 does not generate method-call mutants, so the advance
+    // sites are unmutated today. A future release that rewrites them (for
+    // example `wrapping_add` to a no-op or `wrapping_mul`) must not turn this
+    // into a mutation-lane timeout (#727, #787). The debug/paranoid progress
+    // budget below is incremented at every advance site and stops the scan
+    // once it has examined more bytes than the input contains. It is compiled
+    // out of ordinary release builds, so the #756 throughput does not pay for
+    // a guard that only matters when the source has been mutated.
     let mut cursor = 0_usize;
+    #[cfg(any(debug_assertions, feature = "paranoid"))]
+    let mut scanned = 0_usize;
     while let Some(&byte) = slice.get(cursor) {
         let start = cursor;
         cursor = cursor.wrapping_add(1);
+        #[cfg(any(debug_assertions, feature = "paranoid"))]
+        if !charge_scan_advance(&mut scanned, slice.len()) {
+            return;
+        }
         if byte == 0 || byte == 255 {
             while let Some(&next) = slice.get(cursor) {
                 if next != byte {
                     break;
                 }
                 cursor = cursor.wrapping_add(1);
+                #[cfg(any(debug_assertions, feature = "paranoid"))]
+                if !charge_scan_advance(&mut scanned, slice.len()) {
+                    return;
+                }
             }
             write_contiguous(enc, (cursor - start) as u64, byte);
         } else {
@@ -191,6 +229,10 @@ fn write_encoded(slice: &[u8], enc: &mut Vec<u8>) {
                     break;
                 }
                 cursor = cursor.wrapping_add(1);
+                #[cfg(any(debug_assertions, feature = "paranoid"))]
+                if !charge_scan_advance(&mut scanned, slice.len()) {
+                    return;
+                }
             }
             // `start < cursor <= slice.len()` by construction, so this range is
             // always valid; `unwrap_or_default()` is an unreachable safety net.
@@ -856,6 +898,25 @@ mod tests {
                 write_noncontiguous_slice(enc, slice.get(start..cursor).unwrap_or_default());
             }
         }
+    }
+
+    #[test]
+    #[cfg(any(debug_assertions, feature = "paranoid"))]
+    fn scan_advance_budget_allows_exactly_the_input_length() {
+        // #787: the debug/paranoid budget is the control that keeps a mutated
+        // advance from spinning the scan. Exactly input_len advances are valid
+        // (one per input byte); the next one stops the scan.
+        let mut scanned = 0_usize;
+        for _ in 0..3 {
+            assert!(
+                charge_scan_advance(&mut scanned, 3),
+                "every advance within the input length must be allowed"
+            );
+        }
+        assert!(
+            !charge_scan_advance(&mut scanned, 3),
+            "an advance past the input length must stop the scan"
+        );
     }
 
     #[test]
