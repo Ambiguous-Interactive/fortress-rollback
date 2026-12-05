@@ -104,6 +104,33 @@ def test_wiki_mirror_is_scanned(tmp_path: Path) -> None:
     assert "wiki/Architecture.md:1" in result.stdout + result.stderr
 
 
+def test_rust_doc_comment_is_scanned(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _write(
+        repo,
+        "src/current.rs",
+        "/// Stream framing must preserve the protocol-v2 bytes.\n",
+    )
+
+    result = _run(repo)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "src/current.rs:1" in result.stdout
+
+
+def test_released_wire_golden_is_excluded(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _write(
+        repo,
+        "src/network/wire_golden_v2.rs",
+        "//! Immutable protocol-v2 bytes.\n",
+    )
+
+    result = _run(repo)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_soft_wrapped_claim_is_detected(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     _write(
@@ -176,10 +203,11 @@ def test_matching_acceptance_claim_passes(tmp_path: Path) -> None:
         ("Authentication remains deferred in protocol v2.", 9),
         ("Agreement is not implemented by protocol v2.", 10),
         ("The v2 handshake compares the protocol floor.", 11),
-        ("Equivocation evidence is not part of v2.", 12),
+        ("Equivocation evidence is not part of v2", 12),
         ("Protocol-v2 connection ID filters packets.", 13),
         ("The equality covers conforming v2 sessions.", 14),
         ('VERSION["version: u8<br/>(exactly 1)"]', 15),
+        ("Framing must preserve the protocol-v2 bytes.", 16),
     ],
 )
 def test_every_current_claim_pattern_is_checked(

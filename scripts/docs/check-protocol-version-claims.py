@@ -6,7 +6,8 @@ Historical documents may describe older releases, but a current-tense claim such
 as "Each protocol-v2 sync request ..." must always name the active version. The
 patterns below intentionally match only those current-tense phrasings; the
 migration guide's historical wording ("protocol-v1 prefix") is not matched and
-stays valid.
+stays valid. Released wire/serialization fixtures are excluded because their
+module docs name the release they pin.
 """
 
 from __future__ import annotations
@@ -35,13 +36,23 @@ CLAIM_PATTERNS = (
     re.compile(r"\bdeferred in protocol v(?P<version>\d+)\b"),
     re.compile(r"\bimplemented by protocol v(?P<version>\d+)\b"),
     re.compile(r"\bThe v(?P<version>\d+) handshake compares\b"),
-    re.compile(r"\bnot part of v(?P<version>\d+)\.(?=\s|$)"),
+    re.compile(r"\bnot part of v(?P<version>\d+)\b"),
     re.compile(r"\b[Pp]rotocol-v(?P<version>\d+) connection ID\b"),
     re.compile(r"\bconforming v(?P<version>\d+) sessions\b"),
     re.compile(r"\bversion: u8<br/>\(exactly (?P<version>\d+)\)"),
+    re.compile(r"\bprotocol-v(?P<version>\d+) bytes\b"),
 )
 
-SCAN_GLOBS = ("docs/**/*.md", "wiki/**/*.md", "README.md")
+SCAN_GLOBS = ("docs/**/*.md", "wiki/**/*.md", "src/**/*.rs", "README.md")
+
+# Released wire and serialization fixtures are historical by definition; their
+# module docs name the release they pin and must not be rewritten.
+EXCLUDED_PATHS = {
+    "src/network/wire_golden_v1.rs",
+    "src/network/wire_golden_v2.rs",
+    "src/network/wire_golden_legacy_0_9.rs",
+    "src/serialization_golden_bincode_2_0_1.rs",
+}
 
 
 def repo_root_from_script() -> Path:
@@ -66,13 +77,16 @@ def read_protocol_version(repo_root: Path) -> int:
 
 
 def iter_doc_files(repo_root: Path) -> Iterable[Path]:
-    """Yield tracked documentation files in stable order."""
+    """Yield tracked documentation and source files in stable order."""
     seen: set[Path] = set()
     for pattern in SCAN_GLOBS:
         for path in sorted(repo_root.glob(pattern)):
-            if path.is_file() and path not in seen:
-                seen.add(path)
-                yield path
+            if not path.is_file() or path in seen:
+                continue
+            if path.relative_to(repo_root).as_posix() in EXCLUDED_PATHS:
+                continue
+            seen.add(path)
+            yield path
 
 
 def _join_paragraph(lines: list[str], start_line: int) -> tuple[str, list[int]]:
@@ -146,7 +160,8 @@ def check(repo_root: Path) -> int:
     """Validate every current-facing claim, returning a process exit code."""
     current_version = read_protocol_version(repo_root)
     violations = 0
-    for path in iter_doc_files(repo_root):
+    files = list(iter_doc_files(repo_root))
+    for path in files:
         try:
             text = path.read_text(encoding="utf-8")
         except OSError as error:
@@ -172,7 +187,7 @@ def check(repo_root: Path) -> int:
 
     print(
         f"OK: current-facing protocol claims name v{current_version} "
-        f"({len(list(iter_doc_files(repo_root)))} documentation file(s) checked)."
+        f"({len(files)} file(s) checked)."
     )
     return 0
 

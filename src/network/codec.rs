@@ -3389,7 +3389,7 @@ mod tests {
         }
 
         /// Stream framing is an envelope only: it must preserve the exact
-        /// protocol-v2 bytes for every body variant.
+        /// current protocol bytes for every body variant.
         #[cfg_attr(miri, ignore)] // arbitrary-message proptest takes ~8 minutes on Windows Miri
         #[test]
         fn encode_framed_wraps_exact_arbitrary_message_bytes(msg in arb_message()) {
