@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796509556926,
+  "lastUpdate": 1796510963329,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "de5feee8651a7366befe5b7683305a1670af7407",
-          "message": "fix: bound player-domain wire and replay counts (#545)\n\n## Description\n\nThe same malformed bytes currently decode differently on 32-bit and\n64-bit targets:\n\n- Hot-join `JoinRequest.player_handle`, `ReactivateSlot`/`Ack`,\n`JoinCommitted`/`Aborted` handles, and `StateSnapshot::num_players` read\na `u64` and convert to `usize` before any domain check. `u64::MAX` is\naccepted on 64-bit and rejected on 32-bit.\n- Replay header and metadata `num_players` have the same pattern.\n\nThe session domain is already `u16` (`SessionConfigBlock::num_players`,\nendpoint narrowing), so no valid handle, snapshot player count, or\nreplay player count exceeds `u16::MAX`. This reads the wire `u64` first,\nrejects values above the `u16` domain with a target-independent error,\nthen converts to `usize`.\n\nThe replay byte-bound and zero-sized-input tests are preserved with\nvalid-width counts: a `u16::MAX` frame is still larger than the\nremaining bytes, and multiple valid-width frames cross the cumulative\nzero-sized-input limit.\n\nNo wire format, protocol version, or valid input behavior changes.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no new production\n`unwrap`/`expect`/`panic!`/`todo!`)\n- [x] I have added tests that prove the fix is effective\n- [x] I have run `cargo fmt --all -- --check` and clippy with no\nwarnings\n- [x] I have run `cargo nextest run --workspace --features tokio,json\n--no-fail-fast` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (not applicable)\n- [x] I have added an entry to `CHANGELOG.md`\n- [ ] I have updated relevant examples in the `examples/` directory (not\napplicable)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n| Check | Result |\n| --- | --- |\n| Full workspace nextest (`--workspace --features tokio,json`) | **3,771\npassed, 77 skipped, 0 failed** |\n| `cargo test --target i686-unknown-linux-gnu --lib --features\ntokio,json,hot-join` | **2,351 passed** |\n| `cargo test --target i686 ... codec/replay bound tests` | pass |\n| `cargo fmt --all -- --check` | pass |\n| clippy (workspace, all targets, tokio/json/hot-join) | clean |\n| `scripts/ci/agent-preflight.py --full --auto-fix` | all checks pass |\n\nNew regressions use the same hard-coded `u64::MAX` bytes on both\ntargets:\n- all five hot-join handle variants reject with the `u16 player domain`\nmessage;\n- `StateSnapshot::num_players` rejects the same bytes;\n- replay `num_players` rejects the same bytes.\n\nExisting replay byte-bound and zero-sized-input protections still pass\nwith valid `u16`-width counts.\n\n## Risks and rollback\n\n- Rejects only values that could never belong to a constructible session\nor valid replay. Valid wire bytes and replays are unchanged.\n- Roll back by reverting this PR; malformed-input acceptance becomes\npointer-width dependent again.\n\n## Related Issues\n\n- Determinism/cross-platform audit follow-up. Issues filed for the CAP\nand retransmission findings: #542, #543, #544.",
-          "timestamp": "2026-11-23T04:50:10Z",
-          "tree_id": "0b397eb63193f1e9eb6991f4ceebcff49f906295",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/de5feee8651a7366befe5b7683305a1670af7407"
-        },
-        "date": 1795410157717,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 38133,
-            "range": "± 905",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 23669,
-            "range": "± 620",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1244,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2765,
-            "range": "± 161",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5563,
             "range": "± 419",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a9d6f91b23133f604588b740f2115e09a3bd9496",
+          "message": "refactor(sessions): move inline tests to a child module (#593) (#834)\n\n## Description\n\nThird bounded slice of #593 / #830.\n\nThe entire inline `#[cfg(test)] mod tests` body in\n`src/sessions/p2p_session.rs` (34,746 lines, 490 `#[test]` functions)\nmoved to\n`src/sessions/p2p_session/tests.rs`. The parent keeps the same\n`#[cfg(test)]`,\nlint allowances, and `mod tests;` declaration, so the test module path\nremains\n`sessions::p2p_session::tests` and every FQN is unchanged.\n\n`p2p_session.rs` is now production-only:\n\n| File | Before | After |\n| --- | ---: | ---: |\n| `src/sessions/p2p_session.rs` | 43,071 lines | 8,324 lines |\n| `src/sessions/p2p_session/tests.rs` | 0 | 34,574 lines after `cargo\nfmt` |\n\nBefore formatting, the extracted inner body was byte-identical to the\noriginal\ninner module body. `cargo fmt` de-indented it and reflowed some match\narms and\ntrailing commas; no test logic changed. No test was deleted, skipped, or\nweakened.\n\nThe moved mapped tests register as `verification update: present` for\nthe five\naffected verification components; no manifest edit was needed. Remaining\n#593\nslices are tracked in #830.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (moving tests only; no behavior change)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [ ] `none` — no mapped production path or symbol changed\n- [x] `updated: moved mapped tests` — `model-impact.py affected --base\norigin/main`\n  reports `verification update: present` for `provisional-ready`,\n  `terminal-epoch`, `coordinated-barrier`, `coordinator-failover`, and\n  `participant-split-view`\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production code\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (all existing tests moved unchanged)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (internal\ntest-location move)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(none)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Characterization evidence:**\n\n- Extracted inner body before `cargo fmt`: byte-identical to the\noriginal\n  34,746-line inner module body.\n- `#[test]` count: 490 before, 490 after.\n- Test list still resolves under `sessions::p2p_session::tests`; no FQN\nchanged.\n- `cargo tf` → 3,040 passed / 515 skipped, identical to baseline.\n- `cargo nextest run --workspace --features hot-join,tokio,json` → 3,855\n  passed / 78 skipped, identical to baseline.\n- `python3 scripts/api/public_api_census.py --check` → 2,940 symbols,\n  unchanged.\n- `python3 scripts/verification/model-impact.py affected --base\norigin/main` →\n  five components, all `verification update: present`.\n\n**Validation on the final head:**\n\n- `cargo fmt --all -- --check` → clean.\n- `cargo test --doc --features hot-join,tokio,json` → 169 passed, 56\nignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` → pass.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` → all checks\npassed.\n\n## Goal\n\nMake `p2p_session.rs` production-only by moving its entire inline test\nsuite\ninto a child test module, without changing any test or behavior, as the\nnext\nbounded slice of #593.\n\n## Evidence\n\n- File-size table and byte-identical pre-format body above.\n- Identical fast/full test counts and unchanged public API.\n- Model-impact present for every affected component.\n\n## Risks\n\n- The diff is large but mechanical: a whole test module moves one\nnesting level\nout. Review with whitespace/reflow noise in mind; the test count and\nFQNs are\n  unchanged.\n- Moving tests does not shrink the published crate payload; production\n  modularization/comment work remains in #830.\n- No production behavior or wire change.\n\n## Rollback\n\nRevert the single move commit; the inline test module returns to\n`p2p_session.rs`. No state, wire, or public API migration is involved.\n\n## Related Issues\n\nRelates to #593. Follow-up modularization slices: #830.\n\n---\n\nSession: `ses_db85f0b8affeRG6sX4dDUMhVMj`",
+          "timestamp": "2026-12-05T22:35:15Z",
+          "tree_id": "32f9fd7fb3acb1d9a4ab5feb73471827a53f2652",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/a9d6f91b23133f604588b740f2115e09a3bd9496"
+        },
+        "date": 1796510962134,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 60628,
+            "range": "± 612",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 32698,
+            "range": "± 528",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1837,
+            "range": "± 112",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1556,
+            "range": "± 117",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2858,
+            "range": "± 181",
             "unit": "ns/iter"
           }
         ]
