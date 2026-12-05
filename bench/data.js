@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796506813938,
+  "lastUpdate": 1796508193781,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "41ff256cd7ceab2014944a2296b82c77251a7033",
-          "message": "fix: tag checksum reports with rewrite floors (#538)\n\n## Description\n\nCloses #533, the remaining out-of-diff review follow-up from #462.\n\nA confirmed-history rewrite clears local checksum entries, the peer\nlatch, and queued reports at/above the rewritten floor. A checksum\nreport carries only `(frame, checksum)`, though, so a delayed report\nsent **before** the rewrite could still arrive afterwards and relatch a\nfalse `DesyncDetected` against the recomputed basis. The earlier\nvalue-equality heuristic was correctly removed: it could hide a real\nmismatch.\n\nThis adds bounded basis metadata:\n\n- `ChecksumReport` carries a 64-bit additive multiset token of the\nsender's applied rewrite floors (`0` means no rewrite).\n- Each local checksum-history entry stores the same token. A comparison\nruns only when the local entry's token equals the report's token.\n- Pre-rewrite reports are consumed as incomparable (no latch, no event,\nno comparison metric). A same-token mismatch still latches and emits\n`DesyncDetected`.\n- Addition is commutative, so reordered convergence rewrites share one\ntoken. Every applied rewrite, including a later **higher-floor** rewrite\nor a repeated floor, adds a term and changes the token for exactly the\nframes it invalidates. Retained entries below the new floor keep their\nprevious token.\n- The hot-join `StateSnapshot` carries the token for its snapshot frame\nso a fresh joiner adopts the same basis. Without this, a rejoin after a\npre-join rewrite left the joiner's `0` reports permanently incomparable\nwith the host's recomputed entries; the rejoin checksum gates caught\nthat regression.\n- The distinct-floor history is hard-capped at 64. Older terms fold into\nthe cumulative base without changing any token at or above the fold\nfloor, and a frame below the fold is reported as incomparable rather\nthan guessed.\n- Wire protocol bumped to `6`. Protocol-v5 goldens are frozen as a\nrejection suite; the v6 suite pins the new checksum-report and snapshot\nbytes. Codec digests, migration notes, formal spec, design-decision log,\nand CHANGELOG are updated.\n\nMismatches below the rewrite floor remain latched, and the #531\nlatch/pending clearing and F11 stale-checksum coverage are unchanged.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [x] 💥 Breaking change (wire protocol v6; all peers must upgrade\ntogether)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no new production\n`unwrap`/`expect`/`panic!`/`todo!`)\n- [x] I have added tests that prove the fix is effective (red-before\nevidence below)\n- [x] I have run `cargo fmt --all -- --check` and clippy with no\nwarnings\n- [x] I have run `cargo nextest run --workspace --features tokio,json\n--no-fail-fast` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (migration, formal\nspec, wiki mirror)\n- [x] I have added an entry to `CHANGELOG.md`\n- [ ] I have updated relevant examples in the `examples/` directory (not\napplicable)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Red evidence before the fix** (basis-token comparison bypassed):\n\n```text\ndelayed_report_across_a_later_higher_floor_rewrite_does_not_relatch:\npanicked at ...: a report from between the two rewrites must not relatch\ntest result: FAILED. 0 passed; 1 failed\n```\n\n**Regressions added:**\n\n- `delayed_pre_rewrite_checksum_report_does_not_relatch_after_a_rewrite`\n— a report carrying the pre-rewrite (`0`) token is consumed without\nlatching or emitting `DesyncDetected`; a later same-token match restores\n`InSync`.\n- `delayed_report_across_a_later_higher_floor_rewrite_does_not_relatch`\n— a report sent between two rewrites is ignored after the second,\nhigher-floor rewrite; a current-token mismatch still latches.\n- `current_generation_checksum_mismatch_still_latches` — a same-token\nmismatch still latches and emits `DesyncDetected`.\n- `checksum_basis_token_tracks_the_rewrite_multiset` — frames below a\nfloor keep `0`, every applied rewrite changes the token for frames it\ninvalidates, reordered convergence rewrites share one token, and a\nrepeated floor is a distinct basis change.\n- `checksum_rewrite_history_is_bounded_without_changing_current_tokens`\n— 71 distinct floors stay at the 64-entry cap, folded and post-fold\ntokens are exact, and pre-fold frames are incomparable.\n- Codec tests: arbitrary tokens round-trip on checksum reports and\nsnapshots; v6 goldens pin exact bytes.\n- Existing hot-join rejoin checksum gates\n(`graceful_dropped_slot_is_rejoinable_end_to_end`,\n`dropped_slot_can_be_rejoined_repeatedly`) exercise snapshot-token\nadoption end to end.\n\n| Check | Result |\n| --- | --- |\n| Full workspace nextest (`--workspace --features tokio,json`) | **3,757\npassed, 77 skipped, 0 failed** |\n| `cargo test --lib --features tokio,json,hot-join` | **2,339 passed** |\n| `cargo fmt --all -- --check` | pass |\n| `cargo clippy --workspace --all-targets --features tokio,json,hot-join\n-- -D warnings` | clean |\n| `cargo check --workspace --all-targets --no-default-features` | clean\n|\n| `cargo check --workspace --all-targets --no-default-features\n--features tokio,json` | clean |\n| Browser `wasm32-unknown-unknown` check | clean |\n| Godot `wasm32-unknown-emscripten` check | clean |\n| wasip1 replay-probe build | clean |\n| `fortress-replay-fixture` tests | **7 passed** |\n| `scripts/ci/agent-preflight.py --full --auto-fix` | all checks pass |\n| `scripts/hooks/check-wire-golden-immutable.py --local` | pass |\n\n## Risks and rollback\n\n- Unequal basis tokens suppress comparison instead of risking a false\ndesync. If peers diverge in their rewrite histories, desync detection\nfor those frames pauses until their tokens converge; a genuine\nsame-token mismatch still latches.\n- A delayed report is consumed, not retried. The peer's next same-token\nreport is the comparable one.\n- The 64-bit additive summary can theoretically collide for different\nrewrite multisets. A collision only makes two bases look comparable; it\ndoes not suppress a genuine same-basis mismatch.\n- Wire protocol v6 rejects v5 and older headers at the handshake. All\nparticipants must upgrade together; the migration guide and CHANGELOG\ndocument this.\n- Roll back by reverting this PR. That restores the #531 behavior, where\na delayed pre-rewrite report can relatch.\n\n## Related Issues\n\n- Closes #533\n- Follow-up to #462 and #531.\n- Preserves the #531 / #532 latch-clearing behavior and F11\nstale-checksum coverage.",
-          "timestamp": "2026-11-22T23:44:18Z",
-          "tree_id": "968750622aa2078fe3681c16ea1a8a1f3e6313b3",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/41ff256cd7ceab2014944a2296b82c77251a7033"
-        },
-        "date": 1795391809922,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 41717,
-            "range": "± 590",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 25347,
-            "range": "± 199",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 736,
-            "range": "± 95",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 981,
-            "range": "± 11",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 7703,
-            "range": "± 115",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3010,
             "range": "± 185",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "fd3b3c63601dd569742cf8583b12e2091c5dbe6b",
+          "message": "refactor(sessions): extract hot-join orchestration into a child module (#593) (#832)\n\n## Description\n\nSecond bounded slice of #593 / #830.\n\nThe contiguous `#[cfg(feature = \"hot-join\")]` hot-join and N-peer method\nblock\nin `src/sessions/p2p_session.rs` (from `poll_hot_join` through\n`apply_buffered_npeer_snapshot`, 4,171 lines) now lives in\n`src/sessions/p2p_session/hot_join.rs`. The child module is gated on the\n`hot-join` feature, matching the moved methods and their parent callers.\n\nOnly two kinds of edit were needed inside the moved text:\n\n- 37 private methods became `pub(super)` so the parent module and its\ntest\n  module can still call them (this does not change the public API);\n- rustfmt wrapped two signatures that were already over the line width.\n\nA normalization check compared the original 4,171-line block with the\nmoved\nblock after removing the `pub(super)` prefixes and rustfmt wrapping: the\ntext\nis identical. File sizes:\n\n| File | Before | After |\n| --- | ---: | ---: |\n| `src/sessions/p2p_session.rs` | 47,237 lines | 43,071 lines |\n| `src/sessions/p2p_session/hot_join.rs` | 0 | 4,193 lines |\n\nThe compile-time mapped-entry-point guard was generalized to cover all\n`p2p_session` mapped symbols (`invalidate_checksum_mismatch_from`,\n`pessimistic_floor_relay_topology`, `remote_slot_confirmed_bound`, and\nthe\ncoordinated-drop entry points) and is listed in the affected\nverification\ncomponents. No production logic, comments outside the moved block, wire\nformat,\nallocation behavior, or public API changed.\n\nThe remaining #593 slices are tracked in #830.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [ ] `none` — no mapped production path or symbol changed\n- [x] `updated: verification-manifest` — the moved-code mapping and the\n  compile-time mapped-entry-point guard are updated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (the\n  guard is a compile-time non-vacuity witness; the hot-join suite is the\n  behavioral characterization oracle)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production logic\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (existing hot-join/N-peer tests plus the generalized\nmapped-entry-point guard)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (module docs added;\nno user-facing behavior change)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(none)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Characterization evidence:**\n\n- Original block: 4,171 lines.\n- Normalized moved block after removing `pub(super) ` prefixes and\nrustfmt\n  wrapping: **identical**, 4,171 lines.\n- `cargo check --no-default-features` → pass (module correctly gated\noff).\n- `cargo clippy --workspace --all-targets --features\nhot-join,tokio,json` →\n  clean.\n- Targeted hot-join tests: 124/124 pass.\n- Targeted N-peer tests: 92/92 pass.\n- `python3 scripts/api/public_api_census.py --check` → 2,940 symbols,\n  unchanged.\n- `cargo tf` → 3,040 passed / 515 skipped, identical to baseline.\n\n**Validation on the final head:**\n\n- `cargo fmt --all -- --check` → clean.\n- `cargo nextest run --workspace --features hot-join,tokio,json` → 3,855\n  passed / 78 skipped.\n- `cargo test --doc --features hot-join,tokio,json` → 169 passed, 56\nignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` → pass.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` → all checks\n  passed; all mapped components report `verification update: present`.\n- `python3 scripts/verification/model-impact.py check` → OK.\n\n## Goal\n\nMake `src/sessions/p2p_session.rs` smaller on the hot-join/N-peer\nresponsibility boundary without changing behavior or the feature matrix,\nas the\nnext bounded slice of #593.\n\n## Evidence\n\n- Text-equivalence and public API census above.\n- File-size table above.\n- Full hot-join feature matrix and suite above.\n\n## Risks\n\n- A missing feature gate could break `--no-default-features`; both\nfeature\n  configurations were compiled and tested.\n- The module split does not shrink the crate payload (inline tests\nremain in\n  `p2p_session.rs`); that is deferred to #830.\n- No production behavior or wire change.\n\n## Rollback\n\nRevert the single move commit. No state, wire, or public API migration\nis\ninvolved.\n\n## Related Issues\n\nRelates to #593. Follow-up modularization slices: #830.\n\n---\n\nSession: `ses_db85f0b8affeRG6sX4dDUMhVMj`",
+          "timestamp": "2026-12-05T21:52:09Z",
+          "tree_id": "3a07185a07ca5d330a00c2cb339aeab273677b6b",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/fd3b3c63601dd569742cf8583b12e2091c5dbe6b"
+        },
+        "date": 1796508192852,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 24532,
+            "range": "± 740",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 14993,
+            "range": "± 258",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 451,
+            "range": "± 7",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 561,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5085,
+            "range": "± 180",
             "unit": "ns/iter"
           }
         ]
