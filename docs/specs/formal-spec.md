@@ -700,7 +700,7 @@ the conforming (non-folding) case (2 peers, 2 frames), and the five Kani
 harnesses on the extracted `ChecksumBasisTracker` cover the freeze transition,
 the fold, and the adopt/retained-token kernel (`src/sessions/checksum_basis.rs`).
 
-The equality above covers conforming v6 sessions that never fold. A host with
+The equality above covers conforming v3 sessions that never fold. A host with
 more simultaneously frozen slots than the wire event cap folds below-floor terms
 into the adopted `checksum_basis_base` (`record_checksum_freeze`), and
 `adopt_checksum_basis` cannot subtract an inherited folded term. A peer on that

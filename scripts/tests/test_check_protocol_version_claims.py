@@ -104,6 +104,63 @@ def test_wiki_mirror_is_scanned(tmp_path: Path) -> None:
     assert "wiki/Architecture.md:1" in result.stdout + result.stderr
 
 
+def test_soft_wrapped_claim_is_detected(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _write(
+        repo,
+        "docs/architecture.md",
+        "Each protocol-v2 sync request and\nreply carries the compatibility floor.\n",
+    )
+
+    result = _run(repo)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "docs/architecture.md:1" in result.stdout
+    assert "claims v2" in result.stdout
+
+
+def test_both_versions_in_acceptance_claim_are_checked(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _write(
+        repo,
+        "docs/threat-model.md",
+        "V3 accepts exactly version 2.\n",
+    )
+
+    result = _run(repo)
+
+    combined = result.stdout + result.stderr
+    assert result.returncode == 1
+    assert "claims v2" in combined
+
+
+def test_newer_acceptance_version_is_checked(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _write(
+        repo,
+        "docs/threat-model.md",
+        "V3 accepts exactly version 4.\n",
+    )
+
+    result = _run(repo)
+
+    assert result.returncode == 1
+    assert "claims v4" in result.stdout + result.stderr
+
+
+def test_matching_acceptance_claim_passes(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _write(
+        repo,
+        "docs/threat-model.md",
+        "V3 accepts exactly version 3.\n",
+    )
+
+    result = _run(repo)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize(
     ("claim", "expected"),
     [
@@ -121,6 +178,8 @@ def test_wiki_mirror_is_scanned(tmp_path: Path) -> None:
         ("The v2 handshake compares the protocol floor.", 11),
         ("Equivocation evidence is not part of v2.", 12),
         ("Protocol-v2 connection ID filters packets.", 13),
+        ("The equality covers conforming v2 sessions.", 14),
+        ('VERSION["version: u8<br/>(exactly 1)"]', 15),
     ],
 )
 def test_every_current_claim_pattern_is_checked(
@@ -137,7 +196,7 @@ def test_every_current_claim_pattern_is_checked(
         f"pattern {expected} does not match {claim!r}"
     )
     assert result.returncode == 1, claim
-    assert "claims v2" in result.stdout + result.stderr
+    assert "current protocol is v3" in result.stdout + result.stderr
 
 
 def _claims() -> list[re.Pattern[str]]:

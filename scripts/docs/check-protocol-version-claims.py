@@ -31,12 +31,14 @@ CLAIM_PATTERNS = (
     re.compile(r"\bdeterministic protocol-v(?P<version>\d+) message format\b"),
     re.compile(r"\bThe protocol-v(?P<version>\d+) graceful-removal implementation\b"),
     re.compile(r"\bof every v(?P<version>\d+) build\b"),
-    re.compile(r"\bV(?P<version>\d+) accepts exactly version (?P=version)\b"),
+    re.compile(r"\bV(?P<version>\d+) accepts exactly version (?P<accepted>\d+)\b"),
     re.compile(r"\bdeferred in protocol v(?P<version>\d+)\b"),
     re.compile(r"\bimplemented by protocol v(?P<version>\d+)\b"),
     re.compile(r"\bThe v(?P<version>\d+) handshake compares\b"),
     re.compile(r"\bnot part of v(?P<version>\d+)\.(?=\s|$)"),
     re.compile(r"\b[Pp]rotocol-v(?P<version>\d+) connection ID\b"),
+    re.compile(r"\bconforming v(?P<version>\d+) sessions\b"),
+    re.compile(r"\bversion: u8<br/>\(exactly (?P<version>\d+)\)"),
 )
 
 SCAN_GLOBS = ("docs/**/*.md", "wiki/**/*.md", "README.md")
@@ -73,18 +75,70 @@ def iter_doc_files(repo_root: Path) -> Iterable[Path]:
                 yield path
 
 
+def _join_paragraph(lines: list[str], start_line: int) -> tuple[str, list[int]]:
+    """Join one paragraph with single spaces and map every character to a line."""
+    parts: list[str] = []
+    line_map: list[int] = []
+    for offset, raw_line in enumerate(lines):
+        line = raw_line.strip()
+        if not line:
+            continue
+        if parts:
+            parts.append(" ")
+            line_map.append(start_line + offset)
+        parts.append(line)
+        line_map.extend([start_line + offset] * len(line))
+    return "".join(parts), line_map
+
+
+def _paragraph_windows(text: str) -> Iterable[tuple[str, list[int]]]:
+    """Yield `(joined_text, line_map)` for each non-empty Markdown paragraph.
+
+    Markdown soft-wraps prose at arbitrary widths, so a claim can span two
+    source lines. Joining only within a paragraph preserves blank-line
+    boundaries, which avoids matching unrelated sentences across sections.
+    """
+    lines = text.splitlines()
+    current: list[str] = []
+    start_line = 0
+    for line_number, line in enumerate(lines, start=1):
+        if line.strip():
+            if not current:
+                start_line = line_number
+            current.append(line)
+            continue
+        if current:
+            yield _join_paragraph(current, start_line)
+            current = []
+    if current:
+        yield _join_paragraph(current, start_line)
+
+
 def find_claims(text: str, current_version: int) -> list[tuple[int, str, int]]:
     """Return `(line_number, line, claimed_version)` for stale current claims."""
+    lines = text.splitlines()
     stale: list[tuple[int, str, int]] = []
     seen: set[tuple[int, int]] = set()
-    for line_number, line in enumerate(text.splitlines(), start=1):
+    for joined, line_map in _paragraph_windows(text):
         for pattern in CLAIM_PATTERNS:
-            for match in pattern.finditer(line):
-                claimed = int(match.group("version"))
-                key = (line_number, claimed)
-                if claimed != current_version and key not in seen:
+            for match in pattern.finditer(joined):
+                claimed_values = {
+                    int(value)
+                    for name, value in match.groupdict().items()
+                    if name in {"version", "accepted"} and value is not None
+                }
+                for claimed in claimed_values:
+                    line_number = line_map[match.start()] if line_map else 1
+                    key = (line_number, claimed)
+                    if claimed == current_version or key in seen:
+                        continue
                     seen.add(key)
-                    stale.append((line_number, line.strip(), claimed))
+                    source_line = (
+                        lines[line_number - 1].strip()
+                        if 0 < line_number <= len(lines)
+                        else joined.strip()
+                    )
+                    stale.append((line_number, source_line, claimed))
     return stale
 
 

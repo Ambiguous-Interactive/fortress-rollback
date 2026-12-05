@@ -755,7 +755,7 @@ graph TD
     MSG["Message"]
     HEADER["MessageHeader"]
     SENTINEL["sentinel: [F5 52]"]
-    VERSION["version: u8<br/>(exactly 1)"]
+    VERSION["version: u8<br/>(exactly 3)"]
     FLAGS["flags: u8<br/>(reserved, zero)"]
     CONN["conn_id: u32<br/>(Filters stale sessions)"]
     BODY["MessageBody"]
