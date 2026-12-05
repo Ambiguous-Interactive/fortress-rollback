@@ -104,7 +104,6 @@ pub(crate) struct CoordinatedDropAttempt<A> {
     /// silent.
     pub(crate) coordinator_heard_at: Option<web_time::Instant>,
     pub(crate) started_at: web_time::Instant,
-    pub(crate) last_broadcast_at: web_time::Instant,
 }
 
 /// A non-coordinator prepare retained while the deterministic coordinator is
@@ -169,6 +168,17 @@ pub(crate) const COORDINATED_DROP_COMMIT_RETRY_WINDOW: web_time::Duration =
 /// conflicting cut.
 pub(crate) const COORDINATED_DROP_FALLBACK_GRACE: web_time::Duration =
     web_time::Duration::from_secs(1);
+
+/// Per-poll budget for journal entries learned from other participants,
+/// measured in broadcast messages times the participant count. Local phase
+/// artifacts are still queued on every poll; this bound prevents one session
+/// from amplifying the whole journal to every endpoint each poll (issue #543).
+///
+/// The budget is divided by the participant count, so a small roster with a
+/// short journal still relays everything while the maximum documented N=16
+/// membership relays at most eight entries per poll, covering a 40-entry
+/// journal about every five polls without changing small-scale liveness.
+pub(crate) const COORDINATED_DROP_RELAY_BUDGET: usize = 128;
 
 /// One participant's announcement that it can currently serve a drop backfill.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -322,6 +332,11 @@ pub(crate) struct CoordinatedDropState<A> {
     /// quorum completion cannot strand the last witness. Bounded by
     /// `num_players`.
     pub(crate) closed_commits: VecDeque<DropCommit>,
+    /// Rotating cursor for bounded relay of journal entries a peer owns.
+    /// Local phase artifacts are retransmitted every poll; entries learned
+    /// from other participants are relayed in bounded slices so one poll
+    /// cannot amplify the whole journal to every endpoint (issue #543).
+    pub(crate) journal_cursor: usize,
 }
 
 impl<A> Default for CoordinatedDropState<A> {
@@ -345,6 +360,7 @@ impl<A> Default for CoordinatedDropState<A> {
             unseen_commits: VecDeque::new(),
             closed_commit_cuts: VecDeque::new(),
             closed_commits: VecDeque::new(),
+            journal_cursor: 0,
         }
     }
 }
@@ -555,7 +571,6 @@ mod tests {
             acting_coordinator: Some(2),
             coordinator_heard_at: None,
             started_at: now,
-            last_broadcast_at: now,
         }
     }
 
