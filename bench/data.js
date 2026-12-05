@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796433370670,
+  "lastUpdate": 1796444018670,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "b3fcbbb5df36f42a5d1505c871ca5ae163d92d09",
-          "message": "fix: scope terminal epochs by generation and adopt a bounded fallback epoch (#525)\n\n## Description\n\nFollow-up to the #510 consensus study and the #519 terminal-epoch work.\nTwo correctness/liveness defects in the v5 epoch guard were found during\nthe deep analysis:\n\n1. **A one-ahead generation swallowed the current era's epoch.**\n`terminal_epochs` was keyed only by target handles and stored one\n`(coordinator, coordinator_generation, next)`. A participant that\naccepted a one-ahead generation during a rejoin window then admitted a\ncurrent-generation operation; `record_epoch` returned `Ok(())` without\nconsuming the current era's epoch. The current generation's guard was\ntherefore lost while the one-ahead entry remained.\n2. **A fresh acting fallback could not learn a legitimate epoch.** A\nfallback that hot-joined after the coordinator's earlier removals has no\nlocal epoch state for that coordinator generation. It rejected the\nrequester's legitimate epoch with `Superseded(0)`, the requester kept\nthe higher value, and the removal timed out and failed closed.\n\n### Fix\n\n- Key epoch spaces by `(canonical target handles, coordinator,\ncoordinator generation)`. The current era and the one-ahead era coexist;\ninserting a new era prunes dead coordinators/generations, so the map\nremains at most two eras per target set.\n- An acting fallback with **no state** for the exact generation adopts\nthe retained candidate's first epoch up to an inclusive `1,000,000`\nbound. An unbounded future proposal is still a discarded peer artifact,\npreserving the anti-DoS rule; the fallback never mints a certificate\nfrom the epoch alone.\n- The deterministic coordinator still requires exact equality and still\nrejects future peer proposals\n(`authority_rejects_a_future_epoch_without_consuming_it` remains green).\n\nThis is local admission state, not agreed state.\n`AtMostOneCommittedCut`, the strict-majority ready quorum, and the TLA\nmodels are unchanged; the formal spec records the bounded fallback\nadoption.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature\n- [ ] 💥 Breaking change\n- [ ] 📚 Documentation\n- [ ] ♻️ Refactor\n- [x] 🧪 Test\n- [ ] 🔧 CI/Build\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove the fix is effective\n- [x] `cargo fmt --all -- --check && cargo clippy --workspace\n--all-targets --features tokio,json` are clean\n- [x] `cargo nextest run` passes\n\n### If Applicable\n\n- [x] Documentation updated (`CHANGELOG.md`,\n`docs/specs/formal-spec.md`, wiki mirror)\n- [x] `CHANGELOG.md` entry folded into the existing Unreleased\nprotocol-v5 `Added` entry\n- [x] No new compiler warnings\n\n## Testing\n\n**Red evidence (pre-fix code):**\n\n| Test | Result |\n| --- | --- |\n| `current_era_epoch_is_recorded_when_a_one_ahead_era_is_stored` |\n**FAIL** — `epoch_next(0, 0)` returned 0, expected 1 |\n| `fallback_admits_a_bounded_first_epoch_without_local_state` | **FAIL**\n— active attempt was `None`; fallback rejected epoch 3 with\n`Superseded(0)` |\n\n**Tests added:**\n\n- `current_era_epoch_is_recorded_when_a_one_ahead_era_is_stored`\n- `fallback_admits_a_bounded_first_epoch_without_local_state` (drives\n`drive_coordinator_fallback`)\n- `fallback_adopts_the_maximum_bounded_first_epoch` (inclusive-boundary\nguard)\n- `fallback_rejects_an_unbounded_first_epoch_without_local_state`\n(anti-DoS guard)\n\n**Green evidence:**\n\n| Check | Result |\n| --- | --- |\n| `cargo tfull` | **3,740 passed, 77 skipped, 0 failed** |\n| `cargo nextest run -p fortress-rollback --lib --features\ntokio,json,hot-join` | **2,322 passed, 0 failed** |\n| Targeted epoch/abort set | 106 passed |\n| `cargo clippy --workspace --all-targets --features tokio,json` | clean\n|\n| `cargo fmt --all -- --check` | pass |\n| `.venv/bin/python scripts/ci/agent-preflight.py --full --auto-fix` |\nall checks pass |\n| aarch64 QEMU new tests | 5/5 pass |\n| i686 new tests | 5/5 pass |\n| Targeted `cargo mutants` on the touched epoch helpers | **22 caught, 8\nunviable, 0 missed** |\n| `python3 scripts/docs/check-links.py`, wiki consistency, changelog\nrule | clean |\n\n## Risks and rollback\n\n- The adoption bound is a liveness/anti-DoS trade-off: a peer can force\none bounded epoch advance during a fallback takeover, but cannot exhaust\n`u32` or mint a certificate. A session with more than 1,000,000 removals\nfor one target set would reject a larger first epoch; that is far\noutside the supported envelope and remains fail-closed.\n- No wire format change. Roll back by reverting this PR; the previous\nsingle-entry behavior returns.\n- Epoch state is still local, not imported by hot-join. The fallback\nadoption covers the fresh-joiner case; a participant that missed every\nartifact still times out and fails closed, as documented.\n\n## Related Issues\n\n- Follow-up to #519 / #510\n- The #510 study records why the protocol stays CP.",
-          "timestamp": "2026-11-22T03:58:59Z",
-          "tree_id": "f6c32bdeaf297d5bfb8fbc3e61d0c276623ed2fc",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/b3fcbbb5df36f42a5d1505c871ca5ae163d92d09"
-        },
-        "date": 1795320698864,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 48486,
-            "range": "± 2778",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 27955,
-            "range": "± 229",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 804,
-            "range": "± 78",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1013,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 7929,
-            "range": "± 203",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2762,
             "range": "± 169",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b510f36557a68f4c4ebe47f2412601af47246d08",
+          "message": "test(sessions): pin the bounded relay branch and cursor (#543) (#814)\n\n## Description\n\nFixes the red `main` mutation lane from run 47459336999 (`96b21a2e`,\n#812).\n\nThe per-poll coordinated-drop relay bound added by #812 kept 19 of 36\ndiff\nmutants alive. The existing N=16 census only exercised the bounded\nbranch from a\nzero cursor and asserted an upper bound, so it could not distinguish:\n\n- the small-journal branch from the bounded branch,\n- a rotated slice from the zero-prefix slice,\n- a slice containing local entries from one that excludes them,\n- the phase/coordinator terms in the full-journal count.\n\nThis change is test-only in behavior. It extracts the full-journal count\ninto a\npure `coordinated_drop_full_journal_count` helper (same expression, same\ncall\nsite), unit-tests every phase/coordinator/cut term, tightens the N=16\ncensus to\nan exact per-endpoint count with a seeded cursor, and adds a\nshort-journal\nfixture that asserts the exact canonical relay sequence and the rotated\ncursor.\n\nNo wire, API, state, determinism, or production behavior change.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n```text\n$ python3 scripts/verification/model-impact.py affected --base origin/main\nNo mapped verification impact (base origin/main).\n```\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production\n`unwrap`/`expect`/`panic!`/`todo!` added)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (the new helper's\nrustdoc records the branch boundary and phase terms)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(N/A: test-only plus a private behavior-neutral extraction; changelog\npolicy excludes it)\n- [ ] I have updated relevant examples in the `examples/` directory\n(N/A)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Red evidence (pre-fix):**\n\n```text\n$ gh run view 47459336999\nMutation Testing Summary: failure\nerror: diff scope has 19 missed mutants\n```\n\n`mutation-report-0-of-1/mutants.out/missed.txt` lists 19 survivors, all\nin\n`P2PSession::drive_coordinated_drop` at `96b21a2e`.\n\n**Oracle liveness (targeted mutation):**\n\n```text\n$ cargo mutants --config /tmp/opencode/mutants-fast.toml \\\n    -f src/sessions/p2p_session.rs --re '5585:58' -- \\\n    bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries\n1 mutant tested: 1 caught\n\n$ cargo mutants --config /tmp/opencode/mutants-fast.toml \\\n    -f src/sessions/p2p_session.rs --re '<all 19 CI survivors, shifted>' \\\n    --jobs 4 -- -E '<the three new tests>'\n24 mutants tested in 19m: 1 missed, 19 caught, 4 unviable\n```\n\nThe matched set includes every one of the 19 mutants from the failed\nrun's\n`missed.txt` (line numbers shifted by the extraction): 18 are caught,\nand the\nsingle survivor is `5785:45 replace % with +`, which is congruent modulo\nthe\njournal length and cannot change the slice or cursor without an\nimpossible\noverflow. This is the only residual and it is below the lane's 20% miss\nallowance. Log: `/tmp/opencode/mut-batch.log`.\n\n**Green evidence:**\n\n```text\n$ cargo nextest run --lib -E 'test(...three new tests...)'\nSummary [0.013s] 3 tests run: 3 passed, 2118 skipped\n\n$ cargo fmt --all -- --check                               -> exit 0\n$ cargo clippy --workspace --all-targets --features tokio,json -- -D warnings\n                                                           -> exit 0\n$ cargo tfull                  -> 3,847 passed, 78 skipped (delta +2)\n$ cargo test --doc             -> 160 passed, 52 ignored\n$ RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features \\\n    hot-join,tokio,json,sync-send --document-private-items  -> exit 0\n$ cargo check --target wasm32-unknown-unknown --no-default-features\n                                                           -> exit 0\n$ cargo check -p wasm-browser-smoke --features hot-join \\\n    --target wasm32-unknown-unknown --lib --tests           -> exit 0\n$ cargo check --target wasm32-unknown-emscripten --no-default-features\n                                                           -> exit 0\n$ ./scripts/ci/check-emscripten-dependencies.sh             -> exit 0\n$ python3 scripts/ci/agent-preflight.py --full --auto-fix   -> all checks passed\n```\n\nTest count delta: +2 (3,845 -> 3,847).\n\n**Tests added/modified:**\n\n- `src/sessions/p2p_session.rs`: `coordinated_drop_full_journal_count`\nplus\n\n`coordinated_drop_full_journal_count_includes_only_active_phase_artifacts`,\n\n`bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries`,\nthe\ntightened N=16 census, `n_player_majority_session_with_socket`, and the\nflush/capture helpers. All inside the test module except the pure\nhelper.\n\n**Manual testing performed:**\n\n- Downloaded and read the failed mutation artifact to map all 19\nsurvivors to\n  their exact operators.\n- Ran the focused mutant that flips the local-ready transcript selection\nand\n  confirmed the new bounded fixture fails.\n\n## Risks and rollback\n\n- **Risk:** the short-journal fixture pins the current N=16 budget\nboundary (its\nfull journal is 9 entries, one above the 8-entry budget). A deliberate\nbudget\nchange must update that fixture; this is the intended fail-closed\nbehavior.\n- **Risk:** the extraction is a production-code move even though\nbehavior is\nidentical. The call site is the only caller and the expression is\nunchanged.\n- **Residual:** one cursor-normalization mutant (`%` -> `+`) is\ncongruent modulo\nthe journal length and may survive; it cannot change behavior without an\n  impossible overflow. The lane's 80% floor is still met.\n- **Rollback:** `git revert <merge-sha>`; no wire or state migration.\n\n## Related Issues\n\nFixes the red mutation lane from run 47459336999 / #812.\nRelates to #543, #813.",
+          "timestamp": "2026-12-05T04:00:30Z",
+          "tree_id": "08bccf9e5663f264846f0a8c9ace6de70d1bb121",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/b510f36557a68f4c4ebe47f2412601af47246d08"
+        },
+        "date": 1796444017455,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 60749,
+            "range": "± 653",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 31669,
+            "range": "± 476",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1672,
+            "range": "± 112",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1555,
+            "range": "± 96",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3130,
+            "range": "± 177",
             "unit": "ns/iter"
           }
         ]
