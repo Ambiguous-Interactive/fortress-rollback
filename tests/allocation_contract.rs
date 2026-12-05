@@ -268,15 +268,24 @@ fn warmed_all_local_p2p_frame_stats(num_players: usize) -> [Stats; 3] {
         .start_p2p_session(AllocationSocket)
         .expect("construct allocation-contract P2P session");
 
-    for player in 0..num_players {
-        session
-            .add_local_input(
-                PlayerHandle::new(player),
-                u32::try_from(player).expect("allocation-contract handle fits u32"),
-            )
-            .expect("add P2P warm-up input");
+    // Warm through the early frames, not just the first. A session-local
+    // one-time initialization can land on the second or third advance (the
+    // #823 CI flake measured 5 allocations/1028 bytes on repetition 1 versus
+    // 1/128 on repetition 0), and the discarded first fixture call only covers
+    // process-global state. The measured three repetitions are the steady
+    // state; no `poll_remote_clients` path is involved, so the all-local
+    // session never reads the protocol clock (unlike the networked fixtures).
+    for _ in 0..3 {
+        for player in 0..num_players {
+            session
+                .add_local_input(
+                    PlayerHandle::new(player),
+                    u32::try_from(player).expect("allocation-contract handle fits u32"),
+                )
+                .expect("add P2P warm-up input");
+        }
+        fulfill_save_requests(session.advance_frame().expect("advance P2P warm-up frame"));
     }
-    fulfill_save_requests(session.advance_frame().expect("advance P2P warm-up frame"));
 
     std::array::from_fn(|_| {
         let (requests, stats) = measure(|| {
@@ -809,7 +818,17 @@ fn warmed_hot_paths_obey_allocation_contracts() {
     );
 
     // `encode_into` publicly documents that a caller-provided buffer avoids
-    // allocation on the successful path.
+    // allocation on the successful path. The first call in a loaded test
+    // process can still initialize process-wide lazy diagnostics (the
+    // #527/#767 class), so discard one full call before measuring the warmed
+    // steady state; the documented ceiling is unchanged. A fresh-process probe
+    // measured zero allocations on the very first call, so the one-off
+    // 2x72-byte event recorded on #767 is load-sensitive rather than a
+    // deterministic first-use allocation, and a process-level witness is not a
+    // practical regression test.
+    let mut warmup_buffer = [0_u8; 64];
+    codec::encode_into(black_box(&0_u32), black_box(&mut warmup_buffer))
+        .expect("warm up encode into fixed buffer");
     let mut buffer = [0_u8; 64];
     let (encoded_len, encode_stats) =
         measure(|| codec::encode_into(black_box(&42_u32), black_box(&mut buffer)));
@@ -863,6 +882,9 @@ fn warmed_hot_paths_obey_allocation_contracts() {
     }
 
     for (players, operation_ceiling, byte_ceiling) in [(2, 0, 0), (4, 0, 0), (16, 1, 128)] {
+        // A first call can initialize lazy process-wide diagnostics that are not
+        // part of the per-frame contract. Charge that one-time work outside the
+        // measured repetitions; the contract is about the warmed steady state.
         black_box(warmed_all_local_p2p_frame_stats(players));
         let repeated = warmed_all_local_p2p_frame_stats(players);
         let first = repeated[0];
