@@ -901,6 +901,25 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(debug_assertions, feature = "paranoid"))]
+    fn scan_advance_budget_allows_exactly_the_input_length() {
+        // #787: the debug/paranoid budget is the control that keeps a mutated
+        // advance from spinning the scan. Exactly input_len advances are valid
+        // (one per input byte); the next one stops the scan.
+        let mut scanned = 0_usize;
+        for _ in 0..3 {
+            assert!(
+                charge_scan_advance(&mut scanned, 3),
+                "every advance within the input length must be allowed"
+            );
+        }
+        assert!(
+            !charge_scan_advance(&mut scanned, 3),
+            "an advance past the input length must stop the scan"
+        );
+    }
+
+    #[test]
     fn write_encoded_matches_the_cursor_reference_on_exhaustive_short_inputs() {
         // Differential oracle: every byte string of length 0..=6 over the
         // run-relevant alphabet, compared byte-for-byte against the pre-#727
