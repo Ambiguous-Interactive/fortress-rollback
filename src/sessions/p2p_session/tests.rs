@@ -13016,7 +13016,7 @@ fn pin_active_drop_attempt_start(session: &mut P2PSession<TestConfig>) {
 /// Referencing the function items is a compile-time guard for test-visible
 /// method availability; it does not assert where each method is defined.
 #[test]
-fn p2p_session_module_boundaries_keep_mapped_entry_points_test_visible() {
+fn p2p_session_modules_keep_mapped_entry_points_test_visible() {
     let _ = P2PSession::<TestConfig>::coordinated_drop_target_digest;
     let _ = P2PSession::<TestConfig>::coordinated_drop_participant_digest;
     let _ = P2PSession::<TestConfig>::coordinated_drop_cut_digest;
