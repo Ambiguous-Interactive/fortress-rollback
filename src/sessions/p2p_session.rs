@@ -230,6 +230,33 @@ const fn completed_rollback_at_prediction_limit(depth: usize, max_prediction: us
     max_prediction != 0 && depth == max_prediction
 }
 
+/// Number of journal messages the unbounded relay would queue for one poll.
+///
+/// This is the branch boundary for [`COORDINATED_DROP_RELAY_BUDGET`]: at or below
+/// it the original artifact order is preserved exactly, and above it the
+/// rotating slice is used. The phase terms are the local artifacts the
+/// unbounded path also queues (the coordinator's cut announcement, the local
+/// `Ready`, and the commit pair). Extracted from the drive path so each term is
+/// directly testable instead of only through a 16-player fixture.
+#[must_use]
+fn coordinated_drop_full_journal_count(
+    phase: CoordinatedDropPhase,
+    is_coordinator: bool,
+    cut_is_some: bool,
+    inventory_reports: usize,
+    ready_reports: usize,
+    relayed_backfills: usize,
+) -> usize {
+    inventory_reports
+        .saturating_add(ready_reports)
+        .saturating_add(relayed_backfills)
+        .saturating_add(usize::from(
+            phase == CoordinatedDropPhase::Backfill && is_coordinator && cut_is_some,
+        ))
+        .saturating_add(usize::from(phase == CoordinatedDropPhase::Ready))
+        .saturating_add(usize::from(phase == CoordinatedDropPhase::Committed) * 2)
+}
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 struct RemoteSlotConfirmedBoundObservation {
     bound: Option<Frame>,
@@ -5599,15 +5626,14 @@ impl<T: Config> P2PSession<T> {
             let relay_start = self.coordinated_drop.journal_cursor;
             let participant_count = participants.len().max(1);
             let relay_budget = (COORDINATED_DROP_RELAY_BUDGET / participant_count).max(1);
-            let full_journal_count = inventory_reports
-                .len()
-                .saturating_add(ready_reports.len())
-                .saturating_add(relayed_backfills.len())
-                .saturating_add(usize::from(
-                    phase == CoordinatedDropPhase::Backfill && is_coordinator && cut.is_some(),
-                ))
-                .saturating_add(usize::from(phase == CoordinatedDropPhase::Ready))
-                .saturating_add(usize::from(phase == CoordinatedDropPhase::Committed) * 2);
+            let full_journal_count = coordinated_drop_full_journal_count(
+                phase,
+                is_coordinator,
+                cut.is_some(),
+                inventory_reports.len(),
+                ready_reports.len(),
+                relayed_backfills.len(),
+            );
             self.coordinated_drop_send_prepare(
                 DropPrepare {
                     operation,
@@ -23450,6 +23476,14 @@ mod tests {
         local: PlayerHandle,
         num_players: usize,
     ) -> P2PSession<TestConfig> {
+        n_player_majority_session_with_socket(local, num_players, DummySocket)
+    }
+
+    fn n_player_majority_session_with_socket(
+        local: PlayerHandle,
+        num_players: usize,
+        socket: impl NonBlockingSocket<SocketAddr> + 'static,
+    ) -> P2PSession<TestConfig> {
         let mut builder = SessionBuilder::<TestConfig>::new()
             .with_num_players(num_players)
             .expect("player count")
@@ -23465,9 +23499,7 @@ mod tests {
                     .expect("remote player");
             }
         }
-        let mut session = builder
-            .start_p2p_session(DummySocket)
-            .expect("n-player session");
+        let mut session = builder.start_p2p_session(socket).expect("n-player session");
         for endpoint in session.player_reg.remotes.values_mut() {
             endpoint.force_running_for_tests();
         }
@@ -23513,6 +23545,222 @@ mod tests {
 
     fn drop_abort_sends(session: &P2PSession<TestConfig>) -> u64 {
         sent_message_count(session, crate::metrics::MessageKind::DropAbort)
+    }
+
+    /// Drains queued endpoint traffic without driving the drop state machine
+    /// again, so a test measures exactly one `drive_coordinated_drop` call.
+    fn flush_session_sends(session: &mut P2PSession<TestConfig>) {
+        let socket = &mut session.socket;
+        for endpoint in session.player_reg.remotes.values_mut() {
+            endpoint.send_all_messages(socket);
+        }
+    }
+
+    /// Flushes setup traffic, drives exactly one coordinated-drop poll, and
+    /// returns the journal datagrams that poll queued (`Report` and
+    /// `Backfill`; prepare/commit carriers have separate contracts).
+    fn drive_one_poll_and_capture_journal(
+        session: &mut P2PSession<TestConfig>,
+        sent: &Arc<std::sync::Mutex<Vec<Message>>>,
+    ) -> Vec<MessageBody> {
+        flush_session_sends(session);
+        sent.lock().expect("recording socket lock").clear();
+        session.drive_coordinated_drop();
+        flush_session_sends(session);
+        let mut captured = sent.lock().expect("recording socket lock");
+        let journal = captured
+            .iter()
+            .map(|message| message.body.clone())
+            .filter(|body| {
+                matches!(
+                    body,
+                    MessageBody::DropReport(_) | MessageBody::DropBackfill(_)
+                )
+            })
+            .collect();
+        captured.clear();
+        journal
+    }
+
+    #[test]
+    fn coordinated_drop_full_journal_count_includes_only_active_phase_artifacts() {
+        use CoordinatedDropPhase::{Backfill, Committed, Inventory, Ready};
+
+        let count = |phase, is_coordinator, cut_is_some| {
+            coordinated_drop_full_journal_count(phase, is_coordinator, cut_is_some, 2, 3, 4)
+        };
+
+        assert_eq!(count(Inventory, false, false), 9);
+        assert_eq!(
+            count(Inventory, true, true),
+            9,
+            "inventory phase has no local cut/Ready/commit artifact"
+        );
+        assert_eq!(
+            count(Backfill, true, true),
+            10,
+            "the coordinator's local cut announcement counts once"
+        );
+        assert_eq!(
+            count(Backfill, true, false),
+            9,
+            "the cut announcement requires a selected cut"
+        );
+        assert_eq!(
+            count(Backfill, false, true),
+            9,
+            "the cut announcement requires the coordinator role"
+        );
+        assert_eq!(count(Backfill, false, false), 9);
+        assert_eq!(
+            count(Ready, false, false),
+            10,
+            "ready adds the local Ready report"
+        );
+        assert_eq!(
+            count(Committed, false, false),
+            11,
+            "committed adds both the commit and the committed report"
+        );
+    }
+
+    /// Bounded branch with a short journal: the slice must preserve canonical
+    /// journal order, exclude local entries from the relay list, and rotate from
+    /// the persisted cursor rather than restarting at zero.
+    #[test]
+    fn bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries() {
+        const PLAYERS: usize = 16;
+        const LOCAL: u16 = 0;
+        const TARGET_HANDLE: u16 = 15;
+        const PARTICIPANTS: u16 = 15;
+
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let socket = RecordingSocket {
+            sent: Arc::clone(&sent),
+        };
+        let mut session = n_player_majority_session_with_socket(
+            PlayerHandle::new(usize::from(LOCAL)),
+            PLAYERS,
+            socket,
+        );
+        let target = DropTarget {
+            handle: TARGET_HANDLE,
+            generation: 0,
+        };
+        let targets = vec![target];
+        let operation = DropOperationId {
+            coordinator: LOCAL,
+            coordinator_generation: 0,
+            sequence: 9,
+            target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(&targets),
+            participant_set_digest: 0,
+            terminal_epoch: 0,
+        };
+        let cut = Frame::new(0);
+        let local_report = DropReport {
+            operation,
+            participant: LOCAL,
+            stage: DropReportStage::Inventory,
+            exposed_confirmed: Frame::NULL,
+            cut: Frame::NULL,
+            cut_digest: 0,
+            receipts: vec![DropReceipt {
+                target: TARGET_HANDLE,
+                available_from: cut,
+                contiguous_through: cut,
+            }],
+        };
+        let mut reports = BTreeMap::new();
+        reports.insert(LOCAL, local_report.clone());
+        // Eight locked transcripts (the local one plus seven remote) keep the
+        // full journal above the N=16 relay budget while the relayable slice is
+        // only seven entries, so the bounded path runs and a full rotation
+        // still fits in one poll.
+        let locked = [
+            (LOCAL, cut, 0_u64),
+            (1, cut, 0),
+            (2, cut, 0),
+            (3, cut, 0),
+            (4, cut, 0),
+            (5, cut, 0),
+            (6, cut, 0),
+            (7, cut, 0),
+        ];
+        let now = session.coordinated_drop_now();
+        session.coordinated_drop.active = Some(CoordinatedDropAttempt {
+            operation,
+            target_addr: test_addr(9400 + TARGET_HANDLE),
+            targets,
+            participants: (0..PARTICIPANTS).collect(),
+            quorum: usize::from(PARTICIPANTS),
+            local_participant: LOCAL,
+            held_at: cut,
+            phase: CoordinatedDropPhase::Inventory,
+            reports,
+            ready: ReadyTranscripts::from_parts(Some((cut, 0)), locked, [], []),
+            committed_acks: std::collections::BTreeSet::new(),
+            cut: Some(cut),
+            pending_commit: None,
+            backfill_chunks: BTreeMap::new(),
+            relayed_backfill: BTreeMap::new(),
+            next_backfill_chunk: 0,
+            expected_backfill_chunks: None,
+            expected_backfill_start: None,
+            backfill_grid_source: None,
+            backfill_donor: None,
+            donor_announcements: BTreeMap::new(),
+            acting_coordinator: None,
+            coordinator_heard_at: None,
+            started_at: now,
+        });
+        session.coordinated_drop.journal_cursor = 3;
+
+        let journal = drive_one_poll_and_capture_journal(&mut session, &sent);
+        let ready = |participant: u16| {
+            MessageBody::DropReport(DropReport {
+                operation,
+                participant,
+                stage: DropReportStage::Ready,
+                exposed_confirmed: Frame::NULL,
+                cut,
+                cut_digest: 0,
+                receipts: Vec::new(),
+            })
+        };
+        // Bounded-branch order: local inventory, local Ready, then the relay
+        // slice starting at index 3 of [1, 2, 3, 4, 5, 6, 7].
+        let expected = vec![
+            MessageBody::DropReport(local_report),
+            ready(LOCAL),
+            ready(4),
+            ready(5),
+            ready(6),
+            ready(7),
+            ready(1),
+            ready(2),
+            ready(3),
+        ];
+        let endpoints = PLAYERS - 2;
+        assert_eq!(
+            journal.len(),
+            expected.len() * endpoints,
+            "the bounded slice must relay every journal entry exactly once per endpoint"
+        );
+        for (index, batch) in journal.chunks(expected.len()).enumerate() {
+            assert_eq!(
+                batch,
+                expected.as_slice(),
+                "endpoint batch {index} diverged from the canonical relay order"
+            );
+        }
+        assert_eq!(
+            session.coordinated_drop.journal_cursor, 3,
+            "a full rotation of the seven-entry slice returns to the seeded cursor"
+        );
+        assert!(
+            session.coordinated_drop.active.is_some(),
+            "the short-journal fixture must not commit during the measured poll"
+        );
     }
 
     /// N=16 per-poll drop-control journal bound (#543).
@@ -23613,6 +23861,10 @@ mod tests {
             started_at: now,
         });
 
+        // Start the rotating slice mid-journal so the census observes the
+        // cursor normalization, not only the zero-cursor prefix.
+        session.coordinated_drop.journal_cursor = 2;
+
         let before_reports = sent_message_count(&session, crate::metrics::MessageKind::DropReport);
         let before_backfills =
             sent_message_count(&session, crate::metrics::MessageKind::DropBackfill);
@@ -23629,16 +23881,21 @@ mod tests {
         // Local inventory + local Ready + one bounded relay slice of eight
         // journal entries. This literal is deliberately independent of the
         // production constant so removing the bound (or raising it) fails the
-        // oracle instead of moving the goalposts.
-        let per_poll_bound = 10_u64.saturating_mul(endpoints);
-        assert!(
-            journal_sent <= per_poll_bound,
+        // oracle instead of moving the goalposts. Exact equality (not an upper
+        // bound) also pins that the local artifacts are still queued while the
+        // relay slice stays bounded.
+        let expected_per_endpoint = 10_u64;
+        let per_poll_bound = expected_per_endpoint.saturating_mul(endpoints);
+        assert_eq!(
+            journal_sent, per_poll_bound,
             "one N=16 poll sent {journal_sent} journal messages to {endpoints} endpoints; \
-             the bounded relay contract allows at most {per_poll_bound}"
+             the bounded relay contract requires exactly {per_poll_bound}"
         );
-        assert!(
-            journal_sent > 0,
-            "the fixture must actually queue local and relayed messages"
+        // The slice starts at the seeded cursor (2) and advances by the eight
+        // relayed entries over the 39-entry journal.
+        assert_eq!(
+            session.coordinated_drop.journal_cursor, 10,
+            "the rotating cursor must advance by exactly the relayed slice"
         );
         assert!(
             session.coordinated_drop.active.is_some(),
