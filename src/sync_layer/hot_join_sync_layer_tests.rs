@@ -1,0 +1,448 @@
+//! Hot-join feature tests for `SyncLayer`.
+//!
+//! Moved out of `sync_layer/mod.rs` as a behavior-preserving module split
+//! (#593). The module path is unchanged.
+
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
+
+#[repr(C)]
+#[derive(Copy, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Debug)]
+struct TestInput {
+    inp: u8,
+}
+
+#[derive(Debug)]
+struct TestConfig;
+
+impl Config for TestConfig {
+    type Input = TestInput;
+    type State = u8;
+    type Address = SocketAddr;
+}
+
+/// White-box helper: is the given player's queue frozen?
+fn queue_frozen(sync_layer: &SyncLayer<TestConfig>, handle: usize) -> bool {
+    sync_layer
+        .input_queues
+        .get(handle)
+        .expect("queue should exist")
+        .is_frozen()
+}
+
+/// Test 7: `unfreeze_player` round-trips with `freeze_player`; invalid handle errors.
+#[test]
+fn unfreeze_player_roundtrips_with_freeze_player() {
+    let mut sync_layer = SyncLayer::<TestConfig>::new(2, 8);
+
+    assert!(!queue_frozen(&sync_layer, 0));
+    sync_layer
+        .freeze_player(PlayerHandle::new(0), Frame::NULL)
+        .expect("freeze valid handle");
+    assert!(queue_frozen(&sync_layer, 0));
+
+    sync_layer
+        .unfreeze_player(PlayerHandle::new(0))
+        .expect("unfreeze valid handle");
+    assert!(!queue_frozen(&sync_layer, 0));
+
+    // Invalid handle errors exactly like freeze_player.
+    let result = sync_layer.unfreeze_player(PlayerHandle::new(2));
+    match result {
+        Err(FortressError::InvalidPlayerHandle { handle, max_handle }) => {
+            assert_eq!(handle, PlayerHandle::new(2));
+            assert_eq!(max_handle, PlayerHandle::new(1));
+        },
+        other => panic!("Expected InvalidPlayerHandle error, got {other:?}"),
+    }
+}
+
+/// Test 8: `reactivate_player_at_frame` resets ONLY the target queue;
+/// invalid handle errors.
+#[test]
+fn reactivate_player_at_frame_resets_only_target() {
+    let mut sync_layer = SyncLayer::<TestConfig>::new(2, 8);
+
+    // Give both queues some state via remote inputs.
+    for i in 0..3i32 {
+        let input = PlayerInput::new(Frame::new(i), TestInput { inp: i as u8 });
+        sync_layer.add_remote_input(PlayerHandle::new(0), input);
+        sync_layer.add_remote_input(PlayerHandle::new(1), input);
+    }
+
+    // Freeze player 0 so we can observe reactivation unfreezing it, and
+    // capture player 1's queue markers to prove they are untouched.
+    sync_layer
+        .freeze_player(PlayerHandle::new(0), Frame::NULL)
+        .expect("freeze valid handle");
+    assert!(queue_frozen(&sync_layer, 0));
+
+    let other_queue_before = sync_layer.input_queues.get(1).expect("queue 1 exists");
+    let other_last_added_before = other_queue_before.last_added_frame();
+    let other_last_confirmed_before = other_queue_before.last_confirmed_input();
+    let other_frozen_before = other_queue_before.is_frozen();
+
+    let f = Frame::new(30);
+    sync_layer
+        .reactivate_player_at_frame(PlayerHandle::new(0), f)
+        .expect("reactivate valid handle");
+
+    // Target queue (0) was reset + unfrozen and now accepts at F. After the
+    // reset the queue's last_added_frame is F + frame_delay(0) - 1 = 29, so
+    // the next sequential input is for F. Adding it advances last_added_frame
+    // to F, proving acceptance. (We verify via last_added_frame rather than
+    // confirmed_input because confirmed_input indexes by `frame %
+    // queue_length`, which only holds for queues filled contiguously from
+    // frame 0; a reset queue stores frame F at slot 0. The simulation reads
+    // a reset queue via input()'s tail-relative path, exercised in the
+    // input-queue unit tests.)
+    assert!(!queue_frozen(&sync_layer, 0));
+    assert_eq!(
+        sync_layer.last_added_frame(PlayerHandle::new(0)).unwrap(),
+        Frame::new(29)
+    );
+    sync_layer.add_remote_input(
+        PlayerHandle::new(0),
+        PlayerInput::new(f, TestInput { inp: 77 }),
+    );
+    assert_eq!(
+        sync_layer.last_added_frame(PlayerHandle::new(0)).unwrap(),
+        f
+    );
+
+    // Other queue (1)'s markers are unchanged.
+    let other_after = sync_layer.input_queues.get(1).expect("queue 1 exists");
+    assert_eq!(other_after.last_added_frame(), other_last_added_before);
+    assert_eq!(
+        other_after.last_confirmed_input(),
+        other_last_confirmed_before
+    );
+    assert_eq!(other_after.is_frozen(), other_frozen_before);
+    assert!(!other_after.is_frozen());
+    // Its frame-2 input is still confirmed (not reset away).
+    assert_eq!(
+        sync_layer
+            .confirmed_input(PlayerHandle::new(1), Frame::new(2))
+            .unwrap()
+            .input
+            .inp,
+        2
+    );
+
+    // Invalid handle errors.
+    let result = sync_layer.reactivate_player_at_frame(PlayerHandle::new(5), f);
+    match result {
+        Err(FortressError::InvalidPlayerHandle { handle, max_handle }) => {
+            assert_eq!(handle, PlayerHandle::new(5));
+            assert_eq!(max_handle, PlayerHandle::new(1));
+        },
+        other => panic!("Expected InvalidPlayerHandle error, got {other:?}"),
+    }
+}
+
+/// Test 9: `seek_to_frame(F)` sets counters correctly, invariants hold, and
+/// the layer is usable for a full save/advance cycle afterward.
+#[test]
+fn seek_to_frame_sets_counters_and_is_usable() {
+    let mut sync_layer = SyncLayer::<TestConfig>::new(2, 8);
+    let f = Frame::new(100);
+
+    sync_layer.seek_to_frame(f).expect("seek to valid frame");
+
+    assert_eq!(sync_layer.current_frame(), f);
+    assert_eq!(sync_layer.last_confirmed_frame(), Frame::new(99));
+    // last_saved_frame untouched by seek.
+    assert_eq!(sync_layer.last_saved_frame(), Frame::NULL);
+    // Every queue repositioned to accept at F.
+    assert_eq!(sync_layer.input_queues.len(), 2);
+    for handle in 0..2 {
+        assert_eq!(
+            sync_layer
+                .last_added_frame(PlayerHandle::new(handle))
+                .unwrap(),
+            Frame::new(99)
+        );
+    }
+
+    // Invariants hold post-seek.
+    assert!(
+        sync_layer.check_invariants().is_ok(),
+        "invariants must hold after seek_to_frame"
+    );
+
+    // Full cycle: predictions, save at F, advance to F+1.
+    let mut connect_status = vec![ConnectionStatus::default(); 2];
+    connect_status[0].last_frame = f;
+    connect_status[1].last_frame = f;
+
+    let inputs = sync_layer
+        .synchronized_inputs(&connect_status)
+        .expect("synchronized inputs available after seek");
+    assert_eq!(inputs.len(), 2);
+    // No real inputs yet at F -> predictions.
+    assert_eq!(inputs[0].1, InputStatus::Predicted);
+    assert_eq!(inputs[1].1, InputStatus::Predicted);
+
+    match sync_layer.save_current_state() {
+        FortressRequest::SaveGameState { frame, .. } => assert_eq!(frame, f),
+        _ => panic!("Expected SaveGameState at F"),
+    }
+    assert_eq!(sync_layer.last_saved_frame(), f);
+
+    sync_layer.advance_frame();
+    assert_eq!(sync_layer.current_frame(), Frame::new(101));
+    assert!(
+        sync_layer.check_invariants().is_ok(),
+        "invariants must hold after advance"
+    );
+}
+
+/// Test 9 (rollback round-trip): after `seek_to_frame(F)` the layer supports
+/// a full save -> advance -> (confirmed inputs + advance) -> rollback cycle.
+/// Mirrors the existing `test_save_current_state_after_rollback` /
+/// `test_load_frame_success` scaffolding (populate a `GameStateCell` via
+/// `cell.save`, then `load_frame`). Proves a sought layer participates in the
+/// rollback machinery and remains usable afterward.
+#[test]
+fn seek_to_frame_save_advance_rollback_roundtrips() {
+    let mut sync_layer = SyncLayer::<TestConfig>::new(2, 8);
+    let f = Frame::new(100);
+
+    sync_layer.seek_to_frame(f).expect("seek to valid frame");
+    assert_eq!(sync_layer.current_frame(), f);
+
+    // Save the snapshot frame F, filling the cell exactly as the production
+    // save path would (the orchestration injects the loaded snapshot here).
+    match sync_layer.save_current_state() {
+        FortressRequest::SaveGameState { cell, frame } => {
+            assert_eq!(frame, f);
+            cell.save(f, Some(0xAB_u8), Some(0x1234));
+            assert_eq!(cell.frame(), f);
+        },
+        _ => panic!("Expected SaveGameState at F"),
+    }
+    assert_eq!(sync_layer.last_saved_frame(), f);
+
+    // Advance to F+1, feed confirmed inputs for F (remote inputs avoid the
+    // prediction-threshold path), and advance once more.
+    sync_layer.advance_frame();
+    assert_eq!(sync_layer.current_frame(), Frame::new(101));
+    sync_layer.add_remote_input(
+        PlayerHandle::new(0),
+        PlayerInput::new(f, TestInput { inp: 5 }),
+    );
+    sync_layer.add_remote_input(
+        PlayerHandle::new(1),
+        PlayerInput::new(f, TestInput { inp: 6 }),
+    );
+
+    // Save F+1 too so the rollback target's prediction window is populated.
+    match sync_layer.save_current_state() {
+        FortressRequest::SaveGameState { cell, frame } => {
+            assert_eq!(frame, Frame::new(101));
+            cell.save(Frame::new(101), Some(0xCD_u8), None);
+        },
+        _ => panic!("Expected SaveGameState at F+1"),
+    }
+    sync_layer.advance_frame();
+    assert_eq!(sync_layer.current_frame(), Frame::new(102));
+
+    // Rollback to F: load_frame restores current_frame == F and returns the
+    // snapshot data we stored.
+    let request = sync_layer
+        .load_frame(f)
+        .expect("rollback to sought frame F must succeed");
+    match request {
+        FortressRequest::LoadGameState { frame, cell } => {
+            assert_eq!(frame, f);
+            assert_eq!(cell.load(), Some(0xAB_u8));
+        },
+        _ => panic!("Expected LoadGameState at F"),
+    }
+    assert_eq!(sync_layer.current_frame(), f);
+    assert!(
+        sync_layer.check_invariants().is_ok(),
+        "invariants must hold after rollback to sought frame"
+    );
+
+    // Layer is still usable: re-save at F, advance again, invariants intact.
+    match sync_layer.save_current_state() {
+        FortressRequest::SaveGameState { frame, .. } => assert_eq!(frame, f),
+        _ => panic!("Expected SaveGameState at F after rollback"),
+    }
+    sync_layer.advance_frame();
+    assert_eq!(sync_layer.current_frame(), Frame::new(101));
+    assert!(
+        sync_layer.check_invariants().is_ok(),
+        "invariants must hold after post-rollback advance"
+    );
+}
+
+/// Test 9 (frame 0 variant): seek_to_frame(0) yields a NULL last_confirmed_frame.
+#[test]
+fn seek_to_frame_zero_confirmed_is_null() {
+    let mut sync_layer = SyncLayer::<TestConfig>::new(2, 8);
+    sync_layer.seek_to_frame(Frame::new(0)).expect("seek to 0");
+    assert_eq!(sync_layer.current_frame(), Frame::new(0));
+    assert_eq!(sync_layer.last_confirmed_frame(), Frame::NULL);
+    assert!(sync_layer.check_invariants().is_ok());
+}
+
+/// Test 10: `seek_to_frame` with a negative frame returns an error (no panic).
+#[test]
+fn seek_to_frame_negative_errors() {
+    let mut sync_layer = SyncLayer::<TestConfig>::new(2, 8);
+
+    let result = sync_layer.seek_to_frame(Frame::NULL);
+    match result {
+        Err(FortressError::InvalidFrameStructured { frame, reason }) => {
+            assert_eq!(frame, Frame::NULL);
+            assert!(matches!(reason, InvalidFrameReason::MustBeNonNegative));
+        },
+        _ => panic!("Expected InvalidFrameStructured error"),
+    }
+
+    let result = sync_layer.seek_to_frame(Frame::new(-7));
+    assert!(matches!(
+        result,
+        Err(FortressError::InvalidFrameStructured {
+            reason: InvalidFrameReason::MustBeNonNegative,
+            ..
+        })
+    ));
+
+    // State unchanged after a rejected seek.
+    assert_eq!(sync_layer.current_frame(), Frame::new(0));
+    assert_eq!(sync_layer.last_confirmed_frame(), Frame::NULL);
+}
+
+/// Test 10 (saved watermark variant): `seek_to_frame` refuses to move behind
+/// `last_saved_frame` because it intentionally leaves that watermark
+/// untouched. This pins the precondition that keeps the post-seek invariant
+/// `last_saved_frame <= current_frame` true.
+#[test]
+fn seek_to_frame_before_last_saved_frame_errors_without_mutation() {
+    let mut sync_layer = SyncLayer::<TestConfig>::new(2, 8);
+    for _ in 0..5 {
+        sync_layer.advance_frame();
+    }
+    match sync_layer.save_current_state() {
+        FortressRequest::SaveGameState { frame, .. } => assert_eq!(frame, Frame::new(5)),
+        _ => panic!("Expected SaveGameState at frame 5"),
+    }
+    assert_eq!(sync_layer.current_frame(), Frame::new(5));
+    assert_eq!(sync_layer.last_saved_frame(), Frame::new(5));
+    let last_confirmed_before = sync_layer.last_confirmed_frame();
+    let queue_markers_before = sync_layer
+        .input_queues
+        .iter()
+        .map(InputQueue::last_added_frame)
+        .collect::<Vec<_>>();
+
+    let result = sync_layer.seek_to_frame(Frame::new(3));
+
+    match result {
+        Err(FortressError::InvalidFrameStructured { frame, reason }) => {
+            assert_eq!(frame, Frame::new(3));
+            assert!(matches!(
+                reason,
+                InvalidFrameReason::Custom("seek target is older than last_saved_frame")
+            ));
+        },
+        _ => panic!("Expected InvalidFrameStructured error"),
+    }
+    assert_eq!(sync_layer.current_frame(), Frame::new(5));
+    assert_eq!(sync_layer.last_saved_frame(), Frame::new(5));
+    assert_eq!(sync_layer.last_confirmed_frame(), last_confirmed_before);
+    let queue_markers_after = sync_layer
+        .input_queues
+        .iter()
+        .map(InputQueue::last_added_frame)
+        .collect::<Vec<_>>();
+    assert_eq!(queue_markers_after, queue_markers_before);
+    assert!(sync_layer.check_invariants().is_ok());
+}
+
+/// Test 10 (freshness variant): even when the target is not older than
+/// `last_saved_frame`, `seek_to_frame` rejects a running layer. The helper
+/// resets all queues wholesale, so hot-join snapshot application must start
+/// from a fresh layer.
+#[test]
+fn seek_to_frame_on_running_layer_errors_without_mutation() {
+    let mut sync_layer = SyncLayer::<TestConfig>::new(2, 8);
+    sync_layer.advance_frame();
+    assert_eq!(sync_layer.current_frame(), Frame::new(1));
+    assert_eq!(sync_layer.last_saved_frame(), Frame::NULL);
+
+    let result = sync_layer.seek_to_frame(Frame::new(5));
+
+    match result {
+        Err(FortressError::InvalidRequestStructured { kind }) => {
+            assert!(matches!(
+                kind,
+                InvalidRequestKind::Custom("seek_to_frame requires a fresh SyncLayer")
+            ));
+        },
+        other => panic!("Expected InvalidRequestStructured error, got {other:?}"),
+    }
+    assert_eq!(sync_layer.current_frame(), Frame::new(1));
+    assert_eq!(sync_layer.last_confirmed_frame(), Frame::NULL);
+    assert_eq!(sync_layer.last_saved_frame(), Frame::NULL);
+    for queue in &sync_layer.input_queues {
+        assert_eq!(queue.last_added_frame(), Frame::NULL);
+        assert!(!queue.is_frozen());
+    }
+    assert!(sync_layer.check_invariants().is_ok());
+}
+
+/// Test 10 (injection-order variant): snapshot injection must happen after
+/// seek positions `current_frame` at the snapshot frame. Injecting first would
+/// otherwise set `last_saved_frame` ahead of `current_frame`.
+#[test]
+fn inject_snapshot_state_future_frame_errors_without_mutation() {
+    let mut sync_layer = SyncLayer::<TestConfig>::new(2, 8);
+
+    let result = sync_layer.inject_snapshot_state(Frame::new(5), 42_u8, Some(0xCAFE));
+
+    match result {
+        Err(FortressError::InvalidFrameStructured { frame, reason }) => {
+            assert_eq!(frame, Frame::new(5));
+            assert!(matches!(
+                reason,
+                InvalidFrameReason::Custom("snapshot injection frame must match current_frame")
+            ));
+        },
+        other => panic!("Expected InvalidFrameStructured error, got {other:?}"),
+    }
+    assert_eq!(sync_layer.current_frame(), Frame::new(0));
+    assert_eq!(sync_layer.last_saved_frame(), Frame::NULL);
+    assert!(sync_layer.capture_snapshot_state(Frame::new(5)).is_none());
+    assert!(sync_layer.check_invariants().is_ok());
+}
+
+/// Test 10 (direct injection success): after seek has positioned the layer,
+/// injection writes the snapshot cell and advances `last_saved_frame` to the
+/// same frame without violating invariants.
+#[test]
+fn inject_snapshot_state_after_seek_succeeds() {
+    let mut sync_layer = SyncLayer::<TestConfig>::new(2, 8);
+    let f = Frame::new(5);
+
+    sync_layer.seek_to_frame(f).expect("fresh seek succeeds");
+    let request = sync_layer
+        .inject_snapshot_state(f, 42_u8, Some(0xCAFE))
+        .expect("inject at current frame succeeds");
+
+    match request {
+        FortressRequest::LoadGameState { frame, cell } => {
+            assert_eq!(frame, f);
+            assert_eq!(cell.load(), Some(42_u8));
+            assert_eq!(cell.checksum(), Some(0xCAFE));
+        },
+        _ => panic!("Expected LoadGameState"),
+    }
+    assert_eq!(sync_layer.current_frame(), f);
+    assert_eq!(sync_layer.last_saved_frame(), f);
+    assert!(sync_layer.check_invariants().is_ok());
+}
