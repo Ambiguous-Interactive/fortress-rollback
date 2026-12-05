@@ -150,7 +150,7 @@ def test_plan_checks_runs_sync_version_for_version_surface_files() -> None:
     # link-check (which gates on .md/.rs) and the typos spell check (which
     # gates on text extensions) also run.
     checks = plan_checks({"README.md"})
-    assert _ids(checks) == ["sync-version-check", "link-check", "typos"]
+    assert _ids(checks) == ["sync-version-check", "link-check", "doc-claims", "typos"]
 
 
 def test_plan_checks_docs_markdown_triggers_sync_vale_wiki_and_link() -> None:
@@ -161,6 +161,7 @@ def test_plan_checks_docs_markdown_triggers_sync_vale_wiki_and_link() -> None:
         "vale-advisory",
         "wiki-sync",
         "link-check",
+        "doc-claims",
         "typos",
     ]
 
@@ -259,9 +260,7 @@ def test_ruff_contract_cache_inputs_match_the_pin_surface() -> None:
 
     assert set(agent_preflight.CHECK_INPUT_PREFIXES["ruff-contract"]) == surfaces
     assert all(agent_preflight.is_ruff_pin_surface_file(path) for path in surfaces)
-    assert not agent_preflight.is_ruff_pin_surface_file(
-        "scripts/ci/agent-preflight.py"
-    )
+    assert not agent_preflight.is_ruff_pin_surface_file("scripts/ci/agent-preflight.py")
 
 
 def test_ruff_ignore_files_trigger_only_inside_the_linted_trees() -> None:
@@ -352,9 +351,7 @@ def test_mypy_contract_cache_inputs_match_the_pin_surface() -> None:
 
     assert set(agent_preflight.CHECK_INPUT_PREFIXES["mypy-contract"]) == surfaces
     assert all(agent_preflight.is_mypy_pin_surface_file(path) for path in surfaces)
-    assert not agent_preflight.is_mypy_pin_surface_file(
-        "scripts/ci/agent-preflight.py"
-    )
+    assert not agent_preflight.is_mypy_pin_surface_file("scripts/ci/agent-preflight.py")
 
 
 def test_plan_checks_runs_ci_cargo_shear_gate_for_manifest_changes() -> None:
@@ -586,7 +583,9 @@ def test_plan_checks_runs_actionlint_for_workflow_files() -> None:
 )
 def test_plan_checks_runs_full_workspace_lock_check(changed_file: str) -> None:
     checks = plan_checks({changed_file})
-    lock_check = next(check for check in checks if check.check_id == "workspace-lock-check")
+    lock_check = next(
+        check for check in checks if check.check_id == "workspace-lock-check"
+    )
 
     assert lock_check.command == [
         PYTHON_EXECUTABLE,
@@ -801,18 +800,14 @@ def test_plan_checks_run_all_forces_all_checks() -> None:
         f"run_all={run_all_ids}, matrix={matrix_ids}"
     )
     assert len(run_all_ids) == len(set(run_all_ids)), (
-        "run_all produced duplicate check IDs: "
-        f"{run_all_ids}"
+        f"run_all produced duplicate check IDs: {run_all_ids}"
     )
 
 
 def test_plan_checks_excludes_slow_interactive_commands() -> None:
     """Agent preflight must stay changed-file-aware and fast by default."""
     trigger_files = {changed_file for _, changed_file in CHECK_TRIGGER_CASES}
-    commands = [
-        " ".join(check.command)
-        for check in plan_checks(trigger_files)
-    ]
+    commands = [" ".join(check.command) for check in plan_checks(trigger_files)]
     combined = "\n".join(commands)
 
     forbidden_fragments = [
@@ -829,7 +824,9 @@ def test_plan_checks_runs_changelog_rule_when_changelog_changed() -> None:
     checks = plan_checks({"CHANGELOG.md"})
     check_ids = _ids(checks)
     assert "changelog-unreleased-rule" in check_ids
-    assert "sync-version-check" in check_ids  # CHANGELOG.md is also a sync-version surface
+    assert (
+        "sync-version-check" in check_ids
+    )  # CHANGELOG.md is also a sync-version surface
     # No auto-fix for the changelog rule (semantic merge).
     rule_check = next(c for c in checks if c.check_id == "changelog-unreleased-rule")
     assert rule_check.fix_command is None
@@ -959,7 +956,9 @@ def test_plan_checks_skips_rustdoc_links_for_markdown_only_changes() -> None:
     assert "rustdoc-links" not in _ids(checks)
 
 
-@pytest.mark.parametrize("changed_file", ["Cargo.lock", "Cargo.toml", "rust-toolchain.toml"])
+@pytest.mark.parametrize(
+    "changed_file", ["Cargo.lock", "Cargo.toml", "rust-toolchain.toml"]
+)
 def test_plan_checks_runs_rustdoc_links_for_manifest_only_changes(
     changed_file: str,
 ) -> None:
@@ -1000,7 +999,9 @@ def test_plan_checks_skips_link_check_for_unrelated_files() -> None:
     assert "link-check" not in _ids(checks)
 
 
-def test_plan_checks_runs_violation_site_baseline_for_rust_and_tooling_changes() -> None:
+def test_plan_checks_runs_violation_site_baseline_for_rust_and_tooling_changes() -> (
+    None
+):
     for changed_file in [
         "src/lib.rs",
         "scripts/simulation/violation-site-baseline.tsv",
@@ -1071,7 +1072,9 @@ def test_main_refuses_to_guess_check_set_when_git_detection_fails(
     assert "Falling back" not in captured.err
 
 
-def test_main_full_selects_committed_pin_rotation_for_reconciliation(monkeypatch) -> None:
+def test_main_full_selects_committed_pin_rotation_for_reconciliation(
+    monkeypatch,
+) -> None:
     """A committed pin rotation must stay selected by `--full` (#729).
 
     `--full` passes no extant files to whole-tree tools, so the working-tree
@@ -1876,7 +1879,9 @@ def test_resolve_pytest_environment_reports_missing_pytest_once(
 
     assert environment.selected is None
     assert environment.available is False
-    assert environment.describe_selection().startswith("no interpreter with pytest and PyYAML")
+    assert environment.describe_selection().startswith(
+        "no interpreter with pytest and PyYAML"
+    )
     missing = environment.describe_missing()
     assert "/usr/bin/python3" in missing
     assert str(repository_python) in missing
@@ -2028,9 +2033,7 @@ def test_probe_pytest_reports_the_current_interpreter_version() -> None:
 def test_probe_pytest_reports_a_missing_executable_without_raising(
     tmp_path: Path,
 ) -> None:
-    interpreter = agent_preflight.probe_pytest(
-        str(tmp_path / "missing-python"), "test"
-    )
+    interpreter = agent_preflight.probe_pytest(str(tmp_path / "missing-python"), "test")
 
     assert interpreter.has_pytest is False
     assert interpreter.detail is not None
@@ -2060,7 +2063,9 @@ def test_execute_checks_prints_the_python_environment_remedy(
     assert code == 1
     captured = capsys.readouterr()
     assert captured.err.count("[FAIL] python-test-environment") == 1
-    assert "manual-fix: No interpreter with pytest and PyYAML was found." in captured.err
+    assert (
+        "manual-fix: No interpreter with pytest and PyYAML was found." in captured.err
+    )
 
 
 def test_main_json_includes_the_selected_pytest_interpreter(

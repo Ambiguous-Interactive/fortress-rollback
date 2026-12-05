@@ -34,6 +34,9 @@ CLAIM_PATTERNS = (
     re.compile(r"\bV(?P<version>\d+) accepts exactly version (?P=version)\b"),
     re.compile(r"\bdeferred in protocol v(?P<version>\d+)\b"),
     re.compile(r"\bimplemented by protocol v(?P<version>\d+)\b"),
+    re.compile(r"\bThe v(?P<version>\d+) handshake compares\b"),
+    re.compile(r"\bnot part of v(?P<version>\d+)\.(?=\s|$)"),
+    re.compile(r"\b[Pp]rotocol-v(?P<version>\d+) connection ID\b"),
 )
 
 SCAN_GLOBS = ("docs/**/*.md", "wiki/**/*.md", "README.md")

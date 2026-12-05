@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -117,6 +118,9 @@ def test_wiki_mirror_is_scanned(tmp_path: Path) -> None:
         ("V2 accepts exactly version 2.", 8),
         ("Authentication remains deferred in protocol v2.", 9),
         ("Agreement is not implemented by protocol v2.", 10),
+        ("The v2 handshake compares the protocol floor.", 11),
+        ("Equivocation evidence is not part of v2.", 12),
+        ("Protocol-v2 connection ID filters packets.", 13),
     ],
 )
 def test_every_current_claim_pattern_is_checked(
@@ -127,12 +131,16 @@ def test_every_current_claim_pattern_is_checked(
 
     result = _run(repo)
 
-    assert expected < len(_claims()), "test table is longer than the checker patterns"
+    patterns = _claims()
+    assert expected < len(patterns), "test table is longer than the checker patterns"
+    assert patterns[expected].search(claim), (
+        f"pattern {expected} does not match {claim!r}"
+    )
     assert result.returncode == 1, claim
     assert "claims v2" in result.stdout + result.stderr
 
 
-def _claims() -> list[object]:
+def _claims() -> list[re.Pattern[str]]:
     import importlib.util
     import sys
 

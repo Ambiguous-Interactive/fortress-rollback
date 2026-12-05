@@ -54,7 +54,7 @@ spoofing or on-path attackers are in scope.
   this non-blocking contract.
 - A validated 32-bit connection ID filters stale and cross-session traffic
   after synchronization; sync replies must echo an outstanding random token.
-- The v2 handshake compares the protocol floor, player count, fixed input
+- The v3 handshake compares the protocol floor, player count, fixed input
 width, FPS, prediction window, checksum interval, feature bits, and canonical
   configuration digest before an endpoint can run.
 - A configuration mismatch is sticky and terminal for that endpoint. It emits
@@ -141,7 +141,7 @@ authenticated transport reduces it to a configured participant identity.
 
 Checksum reports are evidence of disagreement, not proof of which endpoint is
 faulty. Preserve replays and input logs for investigation. A future signed-input
-scheme could provide transferable equivocation evidence, but is not part of v2.
+scheme could provide transferable equivocation evidence, but is not part of v3.
 
 ### B1: Equivocation is detected, not prevented
 

@@ -471,7 +471,7 @@ At this point:
 During synchronization, peers exchange packets to establish:
 
 - Round-trip time measurements
-- Protocol-v1 connection ID for packet filtering
+- Protocol-v3 connection ID for packet filtering
 - An exact deterministic-session configuration match
 - Confirmation both peers are ready
 
