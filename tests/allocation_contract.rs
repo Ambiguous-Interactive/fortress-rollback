@@ -254,7 +254,7 @@ fn warmed_synctest_frame_stats(num_players: usize) -> [Stats; 3] {
     })
 }
 
-fn warmed_all_local_p2p_frame_stats(num_players: usize) -> [Stats; 3] {
+fn warmed_all_local_p2p_frame_stats(num_players: usize) -> [(Frame, Stats); 3] {
     let mut builder = SessionBuilder::new()
         .with_num_players(num_players)
         .expect("configure allocation-contract P2P player count")
@@ -268,13 +268,15 @@ fn warmed_all_local_p2p_frame_stats(num_players: usize) -> [Stats; 3] {
         .start_p2p_session(AllocationSocket)
         .expect("construct allocation-contract P2P session");
 
-    // Warm through the early frames, not just the first. A session-local
-    // one-time initialization can land on the second or third advance (the
-    // #823 CI flake measured 5 allocations/1028 bytes on repetition 1 versus
-    // 1/128 on repetition 0), and the discarded first fixture call only covers
-    // process-global state. The measured three repetitions are the steady
-    // state; no `poll_remote_clients` path is involved, so the all-local
-    // session never reads the protocol clock (unlike the networked fixtures).
+    // Warm through the early frames, not just the first. #823's CI red landed
+    // on the second measured frame (5 allocations/1028 bytes versus 1/128 on
+    // the first), and the discarded first fixture call only covers
+    // process-global state. A local 16-player probe did not reproduce the
+    // event, so #823 stays open: the three warmed frames are a mitigation, not
+    // a proven root cause. All-local construction starts in `Running` and
+    // creates no protocol endpoint, so `poll_remote_clients` returns before
+    // any protocol poll and the injected protocol clock is never read (unlike
+    // the networked fixtures).
     for _ in 0..3 {
         for player in 0..num_players {
             session
@@ -299,8 +301,11 @@ fn warmed_all_local_p2p_frame_stats(num_players: usize) -> [Stats; 3] {
             }
             black_box(session.advance_frame().expect("advance measured P2P frame"))
         });
+        // Capture the frame outside the measured region so a future flake can
+        // report the repetition and the absolute frame.
+        let frame = session.current_frame();
         fulfill_save_requests(requests);
-        stats
+        (frame, stats)
     })
 }
 
@@ -888,15 +893,15 @@ fn warmed_hot_paths_obey_allocation_contracts() {
         black_box(warmed_all_local_p2p_frame_stats(players));
         let repeated = warmed_all_local_p2p_frame_stats(players);
         let first = repeated[0];
-        for (repetition, stats) in repeated.iter().enumerate().skip(1) {
+        for (repetition, (frame, stats)) in repeated.iter().enumerate().skip(1) {
             assert_eq!(
-                *stats, first,
-                "warmed {players}-player all-local P2P frame repetition {repetition}"
+                *stats, first.1,
+                "warmed {players}-player all-local P2P frame repetition {repetition} at frame {frame}"
             );
         }
         assert_allocation_ceiling(
             &format!("warmed {players}-player all-local P2P frame"),
-            first,
+            first.1,
             operation_ceiling,
             byte_ceiling,
         );
