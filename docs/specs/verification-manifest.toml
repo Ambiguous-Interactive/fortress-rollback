@@ -91,12 +91,12 @@ residuals = []
 id = "provisional-ready"
 status = "bounded"
 owner = "maintainer"
-last_reviewed = "2026-12-03"
-paths = ["src/sessions/ready_transcripts.rs", "src/sessions/p2p_session.rs"]
-symbols = ["src/sessions/ready_transcripts.rs::ready_admission", "src/sessions/ready_transcripts.rs::admit", "src/sessions/ready_transcripts.rs::lock_digest", "src/sessions/ready_transcripts.rs::promote_matching", "src/sessions/p2p_session.rs::coordinated_drop_mark_ready"]
+last_reviewed = "2026-12-05"
+paths = ["src/sessions/ready_transcripts.rs", "src/sessions/p2p_session/coordinated_drop.rs", "src/sessions/p2p_session.rs"]
+symbols = ["src/sessions/ready_transcripts.rs::ready_admission", "src/sessions/ready_transcripts.rs::admit", "src/sessions/ready_transcripts.rs::lock_digest", "src/sessions/ready_transcripts.rs::promote_matching", "src/sessions/p2p_session/coordinated_drop.rs::coordinated_drop_mark_ready"]
 specs = ["specs/tla/CoordinatedReadyDigest.tla"]
 kani = ["proof_ready_admission_count_requires_authority_or_lock", "proof_ready_transcripts_provisional_never_counts", "proof_ready_transcripts_promotion_requires_matching_digest"]
-tests = ["sessions::p2p_session::tests::non_authority_ready_cannot_lock_the_digest_or_count", "sessions::p2p_session::tests::matching_provisional_ready_is_promoted_when_authority_locks_the_digest", "sessions::p2p_session::tests::local_history_locks_the_digest_despite_a_conflicting_provisional_ready", "sessions::p2p_session::tests::ready_rejects_a_cut_below_the_admitted_hold", "sessions::p2p_session::tests::active_attempt_caps_confirmation_at_the_admitted_hold", "sessions::ready_transcripts::tests::non_authority_report_stays_provisional_until_the_digest_locks", "sessions::ready_transcripts::tests::mismatching_provisional_report_is_discarded_on_lock", "sessions::ready_transcripts::tests::non_authority_report_conflicts_with_a_different_locked_digest", "sessions::ready_transcripts::tests::a_matching_digest_under_another_cut_is_a_conflict", "sessions::ready_transcripts::tests::transcript_before_the_lock_is_a_conflict_and_never_counts", "sessions::ready_transcripts::tests::adopted_commit_digest_does_not_promote_provisional_reports", "sessions::ready_transcripts::tests::conflicting_retry_for_one_participant_is_a_conflict", "sessions::ready_transcripts::tests::resync_counts_only_matching_digests_and_rejects_a_foreign_cut", "sessions::ready_transcripts::tests::locked_transcripts_are_exposed_in_participant_order"]
+tests = ["sessions::p2p_session::tests::non_authority_ready_cannot_lock_the_digest_or_count", "sessions::p2p_session::tests::matching_provisional_ready_is_promoted_when_authority_locks_the_digest", "sessions::p2p_session::tests::local_history_locks_the_digest_despite_a_conflicting_provisional_ready", "sessions::p2p_session::tests::ready_rejects_a_cut_below_the_admitted_hold", "sessions::p2p_session::tests::active_attempt_caps_confirmation_at_the_admitted_hold", "sessions::ready_transcripts::tests::non_authority_report_stays_provisional_until_the_digest_locks", "sessions::ready_transcripts::tests::mismatching_provisional_report_is_discarded_on_lock", "sessions::ready_transcripts::tests::non_authority_report_conflicts_with_a_different_locked_digest", "sessions::ready_transcripts::tests::a_matching_digest_under_another_cut_is_a_conflict", "sessions::ready_transcripts::tests::transcript_before_the_lock_is_a_conflict_and_never_counts", "sessions::ready_transcripts::tests::adopted_commit_digest_does_not_promote_provisional_reports", "sessions::ready_transcripts::tests::conflicting_retry_for_one_participant_is_a_conflict", "sessions::ready_transcripts::tests::resync_counts_only_matching_digests_and_rejects_a_foreign_cut", "sessions::ready_transcripts::tests::locked_transcripts_are_exposed_in_participant_order", "sessions::p2p_session::tests::coordinated_drop_module_keeps_mapped_entry_points_test_visible"]
 scope = "one already-selected cut, three participants, two digests; only the effective authority or independently verified local history locks the cut and digest, a matching provisional is promoted, a mismatching one is discarded, and a counted Ready matches the lock. The lock records the cut, so a matching digest under another cut is rejected. The Ready and commit gates also reject a cut below the confirmed high-water captured at admission, and a late inventory report above an already-locked cut is discarded; the three cut/hold tests pin that admission rule. The pre-#530 rule is an enforced expected-fail. The extracted ReadyTranscripts typestate keeps the counted set private and the three Kani harnesses cover the pure admission rule, unlocked non-authority reports, matching-only promotion, and wrong-cut rejection. Cut selection and the coordinator fallback are modeled separately"
 residuals = [{ id = "ready-transcript-map", description = "the BTreeMap composition, certificate-adoption ordering, and the session-level authority decision are module/integration tested rather than Kani-proved; the three harnesses cover the pure admission and promotion kernels", review_by = "2027-02-01" }]
 
@@ -104,12 +104,12 @@ residuals = [{ id = "ready-transcript-map", description = "the BTreeMap composit
 id = "terminal-epoch"
 status = "bounded"
 owner = "maintainer"
-last_reviewed = "2026-11-26"
-paths = ["src/sessions/terminal_epoch.rs", "src/sessions/p2p_session.rs"]
-symbols = ["src/sessions/terminal_epoch.rs::epoch_admission", "src/sessions/terminal_epoch.rs::advance_next", "src/sessions/terminal_epoch.rs::epoch_space_is_retained", "src/sessions/terminal_epoch.rs::canonicalize_handles", "src/sessions/terminal_epoch.rs::EpochSpaceIdentity", "src/sessions/p2p_session.rs::coordinated_drop_record_epoch", "src/sessions/p2p_session.rs::coordinated_drop_admit_epoch"]
+last_reviewed = "2026-12-05"
+paths = ["src/sessions/terminal_epoch.rs", "src/sessions/p2p_session/coordinated_drop.rs", "src/sessions/p2p_session.rs"]
+symbols = ["src/sessions/terminal_epoch.rs::epoch_admission", "src/sessions/terminal_epoch.rs::advance_next", "src/sessions/terminal_epoch.rs::epoch_space_is_retained", "src/sessions/terminal_epoch.rs::canonicalize_handles", "src/sessions/terminal_epoch.rs::EpochSpaceIdentity", "src/sessions/p2p_session/coordinated_drop.rs::coordinated_drop_record_epoch", "src/sessions/p2p_session/coordinated_drop.rs::coordinated_drop_admit_epoch"]
 specs = []
 kani = ["proof_terminal_epoch_next_is_monotone", "proof_terminal_epoch_one_ahead_does_not_swallow_current", "proof_terminal_epoch_at_most_two_generations_per_target_set", "proof_terminal_epoch_fallback_adoption_is_bounded_and_only_when_empty", "proof_terminal_epoch_entry_targets_match_key_handles"]
-tests = ["sessions::p2p_session::tests::current_era_epoch_is_recorded_when_a_one_ahead_era_is_stored", "sessions::p2p_session::tests::stale_terminal_epoch_prepare_is_rejected_at_a_participant", "sessions::terminal_epoch::tests::current_and_one_ahead_eras_keep_separate_epochs", "sessions::terminal_epoch::tests::table_prunes_a_behind_era_when_the_local_view_advanced", "sessions::terminal_epoch::tests::table_never_holds_more_than_two_generations_for_one_target_set", "sessions::terminal_epoch::tests::record_ignores_a_generation_outside_the_local_pair", "sessions::terminal_epoch::tests::target_generation_refresh_keeps_the_entry_handles_consistent", "sessions::terminal_epoch::tests::advance_next_keeps_the_higher_epoch", "sessions::terminal_epoch::tests::canonicalize_handles_sorts_and_deduplicates"]
+tests = ["sessions::p2p_session::tests::current_era_epoch_is_recorded_when_a_one_ahead_era_is_stored", "sessions::p2p_session::tests::stale_terminal_epoch_prepare_is_rejected_at_a_participant", "sessions::terminal_epoch::tests::current_and_one_ahead_eras_keep_separate_epochs", "sessions::terminal_epoch::tests::table_prunes_a_behind_era_when_the_local_view_advanced", "sessions::terminal_epoch::tests::table_never_holds_more_than_two_generations_for_one_target_set", "sessions::terminal_epoch::tests::record_ignores_a_generation_outside_the_local_pair", "sessions::terminal_epoch::tests::target_generation_refresh_keeps_the_entry_handles_consistent", "sessions::terminal_epoch::tests::advance_next_keeps_the_higher_epoch", "sessions::terminal_epoch::tests::canonicalize_handles_sorts_and_deduplicates", "sessions::p2p_session::tests::coordinated_drop_module_keeps_mapped_entry_points_test_visible"]
 scope = "current and one-ahead generations coexist; record enforces the local/local+1 generation bound and at most two eras per canonical target set; fallback adoption is bounded; the production EpochSpaceIdentity authority component is Kani-proved, while the full key composition and BTreeMap construction/lookup are covered by table tests"
 residuals = [{ id = "terminal-epoch-key-ord", description = "the full TerminalEpochKey composition, the BTreeMap lookup, and entry-target refresh are table-tested, not Kani-proved; the five harnesses cover the production identity component and transition kernels", review_by = "2027-02-01" }]
 
@@ -117,12 +117,12 @@ residuals = [{ id = "terminal-epoch-key-ord", description = "the full TerminalEp
 id = "coordinated-barrier"
 status = "modeled"
 owner = "maintainer"
-last_reviewed = "2026-12-03"
-paths = ["src/sessions/coordinated_drop.rs", "src/sessions/p2p_session.rs"]
-symbols = ["src/sessions/coordinated_drop.rs::backfill_plan", "src/sessions/p2p_session.rs::coordinated_drop_target_digest", "src/sessions/p2p_session.rs::coordinated_drop_participant_digest", "src/sessions/p2p_session.rs::coordinated_drop_cut_digest", "src/sessions/p2p_session.rs::coordinated_drop_apply_commit", "src/sessions/p2p_session.rs::coordinated_drop_accept_report_from"]
+last_reviewed = "2026-12-05"
+paths = ["src/sessions/coordinated_drop.rs", "src/sessions/p2p_session/coordinated_drop.rs", "src/sessions/p2p_session.rs"]
+symbols = ["src/sessions/coordinated_drop.rs::backfill_plan", "src/sessions/p2p_session/coordinated_drop.rs::coordinated_drop_target_digest", "src/sessions/p2p_session/coordinated_drop.rs::coordinated_drop_participant_digest", "src/sessions/p2p_session/coordinated_drop.rs::coordinated_drop_cut_digest", "src/sessions/p2p_session/coordinated_drop.rs::coordinated_drop_apply_commit", "src/sessions/p2p_session/coordinated_drop.rs::coordinated_drop_accept_report_from"]
 specs = ["specs/tla/CoordinatedPeerDrop.tla"]
 kani = ["proof_coordinated_drop_backfill_plan_covers_every_frame"]
-tests = ["sessions::coordinated_drop::tests::backfill_plan_uses_one_kib_chunks_and_counts_the_inclusive_range", "sessions::coordinated_drop::tests::backfill_plan_splits_a_wide_frame_into_single_frame_chunks", "sessions::coordinated_drop::tests::backfill_plan_rejects_a_zero_width_frame", "sessions::coordinated_drop::tests::backfill_plan_rejects_a_range_that_ends_before_it_starts", "sessions::coordinated_drop::tests::reset_backfill_grid_clears_only_the_uninstalled_grid_identity", "sessions::p2p_session::tests::commit_before_local_cut_adopts_the_certificate", "sessions::p2p_session::tests::coordinated_drop_commit_rejects_empty_participant_certificate", "sessions::p2p_session::tests::commit_rejects_a_cut_below_the_admitted_hold", "sessions::p2p_session::tests::late_inventory_above_the_locked_cut_is_rejected"]
+tests = ["sessions::coordinated_drop::tests::backfill_plan_uses_one_kib_chunks_and_counts_the_inclusive_range", "sessions::coordinated_drop::tests::backfill_plan_splits_a_wide_frame_into_single_frame_chunks", "sessions::coordinated_drop::tests::backfill_plan_rejects_a_zero_width_frame", "sessions::coordinated_drop::tests::backfill_plan_rejects_a_range_that_ends_before_it_starts", "sessions::coordinated_drop::tests::reset_backfill_grid_clears_only_the_uninstalled_grid_identity", "sessions::p2p_session::tests::commit_before_local_cut_adopts_the_certificate", "sessions::p2p_session::tests::coordinated_drop_commit_rejects_empty_participant_certificate", "sessions::p2p_session::tests::commit_rejects_a_cut_below_the_admitted_hold", "sessions::p2p_session::tests::late_inventory_above_the_locked_cut_is_rejected", "sessions::p2p_session::tests::coordinated_drop_module_keeps_mapped_entry_points_test_visible"]
 scope = "one target input stream, two fixed survivors, one operation; endpoint/multi-handle composition stays in Rust tests; the chunk-grid arithmetic is Kani-proved and its donor/sender use is covered by table tests. The commit gate rejects a cut below the participant's admitted confirmed high-water, and a late inventory above an already-locked cut is discarded"
 residuals = []
 
@@ -130,12 +130,12 @@ residuals = []
 id = "coordinator-failover"
 status = "modeled"
 owner = "maintainer"
-last_reviewed = "2026-11-27"
-paths = ["src/sessions/coordinated_drop.rs", "src/sessions/p2p_session.rs"]
-symbols = ["src/sessions/coordinated_drop.rs::fallback_coordinator", "src/sessions/coordinated_drop.rs::effective_coordinator", "src/sessions/p2p_session.rs::coordinated_drop_silent_since"]
+last_reviewed = "2026-12-05"
+paths = ["src/sessions/coordinated_drop.rs", "src/sessions/p2p_session/coordinated_drop.rs", "src/sessions/p2p_session.rs"]
+symbols = ["src/sessions/coordinated_drop.rs::fallback_coordinator", "src/sessions/coordinated_drop.rs::effective_coordinator", "src/sessions/p2p_session/coordinated_drop.rs::coordinated_drop_silent_since"]
 specs = ["specs/tla/CoordinatorFailover.tla", "specs/tla/CoordinatorFailoverCompeting.tla"]
 kani = ["proof_coordinated_drop_fallback_is_not_the_coordinator", "proof_coordinated_drop_effective_coordinator_precedence"]
-tests = ["sessions::coordinated_drop::tests::fallback_coordinator_is_the_first_survivor_after_the_coordinator", "sessions::coordinated_drop::tests::effective_coordinator_prefers_the_acting_authority", "sessions::p2p_session::tests::coordinator_report_for_another_operation_does_not_suppress_failover", "sessions::p2p_session::tests::repeated_request_preserves_the_earlier_failover_grace"]
+tests = ["sessions::coordinated_drop::tests::fallback_coordinator_is_the_first_survivor_after_the_coordinator", "sessions::coordinated_drop::tests::effective_coordinator_prefers_the_acting_authority", "sessions::p2p_session::tests::coordinator_report_for_another_operation_does_not_suppress_failover", "sessions::p2p_session::tests::repeated_request_preserves_the_earlier_failover_grace", "sessions::p2p_session::tests::coordinated_drop_module_keeps_mapped_entry_points_test_visible"]
 scope = "fixed deterministic fallback candidate, one operation, fixed receipts; the fallback and acting-precedence kernels are Kani-proved in the extracted module; reachability-based candidate selection is out of scope"
 residuals = []
 
@@ -143,11 +143,11 @@ residuals = []
 id = "participant-split-view"
 status = "modeled"
 owner = "maintainer"
-last_reviewed = "2026-11-26"
-paths = ["src/sessions/p2p_session.rs"]
-symbols = ["src/sessions/p2p_session.rs::coordinated_drop_participants", "src/sessions/p2p_session.rs::coordinated_drop_membership_epoch"]
+last_reviewed = "2026-12-05"
+paths = ["src/sessions/p2p_session/coordinated_drop.rs", "src/sessions/p2p_session.rs"]
+symbols = ["src/sessions/p2p_session/coordinated_drop.rs::coordinated_drop_participants", "src/sessions/p2p_session/coordinated_drop.rs::coordinated_drop_membership_epoch"]
 specs = ["specs/tla/CoordinatorSplitView.tla"]
-tests = ["sessions::p2p_session::tests::participant_set_digest_separates_split_view_operations", "sessions::p2p_session::tests::coordinated_drop_participants_use_the_agreed_epoch_before_running"]
+tests = ["sessions::p2p_session::tests::participant_set_digest_separates_split_view_operations", "sessions::p2p_session::tests::coordinated_drop_participants_use_the_agreed_epoch_before_running", "sessions::p2p_session::tests::coordinated_drop_module_keeps_mapped_entry_points_test_visible"]
 scope = "shared agreed membership epoch, two disjoint requester groups, one target; operation-identity binding stays in Rust guards"
 residuals = []
 
