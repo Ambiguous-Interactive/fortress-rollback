@@ -8,7 +8,7 @@
 
 ## In progress
 
-- [ ] #674 Put the periodic quality-report/keepalive path under an allocation contract with an advanceable clock. Claimed: ses_dbd08e69dffeEw7GJEKaQvg8iz 2026-12-04T22:36Z. Expires: 2026-12-05T00:36Z. Exit: one measured report exchange is pinned at 1 allocation / 960 bytes with a `sends_delta > 0` witness, two measured cycles do not grow, and an extra in-region allocation trips the ceiling.
+_None._
 
 ## Future
 
