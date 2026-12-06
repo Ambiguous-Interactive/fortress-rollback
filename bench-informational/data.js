@@ -1,374 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796523397747,
+  "lastUpdate": 1796524257573,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Informational Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "7b695d16dd9ab9a124955209d5807d7dd5541833",
-          "message": "verification: extract and prove the coordinated-drop terminal epoch table (#574) (#595)\n\n## Description\n\nExtracts the coordinated-drop terminal-attempt epoch map from\n`P2PSession` into a\n`pub(crate)` state machine and machine-checks its transition kernels.\nThis is #574 in the\napproved proof-drift queue (#580); it changes no public API, wire\nformat, or behavior.\n\nThe old map lived inline in `src/sessions/p2p_session.rs` and was pinned\nonly by prose and\ndeterministic tests. `docs/specs/formal-spec.md` claimed\n`AtMostOneCommittedCut` survives\n\"without a new model\" while the map invariant was unproven. This PR:\n\n- Adds `src/sessions/terminal_epoch.rs` with `CanonicalTargetSet`,\n`TerminalEpochKey`,\n`TerminalEpochEntry`, `TerminalEpochTable`, `TerminalEpochRecord`,\n`EpochAdmission`, and the pure\nkernels `advance_next`, `epoch_generation_is_current`,\n`epoch_space_is_retained`,\n  `canonicalize_handles`, and `epoch_admission`.\n- Moves the epoch lookup, insertion, pruning, capacity refusal, and\nadmission decision behind the\ntable. The session keeps only its local-generation and target-generation\ngates.\n- Adds five registered Kani harnesses on the real module functions:\n  - `proof_terminal_epoch_next_is_monotone`\n  - `proof_terminal_epoch_one_ahead_does_not_swallow_current`\n  - `proof_terminal_epoch_at_most_two_generations_per_target_set`\n-\n`proof_terminal_epoch_fallback_adoption_is_bounded_and_only_when_empty`\n  - `proof_terminal_epoch_entry_targets_match_key_handles`\n- Updates `formal-spec.md` to drop the unqualified \"without a new model\"\nclaim and cite the five\nkernels; the statement is now that the epoch is an admission filter over\nthe same commit path.\n- Updates the verification manifest: `terminal-epoch` moves from\n`unmodeled` to `bounded`, the\n`terminal-epoch-proof` residual closes, and the five harnesses + four\ntable tests are mapped.\n\n**Kani scope, stated plainly.** CBMC cannot model the bounded\n`BTreeMap<TerminalEpochKey, TerminalEpochEntry>` in budget: a one-entry\ninsert with heap `Vec` keys\nran for more than 30 minutes before I stopped it. The harnesses\ntherefore verify the load-bearing\ntransition kernels on production functions, including the production\n`EpochSpaceIdentity` type that\nis the authority component of `TerminalEpochKey` and is compared by the\nmap through its derived\n`Eq`/`Ord`. Table-level Rust tests cover the full key composition,\nexact-key lookup, canonical-order\nsharing, entry-target refresh, pruning, capacity refusal, and\nno-epoch-reuse. This is the stop\ncondition the issue allows (\"prove the key/admission helper and keep the\nmap construction\nconcrete\"); the module documents the split and the manifest carries the\nexplicit\n`terminal-epoch-key-ord` residual for the full-key/map layer rather than\nclaiming it is\nKani-proved.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [ ] `none` — no mapped production path or symbol changed\n- [x] `updated: docs/specs/verification-manifest.toml + five Kani\nharnesses` — `terminal-epoch` is\nnow `bounded`; `model-impact.py affected --base origin/main` reports a\npresent verification\n  update.\n- [ ] `waived: <reason + approver>`\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness: the old\nhandles-only identity fails\n`proof_terminal_epoch_one_ahead_does_not_swallow_current` (recorded\nbelow), and reverting `coordinator_generation` out of the production key\nfails both table tests.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** — no\n`unwrap`/`expect`/`panic!` in production; all\n  fallible paths return `Result`, and slice access uses `get`\n- [x] I have added tests that prove my fix is effective or my feature\nworks — 9 table tests plus 5\n  Kani harnesses; the targeted mutation run is recorded below\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no\n  warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly — `formal-spec.md`\nv1.8, regenerated wiki mirror\n  and alignment table\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes —\nN/A, `pub(crate)` refactor\n  with no public API or behavior change\n- [ ] I have updated relevant examples in the `examples/` directory —\nN/A\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `src/sessions/terminal_epoch.rs`: 9 unit tests covering separate\ncurrent/one-ahead epochs,\ncanonical order/dedup sharing, behind-era pruning, the two-generation\nbound over eight eras,\nstale-target reclamation, capacity refusal, bounded/empty-state fallback\nadmission, direct\n`advance_next` behavior, and direct sort/dedup/descending/clamp\nbehavior.\n- `scripts/verification/verify-kani.sh`: five Tier 1 harnesses\nregistered.\n- `src/sessions/p2p_session.rs`: existing epoch/fallback tests\nunchanged; only the internal\n  `.terminal_epochs.len()`/key access adapts to the table API.\n\n**Commands and observed output:**\n\n```text\ncargo nextest run --workspace --features tokio,json,hot-join\n  Summary [38.676s] 3802 tests run: 3802 passed, 77 skipped\n\ncargo kani --harness proof_terminal_epoch_\n  Complete - 5 successfully verified harnesses, 0 failures, 5 total\n  (per-harness Verification Time 0.092s-2.799s)\n\n./scripts/verification/check-kani-coverage.sh\n  SUCCESS: All 136 Kani proofs are covered in tier lists.\n\ncargo test --doc\n  test result: ok. 160 passed; 0 failed; 51 ignored\n\nRUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features hot-join,tokio,json,sync-send --document-private-items\n  Finished (no warnings)\n\ncargo check --target wasm32-unknown-unknown --no-default-features\ncargo check -p wasm-browser-smoke --features hot-join --target wasm32-unknown-unknown --lib --tests\ncargo check --target wasm32-unknown-emscripten --no-default-features\n  all pass\n\ncargo kani --only-codegen\n  Finished (Kani cfg compile passes)\n\n.venv/bin/python scripts/ci/agent-preflight.py --full --auto-fix\n  All agent preflight checks passed.\n\npython3 scripts/verification/model-impact.py affected --base origin/main\n  terminal-epoch [bounded] ... verification update: present (exit 0)\n```\n\n**RED control (exact failure):**\n\n```text\n# production key reverted to handles + coordinator only (old #525 identity)\nFAIL sessions::terminal_epoch::tests::current_and_one_ahead_eras_keep_separate_epochs\n  left: 7\n right: 3\nFAIL sessions::terminal_epoch::tests::table_prunes_a_behind_era_when_the_local_view_advanced\n  left: 1\n right: 0\nSummary [0.094s] 2 tests run: 0 passed, 2 failed\n\n# Kani kernel reduced to the old handles-only identity\nCheck 4: ...proof_terminal_epoch_one_ahead_does_not_swallow_current.assertion.1\n  - Status: FAILURE\nVERIFICATION:- FAILED\nComplete - 0 successfully verified harnesses, 1 failures, 1 total.\n```\n\nBoth pass again once the generation is restored.\n\n**Mutation testing:**\n\n- Existing #525 evidence retained: 22 caught, 8 unviable, 0 missed on\nthe same helpers.\n- First run on the extracted file: 64 mutants, 30 caught, 19 unviable,\n15 missed. All 15 survivors\nwere in `advance_next` (3) and `canonicalize_handles` (12); the\ncanonicalization survivors\nexposed that the table tests could pass with the same broken\ncanonicalization on both sides.\n- Hardening: added direct `advance_next` and `canonicalize_handles`\ntests (unsorted, duplicate,\ndescending, already sorted, single, empty, and clamped inputs) and\nreplaced the hand-written max\n  comparison with `std::cmp::max`.\n- Final focused run on the two changed kernels:\n\n  ```text\n  cargo mutants -f src/sessions/terminal_epoch.rs \\\n-F 'advance_next|canonicalize_handles' --cargo-test-arg terminal_epoch \\\n    --baseline=skip -j4\n  Found 20 mutants to test\n  20 mutants tested in 8m: 14 caught, 6 unviable\n  ```\n\nThe rest of the file was unchanged by the hardening and stayed at 30\ncaught / 19 unviable from\nthe full-file run. The review-added `record` generation guard was\nchecked separately: removing\nthe `!` makes `record_ignores_a_generation_outside_the_local_pair` fail\n(`1 failed`), and restoring it passes. The surviving-class tests were\nalso verified directly\nagainst the mutated code (for example `index -= 1` -> `index += 1`\nproduced\n`left: Some([3, 1, 2, 4])` against `right: Some([1, 2, 3, 4])` before\nthe descending fixture).\n\n**Manual testing performed:**\n\n- None beyond the command suite above; the change is an internal\nextraction with no runtime\n  behavior change.\n\n## Risks and Rollback\n\n- **Risk:** the table's `BTreeMap` mechanics are not Kani-verified.\n**Mitigation:** table tests pin\nexact-key lookup, canonical-order sharing, pruning, capacity refusal,\nand no-epoch-reuse, and the\nexisting deterministic eviction/replay, abort, and fallback tests are\nunchanged and green.\n- **Risk:** `canonicalize_handles` is a hand-written O(n²) sort instead\nof `sort_unstable`.\n**Mitigation:** target sets are bounded by the roster (single-digit to\nlow-double-digit handles),\nthe kernel is exhaustively proof-checked for a three-handle set, and\ndirect tests cover\n  unsorted/duplicate/descending/clamped inputs.\n- **Rollback:** revert this PR; the module is `pub(crate)` and the wire\nformat is untouched, so no\n  migration or state cleanup is needed.\n\n## Diff size\n\n+1049/−171 (878 net), above the ~400-line guidance and below the 1,000\nstop. The new module is 896\nlines including five Kani proofs and nine tests; the production move is\nclose to neutral after\nremoving the old inline map. Splitting would leave an unproven\nintermediate table or a proof-only\nPR, so extraction, kernels, and tests stay together as #574 specifies.\n\n## Fresh-context review follow-up\n\nA read-only fresh-context reviewer audited the first head against\n`origin/main`; no behavior drift,\npublic API/wire change, zero-panic violation, or weakened test was\nfound. All six actionable items\nare applied in `6c44938d`:\n\n1. Regenerated the stale wiki mirror (the `Script Tests & Wiki Dry-Run`\nfailure).\n2. Made the coordinator/generation identity a production field of\n`TerminalEpochKey`\n(`EpochSpaceIdentity`, compared by the map via derived `Eq`/`Ord`) and\npointed the Kani harness at\nthat type. Removing the generation from the production identity fails\nthe harness (recorded\nbelow). The full-key/`BTreeMap` layer stays a manifest residual with\nmutation-tested table\n   tests.\n3. Added reverse-membership to the canonicalization proof and a table\ntest for entry-target refresh\n   across a target-generation change.\n4. Avoided the extra participant-prepare key lookup (`local_is_authority\n&& ...`).\n5. Corrected the table-test location in `formal-spec.md`.\n6. Made the two-generation bound a `record` invariant (ignore\nout-of-local-pair generations) with a\n   discriminating test.\n\n**Production identity RED control** (generation removed from\n`EpochSpaceIdentity`):\n\n```text\nCheck 3: core::panicking::assert_failed_inner.assertion.1\n  - Status: FAILURE\nSUMMARY: ** 1 of 41 failed\nVERIFICATION:- FAILED\nComplete - 0 successfully verified harnesses, 1 failures, 1 total.\n```\n\nRestoring the field makes all five harnesses pass again.\n\n## Related Issues\n\nCloses #574. Tracking queue: #580.",
-          "timestamp": "2026-11-27T00:54:52Z",
-          "tree_id": "9c14d959defa6965c9ad210b05224d69e127df61",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/7b695d16dd9ab9a124955209d5807d7dd5541833"
-        },
-        "date": 1795741594666,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Frame/new",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame/is_null",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame/is_valid",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/1",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/10",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/100",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/1000",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/4",
-            "value": 22,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/8",
-            "value": 22,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/16",
-            "value": 23,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/64",
-            "value": 37,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/256",
-            "value": 119,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/4",
-            "value": 23,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/8",
-            "value": 26,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/16",
-            "value": 31,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/64",
-            "value": 42,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/256",
-            "value": 129,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/4",
-            "value": 23,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/8",
-            "value": 23,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/16",
-            "value": 23,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/64",
-            "value": 24,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/256",
-            "value": 29,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_4b/8",
-            "value": 75,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_4b/8",
-            "value": 103,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_4b/8",
-            "value": 129,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_4b/16",
-            "value": 125,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_4b/16",
-            "value": 181,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_4b/16",
-            "value": 293,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_4b/32",
-            "value": 222,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_4b/32",
-            "value": 339,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_4b/32",
-            "value": 516,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_8b/8",
-            "value": 104,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_8b/8",
-            "value": 132,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_8b/8",
-            "value": 161,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_8b/16",
-            "value": 207,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_8b/16",
-            "value": 264,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_8b/16",
-            "value": 361,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_8b/32",
-            "value": 366,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_8b/32",
-            "value": 433,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_8b/32",
-            "value": 619,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/idle",
-            "value": 284,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/active",
-            "value": 383,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/fighting",
-            "value": 544,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/analog",
-            "value": 682,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_no_rollback/2",
-            "value": 82,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_no_rollback/4",
-            "value": 109,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_with_rollback/2",
-            "value": 590,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_with_rollback/4",
-            "value": 1008,
-            "range": "± 8",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_with_rollback/7",
-            "value": 1524,
-            "range": "± 20",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "P2PSession/metrics",
-            "value": 26,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message/encoded_len",
-            "value": 2,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=2",
-            "value": 21,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=4",
-            "value": 71,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=8",
-            "value": 234,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=16",
-            "value": 911,
-            "range": "± 10",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P advance_frame/warmed_mesh/N=8",
-            "value": 44670,
-            "range": "± 148",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P advance_frame/warmed_mesh/N=16",
-            "value": 206462,
-            "range": "± 706",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -18299,6 +17933,372 @@ window.BENCHMARK_DATA = {
             "name": "H-16P advance_frame/warmed_mesh/N=16",
             "value": 234582,
             "range": "± 1742",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "830f055b8f897e99c3c943ecd0edce44cd3e6dc2",
+          "message": "refactor(sessions): move builder tests to a child module (#593) (#843)\n\n## Description\n\nTwelfth bounded slice of #593 / #830.\n\n`src/sessions/builder.rs` drops from 3,642 to 2,480 lines by moving its\ninline\n`tests` module to `src/sessions/builder/tests.rs`. The module path\n(`sessions::builder::tests`), cfg/allow attributes, and every FQN are\nunchanged.\n`#[test]` count remains 67/67.\n\nNo public API or behavior change. `model-impact.py affected` reports no\nmapped\nimpact. Remaining #593 slices are tracked in #830.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (moving tests only; no behavior change)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main`)\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production code\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (all existing tests moved unchanged)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (internal module\nmove)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(none)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Characterization evidence:**\n\n- `#[test]` count: 67/67; targeted builder filter 63/63.\n- `cargo tf` → 3,040 passed / 515 skipped, identical to baseline.\n- Full hot-join suite → 3,855 passed / 78 skipped, identical to\nbaseline.\n- Public API census → 2,940 symbols, unchanged.\n- `model-impact.py affected` → no mapped impact.\n\n**Validation on the final head:**\n\n- `cargo fmt --all -- --check` → clean.\n- `cargo test --doc --features hot-join,tokio,json` → 169 passed, 56\nignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` → pass.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` → all checks\npassed.\n\n## Goal\n\nReduce `src/sessions/builder.rs` to production code by moving its tests\nto a\nchild file, without changing behavior or API, as the next bounded slice\nof #593.\n\n## Evidence\n\n- File-size table above and identical test count/FQNs.\n- Unchanged public API and no mapped verification impact.\n- Full suite, doctests, rustdoc, and preflight green.\n\n## Risks\n\n- Module-path or lint-scope mistakes are the main risk; same module\npath, test\n  count, full suite, public API, and preflight are the controls.\n- Moving tests does not shrink the crate payload; remaining work is in\n#830.\n- No production behavior or wire change.\n\n## Rollback\n\nRevert the single move commit. No state, wire, or public API migration\nis\ninvolved.\n\n## Related Issues\n\nRelates to #593. Follow-up modularization slices: #830.\n\n---\n\nSession: `ses_db85f0b8affeRG6sX4dDUMhVMj`",
+          "timestamp": "2026-12-06T02:19:05Z",
+          "tree_id": "2a75ea9b747bcea2ab177c42a9e0e7b19ba57e52",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/830f055b8f897e99c3c943ecd0edce44cd3e6dc2"
+        },
+        "date": 1796524257459,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Frame/new",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame/is_null",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame/is_valid",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/1",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/10",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/100",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/1000",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/4",
+            "value": 24,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/8",
+            "value": 24,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/16",
+            "value": 23,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/64",
+            "value": 32,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/256",
+            "value": 85,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/4",
+            "value": 22,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/8",
+            "value": 22,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/16",
+            "value": 25,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/64",
+            "value": 39,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/256",
+            "value": 113,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/4",
+            "value": 21,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/8",
+            "value": 21,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/16",
+            "value": 21,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/64",
+            "value": 21,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/256",
+            "value": 24,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_4b/8",
+            "value": 57,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_4b/8",
+            "value": 73,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_4b/8",
+            "value": 102,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_4b/16",
+            "value": 88,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_4b/16",
+            "value": 128,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_4b/16",
+            "value": 197,
+            "range": "± 8",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_4b/32",
+            "value": 153,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_4b/32",
+            "value": 237,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_4b/32",
+            "value": 356,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_8b/8",
+            "value": 96,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_8b/8",
+            "value": 119,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_8b/8",
+            "value": 142,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_8b/16",
+            "value": 145,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_8b/16",
+            "value": 207,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_8b/16",
+            "value": 271,
+            "range": "± 9",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_8b/32",
+            "value": 274,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_8b/32",
+            "value": 360,
+            "range": "± 7",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_8b/32",
+            "value": 514,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/idle",
+            "value": 234,
+            "range": "± 18",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/active",
+            "value": 337,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/fighting",
+            "value": 478,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/analog",
+            "value": 608,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_no_rollback/2",
+            "value": 83,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_no_rollback/4",
+            "value": 117,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_with_rollback/2",
+            "value": 358,
+            "range": "± 11",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_with_rollback/4",
+            "value": 572,
+            "range": "± 12",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_with_rollback/7",
+            "value": 816,
+            "range": "± 18",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "P2PSession/metrics",
+            "value": 31,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message/encoded_len",
+            "value": 1,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=2",
+            "value": 15,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=4",
+            "value": 53,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=8",
+            "value": 205,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=16",
+            "value": 817,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P advance_frame/warmed_mesh/N=8",
+            "value": 36318,
+            "range": "± 133",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P advance_frame/warmed_mesh/N=16",
+            "value": 181504,
+            "range": "± 4386",
             "unit": "ns/iter"
           }
         ]
