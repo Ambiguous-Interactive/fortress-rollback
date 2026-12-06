@@ -13047,6 +13047,222 @@ fn p2p_session_modules_keep_mapped_entry_points_test_visible() {
     let _ = P2PSession::<TestConfig>::diagnostic_replay_drop_control_bytes;
 }
 
+/// Pins the exact rendered shape the deterministic simulation harness prints
+/// when it explains a confirmed-frame hold. The mutation lane treats the whole
+/// extracted diagnostics module as new code, so every observable field needs a
+/// unit assertion (#854).
+#[test]
+fn diagnostic_connect_status_renders_local_and_remote_slot_views() {
+    let mut session = create_two_player_session();
+    session.local_connect_status[0] = ConnectionStatus {
+        disconnected: false,
+        last_frame: Frame::new(7),
+        epoch: 0,
+    };
+    session.local_connect_status[1] = ConnectionStatus {
+        disconnected: true,
+        last_frame: Frame::new(9),
+        epoch: 2,
+    };
+    let endpoint = session
+        .player_reg
+        .remotes
+        .get_mut(&test_addr(8080))
+        .expect("the two-player fixture registers its remote endpoint");
+    endpoint.force_running_for_tests();
+    endpoint.set_peer_connect_status_for_tests(
+        PlayerHandle::new(0),
+        ConnectionStatus {
+            disconnected: false,
+            last_frame: Frame::new(5),
+            epoch: 0,
+        },
+    );
+    endpoint.set_peer_connect_status_for_tests(
+        PlayerHandle::new(1),
+        ConnectionStatus {
+            disconnected: true,
+            last_frame: Frame::NULL,
+            epoch: 0,
+        },
+    );
+
+    assert_eq!(
+        session.diagnostic_connect_status(),
+        "local=[0:C7@e0, 1:D9@e2] view[127.0.0.1:8080 running=true]=[0:C5, 1:D-1]"
+    );
+}
+
+/// Pins each gate of the hostile-gossip relay fold independently. The fold is
+/// `relay_topology && !disconnected && round_fresh && round_floor != NULL`; a
+/// fixture that only covers the all-true case cannot notice an operator swap
+/// or a NULL/short-circuit regression (#854).
+#[test]
+fn diagnostic_hostile_gossip_applies_every_fold_gate() {
+    let (mut session, addr_b, addr_c, _addr_d) = build_abcd_live_session();
+    let c = PlayerHandle::new(2);
+    let d = PlayerHandle::new(3);
+    let connected = ConnectionStatus {
+        disconnected: false,
+        last_frame: Frame::new(10),
+        epoch: 0,
+    };
+
+    // Non-relay topology: the raw status frame is reported even though the
+    // round is fresh and the floor is non-null.
+    {
+        let endpoint = session
+            .player_reg
+            .remotes
+            .get_mut(&addr_c)
+            .expect("C endpoint");
+        endpoint.set_peer_connect_status_for_tests(d, connected);
+        endpoint.set_round_floor_for_tests(d, Frame::new(4));
+    }
+    assert!(!session.pessimistic_floor_relay_topology());
+    let diagnostic = session
+        .diagnostic_hostile_gossip(c, d)
+        .expect("C is a registered remote");
+    assert!(diagnostic.round_fresh);
+    assert_eq!(diagnostic.effective_reported_frame, Frame::new(10));
+
+    // Relay topology + fresh + non-null floor: the floor caps the report.
+    session
+        .player_reg
+        .remotes
+        .get_mut(&addr_b)
+        .expect("B endpoint")
+        .disconnect_remote();
+    assert!(session.pessimistic_floor_relay_topology());
+    assert_eq!(
+        session
+            .diagnostic_hostile_gossip(c, d)
+            .expect("C is a registered remote")
+            .effective_reported_frame,
+        Frame::new(4)
+    );
+
+    // A prune re-arms the round: a stale floor must not cap the report.
+    session
+        .player_reg
+        .remotes
+        .get_mut(&addr_c)
+        .expect("C endpoint")
+        .reset_floor_freshness();
+    let diagnostic = session
+        .diagnostic_hostile_gossip(c, d)
+        .expect("C is a registered remote");
+    assert!(!diagnostic.round_fresh);
+    assert_eq!(diagnostic.effective_reported_frame, Frame::new(10));
+
+    // A fresh NULL floor is not a usable cap.
+    session
+        .player_reg
+        .remotes
+        .get_mut(&addr_c)
+        .expect("C endpoint")
+        .set_round_floor_for_tests(d, Frame::NULL);
+    let diagnostic = session
+        .diagnostic_hostile_gossip(c, d)
+        .expect("C is a registered remote");
+    assert!(diagnostic.round_fresh);
+    assert_eq!(diagnostic.round_floor, Frame::NULL);
+    assert_eq!(diagnostic.effective_reported_frame, Frame::new(10));
+
+    // A disconnected status skips the fold even with a fresh non-null floor.
+    let endpoint = session
+        .player_reg
+        .remotes
+        .get_mut(&addr_c)
+        .expect("C endpoint");
+    endpoint.set_peer_connect_status_for_tests(
+        d,
+        ConnectionStatus {
+            disconnected: true,
+            last_frame: Frame::new(10),
+            epoch: 1,
+        },
+    );
+    endpoint.set_round_floor_for_tests(d, Frame::new(4));
+    let diagnostic = session
+        .diagnostic_hostile_gossip(c, d)
+        .expect("C is a registered remote");
+    assert!(diagnostic.status_disconnected);
+    assert_eq!(diagnostic.effective_reported_frame, Frame::new(10));
+}
+
+/// The reopened-reactivation clamp applies only to the pending handle. A filter
+/// swapped to `!=` (or an `&&` swapped to `||`) would clamp another target's
+/// report or skip the pending target's clamp (#854).
+#[test]
+#[cfg(feature = "hot-join")]
+fn diagnostic_hostile_gossip_clamps_a_reopened_reactivation_for_its_target_only() {
+    let (mut session, addr_b, addr_c, _addr_d) = build_abcd_live_session();
+    let c = PlayerHandle::new(2);
+    let d = PlayerHandle::new(3);
+    session
+        .player_reg
+        .remotes
+        .get_mut(&addr_b)
+        .expect("B endpoint")
+        .disconnect_remote();
+    assert!(session.pessimistic_floor_relay_topology());
+    {
+        let endpoint = session
+            .player_reg
+            .remotes
+            .get_mut(&addr_c)
+            .expect("C endpoint");
+        endpoint.set_peer_connect_status_for_tests(
+            d,
+            ConnectionStatus {
+                disconnected: true,
+                last_frame: Frame::new(10),
+                epoch: 0,
+            },
+        );
+        endpoint.set_peer_connect_status_for_tests(
+            PlayerHandle::new(1),
+            ConnectionStatus {
+                disconnected: true,
+                last_frame: Frame::new(7),
+                epoch: 0,
+            },
+        );
+    }
+    session.local_connect_status[d.as_usize()] = ConnectionStatus {
+        disconnected: true,
+        last_frame: Frame::new(10),
+        epoch: 0,
+    };
+    session.hot_join.pending_reactivation = Some(PendingReactivation {
+        handle: d,
+        frame: Frame::new(20),
+        coordinator_addr: test_addr(9999),
+        joiner_addr: test_addr(9998),
+        pre_freeze_status: ConnectionStatus::default(),
+        pre_freeze_input: None,
+        reopened: true,
+    });
+
+    assert_eq!(
+        session
+            .diagnostic_hostile_gossip(c, d)
+            .expect("C is a registered remote")
+            .effective_reported_frame,
+        Frame::new(19),
+        "the reopened attempt owns its target and reports the seeded F - 1"
+    );
+    assert_eq!(
+        session
+            .diagnostic_hostile_gossip(c, PlayerHandle::new(1))
+            .expect("C is a registered remote")
+            .effective_reported_frame,
+        Frame::new(7),
+        "a different target keeps its own gossiped frame"
+    );
+}
+
 #[test]
 fn hold_guards_are_strict_about_the_admitted_boundary() {
     let mut session = five_player_majority_session(PlayerHandle::new(1));
