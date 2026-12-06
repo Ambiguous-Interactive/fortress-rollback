@@ -300,6 +300,28 @@ def _required_bump(changelog: str, previous: str) -> str:
         raise WeeklyReleaseError(str(error)) from error
 
 
+def _required_bump_from_state(
+    changelog: str,
+    *,
+    current: str,
+    previous: str,
+    unreleased_entries: int,
+    target_notes: bool,
+) -> str:
+    """Resolve the bump floor for a completed, pending, or new release."""
+    current_is_newer = parse_version(current) > parse_version(previous)
+    if unreleased_entries == 0 and not target_notes and not current_is_newer:
+        # A completed release has no Unreleased notes; decide() classifies it
+        # as publish/skip before any bump is needed.
+        return "patch"
+    notes = (
+        synthetic_unreleased_for_bump(changelog, current, previous)
+        if current_is_newer or target_notes
+        else changelog
+    )
+    return _required_bump(notes, previous)
+
+
 def _release_state_target(repo_root: Path) -> str | None:
     """Read the committed release-state target, if the manifest is valid JSON."""
     path = repo_root / "release-state.json"
@@ -446,19 +468,13 @@ def collect(
     try:
         changelog = (repo_root / "CHANGELOG.md").read_text(encoding="utf-8")
         unreleased_entries, target_notes = _changelog_counts(changelog, current)
-        if unreleased_entries == 0 and not target_notes:
-            # A completed release or a publication recovery has no new notes;
-            # decide() classifies it before any bump is needed.
-            required = "patch"
-        elif parse_version(current) > parse_version(baseline.release_version):
-            required = _required_bump(
-                synthetic_unreleased_for_bump(
-                    changelog, current, baseline.release_version
-                ),
-                baseline.release_version,
-            )
-        else:
-            required = _required_bump(changelog, baseline.release_version)
+        required = _required_bump_from_state(
+            changelog,
+            current=current,
+            previous=baseline.release_version,
+            unreleased_entries=unreleased_entries,
+            target_notes=target_notes,
+        )
     except OSError as error:
         raise WeeklyReleaseError(f"cannot read CHANGELOG.md: {error}") from error
     tag_type = _git(repo_root, ["cat-file", "-t", f"refs/tags/{baseline.tag}"])
