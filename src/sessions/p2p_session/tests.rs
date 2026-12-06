@@ -13031,6 +13031,20 @@ fn p2p_session_modules_keep_mapped_entry_points_test_visible() {
     let _ = P2PSession::<TestConfig>::invalidate_checksum_mismatch_from;
     let _ = P2PSession::<TestConfig>::pessimistic_floor_relay_topology;
     let _ = P2PSession::<TestConfig>::remote_slot_confirmed_bound;
+    let _ = P2PSession::<TestConfig>::diagnostic_connect_status;
+    let _ = P2PSession::<TestConfig>::diagnostic_player_connected;
+    let _ = P2PSession::<TestConfig>::diagnostic_player_receipt_frame;
+    let _ = P2PSession::<TestConfig>::diagnostic_ack_exposure;
+    let _ = P2PSession::<TestConfig>::diagnostic_hostile_gossip;
+    let _ = P2PSession::<TestConfig>::diagnostic_player_retained_input_range;
+    let _ = P2PSession::<TestConfig>::diagnostic_donor_announcements_accepted;
+    let _ = P2PSession::<TestConfig>::diagnostic_announced_backfill_chunks_installed;
+    let _ = P2PSession::<TestConfig>::diagnostic_backfill_chunks_installed;
+    let _ = P2PSession::<TestConfig>::diagnostic_sometimes_state_vector;
+    let _ = P2PSession::<TestConfig>::diagnostic_coordinated_drop_membership_epoch;
+    let _ = P2PSession::<TestConfig>::diagnostic_terminal_replay_prepare_bytes;
+    let _ = P2PSession::<TestConfig>::diagnostic_coordinated_drop_active_sequence;
+    let _ = P2PSession::<TestConfig>::diagnostic_replay_drop_control_bytes;
 }
 
 #[test]
