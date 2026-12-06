@@ -100,6 +100,13 @@ impl<T: Config> P2PSession<T> {
     /// Diagnostics/testing surface (hidden; **not** part of the stable public
     /// API): returns the exact receiver-side cache and fold contribution for
     /// one remote endpoint's report about a third-party slot.
+    ///
+    /// The fold matches `remote_slot_confirmed_bound_observation`: a relay in
+    /// the pessimistic-floor topology folds its fresh round floor even when its
+    /// cached status for the slot is disconnected. A poll-only relay can hold an
+    /// un-mined status above its true freeze, so the fresh floor is the
+    /// authoritative lower term (#444). The `hot-join` reactivation clamp below
+    /// applies after that fold.
     #[doc(hidden)]
     #[must_use]
     pub fn diagnostic_hostile_gossip(
@@ -115,11 +122,7 @@ impl<T: Config> P2PSession<T> {
         let relay_topology = self.pessimistic_floor_relay_topology();
         let round_floor = endpoint.round_floor(target);
         let round_fresh = endpoint.floor_round_is_fresh();
-        let reported = if relay_topology
-            && !status.disconnected
-            && round_fresh
-            && round_floor != Frame::NULL
-        {
+        let reported = if relay_topology && round_fresh && round_floor != Frame::NULL {
             std::cmp::min(status.last_frame, round_floor)
         } else {
             status.last_frame

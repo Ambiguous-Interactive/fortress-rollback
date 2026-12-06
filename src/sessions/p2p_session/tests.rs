@@ -6094,6 +6094,10 @@ fn drive_one_poll_and_capture_journal(
 ) -> Vec<MessageBody> {
     flush_session_sends(session);
     sent.lock().expect("recording socket lock").clear();
+    // The drive path times out after two wall-clock seconds (#781). Pin the
+    // attempt after the setup flush and immediately before the drive so a
+    // loaded runner cannot turn this poll into a relayed `Timeout` (#829/#859).
+    pin_active_drop_attempt_start(session);
     session.drive_coordinated_drop();
     flush_session_sends(session);
     let mut captured = sent.lock().expect("recording socket lock");
@@ -6243,10 +6247,6 @@ fn bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries() {
         started_at: now,
     });
     session.coordinated_drop.journal_cursor = 3;
-    // The drive path times out after two wall-clock seconds (#781). Pin the
-    // attempt immediately before the drive so a loaded runner cannot turn the
-    // slice census into a relayed `Timeout` (#829).
-    pin_active_drop_attempt_start(&mut session);
 
     let journal = drive_one_poll_and_capture_journal(&mut session, &sent);
     let ready = |participant: u16| {
@@ -13102,12 +13102,12 @@ fn diagnostic_connect_status_renders_local_and_remote_slot_views() {
 }
 
 /// Pins each gate of the hostile-gossip relay fold independently. The fold is
-/// `relay_topology && !disconnected && round_fresh && round_floor != NULL`; a
-/// fixture that only covers the all-true case cannot notice an operator swap
-/// or a NULL/short-circuit regression (#854).
+/// `relay_topology && round_fresh && round_floor != NULL`; a fixture that only
+/// covers the all-true case cannot notice an operator swap or a
+/// NULL/short-circuit regression (#854/#858).
 #[test]
 fn diagnostic_hostile_gossip_applies_every_fold_gate() {
-    let (mut session, addr_b, addr_c, _addr_d) = build_abcd_live_session();
+    let (mut session, addr_b, addr_c, addr_d) = build_abcd_live_session();
     let c = PlayerHandle::new(2);
     let d = PlayerHandle::new(3);
     let connected = ConnectionStatus {
@@ -13177,7 +13177,20 @@ fn diagnostic_hostile_gossip_applies_every_fold_gate() {
     assert_eq!(diagnostic.round_floor, Frame::NULL);
     assert_eq!(diagnostic.effective_reported_frame, Frame::new(10));
 
-    // A disconnected status skips the fold even with a fresh non-null floor.
+    // A poll-only disconnected relay still folds its fresh floor: its cached
+    // status can sit above the true freeze until it advances (#444). This is
+    // the exact cache state pinned by
+    // `remote_slot_confirmed_bound_poll_only_disconnected_relay_consumes_fresh_floor`.
+    session.local_connect_status[d.as_usize()] = connected;
+    {
+        let endpoint = session
+            .player_reg
+            .remotes
+            .get_mut(&addr_d)
+            .expect("D endpoint");
+        endpoint.set_peer_connect_status_for_tests(d, connected);
+        endpoint.set_round_floor_for_tests(d, Frame::new(10));
+    }
     let endpoint = session
         .player_reg
         .remotes
@@ -13196,7 +13209,22 @@ fn diagnostic_hostile_gossip_applies_every_fold_gate() {
         .diagnostic_hostile_gossip(c, d)
         .expect("C is a registered remote");
     assert!(diagnostic.status_disconnected);
-    assert_eq!(diagnostic.effective_reported_frame, Frame::new(10));
+    assert_eq!(
+        diagnostic.effective_reported_frame,
+        Frame::new(4),
+        "a fresh floor below the un-mined disconnected status must be folded (#444)"
+    );
+    let status = session.local_connect_status[d.as_usize()];
+    let production_bound = session.remote_slot_confirmed_bound(d, &status);
+    assert_eq!(
+        production_bound,
+        Some(Frame::new(4)),
+        "the production fold consumes the same poll-only relay floor"
+    );
+    assert_eq!(
+        diagnostic.target_confirmed_bound, production_bound,
+        "the diagnostic's bound must match the production confirmed-bound observation"
+    );
 }
 
 /// The reopened-reactivation clamp applies only to the pending handle. A filter
@@ -13268,6 +13296,20 @@ fn diagnostic_hostile_gossip_clamps_a_reopened_reactivation_for_its_target_only(
             .effective_reported_frame,
         Frame::new(7),
         "a different target keeps its own gossiped frame"
+    );
+
+    // The `reopened` conjunct is load-bearing: an attempt that has not yet
+    // reopened does not own the slot, so the raw status frame is reported.
+    if let Some(pending) = session.hot_join.pending_reactivation.as_mut() {
+        pending.reopened = false;
+    }
+    assert_eq!(
+        session
+            .diagnostic_hostile_gossip(c, d)
+            .expect("C is a registered remote")
+            .effective_reported_frame,
+        Frame::new(10),
+        "a not-yet-reopened attempt must not clamp the diagnostic"
     );
 }
 
