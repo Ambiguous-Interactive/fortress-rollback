@@ -108,7 +108,7 @@ jobs:
             core.setOutput('skip', 'false');
 
       - name: Check release-ready changelog budget
-        if: ${{ !startsWith(github.head_ref, 'release/v') }}
+        if: ${{ !startsWith(github.head_ref, 'release/v') && steps.skip-check.outputs.skip != 'true' }}
         run: python3 scripts/hooks/check-changelog-release-ready.py
 
       - name: Check if CHANGELOG.md was modified
