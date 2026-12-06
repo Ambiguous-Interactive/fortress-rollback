@@ -1,4 +1,5 @@
-//! Allocation contract for the periodic quality-report path (#674).
+//! Allocation contract for the periodic quality-report and keepalive paths
+//! (#674, #811).
 //!
 //! This binary intentionally holds a single test. `stats_alloc` measures the
 //! process-wide allocator, so a second test in the same process could allocate
@@ -26,8 +27,8 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use fortress_rollback::{
-    Config, DesyncDetection, FortressRequest, Message, NonBlockingSocket, P2PSession, PlayerHandle,
-    ProtocolConfig, SessionBuilder, SessionState, SyncConfig,
+    Config, DesyncDetection, FortressRequest, Message, MessageKind, NonBlockingSocket, P2PSession,
+    PlayerHandle, ProtocolConfig, SessionBuilder, SessionState, SyncConfig,
 };
 use stats_alloc::{Region, Stats, StatsAlloc, INSTRUMENTED_SYSTEM};
 
@@ -221,11 +222,20 @@ fn quality_report_only_sync_config() -> SyncConfig {
 /// Builds a two-player networked pair whose protocol clocks are advanced on demand.
 ///
 /// Each session gets its **own** clock so the fixture can make only the peer
-/// due for a quality report. With a shared clock both sessions become due at the
-/// same instant, and the receiving session's measured poll would emit its own
-/// report, which would satisfy a plain send-count witness even if the reply path
-/// were broken.
-fn advanced_clock_session_pair() -> (
+/// due for a periodic message. With a shared clock both sessions become due at
+/// the same instant, and the receiving session's measured poll would emit its
+/// own periodic message, which would satisfy a plain send-count witness even if
+/// the delivery path were broken.
+///
+/// `protocol_config` is called once per session so the injected clock can differ.
+/// `sync_config` selects which periodic paths are active (quality report or
+/// keepalive).
+#[allow(clippy::type_complexity)]
+fn advanced_clock_session_pair_with(
+    protocol_config: impl Fn(&AdvancedClock) -> ProtocolConfig,
+    sync_config: SyncConfig,
+    disconnect_timeout: Duration,
+) -> (
     P2PSession<AllocationConfig>,
     P2PSession<AllocationConfig>,
     Arc<AtomicUsize>,
@@ -241,24 +251,26 @@ fn advanced_clock_session_pair() -> (
 
     let builder_a = SessionBuilder::new()
         .with_num_players(2)
-        .expect("configure quality-report allocation player count")
-        .with_protocol_config(clock_a.protocol_config())
-        .with_sync_config(quality_report_only_sync_config())
+        .expect("configure periodic-allocation player count")
+        .with_protocol_config(protocol_config(&clock_a))
+        .with_sync_config(sync_config)
+        .with_disconnect_timeout(disconnect_timeout)
         .with_desync_detection_mode(DesyncDetection::Off)
         .add_local_player(0)
-        .expect("add local player 0 to the quality-report fixture")
+        .expect("add local player 0 to the periodic fixture")
         .add_remote_player(1, addr_b)
-        .expect("add remote player 1 to the quality-report fixture");
+        .expect("add remote player 1 to the periodic fixture");
     let builder_b = SessionBuilder::new()
         .with_num_players(2)
-        .expect("configure quality-report allocation player count")
-        .with_protocol_config(clock_b.protocol_config())
-        .with_sync_config(quality_report_only_sync_config())
+        .expect("configure periodic-allocation player count")
+        .with_protocol_config(protocol_config(&clock_b))
+        .with_sync_config(sync_config)
+        .with_disconnect_timeout(disconnect_timeout)
         .with_desync_detection_mode(DesyncDetection::Off)
         .add_remote_player(0, addr_a)
-        .expect("add remote player 0 to the quality-report fixture")
+        .expect("add remote player 0 to the periodic fixture")
         .add_local_player(1)
-        .expect("add local player 1 to the quality-report fixture");
+        .expect("add local player 1 to the periodic fixture");
 
     let mut session_a: P2PSession<AllocationConfig> = builder_a
         .start_p2p_session(socket_a)
@@ -309,8 +321,62 @@ fn advanced_clock_session_pair() -> (
         0,
         "warm-up input must be acknowledged before measuring periodic traffic"
     );
+    assert_eq!(
+        session_b
+            .peer_metrics(PlayerHandle::new(0))
+            .expect("read the fixture's B-side peer metrics")
+            .pending_output_len,
+        0,
+        "both warm-up directions must be acknowledged before measuring periodic traffic"
+    );
 
     (session_a, session_b, sends_a, sends_b, clock_a, clock_b)
+}
+
+/// A pair whose only periodic traffic is the keepalive.
+///
+/// The quality report is a different periodic path with its own phase. Setting
+/// its interval to `Duration::MAX` keeps a report from satisfying the keepalive
+/// witness (or landing inside a measured keepalive poll).
+#[allow(clippy::type_complexity)]
+fn keepalive_session_pair() -> (
+    P2PSession<AllocationConfig>,
+    P2PSession<AllocationConfig>,
+    Arc<AtomicUsize>,
+    Arc<AtomicUsize>,
+    AdvancedClock,
+    AdvancedClock,
+) {
+    advanced_clock_session_pair_with(
+        |clock| ProtocolConfig {
+            quality_report_interval: Duration::MAX,
+            ..clock.protocol_config()
+        },
+        SyncConfig::default(),
+        // Keepalives do not expect a reply, so a long disconnect timeout keeps
+        // the peer alive while the fixture queues several of them into one
+        // measured receiving poll. No production timeout behavior is changed.
+        Duration::from_secs(30),
+    )
+}
+
+/// A pair whose only periodic traffic is the quality report.
+#[allow(clippy::type_complexity)]
+fn quality_report_session_pair() -> (
+    P2PSession<AllocationConfig>,
+    P2PSession<AllocationConfig>,
+    Arc<AtomicUsize>,
+    Arc<AtomicUsize>,
+    AdvancedClock,
+    AdvancedClock,
+) {
+    advanced_clock_session_pair_with(
+        AdvancedClock::protocol_config,
+        quality_report_only_sync_config(),
+        // The builder's documented default, unchanged from the report phase
+        // before this fixture grew a keepalive phase.
+        Duration::from_secs(2),
+    )
 }
 
 /// Measures one periodic quality-report exchange on the receiving session.
@@ -335,8 +401,49 @@ fn measure_one_quality_report_exchange(
     (stats, sends_delta)
 }
 
+/// Returns how many `MessageKind::KeepAlive` messages `session_a` has received
+/// from `session_b`.
+fn keepalives_received(session_a: &P2PSession<AllocationConfig>, peer: PlayerHandle) -> u64 {
+    session_a
+        .peer_metrics(peer)
+        .expect("read the receiving session's peer metrics")
+        .messages_received_by_kind
+        .get(MessageKind::KeepAlive)
+}
+
+/// Measures one keepalive delivery on the receiving session.
+///
+/// `session_b` is polled outside the measured region so it emits its due
+/// keepalive; the returned stats cover only `session_a`'s poll. The receive-kind
+/// delta is the non-vacuity witness: a plain send count could be satisfied by
+/// another periodic path, while `MessageKind::KeepAlive` names the message the
+/// measured poll actually processed.
+fn measure_one_keepalive_exchange(
+    session_a: &mut P2PSession<AllocationConfig>,
+    session_b: &mut P2PSession<AllocationConfig>,
+    sends_a: &Arc<AtomicUsize>,
+    sends_b: &Arc<AtomicUsize>,
+) -> (Stats, usize, u64, usize) {
+    let sends_b_before = sends_b.load(Ordering::Relaxed);
+    let sends_a_before = sends_a.load(Ordering::Relaxed);
+    let keepalives_before = keepalives_received(session_a, PlayerHandle::new(1));
+
+    session_b.poll_remote_clients();
+    let ((), stats) = measure(|| session_a.poll_remote_clients());
+
+    let sends_b_delta = sends_b
+        .load(Ordering::Relaxed)
+        .saturating_sub(sends_b_before);
+    let sends_a_delta = sends_a
+        .load(Ordering::Relaxed)
+        .saturating_sub(sends_a_before);
+    let keepalives_delta =
+        keepalives_received(session_a, PlayerHandle::new(1)).saturating_sub(keepalives_before);
+    (stats, sends_b_delta, keepalives_delta, sends_a_delta)
+}
+
 #[test]
-fn periodic_quality_report_allocations_are_bounded_and_do_not_accumulate() {
+fn periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate() {
     // #666 froze the protocol clock in the per-frame fixtures so wall-clock
     // gated traffic cannot land inside a measured region. That removed the
     // periodic path from the allocation contract entirely (#674): one processed
@@ -344,7 +451,7 @@ fn periodic_quality_report_allocations_are_bounded_and_do_not_accumulate() {
     // the periodic path back under contract without touching the per-frame
     // fixtures, which keep their frozen clock.
     let (mut session_a, mut session_b, sends_a, sends_b, clock_a, clock_b) =
-        advanced_clock_session_pair();
+        quality_report_session_pair();
 
     // Only the peer's clock moves, so only the peer becomes due to send. A
     // shared clock would make the receiving session due too, and its own report
@@ -425,4 +532,131 @@ fn periodic_quality_report_allocations_are_bounded_and_do_not_accumulate() {
 
     assert_injected_clock_read("quality-report sender", clock_b.reads());
     assert_injected_clock_read("quality-report receiver", clock_a.reads());
+
+    // Keepalive phase (#811). The report and keepalive paths share the periodic
+    // transport but are different production branches, and the report phase
+    // suppresses keepalives so it never covered this one. Rebuild the pair with
+    // quality reports suppressed and the default keepalive interval: only the
+    // peer's clock advances, so the measured poll can only be a keepalive
+    // delivery (plus its own receive buffer), never a report or a reply.
+    let (
+        mut keepalive_a,
+        mut keepalive_b,
+        keepalive_sends_a,
+        keepalive_sends_b,
+        keepalive_clock_a,
+        keepalive_clock_b,
+    ) = keepalive_session_pair();
+
+    // Discard one exchange for the same #527 first-use scratch shape as the
+    // report phase.
+    keepalive_clock_b.advance(Duration::from_millis(500));
+    let (warm_up, warm_up_sends, warm_up_keepalives, warm_up_sends_a) =
+        measure_one_keepalive_exchange(
+            &mut keepalive_a,
+            &mut keepalive_b,
+            &keepalive_sends_a,
+            &keepalive_sends_b,
+        );
+    assert!(
+        warm_up_sends > 0,
+        "the keepalive warm-up peer sent nothing, so the phase never crossed \
+         the keepalive interval: {warm_up:?}"
+    );
+    assert!(
+        warm_up_keepalives > 0,
+        "the keepalive warm-up poll processed no MessageKind::KeepAlive, so the \
+         measured region would be vacuous: {warm_up:?}"
+    );
+    assert_eq!(
+        warm_up_sends_a, 0,
+        "the receiving session sent during a keepalive-only warm-up poll, so the \
+         measurement would include its own periodic traffic"
+    );
+
+    let mut measured_keepalives = Vec::new();
+    for cycle in 0..2 {
+        keepalive_clock_b.advance(Duration::from_millis(500));
+        let (stats, sends, keepalives, sends_a) = measure_one_keepalive_exchange(
+            &mut keepalive_a,
+            &mut keepalive_b,
+            &keepalive_sends_a,
+            &keepalive_sends_b,
+        );
+        assert!(
+            sends > 0,
+            "cycle {cycle} sent no keepalive from the peer: {stats:?}"
+        );
+        assert!(
+            keepalives > 0,
+            "cycle {cycle} processed no MessageKind::KeepAlive, so the measured \
+             region was vacuous: {stats:?}"
+        );
+        assert_eq!(
+            sends_a, 0,
+            "cycle {cycle} measured the receiver's own outgoing keepalive, not \
+             the peer's: {stats:?}"
+        );
+        measured_keepalives.push((cycle, stats));
+    }
+
+    let (_, first) = measured_keepalives[0];
+    for (cycle, stats) in &measured_keepalives {
+        assert!(
+            stats.allocations <= first.allocations,
+            "keepalive cycle {cycle} allocated more operations than the first \
+             measured exchange ({stats:?} vs {first:?}), which means per-keepalive \
+             scratch accumulates"
+        );
+        assert!(
+            allocated_and_grown_bytes(*stats) <= allocated_and_grown_bytes(first),
+            "keepalive cycle {cycle} allocated more bytes than the first measured \
+             exchange ({stats:?} vs {first:?}), which means per-keepalive scratch \
+             accumulates"
+        );
+    }
+
+    // The keepalive payload is smaller than a quality report, so its bound is
+    // the same one-allocation receive shape with the report phase's 1 KiB
+    // headroom. Record the exact current-tree shape in the failure message so a
+    // future production change that allocates per keepalive is visible.
+    for (cycle, stats) in &measured_keepalives {
+        assert_allocation_ceiling(&format!("cycle {cycle} keepalive"), *stats, 1, 1_024);
+    }
+
+    // Cost must not grow with the number of queued keepalives. Queue three due
+    // keepalives into one receiving poll and require the same bound: a
+    // regression that allocates once per keepalive would exceed it.
+    let keepalives_before = keepalives_received(&keepalive_a, PlayerHandle::new(1));
+    let queued_sends_before = keepalive_sends_b.load(Ordering::Relaxed);
+    for _ in 0..3 {
+        keepalive_clock_b.advance(Duration::from_millis(500));
+        keepalive_b.poll_remote_clients();
+    }
+    let queued = keepalive_sends_b
+        .load(Ordering::Relaxed)
+        .saturating_sub(queued_sends_before);
+    assert!(
+        queued >= 3,
+        "only {queued} of the three due keepalives were queued, so the batch \
+         would measure fewer keepalives than intended"
+    );
+    let sends_a_before = keepalive_sends_a.load(Ordering::Relaxed);
+    let ((), batched) = measure(|| keepalive_a.poll_remote_clients());
+    let batched_keepalives =
+        keepalives_received(&keepalive_a, PlayerHandle::new(1)).saturating_sub(keepalives_before);
+    assert!(
+        batched_keepalives >= 3,
+        "the batched poll processed {batched_keepalives} of {queued} queued \
+         keepalives, so it did not receive the intended batch: {batched:?}"
+    );
+    assert_eq!(
+        keepalive_sends_a.load(Ordering::Relaxed),
+        sends_a_before,
+        "the receiving session sent during a keepalive-only batched poll"
+    );
+    assert_allocation_ceiling("three queued keepalives", batched, 1, 1_024);
+
+    assert_injected_clock_read("keepalive sender", keepalive_clock_b.reads());
+    assert_injected_clock_read("keepalive receiver", keepalive_clock_a.reads());
 }
