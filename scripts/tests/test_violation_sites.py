@@ -154,6 +154,31 @@ def test_file_level_cfg_all_test_skips_the_file() -> None:
     assert sites == []
 
 
+def test_nested_cfg_test_does_not_hide_file_production_sites() -> None:
+    text = (
+        _site("FrameSync", '"top-level production"')
+        + """
+mod helpers {
+    #![cfg(test)]
+
+    fn nested_test() {
+        report_violation!(
+            ViolationSeverity::Warning,
+            ViolationKind::FrameSync,
+            "nested test only"
+        );
+    }
+}
+"""
+    )
+    sites, issues = scan_text(text, Path("production.rs"))
+    assert issues == []
+    # The nested inner attribute is not file-level; it must not suppress the
+    # top-level production site. The nested test-only invocation is a separate
+    # pre-existing scope limitation and may still be inventoried.
+    assert '"top-level production"' in _messages(sites)
+
+
 def test_cfg_range_skips_braces_inside_string_literals() -> None:
     text = (
         """

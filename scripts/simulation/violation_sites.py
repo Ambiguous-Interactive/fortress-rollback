@@ -525,37 +525,38 @@ def _line_of(text: str, position: int) -> int:
     return text.count("\n", 0, position) + 1
 
 
-def _file_level_cfg_requires_test(text: str) -> bool:
-    """Return true when a file-level ``#![cfg(...)]`` requires ``test``.
+def _file_level_cfg_requires_test(stripped: str) -> bool:
+    """Return true when a top-level ``#![cfg(...)]`` requires ``test``.
 
-    ``#![cfg_attr(test, ...)]`` only applies an attribute in test builds and
-    does not exclude production, and ``cfg(any(test, feature = "prod"))`` can
-    still be enabled in production. Only predicates that are false whenever
-    ``test`` is false make the whole file test-only.
+    Only leading inner attributes, before the first item, are file-level.
+    A nested module's ``#![cfg(test)]`` must not hide production sites
+    elsewhere in the file. ``#![cfg_attr(test, ...)]`` only applies an
+    attribute in test builds and does not exclude production, and
+    ``cfg(any(test, feature = "prod"))`` can still be enabled in production.
     """
     index = 0
     while True:
-        start = text.find("#![", index)
-        if start < 0:
+        while index < len(stripped) and stripped[index].isspace():
+            index += 1
+        if not stripped.startswith("#![", index):
             return False
-        parsed = _parse_balanced(text, start + 2, "[", "]")
+        parsed = _parse_balanced(stripped, index + 2, "[", "]")
         if parsed is None:
-            index = start + 3
-            continue
+            return False
         attribute, end = parsed
-        index = end
         predicate = _cfg_predicate(attribute)
         if predicate is not None and _requires_atom(predicate, "test"):
             return True
+        index = end
 
 
 def _scan_entries(
     text: str, path: Path
 ) -> tuple[list[tuple[Site, int]], list[ScanIssue]]:
     """Extract assertion sites and their invocation lines from one source file."""
-    if _file_level_cfg_requires_test(text):
-        return [], []
     stripped = strip_comments(text)
+    if _file_level_cfg_requires_test(stripped):
+        return [], []
     skip_ranges = [
         *_attribute_ranges(stripped),
         *_macro_definition_ranges(stripped),
