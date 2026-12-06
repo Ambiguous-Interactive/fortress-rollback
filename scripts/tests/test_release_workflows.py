@@ -40,8 +40,11 @@ def test_prepare_workflow_opens_ci_capable_release_pr() -> None:
     for bump in ("patch", "minor", "major"):
         assert f"- {bump}" in text
     assert "actions/create-github-app-token@" in text
-    assert "secrets.RELEASE_APP_ID || secrets.AUTO_COMMIT_APP_ID" in text
-    assert "secrets.RELEASE_APP_PRIVATE_KEY || secrets.AUTO_COMMIT_APP_PRIVATE_KEY" in text
+    assert "Select release App credentials" in text
+    assert "AUTO_COMMIT_APP_PRIVATE_KEY" in text
+    assert "RELEASE_APP_PRIVATE_KEY" in text
+    assert "steps.app-credentials.outputs.app_id" in text
+    assert "steps.app-credentials.outputs.private_key" in text
     assert "installation/repositories" in text
     assert "steps.app-token.outputs.token" in text
     assert "scripts/release/prepare_release.py" in text
@@ -751,7 +754,8 @@ def test_weekly_conductor_is_scheduled_and_serialized() -> None:
     assert "dry_run" not in text
     assert "inputs.mode" not in text
     assert "create-github-app-token" in text
-    assert "secrets.RELEASE_APP_ID || secrets.AUTO_COMMIT_APP_ID" in text
+    assert "Select release App credentials" in text
+    assert "steps.app-credentials.outputs.app_id" in text
     assert "app_login:" in text
     assert "needs.decide.outputs.app_login" in text
     assert "steps.automation.outputs.enabled == 'true'" in text
