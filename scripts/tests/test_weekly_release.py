@@ -81,6 +81,148 @@ def test_complete_release_with_no_notes_skips() -> None:
     assert decision.action == "skip"
 
 
+def test_completed_release_with_target_notes_resolves_bump_without_error() -> None:
+    changelog = """## [Unreleased]
+
+## [0.14.0] - 2026-12-06
+
+### Added
+
+- A feature.
+
+## [0.13.0] - 2026-08-25
+
+### Fixed
+
+- An old fix.
+"""
+
+    assert (
+        weekly_release._required_bump_from_state(
+            changelog,
+            current="0.14.0",
+            previous="0.13.0",
+            unreleased_entries=0,
+            target_notes=True,
+        )
+        == "minor"
+    )
+    assert (
+        weekly_release._required_bump_from_state(
+            changelog,
+            current="0.14.0",
+            previous="0.14.0",
+            unreleased_entries=0,
+            target_notes=True,
+        )
+        == "minor"
+    )
+
+
+def test_prebumped_boundary_without_notes_uses_patch_floor() -> None:
+    changelog = """## [Unreleased]
+
+## [0.14.0] - 2026-12-06
+
+### Added
+
+- A previous feature.
+
+## [0.13.0] - 2026-08-25
+
+### Fixed
+
+- An old fix.
+"""
+
+    assert (
+        weekly_release._required_bump_from_state(
+            changelog,
+            current="0.15.0",
+            previous="0.14.0",
+            unreleased_entries=0,
+            target_notes=False,
+        )
+        == "patch"
+    )
+
+
+def test_new_unreleased_fix_ignores_completed_target_notes() -> None:
+    changelog = """## [Unreleased]
+
+### Fixed
+
+- A small new fix.
+
+## [0.14.0] - 2026-12-06
+
+### Added
+
+- A previous feature.
+
+## [0.13.0] - 2026-08-25
+
+### Fixed
+
+- An old fix.
+"""
+
+    assert (
+        weekly_release._required_bump_from_state(
+            changelog,
+            current="0.14.0",
+            previous="0.14.0",
+            unreleased_entries=1,
+            target_notes=True,
+        )
+        == "patch"
+    )
+
+
+def test_no_unreleased_or_target_notes_uses_patch_floor() -> None:
+    changelog = """## [Unreleased]
+
+## [0.14.0] - 2026-12-06
+
+### Added
+
+- A feature.
+
+## [0.13.0] - 2026-08-25
+
+### Fixed
+
+- An old fix.
+"""
+
+    assert (
+        weekly_release._required_bump_from_state(
+            changelog,
+            current="0.14.0",
+            previous="0.14.0",
+            unreleased_entries=0,
+            target_notes=False,
+        )
+        == "patch"
+    )
+
+
+def test_completed_release_with_target_notes_decides_skip() -> None:
+    decision = weekly_release.decide(
+        _snapshot(
+            current_version="0.14.0",
+            latest_tag="v0.14.0",
+            latest_tag_version="0.14.0",
+            required_bump="minor",
+            unreleased_entries=0,
+            target_section_has_notes=True,
+        )
+    )
+
+    assert decision.action == "skip"
+    assert "no unreleased" in decision.reason
+
+
 def test_complete_release_with_notes_prepares_next_minor() -> None:
     decision = weekly_release.decide(_snapshot(required_bump="minor"))
     assert decision.action == "prepare"
