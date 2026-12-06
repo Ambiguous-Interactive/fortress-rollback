@@ -310,15 +310,19 @@ def _required_bump_from_state(
 ) -> str:
     """Resolve the bump floor for a completed, pending, or new release."""
     current_is_newer = parse_version(current) > parse_version(previous)
-    if unreleased_entries == 0 and not target_notes and not current_is_newer:
-        # A completed release has no Unreleased notes; decide() classifies it
-        # as publish/skip before any bump is needed.
+    if current_is_newer:
+        # A pre-bumped development boundary may already carry target notes.
+        notes = synthetic_unreleased_for_bump(changelog, current, previous)
+    elif unreleased_entries > 0:
+        # The baseline is published; only the new Unreleased notes decide the
+        # next bump. Do not let the completed target's historical notes raise it.
+        notes = changelog
+    elif target_notes:
+        # A completed or pending target with no new notes: derive the floor from
+        # the target section so decide() can classify skip/publish.
+        notes = synthetic_unreleased_for_bump(changelog, current, previous)
+    else:
         return "patch"
-    notes = (
-        synthetic_unreleased_for_bump(changelog, current, previous)
-        if current_is_newer or target_notes
-        else changelog
-    )
     return _required_bump(notes, previous)
 
 
