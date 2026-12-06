@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796546100167,
+  "lastUpdate": 1796584619194,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "3947b43d6924e4df47fb73ae32453e78a76c8969",
-          "message": "test: witness the allocation-contract settle poll (#666) (#675)\n\n## Description\n\nFollow-up to #673 / #666 from the fresh-context review of `018d4edd`\n(Minor finding 1).\n\nThe #666 regression compares a 400 ms settled measurement with the\nunsettled baseline, but nothing\nproved that the settle branch actually ran. Deleting `if\n!settle.is_zero()` left the comparison\ngreen (`steady_state == settled`) and silently dropped the scenario the\nregression exists to guard.\n\nThis change returns the settle-poll count from the measurement helper\nand asserts:\n\n- `0` for the unsettled baseline, and\n- `1` for the settled run.\n\nThe mutant that removes the branch now fails at the witness instead of\npassing vacuously.\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or that my\nfeature works\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] Documentation — not needed, test-only change\n- [ ] `CHANGELOG.md` — not needed, tests are excluded by policy\n- [ ] Examples — not applicable\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests modified:**\n\n- `warmed_networked_p2p_send_settled_stats` returns `(Stats, usize)`\nwhere `usize` counts settle\n  polls.\n- The regression asserts `unsettled_polls == 0` and `settle_polls == 1`\nbefore comparing stats.\n\n**Mutation evidence** (settle branch replaced with `let settle_polls =\n0; let _ = settle;`):\n\n```text\nassertion `left == right` failed: the regression must exercise exactly one settle poll\n  left: 0\n right: 1\n```\n\nRestored tree: `cargo nextest run --test allocation_contract` PASS (0.43\ns).\n\n**Full validation:**\n\n- `cargo fmt --all -- --check`, `cargo c`: clean, zero warnings.\n- `cargo tfull`: **3821 passed, 77 skipped** (34.9 s).\n- `cargo test --doc`: **160 passed, 52 ignored**.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items`: exit 0.\n- `.venv/bin/python scripts/ci/agent-preflight.py --full --auto-fix`:\n**All agent preflight checks passed.**\n\n## Risks and Rollback\n\n**Risks:** none beyond the test file; the helper's shape changed but all\ncallers are in the same\ntest. The receive/spectator clock injection still relies on the\nexact-repetition loops rather than a\nsettled witness; that is recorded as accepted residual risk in the\nsession log.\n\n**Rollback:** revert this single commit; the #666 regression returns to\nthe previous (vacuous)\ncomparison with no production impact.\n\n## Related Issues\n\nRelates to #666 and #673.",
-          "timestamp": "2026-11-29T17:45:23Z",
-          "tree_id": "ab44883902af034ee15f4dbe4185c4deffffbf61",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/3947b43d6924e4df47fb73ae32453e78a76c8969"
-        },
-        "date": 1795975087112,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 43026,
-            "range": "± 734",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 26109,
-            "range": "± 160",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 682,
-            "range": "± 69",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 872,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 6802,
-            "range": "± 160",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 6835,
             "range": "± 280",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "8c5cf9e58879f0f5be8d2a3ed7d24b51857b9d01",
+          "message": "test(alloc): contract the periodic keepalive path (#811) (#862)\n\n## Goal\n\nClose #811 by putting the periodic **keepalive** path under the same\nallocation contract as the\nquality-report path. #674/PR #810 deliberately suppressed keepalives so\nthe report reply was the\nonly valid send witness; that left a keepalive-only allocation\nregression unwatched.\n\n## Description\n\n- Extend the single test in `tests/periodic_allocation_contract.rs` with\na keepalive phase:\nrebuild the pair with `ProtocolConfig::quality_report_interval =\nDuration::MAX` and the default\n`SyncConfig::keepalive_interval`, advance only the peer clock, and\nmeasure the receiving\n  session's poll.\n- Witness non-vacuity with `MessageKind::KeepAlive` receives\n(`peer_metrics` →\n`messages_received_by_kind`), not a plain send count. Also assert the\nreceiver sends nothing\nduring the measured poll, so the region contains the peer's keepalive\ndelivery only.\n- Assert the same 1 operation / 1,024 byte ceiling (current tree: 1\nallocation / 960 bytes) and\nno growth across two measured cycles, then queue three keepalives into\none receiving poll at\n  the same bound.\n- Parameterize the pair builder by protocol config, sync config, and\ndisconnect timeout. The\nquality-report phase keeps its previous 2-second (builder-default)\ntimeout and report-only sync\nconfig; the keepalive phase uses 30 seconds because keepalives have no\nreply and the batch\nintentionally queues three without a receiver poll. No production code\nchanges.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (test-only change; no\nproduction code modified)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`tests/periodic_allocation_contract.rs::periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate`\n  (renamed from the report-only test; still one test in the binary).\n\n**Red / non-vacuity controls (both temporary and reverted):**\n\n- Production allocation mutation in `MessageBody::KeepAlive => ()`\n(temporary `vec![0_u8; 64]`):\ntargeted run failed with `cycle 0 keepalive used 2 allocation operations\n(ceiling 1):\n  Stats { allocations: 2, ..., bytes_allocated: 1024 }`.\n- Keepalive suppression (`keepalive_interval: Duration::MAX`): targeted\nrun failed at the\nwarm-up witness with `the keepalive warm-up peer sent nothing, so the\nphase never crossed the\n  keepalive interval`.\n\n**Commands and results:**\n\n```text\ncargo nextest run --test periodic_allocation_contract          1 passed (20/20 repeated)\ncargo test --test periodic_allocation_contract                 1 passed (10/10 repeated)\ncargo nextest run --release --test periodic_allocation_contract 1 passed\ncargo fmt --all -- --check && cargo c && cargo tf              3,042 passed / 515 skipped\ncargo tfull                                                    3,857 passed / 78 skipped\ncargo test --doc                                               160 passed / 52 ignored\nRUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features hot-join,tokio,json,sync-send --document-private-items  clean\npython3 scripts/ci/agent-preflight.py --full --auto-fix        all checks passed\n```\n\n**Environment:** Linux x86_64 devcontainer, Rust stable, nextest default\nprofile; the release run\nuses the same fixture.\n\n## Related Issues\n\nCloses #811. Relates to #674, #527, #666, #676, #823, #826.\n\n## Risks and Rollback\n\n- Risk: the keepalive phase measures the *receiving* poll, matching the\nissue. A sender-only\nkeepalive allocation regression remains outside this contract, as it is\nfor the quality-report\n  sender.\n- Risk: process-global `stats_alloc` remains load-sensitive for other\nfixtures (#823/#826); this\nbinary stayed single-test and passed 31 repeated local runs plus a\nrelease run.\n- Rollback: revert this test-only commit; no production behavior, wire\nformat, or public API is\n  affected.",
+          "timestamp": "2026-12-06T19:03:46Z",
+          "tree_id": "4614c09a30865f6a4d176a3d49e49b6024e04ba3",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/8c5cf9e58879f0f5be8d2a3ed7d24b51857b9d01"
+        },
+        "date": 1796584617430,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39891,
+            "range": "± 3899",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 24112,
+            "range": "± 1308",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1090,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1242,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2774,
+            "range": "± 175",
             "unit": "ns/iter"
           }
         ]
