@@ -65,25 +65,40 @@ jobs:
           esac
           echo "enabled=${ENABLED}" >> "${GITHUB_OUTPUT}"
 
-      - name: Require release App credentials
+      - name: Select release App credentials
+        id: app-credentials
         if: ${{ steps.automation.outputs.enabled == 'true' }}
         env:
-          RELEASE_APP_ID: ${{ secrets.AUTO_COMMIT_APP_ID || secrets.RELEASE_APP_ID }}
-          RELEASE_APP_PRIVATE_KEY: ${{ secrets.AUTO_COMMIT_APP_PRIVATE_KEY || secrets.RELEASE_APP_PRIVATE_KEY }}
+          AUTO_COMMIT_APP_ID: ${{ secrets.AUTO_COMMIT_APP_ID }}
+          AUTO_COMMIT_APP_PRIVATE_KEY: ${{ secrets.AUTO_COMMIT_APP_PRIVATE_KEY }}
+          RELEASE_APP_ID: ${{ secrets.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          if [ -z "${RELEASE_APP_ID:-}" ] || [ -z "${RELEASE_APP_PRIVATE_KEY:-}" ]; then
-            echo "::error::A release App installation token is required for zero-touch CI."
+          if [ -n "${AUTO_COMMIT_APP_ID:-}" ] && [ -n "${AUTO_COMMIT_APP_PRIVATE_KEY:-}" ]; then
+            app_id="${AUTO_COMMIT_APP_ID}"
+            private_key="${AUTO_COMMIT_APP_PRIVATE_KEY}"
+          elif [ -n "${RELEASE_APP_ID:-}" ] && [ -n "${RELEASE_APP_PRIVATE_KEY:-}" ]; then
+            app_id="${RELEASE_APP_ID}"
+            private_key="${RELEASE_APP_PRIVATE_KEY}"
+          else
+            echo "::error::A complete AUTO_COMMIT_APP_* or RELEASE_APP_* credential pair is required for zero-touch CI."
             exit 1
           fi
+          {
+            echo "app_id=${app_id}"
+            echo "private_key<<FORTRESS_APP_KEY"
+            printf '%s\n' "${private_key}"
+            echo "FORTRESS_APP_KEY"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Generate release App token
         id: app-token
         if: ${{ steps.automation.outputs.enabled == 'true' }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.0.0
         with:
-          app-id: ${{ secrets.AUTO_COMMIT_APP_ID || secrets.RELEASE_APP_ID }}
-          private-key: ${{ secrets.AUTO_COMMIT_APP_PRIVATE_KEY || secrets.RELEASE_APP_PRIVATE_KEY }}
+          app-id: ${{ steps.app-credentials.outputs.app_id }}
+          private-key: ${{ steps.app-credentials.outputs.private_key }}
           permission-contents: read
           permission-pull-requests: read
 
