@@ -6425,7 +6425,8 @@ fn n16_removal_bounds_relayed_drop_control_journal_per_poll() {
              the bounded relay contract requires exactly {per_poll_bound}"
     );
     // The slice starts at the seeded cursor (2) and advances by the eight
-    // relayed entries over the 39-entry journal.
+    // relayed entries over the 38-entry journal (14 remote inventory + 14
+    // remote Ready + 10 backfill).
     assert_eq!(
         session.coordinated_drop.journal_cursor, 10,
         "the rotating cursor must advance by exactly the relayed slice"
@@ -6433,6 +6434,312 @@ fn n16_removal_bounds_relayed_drop_control_journal_per_poll() {
     assert!(
         session.coordinated_drop.active.is_some(),
         "the bounded-journal fixture must not commit during the measured poll"
+    );
+}
+
+/// The bounded slice must relay inventory, Ready, and backfill content, not
+/// only the Ready entries the older short fixture happened to contain (#816).
+///
+/// The relay journal is composed so the seeded cursor wraps across all three
+/// artifact classes in one bounded slice: three remote inventory reports, three
+/// remote Ready transcripts (plus the local Ready), and two relayed backfill
+/// chunks. The full-journal count (nine) is above the N=16 budget (eight), so
+/// the rotating slice runs; the exact per-endpoint sequence pins the content
+/// order and the cursor advance.
+#[test]
+fn bounded_relay_slice_pins_inventory_ready_and_backfill_content() {
+    const PLAYERS: usize = 16;
+    const LOCAL: u16 = 0;
+    const TARGET_HANDLE: u16 = 15;
+    const PARTICIPANTS: u16 = 15;
+
+    let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let socket = RecordingSocket {
+        sent: Arc::clone(&sent),
+    };
+    let mut session = n_player_majority_session_with_socket(
+        PlayerHandle::new(usize::from(LOCAL)),
+        PLAYERS,
+        socket,
+    );
+    let target = DropTarget {
+        handle: TARGET_HANDLE,
+        generation: 0,
+    };
+    let targets = vec![target];
+    let operation = DropOperationId {
+        coordinator: LOCAL,
+        coordinator_generation: 0,
+        sequence: 11,
+        target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(&targets),
+        participant_set_digest: 0,
+        terminal_epoch: 0,
+    };
+    let cut = Frame::new(0);
+    let inventory = |participant: u16| DropReport {
+        operation,
+        participant,
+        stage: DropReportStage::Inventory,
+        exposed_confirmed: Frame::NULL,
+        cut: Frame::NULL,
+        cut_digest: 0,
+        receipts: vec![DropReceipt {
+            target: TARGET_HANDLE,
+            available_from: cut,
+            contiguous_through: cut,
+        }],
+    };
+    let ready = |participant: u16| DropReport {
+        operation,
+        participant,
+        stage: DropReportStage::Ready,
+        exposed_confirmed: Frame::NULL,
+        cut,
+        cut_digest: 0,
+        receipts: Vec::new(),
+    };
+    let backfill = |chunk_index: u16| DropBackfill {
+        operation,
+        donor: 7,
+        range_start: cut,
+        chunk_index,
+        chunk_count: 2,
+        start_frame: cut,
+        frame_count: 0,
+        bytes: Vec::new(),
+    };
+
+    let mut reports = BTreeMap::new();
+    for participant in [1_u16, 2, 3] {
+        reports.insert(participant, inventory(participant));
+    }
+    let mut relayed_backfill = BTreeMap::new();
+    for chunk_index in 0..2_u16 {
+        relayed_backfill.insert(chunk_index, backfill(chunk_index));
+    }
+    let now = session.coordinated_drop_now();
+    session.coordinated_drop.active = Some(CoordinatedDropAttempt {
+        operation,
+        target_addr: test_addr(9400 + TARGET_HANDLE),
+        targets,
+        participants: (0..PARTICIPANTS).collect(),
+        quorum: usize::from(PARTICIPANTS),
+        local_participant: LOCAL,
+        held_at: cut,
+        phase: CoordinatedDropPhase::Inventory,
+        reports,
+        ready: ReadyTranscripts::from_parts(
+            Some((cut, 0)),
+            [(LOCAL, cut, 0_u64), (4, cut, 0), (5, cut, 0), (6, cut, 0)],
+            [],
+            [],
+        ),
+        committed_acks: std::collections::BTreeSet::new(),
+        cut: Some(cut),
+        pending_commit: None,
+        backfill_chunks: BTreeMap::new(),
+        relayed_backfill,
+        next_backfill_chunk: 0,
+        expected_backfill_chunks: None,
+        expected_backfill_start: None,
+        backfill_grid_source: None,
+        backfill_donor: None,
+        donor_announcements: BTreeMap::new(),
+        acting_coordinator: None,
+        coordinator_heard_at: None,
+        started_at: now,
+    });
+    assert_eq!(
+        coordinated_drop_full_journal_count(CoordinatedDropPhase::Inventory, true, true, 3, 4, 2),
+        9,
+        "fixture precondition: the full journal must be above the N=16 relay budget"
+    );
+    session.coordinated_drop.journal_cursor = 2;
+
+    let journal = drive_one_poll_and_capture_journal(&mut session, &sent);
+    // Bounded-branch order: the local Ready comes first, then the rotating
+    // slice starting at index 2 of
+    // [inv1, inv2, inv3, ready4, ready5, ready6, backfill0, backfill1].
+    let expected = vec![
+        MessageBody::DropReport(ready(LOCAL)),
+        MessageBody::DropReport(inventory(3)),
+        MessageBody::DropReport(ready(4)),
+        MessageBody::DropReport(ready(5)),
+        MessageBody::DropReport(ready(6)),
+        MessageBody::DropBackfill(backfill(0)),
+        MessageBody::DropBackfill(backfill(1)),
+        MessageBody::DropReport(inventory(1)),
+        MessageBody::DropReport(inventory(2)),
+    ];
+    let endpoints = PLAYERS - 2;
+    assert_eq!(
+        journal.len(),
+        expected.len() * endpoints,
+        "the bounded slice must relay every journal entry exactly once per endpoint"
+    );
+    for (index, batch) in journal.chunks(expected.len()).enumerate() {
+        assert_eq!(
+            batch,
+            expected.as_slice(),
+            "endpoint batch {index} diverged from the mixed-content relay order"
+        );
+    }
+    assert_eq!(
+        session.coordinated_drop.journal_cursor, 2,
+        "a full rotation of the eight-entry mixed slice returns to the seeded cursor"
+    );
+    assert!(
+        session.coordinated_drop.active.is_some(),
+        "the mixed-content fixture must not commit during the measured poll"
+    );
+}
+
+/// At `full_journal_count == relay_budget`, the drive path must take the
+/// canonical full-journal branch. The assertion on the cursor is the boundary
+/// discriminator: `<=` -> `<` would take the rotating branch and leave the
+/// seeded cursor at 3 instead of resetting it to 0 (#816).
+#[test]
+fn full_journal_at_the_relay_budget_keeps_canonical_order() {
+    const PLAYERS: usize = 16;
+    const LOCAL: u16 = 0;
+    const TARGET_HANDLE: u16 = 15;
+    const PARTICIPANTS: u16 = 15;
+
+    let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let socket = RecordingSocket {
+        sent: Arc::clone(&sent),
+    };
+    let mut session = n_player_majority_session_with_socket(
+        PlayerHandle::new(usize::from(LOCAL)),
+        PLAYERS,
+        socket,
+    );
+    let target = DropTarget {
+        handle: TARGET_HANDLE,
+        generation: 0,
+    };
+    let targets = vec![target];
+    let operation = DropOperationId {
+        coordinator: LOCAL,
+        coordinator_generation: 0,
+        sequence: 12,
+        target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(&targets),
+        participant_set_digest: 0,
+        terminal_epoch: 0,
+    };
+    let cut = Frame::new(0);
+    let inventory = |participant: u16| DropReport {
+        operation,
+        participant,
+        stage: DropReportStage::Inventory,
+        exposed_confirmed: Frame::NULL,
+        cut: Frame::NULL,
+        cut_digest: 0,
+        receipts: vec![DropReceipt {
+            target: TARGET_HANDLE,
+            available_from: cut,
+            contiguous_through: cut,
+        }],
+    };
+    let ready = |participant: u16| DropReport {
+        operation,
+        participant,
+        stage: DropReportStage::Ready,
+        exposed_confirmed: Frame::NULL,
+        cut,
+        cut_digest: 0,
+        receipts: Vec::new(),
+    };
+    let backfill = DropBackfill {
+        operation,
+        donor: 7,
+        range_start: cut,
+        chunk_index: 0,
+        chunk_count: 1,
+        start_frame: cut,
+        frame_count: 0,
+        bytes: Vec::new(),
+    };
+
+    let mut reports = BTreeMap::new();
+    for participant in [1_u16, 2, 3] {
+        reports.insert(participant, inventory(participant));
+    }
+    let mut relayed_backfill = BTreeMap::new();
+    relayed_backfill.insert(0, backfill.clone());
+    let now = session.coordinated_drop_now();
+    session.coordinated_drop.active = Some(CoordinatedDropAttempt {
+        operation,
+        target_addr: test_addr(9400 + TARGET_HANDLE),
+        targets,
+        participants: (0..PARTICIPANTS).collect(),
+        quorum: usize::from(PARTICIPANTS),
+        local_participant: LOCAL,
+        held_at: cut,
+        phase: CoordinatedDropPhase::Inventory,
+        reports,
+        ready: ReadyTranscripts::from_parts(
+            Some((cut, 0)),
+            [(LOCAL, cut, 0_u64), (4, cut, 0), (5, cut, 0), (6, cut, 0)],
+            [],
+            [],
+        ),
+        committed_acks: std::collections::BTreeSet::new(),
+        cut: Some(cut),
+        pending_commit: None,
+        backfill_chunks: BTreeMap::new(),
+        relayed_backfill,
+        next_backfill_chunk: 0,
+        expected_backfill_chunks: None,
+        expected_backfill_start: None,
+        backfill_grid_source: None,
+        backfill_donor: None,
+        donor_announcements: BTreeMap::new(),
+        acting_coordinator: None,
+        coordinator_heard_at: None,
+        started_at: now,
+    });
+    assert_eq!(
+        coordinated_drop_full_journal_count(CoordinatedDropPhase::Inventory, true, true, 3, 4, 1),
+        8,
+        "fixture precondition: the full journal must equal the N=16 relay budget"
+    );
+    session.coordinated_drop.journal_cursor = 3;
+
+    let journal = drive_one_poll_and_capture_journal(&mut session, &sent);
+    // Full-journal order: all inventory reports, all locked Ready
+    // transcripts, then the relayed backfill. The seeded cursor is ignored and
+    // reset because this is the canonical branch.
+    let expected = vec![
+        MessageBody::DropReport(inventory(1)),
+        MessageBody::DropReport(inventory(2)),
+        MessageBody::DropReport(inventory(3)),
+        MessageBody::DropReport(ready(LOCAL)),
+        MessageBody::DropReport(ready(4)),
+        MessageBody::DropReport(ready(5)),
+        MessageBody::DropReport(ready(6)),
+        MessageBody::DropBackfill(backfill),
+    ];
+    let endpoints = PLAYERS - 2;
+    assert_eq!(
+        journal.len(),
+        expected.len() * endpoints,
+        "the canonical branch must relay the full journal exactly once per endpoint"
+    );
+    for (index, batch) in journal.chunks(expected.len()).enumerate() {
+        assert_eq!(
+            batch,
+            expected.as_slice(),
+            "endpoint batch {index} diverged from the canonical full-journal order"
+        );
+    }
+    assert_eq!(
+        session.coordinated_drop.journal_cursor, 0,
+        "the canonical full-journal branch must reset the relay cursor"
+    );
+    assert!(
+        session.coordinated_drop.active.is_some(),
+        "the boundary fixture must not commit during the measured poll"
     );
 }
 
