@@ -540,9 +540,11 @@ def test_publish_workflow_is_safe_to_retry_after_crates_io_publish() -> None:
     assert "scripts/release/publish_state.py" in text
     assert "--checksum \"${LOCAL_CHECKSUM}\"" in text
     assert "CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}" in text
-    assert "startsWith(github.head_ref, 'release/v')" in (
+    changelog_workflow = (
         REPO_ROOT / ".github" / "workflows" / "ci-changelog.yml"
     ).read_text(encoding="utf-8")
+    assert "startsWith(github.head_ref, 'release/v')" in changelog_workflow
+    assert "steps.skip-check.outputs.skip != 'true'" in changelog_workflow
     assert "rust-lang/crates-io-auth-action@" not in text
     assert text.index("Create immutable release checkpoint") < text.index(
         "scripts/release/publish_state.py"
