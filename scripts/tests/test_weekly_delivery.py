@@ -120,6 +120,18 @@ def test_legacy_workflow_token_author_survives_app_migration() -> None:
     )
 
 
+def test_closed_unmerged_pr_is_rejected() -> None:
+    with pytest.raises(weekly_delivery.DeliveryError, match="not open and ready"):
+        weekly_delivery.verify_pr(
+            _pr(state="closed"),
+            expected_number=42,
+            expected_head=HEAD,
+            expected_base=BASE,
+            expected_author=APP,
+            allow_merged=True,
+        )
+
+
 def test_required_workflows_use_exact_pr_associated_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -444,6 +456,45 @@ def test_merge_queue_ejection_is_reported(
             default_branch="main",
             timeout_minutes=1,
         )
+
+
+def test_already_merged_pr_is_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    merged_sha = "c" * 40
+    monkeypatch.setattr(
+        weekly_delivery,
+        "read_pr",
+        lambda *_args, **_kwargs: _pr(
+            state="closed",
+            merged=True,
+            merge_commit=merged_sha,
+        ),
+    )
+    monkeypatch.setattr(
+        weekly_delivery,
+        "_tree",
+        lambda *_args, **_kwargs: "tree",
+    )
+    monkeypatch.setattr(
+        weekly_delivery,
+        "_run",
+        lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0),
+    )
+
+    assert (
+        weekly_delivery.merge_pr(
+            "owner/repo",
+            number=42,
+            head=HEAD,
+            base=BASE,
+            author=APP,
+            repo_root=Path("."),
+            default_branch="main",
+            timeout_minutes=1,
+        )
+        == merged_sha
+    )
 
 
 def test_merge_completed_between_reads_is_not_reported_as_ejection(

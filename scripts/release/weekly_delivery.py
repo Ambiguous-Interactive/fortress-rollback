@@ -133,11 +133,12 @@ def verify_pr(
     expected_head: str,
     expected_base: str,
     expected_author: str | None,
+    allow_merged: bool = False,
 ) -> None:
     """Require the exact reviewed release pull request identity."""
     if pr.number != expected_number:
         raise DeliveryError(f"PR number {pr.number} does not match {expected_number}")
-    if pr.state != "open" or pr.draft:
+    if not (allow_merged and pr.merged) and (pr.state != "open" or pr.draft):
         raise DeliveryError(f"release PR #{pr.number} is not open and ready")
     if pr.head_sha != expected_head:
         raise DeliveryError(
@@ -421,6 +422,47 @@ def _tree(repository: str, sha: str) -> str:
     return tree
 
 
+def _verify_merged_source(
+    repository: str,
+    *,
+    merged_sha: str,
+    expected_tree: str,
+    repo_root: Path,
+    default_branch: str,
+) -> str:
+    """Prove the merged commit is the reviewed tree and on the default branch."""
+    if STRICT_SHA.fullmatch(merged_sha) is None:
+        raise DeliveryError("merged release commit is not a full commit SHA")
+    if _tree(repository, merged_sha) != expected_tree:
+        raise DeliveryError(
+            "merged release tree differs from the validated PR head; "
+            "refusing to publish"
+        )
+    result = _run(
+        ["git", "-C", str(repo_root), "fetch", "--no-tags", "origin", default_branch]
+    )
+    if result.returncode != 0:
+        raise DeliveryError(
+            f"could not fetch {default_branch}: {result.stderr.strip()}"
+        )
+    ancestry = _run(
+        [
+            "git",
+            "-C",
+            str(repo_root),
+            "merge-base",
+            "--is-ancestor",
+            merged_sha,
+            f"origin/{default_branch}",
+        ]
+    )
+    if ancestry.returncode != 0:
+        raise DeliveryError(
+            f"merged commit {merged_sha} is not on origin/{default_branch}"
+        )
+    return merged_sha
+
+
 def merge_pr(
     repository: str,
     *,
@@ -440,7 +482,21 @@ def merge_pr(
         expected_head=head,
         expected_base=base,
         expected_author=author,
+        allow_merged=True,
     )
+    if pr.merged:
+        already_merged = pr.merge_commit
+        if already_merged is None:
+            raise DeliveryError(
+                f"release PR #{number} is merged without a merge commit"
+            )
+        return _verify_merged_source(
+            repository,
+            merged_sha=already_merged,
+            expected_tree=_tree(repository, head),
+            repo_root=repo_root,
+            default_branch=default_branch,
+        )
     verify_base_unchanged(
         repository,
         default_branch=default_branch,
@@ -505,37 +561,15 @@ def merge_pr(
                 "the base likely moved or the merge group failed"
             )
         time.sleep(15)
-    if merged_sha is None or STRICT_SHA.fullmatch(merged_sha) is None:
+    if merged_sha is None:
         raise DeliveryError(f"release PR #{number} did not produce a merged commit")
-    if _tree(repository, merged_sha) != expected_tree:
-        raise DeliveryError(
-            "merged release tree differs from the validated PR head; "
-            "refusing to publish"
-        )
-
-    result = _run(
-        ["git", "-C", str(repo_root), "fetch", "--no-tags", "origin", default_branch]
+    return _verify_merged_source(
+        repository,
+        merged_sha=merged_sha,
+        expected_tree=expected_tree,
+        repo_root=repo_root,
+        default_branch=default_branch,
     )
-    if result.returncode != 0:
-        raise DeliveryError(
-            f"could not fetch {default_branch}: {result.stderr.strip()}"
-        )
-    ancestry = _run(
-        [
-            "git",
-            "-C",
-            str(repo_root),
-            "merge-base",
-            "--is-ancestor",
-            merged_sha,
-            f"origin/{default_branch}",
-        ]
-    )
-    if ancestry.returncode != 0:
-        raise DeliveryError(
-            f"merged commit {merged_sha} is not on origin/{default_branch}"
-        )
-    return merged_sha
 
 
 def dispatch_publish(
