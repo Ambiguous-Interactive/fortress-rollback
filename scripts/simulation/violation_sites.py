@@ -529,6 +529,13 @@ def _scan_entries(
     text: str, path: Path
 ) -> tuple[list[tuple[Site, int]], list[ScanIssue]]:
     """Extract assertion sites and their invocation lines from one source file."""
+    if re.search(
+        r"(?m)^\s*#!\[\s*cfg(?:_attr)?\s*\([^\]]*\btest\b[^\]]*\)\s*\]",
+        text,
+    ):
+        # A file-level cfg(test) makes the whole module test-only, so it is not a
+        # production assertion inventory input.
+        return [], []
     stripped = strip_comments(text)
     skip_ranges = [
         *_attribute_ranges(stripped),

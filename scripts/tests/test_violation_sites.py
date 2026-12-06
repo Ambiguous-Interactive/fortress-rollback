@@ -106,6 +106,18 @@ fn production_again() {
     assert _messages(sites) == ['"production"', '"not kani"']
 
 
+def test_scanner_skips_file_level_cfg_test_modules() -> None:
+    text = (
+        """#![cfg(test)]
+
+"""
+        + _site("FrameSync", '"test child module"')
+    )
+    sites, issues = scan_text(text, Path("tests.rs"))
+    assert issues == []
+    assert sites == []
+
+
 def test_cfg_range_skips_braces_inside_string_literals() -> None:
     text = (
         """
