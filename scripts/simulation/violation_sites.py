@@ -525,11 +525,38 @@ def _line_of(text: str, position: int) -> int:
     return text.count("\n", 0, position) + 1
 
 
+def _file_level_cfg_requires_test(stripped: str) -> bool:
+    """Return true when a top-level ``#![cfg(...)]`` requires ``test``.
+
+    Only leading inner attributes, before the first item, are file-level.
+    A nested module's ``#![cfg(test)]`` must not hide production sites
+    elsewhere in the file. ``#![cfg_attr(test, ...)]`` only applies an
+    attribute in test builds and does not exclude production, and
+    ``cfg(any(test, feature = "prod"))`` can still be enabled in production.
+    """
+    index = 0
+    while True:
+        while index < len(stripped) and stripped[index].isspace():
+            index += 1
+        if not stripped.startswith("#![", index):
+            return False
+        parsed = _parse_balanced(stripped, index + 2, "[", "]")
+        if parsed is None:
+            return False
+        attribute, end = parsed
+        predicate = _cfg_predicate(attribute)
+        if predicate is not None and _requires_atom(predicate, "test"):
+            return True
+        index = end
+
+
 def _scan_entries(
     text: str, path: Path
 ) -> tuple[list[tuple[Site, int]], list[ScanIssue]]:
     """Extract assertion sites and their invocation lines from one source file."""
     stripped = strip_comments(text)
+    if _file_level_cfg_requires_test(stripped):
+        return [], []
     skip_ranges = [
         *_attribute_ranges(stripped),
         *_macro_definition_ranges(stripped),
