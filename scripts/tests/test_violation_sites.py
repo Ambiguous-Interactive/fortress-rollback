@@ -118,6 +118,42 @@ def test_scanner_skips_file_level_cfg_test_modules() -> None:
     assert sites == []
 
 
+def test_file_level_cfg_attr_test_does_not_hide_production_sites() -> None:
+    text = (
+        """#![cfg_attr(test, allow(dead_code))]
+
+"""
+        + _site("FrameSync", '"production with test cfg_attr"')
+    )
+    sites, issues = scan_text(text, Path("production.rs"))
+    assert issues == []
+    assert _messages(sites) == ['"production with test cfg_attr"']
+
+
+def test_file_level_cfg_any_test_does_not_hide_production_sites() -> None:
+    text = (
+        """#![cfg(any(test, feature = "prod"))]
+
+"""
+        + _site("FrameSync", '"production with any(test, prod)"')
+    )
+    sites, issues = scan_text(text, Path("production.rs"))
+    assert issues == []
+    assert _messages(sites) == ['"production with any(test, prod)"']
+
+
+def test_file_level_cfg_all_test_skips_the_file() -> None:
+    text = (
+        """#![cfg(all(test, feature = "hot-join"))]
+
+"""
+        + _site("FrameSync", '"test-only child module"')
+    )
+    sites, issues = scan_text(text, Path("tests.rs"))
+    assert issues == []
+    assert sites == []
+
+
 def test_cfg_range_skips_braces_inside_string_literals() -> None:
     text = (
         """

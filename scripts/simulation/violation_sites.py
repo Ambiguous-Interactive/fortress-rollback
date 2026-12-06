@@ -525,16 +525,35 @@ def _line_of(text: str, position: int) -> int:
     return text.count("\n", 0, position) + 1
 
 
+def _file_level_cfg_requires_test(text: str) -> bool:
+    """Return true when a file-level ``#![cfg(...)]`` requires ``test``.
+
+    ``#![cfg_attr(test, ...)]`` only applies an attribute in test builds and
+    does not exclude production, and ``cfg(any(test, feature = "prod"))`` can
+    still be enabled in production. Only predicates that are false whenever
+    ``test`` is false make the whole file test-only.
+    """
+    index = 0
+    while True:
+        start = text.find("#![", index)
+        if start < 0:
+            return False
+        parsed = _parse_balanced(text, start + 2, "[", "]")
+        if parsed is None:
+            index = start + 3
+            continue
+        attribute, end = parsed
+        index = end
+        predicate = _cfg_predicate(attribute)
+        if predicate is not None and _requires_atom(predicate, "test"):
+            return True
+
+
 def _scan_entries(
     text: str, path: Path
 ) -> tuple[list[tuple[Site, int]], list[ScanIssue]]:
     """Extract assertion sites and their invocation lines from one source file."""
-    if re.search(
-        r"(?m)^\s*#!\[\s*cfg(?:_attr)?\s*\([^\]]*\btest\b[^\]]*\)\s*\]",
-        text,
-    ):
-        # A file-level cfg(test) makes the whole module test-only, so it is not a
-        # production assertion inventory input.
+    if _file_level_cfg_requires_test(text):
         return [], []
     stripped = strip_comments(text)
     skip_ranges = [
