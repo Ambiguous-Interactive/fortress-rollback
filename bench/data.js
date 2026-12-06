@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796513932258,
+  "lastUpdate": 1796515211059,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "690aec33d2b8b0890c8e37cd1747099d59bed896",
-          "message": "fix: derive checksum basis tokens from converged freeze history (#563)\n\n<!-- session: ses_def1a7ebaffeigHqlyiQdhcUIL started:\n2026-11-25T05:04:58Z -->\n\n## Description\n\nFixes #562 and #561. The checksum-report basis token was an additive\nmultiset of every\nconfirmed-history rewrite floor a survivor ever applied. Two survivors\nthat converge to the same\nfrozen history through different intermediate detections (for example\none freezes a slot at frame\n9 and then converges to 5, the other freezes at 5 directly) therefore\nkept different tokens\nforever, and `compare_local_checksums_against_peers` ignored every\nreport at or above the extra\nfloor: a permanent false negative in desync detection.\n\nThe token is now a pure function of each slot's converged freeze\nboundary (`last_frame + 1`): one\nterm per frozen slot at or below the report frame. A lower convergence\nreplaces the term, a higher\nre-detection is idempotent, and reactivation removes it. Folded\nboundaries keep per-slot identity\nso lowering/release subtracts the old base term exactly once. The\nhot-join basis carries\n`(freeze_floor, slot_handle)` pairs so a joiner can keep canonicalizing\nlater rewrites, and the\nadoption gates reject negative event floors (#561), non-canonical\nordering, duplicate slots, and\nslots outside the player count.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no\n`unwrap`/`expect`/`panic!`/`todo!` in\n      production; all fallible operations return `Result`)\n- [x] I have added tests that prove my fix is effective\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with\n      no warnings (also checked with `hot-join`)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (CHANGELOG, protocol\nspec revision history,\n      network design-decision log)\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n(folded into the existing\n      unreleased v6 entries per the unreleased-code rule)\n- [ ] I have updated relevant examples in the `examples/` directory (not\napplicable)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `converged_freeze_histories_share_one_basis_token`: drives two\nsessions through the production\n`disconnect_player_at_frame*` paths (late freeze at 9 then converge to 5\nvs direct freeze at 5),\nasserts equal tokens for every retained frame, `Some(0)` below the\nboundary, a pre-convergence\nreport ignored, and a same-basis mismatch still latches\n`DesyncDetected`.\n- `reserved_slot_convergence_ahead_of_simulation_records_the_basis`:\nconvergence learned before\n  the local simulation reaches the boundary still records the basis.\n- `lowering_a_folded_boundary_replaces_its_base_term` and\n`releasing_a_folded_boundary_subtracts_its_term`: folded boundaries are\nreplaceable/releasable\n  without double counting.\n- `freeze_event_order_does_not_change_the_converged_token`,\n  `same_floor_on_different_slots_yields_distinct_tokens`,\n  `compacting_shared_lowest_floors_keeps_the_basis_canonical`,\n  `checksum_freeze_map_is_bounded_without_changing_current_tokens`,\n  `freeze_below_fold_floor_with_spare_capacity_goes_to_base`,\n  `freeze_at_or_below_the_fold_floor_keeps_the_snapshot_basis_valid`,\n  `adopting_a_snapshot_basis_preserves_tokens_above_the_snapshot_frame`,\n\n`apply_snapshot_rejects_a_basis_slot_outside_the_player_count_without_mutation`,\n`apply_snapshot_rejects_a_negative_basis_floor_without_mutation`, plus\nthe updated\n  `ChecksumBasis`/codec canonicality cases.\n- Red evidence: the new convergence regression failed pre-fix with\n`left: Some(11153826283903158796)` vs `right: Some(956228935199076460)`.\n- Mutation evidence: accumulate-instead-of-replace fails at `Frame(0)`;\na floor-only term fails\n`same_floor_on_different_slots_yields_distinct_tokens`; leaking a folded\nterm fails the folded\n  lowering/release regressions.\n\n**Manual testing performed:**\n\n- `cargo tfull --no-fail-fast`: 3785 passed, 77 skipped.\n- `cargo nextest run --lib` / `--features hot-join`: 2080 / 2333 passed.\n- `cargo test --doc`: 160 passed, 51 ignored.\n- `cargo clippy --workspace --all-targets --features tokio,json,hot-join\n-- -D warnings`: pass.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send\n  --document-private-items`: pass.\n- `wasm32-unknown-unknown` checks (base, `sync-send`, `hot-join`,\n`json`): pass; wasip1 replay\nprobe and the 12-test browser WASM hot-join suite pass\n(Chrome/ChromeDriver 158).\n- s390x big-endian under QEMU: `wire_golden_v6` exact-byte variants plus\n  `wire_codec_digest_is_pinned`: 3 passed.\n- `.venv/bin/python scripts/ci/agent-preflight.py --full --auto-fix`:\nall checks passed.\n- Godot native/Emscripten lane was not run (this devcontainer has no\nGodot 4.7.1 or Emscripten\n4.0.20); the browser WASM lane covers the same hot-join session surface.\n\n## Evidence\n\n- Independent fresh-context review: no Blockers; two Major findings\nfixed in `bb521287`\n(ahead-of-simulation convergence not recorded; folded boundaries not\nreplaceable/releasable).\n- Diff size: ~720 net lines, above the 500 guidance and below the 1,000\nstop. Production is\n~194 net lines across four files; ~526 net lines are regressions/oracles\nin the existing test\nmodules. Splitting tests from the fix would leave it unverified, so the\noverflow is recorded.\n\n## Risks\n\n- Protocol v6 is unreleased; `ChecksumBasis.events` changes meaning from\n`(floor, count)` to\n`(floor, slot)` with identical bytes. No released peer can interoperate\nwith the old semantics,\nso this folds into the existing v6 entry rather than bumping the version\nagain.\n- A joiner cannot subtract a boundary folded before its snapshot (the\nwire carries only the\naggregate base); that corner (only reachable with >64 simultaneously\nfrozen slots) stays\nincomparable, never a false mismatch. Survivor-vs-survivor tokens are\nexact.\n- Basis tokens are opaque and not pinned cross-target; the term writes\nfixed-width LE bytes and\n  the slot handle as u32, so native/s390x/wasm derive identical values.\n\n## Rollback\n\nRevert the squash commit. No migration or state format is involved;\nprotocol v6 is unreleased and\nthe previous additive derivation can be restored with the same test\nfiles reverted.\n\n## Related Issues\n\nFixes #562\nFixes #561",
-          "timestamp": "2026-11-25T07:31:24Z",
-          "tree_id": "43a9356e3df102d13d27cdcf7865af7fab865b1b",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/690aec33d2b8b0890c8e37cd1747099d59bed896"
-        },
-        "date": 1795592663936,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 42761,
-            "range": "± 1217",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 27236,
-            "range": "± 301",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 767,
-            "range": "± 104",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 982,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 7711,
-            "range": "± 97",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3198,
             "range": "± 205",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4d44688cfe16481da2be1d15f847794bd21110a3",
+          "message": "refactor(input-queue): move test and proof modules to child files (#593) (#837)\n\n## Description\n\nSixth bounded slice of #593 / #830.\n\n`src/input_queue/mod.rs` drops from 6,490 to 2,159 lines by moving its\nfour\ninline test/proof modules to same-named child files:\n\n- `input_queue_tests` → `src/input_queue/input_queue_tests.rs`\n- `property_tests` → `src/input_queue/property_tests.rs`\n- `kani_input_queue_proofs` →\n`src/input_queue/kani_input_queue_proofs.rs`\n- `hot_join_input_queue_tests` →\n`src/input_queue/hot_join_input_queue_tests.rs`\n\nModule paths and `#[cfg]`/`#[allow]` attributes are unchanged. No\nproduction\ncode moved or changed. Counts remain `#[test]` 130, `#[kani::proof]` 19,\nand\n`proptest!` 1.\n\nNo public API or behavior change. `input_queue` production symbols are\nunchanged, so `model-impact.py affected` reports no mapped impact.\nRemaining\n#593 slices are tracked in #830.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (moving tests/proofs only; no behavior change)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main`\n  → `No mapped verification impact (base origin/main).`)\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production code\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (all existing tests/proofs moved unchanged)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (internal module\nmove)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(none)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Characterization evidence:**\n\n- `#[test]` 130/130; `#[kani::proof]` 19/19; `proptest!` 1/1.\n- Module paths/FQNs unchanged; same cfg/allow attributes.\n- Targeted `input_queue` filter with hot-join → 150/150 pass.\n- `cargo tf` → 3,040 passed / 515 skipped, identical to baseline.\n- Full hot-join suite → 3,855 passed / 78 skipped, identical to\nbaseline.\n- Public API census → 2,940 symbols, unchanged.\n- `model-impact.py affected` → no mapped impact.\n\n**Validation on the final head:**\n\n- `cargo fmt --all -- --check` → clean.\n- `cargo test --doc --features hot-join,tokio,json` → 169 passed, 56\nignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` → pass.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` → all checks\npassed.\n\n## Goal\n\nReduce `src/input_queue/mod.rs` to production code by moving its\ntest/proof\nmodules to child files, without changing behavior or API, as the next\nbounded\nslice of #593.\n\n## Evidence\n\n- File-size table above and identical test/proof counts.\n- Unchanged public API and no mapped verification impact.\n- Full suite, doctests, rustdoc, and preflight green.\n\n## Risks\n\n- Module-path or attribute mistakes are the main risk; identical module\nnames,\ncfg/allow attributes, counts, full suite, and public API are the\ncontrols.\n- Moving tests does not shrink the crate payload; remaining work is in\n#830.\n- No production behavior or wire change.\n\n## Rollback\n\nRevert the single move commit. No state, wire, or public API migration\nis\ninvolved.\n\n## Related Issues\n\nRelates to #593. Follow-up modularization slices: #830.\n\n---\n\nSession: `ses_db85f0b8affeRG6sX4dDUMhVMj`",
+          "timestamp": "2026-12-05T23:47:17Z",
+          "tree_id": "8dc3f980d3d1503d7933dfef8df4080cd800bf50",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/4d44688cfe16481da2be1d15f847794bd21110a3"
+        },
+        "date": 1796515209688,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 40106,
+            "range": "± 239",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 25809,
+            "range": "± 200",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1243,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2808,
+            "range": "± 204",
             "unit": "ns/iter"
           }
         ]
