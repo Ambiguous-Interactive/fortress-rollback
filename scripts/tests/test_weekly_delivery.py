@@ -237,14 +237,15 @@ def test_run_for_another_pr_is_ignored(
     )
 
 
-def test_workflow_dispatch_fallback_is_accepted(
+def test_workflow_dispatch_run_cannot_satisfy_release_gate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Dispatch metadata names the ref tip, not the workflow's verified input."""
     monkeypatch.setattr(
         weekly_delivery,
         "_workflow_runs",
         lambda *_args, **_kwargs: [
-            _run(workflow_event="workflow_dispatch", pull_requests=[])
+            _run(workflow_event="workflow_dispatch")
         ],
     )
 
@@ -256,7 +257,15 @@ def test_workflow_dispatch_fallback_is_accepted(
         head=HEAD,
     )
 
-    assert run is not None
+    assert run is None
+    detail = weekly_delivery._workflow_gate(
+        "owner/repo",
+        weekly_delivery.REQUIRED_WORKFLOWS[1],
+        number=42,
+        branch=BRANCH,
+        head=HEAD,
+    )
+    assert "no run" in detail
 
 
 def test_unknown_conclusion_fails_closed(
@@ -297,10 +306,10 @@ def test_wait_detects_workflow_failure_without_pr_check_rollup(
         _repository: str, workflow: str, *, branch: str, head: str
     ) -> list[object]:
         if workflow == "ci-pr.yml":
-            return [_run(workflow_event="workflow_dispatch")]
+            return [_run(workflow_event="pull_request")]
         return [
             _run(
-                workflow_event="workflow_dispatch",
+                workflow_event="pull_request_target",
                 conclusion="failure",
             )
         ]
@@ -443,6 +452,7 @@ def test_merge_completed_between_reads_is_not_reported_as_ejection(
     merged_sha = "c" * 40
     reads = iter(
         [
+            _pr(),
             _pr(),
             _pr(state="closed", merged=True, merge_commit=merged_sha),
         ]

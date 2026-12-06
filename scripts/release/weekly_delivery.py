@@ -40,11 +40,8 @@ class RequiredWorkflow:
 
 
 REQUIRED_WORKFLOWS = (
-    RequiredWorkflow("ci-pr.yml", frozenset({"pull_request", "workflow_dispatch"})),
-    RequiredWorkflow(
-        "ci-release-state.yml",
-        frozenset({"pull_request_target", "workflow_dispatch"}),
-    ),
+    RequiredWorkflow("ci-pr.yml", frozenset({"pull_request"})),
+    RequiredWorkflow("ci-release-state.yml", frozenset({"pull_request_target"})),
 )
 
 
@@ -178,13 +175,12 @@ def _run_matches_pr(run: object, number: int) -> bool:
     if not isinstance(run, dict):
         return False
     pull_requests = run.get("pull_requests")
-    if isinstance(pull_requests, list) and pull_requests:
-        return any(
-            isinstance(record, dict) and record.get("number") == number
-            for record in pull_requests
-        )
-    # workflow_dispatch is the explicit fallback path; it may carry no PR list.
-    return run.get("event") == "workflow_dispatch"
+    if not isinstance(pull_requests, list) or not pull_requests:
+        return False
+    return any(
+        isinstance(record, dict) and record.get("number") == number
+        for record in pull_requests
+    )
 
 
 def _latest_workflow_run(

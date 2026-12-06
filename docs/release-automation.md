@@ -66,7 +66,9 @@ records the decision, reason, previous/target version, PR, merged source, and pu
 
 The conductor waits on the exact workflow runs for `ci-pr.yml` and `ci-release-state.yml`, matched
 by branch, head SHA, event, and PR association. It never relies on the PR checks rollup, which does
-not include `workflow_dispatch` runs.
+not include `workflow_dispatch` runs. Manual `workflow_dispatch` runs are diagnostic only: they do
+not satisfy the release gate because run metadata names the dispatch ref tip, not the verified
+workflow input.
 
 ## Recovery
 
