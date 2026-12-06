@@ -68,8 +68,8 @@ jobs:
       - name: Require release App credentials
         if: ${{ steps.automation.outputs.enabled == 'true' }}
         env:
-          RELEASE_APP_ID: ${{ secrets.RELEASE_APP_ID || secrets.AUTO_COMMIT_APP_ID }}
-          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY || secrets.AUTO_COMMIT_APP_PRIVATE_KEY }}
+          RELEASE_APP_ID: ${{ secrets.AUTO_COMMIT_APP_ID || secrets.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.AUTO_COMMIT_APP_PRIVATE_KEY || secrets.RELEASE_APP_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           if [ -z "${RELEASE_APP_ID:-}" ] || [ -z "${RELEASE_APP_PRIVATE_KEY:-}" ]; then
@@ -82,8 +82,8 @@ jobs:
         if: ${{ steps.automation.outputs.enabled == 'true' }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.0.0
         with:
-          app-id: ${{ secrets.RELEASE_APP_ID || secrets.AUTO_COMMIT_APP_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY || secrets.AUTO_COMMIT_APP_PRIVATE_KEY }}
+          app-id: ${{ secrets.AUTO_COMMIT_APP_ID || secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.AUTO_COMMIT_APP_PRIVATE_KEY || secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: read
           permission-pull-requests: read
 
