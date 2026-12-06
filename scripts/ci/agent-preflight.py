@@ -185,6 +185,8 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
         ".config/nextest.toml",
         "tests/network/multi_process.rs",
         "src/network/protocol/mod.rs",
+        "src/network/protocol/tests.rs",
+        "src/network/protocol/property_tests.rs",
         ".github/workflows/ci-network-nightly.yml",
         "scripts/hooks/check-network-timing-invariants.py",
     ),
@@ -679,6 +681,8 @@ def is_network_timing_surface_file(path: str) -> bool:
         ".github/workflows/ci-network-nightly.yml",
         "scripts/hooks/check-network-timing-invariants.py",
         "src/network/protocol/mod.rs",
+        "src/network/protocol/tests.rs",
+        "src/network/protocol/property_tests.rs",
         "tests/network/multi_process.rs",
     }
 

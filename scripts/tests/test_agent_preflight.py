@@ -90,6 +90,8 @@ CHECK_TRIGGER_CASES: list[tuple[str, str]] = [
     ("network-timing-invariants", ".github/workflows/ci-network-nightly.yml"),
     ("network-timing-invariants", "scripts/hooks/check-network-timing-invariants.py"),
     ("network-timing-invariants", "src/network/protocol/mod.rs"),
+    ("network-timing-invariants", "src/network/protocol/tests.rs"),
+    ("network-timing-invariants", "src/network/protocol/property_tests.rs"),
     ("network-timing-invariants", "tests/network/multi_process.rs"),
     ("tomllib-fallback", "scripts/hooks/check-toml.py"),
     ("ruff", "scripts/hooks/check-toml.py"),
@@ -660,6 +662,8 @@ def test_plan_checks_runs_network_timing_invariants_for_timing_surfaces() -> Non
         {
             ".config/nextest.toml",
             "src/network/protocol/mod.rs",
+            "src/network/protocol/tests.rs",
+            "src/network/protocol/property_tests.rs",
             "tests/network/multi_process.rs",
         }
     )

@@ -71,6 +71,8 @@ def write_fixture(
     nextest: str = VALID_NEXTEST,
     multi_process: str = VALID_MULTI_PROCESS,
     protocol: str = VALID_PROTOCOL,
+    protocol_tests: str = "",
+    protocol_property_tests: str = "",
 ) -> None:
     (root / ".config").mkdir()
     (root / ".config" / "nextest.toml").write_text(nextest, encoding="utf-8")
@@ -82,6 +84,14 @@ def write_fixture(
     (root / "src" / "network" / "protocol").mkdir(parents=True)
     (root / "src" / "network" / "protocol" / "mod.rs").write_text(
         protocol,
+        encoding="utf-8",
+    )
+    (root / "src" / "network" / "protocol" / "tests.rs").write_text(
+        protocol_tests,
+        encoding="utf-8",
+    )
+    (root / "src" / "network" / "protocol" / "property_tests.rs").write_text(
+        protocol_property_tests,
         encoding="utf-8",
     )
 
@@ -157,4 +167,26 @@ fn {function_name}() {{
     issues = check_repo(tmp_path)
 
     assert len(issues) == 1
+    assert "ProtocolConfig.clock" in issues[0]
+
+
+@pytest.mark.parametrize(
+    "protocol_file",
+    ["tests.rs", "property_tests.rs"],
+)
+def test_flags_protocol_thread_sleep_in_child_files(
+    tmp_path: Path,
+    protocol_file: str,
+) -> None:
+    flaky = VALID_PROTOCOL + """
+fn flaky_child_protocol_test() {
+    thread::sleep(Duration::from_millis(1));
+}
+"""
+    write_fixture(tmp_path, **{f"protocol_{protocol_file.replace('.rs', '')}": flaky})
+
+    issues = check_repo(tmp_path)
+
+    assert len(issues) == 1
+    assert f"src/network/protocol/{protocol_file}" in issues[0]
     assert "ProtocolConfig.clock" in issues[0]

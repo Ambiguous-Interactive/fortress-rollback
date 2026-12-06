@@ -9,7 +9,11 @@ from pathlib import Path
 
 NEXTEST_CONFIG = Path(".config/nextest.toml")
 MULTI_PROCESS_TEST = Path("tests/network/multi_process.rs")
-PROTOCOL_MODULE = Path("src/network/protocol/mod.rs")
+PROTOCOL_MODULES = (
+    Path("src/network/protocol/mod.rs"),
+    Path("src/network/protocol/tests.rs"),
+    Path("src/network/protocol/property_tests.rs"),
+)
 
 NETWORK_FILTER = "test(network::multi_process::)"
 
@@ -275,13 +279,13 @@ def _check_multi_process_source(source: str) -> list[str]:
     return errors
 
 
-def _check_protocol_source(source: str) -> list[str]:
+def _check_protocol_source(source: str, path: Path) -> list[str]:
     stripped = _blank_comments_and_strings(source)
     errors: list[str] = []
     sleep_pattern = re.compile(r"\b(?:std::)?thread::sleep\s*\(", re.MULTILINE)
     for match in sleep_pattern.finditer(stripped):
         errors.append(
-            f"{PROTOCOL_MODULE}:{_line_number(stripped, match.start())}: "
+            f"{path}:{_line_number(stripped, match.start())}: "
             "protocol tests must use ProtocolConfig.clock and virtual time instead of thread::sleep()"
         )
     return errors
@@ -292,10 +296,11 @@ def check_repo(repo_root: Path) -> list[str]:
     try:
         nextest_source = _read_text(repo_root, NEXTEST_CONFIG)
         multi_process_source = _read_text(repo_root, MULTI_PROCESS_TEST)
-        protocol_source = _read_text(repo_root, PROTOCOL_MODULE)
         errors.extend(_check_nextest_budgets(nextest_source, multi_process_source))
         errors.extend(_check_multi_process_source(multi_process_source))
-        errors.extend(_check_protocol_source(protocol_source))
+        for protocol_module in PROTOCOL_MODULES:
+            protocol_source = _read_text(repo_root, protocol_module)
+            errors.extend(_check_protocol_source(protocol_source, protocol_module))
     except (OSError, ValueError) as exc:
         errors.append(f"network timing invariant check failed: {exc}")
     return errors
