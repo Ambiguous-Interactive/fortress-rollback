@@ -442,12 +442,13 @@ def test_prepare_rerun_recovers_branch_and_pull_request() -> None:
     assert "steps.recovery.outputs.exists != 'true'" in text
     assert "steps.recovery.outputs.release_date" in text
     assert "steps.recovery.outputs.replace_sha" in text
-    assert 'if [ "${BRANCH_EXISTS}" != "true" ]; then' in text
+    assert "steps.recovery.outputs.branch_sha" in text
+    assert "git reset --soft" in text
     assert "release_branch.py verify-default" in text
     assert "release_branch.py push" in text
     assert '--expected-base-sha "${BASE_SHA}"' in text
-    assert '--expected-branch-sha "${REPLACE_SHA}"' in text
-    assert text.index("release_branch.py verify-default") < text.index(
+    assert '--expected-branch-sha "${expected_branch_sha}"' in text
+    assert text.index("release_branch.py verify-default") < text.rindex(
         'git commit -m "Prepare v${VERSION} release"'
     )
     assert text.index('git commit -m "Prepare v${VERSION} release"') < text.index(
@@ -752,6 +753,8 @@ def test_weekly_conductor_is_scheduled_and_serialized() -> None:
     assert "secrets.RELEASE_APP_ID || secrets.AUTO_COMMIT_APP_ID" in text
     assert "app_login:" in text
     assert "needs.decide.outputs.app_login" in text
+    assert "steps.automation.outputs.enabled == 'true'" in text
+    assert "steps.app-token.outputs.token || github.token" in text
     assert "trigger-checks" not in text
     assert "environment: release" not in text
     assert "pull_request_target" not in text

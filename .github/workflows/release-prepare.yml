@@ -56,6 +56,9 @@ on:
       branch:
         description: "Release branch name"
         value: ${{ jobs.prepare.outputs.branch }}
+      branch_sha:
+        description: "Existing release branch commit, if any"
+        value: ${{ jobs.prepare.outputs.branch_sha }}
       version:
         description: "Prepared release version"
         value: ${{ jobs.prepare.outputs.version }}
@@ -87,6 +90,7 @@ jobs:
       head_sha: ${{ steps.pr.outputs.head_sha }}
       base_sha: ${{ steps.recovery.outputs.base_sha }}
       branch: ${{ steps.recovery.outputs.branch }}
+      branch_sha: ${{ steps.recovery.outputs.branch_sha }}
       version: ${{ steps.plan.outputs.version }}
       bump: ${{ steps.plan.outputs.bump }}
 
@@ -360,6 +364,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           BRANCH: ${{ steps.recovery.outputs.branch }}
           BRANCH_EXISTS: ${{ steps.recovery.outputs.exists }}
+          BRANCH_SHA: ${{ steps.recovery.outputs.branch_sha }}
           BASE_SHA: ${{ steps.recovery.outputs.base_sha }}
           REPLACE_SHA: ${{ steps.recovery.outputs.replace_sha }}
         run: |
@@ -372,7 +377,13 @@ jobs:
           # shellcheck disable=SC2016
           git config --local credential.helper '!f() { echo "password=${GH_TOKEN}"; }; f'
           git config --local credential.https://github.com.username "x-access-token"
-          if [ "${BRANCH_EXISTS}" != "true" ]; then
+          if [ "${BRANCH_EXISTS}" = "true" ]; then
+            # Reusing a branch must still produce a fresh head so the PR gets
+            # new workflow runs for this attempt. Reset onto the base and
+            # recommit the already-validated prepared tree.
+            git reset --soft "${BASE_SHA}"
+            git commit -m "Prepare v${VERSION} release"
+          else
             # Catch main moving while generation and validation were running.
             python3 scripts/release/release_branch.py verify-default \
               --default-branch "${DEFAULT_BRANCH}" \
@@ -392,18 +403,17 @@ jobs:
           git worktree remove --force "${trusted_base_root}"
           trap - EXIT
 
-          if [ "${BRANCH_EXISTS}" != "true" ]; then
-            push_args=(
-              python3 scripts/release/release_branch.py push
-              --default-branch "${DEFAULT_BRANCH}"
-              --expected-base-sha "${BASE_SHA}"
-              --branch "${BRANCH}"
-            )
-            if [ -n "${REPLACE_SHA}" ]; then
-              push_args+=(--expected-branch-sha "${REPLACE_SHA}")
-            fi
-            "${push_args[@]}"
+          expected_branch_sha="${REPLACE_SHA:-${BRANCH_SHA}}"
+          push_args=(
+            python3 scripts/release/release_branch.py push
+            --default-branch "${DEFAULT_BRANCH}"
+            --expected-base-sha "${BASE_SHA}"
+            --branch "${BRANCH}"
+          )
+          if [ -n "${expected_branch_sha}" ]; then
+            push_args+=(--expected-branch-sha "${expected_branch_sha}")
           fi
+          "${push_args[@]}"
           head_sha="$(git rev-parse 'HEAD^{commit}')"
 
           body_file="${RUNNER_TEMP}/release-pr.md"

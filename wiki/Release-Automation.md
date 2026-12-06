@@ -53,8 +53,10 @@ records the decision, reason, previous/target version, PR, merged source, and pu
    token. It uses `RELEASE_APP_ID` / `RELEASE_APP_PRIVATE_KEY`, falling back to the organization's
    `AUTO_COMMIT_APP_ID` / `AUTO_COMMIT_APP_PRIVATE_KEY` (the `bot-auto-commit` App used by the
    sibling repository). The App must be installed on this repository with Contents and Pull requests
-   write access. Preparation verifies the installation before any write. A token-created PR is what
-   makes normal `pull_request` CI run automatically; `GITHUB_TOKEN` is only a manual fallback.
+   write access. Both the weekly and manual preparation entry points require it, and preparation
+   verifies the installation before any write. A token-created PR is what makes normal
+   `pull_request` CI run automatically. Wait, merge, and publication dispatch use `GITHUB_TOKEN`;
+   it is not a preparation fallback.
 2. **crates.io token:** the existing `CRATES_IO_TOKEN` repository secret is the zero-touch
    publication credential. Trusted publishing remains an optional future hardening step; it is not
    required for the scheduled release.

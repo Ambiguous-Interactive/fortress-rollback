@@ -498,6 +498,12 @@ def merge_pr(
         if entry_state is not None:
             queue_entry_seen = True
         elif queue_entry_seen:
+            # The PR can merge between the state read and the queue-entry
+            # read. Re-read before treating the missing entry as an ejection.
+            latest = read_pr(repository, number)
+            if latest.merged:
+                merged_sha = latest.merge_commit
+                break
             raise DeliveryError(
                 f"release PR #{number} left the merge queue without merging; "
                 "the base likely moved or the merge group failed"

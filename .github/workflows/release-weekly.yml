@@ -50,7 +50,23 @@ jobs:
       pr_number: ${{ steps.decide.outputs.pr_number }}
       app_login: ${{ steps.app-token.outputs.app-slug }}[bot]
     steps:
+      - name: Read automation switch
+        id: automation
+        env:
+          ENABLED: ${{ vars.RELEASE_AUTOMATION_ENABLED || 'true' }}
+        run: |
+          set -euo pipefail
+          case "${ENABLED}" in
+            true|false) ;;
+            *)
+              echo "::error::RELEASE_AUTOMATION_ENABLED must be true or false; got ${ENABLED}."
+              exit 1
+              ;;
+          esac
+          echo "enabled=${ENABLED}" >> "${GITHUB_OUTPUT}"
+
       - name: Require release App credentials
+        if: ${{ steps.automation.outputs.enabled == 'true' }}
         env:
           RELEASE_APP_ID: ${{ secrets.RELEASE_APP_ID || secrets.AUTO_COMMIT_APP_ID }}
           RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY || secrets.AUTO_COMMIT_APP_PRIVATE_KEY }}
@@ -63,6 +79,7 @@ jobs:
 
       - name: Generate release App token
         id: app-token
+        if: ${{ steps.automation.outputs.enabled == 'true' }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.0.0
         with:
           app-id: ${{ secrets.RELEASE_APP_ID || secrets.AUTO_COMMIT_APP_ID }}
@@ -93,14 +110,18 @@ jobs:
       - name: Decide
         id: decide
         env:
-          AUTOMATION_ENABLED: ${{ vars.RELEASE_AUTOMATION_ENABLED || 'true' }}
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          APP_LOGIN: ${{ steps.app-token.outputs.app-slug }}[bot]
+          AUTOMATION_ENABLED: ${{ steps.automation.outputs.enabled }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          APP_LOGIN: ${{ steps.app-token.outputs.app-slug }}
         run: |
           set -euo pipefail
+          app_login=""
+          if [ -n "${APP_LOGIN:-}" ]; then
+            app_login="${APP_LOGIN}[bot]"
+          fi
           python3 scripts/release/weekly_release.py decide \
             --repository "${GITHUB_REPOSITORY}" \
-            --app-login "${APP_LOGIN}" \
+            --app-login "${app_login}" \
             --automation-enabled "${AUTOMATION_ENABLED}" \
             --github-output "${GITHUB_OUTPUT}"
 

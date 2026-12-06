@@ -161,7 +161,8 @@ Fortress Rollback has one reviewed release state machine with two entry points:
    queue, and dispatches `publish.yml` with the exact merged SHA. Every
    scheduled run follows that path; `RELEASE_AUTOMATION_ENABLED=false` is the
    only kill switch. The conductor never trusts the PR checks rollup for
-   `workflow_dispatch` runs.
+   `workflow_dispatch` runs. Both preparation entry points require the release
+   App; wait, merge, and publication dispatch use `GITHUB_TOKEN`.
 2. **Manual:** dispatch **Release - Prepare PR** from `main` with `auto`,
    `refresh`, or an explicit bump, then dispatch **Release - Publish Crate** with
    the exact version after the PR has green CI. Manual publication remains the recovery path.
