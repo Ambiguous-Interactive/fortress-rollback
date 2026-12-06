@@ -407,8 +407,9 @@ def test_release_workflows_pin_a_runner_image_supporting_the_pinned_python() -> 
 def test_prepare_dry_run_executes_complete_ephemeral_release() -> None:
     text = PREPARE.read_text(encoding="utf-8")
 
-    # Only the branch/PR write step is suppressed.
-    assert text.count("if: ${{ !inputs.dry_run }}") == 1
+    # App credential steps and the branch/PR write step are suppressed.
+    assert text.count("if: ${{ !inputs.dry_run }}") == 4
+    assert "token: ${{ steps.app-token.outputs.token || github.token }}" in text
     for required in (
         "scripts/release/workspace_locks.py sync",
         "sync-issue-template-versions.py",

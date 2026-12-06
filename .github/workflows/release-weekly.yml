@@ -152,6 +152,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      # Read the exact ci-pr.yml and ci-release-state.yml runs for the PR head.
       actions: read
       checks: read
       statuses: read
@@ -274,8 +275,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      # Read this run's job timings for the summary.
       actions: read
-      issues: write
     steps:
       - name: Summarize
         env:
