@@ -1,0 +1,858 @@
+//! Polling and outbound transport for [`UdpProtocol`].
+//!
+//! Extracted from `network/protocol/mod.rs` as a behavior-preserving module
+//! split (#593). This module owns endpoint polling, acknowledgements, input
+//! transmission, pending output, and outbound control messages. It is an
+//! inherent-method module, so the public API does not change.
+
+use super::*;
+
+impl<T: Config> UdpProtocol<T> {
+    pub(crate) fn poll(&mut self, connect_status: &[ConnectionStatus]) -> Drain<'_, Event<T>> {
+        let now = self.now();
+        match self.state {
+            ProtocolState::Synchronizing => {
+                // An incompatible handshake is terminal. Keep the protocol in
+                // Synchronizing so it never counts as connected, but stop all
+                // retries and timeout notifications. Incoming requests remain
+                // answerable through `handle_message` so both peers diagnose
+                // their locally-oriented mismatch.
+                if self.handshake_failed.is_none() {
+                    // Check for sync timeout if configured (emit event only once)
+                    if let Some(timeout) = self.sync_config.sync_timeout {
+                        let elapsed = now.saturating_duration_since(self.stats_start_time);
+                        if elapsed > timeout && !self.sync_timeout_event_sent {
+                            self.sync_timeout_event_sent = true;
+                            self.event_queue.push_back(Event::SyncTimeout {
+                                elapsed_ms: elapsed.as_millis(),
+                            });
+                            #[cfg(feature = "trace-validation")]
+                            self.record_handshake_trace(
+                                HandshakeTraceAction::ReportTimeout {
+                                    elapsed_ms: elapsed.as_millis(),
+                                },
+                                None,
+                            );
+                        }
+                    }
+
+                    // some time has passed, let us send another sync request
+                    if now.saturating_duration_since(self.last_send_time)
+                        > self.sync_config.sync_retry_interval
+                    {
+                        self.send_sync_request();
+                    }
+                }
+            },
+            ProtocolState::Running => {
+                // resend pending inputs, if some time has passed without sending or
+                // receiving NEW inputs (progress-free duplicates and connect-status
+                // nudges do not refresh the pacer — see the gate in `on_input`)
+                if now.saturating_duration_since(self.running_last_input_recv)
+                    > self.sync_config.running_retry_interval
+                {
+                    self.send_pending_output(connect_status);
+                    self.running_last_input_recv = now;
+                }
+
+                // Connect-status nudge (see `send_connect_status_nudge`): while
+                // the session holds a not-yet-mesh-agreed local disconnect,
+                // keep gossiping even when input-idle. STRICTLY an input-idle
+                // substitute: it fires only when no real `Input` message
+                // (fresh or retransmitted — both already carry the current
+                // connect status) has been queued for a full keepalive
+                // interval AND `pending_output` is empty, so an
+                // actively-advancing session's packet stream is completely
+                // unchanged by the flag. A mute-but-held endpoint always has a
+                // valid `last_acked_input`: `pending_output` drains only
+                // through acks (`apply_ack_frame` moves the popped entry into
+                // `last_acked_input`), so an empty queue on an endpoint that
+                // ever sent an input implies at least one ack landed. The
+                // remaining case (`last_acked_input.frame` still NULL because
+                // no input was ever sent) cannot coincide with a gossip-mute
+                // hold — such a session has burned none of its prediction
+                // window and its next `advance_frame` sends a status-bearing
+                // input — so skipping the nudge there (the bare KeepAlive
+                // below keeps the link alive) is safe. One nudge per keepalive
+                // interval per endpoint; it refreshes `last_send_time` via
+                // `queue_message`, so it replaces (never doubles) the bare
+                // KeepAlive on that tick.
+                if self.connect_status_nudge
+                    && self.pending_output.is_empty()
+                    && self.last_acked_input.frame.is_valid()
+                    && now.saturating_duration_since(self.last_input_send_time)
+                        > self.sync_config.keepalive_interval
+                    && now.saturating_duration_since(self.last_nudge_time)
+                        > self.sync_config.keepalive_interval
+                    && self.send_connect_status_nudge(connect_status)
+                {
+                    self.last_nudge_time = now;
+                }
+
+                // Floor-round request (double-failure-relay connected-relay
+                // reorder fix): while the session marks this endpoint a folded
+                // relay (`floor_request_needed`, set by `set_floor_request_needed`),
+                // re-issue a sequence-numbered `FloorRequest` on the keepalive
+                // cadence. Issued CONTINUOUSLY (not stopped once a reply lands) so
+                // the cached floor tracks the relay's advancing pessimistic floor
+                // for live slots — freezing it at the first post-prune reply would
+                // pin live-slot confirmation at the stale value in a capped mesh.
+                // A dedicated timer keeps quality reports / keepalives from
+                // starving it.
+                if self.floor_request_needed
+                    && now.saturating_duration_since(self.last_floor_request_time)
+                        > self.sync_config.keepalive_interval
+                {
+                    self.send_floor_request();
+                    self.last_floor_request_time = now;
+                }
+
+                // periodically send a quality report
+                if now.saturating_duration_since(self.running_last_quality_report)
+                    > self.protocol_config.quality_report_interval
+                {
+                    self.send_quality_report();
+                }
+
+                // send keep alive packet if we didn't send a packet for some time
+                if now.saturating_duration_since(self.last_send_time)
+                    > self.sync_config.keepalive_interval
+                {
+                    self.send_keep_alive();
+                }
+
+                // trigger a NetworkInterrupted event if we didn't receive a packet for some time
+                if !self.disconnect_notify_sent
+                    && now.saturating_duration_since(self.last_recv_time)
+                        > self.disconnect_notify_start
+                {
+                    let duration = self
+                        .disconnect_timeout
+                        .saturating_sub(self.disconnect_notify_start);
+                    self.event_queue.push_back(Event::NetworkInterrupted {
+                        disconnect_timeout: Duration::as_millis(&duration),
+                    });
+                    self.disconnect_notify_sent = true;
+                }
+
+                // if we pass the disconnect_timeout threshold, send an event to disconnect
+                if !self.disconnect_event_sent
+                    && now.saturating_duration_since(self.last_recv_time) > self.disconnect_timeout
+                {
+                    self.event_queue.push_back(Event::Disconnected);
+                    self.disconnect_event_sent = true;
+                }
+            },
+            ProtocolState::Disconnected => {
+                if now.saturating_duration_since(self.shutdown_started_at)
+                    > self.protocol_config.shutdown_delay
+                {
+                    self.state = ProtocolState::Shutdown;
+                }
+            },
+            ProtocolState::Initializing | ProtocolState::Shutdown => (),
+        }
+        self.event_queue.drain(..)
+    }
+
+    pub(super) fn classify_ack_frame(&self, ack_frame: Frame) -> AckDisposition {
+        #[cfg(test)]
+        {
+            let previous = self
+                .ack_classifications
+                .load(std::sync::atomic::Ordering::Relaxed);
+            self.ack_classifications.store(
+                previous.saturating_add(1),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
+        if ack_frame == Frame::NULL {
+            return AckDisposition::Ignore;
+        }
+
+        if !ack_frame.is_valid() {
+            report_violation!(
+                ViolationSeverity::Warning,
+                ViolationKind::NetworkProtocol,
+                "Ignoring invalid ack frame {}",
+                ack_frame
+            );
+            return AckDisposition::Ignore;
+        }
+
+        if self.last_acked_input.frame.is_valid() && ack_frame <= self.last_acked_input.frame {
+            trace!(
+                "Ignoring stale ack frame {} (last_acked={})",
+                ack_frame,
+                self.last_acked_input.frame
+            );
+            return AckDisposition::Ignore;
+        }
+
+        let Some(newest_pending) = self.pending_output.back().map(|input| input.frame) else {
+            report_violation!(
+                ViolationSeverity::Warning,
+                ViolationKind::NetworkProtocol,
+                "Ignoring ack frame {} with no pending output",
+                ack_frame
+            );
+            return AckDisposition::Ignore;
+        };
+
+        if ack_frame > newest_pending {
+            report_violation!(
+                ViolationSeverity::Warning,
+                ViolationKind::NetworkProtocol,
+                "Ignoring future ack frame {} (newest pending frame {})",
+                ack_frame,
+                newest_pending
+            );
+            return AckDisposition::Ignore;
+        }
+
+        AckDisposition::Apply
+    }
+
+    pub(super) fn apply_ack_frame(&mut self, ack_frame: Frame) {
+        let disposition = self.classify_ack_frame(ack_frame);
+        self.apply_classified_ack_frame(ack_frame, disposition);
+    }
+
+    /// Applies an ack whose disposition was already computed.
+    ///
+    /// `on_input` classifies the piggybacked ack once and may apply it on two
+    /// paths; re-classifying there would repeat the same O(1) checks and the
+    /// violation diagnostics for one packet (issue #507).
+    pub(super) fn apply_classified_ack_frame(
+        &mut self,
+        ack_frame: Frame,
+        disposition: AckDisposition,
+    ) {
+        if disposition != AckDisposition::Apply {
+            return;
+        }
+
+        while !self.pending_output.is_empty() {
+            if let Some(input) = self.pending_output.front() {
+                if input.frame <= ack_frame {
+                    // This should always succeed since we just checked front() and is_empty()
+                    if let Some(popped) = self.pending_output.pop_front() {
+                        self.last_acked_input = popped;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    /*
+     *  SENDING MESSAGES
+     */
+
+    pub(crate) fn send_all_messages(
+        &mut self,
+        socket: &mut Box<dyn NonBlockingSocket<T::Address>>,
+    ) {
+        if self.state == ProtocolState::Shutdown {
+            trace!(
+                "Protocol is shutting down; dropping {} messages",
+                self.send_queue.len()
+            );
+            self.send_queue.clear();
+            return;
+        }
+
+        if self.send_queue.is_empty() {
+            // avoid log spam if there's nothing to send
+            return;
+        }
+
+        trace!("Sending {} messages over socket", self.send_queue.len());
+        for msg in self.send_queue.drain(..) {
+            socket.send_to(&msg, &self.peer_addr);
+        }
+    }
+
+    pub(crate) fn send_input(
+        &mut self,
+        inputs: &(impl InputSource<T> + ?Sized),
+        connect_status: &[ConnectionStatus],
+    ) {
+        if self.state != ProtocolState::Running {
+            return;
+        }
+
+        // We should never have so much pending input for a remote player. If
+        // they are no longer acking our input, disconnect before mutating the
+        // local send sequence.
+        if self.pending_output.len() >= self.protocol_config.pending_output_limit {
+            self.event_queue.push_back(Event::Disconnected);
+            return;
+        }
+
+        let endpoint_data = match InputBytes::try_from_inputs::<T>(self.num_players, inputs) {
+            Ok(endpoint_data) => endpoint_data,
+            Err(err) => {
+                report_violation!(
+                    ViolationSeverity::Error,
+                    ViolationKind::NetworkProtocol,
+                    "send_input failed to serialize input bytes: {:?}",
+                    err
+                );
+                return;
+            },
+        };
+        if !self.pending_input_matches_reference_len(&endpoint_data, "send_input") {
+            return;
+        }
+
+        // register the input and advantages in the time sync layer
+        self.time_sync_layer.advance_frame(
+            endpoint_data.frame,
+            self.local_frame_advantage,
+            self.remote_frame_advantage,
+        );
+
+        self.pending_output.push_back(endpoint_data);
+
+        self.send_pending_output(connect_status);
+    }
+
+    /// Pushes a replicated input frame onto `pending_output` without advancing
+    /// the time-sync layer or sending. Used to bridge the gap created by a
+    /// mid-session input-delay increase: the input queue back-fills the gap
+    /// with the most recently added input, and the protocol must transmit the
+    /// same replicated frames so the remote peer's input sequence stays
+    /// strictly monotonic.
+    ///
+    /// The caller is expected to pre-validate the available capacity via
+    /// [`pending_output_capacity_remaining`]; once the queue is full, this
+    /// method drops the entry and reports a `NetworkProtocol` violation
+    /// (severity `Error`) rather than triggering the disconnect path used by
+    /// `send_input`. The violation is emitted via [`report_violation!`],
+    /// which routes through [`TracingObserver`]: install a
+    /// `tracing-subscriber` to capture it.
+    ///
+    /// [`report_violation!`]: crate::report_violation
+    /// [`TracingObserver`]: crate::telemetry::TracingObserver
+    ///
+    /// [`pending_output_capacity_remaining`]: Self::pending_output_capacity_remaining
+    pub(crate) fn enqueue_replicated_input(
+        &mut self,
+        inputs: &BTreeMap<PlayerHandle, PlayerInput<T::Input>>,
+    ) {
+        if self.state != ProtocolState::Running {
+            // Pre-running protocols have no remote yet — there is nothing to
+            // back-fill toward. For the input-delay gap-fill this helper was
+            // built for, the replicated entries WILL be sent normally once
+            // the protocol enters Running; the hot-join activation-window
+            // backfills (whose entries this early return would silently
+            // lose) therefore gate on `is_running()` before calling — see
+            // `P2PSession::backfill_joiner_pending_inputs`.
+            return;
+        }
+        if self.pending_output.len() >= self.protocol_config.pending_output_limit {
+            // Refuse to overflow. Caller should have pre-validated via
+            // pending_output_capacity_remaining; reaching this branch means
+            // the caller skipped that contract. Surface the violation rather
+            // than silently dropping the entry so the bug is observable.
+            report_violation!(
+                ViolationSeverity::Error,
+                ViolationKind::NetworkProtocol,
+                "enqueue_replicated_input dropped entry: pending_output full (len={}, limit={})",
+                self.pending_output.len(),
+                self.protocol_config.pending_output_limit
+            );
+            return;
+        }
+        let endpoint_data = match InputBytes::try_from_inputs::<T>(self.num_players, inputs) {
+            Ok(endpoint_data) => endpoint_data,
+            Err(err) => {
+                report_violation!(
+                    ViolationSeverity::Error,
+                    ViolationKind::NetworkProtocol,
+                    "enqueue_replicated_input failed to serialize input bytes: {:?}",
+                    err
+                );
+                return;
+            },
+        };
+        if !self.pending_input_matches_reference_len(&endpoint_data, "enqueue_replicated_input") {
+            return;
+        }
+        self.pending_output.push_back(endpoint_data);
+    }
+
+    /// Returns the frame of the oldest un-acked pending input, or
+    /// [`Frame::NULL`] when nothing is pending. Consumed by the N-peer
+    /// survivor's reopen-time backfill to decide which activation-window
+    /// frames its organic send stream toward the joiner does not yet cover.
+    #[cfg(feature = "hot-join")]
+    pub(crate) fn oldest_pending_input_frame(&self) -> Frame {
+        self.pending_output
+            .front()
+            .map_or(Frame::NULL, |input| input.frame)
+    }
+
+    /// Returns how many additional entries can be appended to `pending_output`
+    /// before exceeding the configured limit. Returns `usize::MAX` for
+    /// not-yet-running protocols, since back-fill is a no-op in that state.
+    pub(crate) fn pending_output_capacity_remaining(&self) -> usize {
+        if self.state != ProtocolState::Running {
+            return usize::MAX;
+        }
+        self.protocol_config
+            .pending_output_limit
+            .saturating_sub(self.pending_output.len())
+    }
+
+    /// Direct pending-output length for unit tests that must observe queue
+    /// growth without waiting for the public metrics sampling window.
+    #[cfg(all(test, feature = "hot-join"))]
+    pub(crate) fn pending_output_len_for_tests(&self) -> usize {
+        self.pending_output.len()
+    }
+
+    pub(super) fn pending_input_matches_reference_len(
+        &self,
+        input: &InputBytes,
+        context: &str,
+    ) -> bool {
+        let reference_len = self.last_acked_input.bytes.len();
+        if reference_len == 0 || input.bytes.len() != reference_len {
+            report_violation!(
+                ViolationSeverity::Error,
+                ViolationKind::NetworkProtocol,
+                "{} refused pending input: input bytes {}, reference bytes {}",
+                context,
+                input.bytes.len(),
+                reference_len
+            );
+            return false;
+        }
+        true
+    }
+
+    /// Flushes any queued `pending_output` entries through the wire by
+    /// triggering a `send_pending_output` call. Used in tandem with
+    /// [`enqueue_replicated_input`] when bulk-pushing gap-fill frames after a
+    /// mid-session frame-delay change.
+    pub(crate) fn flush_pending_output(&mut self, connect_status: &[ConnectionStatus]) {
+        if self.state != ProtocolState::Running {
+            return;
+        }
+        self.send_pending_output(connect_status);
+    }
+
+    fn pending_output_batch_len_with_cap(&self, decoded_byte_cap: usize) -> Option<usize> {
+        input_batch_len_for_limits(
+            self.pending_output.len(),
+            self.last_acked_input.bytes.len(),
+            self.protocol_config.pending_output_limit,
+            decoded_byte_cap,
+        )
+    }
+
+    /// Re-sends the pending-output batch.
+    pub(super) fn send_pending_output(&mut self, connect_status: &[ConnectionStatus]) {
+        self.send_pending_output_with_decoded_byte_cap(
+            connect_status,
+            rle::DEFAULT_MAX_DECODED_LEN,
+        );
+    }
+
+    pub(super) fn send_pending_output_with_decoded_byte_cap(
+        &mut self,
+        connect_status: &[ConnectionStatus],
+        decoded_byte_cap: usize,
+    ) {
+        let mut body = Input::default();
+
+        if let Some(input) = self.pending_output.front() {
+            // Verify input frames are sequential relative to last acked
+            let expected_frame = safe_frame_add!(
+                self.last_acked_input.frame,
+                1,
+                "UdpProtocol::send_pending_output"
+            );
+            if self.last_acked_input.frame != Frame::NULL && expected_frame != input.frame {
+                report_violation!(
+                    ViolationSeverity::Error,
+                    ViolationKind::NetworkProtocol,
+                    "Input frame sequence violation: last_acked={}, pending_front={}",
+                    self.last_acked_input.frame,
+                    input.frame
+                );
+                return;
+            }
+            body.start_frame = input.frame;
+
+            let batch_len = match self.pending_output_batch_len_with_cap(decoded_byte_cap) {
+                Some(batch_len) => batch_len,
+                None => {
+                    report_violation!(
+                        ViolationSeverity::Error,
+                        ViolationKind::NetworkProtocol,
+                        "Input encode limit overflow: reference bytes {} * pending output limit {}",
+                        self.last_acked_input.bytes.len(),
+                        self.protocol_config.pending_output_limit
+                    );
+                    return;
+                },
+            };
+            if batch_len == 0 {
+                report_violation!(
+                    ViolationSeverity::Error,
+                    ViolationKind::NetworkProtocol,
+                    "Cannot encode pending inputs: reference bytes {}, pending output limit {}, pending len {}",
+                    self.last_acked_input.bytes.len(),
+                    self.protocol_config.pending_output_limit,
+                    self.pending_output.len()
+                );
+                return;
+            }
+
+            // encode all pending inputs to a byte buffer, reusing this
+            // endpoint's delta scratch so only the queued RLE output allocates.
+            let encoded = {
+                let reference = self.last_acked_input.bytes.as_slice();
+                let pending = &self.pending_output;
+                try_encode_with_scratch(
+                    reference,
+                    pending.iter().take(batch_len).map(|gi| &gi.bytes),
+                    &mut self.encode_scratch,
+                )
+            };
+            body.bytes = match encoded {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    report_violation!(
+                        ViolationSeverity::Error,
+                        ViolationKind::NetworkProtocol,
+                        "Failed to encode pending inputs: {:?}",
+                        err
+                    );
+                    return;
+                },
+            };
+            // Input-compression accounting (always-on): the pre-compression size
+            // is the sum of the raw per-frame input bytes batched into this send;
+            // the post size is the delta/RLE-encoded `body.bytes`. Their ratio is
+            // the realized compression, surfaced via `peer_metrics()`.
+            let pre_compression_bytes: usize = self
+                .pending_output
+                .iter()
+                .take(batch_len)
+                .map(|gi| gi.bytes.len())
+                .sum();
+            self.input_bytes_pre_compression = self
+                .input_bytes_pre_compression
+                .saturating_add(pre_compression_bytes as u64);
+            self.input_bytes_post_compression = self
+                .input_bytes_post_compression
+                .saturating_add(body.bytes.len() as u64);
+            trace!(
+                "Encoded {pre_compression_bytes} bytes from {batch_len} of {} pending output(s) into {} bytes",
+                self.pending_output.len(),
+                body.bytes.len()
+            );
+
+            body.ack_frame = self.last_recv_frame();
+            connect_status.clone_into(&mut body.peer_connect_status);
+
+            self.queue_message(MessageBody::Input(body));
+            // Real input traffic went out: the connect-status nudge (an
+            // input-idle substitute) stays silent for the next interval.
+            self.last_input_send_time = self.now();
+        }
+    }
+
+    pub(super) fn send_input_ack(&mut self) {
+        let body = InputAck {
+            ack_frame: self.last_recv_frame(),
+        };
+
+        self.queue_message(MessageBody::InputAck(body));
+    }
+
+    fn send_keep_alive(&mut self) {
+        self.queue_message(MessageBody::KeepAlive);
+    }
+
+    /// Enables/disables the connect-status nudge for this endpoint. Set by the
+    /// session every poll: `true` while the session holds a locally
+    /// disconnected player slot whose drop is not yet mesh-agreed (some running
+    /// endpoint still reports the slot connected), `false` otherwise. See
+    /// [`send_connect_status_nudge`](Self::send_connect_status_nudge).
+    pub(crate) fn set_connect_status_nudge(&mut self, enabled: bool) {
+        self.connect_status_nudge = enabled;
+    }
+
+    /// Test-only: reads back the nudge flag so session-level tests can assert
+    /// the per-poll wiring in `poll_remote_clients`.
+    #[cfg(test)]
+    pub(crate) fn connect_status_nudge_for_tests(&self) -> bool {
+        self.connect_status_nudge
+    }
+
+    /// Returns whether this endpoint has ever successfully queued a
+    /// connect-status nudge.
+    pub(crate) fn connect_status_nudge_sent_seen(&self) -> bool {
+        self.connect_status_nudge_sent_seen
+    }
+
+    /// Sends a **connect-status nudge**: a status-bearing duplicate `Input`
+    /// message re-built from the retained delta reference
+    /// [`last_acked_input`](Self::last_acked_input), carrying the session's
+    /// CURRENT `connect_status` array. Returns `true` if the message was
+    /// queued.
+    ///
+    /// # Why
+    ///
+    /// Connect-status gossip travels only in `Input` messages, and an endpoint
+    /// whose send queue is fully acked sends none — so a survivor that detects
+    /// a peer drop while capped at its prediction window can never deliver the
+    /// `disconnected` gossip, and mesh agreement (the condition that releases
+    /// the dropped slot from the confirmed-frame minimum, see
+    /// `P2PSession::remote_slot_confirmed_bound`) becomes unreachable: a
+    /// permanent, silent liveness pin. The nudge closes that hole by giving the
+    /// gossip a periodic carrier while a drop awaits mesh agreement.
+    ///
+    /// The caller (the `poll` gate) fires it only when **input-idle** — no
+    /// real `Input` message queued for a full keepalive interval and an empty
+    /// `pending_output` — so an actively-advancing session's packet stream is
+    /// byte-identical with or without the flag: real input traffic already
+    /// carries the connect status, and racing duplicate gossip ahead of it
+    /// could change which packet resolves a same-poll disconnect-report race.
+    ///
+    /// # Why this is wire-compatible (no wire-format change)
+    ///
+    /// The packet is an `Input` message shape that already occurs on the wire
+    /// via retransmission: `start_frame` is an already-acked frame, and the
+    /// body is a delta batch of exactly one frame. Receivers handle stale or
+    /// duplicate `Input` packets as established behavior — every decoded frame
+    /// `<= last_recv_frame` is skipped — AND still run the connect-status merge
+    /// on them: `merge_peer_connect_status` is hoisted BEFORE both decode-skip
+    /// paths in `on_input` precisely so gossip rides every received packet
+    /// (the S24 design; pinned by
+    /// `on_input_low_start_frame_with_present_reference_applies_fresh_gossip`
+    /// and `on_input_hoisted_merge_does_not_un_converge_freeze_from_stale_packet`).
+    ///
+    /// The body is encoded **self-referencing** (the `last_acked_input` bytes
+    /// delta-encoded against themselves, an all-zero delta): the receiver
+    /// decodes against ITS reference for `start_frame - 1`, which may produce
+    /// different bytes — harmless, because every decoded frame is discarded as
+    /// stale before being parsed (`inp_frame <= last_recv_frame` is checked
+    /// first), and if the receiver has already pruned that reference the
+    /// decode is skipped entirely. Either way the merge has already run.
+    ///
+    /// # Asymmetric cutoff: post-agreement status rides the retry timer
+    ///
+    /// The nudge flag clears on **local** mesh agreement
+    /// (`P2PSession::connect_status_nudge_needed` goes `false` the moment THIS
+    /// session sees every running endpoint report the slot disconnected), but
+    /// release is a **global** condition — a peer that has not yet agreed
+    /// still needs this session's view. Once this session stops nudging, its
+    /// view travels ONLY in its real `Input` traffic: the next fresh send and,
+    /// crucially, the `running_retry_interval` retransmission of any
+    /// still-unacked `pending_output` (a capped post-agreement survivor may
+    /// send nothing else status-bearing for an unbounded time). That is why
+    /// the retry pacer `running_last_input_recv` must never be reset by
+    /// progress-free packets such as this nudge: `on_input` refreshes it only
+    /// when a packet stages at least one NEW frame, otherwise a still-nudging
+    /// peer (keepalive cadence == default retry interval) would starve the
+    /// retransmission — and with it the only remaining carrier — forever.
+    /// Regression-pinned by the blackout repro in
+    /// `tests/sessions/peer_drop.rs` and the
+    /// `on_input_resets_retry_pacer_only_when_new_frames_staged` unit test.
+    ///
+    /// Only called while `Running` (the `poll` gate).
+    pub(super) fn send_connect_status_nudge(
+        &mut self,
+        connect_status: &[ConnectionStatus],
+    ) -> bool {
+        if !self.last_acked_input.frame.is_valid() {
+            return false;
+        }
+        let bytes = match try_encode_with_scratch(
+            &self.last_acked_input.bytes,
+            std::iter::once(&self.last_acked_input.bytes),
+            &mut self.encode_scratch,
+        ) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                report_violation!(
+                    ViolationSeverity::Error,
+                    ViolationKind::NetworkProtocol,
+                    "Failed to encode connect-status nudge: {:?}",
+                    err
+                );
+                return false;
+            },
+        };
+        let mut body = Input {
+            peer_connect_status: Vec::new(),
+            start_frame: self.last_acked_input.frame,
+            ack_frame: self.last_recv_frame(),
+            bytes,
+        };
+        connect_status.clone_into(&mut body.peer_connect_status);
+        self.queue_message(MessageBody::Input(body));
+        self.connect_status_nudge_sent_seen = true;
+        true
+    }
+
+    pub(super) fn send_sync_request(&mut self) {
+        if self.handshake_failed.is_some() {
+            return;
+        }
+        self.sync_requests_sent = self.sync_requests_sent.saturating_add(1);
+
+        // Check for excessive retries and emit warning (once)
+        if !self.sync_retry_warning_sent
+            && self.sync_requests_sent > self.protocol_config.sync_retry_warning_threshold
+        {
+            self.sync_retry_warning_sent = true;
+            report_violation!(
+                ViolationSeverity::Warning,
+                ViolationKind::Synchronization,
+                "Excessive sync retries: {} requests sent (threshold: {}). Possible high packet loss.",
+                self.sync_requests_sent,
+                self.protocol_config.sync_retry_warning_threshold
+            );
+        }
+
+        // Check for excessive sync duration and emit warning (once)
+        let elapsed_ms = self
+            .now()
+            .saturating_duration_since(self.stats_start_time)
+            .as_millis();
+        if !self.sync_duration_warning_sent
+            && elapsed_ms > self.protocol_config.sync_duration_warning_ms
+        {
+            self.sync_duration_warning_sent = true;
+            report_violation!(
+                ViolationSeverity::Warning,
+                ViolationKind::Synchronization,
+                "Sync duration exceeded threshold: {}ms (threshold: {}ms). Network latency may be high.",
+                elapsed_ms,
+                self.protocol_config.sync_duration_warning_ms
+            );
+        }
+
+        // Generate random number using deterministic RNG if configured, otherwise thread-local
+        let random_number: u32 = match &mut self.protocol_rng {
+            Some(rng) => rng.gen(),
+            None => random(),
+        };
+        if self.sync_random_requests.len() >= MAX_OUTSTANDING_SYNC_REQUESTS {
+            if let Some(stale) = self.sync_random_requests.first().copied() {
+                self.sync_random_requests.remove(&stale);
+            }
+        }
+        #[cfg(feature = "trace-validation")]
+        let request_id_disposition = if self.sync_random_requests.insert(random_number) {
+            HandshakeRequestIdDisposition::Fresh
+        } else {
+            HandshakeRequestIdDisposition::Collision
+        };
+        #[cfg(not(feature = "trace-validation"))]
+        self.sync_random_requests.insert(random_number);
+        let body = self.local_handshake.request(random_number);
+        self.queue_message(MessageBody::SyncRequest(body));
+        #[cfg(feature = "trace-validation")]
+        self.record_handshake_trace(
+            HandshakeTraceAction::SendRequest {
+                request_id: random_number,
+                disposition: request_id_disposition,
+            },
+            None,
+        );
+    }
+
+    fn send_quality_report(&mut self) {
+        self.running_last_quality_report = self.now();
+
+        // Timestamp from the (injectable) protocol clock. The peer echoes it
+        // back verbatim, so it is only ever compared against this endpoint's
+        // own clock in `on_quality_reply` — no wall-clock source is needed.
+        let ping_timestamp = self.ping_millis();
+
+        // Clamp to i16 range and convert - the clamp guarantees this won't fail,
+        // but we use unwrap_or as defense-in-depth
+        let clamped = self
+            .local_frame_advantage
+            .clamp(i16::MIN as i32, i16::MAX as i32);
+        let frame_advantage = i16::try_from(clamped).unwrap_or(0);
+        let body = QualityReport {
+            frame_advantage,
+            ping: ping_timestamp,
+        };
+
+        self.queue_message(MessageBody::QualityReport(body));
+    }
+
+    pub(super) fn queue_message(&mut self, body: MessageBody) {
+        trace!("Queuing message to {:?}: {:?}", self.peer_addr, body);
+
+        // set the header
+        let header = MessageHeader::new(self.conn_id);
+        let msg = Message { header, body };
+        let encoded_len = msg.encoded_len();
+
+        if encoded_len >= PORTABLE_DATAGRAM_PAYLOAD_THRESHOLD {
+            self.portability_risk_messages_sent =
+                self.portability_risk_messages_sent.saturating_add(1);
+            if !self.portability_warning_sent {
+                self.portability_warning_sent = true;
+                report_violation!(
+                    ViolationSeverity::Warning,
+                    ViolationKind::NetworkProtocol,
+                    "Message queued for {:?} reaches the portable datagram payload budget: kind={}, encoded_bytes={}, threshold={}. Further portability warnings are suppressed for this endpoint era; inspect PeerMetrics::portability_risk_messages_sent for the cumulative count.",
+                    self.peer_addr,
+                    msg.kind(),
+                    encoded_len,
+                    PORTABLE_DATAGRAM_PAYLOAD_THRESHOLD
+                );
+            }
+        }
+
+        if encoded_len >= IPV4_UDP_PAYLOAD_FRAGMENTATION_THRESHOLD {
+            self.fragmentation_risk_messages_sent =
+                self.fragmentation_risk_messages_sent.saturating_add(1);
+            if !self.fragmentation_alarm_sent {
+                self.fragmentation_alarm_sent = true;
+                report_violation!(
+                    ViolationSeverity::Error,
+                    ViolationKind::NetworkProtocol,
+                    "Message queued for {:?} reaches the IPv4/UDP fragmentation boundary: kind={}, encoded_bytes={}, threshold={}. Further fragmentation alarms are suppressed for this endpoint era; inspect PeerMetrics::fragmentation_risk_messages_sent for the cumulative count.",
+                    self.peer_addr,
+                    msg.kind(),
+                    encoded_len,
+                    IPV4_UDP_PAYLOAD_FRAGMENTATION_THRESHOLD
+                );
+            }
+        }
+
+        self.packets_sent = self.packets_sent.saturating_add(1);
+        self.last_send_time = self.now();
+        // Exact encoded payload bytes (D1 fix): the previous `size_of_val(&msg)`
+        // measured the constant in-memory `Message` enum size, not what the
+        // socket serializes, so `kbps_sent` was fiction. `Message::encoded_len`
+        // matches `codec::encode(&msg).len()` exactly (property-tested).
+        // Saturating so the lifetime counter degrades to a ceiling rather than
+        // wrapping (or panicking under overflow-checks) on any target.
+        self.bytes_sent = self.bytes_sent.saturating_add(encoded_len as u64);
+        // Per-kind send tally: one bucket per packet keeps
+        // `messages_sent_by_kind.total() == packets_sent`.
+        self.messages_sent_by_kind.record(msg.kind());
+
+        // add the packet to the back of the send queue
+        self.send_queue.push_back(msg);
+    }
+
+    /*
+     *  RECEIVING MESSAGES
+     */
+}

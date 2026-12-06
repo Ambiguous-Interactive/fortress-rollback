@@ -690,7 +690,7 @@ fn partition_lands_during_open_floor_round_and_hot_join_then_recovers() {
     assert_eq!(signature.kind, ViolationKind::Synchronization);
     assert!(signature
         .location
-        .starts_with("src/network/protocol/mod.rs:"));
+        .starts_with("src/network/protocol/transport.rs:"));
     assert_eq!(signature.message_prefix, "Excessive sync retries");
     assert_eq!(*count, 1);
     assert!(first.final_confirmed.iter().all(|frame| *frame > 700));
