@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796540802347,
+  "lastUpdate": 1796541914745,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "1eb57cfbd785398118e7eea3a224d8b17603683b",
-          "message": "fix(verification): validate the committed coordinated-drop clear (#626) (#627)\n\n## Description\n\nThe coordinated-drop trace recorder emits `AttemptCleared` after a\ncommitted attempt finishes its\nsurvivor commit acknowledgements. That row resets every attempt-local\nfield, including\n`committed`, `counted`, `provisional`, `cut`, and `digest`, while\nkeeping the session-global frozen\ntargets. The wrapper reset only `dropPhase` and the TLA trace treated\n`AttemptCleared` as a\ndigest-gate boundary, so a valid committed-then-cleared runtime trace\nwas rejected with a\n`committed`/`counted` projection mismatch.\n\nThis change:\n\n- keeps the runtime producer polling after `PeerDropped` until each\nsurvivor clears the committed\n  attempt, so the merged trace carries the real `AttemptCleared` rows;\n- attributes a clear by its producing `session` (the recorder resets\n`localParticipant` to zero) and\nresets that session's `cutDigest`, `provisional`, `transcript`,\n`committed`, `dropPhase`,\n`traceCut`, and `backfilled` projection while keeping `network` and\nfrozen targets;\n- adds `ClearAttempt(p)` to `CoordinatedDropTrace.tla` so TLC checks the\nreset instead of accepting\n  a boundary;\n- requires the committed clear in `validate_runtime_traces` and checks\nthe committed row (not the\n  cleared last row) for cut, digest, quorum, and frozen target 3;\n- corrects the `AttemptCleared` doc and pins the complete reset\nprojection in the recorder unit test\n  and new wrapper regressions;\n- documents the committed clear in the trace README and formal spec.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n`python3 scripts/verification/model-impact.py affected --base\norigin/main` reports\n`No mapped verification impact`. The changed TLA trace action is\nexercised by a RED mutation:\nreverting `AttemptCleared -> ClearAttempt(row.peer)` to `-> Boundary`\nmakes the runtime trace fail\nTLC acceptance (`expected TLC acceptance (exit 13)`); restoring the\naction accepts the trace.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**:\n  - No `unwrap()` in production code\n  - No `expect()` in production code\n  - No `panic!()` or `todo!()`\n  - All fallible operations return `Result`\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\nNo changelog entry: `trace-validation` and `CoordinatedDropTraceAction`\nare doc-hidden verification\nsurfaces; no public API, wire, or gameplay behavior changed.\n\n## Testing\n\n**Tests added/modified:**\n\n- `scripts/tests/test_verify_coordinated_drop_traces.py`:\ncommitted-then-cleared normalization resets\nonly the producing session; a clear without a producing session fails\nclosed; the validator\n  requires the committed clear.\n- `src/sessions/coordinated_drop_trace.rs`: the recorder clear test now\npins the complete reset\n  projection.\n- `tests/simulation/coordinated_drop_trace_validation.rs`: asserts every\nsurvivor trace ends with\n`AttemptCleared`, committed/cut/digest/counted/provisional cleared, and\nfrozen target 3 retained.\n\n**Manual testing performed:**\n\n```text\npython3 scripts/verification/verify-coordinated-drop-traces.py\n  runtime-drop.ndjson [AuthorityLocked] accepted in 0.87s\n  runtime-drop.ndjson-digest-mutation [AuthorityLocked] rejected in 0.64s\n  runtime-drop.ndjson-digest-mutation-control [ProvisionalCounts] accepted in 0.56s\nCoordinated-drop trace contract: PASS\n\n./scripts/verification/verify-tla.sh CoordinatedDropTraceContract  -> 1 passed, 0 failed, 30 skipped\n./scripts/verification/verify-tla.sh (full suite) -> 31 passed, 0 failed, 0 skipped\npython3 scripts/api/public_api_census.py --check -> public API snapshot matches (2940 symbols)\n.venv/bin/python -m pytest scripts/tests/ -q -> 2553 passed, 1 skipped\n.venv/bin/python -m pytest scripts/tests/test_verify_coordinated_drop_traces.py -q -> 18 passed\ncargo nextest run --lib --features ...trace-validation... coordinated_drop_trace -> 7 passed\ncargo nextest run --features trace-validation --test simulation coordinated_drop_trace_validation -> 1 passed (20/20 repeats)\ncargo tfull -> 3821 passed, 77 skipped, 33.7s\ncargo test --doc -> 160 passed, 52 ignored\nRUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features hot-join,tokio,json,sync-send --document-private-items -> pass\ncargo clippy --workspace --all-targets --features hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census -- -D warnings -> pass\ncargo check --target wasm32-unknown-unknown --features hot-join,trace-validation -> pass\nmarkdownlint on the two changed markdown files -> pass\n.venv/bin/python scripts/ci/agent-preflight.py --full -> all checks passed\n```\n\nRED evidence before the fix: appending a recorder-faithful clear row\nraised\n`counted projection mismatch for local participant 0`; reverting the TLA\nmapping to `Boundary`\nfailed TLC acceptance; removing the normalizer reset failed the new\nwrapper regression.\n\n## Risks\n\n- The trace gate now requires all three survivor sessions to end with a\nclear; a future producer\n  shape must update the validator and TLA boundary together.\n- A committed clear resets that participant's digest-gate slice. The\nproducer commits all survivors\nbefore polling for clears, so late `Accept` after an authority clear is\nnot exercised; repeated\n  operations and that interleaving remain documented gaps.\n- Runtime protocol, wire format, and public API are unchanged; the\nrecorder and producer compile\n  only under `trace-validation`.\n\n## Rollback\n\nRevert this PR. The trace gate returns to the previous accepted trace\nshape; no runtime state or\nwire compatibility depends on it.\n\n## Related Issues\n\nFixes #626. Relates to #577/#621 (trace gate), #625 (recorder unit tests\nstill not run in CI; left\nopen intentionally), #622 (size disposition), and #616 (merge-queue\nrequired checks).",
-          "timestamp": "2026-11-28T06:56:43Z",
-          "tree_id": "a5022ef5e167eaf37a51142afc9ddd70b4ab80f4",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/1eb57cfbd785398118e7eea3a224d8b17603683b"
-        },
-        "date": 1795849727797,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 35082,
-            "range": "± 476",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 24033,
-            "range": "± 169",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 641,
-            "range": "± 94",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 843,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 6660,
-            "range": "± 100",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2774,
             "range": "± 168",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "d5e7f3f81614010ba4366f5ec9f3cf36eb0e793d",
+          "message": "test(sessions): pin the remaining coordinated-drop drive fixtures (#829) (#857)\n\n## Description\n\nCloses #829. Two coordinated-drop fixtures constructed a wall-clock\nattempt and then drove it\nthrough the shared path without pinning the attempt clock:\n\n-\n`bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries`\npopulated\n  `started_at: now`, then called `drive_one_poll_and_capture_journal`.\n- `ready_rejects_a_cut_below_the_admitted_hold` staged the attempt, then\ncalled\n  `drive_coordinated_drop` after the local hold-gate refusal.\n\nThe drive path fails closed with a relayed `Timeout` after two\nwall-clock seconds (`#781`). A loaded\nrunner pausing between fixture setup and the drive could therefore add a\n`Timeout` abort to the\ncaptured journal / session state and break the exact-journal or no-relay\nassertions for a reason\nunrelated to the behavior under test.\n\nThe fix reuses `pin_active_drop_attempt_start` immediately before each\ndrive, matching the fixtures\nhardened by #827. No production behavior, no timeout change, no\nassertion weakening.\n\n## Red/green control\n\nTemporarily backdated both fixtures' `started_at` by 3 seconds and\nremoved the new pins:\n\n```text\nFAIL sessions::p2p_session::tests::ready_rejects_a_cut_below_the_admitted_hold\n  assertion `left == right` failed: a hold-gate refusal is participant-local and must not relay an authoritative abort\nFAIL sessions::p2p_session::tests::bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries\n  assertion `left == right` failed: the bounded slice must relay every journal entry exactly once per endpoint\nSummary [0.126s] 2 tests run: 0 passed, 2 failed\n```\n\nWith the same 3-second backdate and the pins restored:\n\n```text\nPASS both tests\nSummary [0.012s] 2 tests run: 2 passed, 2429 skipped\n```\n\nThe committed diff contains only the pins (the backdate was a local\ncontrol and is not committed).\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n<!-- Run `python3 scripts/verification/model-impact.py affected --base\norigin/main` and check one. -->\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**:\n  - No `unwrap()` in production code\n  - No `expect()` in production code\n  - No `panic!()` or `todo!()`\n  - All fallible operations return `Result`\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`sessions::p2p_session::tests::bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries`\n-\n`sessions::p2p_session::tests::ready_rejects_a_cut_below_the_admitted_hold`\n\n**Manual testing performed:**\n\n- Red/green backdate control above (3 seconds, two configurations).\n- `cargo fmt --all -- --check && cargo c` — pass.\n- `cargo tfull` — 3857 passed, 78 skipped.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` — all checks\npassed.\n\n## Related Issues\n\nFixes #829. Relates to #781, #827, #779.",
+          "timestamp": "2026-12-06T07:11:56Z",
+          "tree_id": "8418c72641f8c2650639d0ff17aa7c7a28c65a4a",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/d5e7f3f81614010ba4366f5ec9f3cf36eb0e793d"
+        },
+        "date": 1796541912672,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39894,
+            "range": "± 587",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 25643,
+            "range": "± 472",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 18",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1243,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2777,
+            "range": "± 210",
             "unit": "ns/iter"
           }
         ]
