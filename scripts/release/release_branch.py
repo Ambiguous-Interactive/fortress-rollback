@@ -165,6 +165,30 @@ def _is_ancestor(repo_root: Path, ancestor: str, descendant: str) -> bool:
     )
 
 
+def _branch_release_date(
+    repo_root: Path, branch_sha: str, fallback: str
+) -> str:
+    """Read a branch's release date without trusting or checking it out."""
+    with tempfile.TemporaryDirectory(prefix="fortress-release-date-") as temporary:
+        branch_root = Path(temporary) / "branch"
+        _run_git(
+            repo_root,
+            ["worktree", "add", "--detach", str(branch_root), branch_sha],
+            "release branch date worktree creation",
+        )
+        try:
+            try:
+                return load(branch_root).release_date
+            except ReleaseStateError:
+                return fallback
+        finally:
+            _run_git(
+                repo_root,
+                ["worktree", "remove", "--force", str(branch_root)],
+                "release branch date worktree cleanup",
+            )
+
+
 def push_release_branch(
     repo_root: Path,
     *,
@@ -300,8 +324,23 @@ def resolve_release_branch(
         "release branch ancestry check",
     ).split()
     if len(parents) != 2:
-        raise ReleaseBranchError(
-            f"release branch {branch} is not a single preparation commit"
+        # The automation owns the release/vX.Y.Z namespace. A branch carrying a
+        # merge commit (for example, someone merged main into it) can never be
+        # trusted as a preparation commit, but it is safe to replace because
+        # the replacement is regenerated from the current base and validated by
+        # the caller. Preserve the reviewed release date when it is readable.
+        release_date = _branch_release_date(
+            repo_root, fetched_sha, requested_date
+        )
+        print(
+            f"release-branch: replacing {branch} at {fetched_sha[:12]} "
+            "because it is not a single preparation commit",
+            file=sys.stderr,
+        )
+        _require_clean(repo_root)
+        _run_git(repo_root, ["update-ref", "-d", candidate_ref], "temporary ref cleanup")
+        return BranchResolution(
+            False, branch, base_sha, fetched_sha, fetched_sha, release_date
         )
     candidate_parent = parents[1]
     if not _is_ancestor(repo_root, candidate_parent, base_sha):

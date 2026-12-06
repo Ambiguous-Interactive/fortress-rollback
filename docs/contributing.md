@@ -182,10 +182,13 @@ Releases use the weekly conductor with manual recovery workflows:
    secret, attests the `.crate`, and creates the GitHub release. If registry
    authentication fails, the tag can remain in place for a safe retry.
 
-The preparation workflow uses the workflow `GITHUB_TOKEN`; the weekly conductor
-dispatches `CI Gate` and `Verify prepared release state` on the release branch so
-the required checks still run. Publication uses the existing `CRATES_IO_TOKEN`
-secret; no environment, App, or manual approval is required.
+Both preparation entry points create the branch and PR with the release GitHub
+App token so normal `pull_request` CI runs automatically. The conductor waits on
+the exact `ci-pr.yml` and `ci-release-state.yml` workflow runs for the PR head;
+it does not depend on the PR checks rollup, which excludes `workflow_dispatch`
+runs. Wait, merge, and publication dispatch use `GITHUB_TOKEN`, not a preparation
+fallback. Publication uses the existing `CRATES_IO_TOKEN` secret; no environment
+or manual approval is required.
 
 Both paths fail from a non-default branch. Publishing can safely rerun after a
 partial failure: the workflow skips an existing crates.io version only when its

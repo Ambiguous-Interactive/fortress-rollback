@@ -39,7 +39,11 @@ def test_prepare_workflow_opens_ci_capable_release_pr() -> None:
     assert "type: choice" in text
     for bump in ("patch", "minor", "major"):
         assert f"- {bump}" in text
-    assert "actions/create-github-app-token@" not in text
+    assert "actions/create-github-app-token@" in text
+    assert "secrets.RELEASE_APP_ID || secrets.AUTO_COMMIT_APP_ID" in text
+    assert "secrets.RELEASE_APP_PRIVATE_KEY || secrets.AUTO_COMMIT_APP_PRIVATE_KEY" in text
+    assert "installation/repositories" in text
+    assert "steps.app-token.outputs.token" in text
     assert "scripts/release/prepare_release.py" in text
     assert 'refs/heads/${DEFAULT_BRANCH}' in text
     assert "scripts/release/release_branch.py resolve" in text
@@ -403,8 +407,9 @@ def test_release_workflows_pin_a_runner_image_supporting_the_pinned_python() -> 
 def test_prepare_dry_run_executes_complete_ephemeral_release() -> None:
     text = PREPARE.read_text(encoding="utf-8")
 
-    # Only the branch/PR write step is suppressed.
-    assert text.count("if: ${{ !inputs.dry_run }}") == 1
+    # App credential steps and the branch/PR write step are suppressed.
+    assert text.count("if: ${{ !inputs.dry_run }}") == 4
+    assert "token: ${{ steps.app-token.outputs.token || github.token }}" in text
     for required in (
         "scripts/release/workspace_locks.py sync",
         "sync-issue-template-versions.py",
@@ -423,6 +428,14 @@ def test_prepare_dry_run_executes_complete_ephemeral_release() -> None:
     )
 
 
+def test_prepare_verifies_candidate_against_trusted_base_before_push() -> None:
+    text = PREPARE.read_text(encoding="utf-8")
+
+    assert "scripts/release/release_state.py verify-candidate" in text
+    assert "trusted-release-base" in text
+    assert text.index("verify-candidate") < text.index("release_branch.py push")
+
+
 def test_prepare_rerun_recovers_branch_and_pull_request() -> None:
     text = PREPARE.read_text(encoding="utf-8")
 
@@ -430,12 +443,13 @@ def test_prepare_rerun_recovers_branch_and_pull_request() -> None:
     assert "steps.recovery.outputs.exists != 'true'" in text
     assert "steps.recovery.outputs.release_date" in text
     assert "steps.recovery.outputs.replace_sha" in text
-    assert 'if [ "${BRANCH_EXISTS}" != "true" ]; then' in text
+    assert "steps.recovery.outputs.branch_sha" in text
+    assert "git reset --soft" in text
     assert "release_branch.py verify-default" in text
     assert "release_branch.py push" in text
     assert '--expected-base-sha "${BASE_SHA}"' in text
-    assert '--expected-branch-sha "${REPLACE_SHA}"' in text
-    assert text.index("release_branch.py verify-default") < text.index(
+    assert '--expected-branch-sha "${expected_branch_sha}"' in text
+    assert text.index("release_branch.py verify-default") < text.rindex(
         'git commit -m "Prepare v${VERSION} release"'
     )
     assert text.index('git commit -m "Prepare v${VERSION} release"') < text.index(
@@ -736,8 +750,13 @@ def test_weekly_conductor_is_scheduled_and_serialized() -> None:
     assert "RELEASE_AUTOMATION_MODE" not in text
     assert "dry_run" not in text
     assert "inputs.mode" not in text
-    assert "create-github-app-token" not in text
-    assert "RELEASE_APP_LOGIN" not in text
+    assert "create-github-app-token" in text
+    assert "secrets.RELEASE_APP_ID || secrets.AUTO_COMMIT_APP_ID" in text
+    assert "app_login:" in text
+    assert "needs.decide.outputs.app_login" in text
+    assert "steps.automation.outputs.enabled == 'true'" in text
+    assert "steps.app-token.outputs.token || github.token" in text
+    assert "trigger-checks" not in text
     assert "environment: release" not in text
     assert "pull_request_target" not in text
     assert "push:" not in text
@@ -984,7 +1003,7 @@ def test_weekly_prepare_permission_contract_rejects_called_block_removal() -> No
 def test_weekly_prepare_permission_contract_rejects_duplicate_permissions_key() -> None:
     text = WEEKLY.read_text(encoding="utf-8")
     prepare_start = text.index("  prepare:\n")
-    trigger_start = text.index("\n  trigger-checks:", prepare_start)
+    trigger_start = text.index("\n  wait:", prepare_start)
     segment = text[prepare_start:trigger_start]
     block = (
         "    permissions:\n"
@@ -1044,11 +1063,11 @@ def test_weekly_conductor_dispatches_publication_after_verified_merge() -> None:
     assert "--workflow publish.yml" in text
     assert "--source \"${SOURCE}\"" in text
     assert "--version \"${VERSION}\"" in text
-    assert "trigger-checks" in text
-    assert "ci-pr.yml" in text
-    assert "ci-release-state.yml" in text
+    assert "trigger-checks" not in text
+    assert "actions: read" in text
     assert "checks: read" in text
     assert "statuses: read" in text
+    assert "needs.decide.outputs.app_login" in text
     assert "needs.merge.outputs.source_sha" in text
     assert "needs.merge.outputs.version" in text
     assert "needs.merge.result == 'success'" in text

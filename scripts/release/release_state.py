@@ -478,6 +478,24 @@ def _git_text(repo_root: Path, args: list[str], description: str) -> str:
     return result.stdout.strip()
 
 
+def _require_compatible_base_version(
+    trusted_version: str, candidate_state: ReleaseState
+) -> None:
+    """Require the trusted base to name the previous or target release version."""
+    # The repository may advance Cargo.toml to the next development boundary
+    # before the release PR is prepared. A trusted base therefore names either
+    # the last released version or the release target; anything else is drift.
+    if trusted_version not in {
+        candidate_state.previous_version,
+        candidate_state.target_version,
+    }:
+        raise ReleaseStateError(
+            f"trusted base version {trusted_version} is neither the candidate "
+            f"previous_version {candidate_state.previous_version} nor the "
+            f"target_version {candidate_state.target_version}"
+        )
+
+
 def _require_single_preparation_commit(
     candidate_root: Path, trusted_base_root: Path
 ) -> None:
@@ -632,11 +650,7 @@ def _verify_reconstructed_candidate(
             f"trusted base crate name {trusted_crate!r} does not match candidate "
             f"{candidate_state.crate_name!r}"
         )
-    if trusted_version != candidate_state.previous_version:
-        raise ReleaseStateError(
-            f"trusted base version {trusted_version} does not match candidate "
-            f"previous_version {candidate_state.previous_version}"
-        )
+    _require_compatible_base_version(trusted_version, candidate_state)
 
     with tempfile.TemporaryDirectory(
         prefix="fortress-expected-release-"
