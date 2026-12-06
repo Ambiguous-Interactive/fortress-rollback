@@ -297,7 +297,7 @@ repos:
         entry: python scripts/hooks/check-network-timing-invariants.py
         language: python
         pass_filenames: false
-        files: '^(\.config/nextest\.toml|tests/network/multi_process\.rs|src/network/protocol/mod\.rs|\.github/workflows/ci-network-nightly\.yml|scripts/hooks/check-network-timing-invariants\.py)$'
+        files: '^(\.config/nextest\.toml|tests/network/multi_process\.rs|src/network/protocol/(mod|tests|property_tests)\.rs|\.github/workflows/ci-network-nightly\.yml|scripts/hooks/check-network-timing-invariants\.py)$'
 
       # ══════════════════════════════════════════════════════════════════════
       # Hook quality
