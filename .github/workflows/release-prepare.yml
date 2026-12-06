@@ -101,11 +101,44 @@ jobs:
             exit 1
           fi
 
+      - name: Require release App credentials
+        env:
+          RELEASE_APP_ID: ${{ secrets.RELEASE_APP_ID || secrets.AUTO_COMMIT_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY || secrets.AUTO_COMMIT_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RELEASE_APP_ID:-}" ] || [ -z "${RELEASE_APP_PRIVATE_KEY:-}" ]; then
+            echo "::error::RELEASE_APP_ID/RELEASE_APP_PRIVATE_KEY (or AUTO_COMMIT_APP_ID/AUTO_COMMIT_APP_PRIVATE_KEY) are required so the release PR triggers normal CI."
+            exit 1
+          fi
+
+      - name: Generate release App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.0.0
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID || secrets.AUTO_COMMIT_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY || secrets.AUTO_COMMIT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Verify release App installation
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          if ! gh api --paginate installation/repositories --jq '.repositories[].full_name' |
+            grep -Fxq "${GITHUB_REPOSITORY}"; then
+            echo "::error::Release App ${APP_SLUG}[bot] is not installed on ${GITHUB_REPOSITORY}."
+            exit 1
+          fi
+          echo "Release App ${APP_SLUG}[bot] is installed on ${GITHUB_REPOSITORY}."
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          token: ${{ github.token }}
+          token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
       - name: Install pinned release Rust
@@ -321,7 +354,7 @@ jobs:
         id: pr
         if: ${{ !inputs.dry_run }}
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           AUTOMATED: ${{ inputs.automated || false }}
           VERSION: ${{ steps.plan.outputs.version }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -345,6 +378,21 @@ jobs:
               --default-branch "${DEFAULT_BRANCH}" \
               --expected-sha "${BASE_SHA}"
             git commit -m "Prepare v${VERSION} release"
+          fi
+
+          # Prove the prepared commit against its actual trusted base before it
+          # can become a PR. This is the same reconstruction the required CI
+          # gate performs, so a base-version or tree mismatch fails here.
+          trusted_base_root="${RUNNER_TEMP}/trusted-release-base"
+          git worktree add --detach "${trusted_base_root}" "${BASE_SHA}"
+          trap 'git worktree remove --force "${trusted_base_root}"' EXIT
+          python3 scripts/release/release_state.py verify-candidate \
+            --candidate-root "${GITHUB_WORKSPACE}" \
+            --trusted-base-root "${trusted_base_root}"
+          git worktree remove --force "${trusted_base_root}"
+          trap - EXIT
+
+          if [ "${BRANCH_EXISTS}" != "true" ]; then
             push_args=(
               python3 scripts/release/release_branch.py push
               --default-branch "${DEFAULT_BRANCH}"

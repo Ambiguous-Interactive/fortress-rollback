@@ -82,7 +82,12 @@ def _generate(repo: Path) -> object:
     return state
 
 
-def _trusted_base_fixture(tmp_path: Path) -> tuple[Path, Path]:
+def _trusted_base_fixture(
+    tmp_path: Path,
+    *,
+    base_version: str = "1.2.3",
+    previous_version: str = "1.2.3",
+) -> tuple[Path, Path]:
     base = tmp_path / "trusted-base"
     candidate = tmp_path / "candidate"
     (base / ".github" / "ISSUE_TEMPLATE").mkdir(parents=True)
@@ -90,12 +95,14 @@ def _trusted_base_fixture(tmp_path: Path) -> tuple[Path, Path]:
     (base / "scripts" / "release").mkdir(parents=True)
     (base / "src").mkdir()
     (base / "Cargo.toml").write_text(
-        '[package]\nname = "fortress-rollback"\nversion = "1.2.3"\nedition = "2021"\n',
+        '[package]\nname = "fortress-rollback"\n'
+        f'version = "{base_version}"\nedition = "2021"\n',
         encoding="utf-8",
     )
     (base / "src" / "lib.rs").write_text("pub fn fixture() {}\n", encoding="utf-8")
+    base_minor = ".".join(base_version.split(".")[:2])
     (base / "README.md").write_text(
-        'fortress-rollback = "1.2"\n', encoding="utf-8"
+        f'fortress-rollback = "{base_minor}"\n', encoding="utf-8"
     )
     (base / "CHANGELOG.md").write_text(
         """# Changelog
@@ -167,15 +174,24 @@ def _trusted_base_fixture(tmp_path: Path) -> tuple[Path, Path]:
         check=True,
     )
 
-    current, target, _bump, prepared_files, _roots = release_state.prepare_release.prepare(
-        candidate, "minor", "2026-07-18"
+    (
+        resolved_previous,
+        target,
+        _bump,
+        prepared_files,
+        _roots,
+    ) = release_state.prepare_release.prepare(
+        candidate,
+        "minor",
+        "2026-07-18",
+        previous_version=previous_version,
     )
-    assert (current, target) == ("1.2.3", "1.3.0")
+    assert (resolved_previous, target) == (previous_version, "1.3.0")
     release_state.prepare_release.apply_prepared(prepared_files)
     release_state._run_trusted_issue_template_sync(base, candidate, target)
     release_state.generate(
         candidate,
-        previous_version=current,
+        previous_version=previous_version,
         target_version=target,
         bump="minor",
         release_date="2026-07-18",
@@ -218,6 +234,41 @@ def test_trusted_reconstruction_accepts_exact_generated_candidate(
     assert verified.previous_version == "1.2.3"
     assert verified.target_version == "1.3.0"
     assert verified.release_date == "2026-07-18"
+
+
+def test_trusted_reconstruction_accepts_prebumped_target_base(
+    tmp_path: Path,
+) -> None:
+    """A development-boundary bump means the base already names the target."""
+    base, candidate = _trusted_base_fixture(
+        tmp_path,
+        base_version="1.3.0",
+        previous_version="1.2.3",
+    )
+
+    verified = release_state.verify_prepared_candidate(candidate, base)
+
+    assert verified.previous_version == "1.2.3"
+    assert verified.target_version == "1.3.0"
+
+
+def test_trusted_base_version_gate_rejects_unrelated_versions() -> None:
+    state = release_state.ReleaseState(
+        crate_name="fortress-rollback",
+        previous_version="1.2.3",
+        target_version="1.3.0",
+        bump="minor",
+        release_date="2026-07-18",
+        source_sha256="a" * 64,
+    )
+
+    release_state._require_compatible_base_version("1.2.3", state)
+    release_state._require_compatible_base_version("1.3.0", state)
+    with pytest.raises(
+        release_state.ReleaseStateError,
+        match="neither the candidate previous_version .* nor the target_version",
+    ):
+        release_state._require_compatible_base_version("1.4.0", state)
 
 
 def test_current_prospective_squash_tree_matches_trusted_base(

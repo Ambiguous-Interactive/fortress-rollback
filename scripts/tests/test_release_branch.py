@@ -426,6 +426,29 @@ def test_resolve_recovers_generated_branch_after_main_advances(
     )
 
 
+def test_resolve_replaces_branch_that_contains_a_merge_commit(
+    branch_fixture, tmp_path: Path
+) -> None:
+    work, _base_sha, publish_release = branch_fixture
+    publish_release()
+    _updater, advanced_sha = _advance_main(work, tmp_path, "merge-commit")
+    _git(work, "checkout", "release/v1.3.0")
+    _git(work, "merge", "--no-edit", "origin/main")
+    merged_sha = _git(work, "rev-parse", "HEAD")
+    _git(work, "push", "origin", "release/v1.3.0")
+    _git(work, "checkout", "--detach", advanced_sha)
+    module = _load_module("release_branch_merge_commit_recovery", HELPER)
+
+    resolution = _resolve(module, work)
+
+    assert resolution.exists is False
+    assert resolution.base_sha == advanced_sha
+    assert resolution.branch_sha == merged_sha
+    assert resolution.replace_sha == merged_sha
+    assert resolution.release_date == "2026-07-18"
+    assert _git(work, "rev-parse", "HEAD") == advanced_sha
+
+
 def test_stale_hostile_branch_fails_closed(branch_fixture, tmp_path: Path) -> None:
     work, base_sha, _publish_release = branch_fixture
     _git(work, "checkout", "-b", "release/v1.3.0", base_sha)

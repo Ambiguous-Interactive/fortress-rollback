@@ -155,12 +155,13 @@ Fortress Rollback has one reviewed release state machine with two entry points:
 1. **Weekly (zero-touch):** `Release - Weekly Conductor` runs Sunday at 09:17
    UTC or by dispatch. It uses `scripts/release/weekly_release.py decide` to
    classify durable state as `skip`, `prepare`, `resume`, `publish`, or
-   `blocked`; `prepare` uses the same reviewed release PR, waits for `CI Gate`
-   and `Verify prepared release state`, merges through the queue, and dispatches
-   `publish.yml` with the exact merged SHA. Every scheduled run follows that
-   path; `RELEASE_AUTOMATION_ENABLED=false` is the only kill switch. The
-   conductor uses `GITHUB_TOKEN` and dispatches the required PR checks
-   explicitly.
+   `blocked`; `prepare` creates the reviewed release PR with the release GitHub
+   App token so normal PR CI runs automatically, waits for the exact
+   `ci-pr.yml` and `ci-release-state.yml` workflow runs, merges through the
+   queue, and dispatches `publish.yml` with the exact merged SHA. Every
+   scheduled run follows that path; `RELEASE_AUTOMATION_ENABLED=false` is the
+   only kill switch. The conductor never trusts the PR checks rollup for
+   `workflow_dispatch` runs.
 2. **Manual:** dispatch **Release - Prepare PR** from `main` with `auto`,
    `refresh`, or an explicit bump, then dispatch **Release - Publish Crate** with
    the exact version after the PR has green CI. Manual publication remains the recovery path.
@@ -168,7 +169,10 @@ Fortress Rollback has one reviewed release state machine with two entry points:
 Preparation discovers workspace roots dynamically and synchronizes locks with
 Cargo; do not hand-edit locks. The PR finalizes the release date, issue-template
 version, semantic-version classification, and prepared-source digest so the
-reviewed tree is the tree that will be tagged and published. Protect `main` with
+reviewed tree is the tree that will be tagged and published. A trusted base may
+already name the target version when the repository pre-bumps its development
+boundary; reconstruction accepts either the previous or target version and
+rejects anything else. Protect `main` with
 `.github/rulesets/main-protection.json`; its stable **Verify prepared release
 state** and **CI Gate** checks are required, bound to the GitHub Actions integration, with
 strict up-to-date checking. A
