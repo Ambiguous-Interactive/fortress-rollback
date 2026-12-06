@@ -6243,6 +6243,10 @@ fn bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries() {
         started_at: now,
     });
     session.coordinated_drop.journal_cursor = 3;
+    // The drive path times out after two wall-clock seconds (#781). Pin the
+    // attempt immediately before the drive so a loaded runner cannot turn the
+    // slice census into a relayed `Timeout` (#829).
+    pin_active_drop_attempt_start(&mut session);
 
     let journal = drive_one_poll_and_capture_journal(&mut session, &sent);
     let ready = |participant: u16| {
@@ -12767,6 +12771,10 @@ fn ready_rejects_a_cut_below_the_admitted_hold() {
     // fail-closed outcome: the session stops confirming and applies no
     // certificate, so it never rewrites the confirmed history it held.
     let abort_sends_before = drop_abort_sends(&session);
+    // The drive path times out after two wall-clock seconds (#781). Pin the
+    // attempt immediately before the drive so a loaded runner cannot turn the
+    // participant-local hold-gate refusal into a relayed `Timeout` (#829).
+    pin_active_drop_attempt_start(&mut session);
     session.drive_coordinated_drop();
     assert_eq!(
         drop_abort_sends(&session),
