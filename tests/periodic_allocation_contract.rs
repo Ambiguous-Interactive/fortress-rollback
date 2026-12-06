@@ -165,7 +165,7 @@ fn assert_injected_clock_read(label: &str, clock_reads: usize) {
 /// measured regions (#666). That leaves the periodic path itself without an
 /// allocation contract (#674). This clock is the opposite tool: it starts
 /// frozen and is advanced past the quality-report and keepalive intervals on
-/// demand, so the fixture can measure exactly one report exchange. The counter
+/// demand, so the fixture can measure exactly one periodic exchange. The counter
 /// is the same injection witness as [`assert_injected_clock_read`] (#676).
 struct AdvancedClock {
     base: web_time::Instant,
@@ -227,9 +227,9 @@ fn quality_report_only_sync_config() -> SyncConfig {
 /// own periodic message, which would satisfy a plain send-count witness even if
 /// the delivery path were broken.
 ///
-/// `protocol_config` is called once per session so the injected clock can differ.
-/// `sync_config` selects which periodic paths are active (quality report or
-/// keepalive).
+/// `protocol_config` is called once per session so the injected clock can differ
+/// and selects the report interval; `sync_config` selects the keepalive
+/// interval.
 #[allow(clippy::type_complexity)]
 fn advanced_clock_session_pair_with(
     protocol_config: impl Fn(&AdvancedClock) -> ProtocolConfig,
@@ -411,6 +411,14 @@ fn keepalives_received(session_a: &P2PSession<AllocationConfig>, peer: PlayerHan
         .get(MessageKind::KeepAlive)
 }
 
+/// Returns how many messages `session_a` has received from `session_b`.
+fn packets_received(session_a: &P2PSession<AllocationConfig>, peer: PlayerHandle) -> u64 {
+    session_a
+        .peer_metrics(peer)
+        .expect("read the receiving session's peer metrics")
+        .packets_received
+}
+
 /// Measures one keepalive delivery on the receiving session.
 ///
 /// `session_b` is polled outside the measured region so it emits its due
@@ -423,10 +431,11 @@ fn measure_one_keepalive_exchange(
     session_b: &mut P2PSession<AllocationConfig>,
     sends_a: &Arc<AtomicUsize>,
     sends_b: &Arc<AtomicUsize>,
-) -> (Stats, usize, u64, usize) {
+) -> (Stats, usize, u64, u64, usize) {
     let sends_b_before = sends_b.load(Ordering::Relaxed);
     let sends_a_before = sends_a.load(Ordering::Relaxed);
     let keepalives_before = keepalives_received(session_a, PlayerHandle::new(1));
+    let packets_before = packets_received(session_a, PlayerHandle::new(1));
 
     session_b.poll_remote_clients();
     let ((), stats) = measure(|| session_a.poll_remote_clients());
@@ -439,7 +448,15 @@ fn measure_one_keepalive_exchange(
         .saturating_sub(sends_a_before);
     let keepalives_delta =
         keepalives_received(session_a, PlayerHandle::new(1)).saturating_sub(keepalives_before);
-    (stats, sends_b_delta, keepalives_delta, sends_a_delta)
+    let packets_delta =
+        packets_received(session_a, PlayerHandle::new(1)).saturating_sub(packets_before);
+    (
+        stats,
+        sends_b_delta,
+        keepalives_delta,
+        packets_delta,
+        sends_a_delta,
+    )
 }
 
 #[test]
@@ -551,7 +568,7 @@ fn periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate()
     // Discard one exchange for the same #527 first-use scratch shape as the
     // report phase.
     keepalive_clock_b.advance(Duration::from_millis(500));
-    let (warm_up, warm_up_sends, warm_up_keepalives, warm_up_sends_a) =
+    let (warm_up, warm_up_sends, warm_up_keepalives, warm_up_packets, warm_up_sends_a) =
         measure_one_keepalive_exchange(
             &mut keepalive_a,
             &mut keepalive_b,
@@ -569,6 +586,11 @@ fn periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate()
          measured region would be vacuous: {warm_up:?}"
     );
     assert_eq!(
+        warm_up_packets, warm_up_keepalives,
+        "the keepalive warm-up poll received non-keepalive traffic, so the \
+         measured region would not be keepalive-only: {warm_up:?}"
+    );
+    assert_eq!(
         warm_up_sends_a, 0,
         "the receiving session sent during a keepalive-only warm-up poll, so the \
          measurement would include its own periodic traffic"
@@ -577,7 +599,7 @@ fn periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate()
     let mut measured_keepalives = Vec::new();
     for cycle in 0..2 {
         keepalive_clock_b.advance(Duration::from_millis(500));
-        let (stats, sends, keepalives, sends_a) = measure_one_keepalive_exchange(
+        let (stats, sends, keepalives, packets, sends_a) = measure_one_keepalive_exchange(
             &mut keepalive_a,
             &mut keepalive_b,
             &keepalive_sends_a,
@@ -591,6 +613,11 @@ fn periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate()
             keepalives > 0,
             "cycle {cycle} processed no MessageKind::KeepAlive, so the measured \
              region was vacuous: {stats:?}"
+        );
+        assert_eq!(
+            packets, keepalives,
+            "cycle {cycle} received non-keepalive traffic, so the measured \
+             region was not keepalive-only: {stats:?}"
         );
         assert_eq!(
             sends_a, 0,
@@ -628,6 +655,7 @@ fn periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate()
     // keepalives into one receiving poll and require the same bound: a
     // regression that allocates once per keepalive would exceed it.
     let keepalives_before = keepalives_received(&keepalive_a, PlayerHandle::new(1));
+    let packets_before = packets_received(&keepalive_a, PlayerHandle::new(1));
     let queued_sends_before = keepalive_sends_b.load(Ordering::Relaxed);
     for _ in 0..3 {
         keepalive_clock_b.advance(Duration::from_millis(500));
@@ -645,10 +673,16 @@ fn periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate()
     let ((), batched) = measure(|| keepalive_a.poll_remote_clients());
     let batched_keepalives =
         keepalives_received(&keepalive_a, PlayerHandle::new(1)).saturating_sub(keepalives_before);
+    let batched_packets =
+        packets_received(&keepalive_a, PlayerHandle::new(1)).saturating_sub(packets_before);
     assert!(
         batched_keepalives >= 3,
         "the batched poll processed {batched_keepalives} of {queued} queued \
          keepalives, so it did not receive the intended batch: {batched:?}"
+    );
+    assert_eq!(
+        batched_packets, batched_keepalives,
+        "the batched keepalive poll received non-keepalive traffic: {batched:?}"
     );
     assert_eq!(
         keepalive_sends_a.load(Ordering::Relaxed),
