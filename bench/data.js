@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796520016020,
+  "lastUpdate": 1796521159200,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "2cef3ccefb83ff88f12d92e6f0676638abc8c2c4",
-          "message": "test: resolve the #589 basis proof-strength and rewrite-state findings (#591)\n\n<!-- session: ses_de6fd17caffetszqvtSz73umoT started:\n2026-11-26T19:02:47Z -->\n\n## Description\n\nFixes the four post-merge findings from the fresh-context review of #586\n(#589). No production code changes; this corrects proof-strength labels,\nthe\nrewrite state model, and the formal-spec scope.\n\n1. **The basis Z3 tests are labeled `model_only`.**\n`z3_proof_different_basis_is_never_compared`\nand `z3_proof_desync_detection_no_false_negatives_on_comparison` now\nstate\nthat their gate/precondition is a definition in the model, not a proof\nof the\nRust gate, and name the code-linked Rust tests that exercise the\nproduction\ngate\n(`delayed_pre_rewrite_checksum_report_does_not_relatch_after_a_rewrite`\nand `unknown_basis_tokens_are_never_compared`). The formal spec no\nlonger says\n   the Z3 tests prove the production gate.\n2. **The post-rewrite state is modeled faithfully.**\n`z3_proof_sync_health_state_transitions`\nadds `has_verified_frame`: after a rewrite clears the latch, production\n   `sync_health()` returns `InSync` when a prior frame verified\n(`src/sessions/p2p_session.rs:13680`) and `Pending` otherwise. Both\nunlatched\ntransitions have SAT witnesses; the no-clear mutation fails the `InSync`\n   witness.\n3. **SAFE-7b is scoped to conforming sessions.** The formal spec\ndocuments that\n   `record_checksum_freeze` folds below-floor terms into the adopted\n`checksum_basis_base` and `adopt_checksum_basis` cannot subtract an\ninherited\nfolded term (`src/sessions/p2p_session.rs:17134-17142`, `:17236-17243`).\nA\npeer on that path can derive a different token for the same converged\nhistory;\nthe reports stay incomparable (skipped comparisons), so the exception\ncosts\n   availability and never false-latches.\n4. **PLAN and SAFE-7c are corrected.** `PLAN.md` drops the \"basis-aware\nproof\"\noverclaim and points at #589; SAFE-7c names both unlatched post-rewrite\nstates.\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n- [x] 📚 Documentation (changes to documentation only)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (see\n      Testing)\n\n`model-impact.py affected --base origin/main` reports no mapped\nproduction\nimpact. The checksum-basis component's mapped Z3 test changes are a\nverification-artifact update, not a production change.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] Zero-panic policy: no production code changed; test/doc-only.\n- [x] I have added tests that prove the change (two post-rewrite SAT\nwitnesses)\n- [x] `cargo fmt --all -- --check` passes\n- [x] I have run the full nextest suite (`cargo tfull`, see Testing)\n\n### If Applicable\n\n- [x] Documentation updated (`docs/specs/formal-spec.md` + wiki mirror;\n`PLAN.md`)\n- [ ] `CHANGELOG.md` not changed: test/doc-only, no user-visible\nbehavior\n- [ ] Examples not applicable\n- [x] No new compiler warnings\n\n## Testing\n\n```bash\nexport Z3_LIBRARY_PATH_OVERRIDE=/usr/local/lib/python3.13/dist-packages/z3/lib\nexport LD_LIBRARY_PATH=\"$Z3_LIBRARY_PATH_OVERRIDE:$LD_LIBRARY_PATH\"\nexport Z3_SYS_Z3_VERSION=5.1.0\n\ncargo test --features z3-verification --test verification z3\n# test result: ok. 66 passed; 0 failed; 226 filtered out\n\ncargo clippy --test verification --features z3-verification,tokio,json\n# Finished, no warnings\ncargo tfull\n# 3788 tests run: 3788 passed, 77 skipped\npython3 scripts/ci/agent-preflight.py --full --auto-fix\n# All agent preflight checks passed.\npython3 scripts/verification/model-impact.py check\n# OK (11 components, 31 symbols, 43 artifacts)\npython3 scripts/verification/model-impact.py affected --base origin/main\n# No mapped verification impact (base origin/main).\npython3 scripts/hooks/check-plan-hygiene.py       # clean\npython3 scripts/docs/check-links.py               # 0 errors, 0 warnings\nbash scripts/ci/check-doc-claims.sh               # SUCCESS\npython3 scripts/docs/check-tla-config-consistency.py  # SUCCESS\nnpx markdownlint <changed markdown> --config .markdownlint.json  # clean\ntypos <changed files>                              # clean\n```\n\n**Red mutation (restored byte-for-byte):** replacing the post-rewrite\n`unlatched`\nexpression with `DesyncDetected` makes\n`z3_proof_sync_health_state_transitions` fail with `Z3 should find the\nreachable\nrewrite-clears-latch-to-InSync transition` (expected SAT, got UNSAT).\nRestored,\n66/66 z3 tests pass.\n\n## Risks and Rollback\n\n- **Risk:** the label changes make the model's limits explicit; a reader\nlooking\nfor a code-linked gate proof must follow the named Rust tests, and a\nKani proof\n  remains part of #572 part (a).\n- **Risk:** SAFE-7b's fold exception is prose; the code-linked evidence\nis the\n  fold/adopt unit tests and the `record_checksum_freeze` implementation.\n- **Rollback:** revert this PR; the Z3 models return to the #586 wording\nand the\nformal spec returns to the unqualified SAFE-7b. No runtime or wire\nchange.\n\n## Related Issues\n\n- Fixes #589\n- Follow-up to #586 (merged) and #572 (part b, Z3 slice)\n- Tracking: #580",
-          "timestamp": "2026-11-26T19:50:28Z",
-          "tree_id": "7e7a86673139e8079033fd6c3b3dc672dfed6374",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/2cef3ccefb83ff88f12d92e6f0676638abc8c2c4"
-        },
-        "date": 1795723382118,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 61968,
-            "range": "± 1922",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 31122,
-            "range": "± 114",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1663,
-            "range": "± 110",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1555,
-            "range": "± 76",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2840,
-            "range": "± 199",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2774,
             "range": "± 181",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "6a774dae7633dd7fbb29c60cfdec5ab28a4701ce",
+          "message": "refactor(sessions): move config test and proof modules to child files (#593) (#841)\n\n## Description\n\nTenth bounded slice of #593 / #830.\n\n`src/sessions/config.rs` drops from 3,075 to 1,592 lines by moving its\ntwo\ninline modules to same-named child files:\n\n- `tests` → `src/sessions/config/tests.rs`\n- `kani_config_proofs` → `src/sessions/config/kani_config_proofs.rs`\n\nModule paths and `#[cfg]`/`#[allow]` attributes are unchanged. Counts\nremain\n`#[test]` 92/92 and `#[kani::proof]` 7/7.\n\nNo public API or behavior change. `model-impact.py affected` reports no\nmapped\nimpact. Remaining #593 slices are tracked in #830.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (moving tests/proofs only; no behavior change)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main`\n  → `No mapped verification impact (base origin/main).`)\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production code\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (all existing tests/proofs moved unchanged)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (internal module\nmove)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(none)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Characterization evidence:**\n\n- `#[test]` 92/92; `#[kani::proof]` 7/7; module paths/FQNs unchanged.\n- Targeted `sessions::config` filter with hot-join → 92/92 pass.\n- `cargo tf` → 3,040 passed / 515 skipped, identical to baseline.\n- Full hot-join suite → 3,855 passed / 78 skipped, identical to\nbaseline.\n- Public API census → 2,940 symbols, unchanged.\n- `model-impact.py affected` → no mapped impact.\n\n**Validation on the final head:**\n\n- `cargo fmt --all -- --check` → clean.\n- `cargo test --doc --features hot-join,tokio,json` → 169 passed, 56\nignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` → pass.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` → all checks\npassed.\n\n## Goal\n\nReduce `src/sessions/config.rs` to production code by moving its\ntest/proof\nmodules to child files, without changing behavior or API, as the next\nbounded\nslice of #593.\n\n## Evidence\n\n- File-size table above and identical test/proof counts.\n- Unchanged public API and no mapped verification impact.\n- Full suite, doctests, rustdoc, and preflight green.\n\n## Risks\n\n- Module-path or cfg-attribute mistakes are the main risk; identical\nmodule\nnames, attributes, counts, full suite, and public API are the controls.\n- Moving tests does not shrink the crate payload; remaining work is in\n#830.\n- No production behavior or wire change.\n\n## Rollback\n\nRevert the single move commit. No state, wire, or public API migration\nis\ninvolved.\n\n## Related Issues\n\nRelates to #593. Follow-up modularization slices: #830.\n\n---\n\nSession: `ses_db85f0b8affeRG6sX4dDUMhVMj`",
+          "timestamp": "2026-12-06T01:27:42Z",
+          "tree_id": "992615810dc5f4835a571dd7b223f104ff91d7a1",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/6a774dae7633dd7fbb29c60cfdec5ab28a4701ce"
+        },
+        "date": 1796521157804,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 40128,
+            "range": "± 226",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 24043,
+            "range": "± 295",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 649,
+            "range": "± 91",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 845,
+            "range": "± 7",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 6652,
+            "range": "± 118",
             "unit": "ns/iter"
           }
         ]
