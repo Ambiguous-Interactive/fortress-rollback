@@ -15,6 +15,10 @@ from typing import cast
 from urllib.parse import quote, urlencode
 
 STRICT_SHA = re.compile(r"^[0-9a-f]{40}$")
+# A merge-queue entry can briefly disappear during a dequeue/re-enqueue or a
+# queue rebuild. Do not report an ejection until it stays missing across this
+# many polls; the loop still re-reads the PR for a completed merge first.
+QUEUE_ENTRY_GRACE_POLLS = 3
 FAILED_CONCLUSIONS = frozenset(
     {
         "failure",
@@ -537,6 +541,7 @@ def merge_pr(
     deadline = time.monotonic() + max(timeout_minutes, 1) * 60
     merged_sha: str | None = None
     queue_entry_seen = isinstance(mutation, dict) and "errors" not in mutation
+    missing_entry_polls = 0
     while time.monotonic() < deadline:
         current = read_pr(repository, number)
         if current.head_sha != head or current.base_sha != base:
@@ -549,6 +554,7 @@ def merge_pr(
         entry_state = merge_queue_entry_state(repository, number)
         if entry_state is not None:
             queue_entry_seen = True
+            missing_entry_polls = 0
         elif queue_entry_seen:
             # The PR can merge between the state read and the queue-entry
             # read. Re-read before treating the missing entry as an ejection.
@@ -556,9 +562,17 @@ def merge_pr(
             if latest.merged:
                 merged_sha = latest.merge_commit
                 break
-            raise DeliveryError(
-                f"release PR #{number} left the merge queue without merging; "
-                "the base likely moved or the merge group failed"
+            missing_entry_polls += 1
+            if missing_entry_polls >= QUEUE_ENTRY_GRACE_POLLS:
+                raise DeliveryError(
+                    f"release PR #{number} left the merge queue without merging "
+                    f"for {missing_entry_polls} consecutive polls; the base "
+                    "likely moved or the merge group failed"
+                )
+            print(
+                f"weekly-delivery: PR #{number} queue entry temporarily absent; "
+                f"grace {missing_entry_polls}/{QUEUE_ENTRY_GRACE_POLLS}",
+                flush=True,
             )
         time.sleep(15)
     if merged_sha is None:

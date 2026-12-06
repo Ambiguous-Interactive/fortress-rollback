@@ -458,6 +458,78 @@ def test_merge_queue_ejection_is_reported(
         )
 
 
+def test_transient_queue_entry_disappearance_recovers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    merged_sha = "c" * 40
+    reads = iter(
+        [
+            _pr(),
+            _pr(),
+            _pr(),
+            _pr(),
+            _pr(),
+            _pr(state="closed", merged=True, merge_commit=merged_sha),
+        ]
+    )
+    entries = iter(["QUEUED", None, "QUEUED"])
+    monkeypatch.setattr(
+        weekly_delivery,
+        "read_pr",
+        lambda *_args, **_kwargs: next(reads),
+    )
+    monkeypatch.setattr(
+        weekly_delivery,
+        "verify_base_unchanged",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        weekly_delivery,
+        "required_workflows_passed",
+        lambda *_args, **_kwargs: (True, []),
+    )
+    monkeypatch.setattr(
+        weekly_delivery,
+        "queue_is_empty",
+        lambda *_args, **_kwargs: True,
+    )
+    monkeypatch.setattr(
+        weekly_delivery,
+        "_tree",
+        lambda *_args, **_kwargs: "tree",
+    )
+    monkeypatch.setattr(
+        weekly_delivery,
+        "_api",
+        lambda *_args, **_kwargs: {"data": {"enqueuePullRequest": {}}},
+    )
+    monkeypatch.setattr(
+        weekly_delivery,
+        "merge_queue_entry_state",
+        lambda *_args, **_kwargs: next(entries, None),
+    )
+    monkeypatch.setattr(weekly_delivery.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        weekly_delivery,
+        "_run",
+        lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0),
+    )
+
+    assert (
+        weekly_delivery.merge_pr(
+            "owner/repo",
+            number=42,
+            head=HEAD,
+            base=BASE,
+            author=APP,
+            repo_root=Path("."),
+            default_branch="main",
+            timeout_minutes=1,
+        )
+        == merged_sha
+    )
+
+
 def test_already_merged_pr_is_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
