@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796541914745,
+  "lastUpdate": 1796546100167,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "018d4edd589dcc000a634e4a402c0a8a6dcbf752",
-          "message": "test: freeze the allocation-contract protocol clock (#666) (#673)\n\n## Description\n\n\n`tests/allocation_contract.rs::warmed_hot_paths_obey_allocation_contracts`\nhas flaked on the merge\nqueue twice (`Fast Gate (Linux)`, merge-group run 46223734695, and the\nearlier mutation baseline).\nThe failing assertion was the exact repetition check for the warmed\n2-player networked P2P send:\n\n```text\nleft:  Stats { allocations: 3, deallocations: 2, reallocations: 0, bytes_allocated: 58, ... }\nright: Stats { allocations: 7, deallocations: 2, reallocations: 0, bytes_allocated: 958, ... }\n```\n\n### Root cause\n\nThe fixture measures a real `P2PSession::advance_frame`, which begins\nwith `poll_remote_clients`\n(`src/sessions/p2p_session.rs:6128`). Quality reports and keepalives are\ngated by\n`Instant::now()` against the default 200 ms intervals\n(`src/network/protocol/mod.rs:1764-1776`).\nOn a loaded runner the wall clock can cross one of those boundaries\nbetween the fixture's warm-up\npolls and the measured frame. The peer's report is then queued and\n**processed inside** the\nmeasured frame, charging periodic, non-per-frame work to the contract.\n\nThis is reproducible deterministically by letting 400 ms of wall time\npass after the warm-up polls\nand polling the peer once before measuring. With the old fixture:\n\n```text\nsteady state: Stats { allocations: 3, bytes_allocated: 58 }   sends_delta=1\nsettled:      Stats { allocations: 4, bytes_allocated: 1018 } sends_delta=3\n```\n\nThe 960-byte step is one quality report; it matches the magnitude of the\nmerge-queue failure.\nIt is not a lazy global: `stats_alloc` 0.1.10 counts through\nprocess-global atomics.\n\n### Fix\n\nThe networked P2P send/receive, spectator-host, and idle spectator\nfixtures now inject a\n`ProtocolConfig::clock` frozen at construction. Periodic protocol\ntraffic is not part of the\nper-frame allocation contract and can no longer land inside a measured\nregion regardless of runner\nload. The measured exchange, the documented ceilings, and every\nproduction path are unchanged.\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly — not needed,\ntest-only change\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes —\nnot needed, tests are excluded by policy\n- [ ] I have updated relevant examples in the `examples/` directory —\nnot applicable\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `warmed_networked_p2p_send_stats_after(players, settle)` lets the\nfixture simulate a descheduled\n  runner: sleep, then poll the peer once before the measured frame.\n- New regression in `warmed_hot_paths_obey_allocation_contracts`: a 400\nms settled measurement must\nequal the unsettled measurement and satisfy the existing `3 operations /\n64 bytes` ceiling.\n\n**Red evidence** (clock injection reverted, default intervals):\n\n```text\nPROBE settle=0ns   stats=Stats { allocations: 3, bytes_allocated: 58 }   sends_delta=1\nPROBE settle=400ms stats=Stats { allocations: 4, bytes_allocated: 1018 } sends_delta=3\nassertion `left == right` failed: measured frame must exercise one endpoint send\n  left: 17\n right: 15\n```\n\n**Green evidence:**\n\n- `cargo nextest run --test allocation_contract`: 20/20 sequential runs\npass (0.42 s each).\n- 8/8 concurrent runs pass with eight busy-loop CPU saturators on an\n8-core devcontainer.\n- `cargo tfull`: **3821 passed, 77 skipped** (62.0 s).\n- `cargo test --doc`: **160 passed, 52 ignored**.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items`: clean.\n- `.venv/bin/python scripts/ci/agent-preflight.py --full --auto-fix`:\n**All agent preflight checks passed.**\n- `cargo fmt --all -- --check`, `cargo c`: clean, zero warnings.\n\nBase: `4a3e59df` (`main`, 96 success / 4 skipped / 0 failed check runs).\n\n## Risks and Rollback\n\n**Risks**\n\n- The fixtures no longer exercise allocations on the periodic\nquality-report/keepalive path. That\npath was never part of the documented per-frame contract, and none of\nthe published ceilings\nchanged. If a periodic-path allocation bound is wanted, it needs its own\nclock-advanced fixture.\n- `web_time` is already a production dependency; the test now uses it\ndirectly to capture the\n  frozen instant.\n\n**Rollback:** revert this single commit. The test returns to the\nprevious fixture (and the previous\nmerge-queue flake); no production code or data is affected.\n\n## Related Issues\n\nFixes #666",
-          "timestamp": "2026-11-29T17:18:44Z",
-          "tree_id": "4f5a49449aa23a8904ab8319e19e5207214b87de",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/018d4edd589dcc000a634e4a402c0a8a6dcbf752"
-        },
-        "date": 1795973386861,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39447,
-            "range": "± 722",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 26468,
-            "range": "± 716",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 746,
-            "range": "± 83",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 932,
-            "range": "± 25",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 7395,
-            "range": "± 193",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2777,
             "range": "± 210",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "2bd8ca8a316fa4f8620a5478dde6402d988d8259",
+          "message": "fix(sessions): align hostile-gossip diagnostic with the production fold (#858) (#860)\n\n## Description\n\nFollow-up to the fresh-context review of #855/#857. This fixes the Major\ndiagnostic drift in #858 and the two test-hardening nits in #859.\n\n**#858 — diagnostic/production fold drift.** `diagnostic_hostile_gossip`\nstill skipped the fresh round floor for a disconnected relay (`&&\n!status.disconnected`), but production\n`remote_slot_confirmed_bound_observation` removed that gate in\n`d5370e1d`. A poll-only relay cannot mine a lowered peer view into its\nstatus until it advances, so its un-mined `last_frame` can sit above the\ntrue freeze. Production folds `min(status.last_frame, round_floor)` for\nexactly that reason (`#444`). The diagnostic now matches it; the test's\ndisconnected case expects `Frame::new(4)` and cross-checks\n`target_confirmed_bound == remote_slot_confirmed_bound(...) ==\nSome(Frame::new(4))`.\n\n**#859 — test hardening.**\n- The journal helper now pins the attempt after its setup flush and\nimmediately before `drive_coordinated_drop`, so the post-pin window no\nlonger includes the flush.\n- The hot-join clamp test now covers `pending.reopened == false` and\nasserts the target falls back to its raw `Frame::new(10)`.\n\nNo production session behavior changed; the only production-code edit is\nthe hidden diagnostics probe and its doc comment.\n\n## Red/green controls\n\nReintroducing the stale gate (`&& !status.disconnected`) makes the\ncorrected test fail for the intended reason:\n\n```text\nFAIL diagnostic_hostile_gossip_applies_every_fold_gate\nassertion `left == right` failed: a fresh floor below the un-mined disconnected status must be folded (#444)\n  left: Frame(10)\n right: Frame(4)\nSummary [0.123s] 1 test run: 0 passed, 1 failed\n```\n\nDeleting the `pending.reopened &&` conjunct makes the new reopened=false\nassertion fail:\n\n```text\nFAIL diagnostic_hostile_gossip_clamps_a_reopened_reactivation_for_its_target_only\nassertion `left == right` failed: a not-yet-reopened attempt must not clamp the diagnostic\nSummary [0.120s] 1 test run: 0 passed, 1 failed\n```\n\nBoth controls were reverted; the committed tree passes.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n<!-- Run `python3 scripts/verification/model-impact.py affected --base\norigin/main` and check one. -->\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**:\n  - No `unwrap()` in production code\n  - No `expect()` in production code\n  - No `panic!()` or `todo!()`\n  - All fallible operations return `Result`\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`sessions::p2p_session::tests::diagnostic_hostile_gossip_applies_every_fold_gate`\n-\n`sessions::p2p_session::tests::diagnostic_hostile_gossip_clamps_a_reopened_reactivation_for_its_target_only`\n-\n`sessions::p2p_session::tests::bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries`\n(pin now lives in the helper)\n- The existing production oracle\n`remote_slot_confirmed_bound_poll_only_disconnected_relay_consumes_fresh_floor`\nstays green.\n\n**Commands and counts:**\n\n```text\ncargo nextest run --lib --features tokio,json,hot-join,violation-census \\\n  -E 'test(diagnostic_hostile_gossip) | ...'\nSummary [0.015s] 5 tests run: 5 passed, 2426 skipped\n\ncargo mutants --file src/sessions/p2p_session/diagnostics.rs \\\n  --re 'diagnostic_connect_status|diagnostic_hostile_gossip' \\\n  --features tokio,json,hot-join,violation-census --no-config \\\n  --test-tool cargo --baseline skip -- --lib diagnostic_\n9 mutants tested: 7 caught, 2 unviable, 0 missed\n\ncargo fmt --all -- --check && cargo c     pass\ncargo tfull                               3857 passed, 78 skipped\ncargo test --doc                          160 passed, 52 ignored\nRUSTDOCFLAGS=\"-D warnings\" cargo doc ...   pass\npython3 scripts/ci/agent-preflight.py --full --auto-fix   all checks passed\npython3 scripts/verification/model-impact.py affected ... none\n```\n\nNo changelog entry: the touched method is a `#[doc(hidden)]`\ndiagnostics/testing surface that\ndocuments itself as not part of the stable public API; no user-facing\nbehavior changed.\n\n## Related Issues\n\nFixes #858. Fixes #859. Follow-up to #854, #855, #829, #857. Relates to\n#444.",
+          "timestamp": "2026-12-06T08:21:09Z",
+          "tree_id": "248505151ad8da7a9e13247d94f7931bb75da138",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/2bd8ca8a316fa4f8620a5478dde6402d988d8259"
+        },
+        "date": 1796546097901,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 44248,
+            "range": "± 496",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 25865,
+            "range": "± 301",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 676,
+            "range": "± 90",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 871,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 6835,
+            "range": "± 280",
             "unit": "ns/iter"
           }
         ]
