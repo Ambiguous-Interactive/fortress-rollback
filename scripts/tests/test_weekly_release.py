@@ -119,6 +119,34 @@ def test_completed_release_with_target_notes_resolves_bump_without_error() -> No
     )
 
 
+def test_prebumped_boundary_without_notes_uses_patch_floor() -> None:
+    changelog = """## [Unreleased]
+
+## [0.14.0] - 2026-12-06
+
+### Added
+
+- A previous feature.
+
+## [0.13.0] - 2026-08-25
+
+### Fixed
+
+- An old fix.
+"""
+
+    assert (
+        weekly_release._required_bump_from_state(
+            changelog,
+            current="0.15.0",
+            previous="0.14.0",
+            unreleased_entries=0,
+            target_notes=False,
+        )
+        == "patch"
+    )
+
+
 def test_new_unreleased_fix_ignores_completed_target_notes() -> None:
     changelog = """## [Unreleased]
 
