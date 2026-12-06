@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-06
+
 ### Added
 
 - `P2PSession::recover_confirmed_inputs` services already-received remote input after local input stops, returning ordered rollback corrections and recording the confirmed prefix without advancing the session.
@@ -49,8 +51,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Pre-existing:** `DeterministicHasher` writes scalars and collection lengths as fixed-width little-endian bytes, so `fnv1a_hash` is identical on 32-bit WASM and 64-bit native hosts for machine-width fields and collection lengths.
 - **Pre-existing:** legacy `Frame` arithmetic saturates at the `i32` bounds, remainder returns `0` for undefined primitive cases, and `From<usize>` saturates instead of wrapping into a negative frame.
 - **Pre-existing:** `Rng::gen_range` and `gen_range_usize` reject empty or reversed ranges, use the full 32-bit sample space, and consume exactly one sample per probability; `RandomValue` implementations may call `random()` recursively without a borrow panic.
-
-## [0.14.0] - 2026-08-27
 
 ## [0.13.0] - 2026-08-25
 
