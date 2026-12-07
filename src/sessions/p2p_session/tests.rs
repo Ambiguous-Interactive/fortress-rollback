@@ -6157,11 +6157,23 @@ fn coordinated_drop_full_journal_count_includes_only_active_phase_artifacts() {
     );
 }
 
-/// Bounded branch with a short journal: the slice must preserve canonical
-/// journal order, exclude local entries from the relay list, and rotate from
-/// the persisted cursor rather than restarting at zero.
-#[test]
-fn bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries() {
+/// Builds the bounded-branch relay fixture from #543/#814.
+///
+/// Eight locked transcripts (the local one plus seven remote) keep the full
+/// journal above the N=16 relay budget while the relayable slice is only seven
+/// entries, so the bounded path runs and a full rotation fits in one poll. The
+/// caller seeds the persisted cursor, including values at or beyond the
+/// seven-entry slice for the stale-cursor case.
+#[allow(clippy::type_complexity)]
+fn bounded_relay_fixture(
+    cursor: usize,
+) -> (
+    P2PSession<TestConfig>,
+    Arc<std::sync::Mutex<Vec<Message>>>,
+    DropReport,
+    DropOperationId,
+    Frame,
+) {
     const PLAYERS: usize = 16;
     const LOCAL: u16 = 0;
     const TARGET_HANDLE: u16 = 15;
@@ -6205,10 +6217,6 @@ fn bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries() {
     };
     let mut reports = BTreeMap::new();
     reports.insert(LOCAL, local_report.clone());
-    // Eight locked transcripts (the local one plus seven remote) keep the
-    // full journal above the N=16 relay budget while the relayable slice is
-    // only seven entries, so the bounded path runs and a full rotation
-    // still fits in one poll.
     let locked = [
         (LOCAL, cut, 0_u64),
         (1, cut, 0),
@@ -6246,8 +6254,16 @@ fn bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries() {
         coordinator_heard_at: None,
         started_at: now,
     });
-    session.coordinated_drop.journal_cursor = 3;
+    session.coordinated_drop.journal_cursor = cursor;
+    (session, sent, local_report, operation, cut)
+}
 
+/// Bounded branch with a short journal: the slice must preserve canonical
+/// journal order, exclude local entries from the relay list, and rotate from
+/// the persisted cursor rather than restarting at zero.
+#[test]
+fn bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries() {
+    let (mut session, sent, local_report, operation, cut) = bounded_relay_fixture(3);
     let journal = drive_one_poll_and_capture_journal(&mut session, &sent);
     let ready = |participant: u16| {
         MessageBody::DropReport(DropReport {
@@ -6264,7 +6280,7 @@ fn bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries() {
     // slice starting at index 3 of [1, 2, 3, 4, 5, 6, 7].
     let expected = vec![
         MessageBody::DropReport(local_report),
-        ready(LOCAL),
+        ready(0),
         ready(4),
         ready(5),
         ready(6),
@@ -6273,7 +6289,7 @@ fn bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries() {
         ready(2),
         ready(3),
     ];
-    let endpoints = PLAYERS - 2;
+    let endpoints = 16 - 2;
     assert_eq!(
         journal.len(),
         expected.len() * endpoints,
@@ -6293,6 +6309,61 @@ fn bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries() {
     assert!(
         session.coordinated_drop.active.is_some(),
         "the short-journal fixture must not commit during the measured poll"
+    );
+}
+
+/// Poll-level stale-cursor case (#815): a cursor at or beyond the seven-entry
+/// journal must clamp to the last entry (index 6), not wrap onto an early entry,
+/// and the persisted cursor must rebase from that clamped start. The fixture's
+/// relay budget is 7 (`128 / 15` capped by the journal length), so the post-poll
+/// cursor is `(6 + 7) % 7 = 6`.
+#[test]
+fn bounded_relay_slice_clamps_a_stale_cursor_and_rebases_it() {
+    let (mut session, sent, local_report, operation, cut) = bounded_relay_fixture(9);
+    let journal = drive_one_poll_and_capture_journal(&mut session, &sent);
+    let ready = |participant: u16| {
+        MessageBody::DropReport(DropReport {
+            operation,
+            participant,
+            stage: DropReportStage::Ready,
+            exposed_confirmed: Frame::NULL,
+            cut,
+            cut_digest: 0,
+            receipts: Vec::new(),
+        })
+    };
+    // Clamped start 6 of [1, 2, 3, 4, 5, 6, 7], then wrap through 0..=5.
+    let expected = vec![
+        MessageBody::DropReport(local_report),
+        ready(0),
+        ready(7),
+        ready(1),
+        ready(2),
+        ready(3),
+        ready(4),
+        ready(5),
+        ready(6),
+    ];
+    let endpoints = 16 - 2;
+    assert_eq!(
+        journal.len(),
+        expected.len() * endpoints,
+        "the clamped slice must still relay every journal entry once per endpoint"
+    );
+    for (index, batch) in journal.chunks(expected.len()).enumerate() {
+        assert_eq!(
+            batch,
+            expected.as_slice(),
+            "endpoint batch {index} did not start at the clamped cursor"
+        );
+    }
+    assert_eq!(
+        session.coordinated_drop.journal_cursor, 6,
+        "the stale cursor must rebase from the clamped start: (6 + 7) % 7 = 6"
+    );
+    assert!(
+        session.coordinated_drop.active.is_some(),
+        "the stale-cursor fixture must not commit during the measured poll"
     );
 }
 
