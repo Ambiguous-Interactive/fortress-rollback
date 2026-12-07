@@ -4,6 +4,9 @@
 //! (#593/#830). This module owns the local/remote/spectator classification and
 //! the handle iteration surfaces. It is an inherent-method module, so the
 //! public API does not change.
+//!
+//! Kept as a direct child of `p2p_session` so the moved public methods keep
+//! their exact module path and signatures in the API snapshot.
 
 use super::*;
 
