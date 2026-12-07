@@ -6296,6 +6296,43 @@ fn bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries() {
     );
 }
 
+/// A persisted relay cursor can outlive the journal that produced it: the
+/// inventory, `Ready`, and backfill entries are rebuilt every poll, so an
+/// evicted report or chunk can leave `journal_cursor >= journal_len`. The slice
+/// start must be a valid index in the *current* journal; the pre-#815 modulo
+/// normalization instead wrapped a stale cursor onto an unrelated early entry
+/// and made the normalization indistinguishable from `cursor + journal_len`.
+#[test]
+fn relay_start_clamps_a_stale_cursor_after_a_journal_shrink() {
+    assert_eq!(
+        super::coordinated_drop::coordinated_drop_relay_start(0, 7),
+        0
+    );
+    assert_eq!(
+        super::coordinated_drop::coordinated_drop_relay_start(3, 7),
+        3
+    );
+    assert_eq!(
+        super::coordinated_drop::coordinated_drop_relay_start(6, 7),
+        6
+    );
+    assert_eq!(
+        super::coordinated_drop::coordinated_drop_relay_start(7, 7),
+        6,
+        "a cursor equal to the shrunken journal length must clamp to the last entry"
+    );
+    assert_eq!(
+        super::coordinated_drop::coordinated_drop_relay_start(9, 7),
+        6,
+        "a cursor beyond the shrunken journal length must clamp to the last entry, not wrap to 2"
+    );
+    assert_eq!(
+        super::coordinated_drop::coordinated_drop_relay_start(5, 0),
+        0,
+        "an empty journal has no entry to relay; the start must stay in range"
+    );
+}
+
 /// N=16 per-poll drop-control journal bound (#543).
 ///
 /// A Ready-phase attempt with fifteen inventory reports and fourteen locked
