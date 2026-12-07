@@ -5,6 +5,10 @@
 //! (#593/#830). This module owns the donor/backfill handoff and the commit
 //! certificate corroboration, staging, and acceptance path. It is an
 //! inherent-method module, so the public API does not change.
+//!
+//! The module is a direct child of `p2p_session` rather than of
+//! `coordinated_drop` so the moved `pub(super)` methods keep the same
+//! visibility: the parent and its test module must both resolve them.
 
 use super::*;
 
