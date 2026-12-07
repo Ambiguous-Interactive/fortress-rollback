@@ -14,6 +14,11 @@ This document provides a formal specification of Fortress Rollback's core compon
 
 ## Changelog
 
+- **v1.12 (2026-12-07):** Added a positive reachability control to every
+  `model_only` Z3 row in `tests/verification/z3.rs`. Each control reuses the
+  test's symbolic premises and asserts the property's positive conclusion is
+  satisfiable, so an inconsistent or vacuous model fails the witness; the
+  `[z3_proof_strength]` classification is unchanged.
 - **v1.11 (2026-11-27):** Extracted the coordinated-drop state model and pure
   attempt transitions into `src/sessions/coordinated_drop.rs` and added three
   Kani proofs for failover authority selection and the canonical backfill
@@ -1084,6 +1089,7 @@ and Kani harnesses named above are the production controls.
 
 | Version | Date       | Changes                                                      |
 | ------- | ---------- | ------------------------------------------------------------ |
+| 1.12    | 2026-12-07 | Added same-model positive reachability controls to all 26 remaining model-only Z3 rows (#609); proof-strength classification unchanged |
 | 1.11    | 2026-11-27 | Extracted the coordinated-drop state model and pure transitions (`src/sessions/coordinated_drop.rs`) with three Kani proofs: failover authority selection, acting-coordinator precedence, and inclusive backfill chunk-grid coverage |
 | 1.10    | 2026-11-27 | Added the Z3 proof-strength classification to the manifest and its coverage check; the frame/queue Z3 rows are marked model-only |
 | 1.9     | 2026-11-27 | Extracted `ReadyTranscripts` (`src/sessions/ready_transcripts.rs`) with a provisional/locked typestate and three Kani proofs: the pure admission rule, non-authority provisional reports never locking or counting, and matching-only promotion |

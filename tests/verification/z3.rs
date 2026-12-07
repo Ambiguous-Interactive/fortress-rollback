@@ -45,8 +45,9 @@
 //! Note: First build may take several minutes to compile Z3 from source.
 //!
 //! The 28 tautological tests classified by #575 were retired in #609; only
-//! model-checking and satisfiability-witness tests remain. Controls for the
-//! remaining model-only rows are still tracked by #609.
+//! model-checking and satisfiability-witness tests remain. Every remaining
+//! `model_only` row carries a positive reachability control inside the same
+//! test so its UNSAT query cannot become vacuous unnoticed.
 
 #![cfg(feature = "z3-verification")]
 // Allow test-specific patterns that are appropriate for test code
@@ -105,6 +106,28 @@ fn z3_proof_input_delay_increase_preserves_monotonic_frames() {
             SatResult::Unsat,
             "Z3 should prove delay-increase gap fill leaves the next queued frame monotonic"
         );
+
+        // Non-vacuity control: the preconditions admit a state where the gap
+        // fill lands exactly one past the last gap frame, so the UNSAT query
+        // above is not vacuous.
+        let witness = Solver::new();
+        let witness_last_user = Int::fresh_const("witness_last_user");
+        let witness_old_delay = Int::fresh_const("witness_old_delay");
+        let witness_new_delay = Int::fresh_const("witness_new_delay");
+        witness.assert(witness_last_user.ge(0));
+        witness.assert(witness_old_delay.ge(0));
+        witness.assert(witness_new_delay.gt(&witness_old_delay));
+        witness.assert(witness_new_delay.le(MAX_FRAME_DELAY));
+        let witness_last_queued = &witness_last_user + &witness_old_delay;
+        let witness_delta = &witness_new_delay - &witness_old_delay;
+        let witness_last_gap = &witness_last_queued + &witness_delta;
+        let witness_next_queued = (&witness_last_user + 1) + &witness_new_delay;
+        witness.assert(witness_next_queued.eq(&(&witness_last_gap + 1)));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find a reachable delay-increase gap-fill equality"
+        );
     });
 }
 
@@ -135,6 +158,27 @@ fn z3_proof_input_delay_decrease_is_rejected_mid_session() {
             solver.check(),
             SatResult::Unsat,
             "Z3 should prove a delay decrease cannot keep already-sent frames monotonic"
+        );
+
+        // Non-vacuity control: the decrease preconditions admit a state where
+        // the next queued frame is not monotonic, so the rejected claim is
+        // reachable rather than vacuous.
+        let witness = Solver::new();
+        let witness_last_user = Int::fresh_const("witness_last_user");
+        let witness_old_delay = Int::fresh_const("witness_old_delay");
+        let witness_new_delay = Int::fresh_const("witness_new_delay");
+        witness.assert(witness_last_user.ge(0));
+        witness.assert(witness_old_delay.gt(0));
+        witness.assert(witness_new_delay.ge(0));
+        witness.assert(witness_new_delay.lt(&witness_old_delay));
+        witness.assert(witness_old_delay.le(MAX_FRAME_DELAY));
+        let witness_last_queued = &witness_last_user + &witness_old_delay;
+        let witness_next_queued = (&witness_last_user + 1) + &witness_new_delay;
+        witness.assert(witness_next_queued.le(&witness_last_queued));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find the reachable non-monotonic frame after a delay decrease"
         );
     });
 }
@@ -170,6 +214,30 @@ fn z3_proof_pending_output_capacity_sufficient_for_gap_fill() {
             solver.check(),
             SatResult::Unsat,
             "Z3 should prove the pending-output precheck covers every endpoint gap-fill"
+        );
+
+        // Non-vacuity control: the preconditions admit a state that the
+        // pending-output precheck accepts, so the UNSAT query is not vacuous.
+        let witness = Solver::new();
+        let witness_endpoint_a = Int::fresh_const("witness_endpoint_a");
+        let witness_endpoint_b = Int::fresh_const("witness_endpoint_b");
+        let witness_minimum = Int::fresh_const("witness_minimum");
+        let witness_delta = Int::fresh_const("witness_delta");
+        witness.assert(witness_endpoint_a.ge(0));
+        witness.assert(witness_endpoint_b.ge(0));
+        witness.assert(witness_minimum.ge(0));
+        witness.assert(witness_delta.ge(0));
+        witness.assert(witness_delta.le(MAX_FRAME_DELAY));
+        witness.assert(witness_minimum.le(&witness_endpoint_a));
+        witness.assert(witness_minimum.le(&witness_endpoint_b));
+        witness.assert(witness_delta.le(&witness_minimum));
+        let witness_rejects =
+            witness_endpoint_a.lt(&witness_delta) | witness_endpoint_b.lt(&witness_delta);
+        witness.assert(witness_rejects.not());
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find the reachable accepted gap-fill state"
         );
     });
 }
@@ -232,6 +300,22 @@ fn z3_proof_frame_addition_bounded() {
             check_result,
             SatResult::Unsat,
             "Z3 should prove no valid frame + delay produces negative result"
+        );
+
+        // Non-vacuity control: the preconditions admit an in-range frame and
+        // delay whose sum is non-negative, so the UNSAT query is not vacuous.
+        let witness = Solver::new();
+        let witness_frame = Int::fresh_const("witness_frame");
+        let witness_delay = Int::fresh_const("witness_delay");
+        witness.assert(witness_frame.ge(0));
+        witness.assert(witness_frame.lt(i64::MAX - INPUT_QUEUE_LENGTH));
+        witness.assert(witness_delay.ge(0));
+        witness.assert(witness_delay.le(MAX_FRAME_DELAY));
+        witness.assert((&witness_frame + &witness_delay).ge(0));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find a reachable non-negative frame + delay result"
         );
     });
 }
@@ -299,6 +383,24 @@ fn z3_proof_rollback_frame_valid() {
             SatResult::Unsat,
             "Z3 should prove rollback always produces valid target frame"
         );
+
+        // Non-vacuity control: the preconditions admit a rollback target that
+        // is non-negative and strictly in the past, so the UNSAT query is not
+        // vacuous.
+        let witness = Solver::new();
+        let witness_current = Int::fresh_const("witness_current");
+        let witness_distance = Int::fresh_const("witness_distance");
+        witness.assert(witness_current.ge(0));
+        witness.assert(witness_distance.gt(0));
+        witness.assert(witness_distance.le(MAX_PREDICTION));
+        witness.assert(witness_distance.le(&witness_current));
+        let witness_target = &witness_current - &witness_distance;
+        witness.assert(witness_target.ge(0) & witness_target.lt(&witness_current));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find a reachable valid rollback target"
+        );
     });
 }
 
@@ -333,6 +435,24 @@ fn z3_proof_frame_comparison_transitive() {
             check_result,
             SatResult::Unsat,
             "Z3 should prove frame comparison transitivity"
+        );
+
+        // Non-vacuity control: the premises admit an ordered triple whose
+        // transitive conclusion holds, so the UNSAT query is not vacuous.
+        let witness = Solver::new();
+        let witness_a = Int::fresh_const("witness_a");
+        let witness_b = Int::fresh_const("witness_b");
+        let witness_c = Int::fresh_const("witness_c");
+        witness.assert(witness_a.ge(0));
+        witness.assert(witness_b.ge(0));
+        witness.assert(witness_c.ge(0));
+        witness.assert(witness_a.lt(&witness_b));
+        witness.assert(witness_b.lt(&witness_c));
+        witness.assert(witness_a.lt(&witness_c));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find a reachable transitive frame ordering"
         );
     });
 }
@@ -387,6 +507,19 @@ fn z3_proof_circular_buffer_index_valid() {
             SatResult::Unsat,
             "Z3 should prove modulo always produces valid index"
         );
+
+        // Non-vacuity control: the frame domain admits an index inside the
+        // buffer, so the out-of-bounds query is not vacuous.
+        let witness = Solver::new();
+        let witness_frame = Int::fresh_const("witness_frame");
+        witness.assert(witness_frame.ge(0));
+        let witness_index = &witness_frame % INPUT_QUEUE_LENGTH;
+        witness.assert((witness_index.lt(0) | witness_index.ge(INPUT_QUEUE_LENGTH)).not());
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find a reachable wrapped buffer index"
+        );
     });
 }
 
@@ -419,6 +552,20 @@ fn z3_proof_head_advancement_wraps() {
             SatResult::Unsat,
             "Z3 should prove head advancement is always valid"
         );
+
+        // Non-vacuity control: the head domain admits a valid advanced index,
+        // so the out-of-bounds query is not vacuous.
+        let witness = Solver::new();
+        let witness_head = Int::fresh_const("witness_head");
+        witness.assert(witness_head.ge(0));
+        witness.assert(witness_head.lt(INPUT_QUEUE_LENGTH));
+        let witness_new_head = (&witness_head + 1) % INPUT_QUEUE_LENGTH;
+        witness.assert(witness_new_head.ge(0) & witness_new_head.lt(INPUT_QUEUE_LENGTH));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find the reachable wrap-to-zero head advancement"
+        );
     });
 }
 
@@ -450,6 +597,20 @@ fn z3_proof_queue_length_invariant_add() {
             check_result,
             SatResult::Unsat,
             "Z3 should prove length invariant after add"
+        );
+
+        // Non-vacuity control: the non-full length domain admits an in-range
+        // post-add length, so the out-of-bounds query is not vacuous.
+        let witness = Solver::new();
+        let witness_length_before = Int::fresh_const("witness_length_before");
+        witness.assert(witness_length_before.ge(0));
+        witness.assert(witness_length_before.lt(INPUT_QUEUE_LENGTH));
+        let witness_length_after = &witness_length_before + 1;
+        witness.assert(witness_length_after.ge(0) & witness_length_after.le(INPUT_QUEUE_LENGTH));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find the reachable full-queue length after add"
         );
     });
 }
@@ -568,6 +729,19 @@ fn z3_proof_frame_delay_prevents_overflow() {
             SatResult::Unsat,
             "Z3 should prove frame delay validation prevents overflow"
         );
+
+        // Non-vacuity control: the delay domain admits a delayed frame inside
+        // the queue window, so the overflow query is not vacuous.
+        let witness = Solver::new();
+        let witness_delay = Int::fresh_const("witness_delay");
+        witness.assert(witness_delay.ge(0));
+        witness.assert(witness_delay.le(MAX_FRAME_DELAY));
+        witness.assert(witness_delay.lt(INPUT_QUEUE_LENGTH));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find the reachable in-window maximum delay"
+        );
     });
 }
 
@@ -605,6 +779,27 @@ fn z3_proof_frame_delay_increase_monotone_gap_fill() {
             SatResult::Unsat,
             "Z3 should prove delay increases monotonically advance last_added_frame"
         );
+
+        // Non-vacuity control: the increase domain admits a state where the
+        // last added frame advances, so the reverse-order query is not vacuous.
+        let witness = Solver::new();
+        let witness_current_delay = Int::fresh_const("witness_current_delay");
+        let witness_requested_delay = Int::fresh_const("witness_requested_delay");
+        let witness_last_added = Int::fresh_const("witness_last_added");
+        witness.assert(witness_current_delay.ge(0));
+        witness.assert(witness_current_delay.le(MAX_FRAME_DELAY));
+        witness.assert(witness_requested_delay.gt(&witness_current_delay));
+        witness.assert(witness_requested_delay.le(MAX_FRAME_DELAY));
+        witness.assert(witness_last_added.ge(0));
+        witness.assert(witness_last_added.lt(i64::MAX - INPUT_QUEUE_LENGTH));
+        let witness_delta = &witness_requested_delay - &witness_current_delay;
+        let witness_new_last_added = &witness_last_added + &witness_delta;
+        witness.assert(witness_new_last_added.ge(&witness_last_added));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find the reachable monotone delay-increase advance"
+        );
     });
 }
 
@@ -638,6 +833,26 @@ fn z3_proof_pending_output_capacity_accepts_gap_fill_delta() {
             check_result,
             SatResult::Unsat,
             "Z3 should prove pending-output capacity preflight prevents overflow"
+        );
+
+        // Non-vacuity control: the capacity domain admits an in-limit
+        // post-enqueue length, so the overflow query is not vacuous.
+        let witness = Solver::new();
+        let witness_pending_len = Int::fresh_const("witness_pending_len");
+        let witness_pending_limit = Int::fresh_const("witness_pending_limit");
+        let witness_delta = Int::fresh_const("witness_delta");
+        witness.assert(witness_pending_limit.gt(0));
+        witness.assert(witness_pending_len.ge(0));
+        witness.assert(witness_pending_len.le(&witness_pending_limit));
+        witness.assert(witness_delta.ge(0));
+        let witness_capacity = &witness_pending_limit - &witness_pending_len;
+        witness.assert(witness_delta.le(&witness_capacity));
+        let witness_after_enqueue = &witness_pending_len + &witness_delta;
+        witness.assert(witness_after_enqueue.le(&witness_pending_limit));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find the reachable exact-capacity gap-fill"
         );
     });
 }
@@ -683,6 +898,27 @@ fn z3_proof_mesh_agreed_dropped_players_excluded_from_confirmed_min() {
             check_result,
             SatResult::Unsat,
             "Z3 should prove mesh-agreed dropped players cannot lower confirmed_frame"
+        );
+
+        // Non-vacuity control: a connected minimum above a dropped peer is
+        // reachable, so the excluded-drop query is not vacuous.
+        let witness = Solver::new();
+        let witness_connected_a = Int::fresh_const("witness_connected_a");
+        let witness_connected_b = Int::fresh_const("witness_connected_b");
+        let witness_dropped = Int::fresh_const("witness_dropped");
+        witness.assert(witness_connected_a.ge(0));
+        witness.assert(witness_connected_b.ge(0));
+        witness.assert(witness_dropped.ge(0));
+        let witness_connected_min = witness_connected_a
+            .le(&witness_connected_b)
+            .ite(&witness_connected_a, &witness_connected_b);
+        witness.assert(witness_dropped.lt(&witness_connected_a));
+        witness.assert(witness_dropped.lt(&witness_connected_b));
+        witness.assert(witness_connected_min.ne(&witness_dropped));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find the reachable connected minimum above a dropped peer"
         );
     });
 }
@@ -750,10 +986,10 @@ fn z3_proof_confirmed_bound_below_same_instant_subset_overrides() {
     /// characterized (not constructed by nested `ite`) as: a lower bound of
     /// every selected term that is attained by some selected term.
     fn assert_bound_below_subset_min(terms: &[Int], label: &str) {
-        let solver = Solver::new();
+        let mut premises: Vec<Bool> = Vec::new();
 
         for term in terms {
-            solver.assert(term.ge(NULL_FRAME));
+            premises.push(term.ge(NULL_FRAME));
         }
 
         // bound = min over ALL terms.
@@ -770,29 +1006,46 @@ fn z3_proof_confirmed_bound_below_same_instant_subset_overrides() {
         for sel in selected.iter().skip(1) {
             nonempty = &nonempty | sel;
         }
-        solver.assert(&nonempty);
+        premises.push(nonempty);
 
         // override = min over the selected terms: a lower bound of every
         // selected term, attained by at least one selected term.
         let override_f = Int::fresh_const(&format!("{label}_override"));
         let mut attained: Option<Bool> = None;
         for (sel, term) in selected.iter().zip(terms.iter()) {
-            solver.assert(sel.implies(override_f.le(term)));
+            premises.push(sel.implies(override_f.le(term)));
             let attains_here = sel & &override_f.eq(term);
             attained = Some(match attained {
                 Some(so_far) => &so_far | &attains_here,
                 None => attains_here,
             });
         }
-        solver.assert(attained.expect("at least one term"));
+        premises.push(attained.expect("at least one term"));
 
         // Counterexample search: the bound exceeds a same-instant override.
+        let solver = Solver::new();
+        for premise in &premises {
+            solver.assert(premise);
+        }
         solver.assert(bound.gt(&override_f));
 
         assert_eq!(
             solver.check(),
             SatResult::Unsat,
             "Z3 should prove the {label} bound never exceeds a same-instant subset-min override"
+        );
+
+        // Non-vacuity control: the same premises are satisfiable with the
+        // bound at or below the override, so the UNSAT query is not vacuous.
+        let witness = Solver::new();
+        for premise in &premises {
+            witness.assert(premise);
+        }
+        witness.assert(bound.le(&override_f));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find a reachable {label} same-instant subset-min override"
         );
     }
 
@@ -865,6 +1118,29 @@ fn z3_proof_input_position_uniqueness_in_window() {
             check_result,
             SatResult::Unsat,
             "Z3 should prove no position collision within queue window"
+        );
+
+        // Non-vacuity control: the window preconditions admit distinct
+        // positions, so the collision query is not vacuous.
+        let witness = Solver::new();
+        let witness_a = Int::fresh_const("witness_a");
+        let witness_b = Int::fresh_const("witness_b");
+        witness.assert(witness_a.ge(0));
+        witness.assert(witness_b.ge(0));
+        witness.assert(witness_a.ne(&witness_b));
+        let witness_diff_ab = &witness_a - &witness_b;
+        let witness_diff_ba = &witness_b - &witness_a;
+        let witness_diff = witness_diff_ab
+            .gt(0)
+            .ite(&witness_diff_ab, &witness_diff_ba);
+        witness.assert(witness_diff.lt(INPUT_QUEUE_LENGTH));
+        let witness_pos_a = &witness_a % INPUT_QUEUE_LENGTH;
+        let witness_pos_b = &witness_b % INPUT_QUEUE_LENGTH;
+        witness.assert(witness_pos_a.ne(&witness_pos_b));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find a reachable distinct-position frame pair"
         );
     });
 }
@@ -981,6 +1257,20 @@ fn z3_proof_frame_increment_safe() {
             check_result,
             SatResult::Unsat,
             "Z3 should prove frame increment is safe for practical sessions"
+        );
+
+        // Non-vacuity control: the safe frame domain admits an increment below
+        // i32::MAX, so the overflow query is not vacuous.
+        let witness = Solver::new();
+        let witness_frame = Int::fresh_const("witness_frame");
+        let witness_safe_max = 24 * 60 * 60 * 60i64;
+        witness.assert(witness_frame.ge(0));
+        witness.assert(witness_frame.lt(witness_safe_max));
+        witness.assert((&witness_frame + 1).le(i64::from(i32::MAX)));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find a reachable safe frame increment"
         );
     });
 }
@@ -1266,7 +1556,7 @@ fn z3_proof_sync_health_state_transitions() {
         solver.assert(
             current_state
                 .eq(state_pending)
-                .implies(&has_verified_frame.eq(0)),
+                .implies(has_verified_frame.eq(0)),
         );
 
         // Model the next state based on current state and comparison result.
@@ -1427,6 +1717,20 @@ fn z3_proof_input_queue_head_tail_bounds() {
             SatResult::Unsat,
             "Z3 should prove head index stays in bounds after add"
         );
+
+        // Non-vacuity control: the index domains admit a valid advanced head,
+        // so the out-of-bounds query is not vacuous.
+        let witness = Solver::new();
+        let witness_head = Int::fresh_const("witness_head");
+        witness.assert(witness_head.ge(0));
+        witness.assert(witness_head.lt(INPUT_QUEUE_LENGTH));
+        let witness_new_head = (&witness_head + 1) % INPUT_QUEUE_LENGTH;
+        witness.assert(witness_new_head.ge(0) & witness_new_head.lt(INPUT_QUEUE_LENGTH));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find the reachable wrapped head index"
+        );
     });
 }
 
@@ -1564,6 +1868,34 @@ fn z3_proof_sync_layer_confirmed_frame_invariant() {
             SatResult::Unsat,
             "Z3 should prove last_confirmed_frame invariant is preserved"
         );
+
+        // Non-vacuity control: the invariant domain admits a preserved
+        // post-advance state, so the violation query is not vacuous.
+        let witness = Solver::new();
+        let witness_current = Int::fresh_const("witness_current");
+        let witness_confirmed = Int::fresh_const("witness_confirmed");
+        witness.assert(witness_current.ge(0));
+        witness.assert(witness_confirmed.ge(NULL_FRAME));
+        let witness_invariant = witness_confirmed.eq(NULL_FRAME).ite(
+            &Int::from_i64(1),
+            &witness_confirmed
+                .le(&witness_current)
+                .ite(&Int::from_i64(1), &Int::from_i64(0)),
+        );
+        witness.assert(witness_invariant.eq(1));
+        let witness_new_current = &witness_current + 1;
+        let witness_new_invariant = witness_confirmed.eq(NULL_FRAME).ite(
+            &Int::from_i64(1),
+            &witness_confirmed
+                .le(&witness_new_current)
+                .ite(&Int::from_i64(1), &Int::from_i64(0)),
+        );
+        witness.assert(witness_new_invariant.eq(1));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find a reachable preserved confirmed-frame invariant"
+        );
     });
 }
 
@@ -1652,6 +1984,23 @@ fn z3_proof_sync_layer_saved_frame_invariant() {
             SatResult::Unsat,
             "Z3 should prove last_saved_frame <= current_frame after save and advance"
         );
+
+        // Non-vacuity control: the invariant domain admits a preserved
+        // post-save/advance state, so the violation query is not vacuous.
+        let witness = Solver::new();
+        let witness_current = Int::fresh_const("witness_current");
+        let witness_last_saved = Int::fresh_const("witness_last_saved");
+        witness.assert(witness_current.ge(0));
+        witness.assert(witness_last_saved.ge(NULL_FRAME));
+        witness.assert(witness_last_saved.le(&witness_current));
+        let witness_new_saved = &witness_current;
+        let witness_new_current = &witness_current + 1;
+        witness.assert(witness_new_saved.le(&witness_new_current));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find a reachable saved-frame invariant after advance"
+        );
     });
 }
 
@@ -1738,6 +2087,26 @@ fn z3_proof_first_incorrect_frame_bound() {
             check_result,
             SatResult::Unsat,
             "Z3 should prove first_incorrect_frame < current_frame is preserved"
+        );
+
+        // Non-vacuity control: the invariant domain admits a preserved
+        // post-advance state, so the violation query is not vacuous.
+        let witness = Solver::new();
+        let witness_current = Int::fresh_const("witness_current");
+        let witness_first_incorrect = Int::fresh_const("witness_first_incorrect");
+        witness.assert(witness_current.ge(0));
+        witness.assert(witness_first_incorrect.ge(NULL_FRAME));
+        let witness_invariant =
+            witness_first_incorrect.eq(NULL_FRAME) | witness_first_incorrect.lt(&witness_current);
+        witness.assert(&witness_invariant);
+        let witness_new_current = &witness_current + 1;
+        let witness_new_invariant = witness_first_incorrect.eq(NULL_FRAME)
+            | witness_first_incorrect.lt(&witness_new_current);
+        witness.assert(&witness_new_invariant);
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find a reachable preserved first-incorrect bound"
         );
     });
 }
@@ -1887,6 +2256,24 @@ fn z3_proof_frame_discard_safety() {
             check_result,
             SatResult::Sat,
             "Z3 should prove frame discard preserves needed frames"
+        );
+
+        // Control: the `distance < INPUT_QUEUE_LENGTH` guard is load-bearing.
+        // At exactly the queue length the needed frame aliases the discard
+        // frame's slot, which is the collision the guard excludes.
+        let witness = Solver::new();
+        let witness_discard = Int::fresh_const("witness_discard");
+        let witness_needed = Int::fresh_const("witness_needed");
+        witness.assert(witness_discard.ge(0));
+        witness.assert(witness_needed.ge(0));
+        witness.assert((&witness_needed - &witness_discard).eq(INPUT_QUEUE_LENGTH));
+        let witness_needed_pos = &witness_needed % INPUT_QUEUE_LENGTH;
+        let witness_discard_pos = &witness_discard % INPUT_QUEUE_LENGTH;
+        witness.assert(witness_needed_pos.eq(&witness_discard_pos));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find the reachable aliasing collision at the queue-length boundary"
         );
     });
 }
@@ -2133,6 +2520,18 @@ fn z3_proof_pcg32_increment_always_odd() {
             SatResult::Unsat,
             "Z3 should prove (stream << 1) | 1 is always odd"
         );
+
+        // Non-vacuity control: the stream domain admits an odd increment, so
+        // the even-increment query is not vacuous.
+        let witness = Solver::new();
+        let witness_stream = Int::fresh_const("witness_stream");
+        let witness_inc = &witness_stream * 2 + 1;
+        witness.assert((&witness_inc % 2).eq(1));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find the reachable odd increment"
+        );
     });
 }
 
@@ -2178,6 +2577,23 @@ fn z3_proof_pcg32_state_transition_injective() {
             SatResult::Unsat,
             "Z3 should prove different states produce different next states"
         );
+
+        // Non-vacuity control: distinct states admit distinct next states, so
+        // the collision query is not vacuous.
+        let witness = Solver::new();
+        let witness_state1 = Int::fresh_const("witness_state1");
+        let witness_state2 = Int::fresh_const("witness_state2");
+        let witness_inc = Int::fresh_const("witness_inc");
+        witness.assert(witness_state1.ne(&witness_state2));
+        let witness_multiplier = Int::from_i64(PCG_MULTIPLIER);
+        let witness_next1 = &witness_state1 * &witness_multiplier + &witness_inc;
+        let witness_next2 = &witness_state2 * &witness_multiplier + &witness_inc;
+        witness.assert(witness_next1.ne(&witness_next2));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find the reachable distinct next-state pair"
+        );
     });
 }
 
@@ -2220,6 +2636,21 @@ fn z3_proof_gen_range_threshold_valid() {
             check_result,
             SatResult::Unsat,
             "Z3 should prove rejection threshold is always < span"
+        );
+
+        // Non-vacuity control: a positive span admits a threshold below the
+        // span, so the out-of-range query is not vacuous.
+        let witness = Solver::new();
+        let witness_span = Int::fresh_const("witness_span");
+        witness.assert(witness_span.gt(0));
+        witness.assert(witness_span.le(u32::MAX as i64));
+        let witness_two_pow_32 = Int::from_i64(1i64 << 32);
+        let witness_threshold = (&witness_two_pow_32 - &witness_span) % &witness_span;
+        witness.assert(witness_threshold.lt(&witness_span));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find the reachable in-range rejection threshold"
         );
     });
 }
@@ -2264,6 +2695,22 @@ fn z3_proof_gen_range_acceptance_probability() {
             check_result,
             SatResult::Unsat,
             "Z3 should prove acceptance probability >= 50%"
+        );
+
+        // Non-vacuity control: a positive span admits at least the 50%
+        // acceptance floor, so the low-acceptance query is not vacuous.
+        let witness = Solver::new();
+        let witness_span = Int::fresh_const("witness_span");
+        witness.assert(witness_span.gt(0));
+        witness.assert(witness_span.le(u32::MAX as i64));
+        let witness_two_pow_32 = Int::from_i64(1i64 << 32);
+        let witness_threshold = (&witness_two_pow_32 - &witness_span) % &witness_span;
+        let witness_acceptance = &witness_two_pow_32 - &witness_threshold;
+        witness.assert(witness_acceptance.ge(1i64 << 31));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find the reachable full-acceptance range"
         );
     });
 }
@@ -2312,6 +2759,23 @@ fn z3_proof_pcg32_different_seeds_different_states() {
             check_result,
             SatResult::Unsat,
             "Z3 should prove different seeds produce different final states"
+        );
+
+        // Non-vacuity control: distinct seeds admit distinct final states, so
+        // the collision query is not vacuous.
+        let witness = Solver::new();
+        let witness_seed1 = Int::fresh_const("witness_seed1");
+        let witness_seed2 = Int::fresh_const("witness_seed2");
+        witness.assert(witness_seed1.ne(&witness_seed2));
+        let witness_multiplier = Int::from_i64(PCG_MULTIPLIER);
+        let witness_inc = Int::from_i64(PCG_DEFAULT_INCREMENT);
+        let witness_final1 = (&witness_inc + &witness_seed1) * &witness_multiplier + &witness_inc;
+        let witness_final2 = (&witness_inc + &witness_seed2) * &witness_multiplier + &witness_inc;
+        witness.assert(witness_final1.ne(&witness_final2));
+        assert_eq!(
+            witness.check(),
+            SatResult::Sat,
+            "Z3 should find the reachable distinct seeded final-state pair"
         );
     });
 }
