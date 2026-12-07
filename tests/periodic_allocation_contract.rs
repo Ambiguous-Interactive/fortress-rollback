@@ -459,6 +459,46 @@ fn measure_one_keepalive_exchange(
     )
 }
 
+/// Returns how many messages `session` has sent to `peer`.
+fn messages_sent(session: &P2PSession<AllocationConfig>, peer: PlayerHandle) -> u64 {
+    session
+        .peer_metrics(peer)
+        .expect("read the sending session's peer metrics")
+        .messages_sent_by_kind
+        .total()
+}
+
+/// Returns how many `MessageKind::KeepAlive` messages `session` has sent to
+/// `peer`.
+fn keepalives_sent(session: &P2PSession<AllocationConfig>, peer: PlayerHandle) -> u64 {
+    session
+        .peer_metrics(peer)
+        .expect("read the sending session's peer metrics")
+        .messages_sent_by_kind
+        .get(MessageKind::KeepAlive)
+}
+
+/// Measures one periodic send on the session that emits the keepalive.
+///
+/// The sender poll is the measured region; the peer is not polled at all, so
+/// the region can only contain the local encoding, queueing, and socket send.
+/// The `MessageKind::KeepAlive` send delta is the non-vacuity witness, and the
+/// total send delta must match it so an unrelated periodic message cannot
+/// satisfy the assertion.
+fn measure_one_keepalive_send(
+    session: &mut P2PSession<AllocationConfig>,
+    peer: PlayerHandle,
+    clock: &AdvancedClock,
+) -> (Stats, u64, u64) {
+    let keepalives_before = keepalives_sent(session, peer);
+    let messages_before = messages_sent(session, peer);
+    clock.advance(Duration::from_millis(500));
+    let ((), stats) = measure(|| session.poll_remote_clients());
+    let keepalives_delta = keepalives_sent(session, peer).saturating_sub(keepalives_before);
+    let messages_delta = messages_sent(session, peer).saturating_sub(messages_before);
+    (stats, keepalives_delta, messages_delta)
+}
+
 #[test]
 fn periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate() {
     // #666 froze the protocol clock in the per-frame fixtures so wall-clock
@@ -693,4 +733,78 @@ fn periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate()
 
     assert_injected_clock_read("keepalive sender", keepalive_clock_b.reads());
     assert_injected_clock_read("keepalive receiver", keepalive_clock_a.reads());
+
+    // Sender-side keepalive phase (#865). The receiver phases above measure
+    // only delivery, so a regression that allocates while encoding or queueing
+    // a periodic send would reach production without an allocation signal. A
+    // fresh pair keeps the receiver phases' queued traffic out of this region.
+    let (
+        _sender_a,
+        mut sender_b,
+        _sender_sends_a,
+        _sender_sends_b,
+        _sender_clock_a,
+        sender_clock_b,
+    ) = keepalive_session_pair();
+
+    // Discard one send for the same #527 first-use scratch shape as the
+    // receiver phases.
+    let sender_peer = PlayerHandle::new(0);
+    let (warm_up, warm_up_keepalives, warm_up_messages) =
+        measure_one_keepalive_send(&mut sender_b, sender_peer, &sender_clock_b);
+    assert!(
+        warm_up_keepalives > 0,
+        "the sender-side warm-up emitted no MessageKind::KeepAlive, so the \
+         phase never crossed the keepalive interval: {warm_up:?}"
+    );
+    assert_eq!(
+        warm_up_messages, warm_up_keepalives,
+        "the sender-side warm-up emitted non-keepalive traffic, so the measured \
+         region would not be keepalive-only: {warm_up:?}"
+    );
+
+    let mut measured_sends = Vec::new();
+    for cycle in 0..2 {
+        let (stats, keepalives, messages) =
+            measure_one_keepalive_send(&mut sender_b, sender_peer, &sender_clock_b);
+        assert!(
+            keepalives > 0,
+            "cycle {cycle} emitted no MessageKind::KeepAlive, so the measured \
+             region was vacuous: {stats:?}"
+        );
+        assert_eq!(
+            messages, keepalives,
+            "cycle {cycle} emitted non-keepalive traffic, so the measured region \
+             was not keepalive-only: {stats:?}"
+        );
+        measured_sends.push((cycle, stats));
+    }
+
+    let (_, first_send) = measured_sends[0];
+    for (cycle, stats) in &measured_sends {
+        assert!(
+            stats.allocations <= first_send.allocations,
+            "sender keepalive cycle {cycle} allocated more operations than the \
+             first measured send ({stats:?} vs {first_send:?}), which means \
+             per-send scratch accumulates"
+        );
+        assert!(
+            allocated_and_grown_bytes(*stats) <= allocated_and_grown_bytes(first_send),
+            "sender keepalive cycle {cycle} allocated more bytes than the first \
+             measured send ({stats:?} vs {first_send:?}), which means per-send \
+             scratch accumulates"
+        );
+    }
+
+    // After the first-use warm-up the measured sender poll is allocation-free
+    // on the current tree: the encoded keepalive is queued inline and the test
+    // socket's preallocated channel send does not allocate. Keep the bound
+    // exact so one per-send scratch allocation fails the phase.
+    for (cycle, stats) in &measured_sends {
+        assert_allocation_ceiling(&format!("cycle {cycle} keepalive send"), *stats, 0, 0);
+    }
+
+    // The sender's clock is the only advanced clock, so it is the only session
+    // due to emit. The peer stays unpolled, which keeps the region send-only.
+    assert_injected_clock_read("sender-side keepalive emitter", sender_clock_b.reads());
 }
