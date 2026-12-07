@@ -193,36 +193,6 @@ approver = "wallstop"
 expires = "2026-12-31"
 
 [[waiver]]
-component = "provisional-ready"
-reason = "behavior-preserving module split of the coordinated-drop commit/backfill block into p2p_session/coordinated_drop_transfer.rs (#830); moved text and mapped tests are unchanged"
-approver = "wallstop"
-expires = "2026-12-21"
-
-[[waiver]]
-component = "terminal-epoch"
-reason = "behavior-preserving module split of the coordinated-drop commit/backfill block into p2p_session/coordinated_drop_transfer.rs (#830); moved text and mapped tests are unchanged"
-approver = "wallstop"
-expires = "2026-12-21"
-
-[[waiver]]
-component = "coordinated-barrier"
-reason = "behavior-preserving module split of the coordinated-drop commit/backfill block into p2p_session/coordinated_drop_transfer.rs (#830); moved text and mapped tests are unchanged"
-approver = "wallstop"
-expires = "2026-12-21"
-
-[[waiver]]
-component = "coordinator-failover"
-reason = "behavior-preserving module split of the coordinated-drop commit/backfill block into p2p_session/coordinated_drop_transfer.rs (#830); moved text and mapped tests are unchanged"
-approver = "wallstop"
-expires = "2026-12-21"
-
-[[waiver]]
-component = "participant-split-view"
-reason = "behavior-preserving module split of the coordinated-drop commit/backfill block into p2p_session/coordinated_drop_transfer.rs (#830); moved text and mapped tests are unchanged"
-approver = "wallstop"
-expires = "2026-12-21"
-
-[[waiver]]
 component = "spectator-reactivation"
 reason = "behavior-preserving module split of reactivation_provenance and consume_drop_witnesses into p2p_spectator_session/convergence.rs (#830); moved text and mapped tests are unchanged"
 approver = "wallstop"
