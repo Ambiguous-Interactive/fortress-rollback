@@ -62,7 +62,7 @@ runtime refinement link:
 | `coordinator-failover` | modeled | `CoordinatorFailover.tla`, `CoordinatorFailoverCompeting.tla`; 2 Kani; 5 Rust tests | `src/sessions/coordinated_drop.rs`, `src/sessions/p2p_session/coordinated_drop.rs`, `src/sessions/p2p_session.rs` | none |
 | `participant-split-view` | modeled | `CoordinatorSplitView.tla`; 3 Rust tests | `src/sessions/p2p_session/coordinated_drop.rs`, `src/sessions/p2p_session.rs` | none |
 | `double-failure-relay` | modeled | `DoubleFailureRelay.tla`; 3 Rust tests | `src/sessions/p2p_session.rs`, `src/sessions/p2p_session/lifecycle.rs`, `src/network/protocol/mod.rs`, `src/network/messages.rs` | relay-topology (2027-06-01) |
-| `spectator-reactivation` | modeled | `SpectatorFailover.tla`, `SpectatorReactivationEpoch.tla`; 2 Rust tests | `src/sessions/p2p_spectator_session.rs` | cross-cycle-high-water (2027-06-01) |
+| `spectator-reactivation` | modeled | `SpectatorFailover.tla`, `SpectatorReactivationEpoch.tla`; 2 Rust tests | `src/sessions/p2p_spectator_session.rs`, `src/sessions/p2p_spectator_session/convergence.rs` | cross-cycle-high-water (2027-06-01) |
 <!-- END GENERATED: verification-alignment -->
 
 The manifest-backed table above is generated from
