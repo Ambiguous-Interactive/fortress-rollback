@@ -8,6 +8,24 @@
 
 use super::*;
 
+/// First journal index a bounded relay poll sends from.
+///
+/// The persisted cursor can outlive a shorter journal because inventory,
+/// `Ready`, and backfill entries are rebuilt every poll and can be evicted in
+/// between. Clamping the cursor into the current journal keeps the slice start
+/// a valid index and states the `journal_cursor < journal_len` invariant
+/// directly; re-normalizing a stale cursor with `%` made an out-of-range cursor
+/// indistinguishable from a valid one and left an equivalent mutation survivor
+/// (#815).
+#[must_use]
+pub(super) fn coordinated_drop_relay_start(journal_cursor: usize, journal_len: usize) -> usize {
+    if journal_cursor < journal_len {
+        journal_cursor
+    } else {
+        journal_len.saturating_sub(1)
+    }
+}
+
 impl<T: Config> P2PSession<T> {
     pub(super) fn coordinated_drop_now(&self) -> web_time::Instant {
         self.protocol_config
@@ -3789,7 +3807,7 @@ impl<T: Config> P2PSession<T> {
                 let relay_count = relay_journal.len();
                 if relay_count > 0 {
                     let budget = relay_budget.min(relay_count);
-                    let start = relay_start % relay_count;
+                    let start = coordinated_drop_relay_start(relay_start, relay_count);
                     for offset in 0..budget {
                         let index = (start + offset) % relay_count;
                         if let Some(message) = relay_journal.get(index).cloned() {
