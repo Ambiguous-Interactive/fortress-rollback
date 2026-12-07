@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796674059309,
+  "lastUpdate": 1796687812806,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "a3c0f20d56337c2bc7b3e105acf1cfdd17d5d5a1",
-          "message": "fix(verification): index tests from Cargo crate roots and declarations (#759)\n\n## Description\n\nThe verification manifest uses exact libtest/nextest IDs, but\n`test_index` still\nderived `src/` module names from the file layout. A `#[path]`-renamed\nmodule was\nindexed under its file stem, a `#[cfg(not(test))]` module was indexed\neven\nthough rustc never compiles it, workspace-member tests under `tests/`\nwere\nskipped, and name-literal test macros produced names the index could not\nsee.\n\nThis change walks every Cargo package from its own crate roots (library,\nbinaries, and integration tests), following `mod` declarations,\n`#[path]`, and\n`cfg` gating. The root package and every `[workspace] members` package\nare\nincluded. Name-literal config and nightly-shard macros become explicit\n`#[test]` wrappers, so the index and compiler see the same names;\n`proptest!`\nremains the documented exception.\n\nGoal: make the model-impact exact-name contract accept the test names\nnextest\nactually reports and reject names no compiled module defines.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n`python3 scripts/verification/model-impact.py affected --base\norigin/main` reports\n`No mapped verification impact`.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**:\n  - No `unwrap()` in production code\n  - No `expect()` in production code\n  - No `panic!()` or `todo!()`\n  - All fallible operations return `Result`\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`scripts/tests/test_model_impact.py::test_src_path_attribute_uses_the_declared_module_name`\n-\n`scripts/tests/test_model_impact.py::test_src_cfg_disabled_module_is_not_indexed`\n-\n`scripts/tests/test_model_impact.py::test_workspace_member_crate_tests_are_indexed`\n-\n`scripts/tests/test_model_impact.py::test_explicit_wrapper_for_a_name_literal_macro_is_indexed`\n-\n`scripts/tests/test_model_impact.py::test_explicit_test_target_outside_tests_is_indexed`\n-\n`scripts/tests/test_model_impact.py::test_autotests_false_skips_conventional_targets_but_keeps_declared`\n-\n`scripts/tests/test_model_impact.py::test_custom_lib_path_is_indexed_as_a_crate_root`\n-\n`scripts/tests/test_model_impact.py::test_autobins_false_keeps_declared_binary_tests_only`\n- `tests/config.rs`: replaced the `pastey` name-literal macros with\nexplicit\n`#[test]` wrappers for the same `new_equals_default` and `copy_clone`\ncases.\n- `tests/simulation/fleet.rs`: replaced the nightly-shard name-literal\nmacro\n  with eight explicit ignored `#[test]` wrappers.\n\n**RED witness:**\n\nA frozen `HEAD` worktree with only the new test file copied in fails the\nnew\nresolution fixtures for the intended reasons:\n\n```text\n$ git worktree add --detach /tmp/opencode/red-model-impact HEAD\n$ cp scripts/tests/test_model_impact.py /tmp/opencode/red-model-impact/scripts/tests/test_model_impact.py\n$ cd /tmp/opencode/red-model-impact && python3 -m pytest scripts/tests/test_model_impact.py -q \\\n    -k 'src_path_attribute or src_cfg_disabled or workspace_member_crate'\nE   assert None == (.../src/wire_golden_v1.rs)  # declared name missing\nE   assert 'hidden::hidden_test' not in {...}    # cfg(not(test)) indexed\nE   assert None == (.../tests/member/src/main.rs)  # member test missing\n3 failed, 148 deselected\n\n$ git worktree add --detach /tmp/opencode/red-model-impact-targets 093f5490\n$ cp scripts/tests/test_model_impact.py /tmp/opencode/red-model-impact-targets/scripts/tests/test_model_impact.py\n$ cd /tmp/opencode/red-model-impact-targets && python3 -m pytest scripts/tests/test_model_impact.py -q \\\n    -k 'explicit_test_target_outside or autotests_false or custom_lib_path or autobins_false'\n4 failed, 152 deselected\n```\n\n**Green evidence:**\n\n```text\n$ python3 -m pytest scripts/tests/test_model_impact.py -q\n163 passed\n\n$ python3 scripts/verification/model-impact.py check\nmodel-impact check: OK (11 components, 41 symbols, 87 artifacts)\n\n# Cargo behavior checked directly: tests/helper/main.rs is an automatic test\n# target (cargo metadata reports kind=test), so it stays in the target patterns.\n# Explicit [lib]/[[bin]]/[[test]] paths and autobins/autotests opt-outs are\n# covered by the new fixtures above.\n\n# Nextest reports 3867 test IDs across the targeted suites.\n# 145 are missing from test_index, all `proptest!`-generated (#736 exception);\n# every golden #[path], member-crate, config, and nightly-shard name resolves.\n# Indexed-but-not-reported feature-gated names are tracked separately in #761.\n\n$ cargo nextest run --test config\n140 tests run: 140 passed, 0 skipped\n\n$ cargo nextest list --test simulation --run-ignored ignored-only \\\n    -E 'test(nightly_seed_shard_)'\n# lists all eight simulation::fleet::nightly_seed_shard_{0..7}_holds_invariants\n\n# Differential test-ID sets, main before vs branch after:\n# config: 140 == 140, including all 7 new_equals_default/copy_clone IDs\n# nightly shards: 8 == 8, identical names\n\n$ cargo fmt --all -- --check\nexit 0\n$ cargo clippy --workspace --all-targets --features tokio,json\nexit 0, no warnings\n$ cargo tfull\n3824 tests run: 3824 passed (2 slow), 78 skipped\n$ cargo test --doc\n160 passed; 0 failed; 52 ignored\n$ RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features hot-join,tokio,json,sync-send --document-private-items\nexit 0\n$ python3 scripts/ci/agent-preflight.py --full --auto-fix\nAll agent preflight checks passed.\n$ python3 scripts/hooks/validate-agent-skills.py\nValidated 48 Agent Skills.\n$ bash scripts/docs/check-agent-skills.sh\nAll checks passed\n$ python3 scripts/docs/check-links.py\nErrors: 0, Warnings: 0\n$ bash scripts/ci/check-doc-claims.sh\nSUCCESS\n```\n\n## Review Response\n\nCodeRabbit round 1 raised five major findings against the first head.\nFour were\nvalid and are fixed in `c018cf16` with RED-then-green fixtures:\n\n- explicit `[[test]]` paths outside `tests/` are now target roots;\n- `autotests = false` skips conventional integration targets while\nexplicit\n  `[[test]]` targets remain;\n- `[lib].path`, `[[bin]].path`, and `[[test]].path` are honored;\n- automatic integration opt-outs are no longer indexed.\n\nThe nested-`tests/<name>/main.rs` finding is not applicable: `cargo\nmetadata`\nreports that file as an automatic test target, and `5afbbf38` pins it.\nThe\nremaining minor finding (implicit path-dependency workspace members and\n`workspace.exclude`) is filed as #760; no current member uses that\nlayout.\nCodeRabbit round 2 raised six more findings. Five were valid and are\nfixed in\n`25bf818f`:\n\n- `package.autolib = false` skips the conventional library root;\n- `[workspace].exclude` applies to glob-discovered members;\n- a package is anchored as soon as any Cargo target is discovered, so an\n  orphan `src/` file cannot be indexed by path;\n- the two lockfile threads are stale: `Cargo.lock` already removes\n`pastey`\n(7-line deletion in this PR; `git show HEAD:Cargo.lock` has no\n`pastey`).\n\nCodeRabbit round 3 found `test = false` targets were still indexed;\nfixed in\n`09540c42` with `test_targets_with_test_false_are_not_indexed`. Round 4\nfound a\nvirtual workspace root and example-only packages could still use the\nfallback;\nfixed in `8a92c3d3` with `test_virtual_workspace_root_is_not_indexed`\nand\n`test_package_with_only_an_example_does_not_fall_back`. Round 5 found\nthe\nexclude glob crossed directory separators; fixed in `fefdaa02` with\n`test_workspace_exclude_glob_does_not_cross_directories`. All review\nthreads are\nresolved.\n\n## Explain-back\n\nThe old index treated a file's on-disk location as its module path. That\nonly\nworks when the directory layout and `mod` declarations agree. This diff\nreplaces\nthe assumption with a Cargo-aware walk: for each package, discover\ntarget roots\nfrom the manifest and Cargo defaults, follow `mod` declarations\n(including\ninline modules and `#[path]`) to map every reachable file to the module\npath\nlibtest reports, and index `#[test]` functions only in those files.\n`cfg` is\nevaluated for a test build, so `#[cfg(not(test))]` files are excluded.\nWorkspace\nmembers are read from `members` minus `exclude`, so member tests are not\nskipped. `test_index` also scans declared targets outside\n`src/`/`tests/`.\nMacro-generated names stay invisible, so name-literal test macros became\nexplicit `#[test]` wrappers; the remaining `proptest!` exception is\ndocumented.\n\nThe remaining failure modes are a missed or misnamed test name: if Cargo\ntarget\ndiscovery misses a configured path, a compiled test is absent from the\nindex; if\nthe `mod` walk mis-resolves a path, the index can accept or reject the\nwrong\nname. The new fixtures pin explicit `[lib]`/`[[bin]]`/`[[test]]` paths,\n`autolib`/`autobins`/`autotests`, workspace excludes, `#[path]`, `cfg`,\nand\nworkspace members. Production code, the wire format, and runtime\nbehavior are\nuntouched.\n\n## Size Note\n\nThe diff is net +784 lines (883 insertions / 99 deletions), above the\nusual\n400-line review target. It stays one PR because #735, #736, #738, and\n#744 are\nthe same `test_index` exact-name root cause and share\n`scripts/verification/model-impact.py` +\n`scripts/tests/test_model_impact.py`.\nThe Python fixtures are 465 lines, and the review rounds added Cargo\ntarget-configuration cases rather than unrelated work. It remains below\nthe\n1,000-line stop threshold. Splitting now would leave the index\nhalf-correct and\nforce the same test file to be reopened four times.\n\n## Risks and Rollback\n\n- **Risk:** a `src/` file that no crate root declares was previously\nindexable\nby its path and is now rejected. That is the intended fail-closed\nbehavior:\nrustc does not compile it, so libtest cannot report a test from it. The\nsynthetic-fixture fallback keeps fixtures without a\n`src/lib.rs`/`main.rs`\n  working, while the real tree is authoritative.\n- **Risk:** replacing the test macros removes their data-driven\ncompression.\nThe explicit wrappers preserve the exact test names, attributes,\npresets, and\n  assertions; `cargo nextest run --test config` and the full tier pass.\n- **No production, wire, state-format, workflow, required-check, or\npublic API\n  change.**\n- **Rollback:** revert the squash commit. No data or protocol migration.\n\n## Related Issues\n\nFixes #735.\nFixes #736.\nFixes #738.\nFixes #744.\n\nSession: `ses_dc6c51287fferncYvfh3OMA5Dx`.",
-          "timestamp": "2026-12-03T01:09:10Z",
-          "tree_id": "1a83dc76c0a07b11309dd533ef8347fcca3a5b4c",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/a3c0f20d56337c2bc7b3e105acf1cfdd17d5d5a1"
-        },
-        "date": 1796260923009,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 52385,
-            "range": "± 3228",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 30394,
-            "range": "± 574",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1407,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1602,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3203,
-            "range": "± 220",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2771,
             "range": "± 168",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f75b816db41b1fd6ed73bc9ec2293772b3013db0",
+          "message": "fix(sessions): clamp the bounded relay cursor instead of re-normalizing (#815) (#884)\n\n## Description\n\nCloses #815 by taking option 2: replace the bounded relay cursor's\nredundant\n`relay_start % relay_count` normalization with an explicit in-range\ninvariant, and pin it with a\ndirect cursor test.\n\nThe persisted `journal_cursor` can outlive the journal that produced it:\ninventory, `Ready`, and\nbackfill entries are rebuilt every poll and can be evicted between\npolls. The old modulo mapped a\nstale cursor back onto an unrelated early entry (for example, cursor 7\non a 7-entry journal wrapped\nto entry 0 instead of the last entry), and the modulo made the `%` → `+`\nmutant from #814\nbehaviorally equivalent, so the monthly sweep kept reporting an\nunexplainable survivor.\n\nThe slice start is now clamped into the current journal. For in-range\ncursors behavior is identical\nto the previous modulo, so the existing slice-order and N=16 relay tests\nare unchanged. A cursor at\nor beyond a shrunken length now starts at the last entry instead of\nwrapping, which is still a fair\nrotation and removes the out-of-range window. The helper lives next to\nits only caller in\n`coordinated_drop.rs`.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n`python3 scripts/verification/model-impact.py affected --base\norigin/main` reports\n`No mapped verification impact (base origin/main).` The helper is in\n`coordinated_drop.rs`, whose\nmanifest components map by symbol, and no mapped symbol changed.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**:\n  - No `unwrap()` in production code\n  - No `expect()` in production code\n  - No `panic!()` or `todo!()`\n  - All fallible operations return `Result`\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (helper rustdoc only;\nno user docs affected)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(not applicable: internal relay ordering only)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`sessions::p2p_session::tests::relay_start_clamps_a_stale_cursor_after_a_journal_shrink`\n— new\ndirect test: in-range cursors are preserved, a cursor equal to or beyond\na shrunken journal clamps\n  to the last entry, and an empty journal stays in range.\n-\n`sessions::p2p_session::tests::bounded_relay_slice_clamps_a_stale_cursor_and_rebases_it`\n— new\npoll-level test: extracts the shared seven-entry bounded-relay fixture,\nseeds `journal_cursor = 9`,\ndrives the real relay poll, and asserts the first relayed entry is\n`ready(7)` (index 6) and the\n  stored cursor rebases to `(6 + 7) % 7 = 6`.\n- Existing `bounded_relay_slice_*`,\n`full_journal_at_the_relay_budget_*`, and\n`n16_removal_bounds_relayed_drop_control_journal_per_poll` are unchanged\nand pass.\n\n**Red evidence** (helper extracted with the pre-change `%` semantics,\nthen wired in):\n\n```text\nthread 'sessions::p2p_session::tests::relay_start_clamps_a_stale_cursor_after_a_journal_shrink' panicked:\nassertion `left == right` failed: a cursor equal to the shrunken journal length must clamp to the last entry\n  left: 0\n right: 6\n```\n\nReverting the helper to the old modulo also fails the poll-level test,\nwhich starts at `ready(3)`\n(index 2) instead of `ready(7)` (index 6):\n\n```text\nthread 'sessions::p2p_session::tests::bounded_relay_slice_clamps_a_stale_cursor_and_rebases_it' panicked:\nassertion `left == right` failed: endpoint batch 0 did not start at the clamped cursor\n```\n\n**Green evidence:**\n\n```text\ncargo nextest run --locked -p fortress-rollback --features tokio,json \\\n  -E 'test(relay_start_clamps) or test(bounded_relay_slice) or test(full_journal_at_the_relay_budget) or test(n16_removal_bounds)'\n5 tests run: 5 passed\n\ncargo tfull                     -> 3,863 passed, 78 skipped, 0 failed\ncargo test --doc                -> 160 passed, 52 ignored\nRUSTDOCFLAGS=\"-D warnings\" cargo doc ... -> clean\npython3 scripts/ci/agent-preflight.py --full --auto-fix -> all checks passed\npython3 scripts/verification/model-impact.py affected --base origin/main -> no mapped impact\ncargo check --target wasm32-unknown-unknown --no-default-features -> clean\ncargo check -p wasm-browser-smoke --features hot-join --target wasm32-unknown-unknown --lib --tests -> clean\n```\n\n**Mutation evidence** (`cargo mutants --in-diff`, focused on the changed\nlines):\n\n```text\n6 mutants tested in 5m: 3 caught, 3 unviable\ncaught: replace < with == / > / <= in coordinated_drop_relay_start\nmissed: none\n```\n\nThe three unviable mutants are `FnValue` body replacements (`-> 0`, `->\n1`, and\n`drive_coordinated_drop -> ()`) that fail `#![deny(warnings)]` before\ntests run because the\nreplacement drops both used parameters. The `%`→`+` survivor from #814\nno longer exists on this\nline, and every viable mutant is killed.\n\n## Risks and Rollback\n\n- **Risk:** the clamp changes relay order only when a persisted cursor\nis at or beyond a shrunken\njournal length; the next slice starts at the last entry instead of\n`cursor % count`. Both are\nfair rotations, and the existing order tests pass for all in-range\ncursors.\n- **Risk:** none for allocation or wire format; no panic path\n(`journal_len > 0` guard plus\n  `saturating_sub`).\n- **Rollback:** revert `1f9e6a66`; the change is a single helper plus\nits test and has no data or\n  protocol migration.\n\n## Related Issues\n\nCloses #815. Folded in and closed #885 (the poll-level stale-cursor\nfixture). Relates to #814, #543, #830.",
+          "timestamp": "2026-12-07T23:43:09Z",
+          "tree_id": "79c5687553feaed6583b46717ff4846c411fe2ba",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/f75b816db41b1fd6ed73bc9ec2293772b3013db0"
+        },
+        "date": 1796687811227,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 50309,
+            "range": "± 1647",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 30451,
+            "range": "± 1483",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1407,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1602,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3195,
+            "range": "± 207",
             "unit": "ns/iter"
           }
         ]
