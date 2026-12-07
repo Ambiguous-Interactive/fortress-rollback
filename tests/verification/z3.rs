@@ -1718,12 +1718,18 @@ fn z3_proof_input_queue_head_tail_bounds() {
             "Z3 should prove head index stays in bounds after add"
         );
 
-        // Non-vacuity control: the index domains admit a valid advanced head,
-        // so the out-of-bounds query is not vacuous.
+        // Non-vacuity control: the proof's index and length domains admit a
+        // valid advanced head, so the out-of-bounds query is not vacuous.
         let witness = Solver::new();
         let witness_head = Int::fresh_const("witness_head");
+        let witness_tail = Int::fresh_const("witness_tail");
+        let witness_length = Int::fresh_const("witness_length");
         witness.assert(witness_head.ge(0));
         witness.assert(witness_head.lt(INPUT_QUEUE_LENGTH));
+        witness.assert(witness_tail.ge(0));
+        witness.assert(witness_tail.lt(INPUT_QUEUE_LENGTH));
+        witness.assert(witness_length.ge(0));
+        witness.assert(witness_length.le(INPUT_QUEUE_LENGTH));
         let witness_new_head = (&witness_head + 1) % INPUT_QUEUE_LENGTH;
         witness.assert(witness_new_head.ge(0) & witness_new_head.lt(INPUT_QUEUE_LENGTH));
         assert_eq!(
@@ -2502,6 +2508,10 @@ fn z3_proof_pcg32_increment_always_odd() {
         // The stream input can be any value
         let stream = Int::fresh_const("stream");
 
+        // Production's stream selector is a u64, so model the non-negative
+        // domain explicitly. The witness below re-asserts this premise.
+        solver.assert(stream.ge(0));
+
         // inc = (stream << 1) | 1
         // In Z3, we model this as: inc = stream * 2 + 1
         // This is equivalent to (stream << 1) | 1 for integers
@@ -2521,10 +2531,11 @@ fn z3_proof_pcg32_increment_always_odd() {
             "Z3 should prove (stream << 1) | 1 is always odd"
         );
 
-        // Non-vacuity control: the stream domain admits an odd increment, so
-        // the even-increment query is not vacuous.
+        // Non-vacuity control: the proof's non-negative u64 stream domain
+        // admits an odd increment, so the even-increment query is not vacuous.
         let witness = Solver::new();
         let witness_stream = Int::fresh_const("witness_stream");
+        witness.assert(witness_stream.ge(0));
         let witness_inc = &witness_stream * 2 + 1;
         witness.assert((&witness_inc % 2).eq(1));
         assert_eq!(
