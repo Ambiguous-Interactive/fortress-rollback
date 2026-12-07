@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796626072047,
+  "lastUpdate": 1796670168687,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "cfaf1a912c2b1dcdb29592bb468901984f881867",
-          "message": "docs(network): state the ChaosSocket seed/clock contract precisely (#743)\n\n## Description\n\nThe seed pins the RNG stream, not a complete run. With reordering\nenabled, `apply_reordering`\nconsumes draws only when its buffer releases, and the release batch\ndepends on delivery timing; the\nsame seed with a different clock can therefore assign a different fault\nto a later packet and\ndeliver a different order. The docs claimed the seed alone reproduced\nthe fault rolls, and the user\nguide still said `.seed(42) // Deterministic for reproducible tests`.\n\nThis states the contract precisely and strengthens the regression:\n\n- `ChaosConfig::seed`, `ChaosConfigBuilder::seed`, and the `ChaosSocket`\ndeterminism section say the\nseed pins the RNG stream and a reproducible run needs the same seed\n**and** the same clock\n  advances; the seed is read at construction.\n- `ChaosSocket::set_config` documents that it replaces the configuration\nbut does not reseed.\n- `docs/user-guide.md` no longer claims seed-only determinism; a\nparagraph explains the\n  `with_clock` pairing and the `set_config` behavior.\n- `test_seed_and_test_clock_reproduce_the_delivered_sequence` now\nstaggers arrivals (4 before the\nfirst poll, then 2 every third poll), keeps the exact multiset and\nsequence assertions, and\nasserts `stats.packets_reordered` is equal across runs and greater than\nzero. The diagnostic says\n  390ms of virtual time, matching the last poll.\n\nCloses #740.\n\n## Type of Change\n\n- [x] 📚 Documentation (changes to documentation only)\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none` — `src/network/chaos_socket.rs` is not mapped in the\nverification manifest;\n  `model-impact.py affected --base origin/main` reports no mapped impact\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness — not applicable\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no\n`unwrap`/`expect`/`panic!` added to production\n  code; the test module already allows them for assertions)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no\n  warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` — not applicable: docs and\na test only, no user-visible\n  behavior change\n- [ ] I have updated relevant examples in the `examples/` directory —\nnot applicable\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests modified:** `src/network/chaos_socket.rs` (1 strengthened\nregression)\n\n- staggered arrivals: 4 messages before the first poll, then 2 every\nthird poll\n- exact multiset `0..20`, identical delivered sequence across two\nsame-seed runs\n- `stats.packets_reordered` equal across runs and greater than zero (6\nfor seed 7)\n- delivered order for seed 7: `[1, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 13,\n12, 11, 15, 14, 17, 16, 18, 19]`\n\n**Red evidence:**\n\n```text\n# with_clock removed\npanicked at src/network/chaos_socket.rs:1375:9:\nassertion `left == right` failed: 40 polls (390ms of virtual time before the last poll) must drain every distinct 75ms-maximum packet exactly once\n  left: []\n right: [0, 1, 2, ..., 19]\n\n# reorder_rate(0.0)\npanicked at src/network/chaos_socket.rs:1385:9:\nthe fixture must exercise reordering, got 0 reordered packets\n```\n\n**Manual testing performed:**\n\n```text\ncargo nextest run --lib chaos_socket        # 58 passed\ncargo fmt --all -- --check                  # clean\ncargo clippy --workspace --all-targets --features tokio,json -- -D warnings  # clean\ncargo tfull                                 # 3822 passed, 77 skipped\ncargo test --doc                            # 160 passed, 52 ignored\nRUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features hot-join,tokio,json,sync-send --document-private-items  # clean\npython3 scripts/verification/model-impact.py affected --base origin/main  # no mapped impact\npython3 scripts/ci/agent-preflight.py --full --auto-fix                   # all checks pass\nmarkdownlint docs/user-guide.md; check-links.py; check-doc-claims.sh      # clean\n```\n\n## Risks\n\n- Documentation plus one strengthened test; no runtime behavior, wire,\nor API change.\n- The regression covers one configuration (latency + jitter + reordering\nwith staggered arrivals).\nThe existing seeded loss/duplication tests cover the other fault rolls.\n- `TestClock` starts at `Instant::now()`, so absolute times differ per\nrun; only relative advances\n  matter, which is what the test compares.\n- `set_config` still does not reseed; the API docs now state that rather\nthan changing behavior.\n\n## Rollback\n\n- Revert `af68673f` (or the whole branch). The change is confined to\n`src/network/chaos_socket.rs`,\n  `docs/user-guide.md`, and the generated `wiki/User-Guide.md` mirror.\n- No production behavior, wire, or API rollback is required.\n\n## Review follow-up\n\nA fresh-context reviewer checked `1e5727a2` against this description and\nreturned FAIL with one\nblocker and two minor findings:\n\n1. the wiki mirror was stale at that commit — fixed in `eed85d80`\n(`wiki/User-Guide.md` regenerated;\n   `check-wiki-sync.py` passes);\n2. the builder doc did not require the same clock advances — fixed in\n`af68673f`;\n3. the regression's doc comment still used the old \"seed pins fault\nrolls\" framing — fixed in\n   `af68673f`.\n\nThe reviewer independently reproduced the seed-7 delivered order and\n`packets_reordered = 6`, and\nconfirmed that removing `with_clock` or disabling reordering fails the\ntest.\n\n## Related Issues\n\nCloses #740",
-          "timestamp": "2026-12-02T05:18:55Z",
-          "tree_id": "fcf3ed620705b504c3b5c75a683ed29a6862ee24",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/cfaf1a912c2b1dcdb29592bb468901984f881867"
-        },
-        "date": 1796189421898,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39751,
-            "range": "± 203",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 25104,
-            "range": "± 320",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 12",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1245,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2770,
-            "range": "± 168",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2786,
             "range": "± 184",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "aeaf4ad16637c650ea0dca4a6bd20e2e07470a45",
+          "message": "test(sessions): cover extracted handle accessors; fix serde_json advisories (#830) (#880)\n\n## Description\n\nThe #878 `p2p_session::handles` extraction turned every moved\nplayer-handle accessor into a mutation target. The post-merge **CI -\nMutation Testing** push run\n[47765554615](https://github.com/Ambiguous-Interactive/fortress-rollback/actions/runs/47765554615)\nfailed `Mutation Testing Summary`: shard 0/1 tested 36 mutants and\nreported **15 missed**, all in `src/sessions/p2p_session/handles.rs`.\n\nThe existing tests only referenced most accessors at compile time\n(`p2p_session_modules_keep_mapped_entry_points_test_visible`) or\nasserted emptiness/one-player states where `empty()`, `None`, `0`, `1`,\nand `Default::default()` mutants were indistinguishable.\n\nThis PR adds exact mixed-session assertions for every missed surface:\n\n- `local_player_handles_iter` / `local_player_handles` /\n`local_player_handle` / `num_local_players`\n- `remote_player_handles_iter` / `remote_player_handles` /\n`remote_player_handle` / `num_remote_players`\n- `all_player_handles_iter` / `all_player_handles`\n- `spectator_handles_iter` / `spectator_handles`\n\nIt also pins the empty remote/spectator surfaces on a local-only\nsession.\n\n### Merge prerequisite: serde_json advisories\n\nThe PR head also carries a one-line lockfile bump from `serde_json`\n1.0.154 to 1.0.157. Two advisories published 2026-12-06\n(RUSTSEC-2026-0649 and RUSTSEC-2026-0650) turned the required-quality\n`Supply Chain Security (root)` check red on every Rust PR, including\nthis one, and the merge helper refuses a non-`CLEAN` head. `cargo audit\n--file Cargo.lock` reports 0 vulnerabilities after the bump and the\nexisting allowed yanked-dependency warning only.\n\nThe `skip-changelog` label records that neither the test-only change nor\nthe patch-level dependency update carries user-facing release notes. No\nproduction code changes.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n\n`python3 scripts/verification/model-impact.py affected --base\norigin/main` reports no mapped impact.\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(`skip-changelog`: test-only plus patch-level dependency update)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `p2p_session_handle_accessors_report_exact_mixed_participant_sets`\n- `p2p_session_handle_accessors_report_empty_remote_and_spectator_sets`\n\n**Mutation evidence:**\n\n```text\ncargo mutants -f src/sessions/p2p_session/handles.rs \\\n  -F 'local_player_handles_iter|remote_player_handles_iter|remote_player_handle|num_local_players|num_remote_players|all_player_handles_iter|all_player_handles|spectator_handles_iter' \\\n  -j 4 -o /tmp/opencode/mutants-local\nFound 17 mutants to test\nok       Unmutated baseline in 110s build + 102s test\n17 mutants tested in 20m: 17 caught\n```\n\n`caught.txt` has 17 entries and `missed.txt` is empty. The 17 include\nall 15\nmutants run 47765554615 reported as missed.\n\n**Security evidence:**\n\n```text\ncargo audit --file Cargo.lock\nScanning Cargo.lock for vulnerabilities (154 crate dependencies)\n1 allowed warning found (pin-project-lite yanked)\nexit=0\n```\n\n**Fast/full tier:**\n\n```text\ncargo fmt --all -- --check                      -> FMT_OK\ncargo clippy --workspace --all-targets --features tokio,json -> OK\ncargo tfull                                     -> 3861 passed (1 slow), 78 skipped\ncargo test --doc                                -> 160 passed, 0 failed\nRUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features hot-join,tokio,json,sync-send --document-private-items -> OK\ncargo nextest run --lib -E 'test(p2p_session_handle_accessors)'\n                                                -> 2 passed, 2132 skipped\npython3 scripts/release/workspace_locks.py check -> exit=0\npython3 scripts/ci/agent-preflight.py --full --auto-fix -> all checks passed\n```\n\n## Related Issues\n\nRelates to #830 (the #593 modularization tracker) and #856 (post-merge\nmutation\nsignal). This PR does not close #830 or #856.",
+          "timestamp": "2026-12-07T18:50:12Z",
+          "tree_id": "d88845c8b3ce7101dd3ed0bacee1773134739490",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/aeaf4ad16637c650ea0dca4a6bd20e2e07470a45"
+        },
+        "date": 1796670167220,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39540,
+            "range": "± 230",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 23564,
+            "range": "± 1088",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1245,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2778,
+            "range": "± 193",
             "unit": "ns/iter"
           }
         ]
