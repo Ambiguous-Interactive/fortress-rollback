@@ -45,8 +45,10 @@
 //! Note: First build may take several minutes to compile Z3 from source.
 //!
 //! The 28 tautological tests classified by #575 were retired in #609; only
-//! model-checking and satisfiability-witness tests remain. Controls for the
-//! remaining model-only rows are still tracked by #609.
+//! model-checking and satisfiability-witness tests remain. The 26 previously
+//! uncontrolled `model_only` rows now carry a same-premise control (a positive
+//! witness, or the frame-discard boundary mutation); the other three keep
+//! their existing cross-test, latch, and rewrite-witness controls.
 
 #![cfg(feature = "z3-verification")]
 // Allow test-specific patterns that are appropriate for test code
@@ -71,6 +73,22 @@ const MAX_FRAME_DELAY: i64 = INPUT_QUEUE_LENGTH - 1;
 const NULL_FRAME: i64 = -1;
 const MAX_PREDICTION: i64 = 8; // Default max prediction window
 
+/// Runs one property query over a shared premise set.
+///
+/// The UNSAT proof and its SAT non-vacuity control intentionally pass the
+/// same premise slice. Because both queries use the same symbolic premises, a
+/// premise that becomes contradictory fails the control instead of leaving the
+/// proof vacuously UNSAT.
+#[track_caller]
+fn check_property(premises: &[Bool], property: &Bool, expected: SatResult, message: &str) {
+    let solver = Solver::new();
+    for premise in premises {
+        solver.assert(premise);
+    }
+    solver.assert(property);
+    assert_eq!(solver.check(), expected, "{message}");
+}
+
 // =============================================================================
 // Runtime Delay And Peer Drop Proofs
 // =============================================================================
@@ -81,29 +99,37 @@ const MAX_PREDICTION: i64 = 8; // Default max prediction window
 fn z3_proof_input_delay_increase_preserves_monotonic_frames() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         let last_user_frame = Int::fresh_const("last_user_frame");
         let old_delay = Int::fresh_const("old_delay");
         let new_delay = Int::fresh_const("new_delay");
 
-        solver.assert(last_user_frame.ge(0));
-        solver.assert(old_delay.ge(0));
-        solver.assert(new_delay.gt(&old_delay));
-        solver.assert(new_delay.le(MAX_FRAME_DELAY));
+        let premises = vec![
+            last_user_frame.ge(0),
+            old_delay.ge(0),
+            new_delay.gt(&old_delay),
+            new_delay.le(MAX_FRAME_DELAY),
+        ];
 
         let last_queued_frame = &last_user_frame + &old_delay;
         let delta = &new_delay - &old_delay;
         let last_gap_frame = &last_queued_frame + &delta;
         let next_user_frame = &last_user_frame + 1;
         let next_queued_frame = &next_user_frame + &new_delay;
+        let conclusion = next_queued_frame.eq(&(&last_gap_frame + 1));
 
-        solver.assert(next_queued_frame.ne(&(&last_gap_frame + 1)));
-
-        assert_eq!(
-            solver.check(),
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove delay-increase gap fill leaves the next queued frame monotonic"
+            "Z3 should prove delay-increase gap fill leaves the next queued frame monotonic",
+        );
+
+        // Non-vacuity control: the same premises reach the gap-fill equality.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find a reachable delay-increase gap-fill equality",
         );
     });
 }
@@ -114,27 +140,36 @@ fn z3_proof_input_delay_increase_preserves_monotonic_frames() {
 fn z3_proof_input_delay_decrease_is_rejected_mid_session() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         let last_user_frame = Int::fresh_const("last_user_frame");
         let old_delay = Int::fresh_const("old_delay");
         let new_delay = Int::fresh_const("new_delay");
 
-        solver.assert(last_user_frame.ge(0));
-        solver.assert(old_delay.gt(0));
-        solver.assert(new_delay.ge(0));
-        solver.assert(new_delay.lt(&old_delay));
-        solver.assert(old_delay.le(MAX_FRAME_DELAY));
+        let premises = vec![
+            last_user_frame.ge(0),
+            old_delay.gt(0),
+            new_delay.ge(0),
+            new_delay.lt(&old_delay),
+            old_delay.le(MAX_FRAME_DELAY),
+        ];
 
         let last_queued_frame = &last_user_frame + &old_delay;
         let next_queued_frame = (&last_user_frame + 1) + &new_delay;
+        let conclusion = next_queued_frame.le(&last_queued_frame);
 
-        solver.assert(next_queued_frame.gt(&last_queued_frame));
-
-        assert_eq!(
-            solver.check(),
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove a delay decrease cannot keep already-sent frames monotonic"
+            "Z3 should prove a delay decrease cannot keep already-sent frames monotonic",
+        );
+
+        // Non-vacuity control: the same premises reach the non-monotonic frame
+        // the proof rejects.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find the reachable non-monotonic frame after a delay decrease",
         );
     });
 }
@@ -145,31 +180,41 @@ fn z3_proof_input_delay_decrease_is_rejected_mid_session() {
 fn z3_proof_pending_output_capacity_sufficient_for_gap_fill() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         let endpoint_a_capacity = Int::fresh_const("endpoint_a_capacity");
         let endpoint_b_capacity = Int::fresh_const("endpoint_b_capacity");
         let minimum_endpoint_capacity = Int::fresh_const("minimum_endpoint_capacity");
         let delay_delta = Int::fresh_const("delay_delta");
 
-        solver.assert(endpoint_a_capacity.ge(0));
-        solver.assert(endpoint_b_capacity.ge(0));
-        solver.assert(minimum_endpoint_capacity.ge(0));
-        solver.assert(delay_delta.ge(0));
-        solver.assert(delay_delta.le(MAX_FRAME_DELAY));
+        let mut premises = vec![
+            endpoint_a_capacity.ge(0),
+            endpoint_b_capacity.ge(0),
+            minimum_endpoint_capacity.ge(0),
+            delay_delta.ge(0),
+            delay_delta.le(MAX_FRAME_DELAY),
+        ];
 
         // Production prechecks every remote endpoint independently. If the
         // minimum endpoint capacity can fit the delta, every endpoint can.
-        solver.assert(minimum_endpoint_capacity.le(&endpoint_a_capacity));
-        solver.assert(minimum_endpoint_capacity.le(&endpoint_b_capacity));
-        solver.assert(delay_delta.le(&minimum_endpoint_capacity));
+        premises.push(minimum_endpoint_capacity.le(&endpoint_a_capacity));
+        premises.push(minimum_endpoint_capacity.le(&endpoint_b_capacity));
+        premises.push(delay_delta.le(&minimum_endpoint_capacity));
 
-        solver.assert(endpoint_a_capacity.lt(&delay_delta) | endpoint_b_capacity.lt(&delay_delta));
+        let rejects = endpoint_a_capacity.lt(&delay_delta) | endpoint_b_capacity.lt(&delay_delta);
+        let conclusion = rejects.not();
 
-        assert_eq!(
-            solver.check(),
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove the pending-output precheck covers every endpoint gap-fill"
+            "Z3 should prove the pending-output precheck covers every endpoint gap-fill",
+        );
+
+        // Non-vacuity control: the same premises reach the accepted state.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find the reachable accepted gap-fill state",
         );
     });
 }
@@ -206,32 +251,37 @@ fn z3_proof_pending_output_capacity_sufficient_for_gap_fill() {
 fn z3_proof_frame_addition_bounded() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         // Variables
         let frame = Int::fresh_const("frame");
         let delay = Int::fresh_const("delay");
 
-        // Constraints: frame and delay are valid
         // frame >= 0 (valid frame)
-        solver.assert(frame.ge(0));
         // frame < MAX to prevent overflow
-        solver.assert(frame.lt(i64::MAX - INPUT_QUEUE_LENGTH));
         // delay >= 0 and delay <= MAX_FRAME_DELAY (validated constraint)
-        solver.assert(delay.ge(0));
-        solver.assert(delay.le(MAX_FRAME_DELAY));
+        let premises = vec![
+            frame.ge(0),
+            frame.lt(i64::MAX - INPUT_QUEUE_LENGTH),
+            delay.ge(0),
+            delay.le(MAX_FRAME_DELAY),
+        ];
 
         // result = frame + delay
         let result = &frame + &delay;
+        let conclusion = result.ge(0);
 
-        // Try to find a counterexample where result is negative
-        solver.assert(result.lt(0));
-
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove no valid frame + delay produces negative result"
+            "Z3 should prove no valid frame + delay produces negative result",
+        );
+
+        // Non-vacuity control: the same premises reach a non-negative result.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find a reachable non-negative frame + delay result",
         );
     });
 }
@@ -270,34 +320,38 @@ fn z3_proof_frame_addition_bounded() {
 fn z3_proof_rollback_frame_valid() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         // Variables
         let current_frame = Int::fresh_const("current_frame");
         let rollback_distance = Int::fresh_const("rollback_distance");
 
-        // Constraints:
         // current_frame >= 0 (we're in a valid game state)
-        solver.assert(current_frame.ge(0));
         // rollback_distance > 0 and <= MAX_PREDICTION (valid rollback)
-        solver.assert(rollback_distance.gt(0));
-        solver.assert(rollback_distance.le(MAX_PREDICTION));
         // rollback_distance <= current_frame (can't rollback before frame 0)
-        solver.assert(rollback_distance.le(&current_frame));
+        let premises = vec![
+            current_frame.ge(0),
+            rollback_distance.gt(0),
+            rollback_distance.le(MAX_PREDICTION),
+            rollback_distance.le(&current_frame),
+        ];
 
         // target_frame = current_frame - rollback_distance
         let target_frame = &current_frame - &rollback_distance;
+        // Valid means: non-negative AND strictly in the past.
+        let conclusion = target_frame.ge(0) & target_frame.lt(&current_frame);
 
-        // Try to find a counterexample where target_frame is invalid
-        // Invalid means: negative OR >= current_frame
-        let invalid = target_frame.lt(0) | target_frame.ge(&current_frame);
-        solver.assert(&invalid);
-
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove rollback always produces valid target frame"
+            "Z3 should prove rollback always produces valid target frame",
+        );
+
+        // Non-vacuity control: the same premises reach a valid target.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find a reachable valid rollback target",
         );
     });
 }
@@ -310,29 +364,35 @@ fn z3_proof_rollback_frame_valid() {
 fn z3_proof_frame_comparison_transitive() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         let frame_a = Int::fresh_const("frame_a");
         let frame_b = Int::fresh_const("frame_b");
         let frame_c = Int::fresh_const("frame_c");
 
         // All frames are valid
-        solver.assert(frame_a.ge(0));
-        solver.assert(frame_b.ge(0));
-        solver.assert(frame_c.ge(0));
-
         // Premise: a < b and b < c
-        solver.assert(frame_a.lt(&frame_b));
-        solver.assert(frame_b.lt(&frame_c));
+        let premises = vec![
+            frame_a.ge(0),
+            frame_b.ge(0),
+            frame_c.ge(0),
+            frame_a.lt(&frame_b),
+            frame_b.lt(&frame_c),
+        ];
 
-        // Try to find counterexample where a >= c
-        solver.assert(frame_a.ge(&frame_c));
+        let conclusion = frame_a.lt(&frame_c);
 
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove frame comparison transitivity"
+            "Z3 should prove frame comparison transitivity",
+        );
+
+        // Non-vacuity control: the same premises reach the transitive order.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find a reachable transitive frame ordering",
         );
     });
 }
@@ -367,25 +427,28 @@ fn z3_proof_frame_comparison_transitive() {
 fn z3_proof_circular_buffer_index_valid() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         let frame = Int::fresh_const("frame");
 
         // frame >= 0 (valid frame number)
-        solver.assert(frame.ge(0));
+        let premises = vec![frame.ge(0)];
 
         // index = frame % INPUT_QUEUE_LENGTH
         let index = &frame % INPUT_QUEUE_LENGTH;
+        let conclusion = (index.lt(0) | index.ge(INPUT_QUEUE_LENGTH)).not();
 
-        // Try to find counterexample where index is out of bounds
-        let out_of_bounds = index.lt(0) | index.ge(INPUT_QUEUE_LENGTH);
-        solver.assert(&out_of_bounds);
-
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove modulo always produces valid index"
+            "Z3 should prove modulo always produces valid index",
+        );
+
+        // Non-vacuity control: the same frame domain reaches an in-range index.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find a reachable wrapped buffer index",
         );
     });
 }
@@ -398,26 +461,28 @@ fn z3_proof_circular_buffer_index_valid() {
 fn z3_proof_head_advancement_wraps() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         let head = Int::fresh_const("head");
 
         // head is a valid index: 0 <= head < INPUT_QUEUE_LENGTH
-        solver.assert(head.ge(0));
-        solver.assert(head.lt(INPUT_QUEUE_LENGTH));
+        let premises = vec![head.ge(0), head.lt(INPUT_QUEUE_LENGTH)];
 
         // new_head = (head + 1) % INPUT_QUEUE_LENGTH
         let new_head = (&head + 1) % INPUT_QUEUE_LENGTH;
+        let conclusion = new_head.ge(0) & new_head.lt(INPUT_QUEUE_LENGTH);
 
-        // Try to find counterexample where new_head is invalid
-        let invalid = new_head.lt(0) | new_head.ge(INPUT_QUEUE_LENGTH);
-        solver.assert(&invalid);
-
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove head advancement is always valid"
+            "Z3 should prove head advancement is always valid",
+        );
+
+        // Non-vacuity control: the same head domain reaches a valid index.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find the reachable wrap-to-zero head advancement",
         );
     });
 }
@@ -430,26 +495,28 @@ fn z3_proof_head_advancement_wraps() {
 fn z3_proof_queue_length_invariant_add() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         let length_before = Int::fresh_const("length_before");
 
         // length_before is valid and queue is not full
-        solver.assert(length_before.ge(0));
-        solver.assert(length_before.lt(INPUT_QUEUE_LENGTH));
+        let premises = vec![length_before.ge(0), length_before.lt(INPUT_QUEUE_LENGTH)];
 
         // After add: length_after = length_before + 1
         let length_after = &length_before + 1;
+        let conclusion = length_after.ge(0) & length_after.le(INPUT_QUEUE_LENGTH);
 
-        // Try to find counterexample where length_after is out of bounds
-        let invalid = length_after.lt(0) | length_after.gt(INPUT_QUEUE_LENGTH);
-        solver.assert(&invalid);
-
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove length invariant after add"
+            "Z3 should prove length invariant after add",
+        );
+
+        // Non-vacuity control: the same domain reaches an in-range length.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find the reachable full-queue length after add",
         );
     });
 }
@@ -548,25 +615,30 @@ fn z3_proof_saved_state_available() {
 fn z3_proof_frame_delay_prevents_overflow() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
+        let frame = Int::fresh_const("frame");
         let delay = Int::fresh_const("delay");
 
-        // delay <= MAX_FRAME_DELAY (validated constraint)
-        solver.assert(delay.ge(0));
-        solver.assert(delay.le(MAX_FRAME_DELAY));
+        // The model starts from frame 0; delay is the validated constraint.
+        let premises = vec![frame.eq(0), delay.ge(0), delay.le(MAX_FRAME_DELAY)];
 
-        // Starting from frame 0, the delayed frame is just the delay value
-        let delayed_frame = &delay;
+        // Starting from frame 0, the delayed frame is frame + delay.
+        let delayed_frame = &frame + &delay;
+        let conclusion = delayed_frame.lt(INPUT_QUEUE_LENGTH);
 
-        // Try to find a counterexample where delayed_frame >= INPUT_QUEUE_LENGTH
-        solver.assert(delayed_frame.ge(INPUT_QUEUE_LENGTH));
-
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove frame delay validation prevents overflow"
+            "Z3 should prove frame delay validation prevents overflow",
+        );
+
+        // Non-vacuity control: the same delay domain reaches an in-window
+        // delayed frame.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find the reachable in-window maximum delay",
         );
     });
 }
@@ -581,29 +653,36 @@ fn z3_proof_frame_delay_prevents_overflow() {
 fn z3_proof_frame_delay_increase_monotone_gap_fill() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         let current_delay = Int::fresh_const("current_delay");
         let requested_delay = Int::fresh_const("requested_delay");
         let last_added_frame = Int::fresh_const("last_added_frame");
 
-        solver.assert(current_delay.ge(0));
-        solver.assert(current_delay.le(MAX_FRAME_DELAY));
-        solver.assert(requested_delay.gt(&current_delay));
-        solver.assert(requested_delay.le(MAX_FRAME_DELAY));
-        solver.assert(last_added_frame.ge(0));
-        solver.assert(last_added_frame.lt(i64::MAX - INPUT_QUEUE_LENGTH));
+        let premises = vec![
+            current_delay.ge(0),
+            current_delay.le(MAX_FRAME_DELAY),
+            requested_delay.gt(&current_delay),
+            requested_delay.le(MAX_FRAME_DELAY),
+            last_added_frame.ge(0),
+            last_added_frame.lt(i64::MAX - INPUT_QUEUE_LENGTH),
+        ];
 
         let delta = &requested_delay - &current_delay;
         let new_last_added_frame = &last_added_frame + &delta;
+        let conclusion = new_last_added_frame.ge(&last_added_frame);
 
-        solver.assert(new_last_added_frame.lt(&last_added_frame));
-
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove delay increases monotonically advance last_added_frame"
+            "Z3 should prove delay increases monotonically advance last_added_frame",
+        );
+
+        // Non-vacuity control: the same premises reach an advanced frame.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find the reachable monotone delay-increase advance",
         );
     });
 }
@@ -616,28 +695,37 @@ fn z3_proof_frame_delay_increase_monotone_gap_fill() {
 fn z3_proof_pending_output_capacity_accepts_gap_fill_delta() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         let pending_len = Int::fresh_const("pending_len");
         let pending_limit = Int::fresh_const("pending_limit");
         let delta = Int::fresh_const("delta");
 
-        solver.assert(pending_limit.gt(0));
-        solver.assert(pending_len.ge(0));
-        solver.assert(pending_len.le(&pending_limit));
-        solver.assert(delta.ge(0));
+        let mut premises = vec![
+            pending_limit.gt(0),
+            pending_len.ge(0),
+            pending_len.le(&pending_limit),
+            delta.ge(0),
+        ];
 
         let capacity = &pending_limit - &pending_len;
-        solver.assert(delta.le(&capacity));
+        premises.push(delta.le(&capacity));
 
         let after_enqueue = &pending_len + &delta;
-        solver.assert(after_enqueue.gt(&pending_limit));
+        let conclusion = after_enqueue.le(&pending_limit);
 
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove pending-output capacity preflight prevents overflow"
+            "Z3 should prove pending-output capacity preflight prevents overflow",
+        );
+
+        // Non-vacuity control: the same capacity domain reaches an in-limit
+        // post-enqueue length.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find the reachable exact-capacity gap-fill",
         );
     });
 }
@@ -658,15 +746,14 @@ fn z3_proof_pending_output_capacity_accepts_gap_fill_delta() {
 fn z3_proof_mesh_agreed_dropped_players_excluded_from_confirmed_min() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         let connected_a_frame = Int::fresh_const("connected_a_frame");
         let connected_b_frame = Int::fresh_const("connected_b_frame");
         let dropped_frame = Int::fresh_const("dropped_frame");
 
-        solver.assert(connected_a_frame.ge(0));
-        solver.assert(connected_b_frame.ge(0));
-        solver.assert(dropped_frame.ge(0));
+        let mut premises: Vec<Bool> = Vec::new();
+        premises.push(connected_a_frame.ge(0));
+        premises.push(connected_b_frame.ge(0));
+        premises.push(dropped_frame.ge(0));
 
         let connected_min = connected_a_frame
             .le(&connected_b_frame)
@@ -674,15 +761,25 @@ fn z3_proof_mesh_agreed_dropped_players_excluded_from_confirmed_min() {
 
         // Even if the mesh-agreed-dropped peer is behind both connected peers,
         // the confirmed frame remains the min of the contributing slots only.
-        solver.assert(dropped_frame.lt(&connected_a_frame));
-        solver.assert(dropped_frame.lt(&connected_b_frame));
-        solver.assert(connected_min.eq(&dropped_frame));
+        premises.push(dropped_frame.lt(&connected_a_frame));
+        premises.push(dropped_frame.lt(&connected_b_frame));
 
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        let conclusion = connected_min.ne(&dropped_frame);
+
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove mesh-agreed dropped players cannot lower confirmed_frame"
+            "Z3 should prove mesh-agreed dropped players cannot lower confirmed_frame",
+        );
+
+        // Non-vacuity control: the same premises reach a connected minimum
+        // above the dropped peer.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find the reachable connected minimum above a dropped peer",
         );
     });
 }
@@ -750,10 +847,10 @@ fn z3_proof_confirmed_bound_below_same_instant_subset_overrides() {
     /// characterized (not constructed by nested `ite`) as: a lower bound of
     /// every selected term that is attained by some selected term.
     fn assert_bound_below_subset_min(terms: &[Int], label: &str) {
-        let solver = Solver::new();
+        let mut premises: Vec<Bool> = Vec::new();
 
         for term in terms {
-            solver.assert(term.ge(NULL_FRAME));
+            premises.push(term.ge(NULL_FRAME));
         }
 
         // bound = min over ALL terms.
@@ -770,29 +867,36 @@ fn z3_proof_confirmed_bound_below_same_instant_subset_overrides() {
         for sel in selected.iter().skip(1) {
             nonempty = &nonempty | sel;
         }
-        solver.assert(&nonempty);
+        premises.push(nonempty);
 
         // override = min over the selected terms: a lower bound of every
         // selected term, attained by at least one selected term.
         let override_f = Int::fresh_const(&format!("{label}_override"));
         let mut attained: Option<Bool> = None;
         for (sel, term) in selected.iter().zip(terms.iter()) {
-            solver.assert(sel.implies(override_f.le(term)));
+            premises.push(sel.implies(override_f.le(term)));
             let attains_here = sel & &override_f.eq(term);
             attained = Some(match attained {
                 Some(so_far) => &so_far | &attains_here,
                 None => attains_here,
             });
         }
-        solver.assert(attained.expect("at least one term"));
+        premises.push(attained.expect("at least one term"));
 
         // Counterexample search: the bound exceeds a same-instant override.
-        solver.assert(bound.gt(&override_f));
-
-        assert_eq!(
-            solver.check(),
+        check_property(
+            &premises,
+            &bound.gt(&override_f),
             SatResult::Unsat,
-            "Z3 should prove the {label} bound never exceeds a same-instant subset-min override"
+            &format!("Z3 should prove the {label} bound never exceeds a same-instant subset-min override"),
+        );
+
+        // Non-vacuity control: the same premises reach the property.
+        check_property(
+            &premises,
+            &bound.le(&override_f),
+            SatResult::Sat,
+            &format!("Z3 should find a reachable {label} same-instant subset-min override"),
         );
     }
 
@@ -831,17 +935,15 @@ fn z3_proof_confirmed_bound_below_same_instant_subset_overrides() {
 fn z3_proof_input_position_uniqueness_in_window() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         let frame_a = Int::fresh_const("frame_a");
         let frame_b = Int::fresh_const("frame_b");
 
+        let mut premises: Vec<Bool> = Vec::new();
         // Both frames are valid
-        solver.assert(frame_a.ge(0));
-        solver.assert(frame_b.ge(0));
-
+        premises.push(frame_a.ge(0));
+        premises.push(frame_b.ge(0));
         // Different frames
-        solver.assert(frame_a.ne(&frame_b));
+        premises.push(frame_a.ne(&frame_b));
 
         // Compute absolute difference manually: |frame_a - frame_b|
         // Since both are >= 0, one of (a - b) or (b - a) is positive
@@ -851,20 +953,26 @@ fn z3_proof_input_position_uniqueness_in_window() {
         let diff = diff_ab.gt(0).ite(&diff_ab, &diff_ba);
 
         // But within the same window (less than INPUT_QUEUE_LENGTH apart)
-        solver.assert(diff.lt(INPUT_QUEUE_LENGTH));
+        premises.push(diff.lt(INPUT_QUEUE_LENGTH));
 
         // Their positions in the circular buffer
         let pos_a = &frame_a % INPUT_QUEUE_LENGTH;
         let pos_b = &frame_b % INPUT_QUEUE_LENGTH;
+        let conclusion = pos_a.ne(&pos_b);
 
-        // Try to find case where they have the same position
-        solver.assert(pos_a.eq(&pos_b));
-
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove no position collision within queue window"
+            "Z3 should prove no position collision within queue window",
+        );
+
+        // Non-vacuity control: the same window reaches distinct positions.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find a reachable distinct-position frame pair",
         );
     });
 }
@@ -960,27 +1068,30 @@ fn z3_proof_complete_rollback_safety() {
 fn z3_proof_frame_increment_safe() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         let frame = Int::fresh_const("frame");
 
         // Frame is valid and within safe bounds (allow 24 hours at 60 FPS = 5,184,000 frames)
         let safe_max = 24 * 60 * 60 * 60i64; // 24 hours at 60 FPS
-        solver.assert(frame.ge(0));
-        solver.assert(frame.lt(safe_max));
+        let premises = vec![frame.ge(0), frame.lt(safe_max)];
 
         // After incrementing
         let next_frame = &frame + 1;
+        let i32_max = i64::from(i32::MAX);
+        let conclusion = next_frame.le(i32_max);
 
-        // Try to find case where next_frame overflows i32
-        let i32_max = i32::MAX as i64;
-        solver.assert(next_frame.gt(i32_max));
-
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove frame increment is safe for practical sessions"
+            "Z3 should prove frame increment is safe for practical sessions",
+        );
+
+        // Non-vacuity control: the same safe domain reaches a safe increment.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find a reachable safe frame increment",
         );
     });
 }
@@ -1266,7 +1377,7 @@ fn z3_proof_sync_health_state_transitions() {
         solver.assert(
             current_state
                 .eq(state_pending)
-                .implies(&has_verified_frame.eq(0)),
+                .implies(has_verified_frame.eq(0)),
         );
 
         // Model the next state based on current state and comparison result.
@@ -1399,33 +1510,38 @@ fn z3_proof_sync_health_state_transitions() {
 fn z3_proof_input_queue_head_tail_bounds() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         let head = Int::fresh_const("head");
         let tail = Int::fresh_const("tail");
         let length = Int::fresh_const("length");
 
         // Initial state invariants (from InputQueue::new)
         // head = 0, tail = 0, length = 0 initially
-        solver.assert(head.ge(0));
-        solver.assert(head.lt(INPUT_QUEUE_LENGTH));
-        solver.assert(tail.ge(0));
-        solver.assert(tail.lt(INPUT_QUEUE_LENGTH));
-        solver.assert(length.ge(0));
-        solver.assert(length.le(INPUT_QUEUE_LENGTH));
+        let premises = vec![
+            head.ge(0),
+            head.lt(INPUT_QUEUE_LENGTH),
+            tail.ge(0),
+            tail.lt(INPUT_QUEUE_LENGTH),
+            length.ge(0),
+            length.le(INPUT_QUEUE_LENGTH),
+        ];
 
         // After add_input: new_head = (head + 1) % queue_length
         let new_head = (&head + 1) % INPUT_QUEUE_LENGTH;
+        let conclusion = new_head.ge(0) & new_head.lt(INPUT_QUEUE_LENGTH);
 
-        // Try to find state where new_head is out of bounds
-        let out_of_bounds = new_head.lt(0) | new_head.ge(INPUT_QUEUE_LENGTH);
-        solver.assert(&out_of_bounds);
-
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove head index stays in bounds after add"
+            "Z3 should prove head index stays in bounds after add",
+        );
+
+        // Non-vacuity control: the same domains reach a valid advanced head.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find the reachable wrapped head index",
         );
     });
 }
@@ -1520,16 +1636,14 @@ fn z3_proof_input_queue_length_calculation() {
 fn z3_proof_sync_layer_confirmed_frame_invariant() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         let current_frame = Int::fresh_const("current_frame");
         let last_confirmed_frame = Int::fresh_const("last_confirmed_frame");
 
+        let mut premises: Vec<Bool> = Vec::new();
         // current_frame >= 0 (always valid after construction)
-        solver.assert(current_frame.ge(0));
-
+        premises.push(current_frame.ge(0));
         // last_confirmed_frame is either NULL (-1) or a valid confirmed frame
-        solver.assert(last_confirmed_frame.ge(NULL_FRAME));
+        premises.push(last_confirmed_frame.ge(NULL_FRAME));
 
         // Invariant: if not NULL, then <= current_frame
         // This is maintained by the SyncLayer logic
@@ -1541,7 +1655,7 @@ fn z3_proof_sync_layer_confirmed_frame_invariant() {
         );
 
         // Assume invariant holds
-        solver.assert(invariant.eq(1));
+        premises.push(invariant.eq(1));
 
         // After advance_frame: new_current = current + 1
         let new_current = &current_frame + 1;
@@ -1554,15 +1668,22 @@ fn z3_proof_sync_layer_confirmed_frame_invariant() {
                 .le(&new_current)
                 .ite(&Int::from_i64(1), &Int::from_i64(0)),
         );
+        let conclusion = new_invariant.eq(1);
 
-        // Try to find state where invariant is violated after advance
-        solver.assert(new_invariant.eq(0));
-
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove last_confirmed_frame invariant is preserved"
+            "Z3 should prove last_confirmed_frame invariant is preserved",
+        );
+
+        // Non-vacuity control: the same invariant domain reaches a preserved
+        // post-advance state.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find a reachable preserved confirmed-frame invariant",
         );
     });
 }
@@ -1624,33 +1745,38 @@ fn z3_proof_sync_layer_confirmed_frame_invariant() {
 fn z3_proof_sync_layer_saved_frame_invariant() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         let current_frame = Int::fresh_const("current_frame");
         let last_saved_frame = Int::fresh_const("last_saved_frame");
 
-        // current_frame >= 0
-        solver.assert(current_frame.ge(0));
-
-        // last_saved_frame is NULL or valid
-        solver.assert(last_saved_frame.ge(NULL_FRAME));
-        solver.assert(last_saved_frame.le(&current_frame));
+        let premises = vec![
+            // current_frame >= 0
+            current_frame.ge(0),
+            // last_saved_frame is NULL or valid
+            last_saved_frame.ge(NULL_FRAME),
+            last_saved_frame.le(&current_frame),
+        ];
 
         // After save_current_state: last_saved = current
         let new_saved = current_frame.clone();
 
         // Then after advance: new_current = current + 1
         let new_current = &current_frame + 1;
+        let conclusion = new_saved.le(&new_current);
 
-        // Check invariant: new_saved <= new_current
-        let invariant_holds = new_saved.le(&new_current);
-        solver.assert(invariant_holds.not());
-
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove last_saved_frame <= current_frame after save and advance"
+            "Z3 should prove last_saved_frame <= current_frame after save and advance",
+        );
+
+        // Non-vacuity control: the same invariant domain reaches a preserved
+        // post-save/advance state.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find a reachable saved-frame invariant after advance",
         );
     });
 }
@@ -1704,23 +1830,21 @@ fn z3_proof_saved_states_availability() {
 fn z3_proof_first_incorrect_frame_bound() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         let current_frame = Int::fresh_const("current_frame");
         let first_incorrect_frame = Int::fresh_const("first_incorrect_frame");
 
+        let mut premises: Vec<Bool> = Vec::new();
         // current_frame >= 0
-        solver.assert(current_frame.ge(0));
-
+        premises.push(current_frame.ge(0));
         // first_incorrect_frame is NULL or a valid past frame
         // When set, it's the first frame where prediction was wrong
-        solver.assert(first_incorrect_frame.ge(NULL_FRAME));
+        premises.push(first_incorrect_frame.ge(NULL_FRAME));
 
         // Invariant: if not NULL, then < current_frame
         // (we can't detect incorrect predictions for the current or future frames)
         let invariant =
             first_incorrect_frame.eq(NULL_FRAME) | first_incorrect_frame.lt(&current_frame);
-        solver.assert(&invariant);
+        premises.push(invariant);
 
         // After advance_frame: new_current = current + 1
         let new_current = &current_frame + 1;
@@ -1730,14 +1854,20 @@ fn z3_proof_first_incorrect_frame_bound() {
         let new_invariant =
             first_incorrect_frame.eq(NULL_FRAME) | first_incorrect_frame.lt(&new_current);
 
-        // Try to find violation
-        solver.assert(new_invariant.not());
-
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        check_property(
+            &premises,
+            &new_invariant.not(),
             SatResult::Unsat,
-            "Z3 should prove first_incorrect_frame < current_frame is preserved"
+            "Z3 should prove first_incorrect_frame < current_frame is preserved",
+        );
+
+        // Non-vacuity control: the same invariant domain reaches a preserved
+        // post-advance state.
+        check_property(
+            &premises,
+            &new_invariant,
+            SatResult::Sat,
+            "Z3 should find a reachable preserved first-incorrect bound",
         );
     });
 }
@@ -1848,45 +1978,60 @@ fn z3_proof_prediction_window_bounded() {
 fn z3_proof_frame_discard_safety() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         let discard_frame = Int::fresh_const("discard_frame");
         let needed_frame = Int::fresh_const("needed_frame");
 
+        let mut premises: Vec<Bool> = Vec::new();
         // Both are valid frames
-        solver.assert(discard_frame.ge(0));
-        solver.assert(needed_frame.ge(0));
+        premises.push(discard_frame.ge(0));
+        premises.push(needed_frame.ge(0));
 
         // We only discard frames <= discard_frame
         // We need frames > discard_frame for future processing
-        solver.assert(needed_frame.gt(&discard_frame));
+        premises.push(needed_frame.gt(&discard_frame));
+
+        // Verify needed_frame's data is preserved within the queue window.
+        let distance = &needed_frame - &discard_frame;
+        premises.push(distance.lt(INPUT_QUEUE_LENGTH));
 
         // Queue position of needed frame
         let needed_pos = &needed_frame % INPUT_QUEUE_LENGTH;
-
         // Queue position of discard frame
         let discard_pos = &discard_frame % INPUT_QUEUE_LENGTH;
+        // After discard, tail moves to (discard_frame + 1) % queue_length;
+        // the needed frame's slot must not alias the discard slot.
+        let conclusion = needed_pos.ne(&discard_pos);
 
-        // After discard, tail moves to (discard_frame + 1) % queue_length
-        // The needed_frame's position should still be valid (not overwritten)
+        // The guarded premises must exclude the aliasing collision: changing
+        // `distance < INPUT_QUEUE_LENGTH` to `<=` or removing it makes this
+        // UNSAT query satisfiable.
+        check_property(
+            &premises,
+            &conclusion.not(),
+            SatResult::Unsat,
+            "Z3 should prove the queue-window guard excludes the aliasing collision",
+        );
 
-        // For frames within queue_length of each other with different values,
-        // positions are different (from earlier proof)
-        // So needed_pos != discard_pos when needed_frame != discard_frame
-
-        // Verify needed_frame's data is preserved
-        let distance = &needed_frame - &discard_frame;
-        solver.assert(distance.lt(INPUT_QUEUE_LENGTH)); // within queue window
-
-        // Positions should be different
-        solver.assert(needed_pos.ne(&discard_pos));
-
-        // This should be satisfiable
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        check_property(
+            &premises,
+            &conclusion,
             SatResult::Sat,
-            "Z3 should prove frame discard preserves needed frames"
+            "Z3 should prove frame discard preserves needed frames",
+        );
+
+        // Guard-sensitivity control: at exactly the queue length the needed
+        // frame aliases the discard frame's slot, which is the collision the
+        // `distance < INPUT_QUEUE_LENGTH` guard excludes.
+        let boundary_premises = vec![
+            discard_frame.ge(0),
+            needed_frame.ge(0),
+            (&needed_frame - &discard_frame).eq(INPUT_QUEUE_LENGTH),
+        ];
+        check_property(
+            &boundary_premises,
+            &needed_pos.eq(&discard_pos),
+            SatResult::Sat,
+            "Z3 should find the reachable aliasing collision at the queue-length boundary",
         );
     });
 }
@@ -2110,10 +2255,9 @@ const PCG_DEFAULT_INCREMENT: i64 = 1442695040888963407_i64;
 fn z3_proof_pcg32_increment_always_odd() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
-        // The stream input can be any value
+        // The stream input is a production u64 selector.
         let stream = Int::fresh_const("stream");
+        let premises = vec![stream.ge(0)];
 
         // inc = (stream << 1) | 1
         // In Z3, we model this as: inc = stream * 2 + 1
@@ -2121,17 +2265,21 @@ fn z3_proof_pcg32_increment_always_odd() {
         let inc = &stream * 2 + 1;
 
         // An odd number has remainder 1 when divided by 2
-        // So inc % 2 == 1 for all stream values
-        let is_odd = &inc % 2;
+        let conclusion = (&inc % 2).eq(1);
 
-        // Try to find a counterexample where inc is even (is_odd == 0)
-        solver.assert(is_odd.eq(0));
-
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove (stream << 1) | 1 is always odd"
+            "Z3 should prove (stream << 1) | 1 is always odd",
+        );
+
+        // Non-vacuity control: the same stream domain reaches an odd increment.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find the reachable odd increment",
         );
     });
 }
@@ -2149,34 +2297,36 @@ fn z3_proof_pcg32_increment_always_odd() {
 fn z3_proof_pcg32_state_transition_injective() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         // Two different states with same increment
         let state1 = Int::fresh_const("state1");
         let state2 = Int::fresh_const("state2");
         let inc = Int::fresh_const("inc");
 
         // States are different
-        solver.assert(state1.ne(&state2));
+        let premises = vec![state1.ne(&state2)];
 
         // Compute next states
         let multiplier = Int::from_i64(PCG_MULTIPLIER);
         let new_state1 = &state1 * &multiplier + &inc;
         let new_state2 = &state2 * &multiplier + &inc;
-
-        // If states differ by delta, new states differ by delta * multiplier
-        // Since multiplier is odd (coprime to 2^64), this preserves distinctness
-
-        // Try to find counterexample where new states are equal
-        solver.assert(new_state1.eq(&new_state2));
+        let conclusion = new_state1.ne(&new_state2);
 
         // In infinite precision (Z3 integers), if state1 != state2, then
-        // state1 * a + c != state2 * a + c (since a != 0)
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        // state1 * a + c != state2 * a + c (since a != 0).
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove different states produce different next states"
+            "Z3 should prove different states produce different next states",
+        );
+
+        // Non-vacuity control: the same state premise reaches distinct next
+        // states.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find the reachable distinct next-state pair",
         );
     });
 }
@@ -2192,14 +2342,11 @@ fn z3_proof_pcg32_state_transition_injective() {
 fn z3_proof_gen_range_threshold_valid() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         // span = end - start, where span > 0 (non-empty range)
         let span = Int::fresh_const("span");
 
         // span must be positive and fit in u32
-        solver.assert(span.gt(0));
-        solver.assert(span.le(u32::MAX as i64));
+        let premises = vec![span.gt(0), span.le(u32::MAX as i64)];
 
         // threshold = (-span) % span in wrapping u32 arithmetic
         // In Z3 with arbitrary precision, we model this as:
@@ -2207,19 +2354,22 @@ fn z3_proof_gen_range_threshold_valid() {
         let two_pow_32 = Int::from_i64(1i64 << 32);
         let neg_span = &two_pow_32 - &span;
         let threshold = &neg_span % &span;
+        let conclusion = threshold.lt(&span);
 
-        // For valid rejection sampling, threshold must be in [0, span)
-        // Since it's the result of % span, it's automatically in [0, span)
-        // when span > 0
-
-        // Try to find counterexample where threshold >= span
-        solver.assert(threshold.ge(&span));
-
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove rejection threshold is always < span"
+            "Z3 should prove rejection threshold is always < span",
+        );
+
+        // Non-vacuity control: the same span domain reaches an in-range
+        // threshold.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find the reachable in-range rejection threshold",
         );
     });
 }
@@ -2235,13 +2385,10 @@ fn z3_proof_gen_range_threshold_valid() {
 fn z3_proof_gen_range_acceptance_probability() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         let span = Int::fresh_const("span");
 
         // span must be positive and fit in u32
-        solver.assert(span.gt(0));
-        solver.assert(span.le(u32::MAX as i64));
+        let premises = vec![span.gt(0), span.le(u32::MAX as i64)];
 
         // threshold = (2^32 - span) % span
         let two_pow_32 = Int::from_i64(1i64 << 32);
@@ -2251,19 +2398,21 @@ fn z3_proof_gen_range_acceptance_probability() {
         // Acceptance region is [threshold, 2^32)
         // Acceptance count = 2^32 - threshold
         let acceptance_count = &two_pow_32 - &threshold;
+        let conclusion = acceptance_count.ge(1i64 << 31);
 
-        // We want to prove: acceptance_count >= 2^32 / 2 = 2^31
-        // This means acceptance probability >= 50%
-        let half = Int::from_i64(1i64 << 31);
-
-        // Try to find counterexample where acceptance is < 50%
-        solver.assert(acceptance_count.lt(&half));
-
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove acceptance probability >= 50%"
+            "Z3 should prove acceptance probability >= 50%",
+        );
+
+        // Non-vacuity control: the same span domain reaches the 50% floor.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find the reachable full-acceptance range",
         );
     });
 }
@@ -2276,13 +2425,10 @@ fn z3_proof_gen_range_acceptance_probability() {
 fn z3_proof_pcg32_different_seeds_different_states() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
-
         // Two different seeds
         let seed1 = Int::fresh_const("seed1");
         let seed2 = Int::fresh_const("seed2");
-
-        solver.assert(seed1.ne(&seed2));
+        let premises = vec![seed1.ne(&seed2)];
 
         // The seeding process (from Pcg32::new):
         // 1. state = 0
@@ -2303,15 +2449,22 @@ fn z3_proof_pcg32_different_seeds_different_states() {
         // Second step
         let final_state1 = &with_seed1 * &multiplier + &inc;
         let final_state2 = &with_seed2 * &multiplier + &inc;
+        let conclusion = final_state1.ne(&final_state2);
 
-        // Try to find counterexample where final states are equal
-        solver.assert(final_state1.eq(&final_state2));
-
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
+        check_property(
+            &premises,
+            &conclusion.not(),
             SatResult::Unsat,
-            "Z3 should prove different seeds produce different final states"
+            "Z3 should prove different seeds produce different final states",
+        );
+
+        // Non-vacuity control: the same seed premise reaches distinct final
+        // states.
+        check_property(
+            &premises,
+            &conclusion,
+            SatResult::Sat,
+            "Z3 should find the reachable distinct seeded final-state pair",
         );
     });
 }

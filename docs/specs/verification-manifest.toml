@@ -246,6 +246,9 @@ witness_only = [
   "z3_proof_fnv1a_value_always_64bit",
 ]
 # Retired by #609: the 28 tautologies were removed rather than counted as
-# coverage. The remaining rows are model_only/witness_only and still need the
-# controls tracked by #609.
+# coverage. The 26 previously uncontrolled model_only rows now carry a
+# same-premise control (25 positive witnesses plus the frame-discard boundary
+# mutation); the other three keep their existing cross-test, latch, and
+# rewrite-witness controls. witness_only rows are reachability checks by
+# definition.
 tautology = []
