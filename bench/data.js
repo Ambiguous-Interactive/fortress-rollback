@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796624598993,
+  "lastUpdate": 1796626072047,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "2f27eb917d25665280371f4c2ffb69ea780bf8c6",
-          "message": "docs(network): separate the ChaosSocket seed from delivery-order determinism (#739)\n\n## Description\n\n`ChaosConfig::seed` only pins the fault RNG. Delivery deadlines read the\nsocket clock, which falls\nback to `Instant::now()` unless `ChaosSocket::with_clock` is installed.\nThe module docs (\"Seeded RNG\nfor reproducible test scenarios\"), the `.seed(42) // Deterministic for\ntesting` example, and the\nfield docs all implied the seed alone made a scenario deterministic, so\nthe same seed could deliver\nthe same messages in a different order on a loaded runner.\n\nThis separates the two controls in the rustdoc and pins the contract\nwith a regression:\n\n- the seed pins loss, duplication, jitter, and reorder rolls;\n- `with_clock` pins delivery order and timing;\n- a reproducible delivered sequence needs both.\n\nThe new test queues 20 distinct messages under latency 50 ms, jitter 25\nms, a reorder buffer of 4,\nand reorder rate 0.5, then polls 40 times while advancing a `TestClock`\n10 ms. The same seed and the\nsame advances deliver the same sequence and drain all 20 packets.\n\nCloses #544.\n\n## Type of Change\n\n- [x] 📚 Documentation (changes to documentation only)\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none` — `src/network/chaos_socket.rs` is not mapped in the\nverification manifest;\n  `model-impact.py affected --base origin/main` reports no mapped impact\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness — not applicable\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no\n`unwrap`/`expect`/`panic!` added to production\n  code; the test module already allows them for assertions)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no\n  warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` — not applicable: docs and\na test only, no user-visible\n  behavior change\n- [ ] I have updated relevant examples in the `examples/` directory —\nnot applicable\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:** `src/network/chaos_socket.rs` (+1 test)\n\n- `test_seed_and_test_clock_reproduce_the_delivered_sequence` — 20\ndistinct messages, latency/jitter/\nreordering, 40 `TestClock` advances; asserts all 20 are delivered and\nthe two same-seed runs match.\n\n**Red evidence:** removing `.with_clock(clock.as_clock_fn())` from the\nfixture:\n\n```text\npanicked at src/network/chaos_socket.rs:1350:9:\nassertion `left == right` failed: a 400ms virtual window must drain every 75ms-maximum packet\n  left: 0\n right: 20\ntest result: FAILED. 0 passed; 1 failed\n```\n\n**Manual testing performed:**\n\n```text\ncargo nextest run --lib chaos_socket        # 58 passed\ncargo fmt --all -- --check                  # clean\ncargo clippy --workspace --all-targets --features tokio,json -- -D warnings  # clean\ncargo tfull                                 # 3822 passed, 77 skipped\ncargo test --doc                            # 160 passed, 52 ignored\nRUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features hot-join,tokio,json,sync-send --document-private-items  # clean\npython3 scripts/verification/model-impact.py affected --base origin/main  # no mapped impact\npython3 scripts/ci/agent-preflight.py --full --auto-fix                   # all checks pass\n```\n\n## Related Issues\n\nCloses #544",
-          "timestamp": "2026-12-02T02:32:28Z",
-          "tree_id": "6c4088f6bd030ac05077524e979b529fe106a00d",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/2f27eb917d25665280371f4c2ffb69ea780bf8c6"
-        },
-        "date": 1796179494459,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 44292,
-            "range": "± 488",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 17943,
-            "range": "± 273",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 541,
-            "range": "± 12",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 663,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 6083,
-            "range": "± 210",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5368,
             "range": "± 390",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "6f8af24368c14ceeda33730f21c1ff1591672427",
+          "message": "refactor(p2p-session): extract player-handle queries (#830) (#878)\n\n## Description\n\nContinues the #593/#830 modularization with a second bounded\n**production-library** slice:\nextracts the player-handle classification, iteration, and address-lookup\nsurface from\n`src/sessions/p2p_session.rs` into the new direct child module\n`src/sessions/p2p_session/handles.rs`.\n\n**Goal:** give the local/remote/spectator handle queries and address\nlookup a single responsibility\nboundary without changing behavior or the public API.\n\n- `src/sessions/p2p_session.rs`: 5,235 -> 4,894 lines.\n- `src/sessions/p2p_session/handles.rs`: 357 lines (new inherent-method\nmodule, `use super::*;`).\n- Moved methods (20): `local_player_handles_iter`,\n`local_player_handles`, `local_player_handle`,\n`local_player_handle_required`, `remote_player_handles_iter`,\n`remote_player_handle`,\n`remote_player_handle_required`, `is_local_player`, `is_remote_player`,\n`is_spectator_handle`,\n`player_type`, `num_local_players`, `num_remote_players`,\n`all_player_handles_iter`,\n`all_player_handles`, `remote_player_handles`, `spectator_handles_iter`,\n`spectator_handles`,\n  `handles_by_address_iter`, `handles_by_address`.\n- Declared as a direct child of `p2p_session`, so every moved `pub` item\nkeeps its path and\n  signature. The API snapshot changes only the recorded source path.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [ ] `none` — no mapped production path or symbol changed\n- [x] `updated: mapped entry-point guard` —\n`p2p_session_modules_keep_mapped_entry_points_test_visible`\n  now pins the 20 moved methods, so `model-impact.py affected` reports\n  `verification update: present` for every affected component\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below) —\n  not applicable: no proof changed.\n\n`python3 scripts/verification/model-impact.py check` passes (11\ncomponents, 47 symbols, 97\nartifacts).\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**: no logic or\nerror-handling change\n- [x] I have added tests that prove my fix is effective or my feature\nworks — the mapped-entry-point\ncompile guard now covers all 20 moved methods, and the full suite passes\nwith identical counts\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no\n  warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (module docs and the\npublic API snapshot's source\n  paths)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes —\nnot applicable: internal\n  refactor, public API paths/signatures unchanged\n- [ ] I have updated relevant examples in the `examples/` directory —\nnot applicable\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Characterization evidence:**\n\n- Extracted block is byte-identical to `HEAD` after rustfmt\nnormalization: script output\n  `identical: True`.\n- Public API census: **2,940 symbols**, same paths and signatures; the\nsnapshot diff is exactly the\n  60 source-path rows moving from `p2p_session.rs` to `handles.rs`.\n- No method remains duplicated in the parent.\n\n**Full local validation:**\n\n- `cargo fmt --all -- --check` -> clean\n- `cargo c` (`clippy --workspace --all-targets --features tokio,json`)\n-> clean\n- `cargo tf` -> **3,044 passed / 515 skipped** (8.97s)\n- `cargo tfull` -> **3,859 passed, 78 skipped** (76.19s)\n- `cargo test --doc` -> **160 passed, 52 ignored**\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` -> clean\n- `python3 scripts/verification/model-impact.py check` -> OK; `affected`\nreports\n  `verification update: present`\n- `python3 scripts/api/public_api_census.py --check` -> 2,940 symbols\n(snapshot refreshed for source\n  paths only)\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` -> all\nchecks passed\n\nNo wire/hash/float/session logic changed, so no WASM/endian lane is\ntriggered beyond the normal PR\ngate.\n\n## Risks and Rollback\n\n- **Risk:** a public method's source path moves, which the API snapshot\nrecords; method paths,\nsignatures, and behavior are unchanged. Mitigated by the identical-block\ncheck, the unchanged API\n  symbol paths, the extended compile-time guard, and the full suite.\n- **Residual risk:** the remaining #830 large-module slices and comment\naudit stay open.\n- **Rollback:** revert this squash commit. It restores the 346 lines to\n`p2p_session.rs` and removes\n  the new module; no data or wire format is involved.\n\n## Related Issues\n\nRelates to #593, #830.",
+          "timestamp": "2026-12-07T06:35:18Z",
+          "tree_id": "fc3bfe8bb4d28920751bef1292d525c7c911eb16",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/6f8af24368c14ceeda33730f21c1ff1591672427"
+        },
+        "date": 1796626070482,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 40071,
+            "range": "± 229",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 23875,
+            "range": "± 382",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 16",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1244,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2786,
+            "range": "± 184",
             "unit": "ns/iter"
           }
         ]
