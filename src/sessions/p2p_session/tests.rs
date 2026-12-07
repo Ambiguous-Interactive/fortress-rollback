@@ -14655,6 +14655,94 @@ fn p2p_session_spectator_handles_initially_empty() {
     );
 }
 
+/// The `p2p_session::handles` split (#878) makes every accessor a mutation
+/// target. Assert exact per-class handles so replacing any accessor with
+/// `empty`, `None`, `0`, `1`, or `Default::default()` fails.
+#[test]
+fn p2p_session_handle_accessors_report_exact_mixed_participant_sets() {
+    let session = SessionBuilder::<TestConfig>::new()
+        .with_num_players(4)
+        .expect("four players")
+        .add_player(PlayerType::Local, PlayerHandle::new(0))
+        .expect("local player 0")
+        .add_player(PlayerType::Local, PlayerHandle::new(1))
+        .expect("local player 1")
+        .add_player(PlayerType::Remote(test_addr(8080)), PlayerHandle::new(2))
+        .expect("remote player 2")
+        .add_player(PlayerType::Remote(test_addr(8081)), PlayerHandle::new(3))
+        .expect("remote player 3")
+        .add_player(PlayerType::Spectator(test_addr(9090)), PlayerHandle::new(4))
+        .expect("spectator 4")
+        .add_player(PlayerType::Spectator(test_addr(9091)), PlayerHandle::new(5))
+        .expect("spectator 5")
+        .start_p2p_session(DummySocket)
+        .expect("mixed session");
+
+    let local_handles: Vec<PlayerHandle> = session.local_player_handles_iter().collect();
+    assert_eq!(
+        local_handles,
+        vec![PlayerHandle::new(0), PlayerHandle::new(1)]
+    );
+    assert_eq!(session.local_player_handles().as_slice(), local_handles);
+    assert_eq!(session.local_player_handle(), Some(PlayerHandle::new(0)));
+    assert_eq!(session.num_local_players(), 2);
+
+    let remote_handles: Vec<PlayerHandle> = session.remote_player_handles_iter().collect();
+    assert_eq!(
+        remote_handles,
+        vec![PlayerHandle::new(2), PlayerHandle::new(3)]
+    );
+    assert_eq!(session.remote_player_handles().as_slice(), remote_handles);
+    assert_eq!(session.remote_player_handle(), Some(PlayerHandle::new(2)));
+    assert_eq!(session.num_remote_players(), 2);
+
+    let spectator_handles: Vec<PlayerHandle> = session.spectator_handles_iter().collect();
+    assert_eq!(
+        spectator_handles,
+        vec![PlayerHandle::new(4), PlayerHandle::new(5)]
+    );
+    assert_eq!(session.spectator_handles().as_slice(), spectator_handles);
+
+    let all_handles: Vec<PlayerHandle> = session.all_player_handles_iter().collect();
+    assert_eq!(
+        all_handles,
+        vec![
+            PlayerHandle::new(0),
+            PlayerHandle::new(1),
+            PlayerHandle::new(2),
+            PlayerHandle::new(3),
+            PlayerHandle::new(4),
+            PlayerHandle::new(5),
+        ]
+    );
+    assert_eq!(session.all_player_handles().as_slice(), all_handles);
+}
+
+#[test]
+fn p2p_session_handle_accessors_report_empty_remote_and_spectator_sets() {
+    let session = create_local_only_session();
+
+    assert_eq!(
+        session.remote_player_handles_iter().count(),
+        0,
+        "local-only session has no remote handles"
+    );
+    assert_eq!(session.remote_player_handle(), None);
+    assert_eq!(session.num_remote_players(), 0);
+    assert_eq!(session.spectator_handles_iter().count(), 0);
+    assert!(session.spectator_handles().is_empty());
+    assert_eq!(session.local_player_handles_iter().count(), 1);
+    assert_eq!(session.num_local_players(), 1);
+    assert_eq!(
+        session.all_player_handles_iter().collect::<Vec<_>>(),
+        vec![PlayerHandle::new(0)]
+    );
+    assert_eq!(
+        session.all_player_handles().as_slice(),
+        [PlayerHandle::new(0)]
+    );
+}
+
 #[test]
 fn p2p_session_max_prediction_returns_configured_value() {
     let session = SessionBuilder::<TestConfig>::new()
