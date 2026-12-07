@@ -1,374 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796612827620,
+  "lastUpdate": 1796624601470,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Informational Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "5446d933884ca97b5c4386ce23bfb8b3b30037a0",
-          "message": "fix(verification): bound mutation-hang loops and warn on shard headroom (#715) (#727)\n\n## Goal\n\nCloses #715. The 2026-12-01 post-#713 full sweep ([run\n46572870778](https://github.com/Ambiguous-Interactive/fortress-rollback/actions/runs/46572870778),\n`7a150588`) planned and ran all 117 shards successfully, but the summary\njob failed with `error: scope has 8 timed-out mutants`. Every one of\nthose mutants made a loop non-terminating. This PR bounds those loops so\nthe mutants fail fast (or are caught by an assertion) without removing\nbenches, examples, or any other test target from the mutation oracle,\nand adds the 80%-of-ceiling warning requested by #715.\n\nA first revision shrank the mutation target selector to `--tests`; a\nfresh-context review showed that drops three real `examples/` tests and\nthe bench fixture assertions, and the 85.34% baseline was measured with\n`--all-targets`. That revision was dequeued before merge; this one keeps\nthe oracle intact.\n\n## Description\n\n- `src/rng.rs`: the three rejection samplers (`gen_range`, both\n`gen_range_usize` branches, `gen_range_i64_inclusive`) stop after\n`MAX_REJECTION_ATTEMPTS` (32) rejected samples and map the final sample\nwith modulo. For any ordinary span the fallback needs 32 consecutive\nrejections, so the distribution is unchanged in practice; a degenerate\nRNG can no longer stall a caller. A new test drives all four samplers\nwith a constant-zero RNG and pins the bounded draw count.\n- `src/network/protocol/mod.rs`: `draw_valid_conn_id` tries 64 draws,\nthen forces the low bit of the last draw so the fallback is always\nv1-valid (nonzero, nonzero low half). A new test uses an always-invalid\ndraw and asserts the bound plus a valid result.\n- `src/rle.rs`: `write_encoded` scans with\n`iter().copied().enumerate().peekable()`. Both scan loops terminate on\nthe iterator (`while let Some(...) = iter.peek()`), so a\n`==`/`!=`/`+=`/`-=`/`*=` mutation can produce a wrong buffer but cannot\nspin forever. Existing roundtrip/length tests and all 56 RLE unit tests\npass.\n- `.github/workflows/ci-mutation.yml`: the plan step warns (GitHub\nannotation + summary line) when the live corpus exceeds 80% of `192 × 50\n= 9,600` mutants (7,680), satisfying #715's headroom item.\n- `.agents/skills/mutation-testing/SKILL.md`: corrects the stale advice\nthat `--all-targets` skips doctests, that timeouts are \"usually\nacceptable\", and that `#[mutants::skip]` is the timeout remedy. The\nrepo's aggregate fails closed on timeouts; bound the loop instead.\n\nThe recorded baseline from the failing sweep (recomputed from the 117\nshard artifacts, since the summary job failed before writing its\nreport):\n\n| Field | Value |\n| --- | ---: |\n| Planned / selected / classified | 5,823 / 5,823 / 5,823 |\n| Shards | 117 |\n| Caught | 2,958 |\n| Missed | 508 |\n| Timeout | 8 |\n| Unviable | 2,349 |\n| Mutation score | 85.34% (2,958 / 3,466) |\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n`python3 scripts/verification/model-impact.py affected --base\norigin/main` reports no mapped impact. The RED witness is the failing CI\nsummary above; each new Rust test fails when its bound is removed (the\nconstant-zero RNG and always-invalid draw tests hang or fail without the\nbound), and the filtered `cargo mutants` runs below show the previously\ntiming-out mutants are caught.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no\n`unwrap`/`expect`/panic added to production code)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n\n`Rng`'s observable distribution and every public signature are\nunchanged; the skill doc is agent guidance, not user documentation. No\nchangelog entry is required by policy.\n\n## Testing\n\n**Red evidence**\n\n- CI summary: `error: scope has 8 timed-out mutants` with all 117 shard\njobs green.\n- Under the old `write_encoded`, the exact `==`→`!=` mutant made `cargo\nnextest run --lib test_encode_decode_all_zeros` end at `TIMEOUT [60s]`,\nand `cargo test --benches -- --list` hung after `RLE encode/random/256`.\n- Under `Pcg32::next_u32 -> 0`, `gen_range_usize(10..20)` never accepts\na sample (`0` is below the threshold `2^32 mod 10`), so\n`gen_range_usize_small` and every `ChaosSocket` jitter test hit `TIMEOUT\n[60s]`.\n- The conn-id mutant is killed by `benches/p2p_session.rs:356` (`decode\nbenchmark Input` panics because the mutated predicate rejects the wire\nconnection id). That bench fixture assertion is part of the oracle: the\nfirst `--tests` revision would have dropped it, which is why this\nrevision keeps `--all-targets`.\n\n**Green evidence**\n\n```text\n$ cargo mutants --file src/rle.rs --re '172:25|176:25|180:33|185:29' --no-shuffle --timeout 180 --in-place\nFound 7 mutants to test\nok       Unmutated baseline in 28s build + 83s test\n7 mutants tested in 8m: 7 caught\n\n$ cargo mutants --file src/rng.rs --re 77:9 --no-shuffle --timeout 180 --in-place\nFound 2 mutants to test\nok       Unmutated baseline in 34s build + 81s test\n2 mutants tested in 3m: 2 caught\n\n$ cargo mutants --file src/lib.rs --re 319:17 --no-shuffle --timeout 180 --in-place\nFound 1 mutant to test\nok       Unmutated baseline in 35s build + 82s test\n1 mutant tested in 3m: 1 caught\n\n$ cargo fmt --all -- --check                     # rc 0\n$ cargo clippy --workspace --all-targets --features tokio,json\n$ cargo tfull\n     Summary [  76.121s] 3821 tests run: 3821 passed (1 slow), 77 skipped\n$ cargo test --doc\n     test result: ok. 160 passed; 0 failed; 52 ignored\n$ RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features hot-join,tokio,json,sync-send --document-private-items\n    Finished `dev` profile ... (no warnings)\n$ python3 scripts/ci/agent-preflight.py --full --auto-fix\nAll agent preflight checks passed.\n$ bash scripts/docs/check-agent-skills.sh\nAll checks passed\n```\n\n**Tests added/modified**\n\n-\n`src/rng.rs::tests::range_samplers_are_bounded_for_a_constant_zero_rng`\n-\n`src/network/protocol/mod.rs::tests::connection_id_generation_is_bounded_for_always_invalid_draws`\n-\n`scripts/tests/test_ci_mutation_workflow.py::test_mutation_oracle_keeps_bench_and_example_targets`\n-\n`scripts/tests/test_ci_mutation_workflow.py::test_full_sweep_plan_warns_above_eighty_percent_of_the_ceiling`\n- Extended\n`test_workflow_uses_exact_head_diff_and_bounded_dynamic_shards`\n- Existing RLE roundtrip, length-prediction, and distribution tests\nstill pass.\n\n## Risks and Rollback\n\n- Risk: the RNG fallback changes the sample sequence only after 32\nconsecutive\nrejections, which is below 2^-32 probability for ordinary spans. It\ncannot\ntrigger on `Pcg32`/`ThreadRng` in normal operation; the new test covers\nthe\n  degenerate path.\n- Risk: the conn-id fallback could reuse an ID only after 64 invalid\ndraws\n(probability `2^-1024` for a live RNG); it forces the low bit so the\nresult is\n  always valid.\n- Risk: the RLE rewrite must produce byte-identical output. All 56 RLE\nunit\ntests, the property tests, and the full suite pass; the diff keeps the\nsame\n  run boundaries and output writers.\n- Rollback: `git revert` restores the previous loops and the stale skill\ntext;\n  the workflow warning is independent and can be reverted alone.\n\n## Related Issues\n\nCloses #715\nRelates to #713, #714, #717, #718\nFollow-up (now largely addressed here; remaining scope is the bench\ncomparison\nand any missed mutant after the next full sweep): #726",
-          "timestamp": "2026-12-01T20:31:41Z",
-          "tree_id": "e24e32b32daf9fd919327bf78584237ee86e53a6",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/5446d933884ca97b5c4386ce23bfb8b3b30037a0"
-        },
-        "date": 1796157822620,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Frame/new",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame/is_null",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame/is_valid",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/1",
-            "value": 1,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/10",
-            "value": 1,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/100",
-            "value": 1,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/1000",
-            "value": 1,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/4",
-            "value": 29,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/8",
-            "value": 30,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/16",
-            "value": 31,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/64",
-            "value": 66,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/256",
-            "value": 204,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/4",
-            "value": 32,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/8",
-            "value": 34,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/16",
-            "value": 38,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/64",
-            "value": 75,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/256",
-            "value": 221,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/4",
-            "value": 29,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/8",
-            "value": 27,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/16",
-            "value": 27,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/64",
-            "value": 29,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/256",
-            "value": 31,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_4b/8",
-            "value": 83,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_4b/8",
-            "value": 105,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_4b/8",
-            "value": 142,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_4b/16",
-            "value": 135,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_4b/16",
-            "value": 187,
-            "range": "± 19",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_4b/16",
-            "value": 286,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_4b/32",
-            "value": 260,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_4b/32",
-            "value": 355,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_4b/32",
-            "value": 566,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_8b/8",
-            "value": 146,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_8b/8",
-            "value": 164,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_8b/8",
-            "value": 199,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_8b/16",
-            "value": 249,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_8b/16",
-            "value": 300,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_8b/16",
-            "value": 397,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_8b/32",
-            "value": 439,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_8b/32",
-            "value": 530,
-            "range": "± 33",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_8b/32",
-            "value": 744,
-            "range": "± 9",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/idle",
-            "value": 330,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/active",
-            "value": 433,
-            "range": "± 9",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/fighting",
-            "value": 637,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/analog",
-            "value": 790,
-            "range": "± 10",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_no_rollback/2",
-            "value": 105,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_no_rollback/4",
-            "value": 140,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_with_rollback/2",
-            "value": 446,
-            "range": "± 11",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_with_rollback/4",
-            "value": 721,
-            "range": "± 12",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_with_rollback/7",
-            "value": 1024,
-            "range": "± 20",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "P2PSession/metrics",
-            "value": 38,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message/encoded_len",
-            "value": 2,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=2",
-            "value": 21,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=4",
-            "value": 65,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=8",
-            "value": 251,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=16",
-            "value": 977,
-            "range": "± 9",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P advance_frame/warmed_mesh/N=8",
-            "value": 47619,
-            "range": "± 467",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P advance_frame/warmed_mesh/N=16",
-            "value": 232732,
-            "range": "± 3560",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -18299,6 +17933,372 @@ window.BENCHMARK_DATA = {
             "name": "H-16P advance_frame/warmed_mesh/N=16",
             "value": 232298,
             "range": "± 1922",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "d48eede6420baa62f25bd5b0803de1f842034982",
+          "message": "refactor(coordinated-drop): extract backfill and commit staging (#830) (#877)\n\n## Description\n\nContinues the #593/#830 modularization with a bounded\n**production-library** slice: extracts the\ncoordinated-drop donor-selection, backfill-transfer, and\ncommit-certificate staging block from\n`src/sessions/p2p_session/coordinated_drop.rs` into the new direct child\nmodule\n`src/sessions/p2p_session/coordinated_drop_transfer.rs`.\n\n**Goal:** give the donor/backfill handoff and the commit certificate\ncorroboration, staging, and\nacceptance path a single responsibility boundary without changing\nbehavior.\n\n- `src/sessions/p2p_session/coordinated_drop.rs`: 5,033 -> 4,114 lines.\n- `src/sessions/p2p_session/coordinated_drop_transfer.rs`: 930 lines\n(new inherent-method module,\n  `use super::*;`).\n- Moved methods (14): `coordinated_drop_selected_donor`,\n`coordinated_drop_local_can_donate`,\n`coordinated_drop_cut_digest`,\n`coordinated_drop_local_history_complete`,\n  `coordinated_drop_backfill_plan`, `coordinated_drop_send_backfill`,\n  `coordinated_drop_required_start`, `coordinated_drop_accept_backfill`,\n`coordinated_drop_unseen_commit_corroborated`,\n`coordinated_drop_record_closed_cut`,\n`coordinated_drop_record_closed_commit`,\n`coordinated_drop_commit_is_stale`,\n`coordinated_drop_stage_commit_locked`,\n`coordinated_drop_accept_commit`.\n- Declared as a direct child of `p2p_session`, next to\n`coordinated_drop`, so every moved\n`pub(super)` keeps its existing visibility (`p2p_session` and its test\nmodule). No visibility\n  change and no public API item changed.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [ ] `none` — no mapped production path or symbol changed\n- [x] `updated: mapped entry-point guard` —\n`p2p_session_modules_keep_mapped_entry_points_test_visible`\nnow pins all 14 moved methods, so the compile-time guard covers the\nextracted module for\n`provisional-ready`, `terminal-epoch`, `coordinated-barrier`,\n`coordinator-failover`, and\n  `participant-split-view`\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below) —\n  not applicable: no proof changed.\n\n`python3 scripts/verification/model-impact.py affected --base\norigin/main` reports\n`verification update: present` for the affected components; no new\nwaiver is needed, and the\nself-approved waiver draft from the first revision was removed after\nreview. `model-impact.py check`\npasses (11 components, 47 symbols, 97 artifacts). The manifest paths and\nsymbols now name\n`coordinated_drop_transfer.rs` for the moved symbols, and the generated\nalignment table plus its\nwiki mirror were regenerated.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**: no logic or\nerror-handling change\n- [x] I have added tests that prove my fix is effective or my feature\nworks — the mapped-entry-point\ncompile guard now covers all 14 moved methods, and the existing\ncoordinated-drop tests pass with\n  identical counts\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no\n  warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (module docs,\nmanifest paths/symbols, generated\n  alignment doc + wiki mirror)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes —\nnot applicable: internal\n  refactor, no public API or observable behavior change\n- [ ] I have updated relevant examples in the `examples/` directory —\nnot applicable\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Characterization evidence:**\n\n- Extracted block is byte-identical to `HEAD` after rustfmt\nnormalization: script output\n`identical: True` (the moved text is 918 lines; the new file adds only\nits module header,\n  `use super::*;`, and `impl` wrapper).\n- No method remains duplicated in the parent; each of the 14 moved\nmethods has exactly one\n  definition in the tree.\n- Public API census: `2940 symbols` — unchanged (`python3\nscripts/api/public_api_census.py --check`).\n- Mapped coordinated-drop tests pass unchanged (see the full-tier run\nbelow).\n\n**Full local validation:**\n\n- `cargo fmt --all -- --check` -> clean\n- `cargo c` (`clippy --workspace --all-targets --features tokio,json`)\n-> clean\n- `cargo tf` -> **3,044 passed / 515 skipped** (9.29s)\n- `cargo tfull` -> **3,859 passed, 78 skipped** (2 slow; 88.38s)\n- `cargo test --doc` -> **160 passed, 52 ignored**\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` -> clean\n- `python3 scripts/verification/model-impact.py check` -> OK; `affected`\nreports `verification update: present` for the affected components\n- `python3 scripts/hooks/check-plan-hygiene.py` -> clean\n- `python3 scripts/docs/check-links.py`, `check-wiki-sync.py`,\nmarkdown/typo checks -> clean\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` -> all\nchecks passed\n- `cargo check --lib --no-default-features` and `cargo check --lib\n--features hot-join,tokio,json,sync-send` -> clean\n- `cargo check --target wasm32-unknown-unknown --no-default-features`\nand `cargo check -p wasm-browser-smoke --features hot-join --target\nwasm32-unknown-unknown --lib --tests` -> clean\n\nNo wire/hash/float/session logic changed, so no WASM/endian lane is\ntriggered beyond the normal PR\ngate.\n\n## Risks and Rollback\n\n- **Risk:** a visibility or import mistake could break a call site or a\nsibling test. Mitigated by\nplacing the module directly under `p2p_session` (so `pub(super)` is\nunchanged), the identical-block\n  check, the unchanged public API census, and the full suite.\n- **Residual risk:** the component's TLA+/Kani artifacts are unchanged\nand were not rerun; the\nmapped-entry-point guard is the substantive mapped test update. The\nremaining #830 large-module\n  slices and comment audit stay open.\n- **Rollback:** revert this squash commit. It restores the 918 lines to\n`coordinated_drop.rs` and\n  removes the new module; no data or wire format is involved.\n\n## Related Issues\n\nRelates to #593, #830.",
+          "timestamp": "2026-12-07T06:11:35Z",
+          "tree_id": "fb242c6cf15cbe9731848741cd9d8406e94b01a1",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/d48eede6420baa62f25bd5b0803de1f842034982"
+        },
+        "date": 1796624601378,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Frame/new",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame/is_null",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame/is_valid",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/1",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/10",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/100",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/1000",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/4",
+            "value": 16,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/8",
+            "value": 16,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/16",
+            "value": 17,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/64",
+            "value": 22,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/256",
+            "value": 72,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/4",
+            "value": 17,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/8",
+            "value": 16,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/16",
+            "value": 15,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/64",
+            "value": 25,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/256",
+            "value": 107,
+            "range": "± 7",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/4",
+            "value": 15,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/8",
+            "value": 15,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/16",
+            "value": 15,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/64",
+            "value": 16,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/256",
+            "value": 17,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_4b/8",
+            "value": 36,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_4b/8",
+            "value": 43,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_4b/8",
+            "value": 53,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_4b/16",
+            "value": 57,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_4b/16",
+            "value": 75,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_4b/16",
+            "value": 114,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_4b/32",
+            "value": 111,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_4b/32",
+            "value": 177,
+            "range": "± 15",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_4b/32",
+            "value": 243,
+            "range": "± 7",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_8b/8",
+            "value": 72,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_8b/8",
+            "value": 82,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_8b/8",
+            "value": 91,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_8b/16",
+            "value": 129,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_8b/16",
+            "value": 150,
+            "range": "± 9",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_8b/16",
+            "value": 184,
+            "range": "± 13",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_8b/32",
+            "value": 208,
+            "range": "± 10",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_8b/32",
+            "value": 248,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_8b/32",
+            "value": 314,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/idle",
+            "value": 171,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/active",
+            "value": 218,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/fighting",
+            "value": 301,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/analog",
+            "value": 390,
+            "range": "± 32",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_no_rollback/2",
+            "value": 57,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_no_rollback/4",
+            "value": 77,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_with_rollback/2",
+            "value": 386,
+            "range": "± 12",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_with_rollback/4",
+            "value": 648,
+            "range": "± 41",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_with_rollback/7",
+            "value": 968,
+            "range": "± 14",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "P2PSession/metrics",
+            "value": 15,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message/encoded_len",
+            "value": 1,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=2",
+            "value": 11,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=4",
+            "value": 31,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=8",
+            "value": 125,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=16",
+            "value": 435,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P advance_frame/warmed_mesh/N=8",
+            "value": 28629,
+            "range": "± 210",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P advance_frame/warmed_mesh/N=16",
+            "value": 134178,
+            "range": "± 6209",
             "unit": "ns/iter"
           }
         ]
