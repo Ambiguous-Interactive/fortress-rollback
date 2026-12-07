@@ -1,0 +1,934 @@
+//! Donor selection, backfill transfer, and commit-certificate staging for
+//! coordinated graceful drops.
+//!
+//! Extracted from `coordinated_drop.rs` as a behavior-preserving module split
+//! (#593/#830). This module owns the donor/backfill handoff and the commit
+//! certificate corroboration, staging, and acceptance path. It is an
+//! inherent-method module, so the public API does not change.
+//!
+//! The module is a direct child of `p2p_session` rather than of
+//! `coordinated_drop` so the moved `pub(super)` methods keep the same
+//! visibility: the parent and its test module must both resolve them.
+
+use super::*;
+
+impl<T: Config> P2PSession<T> {
+    pub(super) fn coordinated_drop_selected_donor(
+        active: &CoordinatedDropAttempt<T::Address>,
+        start: Frame,
+        cut: Frame,
+    ) -> Option<u16> {
+        active.participants.iter().copied().find(|participant| {
+            active.reports.get(participant).is_some_and(|report| {
+                active.targets.iter().all(|target| {
+                    report
+                        .receipts
+                        .iter()
+                        .find(|receipt| receipt.target == target.handle)
+                        .is_some_and(|receipt| {
+                            receipt.available_from <= start && receipt.contiguous_through >= cut
+                        })
+                })
+            })
+        })
+    }
+
+    /// Whether this participant's CURRENT retained history can serve the
+    /// backfill range. Inventory reports are start-of-attempt snapshots, so a
+    /// fast participant can satisfy the full range after reporting even though
+    /// no report advertises it. The cut is the maximum reported target receipt
+    /// (possibly raised to an exposed-confirmed high-water), which can therefore
+    /// exceed every snapshot; treating that transient state as "no donor" turned
+    /// a recoverable certificate into a permanent MissingHistory fail-closed.
+    pub(super) fn coordinated_drop_local_can_donate(
+        &self,
+        targets: &[DropTarget],
+        start: Frame,
+        cut: Frame,
+    ) -> bool {
+        targets.iter().all(|target| {
+            let handle = PlayerHandle::new(usize::from(target.handle));
+            self.sync_layer
+                .retained_input_range(handle)
+                .is_ok_and(|range| {
+                    range.is_some_and(|range| range.first <= start && range.last >= cut)
+                })
+        })
+    }
+
+    pub(super) fn coordinated_drop_cut_digest(
+        &self,
+        targets: &[DropTarget],
+        cut: Frame,
+    ) -> Result<u64, DropAbortReason> {
+        let mut hasher = crate::hash::DeterministicHasher::new();
+        for target in targets {
+            let input = self
+                .sync_layer
+                .confirmed_input(PlayerHandle::new(usize::from(target.handle)), cut)
+                .map_err(|_error| DropAbortReason::MissingHistory)?;
+            let bytes = crate::network::codec::encode(&input.input)
+                .map_err(|_error| DropAbortReason::ResourceLimit)?;
+            hasher.write(&target.handle.to_le_bytes());
+            hasher.write(&bytes);
+        }
+        Ok(hasher.finish())
+    }
+
+    pub(super) fn coordinated_drop_local_history_complete(
+        &self,
+        targets: &[DropTarget],
+        cut: Frame,
+    ) -> bool {
+        targets.iter().all(|target| {
+            self.sync_layer
+                .confirmed_input(PlayerHandle::new(usize::from(target.handle)), cut)
+                .is_ok()
+        })
+    }
+
+    /// Computes the canonical chunk layout for `[start, cut]` across
+    /// `target_count` fixed-width target inputs.
+    ///
+    /// Adapts this session's configured input width to the pure
+    /// [`backfill_plan`] kernel shared by the donor announcement and the chunk
+    /// sender.
+    pub(super) fn coordinated_drop_backfill_plan(
+        target_count: usize,
+        start: Frame,
+        cut: Frame,
+    ) -> Result<CoordinatedDropBackfillPlan, DropAbortReason> {
+        let input_width = crate::network::codec::encoded_len(&T::Input::default())
+            .map_err(|_error| DropAbortReason::ResourceLimit)?;
+        backfill_plan(input_width, target_count, start, cut)
+    }
+
+    pub(super) fn coordinated_drop_send_backfill(
+        &mut self,
+        start: Frame,
+        cut: Frame,
+    ) -> Result<(), DropAbortReason> {
+        let Some(active) = self.coordinated_drop.active.as_ref() else {
+            return Ok(());
+        };
+        let operation = active.operation;
+        let local_participant = active.local_participant;
+        let targets = active.targets.clone();
+        let plan = Self::coordinated_drop_backfill_plan(targets.len(), start, cut)?;
+        let CoordinatedDropBackfillPlan {
+            input_width,
+            frame_width,
+            frames_per_chunk,
+            frame_count,
+            chunk_count,
+        } = plan;
+        let chunk_count_usize = usize::from(chunk_count);
+
+        for chunk_index in 0..chunk_count_usize {
+            let offset = chunk_index
+                .checked_mul(frames_per_chunk)
+                .ok_or(DropAbortReason::ResourceLimit)?;
+            let this_frames = std::cmp::min(frames_per_chunk, frame_count.saturating_sub(offset));
+            let offset_i32 =
+                i32::try_from(offset).map_err(|_error| DropAbortReason::ResourceLimit)?;
+            let chunk_start = Frame::new(
+                start
+                    .as_i32()
+                    .checked_add(offset_i32)
+                    .ok_or(DropAbortReason::ResourceLimit)?,
+            );
+            let mut bytes = Vec::new();
+            let byte_count = this_frames
+                .checked_mul(frame_width)
+                .ok_or(DropAbortReason::ResourceLimit)?;
+            // alloc-bound: each wire backfill chunk is capped at the fixed
+            // 1024-byte payload budget computed above.
+            bytes
+                // reserve-in-loop: one bounded payload per retransmitted chunk.
+                .try_reserve_exact(byte_count)
+                .map_err(|_error| DropAbortReason::ResourceLimit)?;
+            for frame_offset in 0..this_frames {
+                let frame_offset =
+                    i32::try_from(frame_offset).map_err(|_error| DropAbortReason::ResourceLimit)?;
+                let frame = Frame::new(
+                    chunk_start
+                        .as_i32()
+                        .checked_add(frame_offset)
+                        .ok_or(DropAbortReason::ResourceLimit)?,
+                );
+                for target in &targets {
+                    let input = self
+                        .sync_layer
+                        .confirmed_input(PlayerHandle::new(usize::from(target.handle)), frame)
+                        .map_err(|_error| DropAbortReason::MissingHistory)?;
+                    let encoded = crate::network::codec::encode(&input.input)
+                        .map_err(|_error| DropAbortReason::ResourceLimit)?;
+                    if encoded.len() != input_width {
+                        return Err(DropAbortReason::ConflictingHistory);
+                    }
+                    bytes.extend_from_slice(&encoded);
+                }
+            }
+            self.coordinated_drop_broadcast(
+                DropControlMessage::Backfill(DropBackfill {
+                    operation,
+                    donor: local_participant,
+                    range_start: start,
+                    chunk_index: u16::try_from(chunk_index)
+                        .map_err(|_error| DropAbortReason::ResourceLimit)?,
+                    chunk_count,
+                    start_frame: chunk_start,
+                    frame_count: u16::try_from(this_frames)
+                        .map_err(|_error| DropAbortReason::ResourceLimit)?,
+                    bytes,
+                }),
+                &targets,
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn coordinated_drop_required_start(
+        active: &CoordinatedDropAttempt<T::Address>,
+        cut: Frame,
+    ) -> Result<Option<Frame>, DropAbortReason> {
+        let mut start = None;
+        for report in active.reports.values() {
+            for target in &active.targets {
+                let receipt = report
+                    .receipts
+                    .iter()
+                    .find(|receipt| receipt.target == target.handle)
+                    .ok_or(DropAbortReason::MissingHistory)?;
+                if receipt.contiguous_through < cut {
+                    let missing = receipt
+                        .contiguous_through
+                        .as_i32()
+                        .checked_add(1)
+                        .map(Frame::new)
+                        .ok_or(DropAbortReason::ResourceLimit)?;
+                    start = Some(start.map_or(missing, |current| std::cmp::min(current, missing)));
+                }
+            }
+        }
+        Ok(start)
+    }
+
+    /// Records a participant's announcement that it can currently serve a
+    /// backfill range.
+    ///
+    /// The announcement is validated against the operation, the participant
+    /// set, the already-agreed cut, and the canonical chunk layout for the
+    /// announced range. It only widens which chunks a receiver may attribute;
+    /// every installed value is still verified against the cut digest before
+    /// Ready.
+    pub(super) fn coordinated_drop_accept_backfill(
+        &mut self,
+        _source_participant: u16,
+        backfill: DropBackfill,
+    ) -> Result<(), DropAbortReason> {
+        let Some(active) = self.coordinated_drop.active.as_mut() else {
+            return Ok(());
+        };
+        if active.operation != backfill.operation {
+            return Ok(());
+        }
+        if active.phase == CoordinatedDropPhase::Committed {
+            return Ok(());
+        }
+        let Some(cut) = active.cut else {
+            return Ok(());
+        };
+        let required_start = Self::coordinated_drop_required_start(active, cut)?;
+        let Some(start) = required_start else {
+            return Ok(());
+        };
+        // Every chunk names the donor that produced it and the start of that
+        // donor's whole range. Attribution therefore survives relaying and does
+        // not depend on the chunk layout alone: two donors can share a layout
+        // while disagreeing about the earlier inputs in the range.
+        let range_start = backfill.range_start;
+        if !range_start.is_valid() {
+            // An invalid range identifier cannot describe any canonical grid.
+            return Ok(());
+        }
+        if range_start > start {
+            // A chunk from the donor's superseded (higher-start) grid. A
+            // delayed report lowered the required start; the donor retries from
+            // there. Never abort the removal on the stale copy.
+            return Ok(());
+        }
+        let plan = Self::coordinated_drop_backfill_plan(active.targets.len(), range_start, cut)?;
+        let chunk_offset = usize::from(backfill.chunk_index)
+            .checked_mul(plan.frames_per_chunk)
+            .ok_or(DropAbortReason::ResourceLimit)?;
+        let chunk_offset_i32 =
+            i32::try_from(chunk_offset).map_err(|_error| DropAbortReason::ResourceLimit)?;
+        let Some(expected_start) = range_start
+            .as_i32()
+            .checked_add(chunk_offset_i32)
+            .map(Frame::new)
+        else {
+            return Err(DropAbortReason::ResourceLimit);
+        };
+        if backfill.start_frame != expected_start {
+            // A chunk that does not sit at its index in the announced grid is
+            // stale or from another layout; the donor retries the canonical one.
+            return Ok(());
+        }
+        if !active.participants.contains(&backfill.donor) {
+            // Only an operation participant can donate its history.
+            return Ok(());
+        }
+
+        // Validate the whole chunk BEFORE any grid reset or donor change. A
+        // malformed chunk from the wrong donor must not erase chunks this
+        // receiver already accepted from a valid donor (PR #508 review).
+        if backfill.chunk_count == 0 || plan.chunk_count != backfill.chunk_count {
+            Self::coordinated_drop_discard_artifact(
+                "backfill",
+                DropAbortReason::ConflictingHistory,
+            );
+            return Ok(());
+        }
+        if backfill.frame_count == 0 || backfill.start_frame > cut {
+            Self::coordinated_drop_discard_artifact(
+                "backfill",
+                DropAbortReason::ConflictingHistory,
+            );
+            return Ok(());
+        }
+        let expected_frames = std::cmp::min(
+            plan.frames_per_chunk,
+            plan.frame_count.saturating_sub(chunk_offset),
+        );
+        if usize::from(backfill.frame_count) != expected_frames {
+            Self::coordinated_drop_discard_artifact(
+                "backfill",
+                DropAbortReason::ConflictingHistory,
+            );
+            return Ok(());
+        }
+        let input_width = crate::network::codec::encoded_len(&T::Input::default())
+            .map_err(|_error| DropAbortReason::ResourceLimit)?;
+        let frame_width = input_width
+            .checked_mul(active.targets.len())
+            .filter(|width| *width > 0)
+            .ok_or(DropAbortReason::ResourceLimit)?;
+        let expected_bytes = frame_width
+            .checked_mul(usize::from(backfill.frame_count))
+            .ok_or(DropAbortReason::ResourceLimit)?;
+        if backfill.bytes.len() != expected_bytes {
+            Self::coordinated_drop_discard_artifact(
+                "backfill",
+                DropAbortReason::ConflictingHistory,
+            );
+            return Ok(());
+        }
+        for frame_offset in 0..usize::from(backfill.frame_count) {
+            for target_index in 0..active.targets.len() {
+                let offset = frame_offset
+                    .checked_mul(frame_width)
+                    .and_then(|base| {
+                        target_index
+                            .checked_mul(input_width)
+                            .and_then(|target_offset| base.checked_add(target_offset))
+                    })
+                    .ok_or(DropAbortReason::ResourceLimit)?;
+                let end = offset
+                    .checked_add(input_width)
+                    .ok_or(DropAbortReason::ResourceLimit)?;
+                let Some(encoded) = backfill.bytes.get(offset..end) else {
+                    Self::coordinated_drop_discard_artifact(
+                        "backfill",
+                        DropAbortReason::ConflictingHistory,
+                    );
+                    return Ok(());
+                };
+                if let Err(reason) =
+                    decode_coordinated_drop_backfill_input::<T::Input>(encoded, input_width)
+                {
+                    Self::coordinated_drop_discard_artifact("backfill", reason);
+                    return Ok(());
+                }
+            }
+        }
+
+        // The donor must be the deterministic choice: the inventory-selected
+        // donor when it is still reachable, otherwise the lowest participant
+        // that announced a range covering the required start. An inventory
+        // donor that has stopped responding no longer blocks a current-history
+        // donor, so a peer that became able after the inventory snapshot can
+        // still supply the range before the deadline.
+        let inventory_donor =
+            Self::coordinated_drop_selected_donor(active, start, cut).filter(|donor| {
+                !Self::coordinated_drop_participant_unresponsive(&self.player_reg, *donor)
+            });
+        let announced_donor = active
+            .donor_announcements
+            .iter()
+            .filter(|(participant, announcement)| {
+                announcement.start_frame <= start
+                    && !Self::coordinated_drop_participant_unresponsive(
+                        &self.player_reg,
+                        **participant,
+                    )
+            })
+            .map(|(&participant, announcement)| (participant, *announcement))
+            .min_by_key(|(participant, _)| *participant);
+        let announced_shape_matches =
+            active
+                .donor_announcements
+                .get(&backfill.donor)
+                .is_some_and(|announcement| {
+                    announcement.start_frame == range_start
+                        && announcement.chunk_count == backfill.chunk_count
+                });
+        let selected_announced =
+            announced_donor.is_some_and(|(handle, _)| backfill.donor == handle);
+        // Survivors keep independent views of which endpoints are responsive.
+        // A survivor that still considers the selected donor reachable must not
+        // discard the only chunks that are actually arriving: before any donor
+        // has locked a grid, a valid announcement may supply the initial one.
+        // Once a grid is locked, that donor alone owns it, so two donors can
+        // never be interleaved. Installed values are canonical confirmed
+        // inputs and each attempt still verifies the certified cut digest
+        // before Ready, so the fallback changes availability, not history.
+        let no_grid_locked = active.backfill_donor.is_none()
+            && active.expected_backfill_chunks.is_none()
+            && active.backfill_chunks.is_empty()
+            && active.backfill_grid_source.is_none();
+        let grid_source = if let Some(selected) = inventory_donor {
+            if backfill.donor == selected {
+                Some(BackfillGridSource::Inventory)
+            } else if announced_shape_matches && no_grid_locked {
+                Some(BackfillGridSource::Announced)
+            } else {
+                // A chunk from a non-selected inventory donor; its grid may be
+                // self-consistent but is not the deterministic choice.
+                return Ok(());
+            }
+        } else if announced_shape_matches && (selected_announced || no_grid_locked) {
+            Some(BackfillGridSource::Announced)
+        } else {
+            None
+        };
+        let Some(grid_source) = grid_source else {
+            // The donor set is computed from inventory reports and announced
+            // ranges, and a donor's chunks can be reordered ahead of either.
+            // The chunk cannot be attributed yet, but discarding it here is
+            // safe: the donor retransmits every poll while the attempt is
+            // active. Failing the certificate on this reorder converted a
+            // transient ordering into a permanent fail-closed (N=3 lossy
+            // retirement).
+            return Ok(());
+        };
+
+        // The chunk is fully valid. Now a delayed inventory report that lowered
+        // the required start, a different grid source, or a different donor may
+        // replace the uninstalled grid; installed values stay subject to the
+        // normal overlap check.
+        if active
+            .expected_backfill_start
+            .is_some_and(|locked| locked > start)
+            || active
+                .backfill_grid_source
+                .is_some_and(|existing| existing != grid_source)
+            || active
+                .backfill_donor
+                .is_some_and(|locked| locked != backfill.donor)
+        {
+            reset_backfill_grid(active);
+        }
+        if active
+            .expected_backfill_chunks
+            .is_some_and(|expected| expected != backfill.chunk_count)
+        {
+            // A chunk from a different grid than the one this receiver already
+            // locked belongs to a racing donor; discard it instead of failing
+            // the certificate. The selected donor's chunks still arrive.
+            return Ok(());
+        }
+        if active
+            .expected_backfill_start
+            .is_some_and(|expected| expected != range_start)
+        {
+            return Ok(());
+        }
+        // Install the donor/grid locks only after every shape check passed, so
+        // a discarded malformed chunk cannot pin the receiver to that donor.
+        active.backfill_donor = Some(backfill.donor);
+        active
+            .expected_backfill_chunks
+            .get_or_insert(backfill.chunk_count);
+        active.expected_backfill_start.get_or_insert(range_start);
+        active.backfill_grid_source = Some(grid_source);
+        if let Some(existing) = active.backfill_chunks.get(&backfill.chunk_index) {
+            if existing != &backfill {
+                Self::coordinated_drop_discard_artifact(
+                    "backfill",
+                    DropAbortReason::ConflictingHistory,
+                );
+                return Ok(());
+            }
+            return Ok(());
+        }
+        if active.backfill_chunks.len() >= usize::from(backfill.chunk_count) {
+            return Err(DropAbortReason::ResourceLimit);
+        }
+        let relay_message = backfill.clone();
+        let relay = match active.relayed_backfill.get(&backfill.chunk_index) {
+            Some(existing) if existing != &backfill => {
+                Self::coordinated_drop_discard_artifact(
+                    "backfill",
+                    DropAbortReason::ConflictingHistory,
+                );
+                return Ok(());
+            },
+            Some(_) => false,
+            None => {
+                active
+                    .relayed_backfill
+                    .insert(backfill.chunk_index, backfill.clone());
+                true
+            },
+        };
+        let relay_targets = active.targets.clone();
+        active
+            .backfill_chunks
+            .insert(backfill.chunk_index, backfill);
+        if relay {
+            self.coordinated_drop_broadcast(
+                DropControlMessage::Backfill(relay_message),
+                &relay_targets,
+            );
+        }
+
+        loop {
+            let (chunk, targets, announced_grid) = {
+                let Some(active) = self.coordinated_drop.active.as_mut() else {
+                    return Ok(());
+                };
+                let Some(chunk) = active.backfill_chunks.remove(&active.next_backfill_chunk) else {
+                    break;
+                };
+                (
+                    chunk,
+                    active.targets.clone(),
+                    active.backfill_grid_source == Some(BackfillGridSource::Announced),
+                )
+            };
+            let input_width = crate::network::codec::encoded_len(&T::Input::default())
+                .map_err(|_error| DropAbortReason::ResourceLimit)?;
+            let frame_width = input_width
+                .checked_mul(targets.len())
+                .filter(|width| *width > 0)
+                .ok_or(DropAbortReason::ResourceLimit)?;
+            let expected_bytes = frame_width
+                .checked_mul(usize::from(chunk.frame_count))
+                .ok_or(DropAbortReason::ResourceLimit)?;
+            if chunk.bytes.len() != expected_bytes {
+                Self::coordinated_drop_discard_artifact(
+                    "backfill",
+                    DropAbortReason::ConflictingHistory,
+                );
+                return Ok(());
+            }
+            for (target_index, target) in targets.iter().enumerate() {
+                let mut inputs = Vec::new();
+                // alloc-bound: frame_count is bounded by the 1024-byte wire
+                // chunk divided by the nonzero fixed frame width.
+                inputs
+                    // reserve-in-loop: one bounded target-local vector for atomic install.
+                    .try_reserve_exact(usize::from(chunk.frame_count))
+                    .map_err(|_error| DropAbortReason::ResourceLimit)?;
+                for frame_offset in 0..usize::from(chunk.frame_count) {
+                    let offset = frame_offset
+                        .checked_mul(frame_width)
+                        .and_then(|base| {
+                            target_index
+                                .checked_mul(input_width)
+                                .and_then(|target_offset| base.checked_add(target_offset))
+                        })
+                        .ok_or(DropAbortReason::ResourceLimit)?;
+                    let end = offset
+                        .checked_add(input_width)
+                        .ok_or(DropAbortReason::ResourceLimit)?;
+                    let Some(encoded) = chunk.bytes.get(offset..end) else {
+                        Self::coordinated_drop_discard_artifact(
+                            "backfill",
+                            DropAbortReason::ConflictingHistory,
+                        );
+                        return Ok(());
+                    };
+                    let input = match decode_coordinated_drop_backfill_input::<T::Input>(
+                        encoded,
+                        input_width,
+                    ) {
+                        Ok(input) => input,
+                        Err(reason) => {
+                            Self::coordinated_drop_discard_artifact("backfill", reason);
+                            return Ok(());
+                        },
+                    };
+                    let frame_offset = i32::try_from(frame_offset)
+                        .map_err(|_error| DropAbortReason::ResourceLimit)?;
+                    let frame = Frame::new(
+                        chunk
+                            .start_frame
+                            .as_i32()
+                            .checked_add(frame_offset)
+                            .ok_or(DropAbortReason::ResourceLimit)?,
+                    );
+                    inputs.push(PlayerInput::new(frame, input));
+                }
+                let handle = PlayerHandle::new(usize::from(target.handle));
+                self.sync_layer
+                    .install_missing_backfill(handle, &inputs)
+                    .map_err(|error| match error {
+                        crate::sync_layer::TransactionalHistoryError::Queue {
+                            source:
+                                crate::input_queue::RetainedHistoryError::ConflictingOverlap { .. },
+                            ..
+                        } => DropAbortReason::ConflictingHistory,
+                        _ => DropAbortReason::MissingHistory,
+                    })?;
+            }
+            self.coordinated_drop_backfill_chunks =
+                self.coordinated_drop_backfill_chunks.saturating_add(1);
+            if announced_grid {
+                self.coordinated_drop_announced_backfill_chunks = self
+                    .coordinated_drop_announced_backfill_chunks
+                    .saturating_add(1);
+            }
+            let Some(active) = self.coordinated_drop.active.as_mut() else {
+                return Ok(());
+            };
+            active.next_backfill_chunk = active
+                .next_backfill_chunk
+                .checked_add(1)
+                .ok_or(DropAbortReason::ResourceLimit)?;
+        }
+        Ok(())
+    }
+
+    /// Whether an unseen certificate has been corroborated by enough distinct
+    /// endpoints that it must be applied.
+    ///
+    /// A commit body names no participant set and carries no signature, so an
+    /// uninvolved receiver cannot fully verify it. Agreement from a second
+    /// endpoint is the available certificate evidence: the real certificate is
+    /// broadcast by every survivor, while one peer (or one faulty relay) must
+    /// not be able to halt the session alone. A two-player session has no
+    /// second endpoint, so its sole peer is enough.
+    pub(super) fn coordinated_drop_unseen_commit_corroborated(
+        &mut self,
+        commit: DropCommit,
+        source: Option<u16>,
+    ) -> bool {
+        let Some(source) = source else {
+            // Internal/test copies come from this session's own validated path.
+            return true;
+        };
+        let needed = if self.num_players <= 2 { 1 } else { 2 };
+        if !self
+            .coordinated_drop
+            .unseen_commits
+            .iter()
+            .any(|evidence| evidence.commit == commit)
+        {
+            while self.coordinated_drop.unseen_commits.len() >= self.num_players {
+                self.coordinated_drop.unseen_commits.pop_front();
+            }
+            // alloc-bound: the journal is trimmed to `num_players` entries
+            // immediately above.
+            self.coordinated_drop
+                .unseen_commits
+                .push_back(UnseenCommitEvidence {
+                    commit,
+                    sources: std::collections::BTreeSet::new(),
+                });
+        }
+        let Some(evidence) = self
+            .coordinated_drop
+            .unseen_commits
+            .iter_mut()
+            .find(|evidence| evidence.commit == commit)
+        else {
+            return false;
+        };
+        // The source set is bounded by the endpoint handles the transport can
+        // attribute; the evidence journal itself is bounded by `num_players`.
+        evidence.sources.insert(source);
+        let corroborated = evidence.sources.len() >= needed;
+        if corroborated {
+            self.coordinated_drop
+                .unseen_commits
+                .retain(|evidence| evidence.commit != commit);
+        }
+        corroborated
+    }
+
+    /// Records the highest cut applied for one operation identity.
+    pub(super) fn coordinated_drop_record_closed_cut(&mut self, commit: &DropCommit) {
+        let key = Self::coordinated_drop_operation_identity(commit.operation);
+        if let Some((_, cut)) = self
+            .coordinated_drop
+            .closed_commit_cuts
+            .iter_mut()
+            .find(|(existing, _)| *existing == key)
+        {
+            *cut = std::cmp::max(*cut, commit.cut);
+            return;
+        }
+        while self.coordinated_drop.closed_commit_cuts.len() >= self.num_players {
+            self.coordinated_drop.closed_commit_cuts.pop_front();
+        }
+        // alloc-bound: the watermark journal is trimmed to `num_players`
+        // entries immediately above.
+        self.coordinated_drop
+            .closed_commit_cuts
+            .push_back((key, commit.cut));
+    }
+
+    /// Retains an applied certificate so a participant that missed the initial
+    /// commit burst can recover when it retries its Ready report after every
+    /// survivor closed the operation.
+    pub(super) fn coordinated_drop_record_closed_commit(&mut self, commit: DropCommit) {
+        if self
+            .coordinated_drop
+            .closed_commits
+            .iter()
+            .any(|existing| *existing == commit)
+        {
+            return;
+        }
+        while self.coordinated_drop.closed_commits.len() >= self.num_players {
+            self.coordinated_drop.closed_commits.pop_front();
+        }
+        // alloc-bound: the commit journal is trimmed to `num_players` entries
+        // immediately above.
+        self.coordinated_drop.closed_commits.push_back(commit);
+    }
+
+    /// Whether an operation identity has already committed at or above this
+    /// cut. Such a commit is a delayed duplicate, not a new certificate.
+    pub(super) fn coordinated_drop_commit_is_stale(&self, commit: &DropCommit) -> bool {
+        let key = (
+            commit.operation.coordinator,
+            commit.operation.coordinator_generation,
+            commit.operation.target_set_digest,
+            commit.operation.participant_set_digest,
+        );
+        self.coordinated_drop
+            .closed_commit_cuts
+            .iter()
+            .find(|(existing, _)| *existing == key)
+            .is_some_and(|(_, cut)| commit.cut <= *cut)
+    }
+
+    /// Stages an authoritative commit on an active attempt.
+    ///
+    /// A commit can overtake the cut announcement and Ready round under loss.
+    /// Adopt its certified cut and re-enter backfill so the local history is
+    /// verified at the same cut before applying; a reporter that has already
+    /// committed also counts as its ready transcript. Returns whether new
+    /// information should be relayed.
+    pub(super) fn coordinated_drop_stage_commit_locked(
+        active: &mut CoordinatedDropAttempt<T::Address>,
+        commit: DropCommit,
+        reporter: Option<u16>,
+    ) -> Result<bool, DropAbortReason> {
+        if !commit.cut.is_valid() {
+            return Err(DropAbortReason::ConflictingHistory);
+        }
+        let mut relay = false;
+        if let Some(cut) = active.cut {
+            if cut != commit.cut {
+                return Err(DropAbortReason::ConflictingHistory);
+            }
+        } else {
+            active.cut = Some(commit.cut);
+            active.phase = CoordinatedDropPhase::Backfill;
+            relay = true;
+        }
+        active
+            .ready
+            .adopt_digest(commit.cut, commit.cut_digest)
+            .map_err(|_conflict| DropAbortReason::ConflictingHistory)?;
+        if let Some(reporter) = reporter {
+            if active.participants.contains(&reporter) {
+                relay |= active
+                    .ready
+                    .record_locked(reporter, commit.cut, commit.cut_digest)
+                    .map_err(|_conflict| DropAbortReason::ConflictingHistory)?;
+            }
+        }
+        active.pending_commit = Some(commit);
+        Ok(relay)
+    }
+
+    pub(super) fn coordinated_drop_accept_commit(
+        &mut self,
+        commit: DropCommit,
+        source: Option<u16>,
+    ) -> Result<(), DropAbortReason> {
+        if self
+            .coordinated_drop
+            .committed
+            .values()
+            .any(|fence| fence.operation == commit.operation && fence.cut == commit.cut)
+        {
+            return Ok(());
+        }
+        if self
+            .coordinated_drop
+            .committed
+            .values()
+            .any(|fence| fence.operation == commit.operation && fence.cut != commit.cut)
+        {
+            // Two different cuts for one operation can never both be applied.
+            return Err(DropAbortReason::ConflictingHistory);
+        }
+        // An unknown certificate carries no participant or target set to
+        // verify, so the operation's embedded coordinator and that handle's
+        // membership generation are the only authority a receiver can check.
+        // A certificate naming a coordinator generation this endpoint has
+        // already moved past is stale (for example a departed hot-join
+        // generation or an operation from before the current membership era)
+        // and must not halt the live session. Internal copies bypass the
+        // fence: they are this session's own validated attempt.
+        if source.is_some() {
+            let coordinator = PlayerHandle::new(usize::from(commit.operation.coordinator));
+            if !self.coordinated_drop_target_generation_acceptable(
+                coordinator,
+                commit.operation.coordinator_generation,
+            ) {
+                return Ok(());
+            }
+        }
+        // A delayed duplicate for an identity whose committed cut the closed
+        // journal already forgot is still stale, never a new certificate.
+        let known_operation = self.coordinated_drop_knows_operation(commit.operation);
+        if known_operation {
+            // Known operations keep their validated ordering rules below.
+        } else if self.coordinated_drop_commit_is_stale(&commit) {
+            return Ok(());
+        }
+        // An operation this endpoint never observed can only be treated as a
+        // removal certificate when more than one endpoint agrees on it. Known
+        // operations keep their validated ordering rules below. A commit body
+        // names no participant set and carries no signature, so even the named
+        // coordinator's copy is unverifiable on its own; the real certificate
+        // is broadcast by every survivor. Without signatures, a colluding
+        // strict majority is indistinguishable from a real certificate; the
+        // session trust model already assumes cooperative peers (the same
+        // assumption as input exchange). Corroboration keeps a single faulty or
+        // hostile peer from halting a live session.
+        if !self.coordinated_drop_knows_operation(commit.operation)
+            && !self.coordinated_drop_unseen_commit_corroborated(commit, source)
+        {
+            return Ok(());
+        }
+        // A committed certificate for an operation this endpoint has never
+        // observed can only be one that removed this session (as a target) or
+        // omitted it. That verdict applies even while ANOTHER attempt is active:
+        // a live target with its own concurrent operation must not keep Running
+        // on a history that already dropped it. Operations this endpoint HAS
+        // observed (active, deferred, rejected, or closed) keep the ordering
+        // rules below instead.
+        let active_operation = self
+            .coordinated_drop
+            .active
+            .as_ref()
+            .map(|active| active.operation);
+        if matches!(
+            (
+                active_operation,
+                self.coordinated_drop_knows_operation(commit.operation)
+            ),
+            (Some(active), false) if active != commit.operation
+        ) {
+            self.enter_fail_closed_disconnect_state_at(self.confirmed_frame());
+            self.coordinated_drop_ack_unknown_commit(commit);
+            return Ok(());
+        }
+        let Some(active_operation) = self
+            .coordinated_drop
+            .active
+            .as_ref()
+            .map(|active| active.operation)
+        else {
+            // The commit is for an operation this session never observed. It is
+            // either a stale retransmission (already closed) or this session was
+            // omitted from the certificate (including being the drop target).
+            // Continuing Running in the latter case would fork the confirmed
+            // history, so cap confirmation here. Acknowledge so the survivors
+            // can stop retransmitting; a repeated commit re-acknowledges.
+            if self
+                .coordinated_drop
+                .closed
+                .iter()
+                .any(|closed| *closed == commit.operation)
+            {
+                return Ok(());
+            }
+            self.enter_fail_closed_disconnect_state_at(self.confirmed_frame());
+            self.coordinated_drop_ack_unknown_commit(commit);
+            return Ok(());
+        };
+        if active_operation != commit.operation {
+            if Self::coordinated_drop_operation_cmp(commit.operation, active_operation)
+                == std::cmp::Ordering::Less
+            {
+                return Ok(());
+            }
+            // A commit for a different known operation can only make this
+            // attempt yield when it carries the same evidence a certificate
+            // needs; one peer must not fail-close an active attempt.
+            if self.coordinated_drop_unseen_commit_corroborated(commit, source) {
+                return Err(DropAbortReason::ParticipantLost);
+            }
+            return Ok(());
+        }
+        let Some(phase) = self
+            .coordinated_drop
+            .active
+            .as_ref()
+            .map(|active| active.phase)
+        else {
+            return Ok(());
+        };
+        if phase == CoordinatedDropPhase::Committed {
+            return Ok(());
+        }
+        if source == Some(commit.operation.coordinator) {
+            // A commit from the real coordinator is proof it is alive even when
+            // the cut/Ready messages were lost; refresh the failover silence
+            // window before borrowing the attempt mutably.
+            self.coordinated_drop_record_coordinator_heard(commit.operation);
+        }
+        // The transport source may be a relay rather than the committer, so it
+        // is not counted as a ready witness here. Ready/Committed *reports*
+        // carry their participant identity and supply the quorum evidence.
+        let effective_authority = self
+            .coordinated_drop
+            .active
+            .as_ref()
+            .filter(|active| active.operation == commit.operation)
+            .and_then(CoordinatedDropAttempt::effective_coordinator);
+        let conflicting_authority =
+            Self::source_has_authority(source, commit.operation.coordinator, effective_authority);
+        let Some(active) = self.coordinated_drop.active.as_mut() else {
+            return Ok(());
+        };
+        match Self::coordinated_drop_stage_commit_locked(active, commit, None) {
+            Ok(_relay) => Ok(()),
+            Err(reason) if conflicting_authority => Err(reason),
+            Err(reason) => {
+                Self::coordinated_drop_discard_artifact("commit", reason);
+                Ok(())
+            },
+        }
+    }
+}

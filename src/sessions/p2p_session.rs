@@ -1140,6 +1140,12 @@ enum FrameDriveMode {
 /// behavior-preserving module split (#593). The methods remain inherent
 /// methods on [`P2PSession`] and use the parent module's private state.
 mod coordinated_drop;
+/// Donor selection, backfill transfer, and commit certificate staging for
+/// coordinated graceful drops.
+///
+/// Extracted from `coordinated_drop.rs` as a behavior-preserving module split
+/// (#593/#830). The methods remain inherent methods on [`P2PSession`].
+mod coordinated_drop_transfer;
 
 /// Hot-join and N-peer orchestration for [`P2PSession`].
 ///
