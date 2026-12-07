@@ -45,9 +45,10 @@
 //! Note: First build may take several minutes to compile Z3 from source.
 //!
 //! The 28 tautological tests classified by #575 were retired in #609; only
-//! model-checking and satisfiability-witness tests remain. Every remaining
-//! `model_only` row carries a positive reachability control inside the same
-//! test so its UNSAT query cannot become vacuous unnoticed.
+//! model-checking and satisfiability-witness tests remain. The 26 previously
+//! uncontrolled `model_only` rows now carry a same-premise control (a positive
+//! witness, or the frame-discard boundary mutation); the other three keep
+//! their existing cross-test, latch, and rewrite-witness controls.
 
 #![cfg(feature = "z3-verification")]
 // Allow test-specific patterns that are appropriate for test code
@@ -2000,6 +2001,16 @@ fn z3_proof_frame_discard_safety() {
         // After discard, tail moves to (discard_frame + 1) % queue_length;
         // the needed frame's slot must not alias the discard slot.
         let conclusion = needed_pos.ne(&discard_pos);
+
+        // The guarded premises must exclude the aliasing collision: changing
+        // `distance < INPUT_QUEUE_LENGTH` to `<=` or removing it makes this
+        // UNSAT query satisfiable.
+        check_property(
+            &premises,
+            &conclusion.not(),
+            SatResult::Unsat,
+            "Z3 should prove the queue-window guard excludes the aliasing collision",
+        );
 
         check_property(
             &premises,
