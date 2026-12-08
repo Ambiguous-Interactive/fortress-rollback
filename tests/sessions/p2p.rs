@@ -24,7 +24,7 @@ use crate::common::{
 };
 use fortress_rollback::telemetry::CollectingObserver;
 use fortress_rollback::{
-    DesyncDetection, FortressError, FortressEvent, PlayerHandle, PlayerType, ProtocolConfig,
+    DesyncDetection, FortressError, FortressEvent, Frame, PlayerHandle, PlayerType, ProtocolConfig,
     SaveMode, SessionBuilder, SessionState,
 };
 use std::net::SocketAddr;
@@ -345,11 +345,12 @@ fn test_desyncs_detected() -> Result<(), FortressError> {
     Ok(())
 }
 
-/// Outcome of one two-peer `SaveMode::Sparse` run for #892.
-struct SparseDesyncRun {
+/// Outcome of one two-peer desync-detection run (#892, #905).
+struct DesyncRun {
     desyncs: usize,
     compared: [u64; 2],
     cell_misses: usize,
+    frames: [Frame; 2],
 }
 
 /// Runs two `SaveMode::Sparse` peers for 200 frames with inputs that change
@@ -359,7 +360,7 @@ struct SparseDesyncRun {
 fn run_sparse_desync_session(
     interval: u32,
     corrupt_from: Option<i32>,
-) -> Result<SparseDesyncRun, FortressError> {
+) -> Result<DesyncRun, FortressError> {
     let clock = TestClock::new();
     let (s1, s2, a1, a2) = create_channel_pair();
     let desync_mode = DesyncDetection::On { interval };
@@ -409,13 +410,14 @@ fn run_sparse_desync_session(
         .iter()
         .filter(|violation| violation.message.contains("Cell not found"))
         .count();
-    Ok(SparseDesyncRun {
+    Ok(DesyncRun {
         desyncs,
         compared: [
             sess1.metrics().checksums_compared,
             sess2.metrics().checksums_compared,
         ],
         cell_misses,
+        frames: [sess1.current_frame(), sess2.current_frame()],
     })
 }
 
@@ -456,6 +458,130 @@ fn sparse_save_mode_compares_checksums_without_false_desync() -> Result<(), Fort
             run.cell_misses, 0,
             "interval {interval}: in steady play the cursor stays inside the checksum ring, \
              so no scheduled frame may be skipped"
+        );
+    }
+    Ok(())
+}
+
+/// Runs two lockstep peers (`max_prediction == 0`) with
+/// `DesyncDetection::On { interval }` until both reach frame 200. Each step both
+/// peers add input, poll, and advance; a lockstep peer only advances once the
+/// remote input for its frame has arrived, so it never predicts. When
+/// `corrupt_from` is set, peer 1 reports corrupted checksums from that frame on.
+fn run_lockstep_desync_session(
+    interval: u32,
+    corrupt_from: Option<i32>,
+) -> Result<DesyncRun, FortressError> {
+    let clock = TestClock::new();
+    let (s1, s2, a1, a2) = create_channel_pair();
+    let desync_mode = DesyncDetection::On { interval };
+    let observer = Arc::new(CollectingObserver::new());
+
+    let mut sess1 = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_violation_observer(observer.clone())
+        .with_max_prediction_window(0)
+        .add_player(PlayerType::Local, PlayerHandle::new(0))?
+        .add_player(PlayerType::Remote(a2), PlayerHandle::new(1))?
+        .with_desync_detection_mode(desync_mode)
+        .start_p2p_session(s1)?;
+    let mut sess2 = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_violation_observer(observer.clone())
+        .with_max_prediction_window(0)
+        .add_player(PlayerType::Remote(a1), PlayerHandle::new(0))?
+        .add_player(PlayerType::Local, PlayerHandle::new(1))?
+        .with_desync_detection_mode(desync_mode)
+        .start_p2p_session(s2)?;
+
+    synchronize_sessions_deterministic(&mut sess1, &mut sess2, &clock, &SyncConfig::default())
+        .expect("Sessions should synchronize");
+    drain_sync_events(&mut sess1, &mut sess2);
+
+    let mut stub1 = match corrupt_from {
+        Some(frame) => CorruptibleGameStub::with_corruption_from(frame),
+        None => CorruptibleGameStub::new(),
+    };
+    let mut stub2 = GameStub::new();
+    let target = Frame::new(200);
+    for step in 0..1000_u32 {
+        if sess1.current_frame() >= target && sess2.current_frame() >= target {
+            break;
+        }
+        sess1.add_local_input(PlayerHandle::new(0), StubInput { inp: step })?;
+        sess2.add_local_input(PlayerHandle::new(1), StubInput { inp: step })?;
+        poll_with_advance(&mut sess1, &mut sess2, &clock, 3);
+        stub1.handle_requests(sess1.advance_frame()?);
+        stub2.handle_requests(sess2.advance_frame()?);
+        poll_with_advance(&mut sess1, &mut sess2, &clock, 2);
+    }
+
+    let desyncs = sess1
+        .events()
+        .chain(sess2.events())
+        .filter(|event| matches!(event, FortressEvent::DesyncDetected { .. }))
+        .count();
+    let cell_misses = observer
+        .violations()
+        .iter()
+        .filter(|violation| violation.message.contains("Cell not found"))
+        .count();
+    Ok(DesyncRun {
+        desyncs,
+        compared: [
+            sess1.metrics().checksums_compared,
+            sess2.metrics().checksums_compared,
+        ],
+        cell_misses,
+        frames: [sess1.current_frame(), sess2.current_frame()],
+    })
+}
+
+/// #905: lockstep forces `SaveMode::EveryFrame` but never saves, so the
+/// checksum cursor never found a saved frame and desync detection silently did
+/// nothing. A divergence that persists for 150 frames must be reported.
+#[test]
+fn lockstep_still_detects_desync() -> Result<(), FortressError> {
+    for interval in [1_u32, 10] {
+        let run = run_lockstep_desync_session(interval, Some(50))?;
+        assert!(
+            run.frames.iter().all(|&frame| frame >= Frame::new(200)),
+            "both lockstep peers must reach frame 200, got {:?}",
+            run.frames
+        );
+        assert!(
+            run.desyncs > 0,
+            "lockstep with DesyncDetection::On {{ interval: {interval} }} must detect a \
+             divergence that persists for 150 frames (compared {:?})",
+            run.compared
+        );
+    }
+    Ok(())
+}
+
+/// #905 companion: with no divergence, both lockstep peers compare checksums,
+/// and none of those comparisons is a false `DesyncDetected`.
+#[test]
+fn lockstep_compares_checksums_without_false_desync() -> Result<(), FortressError> {
+    for interval in [1_u32, 10] {
+        let run = run_lockstep_desync_session(interval, None)?;
+        assert!(
+            run.frames.iter().all(|&frame| frame >= Frame::new(200)),
+            "both lockstep peers must reach frame 200, got {:?}",
+            run.frames
+        );
+        assert_eq!(
+            run.desyncs, 0,
+            "interval {interval}: matching lockstep peers must not report a desync"
+        );
+        assert!(
+            run.compared.iter().all(|&compared| compared > 0),
+            "interval {interval}: both lockstep peers must compare checksums, got {:?}",
+            run.compared
+        );
+        assert_eq!(
+            run.cell_misses, 0,
+            "interval {interval}: lockstep never skips a scheduled checksum frame"
         );
     }
     Ok(())
