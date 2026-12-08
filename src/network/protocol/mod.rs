@@ -2249,8 +2249,9 @@ impl<T: Config> UdpProtocol<T> {
 
             for (i, inp) in recv_inputs.into_iter().enumerate() {
                 let Ok(frame_offset) = i32::try_from(stale_frames.saturating_add(i)) else {
-                    // Unreachable by construction: `recv_inputs.len()` is bounded
-                    // by the configured decode byte limit, far below `i32::MAX`.
+                    // Unreachable by construction: `stale_frames + i` is below
+                    // the batch's frame count, which the decoder caps at
+                    // `MAX_DELTA_DECODED_FRAMES`, far below `i32::MAX`.
                     // Retained as fail-closed defense.
                     report_violation!(
                         ViolationSeverity::Error,
@@ -2269,7 +2270,9 @@ impl<T: Config> UdpProtocol<T> {
                     );
                     return;
                 };
-                // skip inputs that we don't need
+                // skip inputs that we don't need. The decoder already skipped
+                // the stale prefix (#898), so this only guards against a
+                // miscounted `stale_frames`.
                 if inp_frame <= last_recv_frame {
                     continue;
                 }
