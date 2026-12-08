@@ -1251,7 +1251,8 @@ impl<T: Config> P2PSession<T> {
     ///   SUCCEEDED — only the resimulation was clamped short).
     /// - **Ring eviction (extreme stagger only):** the dropped slot's input
     ///   at `F` is genuinely lost only once the input ring wraps over it
-    ///   (receipt stagger >= the queue capacity, `INPUT_QUEUE_LENGTH`), at
+    ///   (receipt stagger >= the ring capacity, twice the configured queue
+    ///   length since #894), at
     ///   which point the convergence re-roll `set_frozen_value_at(F)` /
     ///   first-freeze `freeze_at(F)` fail-safes into a stale value. Note that
     ///   `set_last_confirmed_frame`'s logical discard alone does NOT defeat
