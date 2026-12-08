@@ -102,6 +102,12 @@ exclude_re = [
     # Drop-time fallback for a thread-local borrow failure. Ordinary tests
     # cannot trigger it, and it only reports a diagnostic violation.
     "report_scoped_observer_drop_failure",
+
+    # Equivalent: `checked_rem(0)` is `None`, so with an interval of 0 the
+    # schedule test is already false, and a `u32` interval is never negative.
+    # The `interval_frames > 0` guard only documents the precondition (#913).
+    "replace > with >= in is_checksum_schedule_frame$",
+
 ]
 
 # ============================================================================
