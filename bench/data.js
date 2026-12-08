@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796687812806,
+  "lastUpdate": 1796689266906,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "532e9d18fdec8d4a0ed1ffc19660c2de53c9595e",
-          "message": "fix(sessions): fail closed when a coordinated-drop cut is below held_at (#542) (#771)\n\n## Description\n\nA coordinated-drop certificate could certify a cut below a participant's\nadmitted confirmed\nhigh-water. That participant would then rewind and rewrite inputs it had\nalready reported as final,\nand a commit more than `max_prediction` below its hold would be\npartially applied. This change makes\nthe certificate fail closed instead:\n\n- `coordinated_drop_mark_ready` refuses to emit Ready when `cut <\nheld_at`.\n- `coordinated_drop_apply_commit` refuses to apply the certificate when\n`cut < held_at`.\n- a late inventory report whose `exposed_confirmed` exceeds an\nalready-locked cut is discarded as a\npeer-scoped artifact; the reporter itself refuses the matching\nReady/Commit and stays\n  fail-closed.\n- a hold-gate refusal is participant-local: the session fails closed\nwithout broadcasting an\nauthoritative abort, so the surviving strict majority can still complete\nthe removal while the\n  refusing member stops contributing.\n\n`held_at` is the maximum of the local confirmed frame and the\nexposed-confirmed high-water captured\nwhen the participant admitted the prepare. The active attempt already\nclamps `confirmed_frame()` at\n`held_at`, so later confirmation cannot move the bound. The trade is the\naffected participant's\navailability, never a silent confirmed-history rewrite.\n\nCloses #542. Per the maintainer re-scope recorded on #542, the N=5\nend-to-end one-way-loss fixture\nwith replay/spectator assertions moves to #770; #542 criteria 1, 2, and\n4 are delivered here.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [ ] `none` — no mapped production path or symbol changed\n- [x] `updated: mapped Rust tests` — `provisional-ready` owns\n`coordinated_drop_mark_ready` and is\n      covered by `ready_rejects_a_cut_below_the_admitted_hold` and\n`active_attempt_caps_confirmation_at_the_admitted_hold`;\n`coordinated-barrier` now owns\n`coordinated_drop_apply_commit` / `coordinated_drop_accept_report_from`\nand is covered by\n      `commit_rejects_a_cut_below_the_admitted_hold` and\n`late_inventory_above_the_locked_cut_is_rejected`.\n`docs/specs/formal-spec.md` SAFE-12 records\n      the runtime gate.\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below) —\nno new or changed proof; the mapped change is a session admission guard,\nnot a proven kernel.\n\n`python3 scripts/verification/model-impact.py affected --base\norigin/main` reports\n`provisional-ready [bounded]` and `coordinated-barrier [modeled]`, both\nwith\n`verification update: present`.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**:\n  - No `unwrap()` in production code\n  - No `expect()` in production code\n  - No `panic!()` or `todo!()`\n  - All fallible operations return `Result`\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory —\nN/A, no public API change\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `ready_rejects_a_cut_below_the_admitted_hold` — a five-player attempt\nwhose admitted `held_at`\nexceeds the locked cut: `mark_ready` returns `ConflictingHistory`; the\ndrive path latches\nfail-closed, caps confirmation at `held_at`, emits no removal event, and\nbroadcasts no\n  authoritative `DropAbort`.\n- `active_attempt_caps_confirmation_at_the_admitted_hold` — an active\nattempt clamps\n`confirmed_frame()` to `held_at`; advancing every slot's receipt to 20\nafter admission cannot move\nthe cap. This is a characterization pin that passes pre-fix and answers\nthe stale-hold review\n  concern.\n- `commit_rejects_a_cut_below_the_admitted_hold` — a ready-quorum\ncertificate at a cut below the\n  admitted hold is rejected without freezing or dropping the target.\n- `late_inventory_above_the_locked_cut_is_rejected` — an inventory above\na locked cut is discarded\nand not relayed; a report at the cut is still admitted (positive\ncontrol).\n\n**Red evidence (pre-fix, `main` @ `ce9b26be` + the three behavioural\ntests only):**\n\n```text\ncommit_rejects_a_cut_below_the_admitted_hold:\n  left: Ok(())  right: Err(ConflictingHistory)\nlate_inventory_above_the_locked_cut_is_rejected:\n  \"a late inventory above the locked cut must not be admitted\"\nready_rejects_a_cut_below_the_admitted_hold:\n  left: Ok(())  right: Err(ConflictingHistory)\n```\n\n**Validation run on the final head (`e933b697`):**\n\n- `cargo fmt --all -- --check` — pass\n- `cargo clippy --workspace --all-targets --features tokio,json` — pass\n- `cargo tf` — 3023 passed, 513 skipped\n- `cargo tfull` — 3828 passed (1 slow), 78 skipped\n- `cargo test --doc` — 160 passed, 52 ignored\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` — pass\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` — all checks\npassed\n- `python3 scripts/verification/model-impact.py check` — OK (11\ncomponents, 43 symbols, 91 artifacts)\n- `./scripts/verification/verify-tla.sh CoordinatedReadyDigest` — 3\npassed, 0 failed\n- `cargo check --target wasm32-unknown-unknown --no-default-features` —\npass\n- `cargo check -p wasm-browser-smoke --features hot-join --target\nwasm32-unknown-unknown --lib --tests` — pass\n- `cargo check --target wasm32-unknown-emscripten --no-default-features`\n— pass\n- `cargo +nightly-2026-08-26 check --manifest-path\ntests/godot-emscripten/Cargo.toml --locked --target\nwasm32-unknown-emscripten` — pass\n- `python3 scripts/docs/check-links.py` — 1542 links, 0 errors\n- `bash scripts/ci/check-doc-claims.sh` — pass\n- `python3 scripts/docs/check-wiki-sync.py` — 30 generated files in sync\n- `npx markdownlint ...` on changed Markdown — pass\n- `python3 scripts/hooks/check-changelog-release-ready.py` — 24 entries,\n655 words, longest 272 chars\n\n**Kani (owning harnesses for the mapped symbols):** not runnable in this\ndevcontainer because the\nlocal `cargo kani` is 0.68.0 while `.kani-version` pins 0.67.0; 0.68's\nnightly rejects the\npre-existing `src/sync_layer/mod.rs:1811` `assert!` under\n`#![deny(warnings)]` before any proof\nruns. The pinned PR lane runs the three `proof_ready_*` harnesses. Filed\n#769 for the local version\ndrift.\n\n## Adversarial review (code-review 1F)\n\n**Mode:** Pre-merge high-risk (untrusted drop-control state machine).\n\n**Scope:** `coordinated_drop_mark_ready`,\n`coordinated_drop_apply_commit`,\n`coordinated_drop_accept_report_from`, `coordinated_drop_fail_closed`,\nand the drive commit/Ready\npaths.\n\n**Questions:**\n1. Can a peer-controlled artifact force a cut below `held_at` to be\napplied? No; both gates reject\nbefore any freeze/membership mutation, and a late Inventory above the\nlock is not admitted.\n2. Can a hostile late report or commit DoS a healthy session? A late\nInventory is discarded\n(`Ok`, no relay); a commit is validated against the active\noperation/cut/digest/quorum before\n   the hold gate.\n3. Does the refusal fence the healthy majority? Fixed on `516362fc`: a\nhold-gate refusal is\nparticipant-local and does not broadcast an authoritative `DropAbort`;\nthe majority can still\n   commit, and the refusing member stays fail-closed.\n\n**Findings resolved:** the authoritative-abort liveness race (Major,\nfixed with the local-refusal\npath and a no-abort assertion), stale commit/Ready doc contradictions\n(Minor, fixed), and the\n`apply_commit`/`accept_report_from` manifest mapping gap (Minor, moved\nto `coordinated-barrier`).\n\n**Exit criteria:** no Critical/High finding remains; the behaviour\nchange has a red-first regression\nplus the cap characterization; the fresh-context review reproduced the\nred tests and found no\napply path below `held_at`.\n\n## Risks and rollback\n\n- **Risk:** a participant whose admitted hold exceeds the certified cut\nleaves `Running`\n(fail-closed) instead of continuing on a rewritten history. This is the\nintended CP posture; the\n  recovery boundary is a fresh session.\n- **Risk:** a late inventory above the locked cut is discarded, so that\nreporter cannot contribute\nto this certificate. The surviving strict majority still completes the\nremoval.\n- **Rollback:** revert the squashed merge commit on `main`; no wire or\nstate-format change, so peers on\n  the reverted build interoperate with peers on this build.\n\n## Review-round fixes\n\n- `57b6a3e0`: commit hold gate moved after active-certificate\nvalidation; added the\n  confirmation-cap test.\n- `516362fc`: hold-gate refusal stays participant-local (no\nauthoritative abort), docs accurately\ndistinguish local refusal from an authoritative fence, and the manifest\nmaps the commit/report\n  gates to `coordinated-barrier`.\n- `8b3fd0a9`: the confirmation-cap test advances every slot receipt to\n20, so the clamp is\n  exercised across the whole fold rather than one slot.\n- `e933b697`: the commit hold refusal is classified from the rejected\ncommit cut, independent of\nthe local locked cut; `apply_commit` is unreachable with `active.cut ==\nNone` from the drive path,\n  so this is defense in depth.\n\n## Related Issues\n\nCloses #542 (criteria 1, 2, 4; criterion 3 re-scoped by maintainer\ncomment to #770)\nFollow-up: #770 (N=5 one-way-loss end-to-end fixture)\nFollow-up: #769 (devcontainer Kani pin drift)\nRelates to #746",
-          "timestamp": "2026-12-03T18:31:15Z",
-          "tree_id": "31ff17fabd4db71e17a92952c0e93e42d99fcf25",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/532e9d18fdec8d4a0ed1ffc19660c2de53c9595e"
-        },
-        "date": 1796323430128,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60484,
-            "range": "± 464",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 31861,
-            "range": "± 460",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1668,
-            "range": "± 124",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1556,
-            "range": "± 113",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2985,
-            "range": "± 184",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3195,
             "range": "± 207",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f47f13e3e9a904a8775ef769e00071763b23794f",
+          "message": "test(alloc): witness the keepalive socket flush in the sender phase (#883) (#886)\n\n## Description\n\nCloses #883. The sender-side keepalive phase added by #882 measured the\n`MessageKind::KeepAlive` send delta, but the protocol increments that\ncounter when a message is\n**queued** (`src/network/protocol/transport.rs`), not when\n`send_all_messages` flushes it to the\nsocket. A regression that queued a keepalive and never flushed it would\nstill pass the sender phase;\nonly a later receiver phase would notice the missing delivery.\n\nThis threads the `SwitchableSocket` send counter through\n`measure_one_keepalive_send` and asserts,\nin every measured sender cycle:\n\n- exactly one `MessageKind::KeepAlive` per due poll (the production poll\nqueues one periodic message),\n- the total message delta equals the keepalive delta (no non-keepalive\ntraffic), and\n- the socket send delta equals the keepalive delta, so the measured poll\nboth queues and flushes the\n  witnessed keepalives.\n\nThe exact 0-operation/0-byte allocation ceiling, the receiver phases,\nand the allocation fixture's\nfrozen clock are unchanged.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n`python3 scripts/verification/model-impact.py affected --base\norigin/main` reports\n`No mapped verification impact (base origin/main).` Only\n`tests/periodic_allocation_contract.rs`\nchanges.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**:\n  - No `unwrap()` in production code\n  - No `expect()` in production code\n  - No `panic!()` or `todo!()`\n  - All fallible operations return `Result`\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (fixture rustdoc; no\nuser docs affected)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(not applicable: test-only)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate`\n— the sender phase\nnow asserts `keepalives == 1`, `messages == keepalives`, and `sends ==\nkeepalives` per measured\ncycle; the warm-up likewise asserts its socket delta. No assertion is\nweakened: the old\n`keepalives > 0` is tightened to `== 1`, and the exact 0/0 allocation\nceiling stays.\n\n**Mutation evidence** (temporary production mutation: drop queued\n`MessageKind::KeepAlive` messages\nin `send_all_messages`, keeping the handshake; run a sender-only probe\nso the receiver phases do not\nmask it):\n\n```text\nthread 'tmp_sender_only_883_mutation_probe' panicked:\nassertion `left == right` failed: the sender poll queued 1 keepalives but flushed 0 sends: Stats { allocations: 0, ... }\n```\n\nWithout that mutation the probe passes. This is the #883 failure shape:\nqueue-time counting alone\ncannot distinguish a flushed keepalive from a stranded one.\n\n**Green evidence:**\n\n```text\ncargo nextest run --locked -p fortress-rollback --features tokio,json \\\n  --test periodic_allocation_contract -E 'test(periodic_report_and_keepalive)'\n1 test run: 1 passed\n\ncargo tfull                     -> 3,863 passed, 78 skipped, 0 failed\ncargo test --doc                -> 160 passed, 52 ignored\nRUSTDOCFLAGS=\"-D warnings\" cargo doc ... -> clean\npython3 scripts/ci/agent-preflight.py --full --auto-fix -> all checks passed\npython3 scripts/verification/model-impact.py affected --base origin/main -> no mapped impact\ncargo check --target wasm32-unknown-unknown --no-default-features -> clean\n```\n\n## Risks and Rollback\n\n- **Risk:** the `keepalives == 1` assertion pins the current production\ncontract (one periodic\nmessage per due poll). If a future change batches multiple periodic\nmessages into one poll, the\ntest fails loudly and the contract must be updated deliberately; that is\nthe intended signal.\n- **Risk:** none to production code; the diff is test-only and the exact\nallocation ceiling is\n  unchanged.\n- **Rollback:** revert `ac2e703e`.\n\n## Related Issues\n\nCloses #883. Relates to #865, #882, #811.",
+          "timestamp": "2026-12-08T00:08:01Z",
+          "tree_id": "e0705f66f16d53dce7314af12733bd6521c22ca7",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/f47f13e3e9a904a8775ef769e00071763b23794f"
+        },
+        "date": 1796689265128,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 50306,
+            "range": "± 712",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 29184,
+            "range": "± 277",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1407,
+            "range": "± 11",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1603,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3198,
+            "range": "± 203",
             "unit": "ns/iter"
           }
         ]
