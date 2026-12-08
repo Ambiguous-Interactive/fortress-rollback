@@ -638,6 +638,16 @@ fn warmed_mesh_p2p_send_stats(num_players: usize) -> Stats {
             "every warm-up input to remote {remote} must be acknowledged before measuring"
         );
     }
+    // Nothing may wait in peer 0's inbox, or the measured poll would charge its
+    // decoding to the send.
+    assert!(
+        fabric
+            .lock()
+            .expect("lock the mesh fabric")
+            .get(&addresses[0])
+            .is_some_and(MeshInbox::is_empty),
+        "peer 0's inbox must be drained before the measured frame"
+    );
 
     drop_first.store(true, Ordering::Relaxed);
     let sends_before = sends_first.load(Ordering::Relaxed);

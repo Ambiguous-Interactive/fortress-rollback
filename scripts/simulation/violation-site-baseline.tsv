@@ -115,6 +115,7 @@ site_id	kind	message_json
 5cd3eb97abb4c79b	Synchronization	"\"Excessive sync retries: {} requests sent (threshold: {}). Possible high packet loss.\""
 5e69cdc5a25d331e	NetworkProtocol	"\"delta_encode: failed to encode input batch: {:?}\""
 5f61b9cfa6430448	InternalError	"\"resolve_disconnect_handle returned non-disconnectable target={} for endpoint {:?} (handles={:?}); registry state may be corrupt\""
+5fd341ce76a509a1	NetworkProtocol	"\"send_encoded_input could not reserve {} input bytes\""
 616c4a67b5998130	InternalError	"\"Failed to measure Config::State for hot-join snapshot: {}. This likely indicates a bug in your Config::State serialization.\""
 6219696f893c336f	NetworkProtocol	"\"event queue overflow at capacity: evicting the oldest queued routine first; \\\n                     otherwise discarding an incoming routine or replacing the oldest durable with \\\n                     an incoming durable (queue cap {}); \\\n                     drain events every poll or raise the event-queue size to avoid losing \\\n                     notifications. See SessionMetrics::events_discarded_total for the running count\""
 6278d1f9c30c07a1	NetworkProtocol	"\"Serialized input for player {} is {} byte(s), expected {}\""

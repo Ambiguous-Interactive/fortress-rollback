@@ -306,11 +306,11 @@ impl<T: Config> UdpProtocol<T> {
     }
 
     /// Sends one frame of input that the session already encoded with
-    /// [`super::encode_inputs_into`] for every endpoint, so the inputs are
+    /// [`super::encode_shared_input`] for every endpoint, so the inputs are
     /// serialized once per frame rather than once per endpoint (#893). The
     /// queued copy reuses the buffer of the last acknowledged reference, so a
     /// warmed send does not allocate for it. The wire bytes are the same as
-    /// [`Self::send_input`]'s.
+    /// `send_input`'s, which encodes for one endpoint.
     pub(crate) fn send_encoded_input(
         &mut self,
         frame: Frame,
@@ -343,9 +343,10 @@ impl<T: Config> UdpProtocol<T> {
     }
 
     /// Whether this endpoint can take another frame of input. A peer that has
-    /// stopped acknowledging is disconnected before the local send sequence
-    /// changes.
-    fn ready_to_send_input(&mut self) -> bool {
+    /// stopped acknowledging is disconnected (an [`Event::Disconnected`] is
+    /// queued) before the local send sequence changes. Sessions call this
+    /// before encoding, so the check runs even when the encode fails.
+    pub(crate) fn ready_to_send_input(&mut self) -> bool {
         if self.state != ProtocolState::Running {
             return false;
         }
@@ -392,7 +393,7 @@ impl<T: Config> UdpProtocol<T> {
     /// [`pending_output_capacity_remaining`]; once the queue is full, this
     /// method drops the entry and reports a `NetworkProtocol` violation
     /// (severity `Error`) rather than triggering the disconnect path used by
-    /// `send_input`. The violation is emitted via [`report_violation!`],
+    /// `send_encoded_input`. The violation is emitted via [`report_violation!`],
     /// which routes through [`TracingObserver`]: install a
     /// `tracing-subscriber` to capture it.
     ///

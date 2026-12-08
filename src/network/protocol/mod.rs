@@ -18,19 +18,6 @@ pub use handshake_trace::{
     HandshakeTraceAction, HandshakeTraceConfig, HandshakeTraceEvent, HandshakeTraceOverflow,
 };
 use input_bytes::{log_input_decode_error, InputBytes, InputSource};
-
-/// Encodes one frame of inputs into `bytes`, replacing its contents and reusing
-/// its capacity, and returns the frame. A session encodes its local inputs once
-/// per frame with this and hands the bytes to every endpoint's
-/// [`UdpProtocol::send_encoded_input`], instead of each endpoint encoding the
-/// same inputs again (#893). The bytes match [`UdpProtocol::send_input`]'s.
-pub(crate) fn encode_inputs_into<T: Config>(
-    num_players: usize,
-    inputs: &(impl InputSource<T> + ?Sized),
-    bytes: &mut Vec<u8>,
-) -> Result<Frame, crate::FortressError> {
-    InputBytes::encode_inputs_into::<T>(num_players, inputs, bytes)
-}
 pub use state::ProtocolState;
 
 use crate::error::{allocation_failed, SerializationErrorKind};
@@ -57,6 +44,33 @@ use crate::sessions::config::{validate_disconnect_timing, ProtocolConfig, SyncCo
 use crate::telemetry::{ViolationKind, ViolationSeverity};
 use crate::time_sync::{TimeSync, TimeSyncConfig};
 use crate::{report_violation, safe_frame_add, safe_frame_sub};
+
+/// Encodes one frame of inputs into `bytes`, replacing its contents and reusing
+/// its capacity, and returns the frame, or `None` after reporting a violation
+/// if the inputs cannot be encoded. A session encodes a frame once with this
+/// and hands the bytes to every endpoint's [`UdpProtocol::send_encoded_input`],
+/// instead of each endpoint encoding the same inputs again (#893). The bytes
+/// are exactly those `InputBytes::try_from_inputs` produces. Callers encode
+/// only once an endpoint is ready ([`UdpProtocol::ready_to_send_input`]), so a
+/// failed encode never skips an endpoint's pending-output disconnect.
+pub(crate) fn encode_shared_input<T: Config>(
+    num_players: usize,
+    inputs: &(impl InputSource<T> + ?Sized),
+    bytes: &mut Vec<u8>,
+) -> Option<Frame> {
+    match InputBytes::encode_inputs_into::<T>(num_players, inputs, bytes) {
+        Ok(frame) => Some(frame),
+        Err(err) => {
+            report_violation!(
+                ViolationSeverity::Error,
+                ViolationKind::NetworkProtocol,
+                "send_input failed to serialize input bytes: {:?}",
+                err
+            );
+            None
+        },
+    }
+}
 use crate::{
     Config, DesyncDetection, FortressError, Frame, IncompatibleSessionReason, InvalidRequestKind,
     NonBlockingSocket, PlayerHandle,
@@ -3161,7 +3175,7 @@ impl<T: Config> UdpProtocol<T> {
     /// Used when a hot-join serve is aborted at the Phase-4 timeout: while a
     /// serve is open the host is paused and never sends inputs, but inputs may
     /// have accumulated *before* the pause began. Once the serve aborts the host
-    /// resumes solo and `send_input` would otherwise see a full `pending_output`
+    /// resumes solo and `send_encoded_input` would otherwise see a full `pending_output`
     /// (the abandoned joiner never acked) and emit `Event::Disconnected` on every
     /// subsequent frame. The aborted joiner never needs these pre-snapshot host
     /// inputs (a future join loads a snapshot), so discarding them is safe and

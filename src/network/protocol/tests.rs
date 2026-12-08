@@ -6392,6 +6392,178 @@ fn send_input_disconnects_without_mutating_when_pending_output_full() {
         .any(|event| matches!(event, Event::Disconnected)));
 }
 
+/// #893: the shared-encoding send takes the same full-queue path as
+/// `send_input`. The readiness check alone queues the disconnect, without an
+/// encode, which is why sessions run it before encoding: a peer at its limit is
+/// disconnected even when the inputs cannot be encoded.
+#[test]
+fn send_encoded_input_disconnects_without_mutating_when_pending_output_full() {
+    let small_limit: usize = 2;
+    let config = ProtocolConfig {
+        pending_output_limit: small_limit,
+        ..ProtocolConfig::default()
+    };
+    let mut protocol: UdpProtocol<TestConfig> = create_protocol_with_config(
+        vec![PlayerHandle::new(0)],
+        2,
+        1,
+        8,
+        SyncConfig::default(),
+        config,
+    );
+    protocol.synchronize().unwrap();
+    complete_test_sync(&mut protocol);
+    protocol.send_queue.clear();
+    protocol.event_queue.clear();
+    for i in 0..small_limit {
+        protocol.pending_output.push_back(InputBytes {
+            frame: Frame::new(i32::try_from(i).unwrap()),
+            bytes: vec![u8::try_from(i).unwrap(); 4],
+        });
+    }
+
+    assert!(!protocol.ready_to_send_input());
+    assert_eq!(
+        protocol
+            .event_queue
+            .iter()
+            .filter(|event| matches!(event, Event::Disconnected))
+            .count(),
+        1,
+        "the readiness check alone must queue the disconnect"
+    );
+    protocol.event_queue.clear();
+
+    let mut inputs: BTreeMap<PlayerHandle, PlayerInput<TestInput>> = BTreeMap::new();
+    inputs.insert(
+        PlayerHandle::new(0),
+        PlayerInput::new(
+            Frame::new(i32::try_from(small_limit).unwrap()),
+            TestInput { inp: 99 },
+        ),
+    );
+    let mut shared_bytes = Vec::new();
+    let frame = encode_shared_input::<TestConfig>(2, &inputs, &mut shared_bytes)
+        .expect("fixed-width inputs encode");
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    protocol.send_encoded_input(frame, &shared_bytes, &connect_status);
+
+    assert_eq!(protocol.pending_output.len(), small_limit);
+    assert!(
+        protocol.send_queue.is_empty(),
+        "protocol.send_queue is expected to be empty"
+    );
+    assert!(protocol
+        .event_queue
+        .iter()
+        .any(|event| matches!(event, Event::Disconnected)));
+}
+
+#[test]
+fn send_encoded_input_when_not_running_does_nothing() {
+    let mut protocol: UdpProtocol<TestConfig> =
+        create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
+    protocol.spare_input_bytes = Some(vec![7; 4]);
+
+    protocol.send_encoded_input(Frame::new(0), &[0; 4], &[ConnectionStatus::default(); 2]);
+
+    assert!(protocol.send_queue.is_empty());
+    assert!(protocol.pending_output.is_empty());
+    assert!(protocol.event_queue.is_empty());
+    assert_eq!(
+        protocol.spare_input_bytes.as_deref(),
+        Some([7_u8; 4].as_slice()),
+        "a refused send must not consume the spare buffer"
+    );
+}
+
+/// #893: an endpoint fed the session's shared encoding queues and sends exactly
+/// what one that encodes for itself does, across a single-frame ack and a
+/// multi-frame ack, and its queued copy reuses the buffer the last ack freed.
+#[test]
+fn send_encoded_input_matches_send_input_across_acks() {
+    let running = || {
+        let mut protocol: UdpProtocol<TestConfig> =
+            create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
+        protocol.synchronize().unwrap();
+        complete_test_sync(&mut protocol);
+        protocol.send_queue.clear();
+        protocol
+    };
+    let mut own = running();
+    let mut shared = running();
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    let mut shared_bytes = Vec::new();
+    let mut reused = 0_usize;
+    for frame in 0..8_i32 {
+        let mut inputs: BTreeMap<PlayerHandle, PlayerInput<TestInput>> = BTreeMap::new();
+        inputs.insert(
+            PlayerHandle::new(0),
+            PlayerInput::new(
+                Frame::new(frame),
+                TestInput {
+                    inp: u32::try_from(frame).unwrap() * 3 + 1,
+                },
+            ),
+        );
+        own.send_input(&inputs, &connect_status);
+        let encoded = encode_shared_input::<TestConfig>(2, &inputs, &mut shared_bytes)
+            .expect("fixed-width inputs encode");
+        assert_eq!(encoded, Frame::new(frame));
+        let spare = shared.spare_input_bytes.as_ref().map(Vec::as_ptr);
+        shared.send_encoded_input(encoded, &shared_bytes, &connect_status);
+
+        let queued = shared
+            .pending_output
+            .back()
+            .expect("the shared send queues the frame");
+        if let Some(spare) = spare {
+            assert_eq!(
+                queued.bytes.as_ptr(),
+                spare,
+                "frame {frame} must reuse the buffer the last ack freed"
+            );
+            assert!(shared.spare_input_bytes.is_none());
+            reused += 1;
+        }
+        let pending = |protocol: &UdpProtocol<TestConfig>| -> Vec<(Frame, Vec<u8>)> {
+            protocol
+                .pending_output
+                .iter()
+                .map(|input| (input.frame, input.bytes.clone()))
+                .collect()
+        };
+        assert_eq!(
+            pending(&own),
+            pending(&shared),
+            "frame {frame} pending output"
+        );
+        let own_bodies: Vec<MessageBody> = own.send_queue.drain(..).map(|m| m.body).collect();
+        let shared_bodies: Vec<MessageBody> = shared.send_queue.drain(..).map(|m| m.body).collect();
+        assert!(!own_bodies.is_empty(), "frame {frame} must send its input");
+        assert_eq!(own_bodies, shared_bodies, "frame {frame} wire bodies");
+
+        // Acknowledge one frame after frame 2, then five at once after frame 6.
+        let ack = match frame {
+            2 => Some(0),
+            6 => Some(5),
+            _ => None,
+        };
+        if let Some(ack) = ack {
+            own.apply_ack_frame(Frame::new(ack));
+            shared.apply_ack_frame(Frame::new(ack));
+            assert!(
+                shared.spare_input_bytes.is_some(),
+                "an ack must keep the replaced reference's buffer"
+            );
+            assert_eq!(own.last_acked_input.frame, shared.last_acked_input.frame);
+            assert_eq!(own.last_acked_input.bytes, shared.last_acked_input.bytes);
+        }
+    }
+    assert_eq!(reused, 2, "the sends after each ack reuse its buffer");
+    assert_eq!(shared.pending_output.len(), 2);
+}
+
 #[test]
 fn send_pending_output_encodes_only_configured_frame_prefix() {
     let small_limit: usize = 3;
