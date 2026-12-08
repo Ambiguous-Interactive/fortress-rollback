@@ -1955,6 +1955,79 @@ def test_mapped_symbol_change_without_update_is_flagged(tmp_path: Path) -> None:
     assert "MISSING" in model_impact.format_impact(report)
 
 
+
+# --- affected: comment-only edits to mapped code (#821) ---------------------
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "    // why the value is one\n    1\n",
+        "    /* why the value\n       is one */ 1\n",
+        "    1 // why the value is one\n",
+        "\n    1\n\n",
+    ],
+    ids=["line-comment", "block-comment", "trailing-comment", "whitespace"],
+)
+def test_comment_only_edit_inside_a_mapped_symbol_is_not_impact(
+    tmp_path: Path, replacement: str
+) -> None:
+    repo = build_repo(tmp_path)
+    demo = repo / "src" / "demo.rs"
+    demo.write_text(
+        demo.read_text(encoding="utf-8").replace("    1\n", replacement, 1), encoding="utf-8"
+    )
+    assert run_affected(repo).impacts == ()
+
+
+def test_doc_comment_edit_on_a_mapped_symbol_is_not_impact(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    demo = repo / "src" / "demo.rs"
+    demo.write_text(
+        "/// Returns the demo value.\n" + demo.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    assert run_affected(repo).impacts == ()
+
+
+def test_comment_only_edit_to_a_whole_file_mapping_is_not_impact(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    other = repo / "src" / "other.rs"
+    other.write_text("/// Does nothing.\npub fn other() {} // yet\n", encoding="utf-8")
+    assert run_affected(repo).impacts == ()
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        ("src/demo.rs", "    1\n", "    // still one\n    2\n"),
+        ("src/demo.rs", "pub fn mapped_fn() -> u32 {", "pub(crate) fn mapped_fn() -> u32 {"),
+        ("src/other.rs", "pub fn other() {}", "/// Doc.\npub fn other() { let _ = 1; }"),
+        ("src/other.rs", "pub fn other() {}", 'pub fn other() { let _ = "a"; }'),
+    ],
+    ids=["code-with-comment", "signature", "whole-file-code", "whole-file-literal"],
+)
+def test_a_code_edit_next_to_a_comment_is_still_impact(
+    tmp_path: Path, path: str, old: str, new: str
+) -> None:
+    repo = build_repo(tmp_path)
+    target = repo / path
+    target.write_text(
+        target.read_text(encoding="utf-8").replace(old, new, 1), encoding="utf-8"
+    )
+    report = run_affected(repo)
+    assert [impact.component.component_id for impact in report.drifted] == ["demo"]
+
+
+def test_a_changed_string_literal_in_a_mapped_symbol_is_impact(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    demo = repo / "src" / "demo.rs"
+    text = demo.read_text(encoding="utf-8").replace("    1\n", '    let _ = "a";\n    1\n', 1)
+    demo.write_text(text, encoding="utf-8")
+    _git(repo, "commit", "-qam", "literal baseline")
+    demo.write_text(text.replace('"a"', '"b"'), encoding="utf-8")
+    report = run_affected(repo)
+    assert [impact.component.component_id for impact in report.drifted] == ["demo"]
+
 def test_test_only_change_does_not_trigger_symbol_drift(tmp_path: Path) -> None:
     repo = build_repo(tmp_path)
     demo = repo / "src" / "demo.rs"

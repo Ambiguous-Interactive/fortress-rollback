@@ -62,11 +62,18 @@ revision or an unreadable path fails closed instead of being treated as a new fi
 | Registration drift | New `#[kani::proof]` not in `verify-kani.sh` | `check` fails |
 | Stale scope | `stale` component changed; no substantive spec/proof update | `affected` fails |
 | Unmodeled change | `unmodeled` component changed; no update | `affected` fails |
-| Symbol drift | Mapped `fn` body changed | `affected` fails unless a mapped spec/proof/test changed substantively |
+| Symbol drift | Mapped `fn` code changed | `affected` fails unless a mapped spec/proof/test changed substantively |
+| Comment-only mapped code | A mapped `fn` or whole-file path changed only in comments or whitespace | not an impact (#821) |
 | Comment-only edit | Mapped code changed plus a spec or test changed only by comments | `affected` fails; comments and whitespace are not updates |
-| Path-only drift | Changed file has no mapped symbol | `affected` fails (file-level fallback) |
+| Path-only drift | Changed file has no mapped symbol, and its code changed | `affected` fails (file-level fallback) |
 | Waived change | Named approver + unexpired `expires` | `affected` passes, prints the waiver |
 | Table drift | Manifest changed, generated block not rendered | `check` and `render --check` fail |
+
+A comment- or whitespace-only edit to mapped code is not an impact: a hunk inside a mapped
+function's lines, or anywhere in a whole-file mapped path, counts only when the token and literal
+signature of those lines (or that file) differs from the base after comments are stripped. String
+literal content and attributes on the `fn` line still count. A doc comment above the `fn` line is
+outside the function's range.
 
 A change to test code alone does not trigger a symbol-mapped component: the gate compares the
 changed line numbers with the mapped function's line range. A file-level mapping with no symbols

@@ -2183,6 +2183,15 @@ def _range_hit_old(diff: FileDiff | None, span: tuple[int, int] | None) -> bool:
     return bool(diff and span and any(span[0] <= line <= span[1] for line in diff.old_lines))
 
 
+def _span_substance(
+    text: str | None, span: tuple[int, int] | None
+) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    """Return the comment-insensitive signature of the lines in *span*."""
+    if text is None or span is None:
+        return None
+    return _normalized_substance("\n".join(text.split("\n")[span[0] - 1 : span[1]]), "rust")
+
+
 def _symbol_hits(
     root: Path,
     component: Component,
@@ -2201,7 +2210,14 @@ def _symbol_hits(
         ]
         diff = diffs.get(path_text)
         if not names:
-            reasons.append(f"{path_text} (mapped path)")
+            # A whole-file mapping counts a change only when the file's code
+            # changed: comment- and whitespace-only edits are not impact (#821).
+            if (
+                diff is None
+                or diff.deleted
+                or _file_substance_updated(root, base, path_text, "rust", base_cache)
+            ):
+                reasons.append(f"{path_text} (mapped path)")
             continue
         if diff is None:
             reasons.append(f"{path_text} (new or untracked)")
@@ -2210,13 +2226,18 @@ def _symbol_hits(
             reasons.append(f"{path_text} (deleted)")
             continue
         hit_names: list[str] = []
+        current_text = _read(root / path_text)
+        base_text = _base_text(root, base, path_text, base_cache)
         for name in names:
             current_span = _fn_range(root / path_text, name)
-            base_span = _fn_range_text(
-                _base_text(root, base, path_text, base_cache) or "", name
-            )
+            base_span = _fn_range_text(base_text or "", name)
             if _range_hit(diff, current_span) or _range_hit_old(diff, base_span):
-                hit_names.append(name)
+                # A hunk inside the span counts only when the function's code
+                # changed: comment- and whitespace-only edits are not impact.
+                if _span_substance(current_text, current_span) != _span_substance(
+                    base_text, base_span
+                ):
+                    hit_names.append(name)
             elif any(
                 re.search(DEFINITION_RE.format(name=re.escape(name)), line)
                 for line in diff.added_text + diff.removed_text

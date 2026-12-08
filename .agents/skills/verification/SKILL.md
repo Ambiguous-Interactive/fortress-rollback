@@ -16,9 +16,10 @@ python3 scripts/verification/model-impact.py affected --base origin/main
 python3 scripts/verification/model-impact.py render                # regenerate the alignment table
 ```
 
-`affected` exits non-zero when a mapped symbol (or a mapped path with no symbol mapping) changed
-without a substantive mapped spec/proof/test update in the same diff or an unexpired `[[waiver]]`.
-Comment-only and whitespace-only edits are not updates. Add the waiver only with a named maintainer
+`affected` exits non-zero when the code of a mapped symbol (or of a mapped path with no symbol
+mapping) changed without a substantive mapped spec/proof/test update in the same diff or an
+unexpired `[[waiver]]`. Comment-only and whitespace-only edits are neither impacts nor updates.
+Add the waiver only with a named maintainer
 approval recorded in the tracked PR or issue. Rust test entries use the libtest/nextest ID
 `<module path>::<name>`; the Cargo target name is not part of it, so an integration target root
 under `tests/` has no module prefix and its tests are named bare. Integration-test modules under
