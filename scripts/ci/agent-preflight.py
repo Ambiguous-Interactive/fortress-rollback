@@ -25,8 +25,24 @@ PYTHON_EXECUTABLE = sys.executable or "python3"
 # hung candidate adds at most three times this value to the preflight.
 PYTEST_PROBE_TIMEOUT_SECONDS = 10
 # The probe covers every third-party import the pytest-backed suites need:
-# pytest itself and PyYAML (test_ci_toolchains.py imports yaml).
-PYTEST_PROBE_COMMAND = "import pytest, yaml; print(pytest.__version__)"
+# pytest itself and PyYAML (test_ci_toolchains.py imports yaml). A second line
+# reports whether pytest will load the optional pytest-xdist plugin; it never
+# fails the probe. The probe inherits the check's environment, so it mirrors
+# pytest's own rules: any non-empty PYTEST_DISABLE_PLUGIN_AUTOLOAD skips
+# entry-point plugins, and `-p no:xdist` in PYTEST_ADDOPTS blocks it. Either
+# makes `-n` a usage error, so the check stays serial.
+PYTEST_PROBE_COMMAND = (
+    "import importlib.util, os, pytest, yaml; print(pytest.__version__); "
+    "loads = importlib.util.find_spec('xdist') is not None"
+    " and not os.environ.get('PYTEST_DISABLE_PLUGIN_AUTOLOAD')"
+    " and 'no:xdist' not in os.environ.get('PYTEST_ADDOPTS', ''); "
+    "print('xdist' if loads else 'no-xdist')"
+)
+# The release suite runs across workers when pytest-xdist is installed: it was
+# the slowest --full check (50s serial vs 22s on 8 workers; issue #889). Small
+# suites stay serial; ci-toolchain-contract takes 1.8s serial and 2.5s on
+# workers. worksteal rebalances the uneven tail, matching CI's Script Tests job.
+PYTEST_XDIST_ARGS = ("-n", "auto", "--dist", "worksteal")
 
 SYNC_VERSION_EXTENSIONS = {
     ".rs",
@@ -288,6 +304,7 @@ class PytestInterpreter:
     has_pytest: bool
     version: str | None = None
     detail: str | None = None
+    has_xdist: bool = False
 
     def describe(self) -> str:
         """Return a one-line summary for diagnostics."""
@@ -384,12 +401,13 @@ def probe_pytest(executable: str, origin: str) -> PytestInterpreter:
         )
 
     if completed.returncode == 0:
-        version = completed.stdout.strip().splitlines()
+        lines = completed.stdout.strip().splitlines()
         return PytestInterpreter(
             executable=executable,
             origin=origin,
             has_pytest=True,
-            version=version[0] if version else None,
+            version=lines[0] if lines else None,
+            has_xdist=len(lines) > 1 and lines[1].strip() == "xdist",
         )
 
     detail = f"pytest probe exited {completed.returncode}"
@@ -907,18 +925,32 @@ def plan_checks(
         description: str,
         pytest_args: list[str],
         fix_hint: str,
+        *,
+        parallel: bool = False,
     ) -> None:
-        """Plan a pytest-backed check, or one fail-closed environment check."""
+        """Plan a pytest-backed check, or one fail-closed environment check.
+
+        ``parallel`` suites run across pytest-xdist workers when the selected
+        interpreter has the plugin; single-test selections stay serial because
+        worker start-up costs more than they save.
+        """
         nonlocal environment, pytest_environment_reported
         if environment is None:
             environment = get_pytest_environment()
         selected = environment.selected
         if selected is not None:
+            xdist_args = list(PYTEST_XDIST_ARGS) if parallel and selected.has_xdist else []
             checks.append(
                 PlannedCheck(
                     check_id=check_id,
                     description=description,
-                    command=[selected.executable, "-m", "pytest", *pytest_args],
+                    command=[
+                        selected.executable,
+                        "-m",
+                        "pytest",
+                        *xdist_args,
+                        *pytest_args,
+                    ],
                     fix_hint=fix_hint,
                 )
             )
@@ -1098,6 +1130,7 @@ def plan_checks(
                 "Fix the release state-machine regression; do not bypass a "
                 "semantic-version, digest, lock, or checksum invariant."
             ),
+            parallel=True,
         )
 
     if run_all or ci_toolchain_changed:

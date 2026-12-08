@@ -226,6 +226,18 @@ if __name__ == "__main__":
 
 Methods: `test_empty_input_returns_empty_string`, `test_unclosed_div_is_handled_gracefully`
 
+### Running the Script Suite
+
+Run the whole suite in parallel, as CI does (serially it takes about 3 minutes). The
+devcontainer image pins pytest-xdist; elsewhere, install the version `ci-docs.yml` pins:
+
+```bash
+python3 -m pytest scripts/tests/ -n auto --dist worksteal
+```
+
+Tests run on any worker in any order, so write temporary files under `tmp_path`, never at a fixed
+path or under the repository root.
+
 ### Common Linter Codes
 
 | Code | Issue | Fix |

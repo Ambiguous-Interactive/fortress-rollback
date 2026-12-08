@@ -287,10 +287,14 @@ jobs:
           python-version: "3.12"
 
       - name: Install test dependencies
-        run: pip install pytest pyyaml
+        run: pip install pytest==9.2.0 pyyaml pytest-xdist==3.8.0
 
+      # Serially this suite took ~200s, mostly subprocess spawns; xdist spreads
+      # it across every runner core (issue #889). Test durations range from
+      # milliseconds to ~19s, so worksteal rebalances the tail that the default
+      # `load` schedule leaves on one worker (4 workers: 66s vs 72s).
       - name: Run script tests
-        run: python -m pytest scripts/tests/ -v
+        run: python -m pytest scripts/tests/ -n auto --dist worksteal -v
 
       - name: Validate AI backend launchers
         run: bash scripts/tests/test-ai-backends.sh

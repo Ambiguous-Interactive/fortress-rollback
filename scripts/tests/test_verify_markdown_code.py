@@ -166,7 +166,14 @@ def _build_tree(tmp_path: Path) -> dict[str, Path]:
 
 @pytest.fixture(scope="session")
 def cargo_target_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Share cargo build artifacts across subprocess cases."""
+    """Share cargo build artifacts across subprocess cases.
+
+    Keep the target per pytest-xdist worker, even though each worker then
+    builds its own copy. Every case generates a temp crate with the same
+    package name, and cargo leaves a workspace member's path out of its
+    fingerprint. Workers sharing one target can therefore mark another
+    worker's source as fresh: a broken block "compiled successfully" (#889).
+    """
     return tmp_path_factory.mktemp("verify-markdown-code-target")
 
 

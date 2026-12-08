@@ -311,6 +311,51 @@ def test_docs_workflow_runs_ai_backend_regression_suite() -> None:
     assert step.get("continue-on-error") is not True
 
 
+_PYTEST_XDIST_PIN = re.compile(r"\bpytest-xdist==(?P<version>\d+(?:\.\d+)+)\b")
+_PYTEST_PIN = re.compile(r"(?<![-\w])pytest==(?P<version>\d+(?:\.\d+)+)\b")
+
+
+def test_script_tests_run_in_parallel_with_pinned_xdist() -> None:
+    """The repository script suite runs across workers (issue #889).
+
+    Run serially, ``pytest scripts/tests`` was the slowest non-Rust CI job
+    (199s). pytest and pytest-xdist must stay installed at one pinned version
+    in both CI and the devcontainer, so a local run measures what CI runs.
+    """
+    job = _load_workflow(DOCS_WORKFLOW)["jobs"]["script-tests"]
+    install = _step_by_name(job["steps"], "Install test dependencies")["run"]
+    xdist_pins = _PYTEST_XDIST_PIN.findall(install)
+    pytest_pins = _PYTEST_PIN.findall(install)
+    assert len(xdist_pins) == 1, f"script-tests must pin pytest-xdist once: {install!r}"
+    assert len(pytest_pins) == 1, f"script-tests must pin pytest once: {install!r}"
+
+    step = _step_by_name(job["steps"], "Run script tests")
+    # The exact argument list: `-n 0`, `-p no:xdist`, or a later `--dist`
+    # would silently restore the serial run. Uneven durations (milliseconds
+    # to ~19s) leave a tail on one worker under `load`; worksteal rebalances.
+    assert step["run"].split() == [
+        "python",
+        "-m",
+        "pytest",
+        "scripts/tests/",
+        "-n",
+        "auto",
+        "--dist",
+        "worksteal",
+        "-v",
+    ], step["run"]
+    for scope in (job, step):
+        assert "PYTEST_ADDOPTS" not in (scope.get("env") or {}), scope.get("env")
+
+    dockerfile = DEVCONTAINER_DOCKERFILE.read_text(encoding="utf-8")
+    assert _PYTEST_XDIST_PIN.findall(dockerfile) == xdist_pins, (
+        "the devcontainer must pin the pytest-xdist version CI installs"
+    )
+    assert _PYTEST_PIN.findall(dockerfile) == pytest_pins, (
+        "the devcontainer must pin the pytest version CI installs"
+    )
+
+
 def test_static_workflow_paths_cover_all_relevant_sources() -> None:
     lint = _triggers(_load_workflow(LINT_WORKFLOW))
     codeql = _triggers(_load_workflow(CODEQL_WORKFLOW))

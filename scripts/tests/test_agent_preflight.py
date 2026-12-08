@@ -591,7 +591,18 @@ def test_plan_checks_runs_full_workspace_lock_check(changed_file: str) -> None:
 
 
 def test_plan_checks_runs_release_state_machine_regressions() -> None:
-    checks = plan_checks({"scripts/release/release_state.py"})
+    # Pin a serial interpreter: whether the ambient one has pytest-xdist must
+    # not change the asserted file list (the parallel form is tested below).
+    environment = PytestEnvironment(
+        (
+            _fake_interpreter(
+                PYTHON_EXECUTABLE, "current interpreter", True, version="9.2.0"
+            ),
+        )
+    )
+    checks = plan_checks(
+        {"scripts/release/release_state.py"}, pytest_environment=environment
+    )
     release_check = next(
         check for check in checks if check.check_id == "release-automation-tests"
     )
@@ -1714,6 +1725,7 @@ def _fake_interpreter(
     *,
     version: str | None = None,
     detail: str | None = None,
+    has_xdist: bool = False,
 ) -> PytestInterpreter:
     return PytestInterpreter(
         executable=executable,
@@ -1721,6 +1733,7 @@ def _fake_interpreter(
         has_pytest=has_pytest,
         version=version,
         detail=detail,
+        has_xdist=has_xdist,
     )
 
 
@@ -1872,6 +1885,142 @@ def test_plan_checks_uses_selected_pytest_interpreter() -> None:
         "pytest",
         "scripts/tests/test_workspace_locks.py",
     ]
+
+
+_XDIST_FLAGS = ["-n", "auto", "--dist", "worksteal"]
+_PARALLEL_SUITES = ("release-automation-tests",)
+
+
+def _planned_pytest_commands(*, has_xdist: bool) -> dict[str, list[str]]:
+    environment = PytestEnvironment(
+        (
+            _fake_interpreter(
+                "/opt/venv/bin/python",
+                "repository .venv",
+                True,
+                version="9.2.0",
+                has_xdist=has_xdist,
+            ),
+        )
+    )
+    checks = plan_checks(set(), run_all=True, pytest_environment=environment)
+    return {
+        check.check_id: check.command
+        for check in checks
+        if check.command[:3] == ["/opt/venv/bin/python", "-m", "pytest"]
+    }
+
+
+def test_release_suite_runs_in_parallel_when_xdist_is_available() -> None:
+    """The serial release suite was the slowest --full check (50s; #889)."""
+    commands = _planned_pytest_commands(has_xdist=True)
+
+    for check_id in _PARALLEL_SUITES:
+        assert commands[check_id][3:7] == _XDIST_FLAGS, commands[check_id]
+    small_suites = set(commands) - set(_PARALLEL_SUITES)
+    assert "ci-toolchain-contract" in small_suites
+    for check_id in small_suites:
+        # Worker start-up costs more than these small selections save.
+        assert "-n" not in commands[check_id], (check_id, commands[check_id])
+
+
+def test_pytest_suites_stay_serial_without_xdist() -> None:
+    commands = _planned_pytest_commands(has_xdist=False)
+
+    assert set(_PARALLEL_SUITES) <= set(commands)
+    for check_id, command in commands.items():
+        assert "-n" not in command, (check_id, command)
+
+
+@pytest.mark.parametrize(
+    ("probe_output", "expected"),
+    [("9.2.0\nxdist", True), ("9.2.0\nno-xdist", False), ("9.2.0", False)],
+    ids=["xdist", "no-xdist", "legacy-output"],
+)
+def test_probe_pytest_reports_xdist_availability(
+    monkeypatch: pytest.MonkeyPatch,
+    probe_output: str,
+    expected: bool,
+) -> None:
+    monkeypatch.setattr(
+        agent_preflight, "PYTEST_PROBE_COMMAND", f"print({probe_output!r})"
+    )
+
+    interpreter = agent_preflight.probe_pytest(sys.executable, "test")
+
+    assert interpreter.has_pytest is True
+    assert interpreter.version == "9.2.0"
+    assert interpreter.has_xdist is expected
+
+
+def test_probe_pytest_detects_xdist_in_the_real_interpreter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    interpreter = agent_preflight.probe_pytest(sys.executable, "test")
+
+    assert interpreter.has_pytest is True
+    assert interpreter.has_xdist is (importlib.util.find_spec("xdist") is not None)
+
+
+# pytest disables entry-point autoload for any non-empty value, "0" included.
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1"),
+        ("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "0"),
+        ("PYTEST_ADDOPTS", "-p no:xdist"),
+        ("PYTEST_ADDOPTS", "-q -pno:xdist"),
+    ],
+)
+def test_probe_pytest_reports_no_xdist_when_pytest_will_not_load_it(
+    monkeypatch: pytest.MonkeyPatch, variable: str, value: str
+) -> None:
+    """`-n auto` without a loaded xdist plugin is a usage error (PR #890)."""
+    monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    monkeypatch.setenv(variable, value)
+
+    interpreter = agent_preflight.probe_pytest(sys.executable, "test")
+
+    assert interpreter.has_pytest is True
+    assert interpreter.has_xdist is False
+
+
+@pytest.mark.parametrize("autoload_disabled", [False, True])
+def test_probe_xdist_verdict_matches_what_pytest_accepts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, autoload_disabled: bool
+) -> None:
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    if autoload_disabled:
+        monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    else:
+        monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
+    interpreter = agent_preflight.probe_pytest(sys.executable, "test")
+    if not interpreter.has_xdist:
+        pytest.skip("the probe plans a serial run, which needs no plugin")
+    (tmp_path / "test_sample.py").write_text("def test_ok():\n    pass\n")
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            *agent_preflight.PYTEST_XDIST_ARGS,
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            str(tmp_path / "test_sample.py"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+        cwd=tmp_path,
+    )
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
 def test_plan_checks_fails_closed_once_when_no_interpreter_has_pytest() -> None:
