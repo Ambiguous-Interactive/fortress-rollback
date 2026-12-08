@@ -91,6 +91,7 @@ site_id	kind	message_json
 4d00230e544a1035	InternalError	"\"Reserved/pending hot-join slot {} is unexpectedly connected during freeze convergence; skipping the re-adjust\""
 4d1e9d5fd743712d	InternalError	"\"Cannot re-arm dropped slot for rejoin: no remote endpoint at {:?}\""
 4dd18f7d3be28fc5	InputQueue	"\"freeze_at_prevalidated_cut called with invalid cut {}\""
+4ebfe5cbd3adbb31	InternalError	"\"spectator: host {} input for player {} at frame {} carried no connect-status snapshot - dropping the host\""
 4f1db5fd9e52035a	NetworkProtocol	"\"encode: failed to compress input batch: {:?}\""
 4f29b9102f95d8d7	FrameSync	"\"inputs_at_frame called with invalid frame {:?}\""
 4f477ff7bc50a372	InputQueue	"\"record_confirmed_inputs: failed to get inputs for frame {} (skipping): {}\""

@@ -27,7 +27,6 @@ perf items land with their benchmark.
   `Some` checksums for most frames.
 - [ ] #896 P2 speed: one confirmed-frame fold per live advance. Exit: `h16p_mesh` fold and advance
   rows improve; a differential test shows identical results.
-- [ ] #899 P2 speed: connect-status snapshot only for spectators. Exit: a tighter receive contract.
 - [ ] #823/#826 P2: name the source of the measured-frame allocations. Exit: size and thread are
   recorded, and the fixture or production fix lands.
 - [ ] #900 P2: a failed rollback leaves no partial state. Exit: the mid-replay failure red test
