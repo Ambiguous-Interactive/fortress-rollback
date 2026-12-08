@@ -482,21 +482,28 @@ fn keepalives_sent(session: &P2PSession<AllocationConfig>, peer: PlayerHandle) -
 ///
 /// The sender poll is the measured region; the peer is not polled at all, so
 /// the region can only contain the local encoding, queueing, and socket send.
-/// The `MessageKind::KeepAlive` send delta is the non-vacuity witness, and the
+/// The `MessageKind::KeepAlive` send delta is the queueing witness, and the
 /// total send delta must match it so an unrelated periodic message cannot
-/// satisfy the assertion.
+/// satisfy the assertion. The `SwitchableSocket` counter is the flush witness:
+/// the protocol increments `MessageKind` counters when it queues a message, so
+/// a poll that queues but never calls `send_all_messages` would pass the queue
+/// witnesses while the socket delta stayed zero (#883).
 fn measure_one_keepalive_send(
     session: &mut P2PSession<AllocationConfig>,
     peer: PlayerHandle,
     clock: &AdvancedClock,
-) -> (Stats, u64, u64) {
+    sends: &Arc<AtomicUsize>,
+) -> (Stats, u64, u64, u64) {
     let keepalives_before = keepalives_sent(session, peer);
     let messages_before = messages_sent(session, peer);
+    let sends_before = sends.load(Ordering::Relaxed);
     clock.advance(Duration::from_millis(500));
     let ((), stats) = measure(|| session.poll_remote_clients());
     let keepalives_delta = keepalives_sent(session, peer).saturating_sub(keepalives_before);
     let messages_delta = messages_sent(session, peer).saturating_sub(messages_before);
-    (stats, keepalives_delta, messages_delta)
+    let sends_delta = u64::try_from(sends.load(Ordering::Relaxed).saturating_sub(sends_before))
+        .expect("socket send delta fits u64");
+    (stats, keepalives_delta, messages_delta, sends_delta)
 }
 
 #[test]
@@ -738,20 +745,14 @@ fn periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate()
     // only delivery, so a regression that allocates while encoding or queueing
     // a periodic send would reach production without an allocation signal. A
     // fresh pair keeps the receiver phases' queued traffic out of this region.
-    let (
-        _sender_a,
-        mut sender_b,
-        _sender_sends_a,
-        _sender_sends_b,
-        _sender_clock_a,
-        sender_clock_b,
-    ) = keepalive_session_pair();
+    let (_sender_a, mut sender_b, _sender_sends_a, sender_sends_b, _sender_clock_a, sender_clock_b) =
+        keepalive_session_pair();
 
     // Discard one send for the same #527 first-use scratch shape as the
     // receiver phases.
     let sender_peer = PlayerHandle::new(0);
-    let (warm_up, warm_up_keepalives, warm_up_messages) =
-        measure_one_keepalive_send(&mut sender_b, sender_peer, &sender_clock_b);
+    let (warm_up, warm_up_keepalives, warm_up_messages, warm_up_sends) =
+        measure_one_keepalive_send(&mut sender_b, sender_peer, &sender_clock_b, &sender_sends_b);
     assert!(
         warm_up_keepalives > 0,
         "the sender-side warm-up emitted no MessageKind::KeepAlive, so the \
@@ -762,20 +763,35 @@ fn periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate()
         "the sender-side warm-up emitted non-keepalive traffic, so the measured \
          region would not be keepalive-only: {warm_up:?}"
     );
+    assert_eq!(
+        warm_up_sends, warm_up_keepalives,
+        "the sender-side warm-up queued keepalives without flushing them to the \
+         socket: {warm_up:?}"
+    );
 
     let mut measured_sends = Vec::new();
     for cycle in 0..2 {
-        let (stats, keepalives, messages) =
-            measure_one_keepalive_send(&mut sender_b, sender_peer, &sender_clock_b);
-        assert!(
-            keepalives > 0,
-            "cycle {cycle} emitted no MessageKind::KeepAlive, so the measured \
-             region was vacuous: {stats:?}"
+        let (stats, keepalives, messages, sends) = measure_one_keepalive_send(
+            &mut sender_b,
+            sender_peer,
+            &sender_clock_b,
+            &sender_sends_b,
+        );
+        assert_eq!(
+            keepalives, 1,
+            "cycle {cycle} emitted {keepalives} keepalives; one due sender poll \
+             queues exactly one periodic message: {stats:?}"
         );
         assert_eq!(
             messages, keepalives,
             "cycle {cycle} emitted non-keepalive traffic, so the measured region \
              was not keepalive-only: {stats:?}"
+        );
+        assert_eq!(
+            sends, keepalives,
+            "cycle {cycle} queued {keepalives} MessageKind::KeepAlive messages but \
+             flushed {sends} socket sends; the measured poll must both queue and \
+             flush the witnessed keepalives: {stats:?}"
         );
         measured_sends.push((cycle, stats));
     }
