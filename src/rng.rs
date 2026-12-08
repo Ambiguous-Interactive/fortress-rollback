@@ -787,6 +787,22 @@ mod tests {
         );
     }
 
+    /// #897: without `protocol_rng_seed`, connection IDs and handshake nonces
+    /// come from this seed. The elapsed time between two adjacent clock reads,
+    /// mixed with a thread ID that is the same for every process's main
+    /// thread, takes only a handful of values, so a restarted process repeats
+    /// its previous identity. Every draw must yield a distinct seed.
+    #[test]
+    fn entropy_seeds_are_distinct_across_draws() {
+        let seeds: std::collections::BTreeSet<u64> =
+            (0..1000).map(|_| timing_entropy_seed()).collect();
+        assert!(
+            seeds.len() >= 999,
+            "only {} distinct seeds in 1000 draws",
+            seeds.len()
+        );
+    }
+
     #[test]
     fn test_seedable_from_entropy() {
         let mut rng = Pcg32::from_entropy();
