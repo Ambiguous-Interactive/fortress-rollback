@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Pre-existing:** without `protocol_rng_seed`, connection IDs and handshake nonces are seeded from wall-clock time, the process ID, and a per-process counter. The old timing seed took about 38 values per 1000 draws, so a restarted peer could reuse its previous identity (#897).
+- **Pre-existing:** without `protocol_rng_seed`, connection IDs and handshake nonces are seeded from wall-clock time and, on native targets, the process ID. The old seed produced about 38 distinct values per 1000 draws, so a restarted peer could reuse its identity (#897).
 - **Pre-existing:** desync detection works in lockstep (`max_prediction == 0`). It never compared a checksum, because lockstep never saved one, and it keeps comparing after a peer drops (#905).
 - **Pre-existing:** desync detection works under `SaveMode::Sparse`: a checksum cursor no longer stalls for the rest of a session on a frame Sparse saving never kept, and in every save mode a cursor whose cell was overwritten resumes inside the ring (#892).
 
