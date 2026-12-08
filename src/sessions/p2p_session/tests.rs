@@ -17956,6 +17956,80 @@ fn checksum_send_deferred_while_disconnect_rollback_is_armed() {
     );
 }
 
+/// #913: lockstep reports a frame's checksum only after the session has
+/// advanced past that frame. `recover_confirmed_inputs` confirms the current
+/// frame without advancing, so the next check can see
+/// `frame_to_send == last_confirmed_frame == current_frame` while the frame's
+/// checksum cell already holds data. The report must wait for the advance.
+#[test]
+fn lockstep_checksum_report_waits_until_the_frame_is_behind_the_session() {
+    let mut session = SessionBuilder::<TestConfig>::new()
+        .with_num_players(2)
+        .unwrap()
+        .with_max_prediction_window(0)
+        .with_desync_detection_mode(DesyncDetection::On { interval: 1 })
+        .add_player(PlayerType::Local, PlayerHandle::new(0))
+        .expect("Failed to add local player")
+        .add_player(PlayerType::Remote(test_addr(8080)), PlayerHandle::new(1))
+        .expect("Failed to add remote player")
+        .start_p2p_session(DummySocket)
+        .expect("Failed to create session");
+    assert!(session.in_lockstep_mode());
+
+    // Simulate frames 0..=5 the way lockstep does: request the frame's
+    // checksum cell, save it with a frame-derived checksum, then advance. The
+    // session stops at frame 5 with its cell saved but not yet advanced past.
+    let checksum_of = |frame: i32| 0x0913_0000_u128 + u128::from(frame.unsigned_abs());
+    for frame in 0..=5 {
+        let mut requests = RequestVec::<TestConfig>::new();
+        session.push_checksum_cell_save(&mut requests, false);
+        assert_eq!(
+            requests.len(),
+            usize::from(frame > 0),
+            "frame {frame}: every frame after 0 is on the interval-1 schedule"
+        );
+        for request in requests {
+            if let FortressRequest::SaveGameState { cell, frame: saved } = request {
+                assert_eq!(saved, Frame::new(frame));
+                cell.save(saved, Some(0u8), Some(checksum_of(frame)));
+            }
+        }
+        if frame < 5 {
+            session.sync_layer.advance_frame();
+        }
+    }
+    let current = session.sync_layer.current_frame();
+    assert_eq!(current, Frame::new(5));
+    session
+        .sync_layer
+        .set_last_confirmed_frame(current, session.save_mode);
+    assert_eq!(
+        session.sync_layer.last_confirmed_frame(),
+        current,
+        "precondition: confirmed reached the current frame without an advance"
+    );
+    session.last_sent_checksum_frame = Frame::new(4);
+
+    session.check_checksum_send_interval();
+    assert_eq!(
+        session.last_sent_checksum_frame,
+        Frame::new(4),
+        "frame 5 is not behind the session yet, so its report must wait"
+    );
+    assert!(!session.local_checksum_history.contains_key(&current));
+
+    session.sync_layer.advance_frame();
+    session.check_checksum_send_interval();
+    assert_eq!(
+        session.last_sent_checksum_frame, current,
+        "once the session advances past frame 5, its report goes out"
+    );
+    assert_eq!(
+        session.local_checksum_history.get(&current),
+        Some(&checksum_of(5))
+    );
+}
+
 /// Session-26 desync-harvest lead (NORMAL prediction path) — invariant lock.
 ///
 /// `check_checksum_send_interval` harvests the checksum of the saved cell at
