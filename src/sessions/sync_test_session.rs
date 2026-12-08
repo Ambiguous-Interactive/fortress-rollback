@@ -214,6 +214,12 @@ impl<T: Config> SyncTestSession<T> {
     ///
     /// # Errors
     /// - Returns [`MismatchedChecksum`] if checksums don't match after resimulation.
+    /// - Returns [`InvalidRequestKind::MissingLocalInput`] if a player has no
+    ///   input for this frame.
+    /// - Returns an internal error such as `SynchronizedInputsFailed` if the
+    ///   rollback's re-simulation cannot assemble inputs, or an allocation
+    ///   failure if the rollback checkpoint cannot be reserved. A failed
+    ///   rollback leaves the session at the frame it started from (#918).
     ///
     /// [`RequestVec`]: crate::RequestVec
     /// [`MismatchedChecksum`]: FortressError::MismatchedChecksum
@@ -1754,7 +1760,9 @@ mod tests {
     /// started. `adjust_gamestate` loads the target and resets predictions
     /// before the replay can fail; without a checkpoint the session was left
     /// at the rollback target while the application, which never receives
-    /// the requests, stayed at the start frame.
+    /// the requests, stayed at the start frame. This fails on the first replay
+    /// step; a failure part-way through is covered at the `SyncLayer` level by
+    /// `rollback_checkpoint_restores_a_partial_replay`.
     #[test]
     fn failed_rollback_replay_restores_frame_cursors() {
         let mut session: SyncTestSession<TestConfig> = SyncTestSession::new(2, 8, 2, 0, None);

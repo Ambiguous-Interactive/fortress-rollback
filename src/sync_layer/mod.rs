@@ -859,7 +859,9 @@ impl<T: Config> SyncLayer<T> {
     /// [`Self::rollback_checkpoint`] into a reused buffer: once `checkpoint`
     /// has held this layer's queues, capturing again allocates nothing. A
     /// caller that checkpoints every frame (`SyncTestSession`, #918) keeps one.
-    /// On failure only `checkpoint` has changed (it is emptied), not the layer.
+    /// On failure the layer is unchanged, but `checkpoint` is not a valid
+    /// capture (its queue list is cleared): return the error rather than
+    /// restoring it.
     pub(crate) fn rollback_checkpoint_into(
         &self,
         checkpoint: &mut RollbackCheckpoint<T::Input>,
@@ -888,7 +890,8 @@ impl<T: Config> SyncLayer<T> {
         Ok(())
     }
 
-    /// Puts back the state [`Self::rollback_checkpoint`] captured, undoing a
+    /// Puts back the state [`Self::rollback_checkpoint`] or
+    /// [`Self::rollback_checkpoint_into`] captured from this layer, undoing a
     /// rollback's `load_frame`, `reset_prediction`, and partial replay.
     pub(crate) fn restore_rollback_checkpoint(
         &mut self,
