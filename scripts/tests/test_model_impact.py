@@ -2201,6 +2201,43 @@ def test_active_waiver_suppresses_drift(tmp_path: Path) -> None:
     assert "waived by named-maintainer" in model_impact.format_impact(report)
 
 
+
+def _waiver_entry(expires: dt.date, issue: str = "") -> str:
+    return (
+        "[[waiver]]\n"
+        'component = "demo"\n'
+        'reason = "fixture approval"\n'
+        'approver = "named-maintainer"\n'
+        f'expires = "{expires.isoformat()}"\n'
+        f"{issue}"
+    )
+
+
+@pytest.mark.parametrize("days", [0, 10, 14])
+def test_waiver_near_expiry_without_an_issue_fails_check(tmp_path: Path, days: int) -> None:
+    waiver = _waiver_entry(TODAY + dt.timedelta(days=days))
+    report = run_check(build_repo(tmp_path, _manifest(waiver=waiver)))
+    assert any("within 14 days" in error for error in report.errors), report.errors
+
+
+def test_waiver_near_expiry_with_an_issue_passes_check(tmp_path: Path) -> None:
+    waiver = _waiver_entry(TODAY + dt.timedelta(days=10), "issue = 879\n")
+    report = run_check(build_repo(tmp_path, _manifest(waiver=waiver)))
+    assert report.errors == [], report.errors
+
+
+def test_waiver_beyond_the_triage_window_passes_check(tmp_path: Path) -> None:
+    waiver = _waiver_entry(TODAY + dt.timedelta(days=15))
+    report = run_check(build_repo(tmp_path, _manifest(waiver=waiver)))
+    assert report.errors == [], report.errors
+
+
+@pytest.mark.parametrize("issue", ['issue = "879"\n', "issue = 0\n", "issue = true\n"])
+def test_waiver_issue_must_be_a_positive_number(issue: str) -> None:
+    waiver = _waiver_entry(TODAY + dt.timedelta(days=30), issue)
+    with pytest.raises(model_impact.ManifestError, match="positive issue number"):
+        model_impact.parse_manifest_text(_manifest(waiver=waiver))
+
 def test_expired_waiver_does_not_suppress_drift(tmp_path: Path) -> None:
     waiver = (
         "[[waiver]]\n"
@@ -2798,7 +2835,13 @@ def test_every_drop_relevant_p2p_session_function_is_mapped() -> None:
 
 
 def test_mapped_p2p_session_names_resolve_or_forward_exactly() -> None:
-    mapped = set().union(*(_p2p_session_symbols(cid) for cid in DROP_COMPONENTS))
+    manifest = model_impact.load_manifest(REPO_ROOT / model_impact.MANIFEST_REL)
+    mapped = {
+        name
+        for component in manifest.components
+        for path_text, _, name in (symbol.partition("::") for symbol in component.symbols)
+        if path_text == P2P_SESSION
+    }
     path = REPO_ROOT / P2P_SESSION
     failures = []
     forwarders_seen = set()
@@ -2819,3 +2862,109 @@ def test_mapped_p2p_session_names_resolve_or_forward_exactly() -> None:
     assert forwarders_seen == set(MAPPED_NAME_FORWARDERS), sorted(
         set(MAPPED_NAME_FORWARDERS) - forwarders_seen
     )
+
+
+# --- repository manifest: p2p_session.rs relay scope (#879) ----------------
+
+RELAY_COMPONENT = "double-failure-relay"
+RELAY_MODULES = ("src/sessions/p2p_session/lifecycle.rs", "src/network/protocol/mod.rs")
+RELAY_NAME_RE = re.compile(
+    r"floor|relay|prune|slot_round|remote_slot_confirmed_bound|merge_peer_connect_status"
+)
+# Matching names that are not the relay floor round.
+NOT_RELAY_FUNCTIONS = {
+    "arm_reactivation_floor": "the hot-join reactivation floor",
+    "prune_recv_inputs": "prunes received input history",
+}
+RELAY_ENTRY_POINTS = {"poll_remote_clients", "confirmed_frame", "endpoint_is_reserved"}
+# Relay-relevant definitions that double-failure-relay does not map.
+UNMAPPED_RELAY_FUNCTIONS = {
+    "drive_frame": "its floor-round reset is pinned by "
+    "test_drive_frame_resets_the_floor_round_before_reading_the_fold "
+    "(residual p2p-session-driver)",
+    "new": "relay code builds values with new(), not this constructor",
+    "num_players": "relay code names a num_players field, not this accessor",
+}
+
+
+def _relay_functions() -> dict[str, str]:
+    """Return each relay floor-round function with its body."""
+    return {
+        name: body
+        for module in RELAY_MODULES
+        for name, _, body in _production_functions(module)
+        if RELAY_NAME_RE.search(name) and name not in NOT_RELAY_FUNCTIONS
+    }
+
+
+def _relay_relevant_functions() -> list[tuple[str, tuple[int, int], str]]:
+    relay = _relay_functions()
+    session = _production_functions(P2P_SESSION)
+    session_names = {name for name, _, _ in session}
+    callbacks = {
+        identifier
+        for body in relay.values()
+        for identifier in IDENTIFIER_RE.findall(body)
+        if identifier in session_names and identifier not in relay
+    }
+    relevant = []
+    for name, span, body in session:
+        reasons = []
+        if (_references(body) - {name}) & set(relay):
+            reasons.append("references a relay function")
+        if name in callbacks:
+            reasons.append("is named in relay code")
+        if reasons:
+            relevant.append((name, span, ", ".join(reasons)))
+    return relevant
+
+
+def test_relay_component_maps_p2p_session_by_symbol() -> None:
+    symbols = _p2p_session_symbols(RELAY_COMPONENT)
+    assert RELAY_ENTRY_POINTS <= symbols, sorted(RELAY_ENTRY_POINTS - symbols)
+    assert "drive_frame" not in symbols
+    assert set(NOT_RELAY_FUNCTIONS) <= {
+        name for module in RELAY_MODULES for name, _, _ in _production_functions(module)
+    }
+
+
+def test_every_relay_relevant_p2p_session_function_is_mapped() -> None:
+    mapped = _p2p_session_symbols(RELAY_COMPONENT)
+    relevant = _relay_relevant_functions()
+    stale = set(UNMAPPED_RELAY_FUNCTIONS) - {name for name, _, _ in relevant}
+    assert not stale, f"allowlisted but no longer relay-relevant: {sorted(stale)}"
+    path = REPO_ROOT / P2P_SESSION
+    failures = [
+        f"{name} (line {span[0]}; {reasons})"
+        for name, span, reasons in relevant
+        if name not in UNMAPPED_RELAY_FUNCTIONS
+        and (name not in mapped or model_impact._fn_range(path, name) != span)
+    ]
+    assert not failures, (
+        f"relay-relevant functions in {P2P_SESSION} escape {RELAY_COMPONENT}: {failures}; "
+        "map them in docs/specs/verification-manifest.toml"
+    )
+
+
+def test_drive_frame_resets_the_floor_round_before_reading_the_fold() -> None:
+    # After the poll and the propagated-disconnect fold (either can prune),
+    # drive_frame must reset the floor round as a statement of its own, with
+    # no early exit before it, and before it reads the confirmation fold: a
+    # same-advance prune must not fold a pre-prune round floor.
+    (body,) = [b for n, _, b in _production_functions(P2P_SESSION) if n == "drive_frame"]
+    reset = re.search(
+        r"[;{}]\s*(self\s*\.\s*reset_floor_round_on_prune\s*\(\s*\)\s*;)", body
+    )
+    assert reset, "drive_frame no longer calls self.reset_floor_round_on_prune(); as a statement"
+    prologue = body[: reset.start(1)]
+    assert prologue.count("{") - prologue.count("}") == 1, (
+        "the floor-round reset must be a top-level statement of drive_frame"
+    )
+    for call in ("poll_remote_clients", "update_player_disconnects"):
+        assert re.search(rf"\.\s*{call}\s*\(", prologue), f"the reset must follow {call}()"
+    assert not re.search(r"\breturn\b|\?", prologue), "no early exit may precede the reset"
+    fold = re.search(
+        r"confirmed_frame_cache\s*\.\s*take\b|\.\s*confirmed_frame\s*\(\s*\)", body
+    )
+    assert fold, "drive_frame no longer reads the confirmation fold"
+    assert reset.start(1) < fold.start(), "the floor-round reset must precede the fold"

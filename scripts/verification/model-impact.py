@@ -93,6 +93,12 @@ class Waiver(NamedTuple):
     reason: str
     approver: str
     expires: dt.date
+    issue: int | None = None
+
+
+# A waiver this close to expiry must link a re-triage issue, so an expiry that
+# would fail `check` on every PR is visible two weeks ahead (#879).
+WAIVER_TRIAGE_DAYS = 14
 
 
 class Manifest(NamedTuple):
@@ -217,11 +223,17 @@ def _component(table: dict[str, Any], where: str) -> Component:
 
 
 def _waiver(table: dict[str, Any], where: str) -> Waiver:
+    issue = table.get("issue")
+    if issue is not None and (
+        not isinstance(issue, int) or isinstance(issue, bool) or issue <= 0
+    ):
+        raise ManifestError(f"{where}.issue must be a positive issue number")
     return Waiver(
         component=_str(table, "component", where),
         reason=_str(table, "reason", where),
         approver=_str(table, "approver", where),
         expires=_date(table, "expires", where),
+        issue=issue,
     )
 
 
@@ -1852,6 +1864,15 @@ def check_manifest(manifest: Manifest, root: Path, today: dt.date | None = None)
             errors.append(f"waiver: unknown component '{waiver.component}'")
         if waiver.expires < today:
             errors.append(f"waiver for '{waiver.component}' expired on {waiver.expires}")
+        elif (
+            waiver.issue is None
+            and (waiver.expires - today).days <= WAIVER_TRIAGE_DAYS
+        ):
+            errors.append(
+                f"waiver for '{waiver.component}' expires on {waiver.expires}, within "
+                f"{WAIVER_TRIAGE_DAYS} days; replace it, or link a re-triage issue "
+                "with `issue = <number>`"
+            )
         if is_member(waiver.approver.lower(), {"todo", "tbd", "implementer"}):
             errors.append(f"waiver for '{waiver.component}' needs a named approver")
     errors.extend(_render_errors(manifest, root))
