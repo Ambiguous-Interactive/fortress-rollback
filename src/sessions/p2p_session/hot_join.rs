@@ -2105,8 +2105,8 @@ impl<T: Config> P2PSession<T> {
     /// after the abort) would then reposition the queue below confirmed
     /// history and arm `disconnect_frame = F`, after which `adjust_gamestate`
     /// re-targets a discarded state every advance — a probe-confirmed
-    /// permanent wedge (`SynchronizedInputsFailed`, then `WrongSavedFrame`
-    /// forever, unhealed by the eventual restore). The reopen-time re-check
+    /// permanent wedge (`SynchronizedInputsFailed` on every advance; before
+    /// #900, then `WrongSavedFrame` forever, unhealed by the eventual restore). The reopen-time re-check
     /// turns that into a fail-closed cancel.
     #[cfg(feature = "hot-join")]
     pub(super) fn npeer_activation_frame_is_sane(&self, frame: Frame, frozen_bound: Frame) -> bool {
@@ -2540,8 +2540,8 @@ impl<T: Config> P2PSession<T> {
         // fold). Reopening now would reposition the queue below
         // already-confirmed/discarded history and arm a forced re-simulation
         // from `F` that `adjust_gamestate` can never satisfy — a permanent
-        // wedge (probe-confirmed: `SynchronizedInputsFailed`, then
-        // `WrongSavedFrame` forever). Fail closed instead: cancel the attempt
+        // wedge (probe-confirmed: `SynchronizedInputsFailed` on every advance;
+        // before #900, then `WrongSavedFrame` forever). Fail closed instead: cancel the attempt
         // exactly like the reactivate-failure arm below (slot stays frozen
         // AND reserved; no closed-attempt high-water — a live retry directive
         // at a genuinely newer F re-validates from this reserved shape, and a

@@ -115,6 +115,74 @@ fn incomplete_resimulation_does_not_record_completed_rollback() {
     assert!(requests.is_empty(), "{requests:?}");
 }
 
+/// #900, through the public entry point: a rollback whose replay fails
+/// returns the error from `advance_frame` without moving the session, and the
+/// next advance retries the same rollback instead of continuing on the
+/// forgotten misprediction.
+#[test]
+fn advance_frame_retries_a_failed_rollback_without_moving() {
+    let remote = PlayerHandle::new(0);
+    let local = PlayerHandle::new(1);
+    let mut session: P2PSession<TestConfig> = SessionBuilder::new()
+        .with_num_players(2)
+        .expect("num_players")
+        .add_player(PlayerType::Remote(test_addr(8091)), remote)
+        .expect("remote player")
+        .add_player(PlayerType::Local, local)
+        .expect("local player")
+        .start_p2p_session(DummySocket)
+        .expect("session");
+    session.state = SessionState::Running;
+    for f in 0..4i32 {
+        let frame = Frame::new(f);
+        assert_eq!(
+            session
+                .sync_layer
+                .add_local_input(local, PlayerInput::new(frame, 1u8)),
+            frame
+        );
+        assert!(session
+            .sync_layer
+            .synchronized_inputs(&session.local_connect_status)
+            .is_some());
+        if let FortressRequest::SaveGameState { cell, frame } =
+            session.sync_layer.save_current_state()
+        {
+            cell.save(frame, Some(0), Some(0));
+        }
+        session.sync_layer.advance_frame();
+    }
+    for (f, value) in [(0, 0u8), (1, 0), (2, 7), (3, 7)] {
+        assert!(session
+            .sync_layer
+            .add_remote_input(remote, PlayerInput::new(Frame::new(f), value)));
+    }
+    session.sync_layer.truncate_input_queues_for_test(1);
+
+    for attempt in 0..2 {
+        session
+            .add_local_input(local, 1u8)
+            .expect("stage the local input");
+        let result = session.advance_frame();
+        assert!(
+            matches!(
+                result,
+                Err(FortressError::InternalErrorStructured {
+                    kind: InternalErrorKind::SynchronizedInputsFailed { frame }
+                }) if frame == Frame::new(2)
+            ),
+            "attempt {attempt}: {result:?}"
+        );
+        assert_eq!(session.sync_layer.current_frame(), Frame::new(4));
+        assert_eq!(
+            session.sync_layer.check_simulation_consistency(Frame::NULL),
+            Frame::new(2),
+            "attempt {attempt}: the misprediction must stay flagged for the retry"
+        );
+    }
+    assert_eq!(session.metrics.rollback_count, 0);
+}
+
 /// #900: a rollback whose replay fails must leave the sync layer exactly as it
 /// found it: the same frame, the same saved-frame cursor, and the same
 /// prediction state. Otherwise the session's frame no longer matches the
@@ -26598,7 +26666,7 @@ mod npeer_mesh {
     /// reopened ring (oldest frame = F), a sub-F request hits the
     /// queue's "requested frame is before oldest" guard, fails
     /// `synchronized_inputs`, and every `advance_frame` returns
-    /// `SynchronizedInputsFailed` until the rollback window moves — a
+    /// `SynchronizedInputsFailed` on every advance — a
     /// hard session error on a healthy mesh. The reactivation floor must
     /// serve the pre-activation frames instead.
     #[test]

@@ -780,7 +780,12 @@ impl<T: Config> P2PSession<T> {
     /// Roll back to `min_confirmed` frame and resimulate the game with most up-to-date input data.
     ///
     /// # Errors
-    /// Returns `FortressError::InvalidFrame` if the frame to load is invalid.
+    /// Returns `FortressError::InvalidFrame` if the frame to load is invalid,
+    /// and `SynchronizedInputsFailed` if a re-simulated frame's inputs cannot be
+    /// assembled. Either way the session is left as it was (#900): same frame,
+    /// same prediction state, no requests added. The misprediction stays
+    /// flagged, so the next advance retries the rollback and returns the same
+    /// error until the inputs it needs are available.
     pub(super) fn adjust_gamestate(
         &mut self,
         first_incorrect: Frame,
@@ -908,7 +913,8 @@ impl<T: Config> P2PSession<T> {
             // the Error above guards — log at Warning so it is not mistaken for a real
             // defect. Fires once per lowering event, not per frame: the disconnect
             // frame is cleared after this adjust (and `reset_prediction` runs below),
-            // so we are not re-entered for the same lowered target.
+            // so we are not re-entered for the same lowered target. A rollback
+            // whose replay fails is retried on the next advance and warns again.
             if frame_to_load <= window_floor {
                 report_violation!(
                     ViolationSeverity::Warning,
@@ -955,12 +961,6 @@ impl<T: Config> P2PSession<T> {
 
         let count = current_frame - load_target;
 
-        if let Ok(depth) = usize::try_from(count) {
-            if let Some(telemetry) = &self.telemetry {
-                telemetry.on_rollback(depth, load_target);
-            }
-        }
-
         // #900: the load, the prediction reset, and the replay below mutate
         // the session before the replay can fail. Capture that state first and
         // put it back on failure, so a failed rollback leaves the session at
@@ -986,11 +986,15 @@ impl<T: Config> P2PSession<T> {
             requests.truncate(requests_before);
             return Err(error);
         }
-        // Record the rollback only after every re-simulated frame was actually
-        // advanced. A mid-loop internal error returns above without recording,
-        // so `resimulated_frames`/`frames_advanced` can never over-count the
-        // frames the application actually stepped.
+        // Report and record the rollback only after every re-simulated frame was
+        // actually advanced. A failed replay returns above without either, so
+        // `resimulated_frames`/`frames_advanced` never over-count the frames the
+        // application stepped, and a rollback retried on every advance (#900)
+        // is not reported as completed each time.
         if let Ok(depth) = usize::try_from(count) {
+            if let Some(telemetry) = &self.telemetry {
+                telemetry.on_rollback(depth, load_target);
+            }
             self.metrics.record_rollback(depth);
             if completed_rollback_at_prediction_limit(depth, self.max_prediction) {
                 self.record_sometimes_state(SOMETIMES_ROLLBACK_AT_PREDICTION_LIMIT);
@@ -999,7 +1003,7 @@ impl<T: Config> P2PSession<T> {
         // after all this, we should have arrived at the same frame where we started
         let final_frame = self.sync_layer.current_frame();
         if final_frame != current_frame {
-            // Unreachable by construction: the loop above advances exactly
+            // Unreachable by construction: `load_and_replay` advances exactly
             // `count = current_frame - load_target` frames after `load_frame`
             // pinned `load_target`. Retained as fail-closed defense.
             report_violation!(
