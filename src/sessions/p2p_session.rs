@@ -3328,6 +3328,7 @@ impl<T: Config> P2PSession<T> {
     ///
     /// [`SessionBuilder::with_recording`]: crate::SessionBuilder::with_recording
     pub fn into_replay(mut self) -> FortressResult<Replay<T::Input>> {
+        self.record_confirmed_inputs_through(self.sync_layer.last_confirmed_frame());
         self.finalize_pending_replay_checksums();
         self.recording
             .map(ReplayRecorder::into_replay)
@@ -3357,6 +3358,7 @@ impl<T: Config> P2PSession<T> {
     /// // Session continues without recording
     /// ```
     pub fn take_replay(&mut self) -> FortressResult<Replay<T::Input>> {
+        self.record_confirmed_inputs_through(self.sync_layer.last_confirmed_frame());
         self.finalize_pending_replay_checksums();
         self.recording
             .take()
@@ -3387,9 +3389,10 @@ impl<T: Config> P2PSession<T> {
         }
 
         // Only cells still buffered by the saved-state ring can have been
-        // resimulated, and `last_recorded_frame` never exceeds the current
-        // frame, so this window bounds the walk independently of how far the
-        // rollback target was gossiped down.
+        // resimulated. `advance_frame` records only frames below the current
+        // frame; an export may also record confirmed frames this peer has not
+        // simulated yet, which have no saved cell. So this window bounds the
+        // walk independently of how far the rollback target was gossiped down.
         let window_floor = Frame::new(
             self.sync_layer
                 .current_frame()
@@ -3422,7 +3425,26 @@ impl<T: Config> P2PSession<T> {
     /// recorded to maintain frame index alignment, and the recorder's
     /// `skipped_frames` counter is incremented. Recording continues with
     /// subsequent frames rather than stopping at the first failure.
+    ///
+    /// Only frames this session has already simulated are recorded: a frame's
+    /// saved-state checksum exists once the application has handled that
+    /// frame's `SaveGameState`, which happens after the `advance_frame` call
+    /// that requested it. With input delay the confirmed frame runs ahead of
+    /// the current frame, and recording those frames early stored `None`
+    /// checksums that nothing refreshed (#895). Their inputs stay queued,
+    /// because discarding never passes the last requested frame, so a later
+    /// advance (or the replay export) records them.
     fn record_confirmed_inputs(&mut self, confirmed_frame: Frame) {
+        let simulated_end = self.sync_layer.current_frame().saturating_prev();
+        self.record_confirmed_inputs_through(confirmed_frame.min(simulated_end));
+    }
+
+    /// Records confirmed inputs for every frame after the last recorded one,
+    /// through `last_frame`, with each frame's saved-state checksum if its cell
+    /// is still buffered and saved. The replay exports call this with the last
+    /// confirmed frame, so a replay covers every confirmed frame; frames not
+    /// yet simulated record no checksum.
+    fn record_confirmed_inputs_through(&mut self, last_frame: Frame) {
         if self.recording.is_none() {
             return;
         }
@@ -3431,7 +3453,7 @@ impl<T: Config> P2PSession<T> {
         // Entries are tagged as either real inputs or skipped placeholders.
         let mut frames_to_record: Vec<(Frame, Option<Vec<T::Input>>)> = Vec::new();
         let mut frame_to_record = self.last_recorded_frame.saturating_next();
-        while frame_to_record <= confirmed_frame {
+        while frame_to_record <= last_frame {
             match self.confirmed_inputs_for_frame(frame_to_record) {
                 Ok(inputs) => {
                     frames_to_record.push((frame_to_record, Some(inputs)));
