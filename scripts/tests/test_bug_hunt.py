@@ -220,6 +220,32 @@ def test_strip_test_code_removes_only_the_field_or_statement() -> None:
     assert kept_numbers(source) == [1, 4, 7, 8, 9, 16, 17, 18, 19, 23, 24]
 
 
+def test_strip_test_code_keeps_commas_in_a_test_item_head() -> None:
+    source = [
+        "#[cfg(test)]",  # 1
+        "fn helper<",  # 2
+        "    T: Clone,",  # 3
+        "    U: Default,",  # 4
+        ">(value: T) -> U",  # 5
+        "where",  # 6
+        "    T: Copy,",  # 7
+        "{",  # 8
+        "    U::default()",  # 9
+        "}",  # 10
+        "#[cfg(test)]",  # 11
+        "impl<T> Probe<T>",  # 12
+        "where",  # 13
+        "    T: Clone,",  # 14
+        "{}",  # 15
+        "fn kept() {}",  # 16
+    ]
+    assert bug_hunt.strip_test_code(source) == [
+        (1, "[test-only item removed: lines 1-10]"),
+        (11, "[test-only item removed: lines 11-15]"),
+        (16, "fn kept() {}"),
+    ]
+
+
 def test_strip_test_code_ignores_brackets_in_literals_comments_and_attributes() -> None:
     source = [
         "#[cfg(all(",  # 1
@@ -313,8 +339,18 @@ def test_anchored_files_lead_every_rotation_and_focus_leads_them() -> None:
     for rotation in range(len(lens.files)):
         assert bug_hunt.pack_order(lens, "", rotation)[0] == "src/sessions/p2p_session.rs"
     order = bug_hunt.pack_order(lens, "look at src/network/protocol/mod.rs", 2)
-    assert order[:2] == ["src/network/protocol/mod.rs", "src/sessions/p2p_session.rs"]
+    assert order[:2] == ["src/sessions/p2p_session.rs", "src/network/protocol/mod.rs"]
     assert sorted(order) == sorted(lens.files)
+
+
+def test_focus_never_displaces_the_anchor(tmp_path: Path) -> None:
+    lens = bug_hunt.Lens("tiny", 1, ("src/anchor.rs", "src/focus.rs"), anchored=1)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/anchor.rs").write_text("fn anchor() {}\n" * 20)
+    (tmp_path / "src/focus.rs").write_text("fn focus() {}\n" * 20)
+    alone = len(bug_hunt.pack_lens(tmp_path, bug_hunt.Lens("one", 1, ("src/anchor.rs",)), 10**6).text)
+    pack = bug_hunt.pack_lens(tmp_path, lens, alone + 10, focus="src/focus.rs")
+    assert [item.path for item in pack.files] == ["src/anchor.rs"] and pack.dropped == ["src/focus.rs"]
 
 
 def test_pack_fails_when_nothing_fits(tmp_path: Path) -> None:
@@ -386,7 +422,9 @@ def test_missing_verdict_and_bad_citations_are_dropped() -> None:
     result = bug_hunt.run_hunt(repo_root, settings(), model, PRICE, [])
     assert result["findings"] == []
     clean = " ".join(result["checked_clean"])
-    assert "not in the packed code" in clean and "outside src/rng.rs" in clean and "no verdict returned" in clean
+    assert "not in the packed code" in clean and "outside src/rng.rs" in clean
+    assert "No verdict returned" in " ".join(result["not_checked"])
+    assert result["verifier"] == {"ran": True, "refuted": 0}
 
 
 def test_citations_of_removed_test_lines_are_dropped() -> None:
@@ -527,15 +565,18 @@ def test_prices_come_from_the_review_tools_table(tmp_path: Path) -> None:
 
 
 class FakeGitHub:
-    def __init__(self, digests: int = 3, hunt_issues: list[dict[str, Any]] | None = None) -> None:
-        self.digests = digests
+    def __init__(
+        self, digests: int = 3, hunt_issues: list[dict[str, Any]] | None = None, digest_bodies: list[str] | None = None
+    ) -> None:
+        self.digests = [{"number": 500 + n, "body": ""} for n in range(digests)]
+        self.digests[:0] = [{"number": 600 + n, "body": body} for n, body in enumerate(digest_bodies or [])]
         self.hunt_issues = hunt_issues or []
         self.created: list[tuple[str, str, list[str]]] = []
         self.labels: list[str] = []
 
-    def count_issues(self, label: str, at_least: int) -> int:
+    def recent_issues(self, label: str, count: int) -> list[dict[str, Any]]:
         assert label == "hunt-digest"
-        return min(self.digests, at_least)
+        return self.digests[:count]
 
     def list_issues(self, label: str, max_pages: int = 30) -> list[dict[str, Any]]:
         assert label == "bug-hunt"
@@ -738,7 +779,7 @@ def test_publish_job_never_receives_the_openai_key() -> None:
     assert "OPENAI_API_KEY" not in json.dumps(publish)
     assert json.dumps(hunt).count("secrets.OPENAI_API_KEY") == 1
     assert text.count("secrets.") == 1
-    assert publish["needs"] == "hunt" and "artifact_only" in publish["if"]
+    assert publish["needs"] == "hunt" and publish["if"] == "${{ !inputs.artifact_only }}"
     for job in (hunt, publish):
         for step in job["steps"]:
             run = step.get("run", "")
@@ -749,3 +790,47 @@ def test_publish_job_never_receives_the_openai_key() -> None:
                 assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", uses), f"not SHA-pinned: {uses}"
             if uses.startswith("actions/checkout"):
                 assert step["with"]["persist-credentials"] is False
+
+
+def test_a_rerun_after_the_digest_landed_files_nothing() -> None:
+    result = {**result_with([finding()]), "run_id": "4242"}
+    landed = f"Digest\n{bug_hunt.run_record(result, 0, False)}"
+    github = FakeGitHub(digests=3, digest_bodies=[landed])
+    outcome = bug_hunt.run_publish(result, github, publish_actions=True)
+    assert outcome == {"filed": False, "reason": "this run already filed its digest", "digest": 600}
+    assert github.created == []
+    other = FakeGitHub(digests=3, digest_bodies=[landed])
+    assert bug_hunt.run_publish({**result, "run_id": "4243"}, other, publish_actions=True)["filed"]
+
+
+def test_model_text_cannot_forge_a_run_record() -> None:
+    forged = bug_hunt.RECORD_PREFIX + '{"run_id":"4242"}' + bug_hunt.RECORD_SUFFIX
+    result = {**result_with([finding(title=forged, evidence=forged)]), "run_id": "1"}
+    github = FakeGitHub(digests=3)
+    bug_hunt.run_publish(result, github, publish_actions=False)
+    record = bug_hunt.parse_run_record({"body": github.created[-1][1]})
+    assert record is not None and record["run_id"] == "1"
+
+
+def test_a_result_with_a_malformed_run_id_is_rejected() -> None:
+    with pytest.raises(bug_hunt.HuntError, match="run id"):
+        bug_hunt.validate_result({**result_with([]), "run_id": "1; rm"})
+
+
+def test_citations_reaching_into_test_lines_are_dropped() -> None:
+    source = (repo_root / "src/rng.rs").read_text().splitlines()
+    test_line = next(number for number, line in enumerate(source, 1) if bug_hunt.SKIP_ATTR_RE.match(line))
+    model = FakeModel([finder_answer([finding(line_start=test_line - 2, line_end=test_line + 2)])])
+    result = bug_hunt.run_hunt(repo_root, settings(), model, PRICE, [])
+    assert result["findings"] == [] and len(model.requests) == 1
+    assert any("test-only lines within" in item for item in result["checked_clean"])
+
+
+def test_the_spend_estimate_counts_the_output_schema() -> None:
+    price = bug_hunt.Price(1.0, 0.0, 0.0)
+    probe = FakeModel([finder_answer([])])
+    bug_hunt.run_hunt(repo_root, settings(), probe, price, [])
+    request = probe.requests[0]
+    cap = bug_hunt.estimate_cost(len(request["instructions"]) + len(request["input"]), price) * (1 + 1e-9)
+    with pytest.raises(bug_hunt.HuntError, match="spend cap"):
+        bug_hunt.run_hunt(repo_root, settings(max_usd=cap), FakeModel([]), price, [])

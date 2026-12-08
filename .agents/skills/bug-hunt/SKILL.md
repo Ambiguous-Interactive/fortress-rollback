@@ -173,7 +173,8 @@ The [scheduled runner](#scheduled-runner) and a manual session follow the same c
    - at most three findings, in the finding format;
    - **Checked and clean:** discarded candidates and why;
    - **Not checked:** honest scope;
-   - **Regression watch:** whether each open `bug-hunt` issue for this lens still reproduces.
+   - **Regression watch:** whether each open `bug-hunt` issue for this lens still reproduces. A
+     manual session checks each one; the runner only lists them.
 5. File action issues, at most two per run, labeled `bug-hunt` and `needs-owner-review`. Search
    open issues by fingerprint and keywords first; update an existing issue instead of filing a
    duplicate.
@@ -189,29 +190,34 @@ because each one is still `suspected` and approves nothing.
 never a required check.
 
 - **Lens:** the date picks it (`python3 scripts/hunt/bug_hunt.py lens --date YYYY-MM-DD`). A lens
-  larger than the pack budget keeps its anchor file (`drive_frame`'s `p2p_session.rs` for lenses 4
-  and 5) and starts the rest one file later each run; the digest lists unpacked files under "Not
-  checked".
+  larger than the pack budget packs its anchor file first (`drive_frame`'s `p2p_session.rs` for
+  lenses 4 and 5), so a focus never displaces it. The rest starts one file later every two weeks,
+  so dispatches within one fortnight pack the same files. The digest lists unpacked files under
+  "Not checked".
 - **`hunt` job** (`OPENAI_API_KEY`, read-only token):
   - Packs the lens's files with test, Kani, and loom items (modules, functions, fields, statements)
     removed and line numbers kept.
   - Sends this skill's rubric, finding format, and lens section, plus every tracking issue as data.
     Issues closed as "not planned" are marked rejected; digests are not tracking issues.
   - A second request tries to refute each candidate against its cited code. Only survivors whose
-    citations land on packed production lines are reported, and every one is `suspected`.
+    cited lines are all packed production lines are reported, and every one is `suspected`. A
+    candidate with no verdict is listed under "Not checked", not counted as refuted.
   - Model tools are off and `store` is false. With no key, it writes a skipped result and the run
-    stays green. A failed model call turns the run red and still uploads its usage and cost.
+    stays green. A failed finder call turns the run red and still uploads its usage and cost. A
+    failed or over-cap verifier call keeps the run green and reports no findings: its candidates are
+    listed under "Not checked", so read that section rather than rely on the run's color.
 - **`publish` job** (issue token, no OpenAI key): files the digest and, after calibration, at most
   two action issues. A finding is skipped when a tracking issue from any lens carries the same
   `path` and `kind`. Model text is quoted and defanged: no mentions, HTML, comments, links, or
   forged `Fingerprint:` lines. The regression watch lists the lens's open tracking issues for the
-  next session to re-check.
+  next session to re-check; unlike a manual digest, it is not a reproduction check. A re-run of a
+  publish job whose digest already landed files nothing: each digest records its Actions run id.
 - **Repository variables:** `OPENAI_HUNT_MODEL` (default `gpt-6.1-sol`), `OPENAI_HUNT_EFFORT`
   (default `high`), `HUNT_MAX_USD` (a positive spend cap per run, default 2.00, priced from the
   pinned review-tools `prices.toml`; an unpriced model fails closed), `HUNT_MAX_PACK_CHARS`
   (default 400000), and `HUNT_PUBLISH_ACTIONS`.
-- **Dispatch:** pick a lens and an optional focus; `artifact_only` uploads `hunt-result.json` without
-  filing anything.
+- **Dispatch:** pick a lens and an optional focus, packed right after the anchor; `artifact_only`
+  uploads `hunt-result.json` without filing anything.
 - Each digest ends with a hidden `bug-hunt-run` record (model requested and reported, effort,
   tokens, cost) so runs with different settings can be compared.
 - Change the runner red-first: `python3 -m pytest scripts/tests/test_bug_hunt.py` mocks OpenAI and

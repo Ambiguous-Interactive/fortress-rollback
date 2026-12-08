@@ -59,6 +59,8 @@ MODEL_TIMEOUT_SECONDS = 900
 MAX_FINDINGS = 3
 MAX_ACTION_ISSUES = 2
 CALIBRATION_DIGESTS = 3
+# Newest digests checked for this run's record before filing; also enough to count calibration.
+RECENT_DIGESTS = 10
 VERIFIER_CONTEXT_LINES = 40
 FIELD_LIMIT = 2_000
 ISSUE_PAGE_LIMIT = 30
@@ -429,6 +431,7 @@ def item_end(codes: Sequence[str], start: int) -> int:
     started = False
     in_attribute = False
     seen_brace = False
+    comma_ends = True
     index = start
     while index < len(codes):
         code = codes[index]
@@ -440,6 +443,7 @@ def item_end(codes: Sequence[str], start: int) -> int:
                     in_attribute = True
                 else:
                     started = True
+                    comma_ends = not ITEM_HEAD_RE.match(code, position)
             if char in OPENERS:
                 depth += 1
                 if char == "{" and started:
@@ -452,9 +456,18 @@ def item_end(codes: Sequence[str], start: int) -> int:
                     in_attribute = False
             position += 1
         index += 1
-        if started and depth == 0 and (seen_brace or code.rstrip().endswith((",", ";"))):
+        tail = code.rstrip()
+        if started and depth == 0 and (seen_brace or tail.endswith(";") or (comma_ends and tail.endswith(","))):
             return index
     return index
+
+
+# An item whose head starts with a keyword ends at its block or at `;`. A comma ends only a field,
+# variant, or struct-literal entry; in an item head it separates generic bounds or `where` clauses.
+ITEM_HEAD_RE = re.compile(
+    r"(?:pub(?:\([^)]*\))?\s+)?(?:(?:default|const|async|unsafe|extern(?:\s+\"[^\"]*\")?)\s+)*"
+    r"(?:(?:fn|struct|enum|union|impl|trait|mod|type|static|const|use)\b|macro_rules!)"
+)
 
 
 def is_test_attribute(codes: Sequence[str], index: int, max_lines: int = 12) -> bool:
@@ -509,21 +522,21 @@ class Pack:
 
 
 def pack_order(lens: Lens, focus: str, rotation: int) -> list[str]:
-    """Focus files first, then the anchored files, then the rest rotated by `rotation`."""
+    """The anchored files first, so a focus can never displace them, then focus files, then the rest."""
     anchored = list(lens.files[: lens.anchored])
     rest = list(lens.files[lens.anchored :])
     if rest:
         shift = rotation % len(rest)
         rest = [*rest[shift:], *rest[:shift]]
-    order = [*anchored, *rest]
-    return sorted(order, key=lambda path: (path not in focus, order.index(path)))
+    rotated = list(rest)
+    return [*anchored, *sorted(rest, key=lambda path: (path not in focus, rotated.index(path)))]
 
 
 def pack_lens(root: Path, lens: Lens, max_chars: int, focus: str = "", rotation: int = 0) -> Pack:
     """Pack the lens's production files, whole, within `max_chars`.
 
     A lens larger than the budget starts one file later in its rotating part
-    each run, so every file is covered over successive runs. A file that does
+    every two weeks, so every file is covered over successive fortnights. A file that does
     not fit is listed in `dropped` and reported as not checked; files are never
     cut mid-way, so every packed line keeps its real neighbors.
     """
@@ -720,8 +733,8 @@ def check_citation(finding: Mapping[str, Any], pack: Pack) -> str | None:
     start, end = int(finding["line_start"]), int(finding["line_end"])
     if start < 1 or end < start or end > packed.total_lines:
         return f"cites lines {start}-{end} outside {packed.path}"
-    if not any(number in packed.lines for number in range(start, end + 1)):
-        return f"cites only test-only lines {start}-{end} of {packed.path}"
+    if not all(number in packed.lines for number in range(start, end + 1)):
+        return f"cites test-only lines within {start}-{end} of {packed.path}"
     return None
 
 
@@ -774,11 +787,7 @@ class HuntSettings:
 
 
 def run_hunt(
-    root: Path,
-    settings: HuntSettings,
-    call: ModelCall,
-    price: Price | None,
-    issues: Sequence[Mapping[str, Any]],
+    root: Path, settings: HuntSettings, call: ModelCall, price: Price | None, issues: Sequence[Mapping[str, Any]]
 ) -> dict[str, Any]:
     """Run the finder and verifier for one lens and return the result document.
 
@@ -812,6 +821,8 @@ def run_hunt(
         "packed_files": [item.path for item in pack.files],
         "packed_chars": len(pack.text),
         "workflow_sha": os.environ.get("GITHUB_SHA", ""),
+        # Stable when a failed publish job is re-run, distinct for every dispatch.
+        "run_id": os.environ.get("GITHUB_RUN_ID", ""),
     }
 
     def accounting() -> dict[str, Any]:
@@ -823,7 +834,8 @@ def run_hunt(
 
     def guarded(request: dict[str, Any]) -> dict[str, Any] | None:
         nonlocal spent
-        size = len(request["instructions"]) + len(request["input"])
+        # The structured-output schema is billed as input too.
+        size = len(request["instructions"]) + len(request["input"]) + len(json.dumps(request.get("text", {})))
         if spent + estimate_cost(size, price) > settings.max_usd:
             return None
         response = call(request)
@@ -870,6 +882,7 @@ def run_hunt(
 
     survivors: list[dict[str, Any]] = []
     verifier_ran = False
+    refuted = 0
     if cited:
         verify_prompt = "\n\n".join(
             f"## Candidate {index}\n```json\n{json.dumps(candidate, indent=1)}\n```\n{excerpt(pack, candidate)}"
@@ -908,8 +921,13 @@ def run_hunt(
             for index, candidate in enumerate(cited):
                 verdict = verdicts.get(index)
                 found = fingerprint(settings.lens, candidate)
-                if verdict is None or verdict.get("verdict") != "survives":
-                    reason = str(verdict.get("reason", "")) if verdict else "no verdict returned"
+                if verdict is None:
+                    not_checked.append(
+                        f"No verdict returned for {candidate['title'][:200]!r}: it was not verified and is not reported."
+                    )
+                elif verdict.get("verdict") != "survives":
+                    refuted += 1
+                    reason = str(verdict.get("reason", ""))
                     checked_clean.append(f"Refuted by the verifier: {candidate['title'][:200]!r}: {reason[:500]}")
                 elif dedupe_key(found) in seen:
                     checked_clean.append(f"Merged duplicate candidate {candidate['title'][:200]!r} ({found}).")
@@ -927,7 +945,7 @@ def run_hunt(
         "checked_clean": checked_clean,
         "not_checked": not_checked,
         "candidates": len(candidates),
-        "verifier": {"ran": verifier_ran, "refuted": len(cited) - len(survivors) if verifier_ran else 0},
+        "verifier": {"ran": verifier_ran, "refuted": refuted},
         **accounting(),
     }
 
@@ -981,13 +999,13 @@ class GitHub:
                 return issues
         raise HuntError(f"more than {max_pages * 100} {label!r} issues; raise ISSUE_PAGE_LIMIT")
 
-    def count_issues(self, label: str, at_least: int) -> int:
-        """The number of `label` issues, counted up to `at_least`, which is all calibration needs."""
-        query = urllib.parse.urlencode({"labels": label, "state": "all", "per_page": max(at_least, 1)})
+    def recent_issues(self, label: str, count: int) -> list[dict[str, Any]]:
+        """The newest `count` issues with `label`, in any state."""
+        query = urllib.parse.urlencode({"labels": label, "state": "all", "per_page": max(count, 1)})
         batch = self._request("GET", f"/issues?{query}")
         if not isinstance(batch, list):
             raise HuntError(f"GitHub returned a non-list page of {label!r} issues")
-        return sum(1 for item in batch if isinstance(item, dict) and "pull_request" not in item)
+        return [item for item in batch if isinstance(item, dict) and "pull_request" not in item]
 
     def ensure_label(self, name: str) -> None:
         self._request("POST", "/labels", {"name": name, "color": LABEL_COLORS.get(name, "ededed")})
@@ -1050,6 +1068,7 @@ def run_record(result: Mapping[str, Any], actions: int, calibration: bool) -> st
         "packed_chars": result.get("packed_chars"),
         "duration_seconds": result.get("duration_seconds"),
         "workflow_sha": result.get("workflow_sha"),
+        "run_id": result.get("run_id") or "",
     }
     text = json.dumps(record, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e")
     return f"{RECORD_PREFIX}{text}{RECORD_SUFFIX}"
@@ -1063,10 +1082,7 @@ class PublishPlan:
 
 
 def plan_publish(
-    result: Mapping[str, Any],
-    digest_count: int,
-    hunt_issues: Sequence[Mapping[str, Any]],
-    publish_actions: bool,
+    result: Mapping[str, Any], digest_count: int, hunt_issues: Sequence[Mapping[str, Any]], publish_actions: bool
 ) -> PublishPlan:
     """Decide calibration, which findings become action issues, and which are already tracked."""
     calibration = digest_count < CALIBRATION_DIGESTS
@@ -1094,10 +1110,7 @@ def plan_publish(
 
 
 def digest_body(
-    result: Mapping[str, Any],
-    plan: PublishPlan,
-    filed: Mapping[str, int],
-    hunt_issues: Sequence[Mapping[str, Any]],
+    result: Mapping[str, Any], plan: PublishPlan, filed: Mapping[str, int], hunt_issues: Sequence[Mapping[str, Any]]
 ) -> str:
     lines = [DISCLOSURE, "", f"**Lens {result['lens_number']}: `{result['lens']}`**, run {result['date']}.", ""]
     if plan.calibration:
@@ -1146,6 +1159,18 @@ def action_body(result: Mapping[str, Any], finding: Mapping[str, Any]) -> str:
     )
 
 
+def parse_run_record(issue: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The hidden `bug-hunt-run` record of a digest. Model text cannot forge one: it never keeps a `<`."""
+    for line in str(issue.get("body") or "").splitlines():
+        if line.startswith(RECORD_PREFIX) and line.endswith(RECORD_SUFFIX):
+            try:
+                record = json.loads(line[len(RECORD_PREFIX) : -len(RECORD_SUFFIX)])
+            except json.JSONDecodeError:
+                return None
+            return record if isinstance(record, dict) else None
+    return None
+
+
 def validate_result(result: Mapping[str, Any]) -> None:
     """Reject a result the hunt job could not have written, before anything is filed."""
     if result.get("v") != RESULT_VERSION or result.get("lens") not in LENS_BY_SLUG:
@@ -1153,6 +1178,8 @@ def validate_result(result: Mapping[str, Any]) -> None:
     lens = LENS_BY_SLUG[str(result["lens"])]
     if result.get("lens_number") != lens.number or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(result.get("date"))):
         raise HuntError("hunt-result.json has an unexpected lens number or date")
+    if not re.fullmatch(r"\d*", str(result.get("run_id") or "")):
+        raise HuntError("hunt-result.json has an unexpected run id")
     findings = result.get("findings")
     if not isinstance(findings, list):
         raise HuntError("hunt-result.json has no findings list")
@@ -1170,7 +1197,16 @@ def run_publish(result: Mapping[str, Any], github: GitHub, publish_actions: bool
     if result.get("status") != "ok":
         return {"filed": False, "reason": f"hunt status is {result.get('status')!r}"}
     validate_result(result)
-    digest_count = github.count_issues("hunt-digest", CALIBRATION_DIGESTS)
+    digests = github.recent_issues("hunt-digest", RECENT_DIGESTS)
+    run_id = str(result.get("run_id") or "")
+    if run_id:
+        for issue in digests:
+            record = parse_run_record(issue)
+            if record is not None and record.get("run_id") == run_id:
+                # A re-run after the digest landed: action issues are filed before
+                # the digest, so everything this run would file already exists.
+                return {"filed": False, "reason": "this run already filed its digest", "digest": issue.get("number")}
+    digest_count = len(digests)
     hunt_issues = github.list_issues("bug-hunt")
     plan = plan_publish(result, digest_count, hunt_issues, publish_actions)
     for label in LABEL_COLORS:

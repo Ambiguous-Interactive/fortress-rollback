@@ -49,10 +49,11 @@ jobs:
   hunt:
     name: Hunt
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Two sequential model calls of up to 15 minutes each, plus checkout, packing, and upload.
+    timeout-minutes: 45
     permissions:
-      contents: read
-      issues: read
+      contents: read # check out the code to pack
+      issues: read # list bug-hunt tracking issues for the prompt
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,8 +105,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
-      issues: write
+      contents: read # check out the publisher script
+      issues: write # file the digest and action issues
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
