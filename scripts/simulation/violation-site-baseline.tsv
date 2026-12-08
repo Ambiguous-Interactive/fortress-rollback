@@ -141,6 +141,7 @@ site_id	kind	message_json
 7027a0497d2be5dd	InputQueue	"\"Invalid previous_position {} in advance_queue_head\""
 70b59da6dbe5d0ef	StateManagement	"\"Checksum cell for frame {} is unavailable: {}\""
 70c1eab4e3ffe6fa	NetworkProtocol	"\"Received input with {} connection-status entries, expected {}\""
+71581899a67988dd	InternalError	"\"Failed to reserve the rollback checkpoint for {} input queues\""
 72c5357548d9e808	InternalError	"\"Failed to apply the buffered N-peer hot-join snapshot at frame {}: {}\""
 7429ddb0a570d0e2	InternalError	"\"Remote endpoint at {:?} had no handles during disconnect; using requested handle {}\""
 76c353b7e1c9c14d	NetworkProtocol	"\"{} receive attempts reached per-poll cap of {} datagram(s)\""

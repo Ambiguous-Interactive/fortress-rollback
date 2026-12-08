@@ -239,6 +239,7 @@ where
 /// Extracted from `input_queue/mod.rs` as a behavior-preserving module split
 /// (#593). These remain inherent methods on [`InputQueue`].
 mod query;
+pub(crate) use query::PredictionCheckpoint;
 
 /// Input admission, queue advancement, and invariants for [`InputQueue`].
 ///

@@ -14,6 +14,7 @@ struct TestInput {
     inp: u8,
 }
 
+#[derive(Debug)]
 struct TestConfig;
 
 impl Config for TestConfig {
@@ -63,6 +64,58 @@ fn input_ring_observation_ors_across_player_queues() {
         PlayerInput::new(Frame::new(2), TestInput { inp: 2 })
     ));
     assert!(sync_layer.input_ring_within_one_slot_of_capacity_seen());
+}
+
+/// #900: restoring a rollback checkpoint undoes a load, a prediction reset, and
+/// a partial replay that already saved and advanced frames.
+#[test]
+fn rollback_checkpoint_restores_a_partial_replay() {
+    let mut sync_layer = SyncLayer::<TestConfig>::new(2, 8);
+    let statuses = vec![ConnectionStatus::default(); 2];
+    let local = PlayerHandle::new(0);
+    let remote = PlayerHandle::new(1);
+    for f in 0..6i32 {
+        let frame = Frame::new(f);
+        assert_eq!(
+            sync_layer.add_local_input(local, PlayerInput::new(frame, TestInput { inp: 1 })),
+            frame
+        );
+        assert!(sync_layer.synchronized_inputs(&statuses).is_some());
+        if let FortressRequest::SaveGameState { cell, frame } = sync_layer.save_current_state() {
+            cell.save(frame, Some(0), Some(0));
+        }
+        sync_layer.advance_frame();
+    }
+    for f in 0..6i32 {
+        let inp = if f >= 3 { 9 } else { 0 };
+        assert!(
+            sync_layer.add_remote_input(remote, PlayerInput::new(Frame::new(f), TestInput { inp }))
+        );
+    }
+    assert_eq!(
+        sync_layer.check_simulation_consistency(Frame::NULL),
+        Frame::new(3)
+    );
+    let queues_before = format!("{:?}", sync_layer.input_queues_for_test());
+    let last_saved_before = sync_layer.last_saved_frame();
+
+    let checkpoint = sync_layer.rollback_checkpoint().expect("checkpoint");
+    sync_layer.load_frame(Frame::new(3)).expect("load");
+    sync_layer.reset_prediction();
+    for _ in 0..2 {
+        assert!(sync_layer.synchronized_inputs(&statuses).is_some());
+        drop(sync_layer.save_current_state());
+        sync_layer.advance_frame();
+    }
+    assert_eq!(sync_layer.current_frame(), Frame::new(5));
+    sync_layer.restore_rollback_checkpoint(checkpoint);
+
+    assert_eq!(sync_layer.current_frame(), Frame::new(6));
+    assert_eq!(sync_layer.last_saved_frame(), last_saved_before);
+    assert_eq!(
+        format!("{:?}", sync_layer.input_queues_for_test()),
+        queues_before
+    );
 }
 
 #[test]
