@@ -469,40 +469,35 @@ impl Rng for ThreadRng {
 ///
 /// This is NOT cryptographically secure, but provides sufficient
 /// entropy for game PRNGs where unpredictability isn't critical.
+///
+/// Every source is hashed into one seed (#897):
+/// - wall-clock time since the Unix epoch, which differs across process
+///   restarts (millisecond resolution on browsers);
+/// - a process-global draw counter, so no two draws in one process collide;
+/// - the address of that counter, which ASLR varies per process on native
+///   targets, and the process ID where the platform has one;
+/// - the thread ID and the elapsed time between two clock reads, as before.
 fn timing_entropy_seed() -> u64 {
     use crate::hash::DeterministicHasher;
     use std::hash::{Hash, Hasher};
-    use web_time::Instant;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
-    // Use timing for entropy - this is intentionally non-deterministic
+    static DRAWS: AtomicU64 = AtomicU64::new(0);
+
     let now = Instant::now();
-
-    // Mix in thread ID for additional entropy across threads
-    // Use DeterministicHasher to ensure consistent hashing across platforms
-    // (DefaultHasher uses a random seed which adds another layer of non-determinism)
-    let thread_id = std::thread::current().id();
-    let thread_hash = {
-        let mut hasher = DeterministicHasher::new();
-        thread_id.hash(&mut hasher);
-        hasher.finish()
-    };
-
-    // Use elapsed nanoseconds for timing entropy
-    // This is still non-deterministic (timing varies between runs) but uses
-    // DeterministicHasher for consistent cross-platform behavior
-    let timing_hash = {
-        let mut hasher = DeterministicHasher::new();
-        // Hash the debug representation of Instant for entropy
-        // (Instant doesn't implement Hash, but its timing is captured here)
-        let elapsed = now.elapsed();
-        elapsed.as_nanos().hash(&mut hasher);
-        hasher.finish()
-    };
-
-    // Combine timing and thread identity
-    thread_hash
-        .wrapping_mul(timing_hash)
-        .wrapping_add(0x9e3779b97f4a7c15)
+    let mut hasher = DeterministicHasher::new();
+    if let Ok(since_epoch) = SystemTime::now().duration_since(UNIX_EPOCH) {
+        since_epoch.as_nanos().hash(&mut hasher);
+    }
+    DRAWS.fetch_add(1, Ordering::Relaxed).hash(&mut hasher);
+    std::ptr::addr_of!(DRAWS).addr().hash(&mut hasher);
+    // `std::process::id` panics on targets without processes.
+    #[cfg(not(target_family = "wasm"))]
+    std::process::id().hash(&mut hasher);
+    std::thread::current().id().hash(&mut hasher);
+    now.elapsed().as_nanos().hash(&mut hasher);
+    hasher.finish().wrapping_add(0x9e3779b97f4a7c15)
 }
 
 #[cfg(test)]
