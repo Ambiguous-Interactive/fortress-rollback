@@ -1,0 +1,124 @@
+name: Bug Hunt
+
+# Read-only scheduled audit of production code (#902), following
+# `.agents/skills/bug-hunt/SKILL.md`. Advisory only: never a required check.
+#
+# Two jobs keep the secrets apart:
+# - `hunt` holds OPENAI_API_KEY, can only read the repository and its issues,
+#   and uploads hunt-result.json.
+# - `publish` holds the issue-writing token and never sees the OpenAI key.
+#
+# Repository variables: OPENAI_HUNT_MODEL, OPENAI_HUNT_EFFORT, HUNT_MAX_USD (spend
+# cap per run, positive), HUNT_MAX_PACK_CHARS, and HUNT_PUBLISH_ACTIONS ("true" enables
+# action issues after the first three calibration digests).
+
+on:
+  schedule:
+    # Monday, Wednesday, and Friday; the lens rotates so each runs every two weeks.
+    - cron: "23 11 * * 1,3,5"
+  workflow_dispatch:
+    inputs:
+      lens:
+        description: "Lens to run (auto picks the date's lens)"
+        type: choice
+        default: auto
+        options:
+          - auto
+          - wire-input
+          - frame-arithmetic
+          - membership
+          - desync-checksum-replay
+          - hot-path-speed
+          - determinism
+      focus:
+        description: "Optional operator focus for this run"
+        type: string
+        default: ""
+      artifact_only:
+        description: "Upload hunt-result.json without filing issues"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: bug-hunt
+  cancel-in-progress: false
+
+jobs:
+  hunt:
+    name: Hunt
+    runs-on: ubuntu-latest
+    # Two sequential model calls of up to 15 minutes each, plus checkout, packing, and upload.
+    timeout-minutes: 45
+    permissions:
+      contents: read # check out the code to pack
+      issues: read # list bug-hunt tracking issues for the prompt
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch the pinned review-tools price table
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Ambiguous-Interactive/review-tools
+          ref: 5aabfe60ec294f8160b70d0a712c561db5e3fa29 # v1.1.2
+          path: .review-tools
+          sparse-checkout: tools/prices.toml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Run the hunt
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          HUNT_MODEL: ${{ vars.OPENAI_HUNT_MODEL }}
+          HUNT_EFFORT: ${{ vars.OPENAI_HUNT_EFFORT }}
+          HUNT_MAX_USD: ${{ vars.HUNT_MAX_USD }}
+          HUNT_MAX_PACK_CHARS: ${{ vars.HUNT_MAX_PACK_CHARS || '400000' }}
+          HUNT_LENS: ${{ inputs.lens || 'auto' }}
+          HUNT_FOCUS: ${{ inputs.focus }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 scripts/hunt/bug_hunt.py hunt \
+            --lens="$HUNT_LENS" \
+            --focus="$HUNT_FOCUS" \
+            --prices=.review-tools/tools/prices.toml \
+            --repo="$REPOSITORY" \
+            --max-pack-chars="$HUNT_MAX_PACK_CHARS" \
+            --out=hunt-result.json
+
+      # A failed hunt still writes its usage and cost; keep that record too.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        if: ${{ always() }}
+        with:
+          name: hunt-result
+          path: hunt-result.json
+          retention-days: 30
+          if-no-files-found: warn
+
+  publish:
+    name: Publish
+    needs: hunt
+    if: ${{ !inputs.artifact_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out the publisher script
+      issues: write # file the digest and action issues
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hunt-result
+
+      - name: File the digest and action issues
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HUNT_PUBLISH_ACTIONS: ${{ vars.HUNT_PUBLISH_ACTIONS }}
+          REPOSITORY: ${{ github.repository }}
+        run: python3 scripts/hunt/bug_hunt.py publish --result=hunt-result.json --repo="$REPOSITORY"
