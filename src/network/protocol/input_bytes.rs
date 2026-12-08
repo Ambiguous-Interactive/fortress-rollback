@@ -199,6 +199,21 @@ impl InputBytes {
         num_players: usize,
         inputs: &(impl InputSource<T> + ?Sized),
     ) -> Result<Self, FortressError> {
+        let mut bytes = Vec::new();
+        let frame = Self::encode_inputs_into::<T>(num_players, inputs, &mut bytes)?;
+        Ok(Self { frame, bytes })
+    }
+
+    /// Encodes the given inputs into `bytes`, replacing its contents and
+    /// reusing its capacity, and returns their frame. The bytes are exactly
+    /// those [`Self::try_from_inputs`] produces, so a session can encode a
+    /// frame once and share it with every endpoint (#893).
+    pub fn encode_inputs_into<T: Config>(
+        num_players: usize,
+        inputs: &(impl InputSource<T> + ?Sized),
+        bytes: &mut Vec<u8>,
+    ) -> Result<Frame, FortressError> {
+        bytes.clear();
         let input_size = codec::encoded_len(&T::Input::default()).map_err(|err| {
             report_violation!(
                 ViolationSeverity::Critical,
@@ -221,7 +236,6 @@ impl InputBytes {
                 },
             }
         })?;
-        let mut bytes = Vec::new();
         bytes.try_reserve_exact(estimated_size).map_err(|_err| {
             crate::error::allocation_failed("input_bytes.from_inputs", estimated_size)
         })?;
@@ -277,7 +291,7 @@ impl InputBytes {
                     );
                 }
 
-                if let Err(e) = codec::encode_append(&input.input, &mut bytes) {
+                if let Err(e) = codec::encode_append(&input.input, bytes) {
                     report_violation!(
                         ViolationSeverity::Error,
                         ViolationKind::NetworkProtocol,
@@ -289,7 +303,7 @@ impl InputBytes {
                 }
             }
         }
-        Ok(Self { frame, bytes })
+        Ok(frame)
     }
 
     /// Creates an InputBytes from the given inputs.

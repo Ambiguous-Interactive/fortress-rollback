@@ -18,6 +18,19 @@ pub use handshake_trace::{
     HandshakeTraceAction, HandshakeTraceConfig, HandshakeTraceEvent, HandshakeTraceOverflow,
 };
 use input_bytes::{log_input_decode_error, InputBytes, InputSource};
+
+/// Encodes one frame of inputs into `bytes`, replacing its contents and reusing
+/// its capacity, and returns the frame. A session encodes its local inputs once
+/// per frame with this and hands the bytes to every endpoint's
+/// [`UdpProtocol::send_encoded_input`], instead of each endpoint encoding the
+/// same inputs again (#893). The bytes match [`UdpProtocol::send_input`]'s.
+pub(crate) fn encode_inputs_into<T: Config>(
+    num_players: usize,
+    inputs: &(impl InputSource<T> + ?Sized),
+    bytes: &mut Vec<u8>,
+) -> Result<Frame, crate::FortressError> {
+    InputBytes::encode_inputs_into::<T>(num_players, inputs, bytes)
+}
 pub use state::ProtocolState;
 
 use crate::error::{allocation_failed, SerializationErrorKind};
@@ -449,6 +462,11 @@ where
     /// the intermediate delta buffer is not reallocated every packet.
     encode_scratch: Vec<u8>,
     last_acked_input: InputBytes,
+    /// The buffer of the reference an ack last replaced, reused by
+    /// [`Self::send_encoded_input`] so a warmed send copies the session's
+    /// shared encoding without allocating (#893). Bounded: at most one buffer,
+    /// one frame of local input long.
+    spare_input_bytes: Option<Vec<u8>>,
     max_prediction: usize,
     recv_inputs: BTreeMap<Frame, InputBytes>,
 
@@ -1070,6 +1088,7 @@ impl<T: Config> UdpProtocol<T> {
             pending_output: VecDeque::new(),
             encode_scratch: Vec::new(),
             last_acked_input,
+            spare_input_bytes: None,
             max_prediction,
             recv_inputs,
 

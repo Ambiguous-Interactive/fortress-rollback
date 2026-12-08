@@ -401,6 +401,12 @@ where
     /// Contains all local inputs not yet sent into the system, indexed by player handle.
     /// This should have inputs for every local player before calling `advance_frame`.
     local_inputs: Vec<Option<PlayerInput<T::Input>>>,
+    /// One frame of inputs, encoded once and shared by every endpoint that
+    /// sends it (#893): each confirmed frame for the spectators, then the
+    /// current frame's local inputs for the remote peers. Cleared and refilled
+    /// per use, so its capacity is reused. Bounded: one frame of every
+    /// player's input.
+    shared_input_bytes: Vec<u8>,
 
     /// With desync detection, the session will compare checksums for all peers to detect discrepancies / desyncs between peers
     desync_detection: DesyncDetection,
@@ -1425,6 +1431,7 @@ impl<T: Config> P2PSession<T> {
             #[cfg(test)]
             disconnect_fold_runs: std::sync::atomic::AtomicU64::new(0),
             local_inputs,
+            shared_input_bytes: Vec::new(),
             desync_detection,
             local_checksum_history: BTreeMap::new(),
             checksum_cells,
@@ -1875,6 +1882,23 @@ impl<T: Config> P2PSession<T> {
                 .flatten()
                 .any(|input| input.frame == Frame::NULL)
             {
+                // Encode the local inputs once for every endpoint (#893).
+                let encoded_frame = match crate::network::protocol::encode_inputs_into::<T>(
+                    self.num_players,
+                    self.local_inputs.as_slice(),
+                    &mut self.shared_input_bytes,
+                ) {
+                    Ok(frame) => Some(frame),
+                    Err(err) => {
+                        report_violation!(
+                            ViolationSeverity::Error,
+                            ViolationKind::NetworkProtocol,
+                            "send_input failed to serialize input bytes: {:?}",
+                            err
+                        );
+                        None
+                    },
+                };
                 for endpoint in self.player_reg.remotes.values_mut() {
                     // A timed-out serve's retry backoff is a bounded no-serve window:
                     // the abandoned joiner cannot consume simulation inputs, and
@@ -1889,7 +1913,13 @@ impl<T: Config> P2PSession<T> {
                         endpoint.send_all_messages(&mut self.socket);
                         continue;
                     }
-                    endpoint.send_input(self.local_inputs.as_slice(), &self.local_connect_status);
+                    if let Some(frame) = encoded_frame {
+                        endpoint.send_encoded_input(
+                            frame,
+                            &self.shared_input_bytes,
+                            &self.local_connect_status,
+                        );
+                    }
                     endpoint.send_all_messages(&mut self.socket);
                 }
             }
