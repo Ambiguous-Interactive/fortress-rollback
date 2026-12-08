@@ -355,6 +355,11 @@ struct DesyncRun {
     saved_frames: Vec<Frame>,
     /// Misses whose message tells the application how to fix them.
     actionable_misses: usize,
+    /// `SaveGameState` requests peer 0 got between a `LoadGameState` and the
+    /// next `AdvanceFrame` (recorded by the Sparse helper only).
+    saves_after_load: usize,
+    /// Rollbacks peer 0 performed (recorded by the Sparse helper only).
+    loads: usize,
 }
 
 /// Runs two `SaveMode::Sparse` peers for 200 frames with inputs that change
@@ -396,11 +401,29 @@ fn run_sparse_desync_session(
         None => CorruptibleGameStub::new(),
     };
     let mut stub2 = GameStub::new();
+    let mut saves_after_load = 0;
+    let mut loads = 0;
     for frame in 0..200 {
         poll_with_advance(&mut sess1, &mut sess2, &clock, 3);
         sess1.add_local_input(PlayerHandle::new(0), StubInput { inp: frame })?;
         sess2.add_local_input(PlayerHandle::new(1), StubInput { inp: frame })?;
-        stub1.handle_requests(sess1.advance_frame()?);
+        let requests = sess1.advance_frame()?;
+        let mut after_load = false;
+        for request in requests.iter() {
+            match request {
+                FortressRequest::LoadGameState { .. } => {
+                    loads += 1;
+                    after_load = true;
+                },
+                FortressRequest::SaveGameState { .. } => {
+                    if after_load {
+                        saves_after_load += 1;
+                    }
+                },
+                FortressRequest::AdvanceFrame { .. } => after_load = false,
+            }
+        }
+        stub1.handle_requests(requests);
         stub2.handle_requests(sess2.advance_frame()?);
     }
 
@@ -424,6 +447,8 @@ fn run_sparse_desync_session(
         frames: [sess1.current_frame(), sess2.current_frame()],
         saved_frames: Vec::new(),
         actionable_misses: 0,
+        saves_after_load,
+        loads,
     })
 }
 
@@ -466,6 +491,22 @@ fn sparse_save_mode_compares_checksums_without_false_desync() -> Result<(), Fort
              so no scheduled frame may be skipped"
         );
     }
+    Ok(())
+}
+
+/// #913 (missed mutant in `adjust_gamestate`): a Sparse rollback loads its
+/// anchor and re-simulates from it. The loaded frame is not re-simulated, so
+/// it keeps its checksum cell, and no checksum save may come between the load
+/// and the first re-simulated frame.
+#[test]
+fn sparse_rollback_does_not_resave_the_loaded_frame() -> Result<(), FortressError> {
+    let run = run_sparse_desync_session(1, None)?;
+    assert!(run.loads > 0, "changing inputs must make peer 0 roll back");
+    assert_eq!(
+        run.saves_after_load, 0,
+        "the loaded frame keeps its cell ({} rollbacks)",
+        run.loads
+    );
     Ok(())
 }
 
@@ -557,6 +598,8 @@ fn run_lockstep_session(
             .iter()
             .filter(|violation| violation.message.contains("or set DesyncDetection::Off"))
             .count(),
+        saves_after_load: 0,
+        loads: 0,
     })
 }
 
