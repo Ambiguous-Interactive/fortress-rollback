@@ -22,11 +22,13 @@ use crate::common::{
     drain_sync_events, poll_with_advance, synchronize_sessions_deterministic, SyncConfig,
     TestClock, POLL_INTERVAL_DETERMINISTIC,
 };
+use fortress_rollback::telemetry::CollectingObserver;
 use fortress_rollback::{
     DesyncDetection, FortressError, FortressEvent, PlayerHandle, PlayerType, ProtocolConfig,
-    SessionBuilder, SessionState,
+    SaveMode, SessionBuilder, SessionState,
 };
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 /// Helper: creates a `ProtocolConfig` with the given test clock.
 fn protocol_config(clock: &TestClock) -> ProtocolConfig {
@@ -340,6 +342,71 @@ fn test_desyncs_detected() -> Result<(), FortressError> {
     assert_eq!(desync_remote_checksum1, desync_local_checksum2);
     assert_eq!(desync_remote_checksum2, desync_local_checksum1);
 
+    Ok(())
+}
+
+/// #892: under `SaveMode::Sparse` the first scheduled checksum frame is never
+/// saved, so a cursor that only advances on an exact saved cell stalls for the
+/// rest of the session and a real divergence goes undetected.
+#[test]
+fn sparse_save_mode_still_detects_desync() -> Result<(), FortressError> {
+    for interval in [1_u32, 10] {
+        let clock = TestClock::new();
+        let (s1, s2, a1, a2) = create_channel_pair();
+        let desync_mode = DesyncDetection::On { interval };
+        let observer = Arc::new(CollectingObserver::new());
+
+        let mut sess1 = SessionBuilder::<StubConfig>::new()
+            .with_protocol_config(protocol_config(&clock))
+            .with_violation_observer(observer.clone())
+            .with_save_mode(SaveMode::Sparse)
+            .add_player(PlayerType::Local, PlayerHandle::new(0))?
+            .add_player(PlayerType::Remote(a2), PlayerHandle::new(1))?
+            .with_desync_detection_mode(desync_mode)
+            .start_p2p_session(s1)?;
+        let mut sess2 = SessionBuilder::<StubConfig>::new()
+            .with_protocol_config(protocol_config(&clock))
+            .with_save_mode(SaveMode::Sparse)
+            .with_violation_observer(observer.clone())
+            .add_player(PlayerType::Remote(a1), PlayerHandle::new(0))?
+            .add_player(PlayerType::Local, PlayerHandle::new(1))?
+            .with_desync_detection_mode(desync_mode)
+            .start_p2p_session(s2)?;
+
+        synchronize_sessions_deterministic(&mut sess1, &mut sess2, &clock, &SyncConfig::default())
+            .expect("Sessions should synchronize");
+        drain_sync_events(&mut sess1, &mut sess2);
+
+        let mut stub1 = GameStub::new();
+        let mut stub2 = GameStub::new();
+        for frame in 0..200 {
+            poll_with_advance(&mut sess1, &mut sess2, &clock, 3);
+            if frame >= 100 {
+                // Diverge peer 1 for the second half of the run.
+                stub1.gs.state = 1234;
+            }
+            sess1.add_local_input(PlayerHandle::new(0), StubInput { inp: frame })?;
+            sess2.add_local_input(PlayerHandle::new(1), StubInput { inp: frame })?;
+            stub1.handle_requests(sess1.advance_frame()?);
+            stub2.handle_requests(sess2.advance_frame()?);
+        }
+
+        let desyncs = sess1
+            .events()
+            .chain(sess2.events())
+            .filter(|event| matches!(event, FortressEvent::DesyncDetected { .. }))
+            .count();
+        let cell_misses = observer
+            .violations()
+            .iter()
+            .filter(|violation| violation.message.contains("Cell not found"))
+            .count();
+        assert!(
+            desyncs > 0,
+            "Sparse save mode with DesyncDetection::On {{ interval: {interval} }} must detect \
+             a divergence that persists for 100 frames ({cell_misses} checksum-cell misses)"
+        );
+    }
     Ok(())
 }
 
