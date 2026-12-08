@@ -2806,3 +2806,207 @@ fn full_ring_receipt_stagger_fails_closed_at_retained_boundary() {
     assert_eq!(report.trace_hash, replay.trace_hash);
     assert_eq!(report.receipt_range_probe, replay.receipt_range_probe);
 }
+
+/// #813: N=16 graceful removal under background loss, with the target's
+/// packets cut from half the survivors so their history must be relayed. The
+/// relay budget is `128 / participants`, eight journal entries per poll at
+/// N=16, while every other lossy removal row runs at N<=5. Background noise
+/// is only materialized into link policies by the schedule generator, so the
+/// row takes the generator's lossy links and its own events. A redundant
+/// spectator watches two survivors, so the oracle also checks its display.
+fn n16_lossy_partitioned_removal_schedule(noise: BackgroundNoise, seed: u64) -> Schedule {
+    const N: usize = 16;
+    const CUT_AT: u32 = 500;
+    const DROP_AT: u32 = 550;
+    const HEAL_AT: u32 = 750;
+    let mut config = SimConfig::smoke(N);
+    config.steps = 1300;
+    config.noise = noise;
+    config.disconnect_behavior = DropPolicy::ContinueWithout;
+    // A redundant spectator on peer 0, which still hears the target, and on
+    // peer 2, which is cut from it: the oracle checks what it displays
+    // against the survivors' confirmed history. The generator adds noise only
+    // between players, so the spectator's own links are clean.
+    config.spectator_hosts = vec![0, 2];
+    let mut events: Vec<_> = (1..=8)
+        .map(|to| {
+            (
+                CUT_AT,
+                ScheduleEvent::Block {
+                    from: N - 1,
+                    to,
+                    blocked: true,
+                },
+            )
+        })
+        .collect();
+    // Peer 1 no longer hears the target, so it starts the removal from
+    // relayed history.
+    events.push((
+        DROP_AT,
+        ScheduleEvent::GracefulRemove {
+            by: 1,
+            target: N - 1,
+        },
+    ));
+    events.push((HEAL_AT, ScheduleEvent::HealAll));
+    let generated = super::harness::schedule::generate(seed, config.clone());
+    Schedule {
+        schema_version: SCHEDULE_SCHEMA_VERSION,
+        seed,
+        link_seed: generated.link_seed,
+        config,
+        initial_links: generated.initial_links,
+        events,
+        heal_at: HEAL_AT,
+    }
+}
+
+#[test]
+fn n16_lossy_partitioned_removal_commits_on_every_survivor() {
+    const N: usize = 16;
+    const TARGET: usize = N - 1;
+    for (index, (noise, seed)) in [
+        (BackgroundNoise::Rough, 0xCE45_8135_u64),
+        (BackgroundNoise::Swarm, 0xCE45_8137),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let schedule = n16_lossy_partitioned_removal_schedule(noise, seed);
+        let report = run(
+            &schedule,
+            &RunOptions {
+                drop_journal_poll_probe: true,
+                ..RunOptions::default()
+            },
+        );
+        let row = format!("{noise:?} seed {seed:#x}");
+
+        assert!(
+            report.net_stats.dropped_by_policy > 0,
+            "{row}: background loss must be live: {:?}",
+            report.net_stats
+        );
+        for to in 1..=8 {
+            assert!(
+                blocked_drop_count(&report, TARGET, to) > 0,
+                "{row}: the target->{to} cut must drop traffic: {:?}",
+                report.blocked_drops_by_link
+            );
+        }
+        assert!(
+            report.final_confirmed[TARGET] > 50,
+            "{row}: the target must be in steady state before its removal: {:?}",
+            report.final_confirmed
+        );
+        report.expect_pass(&schedule);
+        assert_eq!(report.recovered_within_b, Some(true), "{row}");
+        assert_eq!(
+            report.spectator_final_hosts,
+            Some(2),
+            "{row}: the spectator must keep both surviving hosts"
+        );
+        // The certified cut sits at most a prediction window above the
+        // target's own confirmed frame, so 100 frames past that is well inside
+        // the post-removal history, where the target's slot is Disconnected.
+        assert!(
+            report
+                .spectator_max_frame
+                .is_some_and(|frame| frame > report.final_confirmed[TARGET] + 100),
+            "{row}: the spectator must display frames well past the removed target: \
+             max {:?}, target confirmed {}",
+            report.spectator_max_frame,
+            report.final_confirmed[TARGET]
+        );
+        let final_snapshot = report.trace_tail.last().expect("non-empty trace");
+        for survivor in 0..TARGET {
+            assert!(
+                peer_event_payload_count(&report, survivor, peer_dropped_key(TARGET)) > 0,
+                "{row}: survivor {survivor} must emit the certified drop: {:?}",
+                report.peer_event_payload_counts_by_peer
+            );
+            assert_eq!(
+                final_snapshot.session_states.get(survivor),
+                Some(&TraceSessionState::Running),
+                "{row}: survivor {survivor} must keep Running"
+            );
+            assert!(
+                report.final_confirmed[survivor] > report.final_confirmed[TARGET],
+                "{row}: survivor {survivor} must confirm past the removed target: {:?}",
+                report.final_confirmed
+            );
+        }
+        assert_n16_drop_journal_stays_bounded(&row, &report);
+        if index == 0 {
+            // The rerun leaves the probe off, so this also proves the probe
+            // is observational.
+            let again = run(&schedule, &RunOptions::default());
+            assert_eq!(
+                report.trace_hash, again.trace_hash,
+                "{row}: the N=16 lossy removal row must reproduce its exact trace"
+            );
+        }
+    }
+}
+
+/// The per-poll drop-control journal bound (#543), end to end at N=16 under
+/// loss (#813).
+///
+/// A steady poll in the bounded branch of `drive_coordinated_drop` queues to
+/// each endpoint up to three local reports (Inventory and Ready, plus
+/// Committed once committed; a Backfill-phase coordinator's cut announcement
+/// takes the Committed slot) and one relay slice of `128 / 15 = 8` learned
+/// entries: at most 11 messages. Other traffic rides on top:
+/// - once per entry: the first relay of each newly learned Inventory, Ready,
+///   or Committed report and backfill chunk, plus the local `mark_ready` and
+///   committed reports;
+/// - every poll while it lasts: the donor's chunks, and the re-relay of a
+///   coordinator cut or donor announcement that arrives directly.
+///
+/// So the row bounds each directed edge's total above the steady allowance.
+/// The one-off traffic per edge is about 3 x 14 first-sight entries plus 3
+/// transitions; 64 also covers this row's single backfill chunk and
+/// announcements, however many polls the attempt takes. The literals are
+/// deliberately independent of the production constant, as in the unit census
+/// `n16_removal_bounds_relayed_drop_control_journal_per_poll`.
+///
+/// Measured per-edge excess over 11, worst to best edge:
+/// - this budget: 24-25 to 12-14;
+/// - a doubled budget (`COORDINATED_DROP_RELAY_BUDGET = 256`): 185-201 to
+///   146-165;
+/// - whole-journal relay (`usize::MAX`): 487-522 to 406-444. The removal still
+///   commits, so this assertion is what catches it.
+fn assert_n16_drop_journal_stays_bounded(row: &str, report: &RunReport) {
+    const STEADY_ALLOWANCE: u64 = 3 + 8;
+    const ONE_OFF_ALLOWANCE: u64 = 64;
+    let probe = report
+        .drop_journal_poll_probe
+        .as_ref()
+        .expect("the row enables the drop-journal poll probe");
+    let mut pairs = 0_u64;
+    for (&(local, remote), histogram) in &probe.per_edge_histogram {
+        pairs = pairs.saturating_add(histogram.values().sum::<u64>());
+        let excess: u64 = histogram
+            .iter()
+            .map(|(queued, polls)| {
+                queued
+                    .saturating_sub(STEADY_ALLOWANCE)
+                    .saturating_mul(*polls)
+            })
+            .sum();
+        assert!(
+            excess <= ONE_OFF_ALLOWANCE,
+            "{row}: peer {local} queued {excess} journal messages to peer {remote} above \
+             the steady {STEADY_ALLOWANCE} per poll, more than the {ONE_OFF_ALLOWANCE} \
+             one-off allowance; per-poll counts: {histogram:?}"
+        );
+    }
+    // 15 survivors, each relaying to the other 14.
+    assert!(
+        probe.per_edge_histogram.len() >= 15 * 14 && pairs > 1000,
+        "{row}: the removal must exercise the drop-control journal on every survivor \
+         edge: {} edges, {pairs} (poll, endpoint) pairs",
+        probe.per_edge_histogram.len()
+    );
+}
