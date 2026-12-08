@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796732092754,
+  "lastUpdate": 1796734193954,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "b510f36557a68f4c4ebe47f2412601af47246d08",
-          "message": "test(sessions): pin the bounded relay branch and cursor (#543) (#814)\n\n## Description\n\nFixes the red `main` mutation lane from run 47459336999 (`96b21a2e`,\n#812).\n\nThe per-poll coordinated-drop relay bound added by #812 kept 19 of 36\ndiff\nmutants alive. The existing N=16 census only exercised the bounded\nbranch from a\nzero cursor and asserted an upper bound, so it could not distinguish:\n\n- the small-journal branch from the bounded branch,\n- a rotated slice from the zero-prefix slice,\n- a slice containing local entries from one that excludes them,\n- the phase/coordinator terms in the full-journal count.\n\nThis change is test-only in behavior. It extracts the full-journal count\ninto a\npure `coordinated_drop_full_journal_count` helper (same expression, same\ncall\nsite), unit-tests every phase/coordinator/cut term, tightens the N=16\ncensus to\nan exact per-endpoint count with a seeded cursor, and adds a\nshort-journal\nfixture that asserts the exact canonical relay sequence and the rotated\ncursor.\n\nNo wire, API, state, determinism, or production behavior change.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n```text\n$ python3 scripts/verification/model-impact.py affected --base origin/main\nNo mapped verification impact (base origin/main).\n```\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production\n`unwrap`/`expect`/`panic!`/`todo!` added)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (the new helper's\nrustdoc records the branch boundary and phase terms)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(N/A: test-only plus a private behavior-neutral extraction; changelog\npolicy excludes it)\n- [ ] I have updated relevant examples in the `examples/` directory\n(N/A)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Red evidence (pre-fix):**\n\n```text\n$ gh run view 47459336999\nMutation Testing Summary: failure\nerror: diff scope has 19 missed mutants\n```\n\n`mutation-report-0-of-1/mutants.out/missed.txt` lists 19 survivors, all\nin\n`P2PSession::drive_coordinated_drop` at `96b21a2e`.\n\n**Oracle liveness (targeted mutation):**\n\n```text\n$ cargo mutants --config /tmp/opencode/mutants-fast.toml \\\n    -f src/sessions/p2p_session.rs --re '5585:58' -- \\\n    bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries\n1 mutant tested: 1 caught\n\n$ cargo mutants --config /tmp/opencode/mutants-fast.toml \\\n    -f src/sessions/p2p_session.rs --re '<all 19 CI survivors, shifted>' \\\n    --jobs 4 -- -E '<the three new tests>'\n24 mutants tested in 19m: 1 missed, 19 caught, 4 unviable\n```\n\nThe matched set includes every one of the 19 mutants from the failed\nrun's\n`missed.txt` (line numbers shifted by the extraction): 18 are caught,\nand the\nsingle survivor is `5785:45 replace % with +`, which is congruent modulo\nthe\njournal length and cannot change the slice or cursor without an\nimpossible\noverflow. This is the only residual and it is below the lane's 20% miss\nallowance. Log: `/tmp/opencode/mut-batch.log`.\n\n**Green evidence:**\n\n```text\n$ cargo nextest run --lib -E 'test(...three new tests...)'\nSummary [0.013s] 3 tests run: 3 passed, 2118 skipped\n\n$ cargo fmt --all -- --check                               -> exit 0\n$ cargo clippy --workspace --all-targets --features tokio,json -- -D warnings\n                                                           -> exit 0\n$ cargo tfull                  -> 3,847 passed, 78 skipped (delta +2)\n$ cargo test --doc             -> 160 passed, 52 ignored\n$ RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features \\\n    hot-join,tokio,json,sync-send --document-private-items  -> exit 0\n$ cargo check --target wasm32-unknown-unknown --no-default-features\n                                                           -> exit 0\n$ cargo check -p wasm-browser-smoke --features hot-join \\\n    --target wasm32-unknown-unknown --lib --tests           -> exit 0\n$ cargo check --target wasm32-unknown-emscripten --no-default-features\n                                                           -> exit 0\n$ ./scripts/ci/check-emscripten-dependencies.sh             -> exit 0\n$ python3 scripts/ci/agent-preflight.py --full --auto-fix   -> all checks passed\n```\n\nTest count delta: +2 (3,845 -> 3,847).\n\n**Tests added/modified:**\n\n- `src/sessions/p2p_session.rs`: `coordinated_drop_full_journal_count`\nplus\n\n`coordinated_drop_full_journal_count_includes_only_active_phase_artifacts`,\n\n`bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries`,\nthe\ntightened N=16 census, `n_player_majority_session_with_socket`, and the\nflush/capture helpers. All inside the test module except the pure\nhelper.\n\n**Manual testing performed:**\n\n- Downloaded and read the failed mutation artifact to map all 19\nsurvivors to\n  their exact operators.\n- Ran the focused mutant that flips the local-ready transcript selection\nand\n  confirmed the new bounded fixture fails.\n\n## Risks and rollback\n\n- **Risk:** the short-journal fixture pins the current N=16 budget\nboundary (its\nfull journal is 9 entries, one above the 8-entry budget). A deliberate\nbudget\nchange must update that fixture; this is the intended fail-closed\nbehavior.\n- **Risk:** the extraction is a production-code move even though\nbehavior is\nidentical. The call site is the only caller and the expression is\nunchanged.\n- **Residual:** one cursor-normalization mutant (`%` -> `+`) is\ncongruent modulo\nthe journal length and may survive; it cannot change behavior without an\n  impossible overflow. The lane's 80% floor is still met.\n- **Rollback:** `git revert <merge-sha>`; no wire or state migration.\n\n## Related Issues\n\nFixes the red mutation lane from run 47459336999 / #812.\nRelates to #543, #813.",
-          "timestamp": "2026-12-05T04:00:30Z",
-          "tree_id": "08bccf9e5663f264846f0a8c9ace6de70d1bb121",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/b510f36557a68f4c4ebe47f2412601af47246d08"
-        },
-        "date": 1796444017455,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60749,
-            "range": "± 653",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 31669,
-            "range": "± 476",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1672,
-            "range": "± 112",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1555,
-            "range": "± 96",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3130,
-            "range": "± 177",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2913,
             "range": "± 247",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4a8c478a471c56333f6837b276386289c7013a8b",
+          "message": "test(alloc): run stats_alloc contracts on the process's only thread (#823, #826) (#920)\n\n## Description\n\n**Root cause of the #823 and #826 allocation-contract flakes, and the\nfix.**\n\nThe `stats_alloc` contracts count the **process-global** allocator.\nUnder the default libtest harness, the test runs on a spawned thread.\nRight after the spawn, libtest's main thread allocates its own\nbookkeeping. When that thread is scheduled late, its allocations land\ninside an early measured region, and the exact-equality repetition\nassertions fail. The cause is the harness, not `src/`.\n\n**Evidence:**\n- **CI logs** (jobs 145584429832, 145771016742, 145919250699): the\nfailing test takes 5–8 ms. That rules out libtest's 60-second \"running\nfor over\" warning. Each job ran the command once.\n- **Throwaway probe:** the test thread opens a `Region` and only sleeps\nfor 30 ms. A recording allocator, used only in the probe, flagged which\nthread made each allocation. Results from 300 direct runs of each\nbinary:\n\n| Harness | Runs with foreign allocations | Burst |\n| --- | --- | --- |\n| libtest (default) | **17 / 300** | `[148, 608, 48, 96]` bytes, all\nfrom another thread |\n| `harness = false` | **0 / 300** | none |\n\n- **The burst matches every recorded failure:**\n- #823's first failure: +4 allocations and +900 bytes (5/1028 vs 1/128)\n= 148 + 608 + 48 + 96.\n  - #826: +1 allocation of 148 bytes, the burst's first.\n- #823 on i686: +2 allocations and +404 bytes, which fits a partial\nburst with 32-bit sizes.\n- The macOS note at the top of\n`warmed_hot_paths_obey_allocation_contracts` (\"six one-time allocations\n… before the control ran\") is consistent with the same mechanism.\n\n**Fix (test-only):**\n- New `tests/common/single_thread_harness.rs`:\n- `single_thread_main!(test_fn)` defines `main`, which runs the one test\non the main thread of a `harness = false` binary. It speaks the libtest\nCLI subset that `cargo test` and `cargo nextest` use: `--list` (with\n`--format terse` and `--ignored`), name filters, `--exact`, `--skip`,\n`--flag=value` forms, and flags it ignores such as `--nocapture` and\n`--test-threads N`. Output is plain text only. A failing test panics on\nmain, so the exit code is 101, as with libtest.\n- **Tripwire:** the macro also emits a `#[test]` that always fails.\nrustc compiles `#[test]` only for libtest, so it is absent from the\n`harness = false` build. If the `Cargo.toml` entry is lost, libtest\nwould otherwise find no test and pass. Verified: dropping the entry for\n`stats_alloc_contract` fails it with \"must be built with `harness =\nfalse`\".\n- `assert_single_threaded()` runs before every `Region::new`. It fails\nif the test is not on the `main` thread, which is red under libtest.\nWhere the platform exposes the count, it also fails if the thread count\ngrew since start-up. Verified: a fixture that left a parked thread\nrunning failed with \"thread count grew from 1 at start-up to 2\". The\ncheck compares with the start-up count rather than 1, because under\n`qemu-user` `/proc/self/task` also lists the emulator's thread, which\nnever allocates on the guest heap.\n- `Cargo.toml` gives `allocation_contract`,\n`periodic_allocation_contract`, and `stats_alloc_contract` explicit\n`[[test]] harness = false` entries. Each binary already holds exactly\none test.\n- The sync-test repetition message now names the absolute frame, like\nthe all-local P2P row (#826 acceptance).\n- Stale comments in the three binaries now name the #823 mechanism; the\nmacOS warm-up note was most likely the same burst.\n- The testing skill gets a subsection, \"Allocation Contracts Run Alone\",\nand PLAN.md drops the finished item.\n\n`#![forbid(unsafe_code)]` stays on every contract file. No ceiling,\nrepetition, or warm-up changes.\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build changes\n\n## Verification Impact\n\n- [x] `none`: test, build, and docs only; `model-impact.py affected\n--base origin/main` reports none.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (test code; failures are\nassertions)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Red-first:** `assert_single_threaded` called from a libtest `#[test]`\n(a scratch binary) fails with `left:\nSome(\"guard_rejects_the_libtest_harness\")`, `right: Some(\"main\")`. An\nearlier Linux-only version of the guard, run inside the\nlibtest-harnessed `allocation_contract`, failed `left: 2, right: 1` (2\nthreads).\n\n**Manual testing performed:**\n- On a38a8c14 (rebased onto 786738c0):\n- `cargo nextest run --workspace`: 3888 passed with `tokio,json`, and\n3889 with `hot-join,tokio,json,sync-send,paranoid`.\n- `cargo clippy --workspace --all-targets -- -D warnings` with the\nmerge-queue set\n`hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census`:\nclean.\n- `cargo test --doc` passes 168. `RUSTDOCFLAGS=\"-D warnings\" cargo doc\n--document-private-items` and `cargo fmt --check` are clean.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: all checks\npassed. `validate-agent-skills.py` and `check-plan-hygiene.py` pass.\n- **aarch64 under `qemu-aarch64`,** with the CI lane's GCC linker\noverride: all 3 binaries pass. Before the guard compared with the\nstart-up count, all 3 failed with 2 threads, which is how the emulator's\nthread was found.\n- **`cargo test --test allocation_contract`** with no args, `-- --list`,\na non-matching filter, `-- --exact NAME`, `-- --ignored`, and `-- --skip\nwarmed --test-threads 4`: each prints libtest-shaped output and runs or\nskips correctly. Also checked on the binary directly: `--list\n--format=terse`, `--skip=X`, `--help`, and `--format=terse\n--test-threads=2 FILTER`.\n- **`cargo nextest list`** shows each binary's single test, and `cargo\nnextest run` passes them.\n\n**Fresh-context review** (a subagent, asked to find CLI gaps across\nevery CI runner, threads the guard misses, and weaknesses in the\ndiagnosis): no blocker. It traced nextest, tarpaulin (`--skip\nmulti_process` as two tokens), the aarch64-QEMU lane, and the s390x,\nMiri, and sanitizer lanes (which never run these binaries), and found no\nother thread-spawning code in the fixtures. It also inferred that\nlibtest's 4-bucket HashMap insert is 148 bytes, matching the burst's\nfirst allocation. Addressed in a38a8c14:\n- **Should fix 1:** the libtest tripwire. The suggested `#[cfg(test)]\ncompile_error!` could not work, because Cargo sets `cfg(test)` for test\ntargets even with `harness = false`.\n- **Should fix 2:** the per-region thread guard.\n- **Nits:** the CLI `=` forms, pluralization, and `--help`; one test\nname per binary via `stringify!`; stale comments; and the skill\nsubsection.\n\n## Related Issues\n\nFixes #823. Fixes #826. Part of #903.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-08T12:35:59Z",
+          "tree_id": "d030c2efa1ef9fba2440a18e538873b63382cdf6",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/4a8c478a471c56333f6837b276386289c7013a8b"
+        },
+        "date": 1796734192443,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 40127,
+            "range": "± 2199",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 24848,
+            "range": "± 477",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1245,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2780,
+            "range": "± 190",
             "unit": "ns/iter"
           }
         ]
