@@ -25,6 +25,7 @@ EXPECTED_MIGRATED_SKILLS = {
     "api-design",
     "async-rust",
     "binary-size",
+    "bug-hunt",
     "changelog",
     "ci-debugging",
     "clippy",
