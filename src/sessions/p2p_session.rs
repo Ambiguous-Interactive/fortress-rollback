@@ -130,11 +130,11 @@ fn is_checksum_schedule_frame(frame: Frame, interval_frames: i32) -> bool {
         && frame.as_i32().checked_rem(interval_frames) == Some(0)
 }
 
-/// The `sparse_checksum_cells` index for a scheduled frame: its position on
+/// The `checksum_cells` index for a scheduled frame: its position on
 /// the checksum grid. `SavedStates::get_cell` reduces it modulo the ring
 /// length, so consecutive scheduled frames get consecutive cells. Each cell
 /// still records its real frame, which the lookup checks exactly.
-fn sparse_checksum_slot(frame: Frame, interval_frames: i32) -> Option<Frame> {
+fn checksum_cell_slot(frame: Frame, interval_frames: i32) -> Option<Frame> {
     if interval_frames <= 0 {
         return None;
     }
@@ -406,19 +406,20 @@ where
     desync_detection: DesyncDetection,
     /// Desync detection over the network
     local_checksum_history: BTreeMap<Frame, u128>,
-    /// Checksum-only save cells for `SaveMode::Sparse` with desync detection on
-    /// (#892). Sparse saving keeps only its rollback anchor, so a scheduled
-    /// checksum frame is rarely saved, and two peers would almost never
-    /// checksum the same frames. Every simulation pass through a scheduled
-    /// frame writes its cell here (see `push_sparse_checksum_save`), and
+    /// Checksum-only save cells, used when desync detection is on with
+    /// `SaveMode::Sparse` (#892) or in lockstep (#905). Sparse saving keeps only
+    /// its rollback anchor, and lockstep never saves at all, so in both a
+    /// scheduled checksum frame would otherwise go unsaved, and two peers would
+    /// never checksum the same frames. Every simulation pass through a
+    /// scheduled frame writes its cell here (see `push_checksum_cell_save`), and
     /// `check_checksum_send_interval` reads checksums from here. Rollback never
     /// loads these cells, so a state saved while still predicted can never
     /// become a Sparse anchor. Cells are indexed per scheduled frame
-    /// (`sparse_checksum_slot`), so the ring holds only the
+    /// (`checksum_cell_slot`), so the ring holds only the
     /// `max_prediction / interval + 2` scheduled frames the cursor can still
     /// read, not `max_prediction + 1` full states. `None` in every other
     /// configuration.
-    sparse_checksum_cells: Option<SavedStates<T::State>>,
+    checksum_cells: Option<SavedStates<T::State>>,
     /// Converged checksum-basis state: per-frame tokens, per-slot freeze
     /// boundaries, and the adopted hot-join fold base/floor.
     checksum_basis: ChecksumBasisTracker,
@@ -1356,13 +1357,14 @@ impl<T: Config> P2PSession<T> {
         }
 
         let save_mode = if max_prediction == 0 && save_mode == SaveMode::Sparse {
-            // in lockstep mode, saving will never happen, but we use the last saved frame to mark
-            // control marking frames confirmed, so we need to turn off sparse saving to ensure that
-            // frames are marked as confirmed - otherwise we will never advance the game state.
+            // in lockstep mode, rollback saving never happens (desync detection saves scheduled
+            // frames into `checksum_cells` instead), but we use the last saved frame to control
+            // marking frames confirmed, so we need to turn off sparse saving to ensure that frames
+            // are marked as confirmed - otherwise we will never advance the game state.
             report_violation!(
                 ViolationSeverity::Warning,
                 ViolationKind::Configuration,
-                "Sparse saving setting is ignored because lockstep mode is on (max_prediction set to 0), so no saving will take place"
+                "Sparse saving setting is ignored because lockstep mode is on (max_prediction set to 0), so only scheduled checksum frames are saved"
             );
             SaveMode::EveryFrame
         } else {
@@ -1370,11 +1372,14 @@ impl<T: Config> P2PSession<T> {
         };
 
         // alloc-bound: `max_prediction / interval + 2` cells, at most
-        // `max_prediction + 2`; allocated only for Sparse + desync on. The
-        // cursor stays within `max_prediction` frames of the current frame, so
-        // it can only ever read that many scheduled frames.
-        let sparse_checksum_cells = match (save_mode, desync_detection) {
-            (SaveMode::Sparse, DesyncDetection::On { interval }) => {
+        // `max_prediction + 2` (2 in lockstep); allocated only when desync
+        // detection is on with Sparse saving or in lockstep. The cursor stays
+        // within `max_prediction` frames of the current frame, so it can only
+        // ever read that many scheduled frames.
+        let checksum_cells = match (save_mode, desync_detection) {
+            (save_mode, DesyncDetection::On { interval })
+                if save_mode == SaveMode::Sparse || max_prediction == 0 =>
+            {
                 let interval_frames =
                     usize::try_from(checksum_interval_frame_delta(interval).max(1)).unwrap_or(1);
                 let slots_minus_one = max_prediction
@@ -1422,7 +1427,7 @@ impl<T: Config> P2PSession<T> {
             local_inputs,
             desync_detection,
             local_checksum_history: BTreeMap::new(),
-            sparse_checksum_cells,
+            checksum_cells,
             checksum_basis: ChecksumBasisTracker::default(),
             last_sent_checksum_frame: Frame::NULL,
             violation_observer,
@@ -1788,11 +1793,23 @@ impl<T: Config> P2PSession<T> {
                 let resimulated = requests
                     .iter()
                     .any(|request| matches!(request, FortressRequest::LoadGameState { .. }));
-                self.push_sparse_checksum_save(&mut requests, resimulated);
+                self.push_checksum_cell_save(&mut requests, resimulated);
             } else {
                 // without sparse saving, always save the current frame after correcting and rollbacking
                 requests.push(self.sync_layer.save_current_state());
             }
+        } else {
+            // Lockstep simulates each frame once, with confirmed inputs, so a
+            // scheduled checksum frame needs only one save; with desync
+            // detection off there are no checksum cells and nothing is saved.
+            self.push_checksum_cell_save(&mut requests, false);
+            // A drop arms `disconnect_frame` for a re-simulation that lockstep
+            // never runs: every frame it simulated used confirmed inputs. Clear
+            // it here as the rollback path does after `adjust_gamestate`, or the
+            // checksum deferral would skip every later frame for the rest of the
+            // session (#905). A frame that a drop's cut changes after lockstep
+            // ran it is a real divergence, and comparing it reports that.
+            self.disconnect_frame = Frame::NULL;
         }
 
         /*
@@ -4781,9 +4798,17 @@ impl<T: Config> P2PSession<T> {
                     return;
                 }
 
-                if frame_to_send <= self.sync_layer.last_confirmed_frame()
-                    && frame_to_send <= self.sync_layer.last_saved_frame()
-                {
+                // Lockstep never saves into the sync layer, so its
+                // `last_saved_frame` stays null. Each lockstep frame is
+                // simulated once, with confirmed inputs, and its checksum cell
+                // is requested before it advances, so every scheduled frame
+                // below the current one already holds its final state (#905).
+                let saved = if self.max_prediction == 0 {
+                    frame_to_send < self.sync_layer.current_frame()
+                } else {
+                    frame_to_send <= self.sync_layer.last_saved_frame()
+                };
+                if frame_to_send <= self.sync_layer.last_confirmed_frame() && saved {
                     // M1: A disconnect-induced rollback is armed for this
                     // `advance_frame` (set in `update_player_disconnects`, cleared
                     // only after `adjust_gamestate`, which runs AFTER this
@@ -4802,13 +4827,14 @@ impl<T: Config> P2PSession<T> {
                     // Bounded: `disconnect_frame` is non-null only on a frame
                     // actively processing a drop (F8's clamp makes `adjust_gamestate`
                     // infallible, so the clear at the end of `advance_frame` is
-                    // reliable), so this never permanently stalls checksum sending.
+                    // reliable, and lockstep clears it on every drive), so this
+                    // never permanently stalls checksum sending.
                     if !self.disconnect_frame.is_null() && frame_to_send >= self.disconnect_frame {
                         return;
                     }
 
-                    let cell = match self.sparse_checksum_cells.as_ref() {
-                        Some(cells) => sparse_checksum_slot(frame_to_send, interval_frames)
+                    let cell = match self.checksum_cells.as_ref() {
+                        Some(cells) => checksum_cell_slot(frame_to_send, interval_frames)
                             .and_then(|slot| cells.get_cell(slot).ok())
                             .filter(|cell| cell.frame() == frame_to_send && cell.has_data()),
                         None => self.sync_layer.saved_state_by_frame(frame_to_send),
@@ -4828,15 +4854,28 @@ impl<T: Config> P2PSession<T> {
                             self.max_prediction,
                             interval_frames,
                         );
-                        report_violation!(
-                            ViolationSeverity::Warning,
-                            ViolationKind::StateManagement,
-                            "Cell not found for frame {} in check_checksum_send_interval (confirmed={}, saved={}) - resuming the checksum schedule at frame {}",
-                            frame_to_send,
-                            self.sync_layer.last_confirmed_frame(),
-                            self.sync_layer.last_saved_frame(),
-                            resume
-                        );
+                        if self.max_prediction == 0 {
+                            // Lockstep reads each scheduled cell on the next drive,
+                            // so a missing cell almost always means the application
+                            // ignored the checksum save or saved no checksum (#905).
+                            report_violation!(
+                                ViolationSeverity::Warning,
+                                ViolationKind::StateManagement,
+                                "Cell not found for lockstep checksum frame {}: handle SaveGameState with a checksum, or set DesyncDetection::Off - resuming the checksum schedule at frame {}",
+                                frame_to_send,
+                                resume
+                            );
+                        } else {
+                            report_violation!(
+                                ViolationSeverity::Warning,
+                                ViolationKind::StateManagement,
+                                "Cell not found for frame {} in check_checksum_send_interval (confirmed={}, saved={}) - resuming the checksum schedule at frame {}",
+                                frame_to_send,
+                                self.sync_layer.last_confirmed_frame(),
+                                self.sync_layer.last_saved_frame(),
+                                resume
+                            );
+                        }
                         self.last_sent_checksum_frame =
                             Frame::new(resume.as_i32().saturating_sub(interval_frames));
                         return;

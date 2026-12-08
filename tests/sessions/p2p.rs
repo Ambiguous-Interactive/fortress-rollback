@@ -24,8 +24,8 @@ use crate::common::{
 };
 use fortress_rollback::telemetry::CollectingObserver;
 use fortress_rollback::{
-    DesyncDetection, FortressError, FortressEvent, Frame, PlayerHandle, PlayerType, ProtocolConfig,
-    SaveMode, SessionBuilder, SessionState,
+    DesyncDetection, FortressError, FortressEvent, FortressRequest, Frame, PlayerHandle,
+    PlayerType, ProtocolConfig, SaveMode, SessionBuilder, SessionState,
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -351,6 +351,10 @@ struct DesyncRun {
     compared: [u64; 2],
     cell_misses: usize,
     frames: [Frame; 2],
+    /// Frames peer 0 was asked to save (recorded by the lockstep helper only).
+    saved_frames: Vec<Frame>,
+    /// Misses whose message tells the application how to fix them.
+    actionable_misses: usize,
 }
 
 /// Runs two `SaveMode::Sparse` peers for 200 frames with inputs that change
@@ -418,6 +422,8 @@ fn run_sparse_desync_session(
         ],
         cell_misses,
         frames: [sess1.current_frame(), sess2.current_frame()],
+        saved_frames: Vec::new(),
+        actionable_misses: 0,
     })
 }
 
@@ -463,18 +469,23 @@ fn sparse_save_mode_compares_checksums_without_false_desync() -> Result<(), Fort
     Ok(())
 }
 
-/// Runs two lockstep peers (`max_prediction == 0`) with
-/// `DesyncDetection::On { interval }` until both reach frame 200. Each step both
+/// Runs two lockstep peers (`max_prediction == 0`) with `desync_mode` until
+/// both reach frame 200. With `ignore_saves`, both applications drop every
+/// `SaveGameState`, like the old empty-handler lockstep pattern. Each step both
 /// peers add input, poll, and advance; a lockstep peer only advances once the
 /// remote input for its frame has arrived, so it never predicts. When
-/// `corrupt_from` is set, peer 1 reports corrupted checksums from that frame on.
-fn run_lockstep_desync_session(
-    interval: u32,
+/// `corrupt_from` is set, peer 0 (handle 0, `sess1`) reports corrupted
+/// checksums from that frame on.
+fn run_lockstep_session(
+    desync_mode: DesyncDetection,
     corrupt_from: Option<i32>,
+    ignore_saves: bool,
 ) -> Result<DesyncRun, FortressError> {
+    let keep = |request: &FortressRequest<StubConfig>| {
+        !(ignore_saves && matches!(request, FortressRequest::SaveGameState { .. }))
+    };
     let clock = TestClock::new();
     let (s1, s2, a1, a2) = create_channel_pair();
-    let desync_mode = DesyncDetection::On { interval };
     let observer = Arc::new(CollectingObserver::new());
 
     let mut sess1 = SessionBuilder::<StubConfig>::new()
@@ -504,6 +515,7 @@ fn run_lockstep_desync_session(
     };
     let mut stub2 = GameStub::new();
     let target = Frame::new(200);
+    let mut saved_frames = Vec::new();
     for step in 0..1000_u32 {
         if sess1.current_frame() >= target && sess2.current_frame() >= target {
             break;
@@ -511,8 +523,13 @@ fn run_lockstep_desync_session(
         sess1.add_local_input(PlayerHandle::new(0), StubInput { inp: step })?;
         sess2.add_local_input(PlayerHandle::new(1), StubInput { inp: step })?;
         poll_with_advance(&mut sess1, &mut sess2, &clock, 3);
-        stub1.handle_requests(sess1.advance_frame()?);
-        stub2.handle_requests(sess2.advance_frame()?);
+        let requests = sess1.advance_frame()?;
+        saved_frames.extend(requests.iter().filter_map(|request| match request {
+            FortressRequest::SaveGameState { frame, .. } => Some(*frame),
+            _ => None,
+        }));
+        stub1.handle_requests(requests.into_iter().filter(keep).collect());
+        stub2.handle_requests(sess2.advance_frame()?.into_iter().filter(keep).collect());
         poll_with_advance(&mut sess1, &mut sess2, &clock, 2);
     }
 
@@ -534,6 +551,12 @@ fn run_lockstep_desync_session(
         ],
         cell_misses,
         frames: [sess1.current_frame(), sess2.current_frame()],
+        saved_frames,
+        actionable_misses: observer
+            .violations()
+            .iter()
+            .filter(|violation| violation.message.contains("or set DesyncDetection::Off"))
+            .count(),
     })
 }
 
@@ -543,7 +566,7 @@ fn run_lockstep_desync_session(
 #[test]
 fn lockstep_still_detects_desync() -> Result<(), FortressError> {
     for interval in [1_u32, 10] {
-        let run = run_lockstep_desync_session(interval, Some(50))?;
+        let run = run_lockstep_session(DesyncDetection::On { interval }, Some(50), false)?;
         assert!(
             run.frames.iter().all(|&frame| frame >= Frame::new(200)),
             "both lockstep peers must reach frame 200, got {:?}",
@@ -564,7 +587,7 @@ fn lockstep_still_detects_desync() -> Result<(), FortressError> {
 #[test]
 fn lockstep_compares_checksums_without_false_desync() -> Result<(), FortressError> {
     for interval in [1_u32, 10] {
-        let run = run_lockstep_desync_session(interval, None)?;
+        let run = run_lockstep_session(DesyncDetection::On { interval }, None, false)?;
         assert!(
             run.frames.iter().all(|&frame| frame >= Frame::new(200)),
             "both lockstep peers must reach frame 200, got {:?}",
@@ -584,6 +607,56 @@ fn lockstep_compares_checksums_without_false_desync() -> Result<(), FortressErro
             "interval {interval}: lockstep never skips a scheduled checksum frame"
         );
     }
+    Ok(())
+}
+
+/// #905 acceptance: lockstep with desync detection off requests no saves, and
+/// with it on requests exactly one checksum save per scheduled frame.
+#[test]
+fn lockstep_saves_only_scheduled_checksum_frames() -> Result<(), FortressError> {
+    let off = run_lockstep_session(DesyncDetection::Off, None, false)?;
+    assert!(
+        off.saved_frames.is_empty(),
+        "lockstep without desync detection must not save, got {:?}",
+        off.saved_frames
+    );
+
+    let on = run_lockstep_session(DesyncDetection::On { interval: 10 }, None, false)?;
+    let scheduled: Vec<Frame> = (1..=19).map(|step| Frame::new(step * 10)).collect();
+    assert_eq!(
+        on.saved_frames.get(..scheduled.len()),
+        Some(scheduled.as_slice()),
+        "lockstep must save each scheduled frame once, in order"
+    );
+    assert!(
+        on.saved_frames.len() <= scheduled.len() + 1,
+        "at most frame 200 may follow, got {:?}",
+        on.saved_frames
+    );
+    Ok(())
+}
+
+/// #905 migration: a lockstep application that still ignores saves gets an
+/// actionable Warning per scheduled frame instead of silent non-detection, and
+/// no false desync.
+#[test]
+fn lockstep_ignoring_checksum_saves_is_reported() -> Result<(), FortressError> {
+    let run = run_lockstep_session(DesyncDetection::On { interval: 10 }, None, true)?;
+    assert_eq!(run.desyncs, 0, "ignored saves must not look like a desync");
+    assert_eq!(
+        run.compared,
+        [0, 0],
+        "nothing to compare without saved checksums"
+    );
+    assert!(
+        run.cell_misses >= 2 * 19,
+        "each peer reports each scheduled frame it could not checksum, got {}",
+        run.cell_misses
+    );
+    assert_eq!(
+        run.actionable_misses, run.cell_misses,
+        "every lockstep miss must say how to fix it"
+    );
     Ok(())
 }
 

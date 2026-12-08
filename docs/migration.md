@@ -7,6 +7,37 @@
 
 Fortress Rollback is the correctness-first, verified fork of the original `ggrs` crate. This guide explains how to migrate existing projects.
 
+## Upgrading from 0.14
+
+Lockstep sessions (`with_max_prediction_window(0)`) with desync detection on, the default, now
+request a `SaveGameState` at each scheduled checksum frame (#905). Before, lockstep never saved, so
+desync detection never compared a checksum. Save the state with its checksum, as in rollback mode:
+
+```rust
+// Before: lockstep handlers could ignore saves.
+handle_requests!(
+    requests,
+    save: |_, _| {},
+    load: |_, _| {},
+    advance: |inputs: InputVec<GameInput>| { /* ... */ }
+);
+
+// After: save with a checksum, or set DesyncDetection::Off to receive no saves.
+try_handle_requests!(
+    requests,
+    save: |cell: GameStateCell<GameState>, frame: Frame| -> Result<(), Box<dyn std::error::Error>> {
+        let checksum = compute_checksum(game_state)?;
+        cell.save(frame, Some(game_state.clone()), Some(checksum));
+        Ok(())
+    },
+    load: |_, _| -> Result<(), Box<dyn std::error::Error>> { Ok(()) },
+    advance: |inputs: InputVec<GameInput>| -> Result<(), Box<dyn std::error::Error>> { Ok(()) }
+);
+```
+
+If a lockstep session ignores these saves, each scheduled checksum frame reports a Warning and no
+checksums are compared. `LoadGameState` is still never requested in lockstep.
+
 ## Upgrading from 0.13
 
 Spectator startup now has `Result`-returning APIs that preserve the exact

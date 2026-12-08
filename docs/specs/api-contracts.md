@@ -171,7 +171,8 @@ items and aliases that rendered rustdoc omits; this table remains the behavioral
 **Post:**
 
 - `self.max_prediction = window`
-- `window = 0` → session operates in lockstep (no rollbacks)
+- `window = 0` → session operates in lockstep (no rollbacks, no `LoadGameState`; with desync
+  detection on, a `SaveGameState` at each scheduled checksum frame, used only for its checksum)
 
 **Errors:** None
 

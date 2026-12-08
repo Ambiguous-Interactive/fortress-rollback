@@ -472,7 +472,7 @@ fn hot_join_joiner_advance_before_snapshot_errs() -> Result<(), FortressError> {
 // ============================================================================
 
 /// A hot-join host or joiner configured with `max_prediction == 0` (lockstep)
-/// must be rejected at build time: in lockstep the host never saves state and so
+/// must be rejected at build time: in lockstep the host never saves a loadable state and so
 /// can never serve a snapshot, which would hang a joiner forever. Both
 /// `start_p2p_session` (host serving) and `start_hot_join_session` (joiner) must
 /// return an error.

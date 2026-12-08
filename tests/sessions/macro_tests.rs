@@ -197,7 +197,8 @@ fn test_handle_requests_empty_handlers() {
         inputs: SmallVec::new(),
     }];
 
-    // This is the pattern for lockstep mode where save/load never happen
+    // This is the pattern for lockstep mode with DesyncDetection::Off, where
+    // save/load never happen
     handle_requests!(
         requests,
         save: |_, _| {},

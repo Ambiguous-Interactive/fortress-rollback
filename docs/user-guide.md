@@ -213,7 +213,9 @@ let session = SessionBuilder::<GameConfig>::new()
 In lockstep mode:
 
 - No rollbacks ever occur
-- No save/load requests
+- No load requests. With desync detection on (the default), you receive a `SaveGameState` at each
+  scheduled checksum frame; save the state with its checksum so peers can compare. With
+  `DesyncDetection::Off`, you receive no save requests.
 - Frame rate limited by slowest connection
 - Good for turn-based or slower-paced games
 
@@ -607,12 +609,12 @@ fn handle_requests_simple(
 }
 ```
 
-The macro handles all three request types and processes them in order. For lockstep mode (where save/load never occur), you can provide empty handlers:
+The macro handles all three request types and processes them in order. For lockstep mode with `DesyncDetection::Off` (where save/load never occur), you can provide empty handlers:
 
 ```rust
 handle_requests!(
     requests,
-    save: |_, _| { /* Never called in lockstep */ },
+    save: |_, _| { /* Never called in lockstep with DesyncDetection::Off */ },
     load: |_, _| { /* Never called in lockstep */ },
     advance: |inputs: InputVec<GameInput>| {
         game_state.frame += 1;

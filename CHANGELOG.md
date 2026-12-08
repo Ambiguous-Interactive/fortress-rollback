@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** lockstep with `DesyncDetection::On` (the default) requests a `SaveGameState` at each scheduled checksum frame. Save it with a checksum, or set `DesyncDetection::Off` to get no saves; see `docs/migration.md` (#905).
 - Documentation publishes only to GitHub Pages; the generated `wiki/` mirror and its sync workflow are removed.
 - Markdown linting uses the Rust `rumdl` binary, and external link checking uses the Rust `lychee` checker with a persistent cache.
 - `cargo-spellcheck` on pull requests checks only changed Rust files; pushes, schedules, and merge groups keep the full sweep.
@@ -23,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pre-existing:** desync detection works in lockstep (`max_prediction == 0`). It never compared a checksum, because lockstep never saved one, and it keeps comparing after a peer drops (#905).
 - **Pre-existing:** desync detection works under `SaveMode::Sparse`: a checksum cursor no longer stalls for the rest of a session on a frame Sparse saving never kept, and in every save mode a cursor whose cell was overwritten resumes inside the ring (#892).
 
 ## [0.14.0] - 2026-12-06

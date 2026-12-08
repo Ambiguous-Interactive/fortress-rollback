@@ -2287,8 +2287,11 @@ impl<T: Config> std::fmt::Display for FortressRequest<T> {
 ///
 /// # Lockstep Mode
 ///
-/// In lockstep mode (prediction window = 0), you will never receive `SaveGameState`
-/// or `LoadGameState` requests. You can provide empty closures:
+/// In lockstep mode (prediction window = 0), you never receive `LoadGameState`.
+/// With desync detection on (the default), you receive a `SaveGameState` at each
+/// scheduled checksum frame so peers can compare checksums; save the state with
+/// its checksum. With [`DesyncDetection::Off`](crate::DesyncDetection::Off) you
+/// receive no save requests and can provide empty closures:
 ///
 /// ```
 /// # use fortress_rollback::{Config, Frame, FortressRequest, GameStateCell, InputVec, RequestVec, handle_requests};
@@ -2309,7 +2312,7 @@ impl<T: Config> std::fmt::Display for FortressRequest<T> {
 /// # fn example(mut state: MyState, requests: RequestVec<MyConfig>) {
 /// handle_requests!(
 ///     requests,
-///     save: |_, _| { /* Never called in lockstep */ },
+///     save: |_, _| { /* Never called in lockstep with DesyncDetection::Off */ },
 ///     load: |_, _| { /* Never called in lockstep */ },
 ///     advance: |inputs: InputVec<MyInput>| {
 ///         state.frame += 1;
