@@ -121,6 +121,44 @@ fn switchable_socket_pair() -> (
     )
 }
 
+type MeshInbox = std::collections::VecDeque<(SocketAddr, Message)>;
+type MeshFabric = Arc<Mutex<std::collections::BTreeMap<SocketAddr, MeshInbox>>>;
+
+/// One peer's socket in an in-memory full mesh. While `drop_outbound` is set,
+/// sends are counted and discarded without touching the allocator, so a
+/// measured frame observes only the session's own send path (#893).
+struct MeshSocket {
+    local_addr: SocketAddr,
+    fabric: MeshFabric,
+    drop_outbound: Arc<AtomicBool>,
+    sends: Arc<AtomicUsize>,
+}
+
+impl NonBlockingSocket<SocketAddr> for MeshSocket {
+    fn send_to(&mut self, msg: &Message, addr: &SocketAddr) {
+        self.sends.fetch_add(1, Ordering::Relaxed);
+        if self.drop_outbound.load(Ordering::Relaxed) {
+            return;
+        }
+        self.fabric
+            .lock()
+            .expect("allocation mesh mutex poisoned")
+            .get_mut(addr)
+            .expect("mesh destination registered before sessions start")
+            .push_back((self.local_addr, msg.clone()));
+    }
+
+    fn receive_all_messages(&mut self) -> Vec<(SocketAddr, Message)> {
+        self.fabric
+            .lock()
+            .expect("allocation mesh mutex poisoned")
+            .get_mut(&self.local_addr)
+            .expect("mesh source registered before sessions start")
+            .drain(..)
+            .collect()
+    }
+}
+
 fn measure<T>(operation: impl FnOnce() -> T) -> (T, Stats) {
     single_thread_harness::assert_single_threaded();
     let region = Region::new(GLOBAL);
@@ -501,6 +539,130 @@ fn warmed_networked_p2p_send_settled_stats(num_players: usize, settle: Duration)
         "the non-allocating sink must leave exactly one bounded frame awaiting acknowledgement"
     );
     (stats, settle_polls)
+}
+
+/// Measures one warmed `advance_frame` on peer 0 of an `num_players`-peer
+/// full mesh: one local player and `num_players - 1` remote endpoints, every
+/// endpoint sending one Input packet. This is the per-endpoint cost #893
+/// targets; the two-peer fixture above pins only a single endpoint.
+fn warmed_mesh_p2p_send_stats(num_players: usize) -> Stats {
+    let addresses: Vec<SocketAddr> = (0..num_players)
+        .map(|index| {
+            SocketAddr::from((
+                [127, 0, 0, 1],
+                31_100 + u16::try_from(index).expect("mesh size fits u16"),
+            ))
+        })
+        .collect();
+    let fabric: MeshFabric = Arc::new(Mutex::new(
+        addresses
+            .iter()
+            .map(|addr| (*addr, MeshInbox::new()))
+            .collect(),
+    ));
+    let (protocol_config, _clock_reads) = frozen_protocol_config();
+    let drop_first = Arc::new(AtomicBool::new(false));
+    let sends_first = Arc::new(AtomicUsize::new(0));
+    let mut sessions: Vec<P2PSession<AllocationConfig>> = (0..num_players)
+        .map(|local| {
+            let mut builder = SessionBuilder::new()
+                .with_num_players(num_players)
+                .expect("configure mesh allocation-contract player count")
+                .with_protocol_config(protocol_config.clone())
+                .with_desync_detection_mode(DesyncDetection::Off);
+            for (player, addr) in addresses.iter().enumerate() {
+                builder = if player == local {
+                    builder.add_local_player(player)
+                } else {
+                    builder.add_remote_player(player, *addr)
+                }
+                .expect("add mesh allocation-contract player");
+            }
+            let (drop_outbound, sends) = if local == 0 {
+                (Arc::clone(&drop_first), Arc::clone(&sends_first))
+            } else {
+                (
+                    Arc::new(AtomicBool::new(false)),
+                    Arc::new(AtomicUsize::new(0)),
+                )
+            };
+            builder
+                .start_p2p_session(MeshSocket {
+                    local_addr: addresses[local],
+                    fabric: Arc::clone(&fabric),
+                    drop_outbound,
+                    sends,
+                })
+                .expect("construct mesh allocation-contract session")
+        })
+        .collect();
+
+    for _ in 0..128 {
+        for session in &mut sessions {
+            session.poll_remote_clients();
+        }
+        if sessions
+            .iter()
+            .all(|session| session.current_state() == SessionState::Running)
+        {
+            break;
+        }
+    }
+    assert!(
+        sessions
+            .iter()
+            .all(|session| session.current_state() == SessionState::Running),
+        "every mesh peer must synchronize"
+    );
+
+    for _warm_up_frame in 0..3 {
+        for (player, session) in sessions.iter_mut().enumerate() {
+            session
+                .add_local_input(PlayerHandle::new(player), 0)
+                .expect("add mesh warm-up input");
+            fulfill_save_requests(session.advance_frame().expect("advance mesh warm-up frame"));
+        }
+        for _ in 0..4 {
+            for session in &mut sessions {
+                session.poll_remote_clients();
+            }
+        }
+    }
+    for remote in 1..num_players {
+        assert_eq!(
+            sessions[0]
+                .peer_metrics(PlayerHandle::new(remote))
+                .expect("read mesh peer metrics")
+                .pending_output_len,
+            0,
+            "every warm-up input to remote {remote} must be acknowledged before measuring"
+        );
+    }
+
+    drop_first.store(true, Ordering::Relaxed);
+    let sends_before = sends_first.load(Ordering::Relaxed);
+    let first = &mut sessions[0];
+    let (requests, stats) = measure(|| {
+        first
+            .add_local_input(PlayerHandle::new(0), 0)
+            .expect("add measured mesh input");
+        black_box(first.advance_frame().expect("advance measured mesh frame"))
+    });
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| matches!(request, FortressRequest::AdvanceFrame { .. }))
+            .count(),
+        1,
+        "the measured mesh frame must request exactly one application advance"
+    );
+    black_box(requests);
+    assert_eq!(
+        sends_first.load(Ordering::Relaxed),
+        sends_before + num_players - 1,
+        "the measured mesh frame must send one packet to every remote endpoint"
+    );
+    stats
 }
 
 /// Returns the measured stats and how many times the protocol read the injected
@@ -954,12 +1116,15 @@ fn warmed_hot_paths_obey_allocation_contracts() {
     // receive/control poll plus input serialization, delta/RLE compression,
     // status gossip, and request construction. The switchable socket counts
     // submission but deliberately excludes adapter buffering and cloning. Its
-    // allocation contract is bounded rather than zero: one input buffer stays
-    // retained until acknowledgment, the delta scratch is reused across sends,
-    // and compression/status temporaries are released after submission. The
-    // byte ceilings also prevent the empty graceful-drop poll from restoring its
+    // allocation contract is bounded rather than zero: the delta/RLE output and
+    // the Input body's connect-status copy are per packet, and are released
+    // after submission. The input itself is encoded into a session buffer that
+    // is reused every frame, and the endpoint's retained copy reuses the buffer
+    // its last acknowledgment freed (#893); before that, each frame also
+    // allocated the retained input buffer (3 / 64, 3 / 84, 4 / 440). The byte
+    // ceilings also prevent the empty graceful-drop poll from restoring its
     // former 28 KiB reservation.
-    for (players, operation_ceiling, byte_ceiling) in [(2, 3, 64), (4, 3, 84), (16, 4, 440)] {
+    for (players, operation_ceiling, byte_ceiling) in [(2, 2, 54), (4, 2, 66), (16, 3, 362)] {
         black_box(warmed_networked_p2p_send_stats(players));
         let first = warmed_networked_p2p_send_stats(players);
         for repetition in 1..3 {
@@ -981,7 +1146,7 @@ fn warmed_hot_paths_obey_allocation_contracts() {
     // warm-up polls and the measured frame. With a real clock the peer then
     // emits a quality report or keepalive, and the measured `advance_frame`
     // drains it, charging non-per-frame work to the contract (the merge queue
-    // observed 7 allocations / 958 bytes against the steady-state 3 / 58).
+    // observed 7 allocations / 958 bytes against the then steady state of 3 / 58).
     // The frozen protocol clock must keep the settled and unsettled
     // measurements identical at the documented ceiling.
     let (steady_state, unsettled_polls) =
@@ -1000,7 +1165,32 @@ fn warmed_hot_paths_obey_allocation_contracts() {
         settled, steady_state,
         "a 400 ms peer settle must not add periodic protocol work to the measured frame"
     );
-    assert_allocation_ceiling("settled 2-player networked P2P send", settled, 3, 64);
+    assert_allocation_ceiling("settled 2-player networked P2P send", settled, 2, 54);
+
+    // #893: in a full mesh every remote endpoint sends the same local input.
+    // The session encodes it once per frame into a reused buffer, and each
+    // endpoint's retained copy reuses the buffer its last acknowledgment freed,
+    // so what remains per endpoint is its own delta/RLE output and connect-status
+    // copy: two allocations, plus one shared growth from N=8. Before #893 each
+    // endpoint also encoded and allocated the input: 9 / 174, 22 / 694, and
+    // 46 / 2438 at N=4, 8, and 16.
+    for (players, operation_ceiling, byte_ceiling) in [(4, 6, 162), (8, 15, 666), (16, 31, 2378)] {
+        black_box(warmed_mesh_p2p_send_stats(players));
+        let first = warmed_mesh_p2p_send_stats(players);
+        for repetition in 1..3 {
+            assert_eq!(
+                warmed_mesh_p2p_send_stats(players),
+                first,
+                "warmed {players}-peer mesh send repetition {repetition}"
+            );
+        }
+        assert_allocation_ceiling(
+            &format!("warmed {players}-peer mesh send"),
+            first,
+            operation_ceiling,
+            byte_ceiling,
+        );
+    }
 
     // A warmed receive poll that consumes one remote Input packet must not
     // allocate per-frame staging containers: the decode staging frame and its
