@@ -499,7 +499,24 @@ fn warmed_networked_p2p_send_settled_stats(num_players: usize, settle: Duration)
 /// peer's injection is caught here rather than as an intermittent ceiling
 /// failure.
 fn warmed_networked_p2p_receive_stats(num_players: usize) -> (Stats, usize) {
-    let (socket_a, socket_b, _drop_a, _sends_a) = switchable_socket_pair();
+    warmed_networked_p2p_receive_batch_stats(num_players, 0, false)
+}
+
+/// [`warmed_networked_p2p_receive_stats`] with `stale_frames` frames that A
+/// already holds ahead of the new one in the measured packet (#898). A's acks
+/// are dropped while B advances `stale_frames` more frames and A receives
+/// each packet, so B keeps resending every unacked frame: the measured packet
+/// carries `stale_frames + 1` frames, of which only the last is new to A. That
+/// is the redundant batch a link with RTT of `stale_frames` frames delivers.
+/// `drop_acks` drops A's outbound packets from staging on, including the
+/// measured poll's ack, so runs compared against each other send the same
+/// messages; it must be set whenever `stale_frames > 0`.
+fn warmed_networked_p2p_receive_batch_stats(
+    num_players: usize,
+    stale_frames: usize,
+    drop_acks: bool,
+) -> (Stats, usize) {
+    let (socket_a, socket_b, drop_a, _sends_a) = switchable_socket_pair();
     let addr_a = socket_a.local_addr;
     let addr_b = socket_b.local_addr;
     let remote_handle = PlayerHandle::new(num_players.saturating_sub(1));
@@ -586,6 +603,24 @@ fn warmed_networked_p2p_receive_stats(num_players: usize) -> (Stats, usize) {
         "networked P2P receive peer B",
         peer_clock_reads.load(Ordering::Relaxed),
     );
+
+    // Hide A's acks from B so B keeps resending frames A already holds.
+    assert!(
+        drop_acks || stale_frames == 0,
+        "stale frames need dropped acks"
+    );
+    drop_a.store(drop_acks, Ordering::Relaxed);
+    for _ in 0..stale_frames {
+        session_b
+            .add_local_input(remote_handle, 0)
+            .expect("add receive-contract stale input to B");
+        fulfill_save_requests(
+            session_b
+                .advance_frame()
+                .expect("advance receive-contract stale frame on B"),
+        );
+        session_a.poll_remote_clients();
+    }
 
     // Stage exactly one B -> A Input packet outside the measured region.
     session_b
@@ -982,6 +1017,41 @@ fn warmed_hot_paths_obey_allocation_contracts() {
             first,
             6,
             1_280,
+        );
+    }
+
+    // #898: a link with an RTT of k frames delivers each Input packet with k
+    // frames the receiver already holds ahead of the new one. The decoder
+    // skips those by offset, so a stale batch costs the same allocations as a
+    // single-frame packet. Its bytes grow only by the shared RLE buffer, one
+    // encoded `u32` per frame, which also witnesses that the batch
+    // really carried the stale frames. Before the fix every stale frame cost
+    // its own buffer: 6/1056 at k=1, 8/1120 at k=3, and 14/2768 at k=6. k=6 is
+    // skipped because there the measured insert is A's 12th `recv_inputs`
+    // entry (the NULL seed, 4 warm-up frames, 6 stale, the new one), which
+    // splits the B-tree leaf: 2 retained nodes, a one-time history growth
+    // unrelated to the batch. That depends on the fixture's 4 warm-up frames
+    // and on no entry being pruned yet. k=8 would stall B at its prediction
+    // window, so nothing would be measured. Every run drops A's acks, the
+    // k=0 baseline included, so all of them send the same messages.
+    let (no_stale, _) = warmed_networked_p2p_receive_batch_stats(2, 0, true);
+    for stale in [1_usize, 3, 5, 7] {
+        black_box(warmed_networked_p2p_receive_batch_stats(2, stale, true));
+        let (first, clock_reads) = warmed_networked_p2p_receive_batch_stats(2, stale, true);
+        let label = format!("2-player networked P2P receive with {stale} stale frames");
+        assert_injected_clock_read(&label, clock_reads);
+        let (again, _) = warmed_networked_p2p_receive_batch_stats(2, stale, true);
+        assert_eq!(again, first, "{label} repetition");
+        assert_eq!(
+            (first.allocations, first.reallocations),
+            (no_stale.allocations, no_stale.reallocations),
+            "{label}: stale frames must not allocate ({first:?} vs {no_stale:?})"
+        );
+        assert_eq!(
+            first.bytes_allocated,
+            no_stale.bytes_allocated + size_of::<u32>() * stale,
+            "{label}: only the shared RLE buffer may grow, by 4 bytes per frame \
+             ({first:?} vs {no_stale:?})"
         );
     }
 

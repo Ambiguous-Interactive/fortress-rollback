@@ -1745,6 +1745,69 @@ fn on_input_ignores_future_ack_but_accepts_valid_input() {
         .any(|event| matches!(event, Event::Input { .. })));
 }
 
+/// #898: a resent batch whose prefix the receiver already holds stages only
+/// the new frames, each with its own bytes. The stale prefix carries
+/// different bytes here, so re-applying it would be visible.
+#[test]
+fn on_input_mixed_stale_and_new_batch_stages_only_new_frames() {
+    let mut protocol: UdpProtocol<TestConfig> =
+        create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
+    protocol.synchronize().unwrap();
+    complete_test_sync(&mut protocol);
+    protocol.event_queue.clear();
+    let bytes_of = |value: u32| crate::network::codec::encode(&TestInput { inp: value }).unwrap();
+    let packet = |protocol: &UdpProtocol<TestConfig>, start: i32, values: &[u32]| {
+        let reference = protocol
+            .recv_inputs
+            .get(&Frame::new(start - 1))
+            .unwrap()
+            .bytes
+            .clone();
+        let frames: Vec<Vec<u8>> = values.iter().map(|&value| bytes_of(value)).collect();
+        Input {
+            start_frame: Frame::new(start),
+            ack_frame: Frame::NULL,
+            bytes: crate::network::compression::encode(&reference, frames.iter()),
+            peer_connect_status: vec![ConnectionStatus::default(); 2],
+        }
+    };
+
+    // Frames 0..=5 arrive first, each with the value 10 + frame.
+    let first = packet(&protocol, 0, &[10, 11, 12, 13, 14, 15]);
+    protocol.on_input(&first);
+    assert_eq!(protocol.event_queue.len(), 6);
+    protocol.event_queue.clear();
+
+    // The resend starts at 3: frames 3..=5 are stale (and carry other
+    // bytes), 6..=8 are new.
+    let resend = packet(&protocol, 3, &[93, 94, 95, 16, 17, 18]);
+    protocol.on_input(&resend);
+
+    for frame in 0..=8_u32 {
+        let held = protocol
+            .recv_inputs
+            .get(&Frame::new(i32::try_from(frame).unwrap()))
+            .unwrap();
+        assert_eq!(held.bytes, bytes_of(10 + frame), "frame {frame}");
+    }
+    let staged: Vec<(Frame, u32)> = protocol
+        .event_queue
+        .iter()
+        .filter_map(|event| match event {
+            Event::Input { input, .. } => Some((input.frame, input.input.inp)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        staged,
+        vec![
+            (Frame::new(6), 16),
+            (Frame::new(7), 17),
+            (Frame::new(8), 18)
+        ]
+    );
+}
+
 #[test]
 fn on_goodbye_emits_exactly_one_goodbye_event() {
     let mut protocol: UdpProtocol<TestConfig> =

@@ -27,7 +27,7 @@ use crate::metrics::{MessageKindCounts, PeerMetrics};
 use crate::network::codec;
 #[cfg(test)]
 use crate::network::compression::try_encode;
-use crate::network::compression::{decode_with_max_len, try_encode_with_scratch};
+use crate::network::compression::{decode_with_max_len_from, try_encode_with_scratch};
 use crate::network::messages::{
     ChecksumReport, ConnectionStatus, DropAbort, DropBackfill, DropCommit, DropPrepare, DropReport,
     DropReportStage, FloorReply, FloorRequest, Goodbye, Input, InputAck, Message, MessageBody,
@@ -2204,10 +2204,25 @@ impl<T: Config> UdpProtocol<T> {
                 },
             };
 
-            let recv_inputs = match decode_with_max_len(
+            // Frames at or below `last_recv_frame` are already held. Skip them
+            // in the decoder instead of materializing and dropping them: a
+            // link with an RTT of k frames resends k of them in every packet
+            // (#898).
+            let stale_frames = if last_recv_frame == Frame::NULL {
+                0
+            } else {
+                usize::try_from(
+                    i64::from(last_recv_frame.as_i32())
+                        .saturating_sub(i64::from(body.start_frame.as_i32()))
+                        .saturating_add(1),
+                )
+                .unwrap_or(0)
+            };
+            let recv_inputs = match decode_with_max_len_from(
                 &decode_inp.bytes,
                 &body.bytes,
                 max_decoded_input_bytes,
+                stale_frames,
             ) {
                 Ok(inputs) => inputs,
                 Err(e) => {
@@ -2233,9 +2248,10 @@ impl<T: Config> UdpProtocol<T> {
             }
 
             for (i, inp) in recv_inputs.into_iter().enumerate() {
-                let Ok(frame_offset) = i32::try_from(i) else {
-                    // Unreachable by construction: `recv_inputs.len()` is bounded
-                    // by the configured decode byte limit, far below `i32::MAX`.
+                let Ok(frame_offset) = i32::try_from(stale_frames.saturating_add(i)) else {
+                    // Unreachable by construction: `stale_frames + i` is below
+                    // the batch's frame count, which the decoder caps at
+                    // `MAX_DELTA_DECODED_FRAMES`, far below `i32::MAX`.
                     // Retained as fail-closed defense.
                     report_violation!(
                         ViolationSeverity::Error,
@@ -2254,7 +2270,9 @@ impl<T: Config> UdpProtocol<T> {
                     );
                     return;
                 };
-                // skip inputs that we don't need
+                // skip inputs that we don't need. The decoder already skipped
+                // the stale prefix (#898), so this only guards against a
+                // miscounted `stale_frames`.
                 if inp_frame <= last_recv_frame {
                     continue;
                 }

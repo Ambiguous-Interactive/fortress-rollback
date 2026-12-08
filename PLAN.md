@@ -27,9 +27,6 @@ perf items land with their benchmark.
   `Some` checksums for most frames.
 - [ ] #896 P2 speed: one confirmed-frame fold per live advance. Exit: `h16p_mesh` fold and advance
   rows improve; a differential test shows identical results.
-- [ ] #897 P2: protocol RNG seed differs across restarts. Exit: the distinct-seed red test passes.
-- [ ] #898 P2 speed: skip stale frames on receive. Exit: a new k>1 receive benchmark and contract
-  show fewer allocations.
 - [ ] #899 P2 speed: connect-status snapshot only for spectators. Exit: a tighter receive contract.
 - [ ] #823/#826 P2: name the source of the measured-frame allocations. Exit: size and thread are
   recorded, and the fixture or production fix lands.

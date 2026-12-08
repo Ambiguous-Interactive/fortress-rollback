@@ -15,7 +15,7 @@
     clippy::use_self
 )]
 
-use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
+use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion};
 use fortress_rollback::{
     Config, FortressRequest, Frame, Message, NonBlockingSocket, PlayerHandle, PlayerType,
     SessionBuilder, SyncTestSession,
@@ -24,6 +24,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::hint::black_box;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 
 /// Simple test input type for benchmarking
 #[derive(Copy, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Debug)]
@@ -365,11 +368,137 @@ fn bench_metrics_and_wire_length(c: &mut Criterion) {
     wire_group.finish();
 }
 
+/// An in-memory socket whose outbound side can be switched off, so a peer
+/// keeps receiving while its acks are lost (#898).
+struct AckDroppingSocket {
+    peer_addr: SocketAddr,
+    sender: mpsc::Sender<(SocketAddr, Message)>,
+    receiver: Mutex<mpsc::Receiver<(SocketAddr, Message)>>,
+    local_addr: SocketAddr,
+    drop_outbound: Arc<AtomicBool>,
+}
+
+impl NonBlockingSocket<SocketAddr> for AckDroppingSocket {
+    fn send_to(&mut self, msg: &Message, addr: &SocketAddr) {
+        if *addr == self.peer_addr && !self.drop_outbound.load(Ordering::Relaxed) {
+            let _ = self.sender.send((self.local_addr, msg.clone()));
+        }
+    }
+
+    fn receive_all_messages(&mut self) -> Vec<(SocketAddr, Message)> {
+        self.receiver.lock().unwrap().try_iter().collect()
+    }
+}
+
+fn save_states(requests: impl IntoIterator<Item = FortressRequest<BenchConfig>>) {
+    for request in requests {
+        if let FortressRequest::SaveGameState { cell, frame } = request {
+            cell.save(frame, Some(BenchState::default()), None);
+        }
+    }
+}
+
+/// Builds a running 2-player pair and stages one B -> A Input packet that
+/// carries `stale` frames A already holds ahead of the new one: A's acks are
+/// dropped while B advances, so B keeps resending every unacked frame. That
+/// is the redundant batch a link whose RTT spans `stale` frames delivers.
+fn stale_batch_receiver(stale: usize) -> fortress_rollback::P2PSession<BenchConfig> {
+    let addr_a: SocketAddr = ([127, 0, 0, 1], 7_101).into();
+    let addr_b: SocketAddr = ([127, 0, 0, 1], 7_102).into();
+    let (to_a, from_b) = mpsc::channel();
+    let (to_b, from_a) = mpsc::channel();
+    let drop_a = Arc::new(AtomicBool::new(false));
+    let socket_a = AckDroppingSocket {
+        peer_addr: addr_b,
+        sender: to_b,
+        receiver: Mutex::new(from_b),
+        local_addr: addr_a,
+        drop_outbound: Arc::clone(&drop_a),
+    };
+    let socket_b = AckDroppingSocket {
+        peer_addr: addr_a,
+        sender: to_a,
+        receiver: Mutex::new(from_a),
+        local_addr: addr_b,
+        drop_outbound: Arc::new(AtomicBool::new(false)),
+    };
+    let mut a = SessionBuilder::<BenchConfig>::new()
+        .with_desync_detection_mode(fortress_rollback::DesyncDetection::Off)
+        .add_player(PlayerType::Local, PlayerHandle::new(0))
+        .unwrap()
+        .add_player(PlayerType::Remote(addr_b), PlayerHandle::new(1))
+        .unwrap()
+        .start_p2p_session(socket_a)
+        .unwrap();
+    let mut b = SessionBuilder::<BenchConfig>::new()
+        .with_desync_detection_mode(fortress_rollback::DesyncDetection::Off)
+        .add_player(PlayerType::Remote(addr_a), PlayerHandle::new(0))
+        .unwrap()
+        .add_player(PlayerType::Local, PlayerHandle::new(1))
+        .unwrap()
+        .start_p2p_session(socket_b)
+        .unwrap();
+    for _ in 0..64 {
+        a.poll_remote_clients();
+        b.poll_remote_clients();
+    }
+    assert_eq!(a.current_state(), fortress_rollback::SessionState::Running);
+    assert_eq!(b.current_state(), fortress_rollback::SessionState::Running);
+    for _ in 0..4 {
+        a.add_local_input(PlayerHandle::new(0), BenchInput::default())
+            .unwrap();
+        b.add_local_input(PlayerHandle::new(1), BenchInput::default())
+            .unwrap();
+        save_states(a.advance_frame().unwrap());
+        save_states(b.advance_frame().unwrap());
+        for _ in 0..4 {
+            a.poll_remote_clients();
+            b.poll_remote_clients();
+        }
+    }
+    drop_a.store(stale > 0, Ordering::Relaxed);
+    for _ in 0..stale {
+        b.add_local_input(PlayerHandle::new(1), BenchInput::default())
+            .unwrap();
+        save_states(b.advance_frame().unwrap());
+        a.poll_remote_clients();
+    }
+    b.add_local_input(PlayerHandle::new(1), BenchInput::default())
+        .unwrap();
+    save_states(b.advance_frame().unwrap());
+    a
+}
+
+/// One receive poll that consumes an Input packet carrying `stale` frames the
+/// receiver already holds ahead of one new frame (#898). Setup is excluded
+/// from the timing.
+fn bench_stale_batch_receive(c: &mut Criterion) {
+    let mut group = c.benchmark_group("P2PSession");
+    for stale in [0_usize, 5] {
+        group.bench_with_input(
+            BenchmarkId::new("receive_input_with_stale_frames", stale),
+            &stale,
+            |b, &stale| {
+                b.iter_batched(
+                    || stale_batch_receiver(stale),
+                    |mut session| {
+                        session.poll_remote_clients();
+                        session
+                    },
+                    BatchSize::PerIteration,
+                );
+            },
+        );
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_advance_frame_no_rollback,
     bench_advance_frame_with_rollback,
     bench_message_serialization,
     bench_metrics_and_wire_length,
+    bench_stale_batch_receive,
 );
 criterion_main!(benches);
