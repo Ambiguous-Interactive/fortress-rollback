@@ -499,7 +499,20 @@ fn warmed_networked_p2p_send_settled_stats(num_players: usize, settle: Duration)
 /// peer's injection is caught here rather than as an intermittent ceiling
 /// failure.
 fn warmed_networked_p2p_receive_stats(num_players: usize) -> (Stats, usize) {
-    let (socket_a, socket_b, _drop_a, _sends_a) = switchable_socket_pair();
+    warmed_networked_p2p_receive_batch_stats(num_players, 0)
+}
+
+/// [`warmed_networked_p2p_receive_stats`] with `stale_frames` frames that A
+/// already holds ahead of the new one in the measured packet (#898). A's acks
+/// are dropped while B advances `stale_frames` more frames and A receives
+/// each packet, so B keeps resending every unacked frame: the measured packet
+/// carries `stale_frames + 1` frames, of which only the last is new to A. That
+/// is the redundant batch a link with RTT of `stale_frames` frames delivers.
+fn warmed_networked_p2p_receive_batch_stats(
+    num_players: usize,
+    stale_frames: usize,
+) -> (Stats, usize) {
+    let (socket_a, socket_b, drop_a, _sends_a) = switchable_socket_pair();
     let addr_a = socket_a.local_addr;
     let addr_b = socket_b.local_addr;
     let remote_handle = PlayerHandle::new(num_players.saturating_sub(1));
@@ -586,6 +599,20 @@ fn warmed_networked_p2p_receive_stats(num_players: usize) -> (Stats, usize) {
         "networked P2P receive peer B",
         peer_clock_reads.load(Ordering::Relaxed),
     );
+
+    // Hide A's acks from B so B keeps resending frames A already holds.
+    drop_a.store(stale_frames > 0, Ordering::Relaxed);
+    for _ in 0..stale_frames {
+        session_b
+            .add_local_input(remote_handle, 0)
+            .expect("add receive-contract stale input to B");
+        fulfill_save_requests(
+            session_b
+                .advance_frame()
+                .expect("advance receive-contract stale frame on B"),
+        );
+        session_a.poll_remote_clients();
+    }
 
     // Stage exactly one B -> A Input packet outside the measured region.
     session_b
@@ -983,6 +1010,29 @@ fn warmed_hot_paths_obey_allocation_contracts() {
             6,
             1_280,
         );
+    }
+
+    // #898 baseline: a link with an RTT of k frames delivers each Input packet
+    // with k frames the receiver already holds ahead of the new one. The
+    // decoder allocates a buffer per frame before `on_input` skips the stale
+    // ones, so the receive cost grows with k. These ceilings pin the measured
+    // cost before the fix (N=2: 5/1024 at k=0, then 6/1056, 8/1120, and
+    // 14/2768). The growth over k=0 is the witness that the fixture really
+    // delivers stale frames; the #898 fix should bring every k down to the
+    // k=0 cost and replace that witness with equality.
+    let (no_stale, _) = warmed_networked_p2p_receive_batch_stats(2, 0);
+    for (stale, operations, bytes) in [(1_usize, 6, 1_056), (3, 8, 1_120), (6, 14, 2_768)] {
+        black_box(warmed_networked_p2p_receive_batch_stats(2, stale));
+        let (first, clock_reads) = warmed_networked_p2p_receive_batch_stats(2, stale);
+        let label = format!("2-player networked P2P receive with {stale} stale frames");
+        assert_injected_clock_read(&label, clock_reads);
+        let (again, _) = warmed_networked_p2p_receive_batch_stats(2, stale);
+        assert_eq!(again, first, "{label} repetition");
+        assert!(
+            first.allocations > no_stale.allocations,
+            "{label}: the batch must carry stale frames ({first:?} vs {no_stale:?})"
+        );
+        assert_allocation_ceiling(&label, first, operations, bytes);
     }
 
     // An input-idle spectator still polls every render/network tick. Once its
