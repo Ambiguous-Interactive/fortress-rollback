@@ -108,7 +108,9 @@ pub use game_state_cell::{GameStateAccessor, GameStateCell};
 pub use saved_states::SavedStates;
 
 use crate::frame_info::PlayerInput;
-use crate::input_queue::{InputQueue, RetainedHistoryError, RetainedInputRange};
+use crate::input_queue::{
+    InputQueue, PredictionCheckpoint, RetainedHistoryError, RetainedInputRange,
+};
 use crate::network::messages::ConnectionStatus;
 use crate::proof_vec::ProofVec;
 use crate::sessions::config::SaveMode;
@@ -155,6 +157,14 @@ pub(crate) enum TransactionalHistoryError {
         handle: PlayerHandle,
         source: RetainedHistoryError,
     },
+}
+
+/// The sync-layer state a rollback mutates before its replay can fail. See
+/// [`SyncLayer::rollback_checkpoint`].
+pub(crate) struct RollbackCheckpoint<I: Copy + Eq> {
+    current_frame: Frame,
+    last_saved_frame: Frame,
+    queues: SmallVec<[PredictionCheckpoint<I>; 4]>,
 }
 
 /// The synchronization layer manages game state, input queues, and rollback operations.
@@ -807,6 +817,12 @@ impl<T: Config> SyncLayer<T> {
         self.input_queues.truncate(len);
     }
 
+    /// Test-only view of the input queues, for whole-state comparisons.
+    #[cfg(test)]
+    pub(crate) fn input_queues_for_test(&self) -> &[InputQueue<T>] {
+        &self.input_queues
+    }
+
     /// Resets the prediction state for all input queues.
     ///
     /// # Note
@@ -814,6 +830,47 @@ impl<T: Config> SyncLayer<T> {
     pub fn reset_prediction(&mut self) {
         for queue in self.input_queues.iter_mut() {
             queue.reset_prediction();
+        }
+    }
+
+    /// Captures the state a rollback mutates before its replay can fail: the
+    /// frame cursors and every queue's prediction state (#900). Fails, before
+    /// anything is mutated, only if the checkpoint buffer cannot be reserved.
+    pub(crate) fn rollback_checkpoint(
+        &self,
+    ) -> Result<RollbackCheckpoint<T::Input>, FortressError> {
+        let mut queues = SmallVec::new();
+        if queues.try_reserve(self.input_queues.len()).is_err() {
+            report_violation!(
+                ViolationSeverity::Error,
+                ViolationKind::InternalError,
+                "Failed to reserve the rollback checkpoint for {} input queues",
+                self.input_queues.len()
+            );
+            return Err(crate::error::allocation_failed(
+                "SyncLayer::rollback_checkpoint",
+                self.input_queues.len(),
+            ));
+        }
+        queues.extend(
+            self.input_queues
+                .iter()
+                .map(InputQueue::prediction_checkpoint),
+        );
+        Ok(RollbackCheckpoint {
+            current_frame: self.current_frame,
+            last_saved_frame: self.last_saved_frame,
+            queues,
+        })
+    }
+
+    /// Puts back the state [`Self::rollback_checkpoint`] captured, undoing a
+    /// rollback's `load_frame`, `reset_prediction`, and partial replay.
+    pub(crate) fn restore_rollback_checkpoint(&mut self, checkpoint: RollbackCheckpoint<T::Input>) {
+        self.current_frame = checkpoint.current_frame;
+        self.last_saved_frame = checkpoint.last_saved_frame;
+        for (queue, state) in self.input_queues.iter_mut().zip(checkpoint.queues) {
+            queue.restore_prediction_checkpoint(state);
         }
     }
 

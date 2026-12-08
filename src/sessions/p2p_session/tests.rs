@@ -93,6 +93,7 @@ fn incomplete_resimulation_does_not_record_completed_rollback() {
     // truncated/discarded history) rather than relying on the old
     // confirmed-boundary over-discard.
     session.sync_layer.truncate_input_queues_for_test(0);
+    let last_saved_before = session.sync_layer.last_saved_frame();
 
     let mut requests = RequestVec::<TestConfig>::new();
     let result = session.adjust_gamestate(Frame::new(0), Frame::new(4), &mut requests);
@@ -108,6 +109,90 @@ fn incomplete_resimulation_does_not_record_completed_rollback() {
         "loading a checkpoint is insufficient; every resimulated frame must complete"
     );
     assert_eq!(session.metrics.rollback_count, 0);
+    // #900: the failed rollback leaves no partial state behind.
+    assert_eq!(session.sync_layer.current_frame(), Frame::new(4));
+    assert_eq!(session.sync_layer.last_saved_frame(), last_saved_before);
+    assert!(requests.is_empty(), "{requests:?}");
+}
+
+/// #900: a rollback whose replay fails must leave the sync layer exactly as it
+/// found it: the same frame, the same saved-frame cursor, and the same
+/// prediction state. Otherwise the session's frame no longer matches the
+/// application's, and the misprediction that caused the rollback is forgotten.
+#[test]
+fn failed_rollback_restores_frame_and_prediction_state() {
+    let remote = PlayerHandle::new(0);
+    let local = PlayerHandle::new(1);
+    let mut session: P2PSession<TestConfig> = SessionBuilder::new()
+        .with_num_players(2)
+        .expect("num_players")
+        .add_player(PlayerType::Remote(test_addr(8090)), remote)
+        .expect("remote player")
+        .add_player(PlayerType::Local, local)
+        .expect("local player")
+        .with_recording(true)
+        .start_p2p_session(DummySocket)
+        .expect("session");
+
+    // Simulate frames 0..=3 while predicting the remote player, saving each.
+    for f in 0..4i32 {
+        let frame = Frame::new(f);
+        assert_eq!(
+            session
+                .sync_layer
+                .add_local_input(local, PlayerInput::new(frame, 1u8)),
+            frame
+        );
+        assert!(session
+            .sync_layer
+            .synchronized_inputs(&session.local_connect_status)
+            .is_some());
+        if let FortressRequest::SaveGameState { cell, frame } =
+            session.sync_layer.save_current_state()
+        {
+            cell.save(frame, Some(0), Some(0));
+        }
+        session.sync_layer.advance_frame();
+    }
+    // The remote's real input differs from the prediction from frame 2.
+    for (f, value) in [(0, 0u8), (1, 0), (2, 7), (3, 7)] {
+        assert!(session
+            .sync_layer
+            .add_remote_input(remote, PlayerInput::new(Frame::new(f), value)));
+    }
+    assert_eq!(
+        session.sync_layer.check_simulation_consistency(Frame::NULL),
+        Frame::new(2)
+    );
+    // Drop the local queue so the replay cannot assemble inputs.
+    session.sync_layer.truncate_input_queues_for_test(1);
+    let queues_before = format!("{:?}", session.sync_layer.input_queues_for_test());
+    let last_saved_before = session.sync_layer.last_saved_frame();
+    assert_eq!(session.pending_replay_checksum_refresh, None);
+
+    let mut requests = RequestVec::<TestConfig>::new();
+    let result = session.adjust_gamestate(Frame::new(2), Frame::new(1), &mut requests);
+
+    assert!(matches!(
+        result,
+        Err(FortressError::InternalErrorStructured {
+            kind: InternalErrorKind::SynchronizedInputsFailed { frame }
+        }) if frame == Frame::new(2)
+    ));
+    assert_eq!(session.sync_layer.current_frame(), Frame::new(4));
+    assert_eq!(session.sync_layer.last_saved_frame(), last_saved_before);
+    assert_eq!(
+        session.sync_layer.check_simulation_consistency(Frame::NULL),
+        Frame::new(2),
+        "the misprediction that caused the rollback must not be forgotten"
+    );
+    assert_eq!(
+        format!("{:?}", session.sync_layer.input_queues_for_test()),
+        queues_before
+    );
+    assert!(requests.is_empty(), "{requests:?}");
+    // No replay checksum refresh is pending for a rollback that never ran.
+    assert_eq!(session.pending_replay_checksum_refresh, None);
 }
 
 #[test]

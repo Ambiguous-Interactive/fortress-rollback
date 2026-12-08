@@ -961,6 +961,15 @@ impl<T: Config> P2PSession<T> {
             }
         }
 
+        // #900: the load, the prediction reset, and the replay below mutate
+        // the session before the replay can fail. Capture that state first and
+        // put it back on failure, so a failed rollback leaves the session at
+        // the frame it started from, matching the application (which never
+        // receives these requests), with its misprediction still flagged.
+        let checkpoint = self.sync_layer.rollback_checkpoint()?;
+        let replay_refresh_before = self.pending_replay_checksum_refresh;
+        let requests_before = requests.len();
+
         // The frames recorded so far (or later in this call) may carry the
         // speculative checksums of the states this rollback is about to
         // replace; see `pending_replay_checksum_refresh`.
@@ -971,10 +980,53 @@ impl<T: Config> P2PSession<T> {
             self.pending_replay_checksum_refresh = Some(lowest);
         }
 
+        if let Err(error) = self.load_and_replay(load_target, count, min_confirmed, requests) {
+            self.sync_layer.restore_rollback_checkpoint(checkpoint);
+            self.pending_replay_checksum_refresh = replay_refresh_before;
+            requests.truncate(requests_before);
+            return Err(error);
+        }
+        // Record the rollback only after every re-simulated frame was actually
+        // advanced. A mid-loop internal error returns above without recording,
+        // so `resimulated_frames`/`frames_advanced` can never over-count the
+        // frames the application actually stepped.
+        if let Ok(depth) = usize::try_from(count) {
+            self.metrics.record_rollback(depth);
+            if completed_rollback_at_prediction_limit(depth, self.max_prediction) {
+                self.record_sometimes_state(SOMETIMES_ROLLBACK_AT_PREDICTION_LIMIT);
+            }
+        }
+        // after all this, we should have arrived at the same frame where we started
+        let final_frame = self.sync_layer.current_frame();
+        if final_frame != current_frame {
+            // Unreachable by construction: the loop above advances exactly
+            // `count = current_frame - load_target` frames after `load_frame`
+            // pinned `load_target`. Retained as fail-closed defense.
+            report_violation!(
+                ViolationSeverity::Error,
+                ViolationKind::FrameSync,
+                "current frame mismatch after resimulation: expected={}, actual={}",
+                current_frame,
+                final_frame
+            );
+        }
+        Ok(())
+    }
+
+    /// Loads `load_target` and re-simulates `count` frames up to the current
+    /// frame. On failure the caller restores the rollback checkpoint (#900).
+    fn load_and_replay(
+        &mut self,
+        load_target: Frame,
+        count: i32,
+        min_confirmed: Frame,
+        requests: &mut RequestVec<T>,
+    ) -> Result<(), FortressError> {
         // request to load that frame
         debug!(
             "Pushing request to load frame {} (current frame {})",
-            load_target, current_frame
+            load_target,
+            self.sync_layer.current_frame()
         );
         requests.push(self.sync_layer.load_frame(load_target)?);
 
@@ -1038,30 +1090,6 @@ impl<T: Config> P2PSession<T> {
             // advance the frame
             self.sync_layer.advance_frame();
             requests.push(FortressRequest::AdvanceFrame { inputs });
-        }
-        // Record the rollback only after every re-simulated frame was actually
-        // advanced. A mid-loop internal error returns above without recording,
-        // so `resimulated_frames`/`frames_advanced` can never over-count the
-        // frames the application actually stepped.
-        if let Ok(depth) = usize::try_from(count) {
-            self.metrics.record_rollback(depth);
-            if completed_rollback_at_prediction_limit(depth, self.max_prediction) {
-                self.record_sometimes_state(SOMETIMES_ROLLBACK_AT_PREDICTION_LIMIT);
-            }
-        }
-        // after all this, we should have arrived at the same frame where we started
-        let final_frame = self.sync_layer.current_frame();
-        if final_frame != current_frame {
-            // Unreachable by construction: the loop above advances exactly
-            // `count = current_frame - load_target` frames after `load_frame`
-            // pinned `load_target`. Retained as fail-closed defense.
-            report_violation!(
-                ViolationSeverity::Error,
-                ViolationKind::FrameSync,
-                "current frame mismatch after resimulation: expected={}, actual={}",
-                current_frame,
-                final_frame
-            );
         }
         Ok(())
     }

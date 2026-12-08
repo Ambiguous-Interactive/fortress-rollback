@@ -8,6 +8,15 @@
 
 use super::*;
 
+/// The fields of an [`InputQueue`] that `reset_prediction` and a replay's
+/// `input` calls overwrite. See [`InputQueue::prediction_checkpoint`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PredictionCheckpoint<I: Copy + Eq> {
+    prediction: PlayerInput<I>,
+    first_incorrect_frame: Frame,
+    last_requested_frame: Frame,
+}
+
 impl<T: Config> InputQueue<T> {
     /// Sets the frame delay for this input queue.
     ///
@@ -216,6 +225,26 @@ impl<T: Config> InputQueue<T> {
         self.prediction.frame = Frame::NULL;
         self.first_incorrect_frame = Frame::NULL;
         self.last_requested_frame = Frame::NULL;
+    }
+
+    /// Captures the prediction state that a rollback's reset and replay
+    /// overwrite, so a failed replay can put it back (#900).
+    pub(crate) fn prediction_checkpoint(&self) -> PredictionCheckpoint<T::Input> {
+        PredictionCheckpoint {
+            prediction: self.prediction,
+            first_incorrect_frame: self.first_incorrect_frame,
+            last_requested_frame: self.last_requested_frame,
+        }
+    }
+
+    /// Restores the state [`Self::prediction_checkpoint`] captured.
+    pub(crate) fn restore_prediction_checkpoint(
+        &mut self,
+        checkpoint: PredictionCheckpoint<T::Input>,
+    ) {
+        self.prediction = checkpoint.prediction;
+        self.first_incorrect_frame = checkpoint.first_incorrect_frame;
+        self.last_requested_frame = checkpoint.last_requested_frame;
     }
 
     /// Returns a `PlayerInput` only if the input for the requested frame is confirmed.

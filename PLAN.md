@@ -29,8 +29,6 @@ perf items land with their benchmark.
   rows improve; a differential test shows identical results.
 - [ ] #823/#826 P2: name the source of the measured-frame allocations. Exit: size and thread are
   recorded, and the fixture or production fix lands.
-- [ ] #900 P2: a failed rollback leaves no partial state. Exit: the mid-replay failure red test
-  passes.
 - [ ] #901 P3 bundle, including #871 crate size, which needs an operator decision. Exit: each line
   is fixed or closed with a reason.
 
