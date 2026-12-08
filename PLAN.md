@@ -21,8 +21,6 @@ perf items land with their benchmark.
   N=8/16, an R>1 send allocation contract pins the lower count, wire goldens unchanged.
 - [ ] #894 P1: legal asymmetric input delays never fail closed mid-session. Exit: the delay-0 vs
   max-delay red test passes, or the handshake rejects the pair with a typed error.
-- [ ] #813 P1: N=16 lossy coordinated removal. Exit: the lossy N=16 simulation commits the
-  certificate with one confirmed history, or its red result becomes the fix.
 - [ ] #895 P2: replays keep checksums at input delay 2 or more. Exit: a delay-3 recording has
   `Some` checksums for most frames.
 - [ ] #896 P2 speed: one confirmed-frame fold per live advance. Exit: `h16p_mesh` fold and advance

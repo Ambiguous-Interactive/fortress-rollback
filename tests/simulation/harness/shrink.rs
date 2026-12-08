@@ -226,6 +226,7 @@ fn remap_options(options: &RunOptions, removed: usize, steps: u32) -> RunOptions
         // interleaving rather than the original trace.
         pct: options.pct,
         live_graceful_target: options.live_graceful_target,
+        drop_journal_poll_probe: options.drop_journal_poll_probe,
     }
 }
 
@@ -1050,6 +1051,7 @@ mod tests {
             pending_output_probe: None,
             receipt_range_probe: None,
             hostile_gossip: None,
+            drop_journal_poll_probe: None,
             net_stats: crate::common::sim_net::SimNetStats::default(),
             blocked_drops_by_link: BTreeMap::new(),
             fragmentation_drops_by_link: BTreeMap::new(),
@@ -1292,6 +1294,7 @@ mod tests {
             differential: None,
             pct: None,
             live_graceful_target: true,
+            drop_journal_poll_probe: true,
         };
         let (candidate, mapped) = remove_peer(&schedule, &options, 1).expect("can remove peer");
 
@@ -1305,6 +1308,7 @@ mod tests {
         assert_eq!(mapped.receive_message_limit, Some(512));
         assert_eq!(mapped.disconnect_timeout, Some(Duration::from_secs(90)));
         assert!(mapped.live_graceful_target);
+        assert!(mapped.drop_journal_poll_probe);
         assert_eq!(mapped.pending_output_probe_link, Some((2, 0)));
         assert_eq!(mapped.receipt_range_probe_target, Some(1));
         assert_eq!(

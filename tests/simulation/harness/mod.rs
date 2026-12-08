@@ -422,6 +422,13 @@ pub struct RunOptions {
     /// which retires the target at the request step.
     #[serde(default, skip_serializing_if = "is_false")]
     pub live_graceful_target: bool,
+    /// Count the `DropReport` and `DropBackfill` messages each
+    /// `poll_remote_clients` call queues to every remote endpoint, into
+    /// [`RunReport::drop_journal_poll_probe`] (#813). Observational: it reads
+    /// `peer_metrics` around each poll and changes neither the run nor its
+    /// trace.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub drop_journal_poll_probe: bool,
 }
 
 /// Inclusive input-history interval retained by one observer at the receipt
@@ -1208,6 +1215,69 @@ pub struct AckExposureEvidence {
     pub remote_last_acked: Vec<(usize, i32)>,
 }
 
+/// Per-poll drop-control journal traffic (#813): the `DropReport` and
+/// `DropBackfill` messages one `poll_remote_clients` call queued to a single
+/// remote endpoint.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DropJournalPollEvidence {
+    /// Polls that queued at least one journal message to some endpoint.
+    pub polls_with_journal: u64,
+    /// Journal messages queued across every measured poll and endpoint.
+    pub journal_messages: u64,
+    /// The most journal messages a single poll queued to one endpoint.
+    pub max_per_endpoint_poll: u64,
+    /// `(step, local peer, remote peer)` of the first poll that reached
+    /// [`Self::max_per_endpoint_poll`].
+    pub max_at: Option<(u32, usize, usize)>,
+    /// How many `(poll, endpoint)` pairs queued each nonzero count of journal
+    /// messages: key = messages one poll queued to one endpoint.
+    pub per_endpoint_poll_histogram: BTreeMap<u64, u64>,
+}
+
+impl DropJournalPollEvidence {
+    fn record(&mut self, step: u32, local: usize, before: &[u64], after: &[u64]) {
+        let mut any = false;
+        for (remote, (before, after)) in before.iter().zip(after).enumerate() {
+            // A handle retired inside the poll reads as 0 afterwards; that
+            // edge queued nothing this probe can attribute.
+            let queued = after.saturating_sub(*before);
+            if queued == 0 {
+                continue;
+            }
+            any = true;
+            self.journal_messages = self.journal_messages.saturating_add(queued);
+            let bucket = self.per_endpoint_poll_histogram.entry(queued).or_insert(0);
+            *bucket = bucket.saturating_add(1);
+            if queued > self.max_per_endpoint_poll {
+                self.max_per_endpoint_poll = queued;
+                self.max_at = Some((step, local, remote));
+            }
+        }
+        if any {
+            self.polls_with_journal = self.polls_with_journal.saturating_add(1);
+        }
+    }
+}
+
+/// `DropReport` plus `DropBackfill` messages `slot` has sent to each remote
+/// handle so far, indexed by handle; 0 for itself and retired handles.
+fn drop_journal_sent_by_remote<I: SimInput>(slot: &PeerSlot<I>, n_players: usize) -> Vec<u64> {
+    (0..n_players)
+        .map(|remote| {
+            slot.session
+                .peer_metrics(PlayerHandle::new(remote))
+                .map_or(0, |metrics| {
+                    metrics
+                        .messages_sent_by_kind
+                        .get(MessageKind::DropReport)
+                        .saturating_add(
+                            metrics.messages_sent_by_kind.get(MessageKind::DropBackfill),
+                        )
+                })
+        })
+        .collect()
+}
+
 /// Outcome of one simulation run.
 #[derive(Clone, Debug)]
 pub struct RunReport {
@@ -1254,6 +1324,9 @@ pub struct RunReport {
     /// Mutation accounting and receiver diagnostics for a dishonest treatment
     /// or its zero-delta matched control.
     pub hostile_gossip: Option<HostileGossipEvidence>,
+    /// Per-poll drop-control journal traffic, when
+    /// [`RunOptions::drop_journal_poll_probe`] is set.
+    pub drop_journal_poll_probe: Option<DropJournalPollEvidence>,
     /// Network delivery/drop counters.
     pub net_stats: crate::common::sim_net::SimNetStats,
     /// Blocked-drop counts split by directed peer index pair `(from, to)`.
@@ -4044,6 +4117,9 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
         options.ack_exposure_probe_at.map(|_| Vec::new());
     let mut probe_peer_wire_by_link: BTreeMap<(usize, usize), PeerWireTotals> = BTreeMap::new();
     let mut hostile_gossip_probe = None;
+    let mut drop_journal_poll_probe = options
+        .drop_journal_poll_probe
+        .then(DropJournalPollEvidence::default);
     let mut pending_output_probe =
         options
             .pending_output_probe_link
@@ -4608,7 +4684,16 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                             peers[i].sampled_confirmed,
                         )
                     });
+                let journal_before_poll = drop_journal_poll_probe
+                    .as_ref()
+                    .map(|_| drop_journal_sent_by_remote(&peers[i], n));
                 peers[i].session.poll_remote_clients();
+                if let (Some(probe), Some(before)) =
+                    (drop_journal_poll_probe.as_mut(), journal_before_poll)
+                {
+                    let after = drop_journal_sent_by_remote(&peers[i], n);
+                    probe.record(step, i, &before, &after);
+                }
                 #[cfg(feature = "hot-join")]
                 if let Some((confirmed_before_poll, sampled_before_poll)) =
                     hot_join_history_before_poll
@@ -5967,6 +6052,7 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
         pending_output_probe,
         receipt_range_probe,
         hostile_gossip,
+        drop_journal_poll_probe,
         net_stats: net.stats(),
         blocked_drops_by_link,
         fragmentation_drops_by_link,

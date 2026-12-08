@@ -2812,7 +2812,8 @@ fn full_ring_receipt_stagger_fails_closed_at_retained_boundary() {
 /// relay budget is `128 / participants`, eight journal entries per poll at
 /// N=16, while every other lossy removal row runs at N<=5. Background noise
 /// is only materialized into link policies by the schedule generator, so the
-/// row takes the generator's lossy links and its own events.
+/// row takes the generator's lossy links and its own events. A redundant
+/// spectator watches two survivors, so the oracle also checks its display.
 fn n16_lossy_partitioned_removal_schedule(noise: BackgroundNoise, seed: u64) -> Schedule {
     const N: usize = 16;
     const CUT_AT: u32 = 500;
@@ -2822,6 +2823,10 @@ fn n16_lossy_partitioned_removal_schedule(noise: BackgroundNoise, seed: u64) -> 
     config.steps = 1300;
     config.noise = noise;
     config.disconnect_behavior = DropPolicy::ContinueWithout;
+    // A redundant spectator on peer 0, which still hears the target, and on
+    // peer 2, which is cut from it: the oracle checks what it displays
+    // against the survivors' confirmed history.
+    config.spectator_hosts = vec![0, 2];
     let mut events: Vec<_> = (1..=8)
         .map(|to| {
             (
@@ -2868,7 +2873,13 @@ fn n16_lossy_partitioned_removal_commits_on_every_survivor() {
     .enumerate()
     {
         let schedule = n16_lossy_partitioned_removal_schedule(noise, seed);
-        let report = run(&schedule, &RunOptions::default());
+        let report = run(
+            &schedule,
+            &RunOptions {
+                drop_journal_poll_probe: true,
+                ..RunOptions::default()
+            },
+        );
         let row = format!("{noise:?} seed {seed:#x}");
 
         assert!(
@@ -2890,6 +2901,20 @@ fn n16_lossy_partitioned_removal_commits_on_every_survivor() {
         );
         report.expect_pass(&schedule);
         assert_eq!(report.recovered_within_b, Some(true), "{row}");
+        assert_eq!(
+            report.spectator_final_hosts,
+            Some(2),
+            "{row}: the spectator must keep both surviving hosts"
+        );
+        assert!(
+            report
+                .spectator_max_frame
+                .is_some_and(|frame| frame > report.final_confirmed[TARGET]),
+            "{row}: the spectator must display frames past the removed target: \
+             max {:?}, target confirmed {}",
+            report.spectator_max_frame,
+            report.final_confirmed[TARGET]
+        );
         let final_snapshot = report.trace_tail.last().expect("non-empty trace");
         for survivor in 0..TARGET {
             assert!(
@@ -2908,7 +2933,10 @@ fn n16_lossy_partitioned_removal_commits_on_every_survivor() {
                 report.final_confirmed
             );
         }
+        assert_n16_drop_journal_stays_bounded(&row, &report);
         if index == 0 {
+            // The rerun leaves the probe off, so this also proves the probe
+            // is observational.
             let again = run(&schedule, &RunOptions::default());
             assert_eq!(
                 report.trace_hash, again.trace_hash,
@@ -2916,4 +2944,45 @@ fn n16_lossy_partitioned_removal_commits_on_every_survivor() {
             );
         }
     }
+}
+
+/// The per-poll drop-control journal bound (#543), end to end at N=16 under
+/// loss (#813).
+///
+/// A steady poll re-broadcasts at most three local artifacts (the stage's
+/// Inventory, Ready, or Committed reports) plus one relay slice of
+/// `128 / 15 = 8` learned entries to each endpoint: 11 messages. A poll can
+/// add one-off traffic on top: the first relay of each newly learned entry, and
+/// the donor's backfill chunks. So most `(poll, endpoint)` pairs, not every
+/// one, fit the allowance. The literal 11 is deliberately independent of the
+/// production constant, as in the unit census
+/// `n16_removal_bounds_relayed_drop_control_journal_per_poll`.
+///
+/// Measured on both rows: 62-64% of pairs fit, with a median of 11 and a
+/// maximum of 16-17. Re-broadcasting the whole journal instead
+/// (`COORDINATED_DROP_RELAY_BUDGET = usize::MAX`) still commits the removal,
+/// but only 12% of pairs fit, with a median of 32 and a maximum of 35-36, so
+/// this assertion is what catches it.
+fn assert_n16_drop_journal_stays_bounded(row: &str, report: &RunReport) {
+    const STEADY_ALLOWANCE: u64 = 3 + 8;
+    let probe = report
+        .drop_journal_poll_probe
+        .as_ref()
+        .expect("the row enables the drop-journal poll probe");
+    let pairs: u64 = probe.per_endpoint_poll_histogram.values().sum();
+    let within: u64 = probe
+        .per_endpoint_poll_histogram
+        .range(..=STEADY_ALLOWANCE)
+        .map(|(_, count)| count)
+        .sum();
+    assert!(
+        pairs > 1000,
+        "{row}: the removal must exercise the drop-control journal: {probe:?}"
+    );
+    assert!(
+        within.saturating_mul(2) >= pairs,
+        "{row}: only {within} of {pairs} (poll, endpoint) pairs queued at most \
+         {STEADY_ALLOWANCE} journal messages; the bounded relay slice keeps most \
+         polls within it: {probe:?}"
+    );
 }
