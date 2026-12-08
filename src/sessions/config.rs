@@ -1283,7 +1283,9 @@ pub struct InputQueueConfig {
     /// This determines:
     /// - How many frames of input history are stored
     /// - The maximum allowed frame delay (`queue_length - 1`)
-    /// - Memory usage per player
+    /// - Memory usage per player. P2P sessions store `2 * queue_length` inputs
+    ///   per player, so a peer at any delay this length allows fits (#894).
+    ///   Every peer in a session should use the same `queue_length`.
     ///
     /// At 60 FPS:
     /// - 32 frames = ~0.5 seconds

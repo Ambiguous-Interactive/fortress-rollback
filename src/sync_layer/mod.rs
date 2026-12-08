@@ -406,16 +406,16 @@ impl<T: Config> SyncLayer<T> {
     ///
     /// The handshake carries neither peer's delay, so a remote peer may run
     /// at any delay its own builder accepts. A's ring for B must hold every
-    /// frame from the oldest one A may not reclaim to B's newest input. That
-    /// span is at most `(max_prediction_A + d_A) + (max(max_prediction_B, 1)
-    /// + d_B)`: A may be held at its own prediction cap with its current
-    /// frame's input already sent, and B predicts past what it confirmed of
-    /// A's input (one frame in lockstep) before adding its delay. Each
-    /// builder enforces `max_prediction + delay <= queue_length - 1`, so the
+    /// frame from the oldest one A may not reclaim to B's newest input. With
+    /// `P` for `max_prediction` and `d` for a delay, that span is at most
+    /// `P_A + d_A + max(P_B, 1) + d_B`: A may be held at its own prediction
+    /// cap with its current frame's input already sent, and B predicts past
+    /// what it confirmed of A's input (one frame in lockstep) before adding
+    /// its delay. Each builder enforces `P + d <= queue_length - 1`, so the
     /// span is at most `2 * queue_length - 1` when both peers share an
     /// `InputQueueConfig`. Peers with different `queue_length` values are not
-    /// covered. A ring of `queue_length + max_prediction` overflows once both
-    /// peers use a delay.
+    /// covered (#912). A ring of `queue_length + max_prediction` overflows
+    /// once both peers use a delay.
     pub(crate) fn try_for_p2p(
         num_players: usize,
         max_prediction: usize,
