@@ -1401,7 +1401,10 @@ impl InputQueueConfig {
 ///   - You want minimal rollback distance
 ///   - You have sufficient memory for frame history
 ///
-/// - **`SaveMode::Sparse`**: Only saves the minimum confirmed frame. Best when:
+/// - **`SaveMode::Sparse`**: Only saves the minimum confirmed frame as a rollback
+///   anchor. With [`DesyncDetection::On`](crate::DesyncDetection::On), it also
+///   requests a checksum-only save at each scheduled checksum frame, which
+///   rollback never loads, so that peers compare the same frames. Best when:
 ///   - State serialization is expensive (complex game state)
 ///   - You want to minimize save overhead
 ///   - You can tolerate potentially longer rollbacks
@@ -1445,6 +1448,12 @@ pub enum SaveMode {
     /// In this mode, only the frame for which all inputs from all players are confirmed
     /// correct will be saved. This dramatically reduces the number of save operations
     /// but may result in longer rollbacks when predictions are incorrect.
+    ///
+    /// With [`DesyncDetection::On`](crate::DesyncDetection::On), the session also
+    /// requests a save at each scheduled checksum frame, every `interval` frames,
+    /// on every pass through it. Peers need these checksums so they can compare the
+    /// same frames. Rollback never loads these saves; handle them like any other
+    /// `SaveGameState` request, with a checksum.
     ///
     /// Use this mode when:
     /// - Saving your game state is expensive (large or complex state)

@@ -1523,9 +1523,14 @@ let session = SessionBuilder::<GameConfig>::new()
 
 With sparse saving:
 
-- Only saves at confirmed frames
+- Rollback anchors are saved only at confirmed frames
 - Fewer save requests
 - Potentially longer rollbacks
+
+With `DesyncDetection::On { interval }`, sparse saving also requests a save at each scheduled checksum
+frame (every `interval` frames) on every pass through it. Peers need those checksums so they can
+compare the same frames. Rollback never loads these saves. Handle them like any other
+`SaveGameState` request and include a checksum.
 
 ### Custom Sockets
 

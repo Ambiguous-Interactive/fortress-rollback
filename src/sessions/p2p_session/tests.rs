@@ -18109,12 +18109,14 @@ fn checksum_harvest_skips_speculative_cell_above_last_confirmed_frame() {
 /// Crucially the wrapped cell CARRIES a checksum, so a guard-less lookup would
 /// genuinely harvest a wrong value (not a no-op default cell).
 ///
-/// Non-vacuity (verified by probe): replacing the `saved_state_by_frame`
-/// exact-match guard with a raw `Some(cell)` (i.e. dropping the
-/// `cell_frame == frame` check in `src/sync_layer/mod.rs` ~1305) turns this RED
-/// — the harvest would then read the stale wrapped cell at slot 1 and store its
-/// checksum (`0x5A5A_000A`) at frame 1. With the real exact-match guard, no
-/// entry is stored.
+/// Since #892, Sparse + desync reads checksums from `sparse_checksum_cells`,
+/// so the same stale frame-10 cell is also planted in that ring's slot 1, and
+/// the exact-match filter there (`cell.frame() == frame_to_send`) is what
+/// rejects it. Dropping that filter turns this RED: the harvest would read
+/// the wrapped cell and store `0x5A5A_000A` at frame 1. A lost cell no longer
+/// freezes the cursor, though. It resumes at the oldest frame the ring still
+/// holds, because waiting on a lost cell stalled detection for the rest of
+/// the session (#892).
 #[test]
 fn checksum_harvest_sparse_exact_match_miss_skips_no_stale_read() {
     const MAX_PREDICTION: usize = 8; // ring size = MAX_PREDICTION + 1 = 9
@@ -18148,6 +18150,13 @@ fn checksum_harvest_sparse_exact_match_miss_skips_no_stale_read() {
         assert_eq!(frame, Frame::new(10));
         cell.save(frame, Some(0u8), Some(0x5A5A_000A));
     }
+    let checksum_cell = session
+        .sparse_checksum_cells
+        .as_ref()
+        .expect("Sparse + desync allocates the checksum ring")
+        .get_cell(Frame::new(10))
+        .expect("checksum ring cell");
+    checksum_cell.save(Frame::new(10), Some(0u8), Some(0x5A5A_000A));
     session.sync_layer.advance_frame(); // current_frame = 11
 
     // Confirm through frame 10 (== last_saved_frame; sparse clamps to it).
@@ -18181,14 +18190,16 @@ fn checksum_harvest_sparse_exact_match_miss_skips_no_stale_read() {
 
     // Exact-match miss => harvest skipped: no history entry at frame 1. (The
     // production `report_violation!` Warning on the `None` branch is expected
-    // here and is NOT a panic.) The cursor stays put so frame 1 is retried.
+    // here and is NOT a panic.) Frame 1's cell is gone for good, so the cursor
+    // resumes at the oldest frame a 9-cell ring still holds: 11 - 8 = 3.
     assert!(
-        !session.local_checksum_history.contains_key(&frame_to_send),
+        session.local_checksum_history.is_empty(),
         "an exact-match miss must skip the harvest, never read a stale ring cell"
     );
-    assert!(
-        session.last_sent_checksum_frame.is_null(),
-        "send cursor must not advance on an exact-match miss"
+    assert_eq!(
+        session.last_sent_checksum_frame,
+        Frame::new(2),
+        "a lost cell must not freeze the send cursor (#892)"
     );
 }
 
@@ -18311,6 +18322,168 @@ fn missing_local_checksum_still_prunes_history_by_scheduled_frame() {
             .collect::<Vec<_>>(),
         vec![Frame::new(3), Frame::new(4)],
         "the basis-token map must keep the same insertion-high-water window"
+    );
+}
+
+/// #892: the resume frame for a stalled checksum cursor is the next scheduled
+/// frame that is after the missed one and still inside the ring, and the
+/// arithmetic saturates at extreme configurations.
+#[test]
+fn checksum_skip_resume_frame_lands_on_the_grid_inside_the_ring() {
+    struct Case {
+        missed: i32,
+        current: i32,
+        max_prediction: usize,
+        interval: i32,
+        expected: i32,
+        why: &'static str,
+    }
+    let cases = [
+        Case {
+            missed: 1,
+            current: 21,
+            max_prediction: 8,
+            interval: 1,
+            expected: 13,
+            why: "oldest retained frame",
+        },
+        Case {
+            missed: 5,
+            current: 21,
+            max_prediction: 8,
+            interval: 10,
+            expected: 20,
+            why: "rounded up onto the grid",
+        },
+        Case {
+            missed: 40,
+            current: 21,
+            max_prediction: 8,
+            interval: 10,
+            expected: 50,
+            why: "never at or before the missed frame",
+        },
+        Case {
+            missed: 1,
+            current: 3,
+            max_prediction: 8,
+            interval: 1,
+            expected: 2,
+            why: "early session: next frame",
+        },
+        Case {
+            missed: -1,
+            current: 5,
+            max_prediction: 8,
+            interval: 1,
+            expected: 1,
+            why: "NULL cursor starts at the first slot",
+        },
+        Case {
+            missed: 0,
+            current: 0,
+            max_prediction: 0,
+            interval: 0,
+            expected: 1,
+            why: "zero interval clamps to 1",
+        },
+        Case {
+            missed: i32::MAX - 1,
+            current: i32::MAX,
+            max_prediction: usize::MAX,
+            interval: i32::MAX,
+            expected: i32::MAX,
+            why: "saturates",
+        },
+    ];
+    for case in cases {
+        assert_eq!(
+            checksum_skip_resume_frame(
+                Frame::new(case.missed),
+                Frame::new(case.current),
+                case.max_prediction,
+                case.interval,
+            ),
+            Frame::new(case.expected),
+            "{}",
+            case.why
+        );
+    }
+}
+
+#[test]
+fn checksum_schedule_frames_are_positive_multiples_of_the_interval() {
+    for (frame, interval, expected) in [
+        (0, 1, false),
+        (1, 1, true),
+        (10, 10, true),
+        (15, 10, false),
+        (20, 10, true),
+        (5, 0, false),
+        (-10, 10, false),
+        (i32::MAX, i32::MAX, true),
+    ] {
+        assert_eq!(
+            is_checksum_schedule_frame(Frame::new(frame), interval),
+            expected,
+            "frame {frame}, interval {interval}"
+        );
+    }
+}
+
+/// #892: a cursor whose scheduled frame was overwritten in the saved-state
+/// ring resumes inside the ring. Before the fix it waited on the lost cell for
+/// the rest of the session and never sent another checksum.
+#[test]
+fn checksum_cursor_resumes_after_its_cell_is_overwritten() {
+    let mut session = create_three_player_desync_session();
+    let max_prediction = i32::try_from(session.max_prediction).unwrap_or(i32::MAX);
+    let last = max_prediction.saturating_mul(3);
+    for f in 0..=last {
+        let request = session.sync_layer.save_current_state();
+        if let FortressRequest::SaveGameState { cell, frame } = request {
+            assert_eq!(frame, Frame::new(f));
+            cell.save(
+                frame,
+                Some(0u8),
+                Some(0x4D_u128 + u128::from(frame.as_i32().unsigned_abs())),
+            );
+        }
+        session.sync_layer.advance_frame();
+    }
+    session
+        .sync_layer
+        .set_last_confirmed_frame(Frame::new(last), session.save_mode);
+    assert!(
+        session
+            .sync_layer
+            .saved_state_by_frame(Frame::new(1))
+            .is_none(),
+        "precondition: frame 1, the first scheduled frame, was overwritten"
+    );
+
+    session.check_checksum_send_interval();
+    let resume = session
+        .sync_layer
+        .current_frame()
+        .as_i32()
+        .saturating_sub(max_prediction);
+    assert_eq!(
+        session.last_sent_checksum_frame,
+        Frame::new(resume - 1),
+        "the cursor must jump to just before the oldest frame the ring still holds"
+    );
+    assert!(session.local_checksum_history.is_empty());
+
+    session.check_checksum_send_interval();
+    assert_eq!(session.last_sent_checksum_frame, Frame::new(resume));
+    assert_eq!(
+        session
+            .local_checksum_history
+            .get(&Frame::new(resume))
+            .copied(),
+        Some(0x4D_u128 + u128::from(resume.unsigned_abs())),
+        "the resumed frame's checksum must be sent and recorded"
     );
 }
 
