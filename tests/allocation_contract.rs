@@ -995,6 +995,7 @@ fn warmed_hot_paths_obey_allocation_contracts() {
     // endpoint builds no connect-status snapshot for its input events (#899),
     // so the cost no longer grows with the player count. Baselines: 8/1408 at
     // N=2 before the staging change, then 5/1024 at N=2 before #899.
+    let mut receive_by_players = Vec::new();
     for players in [2, 4, 16] {
         black_box(warmed_networked_p2p_receive_stats(players));
         let (first, clock_reads) = warmed_networked_p2p_receive_stats(players);
@@ -1018,6 +1019,16 @@ fn warmed_hot_paths_obey_allocation_contracts() {
             first,
             4,
             992,
+        );
+        receive_by_players.push((players, first.allocations, first.bytes_allocated));
+    }
+    // #899: no per-player snapshot, so the cost is the same at every N.
+    let n2 = receive_by_players[0];
+    for &(players, allocations, bytes) in &receive_by_players {
+        assert_eq!(
+            (allocations, bytes),
+            (n2.1, n2.2),
+            "the {players}-player receive must cost the same as 2 players"
         );
     }
 
