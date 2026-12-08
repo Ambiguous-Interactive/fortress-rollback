@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796737101625,
+  "lastUpdate": 1796738049371,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "0f1a19ed2e438713e55bb53a5b554204534a4f48",
-          "message": "test(protocol): pin every handshake compatibility floor (#818) (#820)\n\n## Description\n\nCloses #818 with its option 2: keep `min_compat_version` on\n`SyncRequest`/`SyncReply` and make its\ncurrent policy explicit and testable. Production already sends\n`PROTOCOL_VERSION` on every outbound\nhandshake, but only `HandshakeConfig::new` was asserted. This change\npins the request/reply builders,\nthe inbound decoders, the wire codec round trip, and the live\n`UdpProtocol` send/reply queues. The\nmismatch tests encode and decode a real wire `Message` with a lower or\nhigher floor and require\n`IncompatibleSessionReason::ProtocolVersion` rather than silent\ncoercion. Documentation now states\nthat the locally advertised floor is always the active protocol version,\nthat exact match is the\nonly policy, and that range negotiation is not implemented.\n\nNo wire bytes, released goldens, or public APIs change. A field removal\nneeds the v4 protocol bump\n(the released v1/v2 fixtures construct the struct), so option 1 is\nintentionally deferred.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main` -> no mapped impact)\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\nNon-vacuity witnesses: targeted mutations were applied to\n`HandshakeConfig` and reverted:\n(1) `new` floor -> `PROTOCOL_VERSION - 1` fails 4 tests; (2) `request`\nfloor -> `- 1` fails the\nrequest-facing tests; (3) `from_request` clamps to `PROTOCOL_VERSION`\nfails the preservation\nassertion directly; (4) `from_reply` clamps fails the preservation\nassertion directly. Restored\ntree: 175/175 protocol tests pass.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (test-only Rust changes;\nno production code change)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(not applicable: test/doc-only)\n- [ ] I have updated relevant examples in the `examples/` directory (not\napplicable)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `every_local_handshake_surface_pins_the_compatibility_floor` — `new`\n-> request/reply floors, a\nforeign (`PROTOCOL_VERSION + 1`) floor preserved by both decoders, and a\n  `codec::encode`/`decode_message` round trip.\n- `live_protocol_queues_handshake_messages_with_the_exact_floor` — real\n`UdpProtocol`\n  `synchronize()` and `on_sync_request` queue paths.\n- `sync_request_with_a_different_floor_fails_as_protocol_version` and\n`sync_reply_with_a_different_floor_fails_as_protocol_version` —\nencode/decode a wire message with\n  a lower and higher floor, dispatch it, and require `ProtocolVersion`.\n- `handshake_floor_is_the_current_protocol_version` reuses the new\nconfig helper.\n- Removed the `trace-validation` floor test during review: the required\ntrace lane does not execute\n  handshake trace tests; follow-up #822 tracks adding that lane.\n\n**Manual testing performed:**\n\n- `cargo fmt --all -- --check` -> clean\n- `cargo tf` -> 3,038 passed / 515 skipped in 8.36 s\n- `cargo tfull` -> 3,852 passed / 78 skipped in 68.65 s (pre-review\nhead; re-run on the review-fix\n  head is green in CI)\n- `cargo test --doc` -> 160 passed / 52 ignored\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` -> pass\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` -> all\nchecks passed\n- `cargo check --target wasm32-unknown-unknown --no-default-features\n--features hot-join` -> pass\n- s390x QEMU: `wire_golden_v3` and the new handshake-floor test -> 1\npassed each\n- `bash scripts/ci/check-doc-claims.sh`,\n`check-protocol-version-claims.py`, `check-links.py`,\n`check-wiki-sync.py`, `protocol_baseline.py`,\n`check-wire-golden-immutable.py --local`,\n  `typos`, `markdownlint` -> all pass\n\n**Review rounds:** 1 (fresh-context subagent). No Critical/Major\nfindings; three Minor findings\nwere resolved: foreign-floor preservation is now direct, the mismatch\ntests are end-to-end wire\ntests, and the documentation qualifies \"advertised by this endpoint\".\nThe trace-lane gap is filed\nas #822. Follow-up #821 records a model-impact path over-trigger found\nwhile producing this change.\n\n## Risks and Rollback\n\n- **Risk:** the floor remains a duplicated field; a future edit could\nstill split the local\ncomparison value from the serialized value. The new tests pin both, and\nthe doc records the\n  policy. A v4 bump intentionally updates the pins.\n- **Rollback:** `git revert <merge-sha>`; no runtime behavior to roll\nback.\n\n## Size\n\n- 3 files, +204/-16 (net 188). No released golden or public API changes.\n\n## Related Issues\n\nCloses #818\n\nRelates to #671, #686, #817. Follow-ups: #821, #822.",
-          "timestamp": "2026-12-05T07:03:04Z",
-          "tree_id": "7e9a470aad540dcb7a7b3b839cc4aa8c1003129a",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/0f1a19ed2e438713e55bb53a5b554204534a4f48"
-        },
-        "date": 1796454904542,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39754,
-            "range": "± 210",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 24062,
-            "range": "± 420",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1090,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1243,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2780,
-            "range": "± 194",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2984,
             "range": "± 320",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "08b741601df129e672f63a7737f7217cea073b80",
+          "message": "fix(sessions): restore SyncTest state when a rollback's replay fails (#918) (#922)\n\n## Description\n\n**The SyncTest half of #918: a rollback whose re-simulation fails now\nleaves `SyncTestSession` at the frame it started from.** This is the\nSyncTest twin of #900, which fixed `P2PSession` in #919.\n\n**The defect.** `SyncTestSession::adjust_gamestate` calls `load_frame`\nand `reset_prediction` before a replay that can return\n`SynchronizedInputsFailed`. On that error, the session was left at the\nrollback target, or partly rewound for a failure past the first step.\nMeanwhile the application, which never receives the requests, stayed at\nthe start frame.\n\n**Red-first:** `failed_rollback_replay_restores_frame_cursors` truncates\nan input queue so the replay cannot assemble inputs, then advances. On\n`main` it fails:\n\n```text\nassertion `left == right` failed: a failed replay must leave the session at the frame it started from\n  left: Frame(4)\n right: Frame(6)\n```\n\n**The fix:**\n- `adjust_gamestate` captures the #900 rollback checkpoint first: the\nframe cursors and every queue's prediction state. If the replay fails,\nit restores the checkpoint and drops this call's requests. The old body\nis now `load_and_replay`.\n- SyncTest rolls back on every advance past `check_distance`, so it\nkeeps one checkpoint per session and refills it in place with the new\n`SyncLayer::rollback_checkpoint_into`, which reuses the buffer. A fresh\ncheckpoint per frame would spill past its inline four above four\nplayers. `rollback_checkpoint()` is now built on `_into`.\n- `restore_rollback_checkpoint` now borrows the checkpoint, so the P2P\ncall site changes by one `&`.\n\n**Why a capacity test, not a pointer test:**\n- `rollback_checkpoint_into_reuses_its_buffer` fills a checkpoint from a\n32-queue layer, then refills it from a 16-queue layer, and asserts the\ncapacity is unchanged.\n- I first compared buffer pointers. A drop-and-reallocate mutation\npassed that test vacuously, because the allocator handed back the freed\nblock. The capacity version fails under the same mutation.\n- `tests/allocation_contract.rs` runs SyncTest with `check_distance(0)`,\nso it never takes this path.\n\n**Scope:**\n- Dropping a *successful* SyncTest rollback's requests, as the later\n`MissingLocalInput` return does, is harmless. `save_current_state` and\n`load_frame` never modify cell contents, and the cursors end where they\nstarted; the review confirmed this.\n- The `drive_frame` half of #918 edits `p2p_session.rs`, so it waits on\nthe #821 gate decision.\n- A pre-existing, internal-only tail path (a failing\n`synchronized_inputs` after inputs are pushed) is recorded on #918.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change which fixes an issue)\n\n## Verification Impact\n\n- [x] `none`: `model-impact.py affected --base origin/main` reports no\nmapped verification impact. `sync_test_session.rs` and `src/sync_layer/`\nare unmapped, and the `lifecycle.rs` edit (one `&`) is outside every\nmapped symbol.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no\n`unwrap`/`expect`/`panic!` in production code)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have updated `CHANGELOG.md` (Unreleased, Fixed)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] My changes generate no new compiler warnings\n- [x] I have updated the documentation accordingly (the `# Errors`\nsection of `SyncTestSession::advance_frame`)\n\n## Testing\n\n**Manual testing performed:**\n- On e909fdb7 (from 4a8c478a):\n- `cargo nextest run --workspace`: 3890 passed with `tokio,json`, and\n3891 with `hot-join,tokio,json,sync-send,paranoid`.\n- `cargo clippy --workspace --all-targets -- -D warnings` with the\nmerge-queue feature set: clean.\n- `cargo test --doc`: 168 passed. `RUSTDOCFLAGS=\"-D warnings\" cargo doc\n--document-private-items`: clean.\n  - The full `agent-preflight.py --full --auto-fix` passed.\n- Round 1 (b7440b3a) changes only docs and the CHANGELOG. I re-ran\nrustdoc `-D warnings`, `cargo fmt --check`, the changelog budget check\n(max entry 270 characters), the 5 rollback-checkpoint tests (#900's P2P\ntests included), and the full `agent-preflight.py --full --auto-fix`,\nwhich passed again.\n- After rebasing onto 6505c2b1 (#921 touched only `tests/simulation` and\nPLAN.md): `cargo check --tests`, the 5 rollback-checkpoint tests, and\nthe gate (no mapped impact) all pass.\n\n**Fresh-context review** (a subagent, asked what the SyncTest replay\nmutates beyond the checkpoint, about stale-checkpoint reuse, the red\ntest's validity, and performance): no blocker.\n- It traced every field the replay touches against what the checkpoint\ncaptures.\n- It confirmed that a failed capture returns before any restore, and\nthat the red test fails on both the frame and the queue assertions\nwithout the fix.\n\nAddressed in b7440b3a:\n- The CHANGELOG wording.\n- The `rollback_checkpoint_into` failure doc.\n- The `# Errors` section.\n- A test-doc note on part-way failures.\n\nNot taken:\n- Checking `MissingLocalInput` before the rollback: it changes error\nprecedence for no correctness gain.\n- A `debug_assert` in restore: `zip` over queues is the established #900\nbehavior, and the test fixtures deliberately truncate.\n\n## Related Issues\n\nPart of #918 (the SyncTest half; the `drive_frame` half waits on #821).\nPart of #903. Follows #900 / #919.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-08T13:42:02Z",
+          "tree_id": "8e550bb4fbd7d9371db0db647ef6dfebf6959e4d",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/08b741601df129e672f63a7737f7217cea073b80"
+        },
+        "date": 1796738047810,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 41985,
+            "range": "± 1343",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 28462,
+            "range": "± 269",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 845,
+            "range": "± 80",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 978,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 7636,
+            "range": "± 125",
             "unit": "ns/iter"
           }
         ]
