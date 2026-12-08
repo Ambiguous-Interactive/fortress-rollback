@@ -296,18 +296,31 @@ impl<T: Config> InputQueue<T> {
         player_index: usize,
         queue_length: usize,
     ) -> Result<Self, FortressError> {
+        Self::try_with_ring_capacity(player_index, queue_length, queue_length)
+    }
+
+    /// Creates a queue whose delay limit comes from `configured_length` but
+    /// whose ring holds `ring_capacity` frames (#894; see
+    /// `SyncLayer::try_for_p2p`). `ring_capacity` below `configured_length`
+    /// is raised to it.
+    pub(crate) fn try_with_ring_capacity(
+        player_index: usize,
+        configured_length: usize,
+        ring_capacity: usize,
+    ) -> Result<Self, FortressError> {
         // Return the structured error WITHOUT logging: this fallible constructor
         // is wrapped by the infallible `with_queue_length`, which reports the
         // violation. Logging here too would emit duplicate telemetry for the
         // same invalid input. (Matches `SavedStates::try_new`,
         // `TimeSync::try_with_config`, and `SyncLayer::try_with_queue_length`,
         // which all stay silent and let their wrapper report.)
-        if queue_length < 2 {
+        if configured_length < 2 {
             return Err(InvalidRequestKind::QueueLengthTooSmall {
-                length: queue_length,
+                length: configured_length,
             }
             .into());
         }
+        let queue_length = ring_capacity.max(configured_length);
 
         let mut inputs = crate::error::try_with_capacity(queue_length, "input_queue.inputs")?;
         for _ in 0..queue_length {
@@ -327,7 +340,7 @@ impl<T: Config> InputQueue<T> {
             inputs,
             player_index,
             queue_length,
-            configured_length: queue_length,
+            configured_length,
             within_one_slot_of_capacity_seen: false,
             last_confirmed_input: None,
             reclaimed_floor_input: None,
@@ -346,16 +359,11 @@ impl<T: Config> InputQueue<T> {
         self.within_one_slot_of_capacity_seen
     }
 
-    /// Records the configured queue length of a ring built larger than it
-    /// (#894), so the occupancy observation keeps the configured boundary.
-    pub(crate) fn set_configured_length(&mut self, configured_length: usize) {
-        self.configured_length = configured_length.min(self.queue_length);
-    }
-
-    /// Returns the maximum allowed frame delay for this queue.
-    /// This is always `queue_length - 1`.
+    /// Returns the maximum allowed frame delay for this queue: the configured
+    /// queue length minus one. A P2P ring holds more frames than that (#894),
+    /// but the delay limit stays at the configured length.
     pub fn max_frame_delay(&self) -> usize {
-        self.queue_length.saturating_sub(1)
+        self.configured_length.saturating_sub(1)
     }
 
     /// Returns the first frame in the queue that is known to be an incorrect prediction.

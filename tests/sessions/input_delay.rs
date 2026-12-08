@@ -750,19 +750,30 @@ fn input_delay_recommendation_event_display() {
 /// 8 + `d_B`. A's ring for B must hold those beside the frames it still keeps
 /// below its own frame: up to `2 * 8 + d_A + d_B - 1` frames, so a ring of
 /// `queue_length + max_prediction` is not enough once A has a delay too.
+/// Lockstep (`max_prediction` 0, both delays 31) is the tightest legal span:
+/// B still runs one frame past its confirmed frame.
 /// Every delay pair the builders accept must interoperate: A must not fail
 /// closed, and both peers must carry on once A resumes.
 #[test]
 fn asymmetric_legal_input_delays_survive_a_stalled_peer() -> Result<(), FortressError> {
-    for (a_delay, b_delay) in [(0, 23), (13, 23), (23, 23), (23, 0)] {
-        stalled_peer_case(a_delay, b_delay)?;
+    for (max_prediction, a_delay, b_delay) in [
+        (8, 0, 23),
+        (8, 13, 23),
+        (8, 23, 23),
+        (8, 23, 0),
+        (0, 31, 31),
+    ] {
+        stalled_peer_case(max_prediction, a_delay, b_delay)?;
     }
     Ok(())
 }
 
-fn stalled_peer_case(a_delay: usize, b_delay: usize) -> Result<(), FortressError> {
-    const QUEUE_MAX_PREDICTION: usize = 8;
-    let case = format!("A delay {a_delay}, B delay {b_delay}");
+fn stalled_peer_case(
+    max_prediction: usize,
+    a_delay: usize,
+    b_delay: usize,
+) -> Result<(), FortressError> {
+    let case = format!("max_prediction {max_prediction}, A delay {a_delay}, B delay {b_delay}");
     let clock = TestClock::new();
     let (s1, s2, a1, a2) = create_channel_pair();
     let observer = Arc::new(CollectingObserver::new());
@@ -771,7 +782,7 @@ fn stalled_peer_case(a_delay: usize, b_delay: usize) -> Result<(), FortressError
         .with_protocol_config(protocol_config(&clock))
         .with_violation_observer(observer.clone())
         .with_input_queue_config(InputQueueConfig::minimal())
-        .with_max_prediction_window(QUEUE_MAX_PREDICTION)
+        .with_max_prediction_window(max_prediction)
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
         .add_player(PlayerType::Remote(a2), PlayerHandle::new(1))?
         .with_input_delay(a_delay)?
@@ -780,7 +791,7 @@ fn stalled_peer_case(a_delay: usize, b_delay: usize) -> Result<(), FortressError
         .with_protocol_config(protocol_config(&clock))
         .with_violation_observer(observer.clone())
         .with_input_queue_config(InputQueueConfig::minimal())
-        .with_max_prediction_window(QUEUE_MAX_PREDICTION)
+        .with_max_prediction_window(max_prediction)
         .add_player(PlayerType::Remote(a1), PlayerHandle::new(0))?
         .add_player(PlayerType::Local, PlayerHandle::new(1))?
         .with_input_delay(b_delay)?
@@ -823,8 +834,8 @@ fn stalled_peer_case(a_delay: usize, b_delay: usize) -> Result<(), FortressError
     let b_lead = sess_b.current_frame().as_i32() - sess_b.confirmed_frame().as_i32();
     assert_eq!(
         usize::try_from(b_lead).unwrap(),
-        QUEUE_MAX_PREDICTION,
-        "{case}: B must run to its prediction cap while A stalls"
+        max_prediction.max(1),
+        "{case}: B must run to its prediction cap (one frame in lockstep) while A stalls"
     );
     assert_eq!(
         sess_a.current_frame(),

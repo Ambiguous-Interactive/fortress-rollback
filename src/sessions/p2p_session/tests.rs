@@ -289,7 +289,7 @@ fn input_ring_occupancy_reaches_exact_session_vector_position() {
     assert_eq!(
         session.diagnostic_sometimes_state_vector(),
         [false; 5],
-        "two occupied slots leave two free slots in a four-slot ring"
+        "two occupied slots stay below the configured four-frame boundary"
     );
 
     let frame = Frame::new(2);
