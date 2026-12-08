@@ -88,6 +88,10 @@ task needs deeper guidance. Their discovery metadata covers defensive programmin
 testing, formal verification, rollback netcode, determinism, performance, WASM,
 CI/CD, API design, documentation, and release workflows.
 
+After red `main` and open PRs, production correctness and speed come first, interleaved by impact. Rank and audit them with
+[`bug-hunt`](../bug-hunt/SKILL.md), which holds the P0–P3 rubric, the audit lenses, the finding
+format, and the approval rule for proven P0/P1 findings.
+
 ## Project Architecture
 
 ### Repository Structure

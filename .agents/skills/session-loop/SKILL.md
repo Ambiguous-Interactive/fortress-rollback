@@ -17,6 +17,12 @@ implement speculative work.
 The user's prompt can approve an item for the current session. Record that approval in the tracked
 PR or issue; a local task card is not an approval record.
 
+Production findings follow the [`bug-hunt`](../bug-hunt/SKILL.md#approval-operator-2026-12-08)
+policy (operator, 2026-12-08). Writing the red test or benchmark for a suspected P0/P1 finding is
+pre-approved. The P0/P1 fix is approved once evidence meeting that rubric row is recorded in the
+issue. P2/P3 findings still need an operator comment, or a `PLAN.md` entry the operator added or
+approved. A session never approves its own finding.
+
 ## Clock
 
 The clock starts at the first user message and stops at 180 minutes. It is wall clock, not active
@@ -105,8 +111,12 @@ Triage in this order:
 1. Red `main` at HEAD, caused by a recent merge, or a red/pending scheduled lane reported above.
 2. Open authored PRs from previous sessions, then unresolved review threads from PRs updated in the
    last five days.
-3. Approved `PLAN.md` or maintainer-approved issues.
-4. Correctness, consistency, or CAP findings with evidence.
+3. Approved `PLAN.md` or maintainer-approved issues, including the production queue (#903) and
+   P0/P1 findings approved under the `bug-hunt` rule (rubric-row evidence recorded in the issue).
+   Production items rank ahead of the tooling queue (operator, 2026-12-08). The one exception is
+   #902, the hunt runner, which the operator placed second.
+4. Correctness, consistency, or CAP findings with evidence. Within tiers 4 to 7, the `bug-hunt`
+   rubric orders production findings, so a P1 speed item outranks a P2 correctness item.
 5. Missing test, simulation, or determinism coverage for a real failure mode.
 6. Cross-platform gaps.
 7. Performance or allocation issues with a benchmark.
@@ -136,7 +146,8 @@ but the two-PR cap is a prose rule; do not treat a missing local claim as permis
 
 ## Step 3: Deep analysis (only if no work)
 
-Timebox to 30 minutes. Look for evidence, not a wish list:
+Timebox to 30 minutes. Run one [`bug-hunt`](../bug-hunt/SKILL.md#lenses) lens over `src/` and use
+its rubric and finding format. Look for evidence, not a wish list:
 
 - **Correctness:** frame arithmetic, overflow, replay, checksum basis, terminal epochs, membership.
 - **CAP/PACELC:** split-brain, quorum loss, coordinator isolation, fail-closed behavior, liveness,
@@ -390,6 +401,7 @@ Run `python3 scripts/hooks/check-plan-hygiene.py` before handoff.
 ## References
 
 - Project policy: [`fortress-development`](../fortress-development/SKILL.md)
+- Production priority and audits: [`bug-hunt`](../bug-hunt/SKILL.md)
 - Pipeline phases: [`dev-pipeline`](../dev-pipeline/SKILL.md)
 - Review gates: [`review-readiness`](../review-readiness/SKILL.md), [`code-review`](../code-review/SKILL.md)
 - High-risk review: [`adversarial-review`](../adversarial-review/SKILL.md), [`adversarial-handoff`](../adversarial-handoff/SKILL.md)
