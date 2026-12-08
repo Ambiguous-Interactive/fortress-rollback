@@ -2522,6 +2522,12 @@ UNMAPPED_DROP_FUNCTIONS = {
     "invalidate_checksum_mismatch_from": "mapped by checksum-basis and checksum-latch",
 }
 
+# A second definition of a mapped name, which the gate never resolves to
+# (it takes the first), must stay this exact forward, so editing it fails
+# here. Bodies are compared with comments, strings, and whitespace removed.
+MAPPED_NAME_FORWARDERS = {
+    "poll_remote_clients": "fn poll_remote_clients(&mut self) { Self::poll_remote_clients(self) }",
+}
 
 def _production_functions(relative: str) -> list[tuple[str, tuple[int, int], str]]:
     """Return name, line span, and comment-free body of each top-level fn.
@@ -2625,4 +2631,25 @@ def test_every_drop_relevant_p2p_session_function_is_mapped() -> None:
     assert not failures, (
         f"drop-relevant functions in {P2P_SESSION} escape the drop components: "
         f"{failures}; map them in docs/specs/verification-manifest.toml"
+    )
+
+
+def test_mapped_p2p_session_names_resolve_or_forward_exactly() -> None:
+    mapped = set().union(*(_p2p_session_symbols(cid) for cid in DROP_COMPONENTS))
+    path = REPO_ROOT / P2P_SESSION
+    failures = []
+    forwarders_seen = set()
+    for name, span, body in _production_functions(P2P_SESSION):
+        if name not in mapped or model_impact._fn_range(path, name) == span:
+            continue
+        if MAPPED_NAME_FORWARDERS.get(name) == " ".join(body.split()):
+            forwarders_seen.add(name)
+            continue
+        failures.append(f"{name} (line {span[0]})")
+    assert not failures, (
+        f"{failures} in {P2P_SESSION} share a mapped name but are not the definition "
+        "the gate resolves to, nor an exact forward in MAPPED_NAME_FORWARDERS"
+    )
+    assert forwarders_seen == set(MAPPED_NAME_FORWARDERS), sorted(
+        set(MAPPED_NAME_FORWARDERS) - forwarders_seen
     )

@@ -90,13 +90,15 @@ that start, feed, relay, or serve a drop (the entry points, the relay-budget bou
 confirmation hold, the backfill decoder, the hot-join voter check, the event queue, and the trace
 recorder), so a `drive_frame` edit does not trigger a drop model (#821).
 `test_every_drop_relevant_p2p_session_function_is_mapped` treats a function in that file as
-drop-relevant when it names an identifier containing `coordinated_drop` or `CoordinatedDrop`,
-calls or references a function the drop modules define, or shares its name with a function that
+drop-relevant when it names an identifier containing `coordinated_drop` or `CoordinatedDrop`, calls
+or references a function the drop modules define, or shares its name with a function that
 drop-module code references. Matching is by name, and calls through a sibling module such as
 `lifecycle.rs` are not followed. Each drop-relevant definition must be the one a drop component's
 symbol resolves to (the gate takes the first definition of a name), or the test's allowlist must
-give a reason. `drive_frame`, the struct fields, and `new()` stay unmapped; the coordinated-barrier
-residual `p2p-session-driver` records that gap. double-failure-relay still maps the whole file.
+give a reason. A second definition of a mapped name, such as the `Session` trait forwarder of
+`poll_remote_clients`, must stay the exact forward that the test records. `drive_frame`, the struct
+fields, and `new()` stay unmapped; the coordinated-barrier residual `p2p-session-driver` records
+that gap. double-failure-relay still maps the whole file.
 
 ## Proof-strength levels
 
