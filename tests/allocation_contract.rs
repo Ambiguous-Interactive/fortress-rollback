@@ -1,8 +1,10 @@
 //! Deterministic heap-allocation contracts for documented and warmed hot paths.
 //!
-//! This integration test is intentionally a single test in its own process.
-//! The process-local global allocator therefore cannot observe allocations from
-//! another test, and every measured operation excludes construction and warm-up.
+//! This integration test is intentionally a single test in its own process,
+//! run by `harness = false` on the process's only thread (#823). The
+//! process-global allocator therefore cannot observe allocations from another
+//! test or from libtest's own main thread, and every measured operation
+//! excludes construction and warm-up.
 
 #![allow(
     clippy::expect_used,
@@ -29,6 +31,12 @@ use stats_alloc::{Region, Stats, StatsAlloc, INSTRUMENTED_SYSTEM};
 
 #[global_allocator]
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+
+#[path = "common/single_thread_harness.rs"]
+#[macro_use]
+mod single_thread_harness;
+
+single_thread_main!(warmed_hot_paths_obey_allocation_contracts);
 
 #[derive(Clone)]
 struct AllocationConfig;
@@ -114,6 +122,7 @@ fn switchable_socket_pair() -> (
 }
 
 fn measure<T>(operation: impl FnOnce() -> T) -> (T, Stats) {
+    single_thread_harness::assert_single_threaded();
     let region = Region::new(GLOBAL);
     let result = operation();
     let stats = region.change();
@@ -219,7 +228,7 @@ fn assert_allocation_ceiling(
     );
 }
 
-fn warmed_synctest_frame_stats(num_players: usize) -> [Stats; 3] {
+fn warmed_synctest_frame_stats(num_players: usize) -> [(Frame, Stats); 3] {
     let mut session: SyncTestSession<AllocationConfig> = SessionBuilder::new()
         .with_num_players(num_players)
         .expect("configure allocation-contract player count")
@@ -249,8 +258,11 @@ fn warmed_synctest_frame_stats(num_players: usize) -> [Stats; 3] {
             }
             black_box(session.advance_frame().expect("advance measured frame"))
         });
+        // Captured outside the measured region, as in the all-local P2P row,
+        // so a failure names the repetition and the absolute frame (#826).
+        let frame = session.current_frame();
         fulfill_save_requests(requests);
-        stats
+        (frame, stats)
     })
 }
 
@@ -792,15 +804,16 @@ fn input_event_snapshot_clone_stats(num_players: usize) -> Stats {
     stats
 }
 
-/// Allocation contracts are measured together so the instrumented allocator
-/// cannot observe concurrently running tests in this integration-test process.
-#[test]
+/// Allocation contracts are measured together, on the only thread of this
+/// `harness = false` process, so the instrumented allocator observes nothing
+/// but the measured operations (#823).
 fn warmed_hot_paths_obey_allocation_contracts() {
-    // `stats_alloc` materializes its per-thread accounting lazily on first use.
-    // On the macOS hosted runner the first measured region was charged six
-    // one-time allocations (956 bytes beyond the known 4 KiB) before the
-    // control ran, failing the exact sensitivity assertion. Charge that
-    // one-time setup outside every measured region.
+    // On the macOS hosted runner the first measured region was once charged six
+    // allocations (956 bytes beyond the known 4 KiB) before the control ran,
+    // failing the exact sensitivity assertion. That was most likely libtest's
+    // main-thread bookkeeping (#823), which `harness = false` now rules out.
+    // Keep one unasserted region first anyway, to absorb any one-time
+    // first-use cost.
     let (warmup, _warmup_stats) = measure(|| vec![0_u8; 4_096]);
     black_box(&warmup);
     drop(warmup);
@@ -902,15 +915,15 @@ fn warmed_hot_paths_obey_allocation_contracts() {
         black_box(warmed_synctest_frame_stats(players));
         let repeated = warmed_synctest_frame_stats(players);
         let first = repeated[0];
-        for (repetition, stats) in repeated.iter().enumerate().skip(1) {
+        for (repetition, (frame, stats)) in repeated.iter().enumerate().skip(1) {
             assert_eq!(
-                *stats, first,
-                "warmed {players}-player sync-test frame repetition {repetition}"
+                *stats, first.1,
+                "warmed {players}-player sync-test frame repetition {repetition} at frame {frame}"
             );
         }
         assert_allocation_ceiling(
             &format!("warmed {players}-player sync-test frame"),
-            first,
+            first.1,
             operation_ceiling,
             byte_ceiling,
         );

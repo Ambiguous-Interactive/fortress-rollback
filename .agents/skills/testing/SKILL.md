@@ -120,6 +120,17 @@ Worked example: `tests/allocation_contract.rs` (`frozen_protocol_config_at`,
 `warmed_networked_p2p_send_settled_stats` and asserted in
 `warmed_hot_paths_obey_allocation_contracts`).
 
+### Allocation Contracts Run Alone
+
+A `stats_alloc` region counts every thread in the process. Under libtest, the harness's main
+thread allocates right after it spawns the test thread, which lands inside early regions on some
+runs (#823, #826). So each allocation contract is the only test of a `harness = false` binary:
+
+- Expand `single_thread_main!` from `tests/common/single_thread_harness.rs` with the test function,
+  and call `assert_single_threaded()` before every `Region::new`.
+- Add a new contract as its own binary with a `[[test]] harness = false` entry. A `#[test]` added
+  to one of these files never runs, because there is no libtest.
+
 ## Tool Selection Guide
 
 | Need | Tool | Usage |

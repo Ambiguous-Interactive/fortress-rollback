@@ -1,9 +1,9 @@
 //! Pins the `stats_alloc` realloc contract that backs the network soak oracle.
 //!
-//! This is intentionally the only test in its own process. The measured region
-//! is the process-global allocator, so a concurrently running test that keeps
-//! more than the noise allowance live would otherwise perturb the net-live
-//! bound.
+//! This is intentionally the only test in its own process, run by
+//! `harness = false` on the process's only thread (#823). The measured region is
+//! the process-global allocator, so another test, or libtest's own main thread,
+//! could otherwise perturb the net-live bound.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -19,6 +19,12 @@ use std::alloc::System;
 #[global_allocator]
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
+#[path = "common/single_thread_harness.rs"]
+#[macro_use]
+mod single_thread_harness;
+
+single_thread_main!(stats_alloc_realloc_growth_is_already_embedded_in_allocated_bytes);
+
 /// Net change in outstanding heap bytes over one measurement window.
 ///
 /// Mirrors the oracle in `tests/network/soak.rs`; see that module for the
@@ -29,7 +35,6 @@ fn net_live_heap_bytes(stats: stats_alloc::Stats) -> i64 {
     allocated.saturating_sub(deallocated)
 }
 
-#[test]
 fn stats_alloc_realloc_growth_is_already_embedded_in_allocated_bytes() {
     // Pins stats_alloc's realloc contract end-to-end for one buffer: an exact
     // initial allocation followed by one exact growth must leave
@@ -38,16 +43,17 @@ fn stats_alloc_realloc_growth_is_already_embedded_in_allocated_bytes() {
     // embedded -- or were added again here -- this would report 3 MiB instead
     // of 2 MiB.
     //
-    // The region measures the process-global allocator, so the harness may
-    // allocate or reallocate a few dozen bytes on another thread while this
-    // test runs (observed under QEMU). Size the growth far above that noise
-    // and allow a small slack on the net-live assertion. The raw allocation
-    // counts are global and cannot be pinned exactly; only the
-    // growth-embedding and double-count bounds matter here.
+    // The region measures the process-global allocator. Under the libtest
+    // harness its main thread allocated a few dozen bytes inside the region
+    // (observed under QEMU; the #823 mechanism). This binary now runs on the
+    // process's only thread, but the growth stays far above that noise and the
+    // net-live assertion keeps its small slack: only the growth-embedding and
+    // double-count bounds matter here.
     const INITIAL_BYTES: usize = 1_024 * 1_024;
     const GROWN_BYTES: usize = 2 * INITIAL_BYTES;
     const HARNESS_NOISE_BYTES: i64 = 64 * 1_024;
 
+    single_thread_harness::assert_single_threaded();
     let region = Region::new(GLOBAL);
     let mut buffer: Vec<u8> = Vec::new();
     buffer.reserve_exact(INITIAL_BYTES);
