@@ -13466,7 +13466,7 @@ fn p2p_session_modules_keep_mapped_entry_points_test_visible() {
     let _ = P2PSession::<TestConfig>::coordinated_drop_accept_report_from;
     let _ = P2PSession::<TestConfig>::invalidate_checksum_mismatch_from;
     let _ = P2PSession::<TestConfig>::check_checksum_send_interval;
-    let _ = P2PSession::<TestConfig>::push_sparse_checksum_save;
+    let _ = P2PSession::<TestConfig>::push_checksum_cell_save;
     let _ = P2PSession::<TestConfig>::pessimistic_floor_relay_topology;
     let _ = P2PSession::<TestConfig>::remote_slot_confirmed_bound;
     let _ = P2PSession::<TestConfig>::local_player_handles_iter;
@@ -18111,7 +18111,7 @@ fn checksum_harvest_skips_speculative_cell_above_last_confirmed_frame() {
 /// Crucially the wrapped cell CARRIES a checksum, so a guard-less lookup would
 /// genuinely harvest a wrong value (not a no-op default cell).
 ///
-/// Since #892, Sparse + desync reads checksums from `sparse_checksum_cells`,
+/// Since #892, Sparse + desync reads checksums from `checksum_cells`,
 /// so a stale wrapped cell with the same checksum is also planted in frame 1's
 /// cell of that ring, and
 /// the exact-match filter there (`cell.frame() == frame_to_send`) is what
@@ -18156,7 +18156,7 @@ fn checksum_harvest_sparse_exact_match_miss_skips_no_stale_read() {
     // The checksum ring is indexed per scheduled frame (interval 1 here), so
     // the frame that wraps onto frame 1's cell is `1 + ring length`.
     let checksum_ring = session
-        .sparse_checksum_cells
+        .checksum_cells
         .as_ref()
         .expect("Sparse + desync allocates the checksum ring");
     let wrapped = Frame::new(1 + i32::try_from(checksum_ring.states.len()).expect("ring length"));
@@ -18416,38 +18416,56 @@ fn checksum_skip_resume_frame_lands_on_the_grid_inside_the_ring() {
     }
 }
 
-/// #892: the Sparse checksum ring holds one cell per scheduled frame the
-/// cursor can still read, not one per frame, and only Sparse + desync
-/// allocates it.
+/// #892, #905: the checksum ring holds one cell per scheduled frame the
+/// cursor can still read, not one per frame. Only desync detection with Sparse
+/// saving or in lockstep allocates it; lockstep forces `EveryFrame` but never
+/// saves into the sync layer.
 #[test]
-fn sparse_checksum_ring_is_sized_per_scheduled_frame() {
-    for (save_mode, detection, expected) in [
+fn checksum_ring_is_sized_per_scheduled_frame() {
+    for (max_prediction, save_mode, detection, expected) in [
         (
+            8,
             SaveMode::Sparse,
             DesyncDetection::On { interval: 1 },
             Some(10),
         ),
         (
+            8,
             SaveMode::Sparse,
             DesyncDetection::On { interval: 4 },
             Some(4),
         ),
         (
+            8,
             SaveMode::Sparse,
             DesyncDetection::On { interval: 60 },
             Some(2),
         ),
-        (SaveMode::Sparse, DesyncDetection::Off, None),
+        (8, SaveMode::Sparse, DesyncDetection::Off, None),
         (
+            8,
             SaveMode::EveryFrame,
             DesyncDetection::On { interval: 1 },
             None,
         ),
+        (
+            0,
+            SaveMode::EveryFrame,
+            DesyncDetection::On { interval: 1 },
+            Some(2),
+        ),
+        (
+            0,
+            SaveMode::Sparse,
+            DesyncDetection::On { interval: 60 },
+            Some(2),
+        ),
+        (0, SaveMode::EveryFrame, DesyncDetection::Off, None),
     ] {
         let session: P2PSession<TestConfig> = SessionBuilder::new()
             .with_num_players(2)
             .expect("num_players")
-            .with_max_prediction_window(8)
+            .with_max_prediction_window(max_prediction)
             .with_save_mode(save_mode)
             .with_desync_detection_mode(detection)
             .add_player(PlayerType::Local, PlayerHandle::new(0))
@@ -18458,11 +18476,12 @@ fn sparse_checksum_ring_is_sized_per_scheduled_frame() {
             .expect("session");
         assert_eq!(
             session
-                .sparse_checksum_cells
+                .checksum_cells
                 .as_ref()
                 .map(|cells| cells.states.len()),
             expected,
-            "{save_mode:?} with {detection:?}: max_prediction / interval + 2 cells"
+            "max_prediction {max_prediction}, {save_mode:?} with {detection:?}: \
+             max_prediction / interval + 2 cells"
         );
     }
 }
@@ -18470,7 +18489,7 @@ fn sparse_checksum_ring_is_sized_per_scheduled_frame() {
 /// #892: a scheduled frame whose ring cell already holds it is re-saved only
 /// after a re-simulation, so stalled calls do not request duplicate saves.
 #[test]
-fn sparse_checksum_save_is_skipped_when_the_cell_already_holds_the_frame() {
+fn checksum_cell_save_is_skipped_when_the_cell_already_holds_the_frame() {
     let mut session: P2PSession<TestConfig> = SessionBuilder::new()
         .with_num_players(2)
         .expect("num_players")
@@ -18490,7 +18509,7 @@ fn sparse_checksum_save_is_skipped_when_the_cell_already_holds_the_frame() {
     assert_eq!(session.sync_layer.current_frame(), frame);
 
     let mut requests = RequestVec::<TestConfig>::new();
-    session.push_sparse_checksum_save(&mut requests, false);
+    session.push_checksum_cell_save(&mut requests, false);
     assert_eq!(
         requests.len(),
         1,
@@ -18502,34 +18521,27 @@ fn sparse_checksum_save_is_skipped_when_the_cell_already_holds_the_frame() {
     }
 
     let mut again = RequestVec::<TestConfig>::new();
-    session.push_sparse_checksum_save(&mut again, false);
+    session.push_checksum_cell_save(&mut again, false);
     assert!(
         again.is_empty(),
         "a held, unchanged frame must not be saved again"
     );
-    session.push_sparse_checksum_save(&mut again, true);
+    session.push_checksum_cell_save(&mut again, true);
     assert_eq!(again.len(), 1, "a re-simulated frame must refresh its cell");
 
     session.sync_layer.advance_frame();
     let mut off_grid = RequestVec::<TestConfig>::new();
-    session.push_sparse_checksum_save(&mut off_grid, true);
+    session.push_checksum_cell_save(&mut off_grid, true);
     assert!(off_grid.is_empty(), "frame 5 is not on the interval-2 grid");
 }
 
 #[test]
-fn sparse_checksum_slot_is_the_grid_position() {
+fn checksum_cell_slot_is_the_grid_position() {
+    assert_eq!(checksum_cell_slot(Frame::new(120), 60), Some(Frame::new(2)));
+    assert_eq!(checksum_cell_slot(Frame::new(7), 1), Some(Frame::new(7)));
+    assert_eq!(checksum_cell_slot(Frame::new(7), 0), None, "zero interval");
     assert_eq!(
-        sparse_checksum_slot(Frame::new(120), 60),
-        Some(Frame::new(2))
-    );
-    assert_eq!(sparse_checksum_slot(Frame::new(7), 1), Some(Frame::new(7)));
-    assert_eq!(
-        sparse_checksum_slot(Frame::new(7), 0),
-        None,
-        "zero interval"
-    );
-    assert_eq!(
-        sparse_checksum_slot(Frame::new(7), -3),
+        checksum_cell_slot(Frame::new(7), -3),
         None,
         "negative interval"
     );

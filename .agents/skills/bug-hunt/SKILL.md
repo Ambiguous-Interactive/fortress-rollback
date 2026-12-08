@@ -125,11 +125,11 @@ Files: the checksum paths in `src/sessions/p2p_session.rs`, plus `src/sessions/c
 - Comparisons that use the wrong frame or a cell not yet simulated.
 - Health that reports `InSync` while comparisons have stopped.
 - Recording at or above `current_frame`.
-- A save mode or configuration that never saves a scheduled frame. Lockstep is one: see #905.
+- A save mode or configuration that never saves a scheduled frame.
 
-Known clean: the send cursor under `SaveMode::Sparse` (#892). Scheduled frames are saved into a
-checksum-only ring that rollback never loads, and a cursor whose cell was overwritten resumes inside
-the ring.
+Known clean: the send cursor under `SaveMode::Sparse` (#892) and in lockstep (#905). Scheduled
+frames are saved into a checksum-only ring that rollback never loads, and a cursor whose cell was
+overwritten resumes inside the ring.
 
 ### 5. Hot-path speed
 

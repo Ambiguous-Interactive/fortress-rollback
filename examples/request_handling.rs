@@ -249,7 +249,9 @@ fn handle_requests_with_macro(
 /// Handle requests in lockstep mode (no rollbacks).
 ///
 /// When `max_prediction_window` is 0, the session operates in lockstep mode.
-/// You'll never receive `SaveGameState` or `LoadGameState` requests.
+/// You'll never receive `LoadGameState`. With desync detection on (the
+/// default), you receive a `SaveGameState` at each scheduled checksum frame so
+/// peers can compare checksums; with `DesyncDetection::Off`, no saves.
 #[allow(unused)]
 fn handle_requests_lockstep(
     requests: RequestVec<GameConfig>,
@@ -257,8 +259,10 @@ fn handle_requests_lockstep(
 ) -> Result<(), RequestHandlingError> {
     try_handle_requests!(
         requests,
-        save: |_, _| -> Result<(), RequestHandlingError> {
-            // Never called in lockstep mode — no rollbacks
+        save: |cell: GameStateCell<GameState>, frame: Frame| -> Result<(), RequestHandlingError> {
+            // Only at scheduled checksum frames; the checksum is what peers compare
+            let checksum = compute_checksum(game_state)?;
+            cell.save(frame, Some(game_state.clone()), Some(checksum));
             Ok(())
         },
         load: |_, _| -> Result<(), RequestHandlingError> {

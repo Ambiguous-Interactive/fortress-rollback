@@ -534,7 +534,7 @@ impl<T: Config> SessionBuilder<T> {
     /// re-joinable.
     ///
     /// Hot-join requires `max_prediction >= 1`: in lockstep mode
-    /// (`max_prediction == 0`) the host never saves state and so can never serve
+    /// (`max_prediction == 0`) the host never saves a loadable state and so can never serve
     /// a snapshot, so the start methods reject that configuration.
     ///
     /// This is feature-gated behind the `hot-join` feature.
@@ -719,7 +719,9 @@ impl<T: Config> SessionBuilder<T> {
     /// As a special case, if you set this to 0, Fortress Rollback will run in lockstep mode:
     /// * Fortress Rollback will only request that you advance the gamestate if the current frame has inputs
     ///   confirmed from all other clients.
-    /// * Fortress Rollback will never request you to save or roll back the gamestate.
+    /// * Fortress Rollback will never request you to roll back the gamestate. With desync detection
+    ///   on (the default), it requests a save at each scheduled checksum frame, used only for its
+    ///   checksum; with [`DesyncDetection::Off`] it never requests a save.
     ///
     /// Lockstep mode can significantly reduce the (Fortress Rollback) framerate of your game, but may be
     /// appropriate for games where a Fortress Rollback frame does not correspond to a rendered frame, such as a
@@ -1493,7 +1495,7 @@ impl<T: Config> SessionBuilder<T> {
     /// - Returns a [`FortressError`] if insufficient players have been registered.
     /// - Returns [`InvalidRequestKind::NotSupported`] if this host serves
     ///   hot-joins (`with_hot_join(true)` or any reserved slot) while
-    ///   `max_prediction == 0` (lockstep): the host never saves state, so it
+    ///   `max_prediction == 0` (lockstep): the host never saves a loadable state, so it
     ///   could never capture a snapshot to serve a joiner. Requires the
     ///   `hot-join` feature.
     /// - Returns [`InvalidRequestKind::NotSupported`] if this host serves
@@ -1529,7 +1531,7 @@ impl<T: Config> SessionBuilder<T> {
         self.validate_rollback_config()?;
 
         // Hot-join requires a non-zero prediction window. In lockstep mode
-        // (`max_prediction == 0`) the host never saves state, so it can never
+        // (`max_prediction == 0`) the host never saves a loadable state, so it can never
         // capture a snapshot to serve a joiner — the join could never complete.
         // Reject at build time (only when this host actually serves hot-joins)
         // rather than hang a joiner forever. See `with_hot_join` /
@@ -1764,7 +1766,7 @@ impl<T: Config> SessionBuilder<T> {
     /// - Returns [`InvalidRequestKind::NotSupported`] if the configured input
     ///   delay is non-zero.
     /// - Returns [`InvalidRequestKind::NotSupported`] if `max_prediction == 0`
-    ///   (lockstep): the host never saves state, so it could never serve a
+    ///   (lockstep): the host never saves a loadable state, so it could never serve a
     ///   snapshot and the joiner would hang in
     ///   [`HotJoining`](crate::SessionState::HotJoining) forever.
     /// - Returns an error if exactly one local player is not registered.
@@ -1817,7 +1819,7 @@ impl<T: Config> SessionBuilder<T> {
         }
 
         // Hot-join requires a non-zero prediction window. In lockstep mode
-        // (`max_prediction == 0`) the host never saves state and so can never
+        // (`max_prediction == 0`) the host never saves a loadable state and so can never
         // serve a snapshot; a joiner would hang in `HotJoining` forever. Reject
         // at build time on the joiner side too, mirroring the host-side guard in
         // `start_p2p_session`.

@@ -279,6 +279,112 @@ fn p2p_continue_without_advances_after_peer_drop() -> Result<(), FortressError> 
     Ok(())
 }
 
+/// #905: lockstep survivors keep comparing checksums after a peer drops. The
+/// drop arms the disconnect re-simulation, which lockstep never runs, so its
+/// checksum deferral used to skip every later scheduled frame.
+#[test]
+fn lockstep_survivors_keep_comparing_checksums_after_a_drop() -> Result<(), FortressError> {
+    let clock = TestClock::new();
+    let (s1, s2, s3, a1, a2, a3) = create_channel_triple();
+    let lockstep = || {
+        SessionBuilder::<StubConfig>::new()
+            .with_protocol_config(protocol_config(&clock))
+            .with_max_prediction_window(0)
+            .with_desync_detection_mode(DesyncDetection::On { interval: 5 })
+            .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
+    };
+    let mut sess1 = lockstep()
+        .with_num_players(3)?
+        .add_player(PlayerType::Local, PlayerHandle::new(0))?
+        .add_player(PlayerType::Remote(a2), PlayerHandle::new(1))?
+        .add_player(PlayerType::Remote(a3), PlayerHandle::new(2))?
+        .start_p2p_session(s1)?;
+    let mut sess2 = lockstep()
+        .with_num_players(3)?
+        .add_player(PlayerType::Remote(a1), PlayerHandle::new(0))?
+        .add_player(PlayerType::Local, PlayerHandle::new(1))?
+        .add_player(PlayerType::Remote(a3), PlayerHandle::new(2))?
+        .start_p2p_session(s2)?;
+    let mut sess3 = lockstep()
+        .with_num_players(3)?
+        .add_player(PlayerType::Remote(a1), PlayerHandle::new(0))?
+        .add_player(PlayerType::Remote(a2), PlayerHandle::new(1))?
+        .add_player(PlayerType::Local, PlayerHandle::new(2))?
+        .start_p2p_session(s3)?;
+    synchronize_three_sessions(&mut sess1, &mut sess2, &mut sess3, &clock, 200);
+    let _ = drain_events(&mut sess1);
+    let _ = drain_events(&mut sess2);
+    let _ = drain_events(&mut sess3);
+
+    let mut stubs = [GameStub::new(), GameStub::new(), GameStub::new()];
+    // Each step every live peer adds input and advances; a lockstep peer only
+    // moves once every remote input for its frame has arrived.
+    let mut run = |sess1: &mut P2PSession<StubConfig>,
+                   sess2: &mut P2PSession<StubConfig>,
+                   sess3: &mut P2PSession<StubConfig>,
+                   third_live: bool,
+                   target: Frame|
+     -> Result<(), FortressError> {
+        for step in 0..1000_u32 {
+            if sess1.current_frame() >= target && sess2.current_frame() >= target {
+                return Ok(());
+            }
+            poll_three(sess1, sess2, sess3, &clock, 3);
+            sess1.add_local_input(PlayerHandle::new(0), StubInput { inp: step })?;
+            sess2.add_local_input(PlayerHandle::new(1), StubInput { inp: step })?;
+            stubs[0].handle_requests(sess1.advance_frame()?);
+            stubs[1].handle_requests(sess2.advance_frame()?);
+            if third_live {
+                sess3.add_local_input(PlayerHandle::new(2), StubInput { inp: step })?;
+                stubs[2].handle_requests(sess3.advance_frame()?);
+            }
+            poll_three(sess1, sess2, sess3, &clock, 2);
+        }
+        Ok(())
+    };
+
+    run(&mut sess1, &mut sess2, &mut sess3, true, Frame::new(40))?;
+    // The third peer goes silent; the survivors run until they wait on its
+    // input, so their frame is past its last input and the drop arms the
+    // disconnect re-simulation.
+    run(&mut sess1, &mut sess2, &mut sess3, false, Frame::new(60))?;
+    let waiting = [sess1.current_frame(), sess2.current_frame()];
+    sess1.remove_player(PlayerHandle::new(2))?;
+    sess2.remove_player(PlayerHandle::new(2))?;
+    let compared_at_drop = [
+        sess1.metrics().checksums_compared,
+        sess2.metrics().checksums_compared,
+    ];
+    run(&mut sess1, &mut sess2, &mut sess3, false, Frame::new(150))?;
+
+    let frames = [sess1.current_frame(), sess2.current_frame()];
+    assert!(
+        waiting.iter().all(|frame| *frame < Frame::new(60)),
+        "the survivors must stall on the silent peer before the drop, got {waiting:?}"
+    );
+    assert!(
+        frames.iter().all(|frame| *frame >= Frame::new(150)),
+        "the survivors must keep running after the drop, got {frames:?}"
+    );
+    let compared = [
+        sess1.metrics().checksums_compared,
+        sess2.metrics().checksums_compared,
+    ];
+    for (after, before) in compared.iter().zip(compared_at_drop) {
+        assert!(
+            *after >= before + 10,
+            "survivors must keep comparing after the drop: {compared_at_drop:?} -> {compared:?}"
+        );
+    }
+    let desyncs = sess1
+        .events()
+        .chain(sess2.events())
+        .filter(|event| matches!(event, FortressEvent::DesyncDetected { .. }))
+        .count();
+    assert_eq!(desyncs, 0, "the survivors ran the same frames");
+    Ok(())
+}
+
 #[test]
 fn p2p_continue_without_propagated_disconnect_freezes_dropped_peer() -> Result<(), FortressError> {
     let ThreePlayerSessions {

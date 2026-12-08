@@ -1026,7 +1026,7 @@ impl<T: Config> P2PSession<T> {
                 // refreshes its cell (#892). The loaded frame (i == 0) is not
                 // re-simulated; like `EveryFrame`, it keeps its existing cell.
                 if i > 0 {
-                    self.push_sparse_checksum_save(requests, true);
+                    self.push_checksum_cell_save(requests, true);
                 }
             } else {
                 // without sparse saving, we save every state except the very first (just loaded that))
@@ -2651,21 +2651,22 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Under `SaveMode::Sparse` with desync detection on, requests an extra
-    /// save of the current frame, used only for its checksum, when the frame is
-    /// on the checksum schedule (#892).
+    /// Under `SaveMode::Sparse` or lockstep, with desync detection on, requests
+    /// an extra save of the current frame, used only for its checksum, when the
+    /// frame is on the checksum schedule (#892, #905).
     ///
-    /// The cell lives in `sparse_checksum_cells`, never in the sync layer's
+    /// The cell lives in `checksum_cells`, never in the sync layer's
     /// ring, so it does not move `last_saved_frame` and rollback never loads it.
     /// Callers run this on every simulation pass through a frame: each forward
-    /// advance, and each re-simulated step of a rollback. That way the cell
+    /// advance, and each re-simulated step of a rollback. Lockstep has only the
+    /// forward pass. That way the cell
     /// always holds the latest simulation of its frame, which is the same
     /// guarantee `SaveMode::EveryFrame` cells give
     /// `check_checksum_send_interval`. With `refresh` false, a cell that already
     /// holds this frame is left alone. That is correct because the frame was not
     /// re-simulated since it was saved.
-    pub(super) fn push_sparse_checksum_save(&self, requests: &mut RequestVec<T>, refresh: bool) {
-        let Some(cells) = self.sparse_checksum_cells.as_ref() else {
+    pub(super) fn push_checksum_cell_save(&self, requests: &mut RequestVec<T>, refresh: bool) {
+        let Some(cells) = self.checksum_cells.as_ref() else {
             return;
         };
         let DesyncDetection::On { interval } = self.desync_detection else {
@@ -2676,7 +2677,7 @@ impl<T: Config> P2PSession<T> {
         if !super::is_checksum_schedule_frame(frame, interval_frames) {
             return;
         }
-        let Some(slot) = super::sparse_checksum_slot(frame, interval_frames) else {
+        let Some(slot) = super::checksum_cell_slot(frame, interval_frames) else {
             return;
         };
         match cells.get_cell(slot) {
@@ -2689,7 +2690,7 @@ impl<T: Config> P2PSession<T> {
                 report_violation!(
                     ViolationSeverity::Error,
                     ViolationKind::StateManagement,
-                    "Sparse checksum cell for frame {} is unavailable: {}",
+                    "Checksum cell for frame {} is unavailable: {}",
                     frame,
                     error
                 );
