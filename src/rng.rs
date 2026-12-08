@@ -105,10 +105,11 @@ pub trait SeedableRng: Sized {
     #[must_use]
     fn seed_from_u64(seed: u64) -> Self;
 
-    /// Creates a new RNG with a random seed derived from system timing.
+    /// Creates a new RNG with a random seed derived from the clock and process
+    /// identity.
     ///
-    /// This uses timing information and thread identity for entropy, which is
-    /// sufficient for game PRNGs but NOT cryptographically secure.
+    /// This hashes wall-clock time, process and thread identity, and timing,
+    /// which is sufficient for game PRNGs but NOT cryptographically secure.
     #[must_use]
     fn from_entropy() -> Self;
 }
@@ -450,11 +451,8 @@ impl Rng for ThreadRng {
     }
 }
 
-/// Gets a timing-based seed for RNG initialization.
-///
-/// Combines multiple entropy sources:
-/// - High-precision timing via `web_time::Instant`
-/// - Thread identity for cross-thread uniqueness
+/// Gets a non-deterministic seed for RNG initialization from the clock and
+/// process identity; see [`EntropySources`] for what it hashes.
 ///
 /// # Non-Determinism Warning
 ///
@@ -469,40 +467,71 @@ impl Rng for ThreadRng {
 ///
 /// This is NOT cryptographically secure, but provides sufficient
 /// entropy for game PRNGs where unpredictability isn't critical.
+///
 fn timing_entropy_seed() -> u64 {
-    use crate::hash::DeterministicHasher;
-    use std::hash::{Hash, Hasher};
-    use web_time::Instant;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
-    // Use timing for entropy - this is intentionally non-deterministic
+    static DRAWS: AtomicU64 = AtomicU64::new(0);
+
     let now = Instant::now();
+    let wall_nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|since_epoch| since_epoch.as_nanos());
+    // `std::process::id` panics on targets without processes.
+    #[cfg(not(target_family = "wasm"))]
+    let process_id = Some(std::process::id());
+    #[cfg(target_family = "wasm")]
+    let process_id = None;
+    EntropySources {
+        wall_nanos,
+        draw: DRAWS.fetch_add(1, Ordering::Relaxed),
+        counter_addr: std::ptr::addr_of!(DRAWS).addr(),
+        process_id,
+        thread: std::thread::current().id(),
+        elapsed_nanos: now.elapsed().as_nanos(),
+    }
+    .seed()
+}
 
-    // Mix in thread ID for additional entropy across threads
-    // Use DeterministicHasher to ensure consistent hashing across platforms
-    // (DefaultHasher uses a random seed which adds another layer of non-determinism)
-    let thread_id = std::thread::current().id();
-    let thread_hash = {
+/// The values [`timing_entropy_seed`] hashes into one seed (#897).
+///
+/// The thread-local RNG draws its seed once per thread, so the first draw of
+/// every process sees the same counter and, for the main thread, the same
+/// thread ID. A restarted process must differ in something else:
+/// - `wall_nanos`: time since the Unix epoch. In browsers this is the only
+///   source that differs between restarts, at millisecond resolution, so two
+///   pages started in the same millisecond can still draw the same seed.
+/// - `process_id`: native targets only; `std::process::id` panics on wasm.
+/// - `counter_addr`: varies per process on most native targets under ASLR.
+///
+/// `draw` separates draws within one process, and `thread` separates threads.
+/// `elapsed_nanos` is the time between two clock reads and adds a little
+/// jitter on native targets.
+struct EntropySources {
+    wall_nanos: Option<u128>,
+    draw: u64,
+    counter_addr: usize,
+    process_id: Option<u32>,
+    thread: std::thread::ThreadId,
+    elapsed_nanos: u128,
+}
+
+impl EntropySources {
+    fn seed(&self) -> u64 {
+        use crate::hash::DeterministicHasher;
+        use std::hash::{Hash, Hasher};
+
         let mut hasher = DeterministicHasher::new();
-        thread_id.hash(&mut hasher);
+        self.wall_nanos.hash(&mut hasher);
+        self.draw.hash(&mut hasher);
+        self.counter_addr.hash(&mut hasher);
+        self.process_id.hash(&mut hasher);
+        self.thread.hash(&mut hasher);
+        self.elapsed_nanos.hash(&mut hasher);
         hasher.finish()
-    };
-
-    // Use elapsed nanoseconds for timing entropy
-    // This is still non-deterministic (timing varies between runs) but uses
-    // DeterministicHasher for consistent cross-platform behavior
-    let timing_hash = {
-        let mut hasher = DeterministicHasher::new();
-        // Hash the debug representation of Instant for entropy
-        // (Instant doesn't implement Hash, but its timing is captured here)
-        let elapsed = now.elapsed();
-        elapsed.as_nanos().hash(&mut hasher);
-        hasher.finish()
-    };
-
-    // Combine timing and thread identity
-    thread_hash
-        .wrapping_mul(timing_hash)
-        .wrapping_add(0x9e3779b97f4a7c15)
+    }
 }
 
 #[cfg(test)]
@@ -784,6 +813,65 @@ mod tests {
             CALLS.load(Ordering::SeqCst),
             1,
             "the custom implementation must run exactly once"
+        );
+    }
+
+    /// #897: without `protocol_rng_seed`, connection IDs and handshake nonces
+    /// come from this seed. The elapsed time between two adjacent clock reads,
+    /// mixed with a thread ID that is the same for every process's main
+    /// thread, takes only a handful of values, so a restarted process repeats
+    /// its previous identity. Every draw must yield a distinct seed.
+    #[test]
+    fn entropy_seeds_are_distinct_across_draws() {
+        let seeds: std::collections::BTreeSet<u64> =
+            (0..1000).map(|_| timing_entropy_seed()).collect();
+        assert!(
+            seeds.len() >= 999,
+            "only {} distinct seeds in 1000 draws",
+            seeds.len()
+        );
+    }
+
+    /// #897: a restarted process draws its first seed with the same counter,
+    /// thread, counter address (no ASLR) and, in a browser, no process ID.
+    /// Each source that differs across restarts must change the seed alone.
+    #[test]
+    fn entropy_seed_changes_with_each_restart_source() {
+        let first_draw = EntropySources {
+            wall_nanos: Some(1_765_000_000_000_000_000),
+            draw: 0,
+            counter_addr: 0x1000,
+            process_id: None,
+            thread: std::thread::current().id(),
+            elapsed_nanos: 0,
+        };
+        let base = first_draw.seed();
+        let one_ms_later = EntropySources {
+            wall_nanos: first_draw.wall_nanos.map(|nanos| nanos + 1_000_000),
+            ..first_draw
+        };
+        assert_ne!(
+            one_ms_later.seed(),
+            base,
+            "wall-clock time alone must change the seed"
+        );
+        let other_pid = EntropySources {
+            process_id: Some(4242),
+            ..first_draw
+        };
+        assert_ne!(
+            other_pid.seed(),
+            base,
+            "the process ID alone must change the seed"
+        );
+        let other_addr = EntropySources {
+            counter_addr: 0x2000,
+            ..first_draw
+        };
+        assert_ne!(
+            other_addr.seed(),
+            base,
+            "the counter address alone must change the seed"
         );
     }
 
