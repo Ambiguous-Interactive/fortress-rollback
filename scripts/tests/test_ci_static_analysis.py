@@ -311,6 +311,35 @@ def test_docs_workflow_runs_ai_backend_regression_suite() -> None:
     assert step.get("continue-on-error") is not True
 
 
+_PYTEST_XDIST_PIN = re.compile(r"\bpytest-xdist==(?P<version>\d+(?:\.\d+)+)\b")
+
+
+def test_script_tests_run_in_parallel_with_pinned_xdist() -> None:
+    """The repository script suite runs across workers (issue #889).
+
+    Run serially, ``pytest scripts/tests`` was the slowest non-Rust CI job
+    (199s). pytest-xdist must stay installed at one pinned version in both CI
+    and the devcontainer, so a local run measures what CI runs.
+    """
+    job = _load_workflow(DOCS_WORKFLOW)["jobs"]["script-tests"]
+    install = _step_by_name(job["steps"], "Install test dependencies")["run"]
+    pins = _PYTEST_XDIST_PIN.findall(install)
+    assert len(pins) == 1, f"script-tests must pin pytest-xdist once: {install!r}"
+
+    run = _step_by_name(job["steps"], "Run script tests")["run"].split()
+    assert run[:4] == ["python", "-m", "pytest", "scripts/tests/"], run
+    assert "-n" in run and run[run.index("-n") + 1] == "auto", run
+    # Uneven durations (milliseconds to ~19s) leave a tail on one worker under
+    # the default `load` schedule; worksteal rebalances it.
+    assert "--dist" in run and run[run.index("--dist") + 1] == "worksteal", run
+    assert "no:xdist" not in run, run
+
+    dockerfile = DEVCONTAINER_DOCKERFILE.read_text(encoding="utf-8")
+    assert _PYTEST_XDIST_PIN.findall(dockerfile) == pins, (
+        "the devcontainer must pin the pytest-xdist version CI installs"
+    )
+
+
 def test_static_workflow_paths_cover_all_relevant_sources() -> None:
     lint = _triggers(_load_workflow(LINT_WORKFLOW))
     codeql = _triggers(_load_workflow(CODEQL_WORKFLOW))

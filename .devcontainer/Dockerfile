@@ -96,10 +96,11 @@ RUN TLA_TOOLS_VERSION="$(tr -d '[:space:]' < /tmp/tla-tools-version)" && \
 ENV TLA_TOOLS_JAR=/opt/tla/tla2tools.jar
 
 # Install the Z3 version matched by the Rust bindings, pytest for the agent
-# preflight's release/toolchain suites, and yamllint; make Z3's shared library
-# the default for both development builds and verification binaries.
+# preflight's release/toolchain suites, pytest-xdist at the version CI's Script
+# Tests job pins (`-n auto`), and yamllint; make Z3's shared library the
+# default for both development builds and verification binaries.
 RUN pip3 install --no-cache-dir --break-system-packages \
-      z3-solver==5.1.0.0 yamllint pytest==9.2.0 && \
+      z3-solver==5.1.0.0 yamllint pytest==9.2.0 pytest-xdist==3.8.0 && \
     Z3_PACKAGE_DIR="$(python3 -c \
       'from pathlib import Path; import z3; print(Path(z3.__file__).parent)')" && \
     printf '%s\n' "${Z3_PACKAGE_DIR}/lib" > /etc/ld.so.conf.d/z3-solver.conf && \
