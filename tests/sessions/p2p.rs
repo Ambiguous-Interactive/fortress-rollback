@@ -370,6 +370,17 @@ fn run_sparse_desync_session(
     interval: u32,
     corrupt_from: Option<i32>,
 ) -> Result<DesyncRun, FortressError> {
+    run_sparse_session(interval, corrupt_from, 0)
+}
+
+/// [`run_sparse_desync_session`] with both peers at `input_delay`. With a
+/// delay, inputs arrive before they are needed, so no peer predicts and
+/// Sparse saves its anchor on the forward path without rolling back.
+fn run_sparse_session(
+    interval: u32,
+    corrupt_from: Option<i32>,
+    input_delay: usize,
+) -> Result<DesyncRun, FortressError> {
     let clock = TestClock::new();
     let (s1, s2, a1, a2) = create_channel_pair();
     let desync_mode = DesyncDetection::On { interval };
@@ -381,6 +392,7 @@ fn run_sparse_desync_session(
         .with_save_mode(SaveMode::Sparse)
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
         .add_player(PlayerType::Remote(a2), PlayerHandle::new(1))?
+        .with_input_delay(input_delay)?
         .with_desync_detection_mode(desync_mode)
         .start_p2p_session(s1)?;
     let mut sess2 = SessionBuilder::<StubConfig>::new()
@@ -389,6 +401,7 @@ fn run_sparse_desync_session(
         .with_save_mode(SaveMode::Sparse)
         .add_player(PlayerType::Remote(a1), PlayerHandle::new(0))?
         .add_player(PlayerType::Local, PlayerHandle::new(1))?
+        .with_input_delay(input_delay)?
         .with_desync_detection_mode(desync_mode)
         .start_p2p_session(s2)?;
 
@@ -507,6 +520,36 @@ fn sparse_rollback_does_not_resave_the_loaded_frame() -> Result<(), FortressErro
         "the loaded frame keeps its cell ({} rollbacks)",
         run.loads
     );
+    Ok(())
+}
+
+/// #913 (missed mutant in `push_sparse_checksum_save`): with input delay no
+/// peer predicts, so Sparse never rolls back and no re-simulation refreshes a
+/// checksum cell. Once the checksum ring wraps, a scheduled frame's slot still
+/// holds an older frame's data, and the forward advance must save over it or
+/// the comparisons stall.
+#[test]
+fn sparse_save_mode_without_rollbacks_saves_over_stale_checksum_cells() -> Result<(), FortressError>
+{
+    for interval in [1_u32, 10] {
+        let run = run_sparse_session(interval, None, 4)?;
+        assert_eq!(
+            run.loads, 0,
+            "interval {interval}: with input delay no peer may roll back"
+        );
+        assert_eq!(run.desyncs, 0, "interval {interval}");
+        assert_eq!(
+            run.cell_misses, 0,
+            "interval {interval}: every scheduled frame must be saved and compared"
+        );
+        let expected = u64::from(150 / interval);
+        assert!(
+            run.compared.iter().all(|&compared| compared >= expected),
+            "interval {interval}: both peers must keep comparing after the checksum ring \
+             wraps, got {:?}",
+            run.compared
+        );
+    }
     Ok(())
 }
 
