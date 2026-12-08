@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Markdown linting uses the Rust `rumdl` binary, and external link checking uses the Rust `lychee` checker with a persistent cache.
 - `cargo-spellcheck` on pull requests checks only changed Rust files; pushes, schedules, and merge groups keep the full sweep.
 - `SaveMode::Sparse` with `DesyncDetection::On` (the default) also requests a `SaveGameState` at each scheduled checksum frame, used only for its checksum. Restore from the cell a `LoadGameState` names, not the latest save (#892).
+- Receiving an input packet no longer allocates a buffer for each redundant frame the peer resent; it skips frames it already holds. On a link whose RTT spans k frames, a packet costs the same allocations as one carrying a single frame (#898).
 
 ### Fixed
 

@@ -1012,27 +1012,36 @@ fn warmed_hot_paths_obey_allocation_contracts() {
         );
     }
 
-    // #898 baseline: a link with an RTT of k frames delivers each Input packet
-    // with k frames the receiver already holds ahead of the new one. The
-    // decoder allocates a buffer per frame before `on_input` skips the stale
-    // ones, so the receive cost grows with k. These ceilings pin the measured
-    // cost before the fix (N=2: 5/1024 at k=0, then 6/1056, 8/1120, and
-    // 14/2768). The growth over k=0 is the witness that the fixture really
-    // delivers stale frames; the #898 fix should bring every k down to the
-    // k=0 cost and replace that witness with equality.
+    // #898: a link with an RTT of k frames delivers each Input packet with k
+    // frames the receiver already holds ahead of the new one. The decoder
+    // skips those by offset, so a stale batch costs the same allocations as a
+    // single-frame packet. Its bytes grow only by the shared RLE buffer, 4
+    // bytes per frame for this input type, which also witnesses that the batch
+    // really carried the stale frames. Before the fix every stale frame cost
+    // its own buffer: 6/1056 at k=1, 8/1120 at k=3, and 14/2768 at k=6. k=6 is
+    // skipped because there the measured insert is A's 12th received frame,
+    // which splits the `recv_inputs` B-tree leaf (2 retained nodes, a one-time
+    // history growth unrelated to the batch). k=8 would stall B at its
+    // prediction window, so nothing would be measured.
     let (no_stale, _) = warmed_networked_p2p_receive_batch_stats(2, 0);
-    for (stale, operations, bytes) in [(1_usize, 6, 1_056), (3, 8, 1_120), (6, 14, 2_768)] {
+    for stale in [1_usize, 3, 5, 7] {
         black_box(warmed_networked_p2p_receive_batch_stats(2, stale));
         let (first, clock_reads) = warmed_networked_p2p_receive_batch_stats(2, stale);
         let label = format!("2-player networked P2P receive with {stale} stale frames");
         assert_injected_clock_read(&label, clock_reads);
         let (again, _) = warmed_networked_p2p_receive_batch_stats(2, stale);
         assert_eq!(again, first, "{label} repetition");
-        assert!(
-            first.allocations > no_stale.allocations,
-            "{label}: the batch must carry stale frames ({first:?} vs {no_stale:?})"
+        assert_eq!(
+            (first.allocations, first.reallocations),
+            (no_stale.allocations, no_stale.reallocations),
+            "{label}: stale frames must not allocate ({first:?} vs {no_stale:?})"
         );
-        assert_allocation_ceiling(&label, first, operations, bytes);
+        assert_eq!(
+            first.bytes_allocated,
+            no_stale.bytes_allocated + 4 * stale,
+            "{label}: only the shared RLE buffer may grow, by 4 bytes per frame \
+             ({first:?} vs {no_stale:?})"
+        );
     }
 
     // An input-idle spectator still polls every render/network tick. Once its

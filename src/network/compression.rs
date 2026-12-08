@@ -295,11 +295,28 @@ pub fn decode_with_max_len(
     data: &[u8],
     max_decoded_len: usize,
 ) -> Result<Vec<Vec<u8>>, CompressionError> {
+    decode_with_max_len_from(reference, data, max_decoded_len, 0)
+}
+
+/// [`decode_with_max_len`] that returns only the frames from index
+/// `first_frame` on (#898).
+///
+/// The whole batch is RLE-decoded and validated exactly as
+/// [`decode_with_max_len`] does, so a malformed packet fails the same way.
+/// Every frame XORs against the same `reference`, so the frames before
+/// `first_frame` are skipped without being materialized. A `first_frame` at
+/// or past the batch length returns no frames.
+pub(crate) fn decode_with_max_len_from(
+    reference: &[u8],
+    data: &[u8],
+    max_decoded_len: usize,
+    first_frame: usize,
+) -> Result<Vec<Vec<u8>>, CompressionError> {
     // decode the RLE encoding first
     let buf = rle::decode_with_max_len(data, max_decoded_len).map_err(map_rle_error)?;
 
     // decode the delta-encoding
-    delta_decode(reference, &buf)
+    delta_decode_from(reference, &buf, first_frame)
 }
 
 /// Decodes XOR delta-encoded data against a reference.
@@ -311,6 +328,16 @@ pub fn decode_with_max_len(
 /// - The data length is not a multiple of the reference length
 /// - An index is out of bounds during decoding
 pub fn delta_decode(ref_bytes: &[u8], data: &[u8]) -> Result<Vec<Vec<u8>>, CompressionError> {
+    delta_decode_from(ref_bytes, data, 0)
+}
+
+/// [`delta_decode`] that validates the whole of `data` but materializes only
+/// the frames from index `first_frame` on.
+fn delta_decode_from(
+    ref_bytes: &[u8],
+    data: &[u8],
+    first_frame: usize,
+) -> Result<Vec<Vec<u8>>, CompressionError> {
     // Validate preconditions - return error instead of panicking
     if ref_bytes.is_empty() {
         report_violation!(
@@ -356,17 +383,19 @@ pub fn delta_decode(ref_bytes: &[u8], data: &[u8]) -> Result<Vec<Vec<u8>>, Compr
         });
     }
 
+    let first_frame = first_frame.min(out_size);
+    let kept = out_size.saturating_sub(first_frame);
     let mut output = Vec::new();
     output
-        .try_reserve_exact(out_size)
+        .try_reserve_exact(kept)
         .map_err(|_err| CompressionError::DeltaDecode {
             reason: DeltaDecodeReason::AllocationFailed {
                 context: "compression.delta_decode.output",
-                requested_elements: out_size,
+                requested_elements: kept,
             },
         })?;
 
-    for output_index in 0..out_size {
+    for output_index in first_frame..out_size {
         let mut buffer = Vec::new();
         // reserve-in-loop: one fresh decoded-input buffer per output slot, reserved once to its exact bounded size (`ref_bytes.len()`).
         buffer.try_reserve_exact(ref_bytes.len()).map_err(|_err| {
@@ -903,6 +932,48 @@ mod compression_tests {
             },
             other => panic!("expected RleDecode error, got: {:?}", other),
         }
+    }
+
+    /// #898: skipping a stale prefix returns exactly the matching suffix of
+    /// the full decode, at every offset including past the end, and the
+    /// whole batch is still validated, so a malformed packet fails the same
+    /// way whatever the offset.
+    #[test]
+    fn decode_from_returns_the_suffix_and_validates_the_whole_batch() {
+        let reference = vec![1, 2, 3];
+        let inputs = [vec![3, 4, 5], vec![5, 6, 7], vec![9, 9, 9], vec![0, 1, 2]];
+        let encoded = try_encode(&reference, inputs.iter()).unwrap();
+        let full = decode_with_max_len(&reference, &encoded, 64).unwrap();
+        assert_eq!(full, inputs.to_vec());
+        for first_frame in 0..=inputs.len() + 2 {
+            let suffix = decode_with_max_len_from(&reference, &encoded, 64, first_frame).unwrap();
+            let expected = full.get(first_frame..).unwrap_or_default().to_vec();
+            assert_eq!(suffix, expected, "first_frame {first_frame}");
+            assert!(
+                suffix.capacity() <= expected.len().max(1),
+                "first_frame {first_frame}"
+            );
+        }
+
+        // A batch that is not a whole number of frames fails at every offset,
+        // even one that would skip every frame.
+        // 12 encoded bytes are not a multiple of a 5-byte reference.
+        let short_reference = vec![1, 2, 3, 4, 5];
+        for first_frame in [0, 1, 5] {
+            assert!(matches!(
+                decode_with_max_len_from(&short_reference, &encoded, 64, first_frame),
+                Err(CompressionError::DeltaDecode {
+                    reason: DeltaDecodeReason::DataLengthMismatch { .. }
+                })
+            ));
+        }
+        // The decoded-length limit still covers the whole batch.
+        assert!(matches!(
+            decode_with_max_len_from(&reference, &encoded, 11, 3),
+            Err(CompressionError::RleDecode {
+                reason: RleDecodeReason::DecodedLengthExceedsMaximum { .. }
+            })
+        ));
     }
 
     #[test]
