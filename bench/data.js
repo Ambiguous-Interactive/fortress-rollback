@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796730441985,
+  "lastUpdate": 1796732092754,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "96b21a2e3af4a2b8fd425931aa1dd3373dc0e133",
-          "message": "perf(sessions): bound coordinated-drop journal relay per poll (#812)\n\n## Description\n\nFixes #543.\n\nCoordinated-drop retransmission is deliberately poll-driven because the\n2-second\nhold consumes the prediction window and the pinned lossy/reordered\nsimulations\nrequire same-step retransmission. The problem was not that local\nartifacts were\nretried, but that every session re-broadcast **every journal entry it\nhad learned\nfrom anyone** to every endpoint on every poll. A 16-player operation\nwith ~15\ninventory reports, ~15 Ready transcripts, and ~10 backfill chunks\ntherefore\nqueued hundreds of messages per poll, competing with `Input`/`InputAck`\nand\nrisking a recoverable removal timing out.\n\nThis keeps local phase artifacts (inventory, cut announcement, Ready,\ncommit)\non every poll, which is the row the negative result in #543 showed the\nsimulations depend on. Entries learned from other participants are now\nrelayed\nthrough a rotating per-poll budget:\n\n- `COORDINATED_DROP_RELAY_BUDGET = 128`, divided by the participant\ncount, so\nN=16 relays at most 8 journal entries per poll and N=3 still relays a\nshort\n  journal in full.\n- A full-journal slice keeps the original artifact order exactly, so\nsmall\n  rosters with a short journal are behavior-identical.\n- The cursor advances modulo the current journal length after every\nbounded\nslice, so every relayable entry still reaches every endpoint over a few\npolls\n  (about five at N=16), preserving partition-healing relay.\n- The unused `last_broadcast_at` field is removed (acceptance item 4):\nno time\ncadence was adopted, because #543's recorded negative result showed the\n  pinned simulations need same-step retransmission.\n\nNo wire, API, state, or determinism contract changes.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (change that would cause existing functionality\nto change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (change that neither fixes a bug nor adds a feature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n```text\n$ python3 scripts/verification/model-impact.py affected --base origin/main\nNo mapped verification impact (base origin/main).\n```\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no new `unwrap()`,\n`expect()`, `panic!()`, or `todo!()` in production code;\n`get`/`saturating_*` used on the new paths)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass (`cargo tfull`:\n3,845 passed, 78 skipped)\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (the constants and\nrelay cursor document the bound and the small-roster exception)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(N/A: coordinated removal is part of the unreleased v3 wire contract, so\nthe per-policy fix belongs in that feature's existing `[Unreleased]`\nentry; no separate `Fixed`/non-breaking `Changed` entry is allowed)\n- [ ] I have updated relevant examples in the `examples/` directory\n(N/A)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Red mutation (oracle liveness, final tree):**\n\nRemoving the bound by setting `COORDINATED_DROP_RELAY_BUDGET =\nusize::MAX`\nrestores the whole-journal broadcast:\n\n```text\n$ cargo nextest run --lib n16_removal_bounds_relayed_drop_control_journal_per_poll\ntest ... FAILED\none N=16 poll sent 560 journal messages to 14 endpoints; the bounded relay\ncontract allows at most 140\n```\n\n**Green evidence:**\n\n```text\n$ cargo nextest run --lib n16_removal_bounds_relayed_drop_control_journal_per_poll\nPASS sessions::p2p_session::tests::n16_removal_bounds_relayed_drop_control_journal_per_poll\n\n# The fixture seeds 15 inventory reports, 14 locked Ready transcripts, and 10\n# relayed backfill chunks. With the bound the same poll queues 140 journal\n# messages (10 entries x 14 non-target endpoints) instead of 560 (40 x 14).\n\n$ cargo nextest run --test simulation --test sessions\nSummary [62.524s] 749 tests run: 749 passed, 29 skipped\n\n# The exact rows named in #543's negative result:\nPASS simulation::differential::\n     spectator_host_outage_after_removal_fails_over_to_surviving_host\nPASS simulation::fleet::\n     lossy_graceful_removal_rows_keep_one_history_and_recover\nPASS sessions::peer_drop::\n     p2p_n0_detect_first_remove_player_under_asymmetric_loss_converges\n\n$ cargo nextest run --test simulation -E 'test(sixteen_player)'\nSummary 4 tests run: 4 passed (includes the N=16 mesh and bit-identical replay)\n\n$ cargo tfull\nSummary [76.105s] 3,845 tests run: 3,845 passed (1 slow), 78 skipped\n\n$ cargo test --doc\ntest result: ok. 160 passed; 0 failed; 52 ignored\n\n$ RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features \\\n    hot-join,tokio,json,sync-send --document-private-items\nFinished with no warnings\n\n$ cargo check --target wasm32-unknown-unknown --no-default-features\n$ cargo check -p wasm-browser-smoke --features hot-join \\\n    --target wasm32-unknown-unknown --lib --tests\n$ cargo check --target wasm32-unknown-emscripten --no-default-features\n$ ./scripts/ci/check-emscripten-dependencies.sh\nEmscripten dependency graph is free of browser-only JS bridge crates.\n\n$ cargo fmt --all -- --check\n$ cargo clippy --workspace --all-targets --features tokio,json -- -D warnings\n$ python3 scripts/ci/agent-preflight.py --full --auto-fix\nAll agent preflight checks passed.\n```\n\n**Tests added/modified:**\n\n- `src/sessions/p2p_session.rs`: added\n`n16_removal_bounds_relayed_drop_control_journal_per_poll`, an N=16\nper-poll\ncensus that seeds the inventory/Ready/backfill journal, drives one poll,\nand\nasserts at most 10 journal messages per non-target endpoint. The literal\nbound is independent of the production constant so raising or removing\nthe\n  bound fails the oracle.\n- The `n_player_majority_session` helper generalizes the existing\nfive-player\n  fixture; the five-player wrapper is unchanged.\n\n**Manual testing performed:**\n\n- Confirmed the three pinned rows from #543's negative result stay green\nwith\n  the bounded relay; all simulation and sessions tests pass.\n- Ran the WASM compile lanes locally because this touches session state.\n\n## Risks and rollback\n\n- **Residual:** the time-cadence row in #543 is not adopted. The issue's\nnegative result showed a 100-200 ms cadence (and 50/20/16 ms) changes or\nremoves announced-donor coverage, and only unconditional same-step local\nretransmission restored every row. The bounded relay addresses the\nmeasured\namplification without changing local retry cadence; #797 still tracks\npinning\n  that same-step dependency before any future cadence attempt.\n- **Risk:** the relay interval grows with roster size. At N=16 a\n40-entry\njournal is covered about every five polls (~83 ms at 60 fps), which is\ninside\n  the 100-200 ms range proposed in the issue. Small rosters stay on the\n  original full-journal path.\n- **Risk:** the fixture's 140-message bound counts journal reports and\nbackfills; prepare/commit carriers are separate and already bounded by\ntheir\n  own contracts.\n- **Rollback:** `git revert <merge-sha>` restores the previous\nunconditional\n  journal relay; no wire or state migration is involved.\n\n## Related Issues\n\nFixes #543. Relates to #797 (same-step retransmission dependency), #542,\n#771,\n#779.",
-          "timestamp": "2026-12-05T01:03:42Z",
-          "tree_id": "4474b70dbcd491617e72613765e672ee300d786e",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/96b21a2e3af4a2b8fd425931aa1dd3373dc0e133"
-        },
-        "date": 1796433369569,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 40008,
-            "range": "± 412",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 24184,
-            "range": "± 569",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1242,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2762,
-            "range": "± 169",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 6871,
             "range": "± 219",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "786738c0ad714cf485cfb48b6a187299f289d97b",
+          "message": "fix(sessions): restore session state when a rollback's replay fails (#900) (#919)\n\n## Description\n\n**Problem:** `P2PSession::adjust_gamestate` mutates the session before\nits replay can fail:\n- `load_frame` moves `current_frame` and `last_saved_frame` back.\n- `reset_prediction` clears each input queue's prediction,\n`first_incorrect_frame`, and `last_requested_frame`.\n- The replay then calls `synchronized_inputs` (which mutates queue\nprediction state), `save_current_state`, and `advance_frame`.\n\nIf `synchronized_inputs` failed mid-replay, the call returned\n`Err(SynchronizedInputsFailed)` and the caller dropped the requests. The\napplication never loaded or advanced, but the session was left partly\nrewound and had forgotten the misprediction that caused the rollback.\n#900\n\n**Change:**\n- The load and replay move into `load_and_replay`. Before it runs, the\nsession captures a `RollbackCheckpoint` via\n`SyncLayer::rollback_checkpoint`: the current and last-saved frames,\nplus each queue's `PredictionCheckpoint`\n(`InputQueue::prediction_checkpoint`).\n- The checkpoint is a `SmallVec<[_; 4]>`, so there is no heap allocation\nfor up to 4 players.\n  - If that reservation fails, it errors before anything is mutated.\n- On `Err`, the session:\n  - restores the checkpoint;\n  - restores `pending_replay_checksum_refresh`;\n  - truncates the requests it pushed.\n- The `on_rollback` telemetry now fires next to\n`metrics.record_rollback`, after the replay succeeds. A failed rollback\nis not reported as completed.\n\n**Behavior after a failed replay:** the session stays at its starting\nframe and the misprediction stays flagged. The next `advance_frame`\nretries the rollback and returns the same error until the inputs it\nneeds exist. `adjust_gamestate`'s `# Errors` doc and the CHANGELOG say\nso. Successful rollbacks are unchanged.\n\n**Not in this PR:** `drive_frame` can still return `Err` after a\nrollback that *succeeded*, and `SyncTestSession::adjust_gamestate` keeps\nthe old pattern (practically unreachable). Both are #918, a P3\nfollow-up; the `drive_frame` half edits the whole-file-mapped\n`p2p_session.rs`.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed.\n`model-impact.py affected --base origin/main` reports none.\n`adjust_gamestate` and `load_and_replay` are not mapped symbols in\n`lifecycle.rs`, the sync-layer and `input_queue/query.rs` additions are\nunmapped, and `hot_join.rs` changes only comments.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Red-first on `main` (ad4ba6ed):**\n- `incomplete_resimulation_does_not_record_completed_rollback` gains\nassertions on the frame, the saved-frame cursor, and the requests. On\nmain it failed: `left: Frame(0)`, `right: Frame(4)`.\n- New `failed_rollback_restores_frame_and_prediction_state` sets up 2\nplayers with recording on and a flagged misprediction at frame 2, then\ndrops the local queue. On main it failed: `left: Frame(2)`, `right:\nFrame(4)`. It now checks:\n  - whole-queue state, via the `Debug` of every `InputQueue` field;\n  - that the misprediction is still flagged;\n  - that no requests were added and no replay refresh is pending.\n\n**Added in review round 1:**\n- `advance_frame_retries_a_failed_rollback_without_moving` calls\n`advance_frame` twice. Both return the same `SynchronizedInputsFailed`,\nthe frame is unchanged, the misprediction stays flagged, and\n`rollback_count` is 0.\n- `rollback_checkpoint_restores_a_partial_replay` (sync layer) restores\nafter a load, a reset, and two saved and advanced replay frames.\n\n**Probes:**\n- Skipping the replay-refresh restore fails 1 test; skipping the request\ntruncation fails 2.\n- An empty `restore_rollback_checkpoint` is `main`'s behavior, which the\nred tests fail on. An empty `restore_prediction_checkpoint` fails the\nmisprediction and `Debug` assertions.\n\n**Manual testing performed:**\n- On 5356da9a (rebased onto 7ae08d5f):\n- `cargo nextest run --workspace`: 3888 passed with `tokio,json`, and\n3889 with `hot-join,tokio,json,sync-send,paranoid`.\n- `cargo clippy --workspace --all-targets -- -D warnings` with the\nmerge-queue set\n`hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census`:\nclean.\n- `cargo test --doc` passes 168. `RUSTDOCFLAGS=\"-D warnings\" cargo doc\n--document-private-items` and `cargo fmt --check` are clean.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: all checks\npassed.\n- `check-plan-hygiene.py` passes, and the CHANGELOG entry is 270\ncharacters, within the 280 budget.\n- The violation-site baseline gains one line, for the\n`rollback_checkpoint` reserve failure (`InternalError`).\n- PLAN.md drops the finished #900 item.\n- **Cross-platform:** no wire, float, or width change.\n\n**Fresh-context review** (a subagent, asked to find unrestored state and\njudge the restore semantics): no blocker, and it confirmed every\nmutation in `load_and_replay` is restored. Addressed in round 1:\n- **Should fix 1:** `on_rollback` now fires after success.\n- **Should fix 2:** the retry behavior is documented.\n- **Nits:** a retry test through `advance_frame`, a partial-replay\nsync-layer test, and stale comments in `lifecycle.rs`, `hot_join.rs`,\nand `tests.rs`.\n- **Moved to #918:** the remaining `drive_frame` and SyncTest atomicity.\n\n## Related Issues\n\nFixes #900. Follow-up: #918. Part of #903.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-08T12:01:19Z",
+          "tree_id": "3306140462b0b5d2fcd8b819a3f4e5a68ce4f98d",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/786738c0ad714cf485cfb48b6a187299f289d97b"
+        },
+        "date": 1796732091334,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 60749,
+            "range": "± 810",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 32437,
+            "range": "± 240",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1676,
+            "range": "± 150",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1561,
+            "range": "± 121",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2913,
+            "range": "± 247",
             "unit": "ns/iter"
           }
         ]
