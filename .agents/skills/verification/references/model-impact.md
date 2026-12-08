@@ -62,15 +62,25 @@ revision or an unreadable path fails closed instead of being treated as a new fi
 | Registration drift | New `#[kani::proof]` not in `verify-kani.sh` | `check` fails |
 | Stale scope | `stale` component changed; no substantive spec/proof update | `affected` fails |
 | Unmodeled change | `unmodeled` component changed; no update | `affected` fails |
-| Symbol drift | Mapped `fn` body changed | `affected` fails unless a mapped spec/proof/test changed substantively |
+| Symbol drift | Mapped `fn` code changed | `affected` fails unless a mapped spec/proof/test changed substantively |
+| Comment-only mapped code | A mapped `fn` or whole-file path changed only in comments or whitespace | not an impact (#821) |
 | Comment-only edit | Mapped code changed plus a spec or test changed only by comments | `affected` fails; comments and whitespace are not updates |
-| Path-only drift | Changed file has no mapped symbol | `affected` fails (file-level fallback) |
+| Path-only drift | Changed file has no mapped symbol, and its code changed | `affected` fails (file-level fallback) |
 | Waived change | Named approver + unexpired `expires` | `affected` passes, prints the waiver |
 | Table drift | Manifest changed, generated block not rendered | `check` and `render --check` fail |
 
+A comment- or whitespace-only edit to mapped code is not an impact. A hunk inside a mapped
+function's lines, or anywhere in a whole-file mapped path, counts only when that code differs from
+the base once comments are blanked. The whole file is sanitized before the function's lines are
+sliced, so a function that starts inside a literal or comment is read correctly. Runs of whitespace
+collapse to one space but are not removed, so `a && b` and `a & &b` still differ. Literal content
+and the `fn` line itself still count. A changed line outside the range that defines the mapped
+name counts too. An unreadable whole-file path fails closed. Doc comments and attributes above the
+`fn` line (`#[cfg]`, `#[inline]`) are outside the function's range.
+
 A change to test code alone does not trigger a symbol-mapped component: the gate compares the
 changed line numbers with the mapped function's line range. A file-level mapping with no symbols
-is intentionally coarser and flags any change to that file. Comment and whitespace edits to a
+is intentionally coarser and flags any code change to that file. Comment and whitespace edits to a
 mapped spec or proof function do not satisfy the update requirement; the gate compares token and
 literal signatures after stripping comments. Braces inside normal, raw, and C raw strings, char
 literals, and nested comments do not truncate a mapped function's range. A mapped Kani harness is
@@ -91,14 +101,14 @@ confirmation hold, the backfill decoder, the hot-join voter check, the event que
 recorder), so a `drive_frame` edit does not trigger a drop model (#821).
 `test_every_drop_relevant_p2p_session_function_is_mapped` treats a function in that file as
 drop-relevant when it names an identifier containing `coordinated_drop` or `CoordinatedDrop`, calls
-or references a function the drop modules define, or shares its name with a function that
-drop-module code references. Matching is by name, and calls through a sibling module such as
-`lifecycle.rs` are not followed. Each drop-relevant definition must be the one a drop component's
-symbol resolves to (the gate takes the first definition of a name), or the test's allowlist must
-give a reason. A second definition of a mapped name, such as the `Session` trait forwarder of
-`poll_remote_clients`, must stay the exact forward that the test records. `drive_frame`, the struct
-fields, and `new()` stay unmapped; the coordinated-barrier residual `p2p-session-driver` records
-that gap. double-failure-relay still maps the whole file.
+or references a function the drop modules define, or is named by any identifier in drop-module code
+(a call, a path, or a bare function item). Matching is by name, and calls through a sibling module
+such as `lifecycle.rs` are not followed. Each drop-relevant definition must be the one a drop
+component's symbol resolves to (the gate takes the first definition of a name), or the test's
+allowlist must give a reason. A second definition of a mapped name, such as the `Session` trait
+forwarder of `poll_remote_clients`, must stay the exact forward that the test records.
+`drive_frame`, the struct fields, and `new()` stay unmapped; the coordinated-barrier residual
+`p2p-session-driver` records that gap. double-failure-relay still maps the whole file.
 
 ## Proof-strength levels
 
