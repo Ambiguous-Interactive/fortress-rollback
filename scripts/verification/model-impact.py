@@ -361,7 +361,8 @@ def _rust_char_span(text: str, start: int) -> tuple[int, int] | None:
     if start + 1 >= len(text):
         return None
     if text[start + 1] == "\\":
-        index = start + 2
+        # Skip the escaped character itself, so `'\''` ends at its last quote.
+        index = start + 3
         while index < len(text) and index - start <= 12:
             if text[index] == "'":
                 return start, index + 1
@@ -2183,13 +2184,59 @@ def _range_hit_old(diff: FileDiff | None, span: tuple[int, int] | None) -> bool:
     return bool(diff and span and any(span[0] <= line <= span[1] for line in diff.old_lines))
 
 
-def _span_substance(
-    text: str | None, span: tuple[int, int] | None
-) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
-    """Return the comment-insensitive signature of the lines in *span*."""
-    if text is None or span is None:
+@lru_cache(maxsize=8)
+def _impact_structure(text: str) -> tuple[str, tuple[str, ...]]:
+    """Return the file sanitized once, with literal markers, and its literals."""
+    literals: list[str] = []
+    structure = _sanitize(text, "rust", keep_strings=False, literals=literals)
+    return structure, tuple(literals)
+
+
+def _impact_signature(
+    text: str | None, span: tuple[int, int] | None = None
+) -> tuple[str, tuple[str, ...]] | None:
+    """Return the comment-insensitive code of *text*, or of the lines in *span*.
+
+    The whole file is sanitized before slicing, so a span that starts inside
+    a literal or comment is read correctly. Runs of whitespace collapse to one
+    space but are not removed, so `a && b` and `a & &b` stay distinct. A
+    literal's own text is kept, so a changed string or char counts.
+    """
+    if text is None:
         return None
-    return _normalized_substance("\n".join(text.split("\n")[span[0] - 1 : span[1]]), "rust")
+    structure, literals = _impact_structure(text)
+    if span is None:
+        return " ".join(structure.split()), literals
+    lines = structure.split("\n")
+    before = sum(line.count("\x01") for line in lines[: span[0] - 1])
+    inside = "\n".join(lines[span[0] - 1 : span[1]])
+    count = inside.count("\x01")
+    return " ".join(inside.split()), literals[before : before + count]
+
+
+def _definition_outside(
+    diff: FileDiff,
+    name: str,
+    current_text: str | None,
+    current_span: tuple[int, int] | None,
+    base_text: str | None,
+    base_span: tuple[int, int] | None,
+) -> bool:
+    """Return True when a changed line outside the span defines *name* in code."""
+    pattern = re.compile(DEFINITION_RE.format(name=re.escape(name)))
+    for text, span, changed in (
+        (current_text, current_span, diff.new_lines),
+        (base_text, base_span, diff.old_lines),
+    ):
+        if text is None:
+            continue
+        lines = _strip_structure(text, "rust").split("\n")
+        for line in changed:
+            if span is not None and span[0] <= line <= span[1]:
+                continue
+            if 1 <= line <= len(lines) and pattern.search(lines[line - 1]):
+                return True
+    return False
 
 
 def _symbol_hits(
@@ -2212,10 +2259,13 @@ def _symbol_hits(
         if not names:
             # A whole-file mapping counts a change only when the file's code
             # changed: comment- and whitespace-only edits are not impact (#821).
+            current_text = _read(root / path_text)
             if (
                 diff is None
                 or diff.deleted
-                or _file_substance_updated(root, base, path_text, "rust", base_cache)
+                or current_text is None
+                or _impact_signature(current_text)
+                != _impact_signature(_base_text(root, base, path_text, base_cache))
             ):
                 reasons.append(f"{path_text} (mapped path)")
             continue
@@ -2231,16 +2281,16 @@ def _symbol_hits(
         for name in names:
             current_span = _fn_range(root / path_text, name)
             base_span = _fn_range_text(base_text or "", name)
-            if _range_hit(diff, current_span) or _range_hit_old(diff, base_span):
-                # A hunk inside the span counts only when the function's code
-                # changed: comment- and whitespace-only edits are not impact.
-                if _span_substance(current_text, current_span) != _span_substance(
-                    base_text, base_span
-                ):
-                    hit_names.append(name)
-            elif any(
-                re.search(DEFINITION_RE.format(name=re.escape(name)), line)
-                for line in diff.added_text + diff.removed_text
+            # A hunk inside the span counts only when the function's code
+            # changed: comment- and whitespace-only edits are not impact.
+            if (
+                _range_hit(diff, current_span) or _range_hit_old(diff, base_span)
+            ) and _impact_signature(current_text, current_span) != _impact_signature(
+                base_text, base_span
+            ):
+                hit_names.append(name)
+            elif _definition_outside(
+                diff, name, current_text, current_span, base_text, base_span
             ):
                 hit_names.append(name)
         if hit_names:

@@ -2018,6 +2018,88 @@ def test_a_code_edit_next_to_a_comment_is_still_impact(
     assert [impact.component.component_id for impact in report.drifted] == ["demo"]
 
 
+
+def _commit_demo(repo: Path, text: str) -> Path:
+    demo = repo / "src" / "demo.rs"
+    demo.write_text(text, encoding="utf-8")
+    _git(repo, "commit", "-qam", "demo baseline")
+    return demo
+
+
+def _drifted(repo: Path) -> list[str]:
+    return [impact.component.component_id for impact in run_affected(repo).drifted]
+
+
+def test_a_comment_edit_does_not_hide_a_new_same_named_definition(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    demo = repo / "src" / "demo.rs"
+    text = demo.read_text(encoding="utf-8").replace("    1\n", "    // one\n    1\n", 1)
+    demo.write_text(
+        text + "\nstruct Shadow;\nimpl Shadow {\n    fn mapped_fn() -> u32 {\n        2\n    }\n}\n",
+        encoding="utf-8",
+    )
+    assert _drifted(repo) == ["demo"]
+
+
+def test_whitespace_that_changes_tokens_is_impact(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    original = (repo / "src" / "demo.rs").read_text(encoding="utf-8")
+    demo = _commit_demo(repo, original.replace("    1\n", "    u32::from(a() && b())\n", 1))
+    demo.write_text(
+        demo.read_text(encoding="utf-8").replace("a() && b()", "a() & &b()"), encoding="utf-8"
+    )
+    assert _drifted(repo) == ["demo"]
+
+
+def test_a_string_spanning_into_the_fn_line_does_not_hide_a_body_edit(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    original = (repo / "src" / "demo.rs").read_text(encoding="utf-8")
+    demo = _commit_demo(
+        repo,
+        original.replace(
+            "pub fn mapped_fn() -> u32 {", 'const S: &str = "a\n/*"; pub fn mapped_fn() -> u32 {', 1
+        ),
+    )
+    demo.write_text(
+        demo.read_text(encoding="utf-8").replace("    1\n", "    2\n", 1), encoding="utf-8"
+    )
+    assert _drifted(repo) == ["demo"]
+
+
+def test_a_string_after_an_escaped_quote_char_is_compared(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    original = (repo / "src" / "demo.rs").read_text(encoding="utf-8")
+    demo = _commit_demo(
+        repo,
+        original.replace(
+            "    1\n",
+            "    let _ = matches!('x', '\\''|'\"'); let _ = \"http://localhost:8080\";\n    1\n",
+            1,
+        ),
+    )
+    # Misreading the escaped quote turns the URL's `//` into a comment.
+    demo.write_text(
+        demo.read_text(encoding="utf-8").replace(":8080", ":9090"), encoding="utf-8"
+    )
+    assert _drifted(repo) == ["demo"]
+
+
+def test_a_changed_literal_in_a_whole_file_mapping_is_impact(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    other = repo / "src" / "other.rs"
+    other.write_text('pub fn other() { let _ = "a"; }\n', encoding="utf-8")
+    _git(repo, "commit", "-qam", "other baseline")
+    other.write_text('pub fn other() { let _ = "b"; }\n', encoding="utf-8")
+    assert _drifted(repo) == ["demo"]
+
+
+def test_an_unreadable_whole_file_mapping_fails_closed(tmp_path: Path) -> None:
+    repo = build_repo(tmp_path)
+    other = repo / "src" / "other.rs"
+    other.unlink()
+    other.symlink_to(repo / "src" / "missing-target.rs")
+    assert _drifted(repo) == ["demo"]
+
 def test_a_changed_string_literal_in_a_mapped_symbol_is_impact(tmp_path: Path) -> None:
     repo = build_repo(tmp_path)
     demo = repo / "src" / "demo.rs"
@@ -2054,6 +2136,7 @@ def test_test_only_change_does_not_trigger_symbol_drift(tmp_path: Path) -> None:
         '    let marker = cr#"a" } b"#;\n    do_work();\n',
         "    /* outer /* } */ still */\n    do_work();\n",
         "    fn inner<'a>(value: &'a u8) -> &'a u8 { value }\n    do_work();\n",
+        "    let quote = matches!(c, '\\''|'\"'); let marker = \"}\";\n    do_work();\n",
     ],
     ids=[
         "string",
@@ -2064,6 +2147,7 @@ def test_test_only_change_does_not_trigger_symbol_drift(tmp_path: Path) -> None:
         "c-raw-string",
         "nested-comment",
         "lifetime",
+        "escaped-quote-char",
     ],
 )
 def test_fn_range_ignores_braces_in_literals_and_comments(body: str) -> None:
@@ -2601,7 +2685,8 @@ UNMAPPED_DROP_FUNCTIONS = {
 
 # A second definition of a mapped name, which the gate never resolves to
 # (it takes the first), must stay this exact forward, so editing it fails
-# here. Bodies are compared with comments, strings, and whitespace removed.
+# here. Bodies are compared as token sequences, so comments and whitespace
+# do not matter.
 MAPPED_NAME_FORWARDERS = {
     "poll_remote_clients": "fn poll_remote_clients(&mut self) { Self::poll_remote_clients(self) }",
 }
@@ -2720,7 +2805,10 @@ def test_mapped_p2p_session_names_resolve_or_forward_exactly() -> None:
     for name, span, body in _production_functions(P2P_SESSION):
         if name not in mapped or model_impact._fn_range(path, name) == span:
             continue
-        if MAPPED_NAME_FORWARDERS.get(name) == " ".join(body.split()):
+        forward = MAPPED_NAME_FORWARDERS.get(name)
+        if forward is not None and model_impact.COMPARE_TOKEN_RE.findall(
+            forward
+        ) == model_impact.COMPARE_TOKEN_RE.findall(body):
             forwarders_seen.add(name)
             continue
         failures.append(f"{name} (line {span[0]})")

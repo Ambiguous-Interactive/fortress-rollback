@@ -69,15 +69,18 @@ revision or an unreadable path fails closed instead of being treated as a new fi
 | Waived change | Named approver + unexpired `expires` | `affected` passes, prints the waiver |
 | Table drift | Manifest changed, generated block not rendered | `check` and `render --check` fail |
 
-A comment- or whitespace-only edit to mapped code is not an impact: a hunk inside a mapped
-function's lines, or anywhere in a whole-file mapped path, counts only when the token and literal
-signature of those lines (or that file) differs from the base after comments are stripped. String
-literal content and attributes on the `fn` line still count. A doc comment above the `fn` line is
-outside the function's range.
+A comment- or whitespace-only edit to mapped code is not an impact. A hunk inside a mapped
+function's lines, or anywhere in a whole-file mapped path, counts only when that code differs from
+the base once comments are blanked. The whole file is sanitized before the function's lines are
+sliced, so a function that starts inside a literal or comment is read correctly. Runs of whitespace
+collapse to one space but are not removed, so `a && b` and `a & &b` still differ. Literal content
+and the `fn` line itself still count. A changed line outside the range that defines the mapped
+name counts too. An unreadable whole-file path fails closed. Doc comments and attributes above the
+`fn` line (`#[cfg]`, `#[inline]`) are outside the function's range.
 
 A change to test code alone does not trigger a symbol-mapped component: the gate compares the
 changed line numbers with the mapped function's line range. A file-level mapping with no symbols
-is intentionally coarser and flags any change to that file. Comment and whitespace edits to a
+is intentionally coarser and flags any code change to that file. Comment and whitespace edits to a
 mapped spec or proof function do not satisfy the update requirement; the gate compares token and
 literal signatures after stripping comments. Braces inside normal, raw, and C raw strings, char
 literals, and nested comments do not truncate a mapped function's range. A mapped Kani harness is
