@@ -26,10 +26,17 @@ PYTHON_EXECUTABLE = sys.executable or "python3"
 PYTEST_PROBE_TIMEOUT_SECONDS = 10
 # The probe covers every third-party import the pytest-backed suites need:
 # pytest itself and PyYAML (test_ci_toolchains.py imports yaml). A second line
-# reports the optional pytest-xdist plugin; it never fails the probe.
+# reports whether pytest will load the optional pytest-xdist plugin; it never
+# fails the probe. The probe inherits the check's environment, so it mirrors
+# pytest's own rules: any non-empty PYTEST_DISABLE_PLUGIN_AUTOLOAD skips
+# entry-point plugins, and `-p no:xdist` in PYTEST_ADDOPTS blocks it. Either
+# makes `-n` a usage error, so the check stays serial.
 PYTEST_PROBE_COMMAND = (
-    "import importlib.util, pytest, yaml; print(pytest.__version__); "
-    "print('xdist' if importlib.util.find_spec('xdist') else 'no-xdist')"
+    "import importlib.util, os, pytest, yaml; print(pytest.__version__); "
+    "loads = importlib.util.find_spec('xdist') is not None"
+    " and not os.environ.get('PYTEST_DISABLE_PLUGIN_AUTOLOAD')"
+    " and 'no:xdist' not in os.environ.get('PYTEST_ADDOPTS', ''); "
+    "print('xdist' if loads else 'no-xdist')"
 )
 # The release suite runs across workers when pytest-xdist is installed: it was
 # the slowest --full check (50s serial vs 22s on 8 workers; issue #889). Small

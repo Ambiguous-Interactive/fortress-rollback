@@ -1953,11 +1953,74 @@ def test_probe_pytest_reports_xdist_availability(
     assert interpreter.has_xdist is expected
 
 
-def test_probe_pytest_detects_xdist_in_the_real_interpreter() -> None:
+def test_probe_pytest_detects_xdist_in_the_real_interpreter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
     interpreter = agent_preflight.probe_pytest(sys.executable, "test")
 
     assert interpreter.has_pytest is True
     assert interpreter.has_xdist is (importlib.util.find_spec("xdist") is not None)
+
+
+# pytest disables entry-point autoload for any non-empty value, "0" included.
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1"),
+        ("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "0"),
+        ("PYTEST_ADDOPTS", "-p no:xdist"),
+        ("PYTEST_ADDOPTS", "-q -pno:xdist"),
+    ],
+)
+def test_probe_pytest_reports_no_xdist_when_pytest_will_not_load_it(
+    monkeypatch: pytest.MonkeyPatch, variable: str, value: str
+) -> None:
+    """`-n auto` without a loaded xdist plugin is a usage error (PR #890)."""
+    monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    monkeypatch.setenv(variable, value)
+
+    interpreter = agent_preflight.probe_pytest(sys.executable, "test")
+
+    assert interpreter.has_pytest is True
+    assert interpreter.has_xdist is False
+
+
+@pytest.mark.parametrize("autoload_disabled", [False, True])
+def test_probe_xdist_verdict_matches_what_pytest_accepts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, autoload_disabled: bool
+) -> None:
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    if autoload_disabled:
+        monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    else:
+        monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
+    interpreter = agent_preflight.probe_pytest(sys.executable, "test")
+    if not interpreter.has_xdist:
+        pytest.skip("the probe plans a serial run, which needs no plugin")
+    (tmp_path / "test_sample.py").write_text("def test_ok():\n    pass\n")
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            *agent_preflight.PYTEST_XDIST_ARGS,
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            str(tmp_path / "test_sample.py"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+        cwd=tmp_path,
+    )
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
 def test_plan_checks_fails_closed_once_when_no_interpreter_has_pytest() -> None:
