@@ -1229,24 +1229,31 @@ pub struct DropJournalPollEvidence {
     /// `(step, local peer, remote peer)` of the first poll that reached
     /// [`Self::max_per_endpoint_poll`].
     pub max_at: Option<(u32, usize, usize)>,
-    /// How many `(poll, endpoint)` pairs queued each nonzero count of journal
-    /// messages: key = messages one poll queued to one endpoint.
-    pub per_endpoint_poll_histogram: BTreeMap<u64, u64>,
+    /// For each directed `(local, remote)` edge, how many polls queued each
+    /// nonzero count of journal messages on it: key = messages one poll
+    /// queued to that endpoint.
+    pub per_edge_histogram: BTreeMap<(usize, usize), BTreeMap<u64, u64>>,
 }
 
 impl DropJournalPollEvidence {
     fn record(&mut self, step: u32, local: usize, before: &[u64], after: &[u64]) {
         let mut any = false;
         for (remote, (before, after)) in before.iter().zip(after).enumerate() {
-            // A handle retired inside the poll reads as 0 afterwards; that
-            // edge queued nothing this probe can attribute.
+            // A hot-join rearm inside the poll replaces the endpoint with fresh
+            // counters, so `after < before`; that edge queued nothing this
+            // probe can attribute.
             let queued = after.saturating_sub(*before);
             if queued == 0 {
                 continue;
             }
             any = true;
             self.journal_messages = self.journal_messages.saturating_add(queued);
-            let bucket = self.per_endpoint_poll_histogram.entry(queued).or_insert(0);
+            let bucket = self
+                .per_edge_histogram
+                .entry((local, remote))
+                .or_default()
+                .entry(queued)
+                .or_insert(0);
             *bucket = bucket.saturating_add(1);
             if queued > self.max_per_endpoint_poll {
                 self.max_per_endpoint_poll = queued;
@@ -1260,7 +1267,7 @@ impl DropJournalPollEvidence {
 }
 
 /// `DropReport` plus `DropBackfill` messages `slot` has sent to each remote
-/// handle so far, indexed by handle; 0 for itself and retired handles.
+/// handle so far, indexed by handle; 0 for its own handle.
 fn drop_journal_sent_by_remote<I: SimInput>(slot: &PeerSlot<I>, n_players: usize) -> Vec<u64> {
     (0..n_players)
         .map(|remote| {
