@@ -744,16 +744,25 @@ fn input_delay_recommendation_event_display() {
 /// #894: input delay is validated only against the local queue
 /// (`max_prediction + delay <= queue_length - 1`), and the handshake carries
 /// neither the delay nor the queue length. Both peers here use a 32-frame queue
-/// and an 8-frame prediction window, so 23 is peer B's maximum legal delay.
-/// When peer A (delay 0) stalls, B runs on to its prediction cap and its inputs
-/// reach about A's frame + 8 + 23, which A's ring for B must hold beside the
-/// frames it still keeps below its confirmed frame. Every delay each builder
-/// accepts must interoperate: A must not fail closed, and both peers must
-/// carry on once A resumes.
+/// and an 8-frame prediction window, so 23 is each peer's maximum legal delay.
+/// When peer A stalls, B can confirm A's inputs up to A's frame + `d_A`, runs
+/// on to its prediction cap, and sends inputs up to about A's frame + `d_A` +
+/// 8 + `d_B`. A's ring for B must hold those beside the frames it still keeps
+/// below its own frame: up to `2 * 8 + d_A + d_B - 1` frames, so a ring of
+/// `queue_length + max_prediction` is not enough once A has a delay too.
+/// Every delay pair the builders accept must interoperate: A must not fail
+/// closed, and both peers must carry on once A resumes.
 #[test]
 fn asymmetric_legal_input_delays_survive_a_stalled_peer() -> Result<(), FortressError> {
+    for (a_delay, b_delay) in [(0, 23), (13, 23), (23, 23), (23, 0)] {
+        stalled_peer_case(a_delay, b_delay)?;
+    }
+    Ok(())
+}
+
+fn stalled_peer_case(a_delay: usize, b_delay: usize) -> Result<(), FortressError> {
     const QUEUE_MAX_PREDICTION: usize = 8;
-    const B_DELAY: usize = 23;
+    let case = format!("A delay {a_delay}, B delay {b_delay}");
     let clock = TestClock::new();
     let (s1, s2, a1, a2) = create_channel_pair();
     let observer = Arc::new(CollectingObserver::new());
@@ -765,7 +774,7 @@ fn asymmetric_legal_input_delays_survive_a_stalled_peer() -> Result<(), Fortress
         .with_max_prediction_window(QUEUE_MAX_PREDICTION)
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
         .add_player(PlayerType::Remote(a2), PlayerHandle::new(1))?
-        .with_input_delay(0)?
+        .with_input_delay(a_delay)?
         .start_p2p_session(s1)?;
     let mut sess_b = SessionBuilder::<StubConfig>::new()
         .with_protocol_config(protocol_config(&clock))
@@ -774,7 +783,7 @@ fn asymmetric_legal_input_delays_survive_a_stalled_peer() -> Result<(), Fortress
         .with_max_prediction_window(QUEUE_MAX_PREDICTION)
         .add_player(PlayerType::Remote(a1), PlayerHandle::new(0))?
         .add_player(PlayerType::Local, PlayerHandle::new(1))?
-        .with_input_delay(B_DELAY)?
+        .with_input_delay(b_delay)?
         .start_p2p_session(s2)?;
     synchronize_sessions_deterministic(&mut sess_a, &mut sess_b, &clock, &SyncConfig::default())
         .expect("Sessions should synchronize");
@@ -808,18 +817,19 @@ fn asymmetric_legal_input_delays_survive_a_stalled_peer() -> Result<(), Fortress
             Err(other) => return Err(other),
         }
     }
-    // On main: A at frame 20 (confirmed 19) still retains B's frames 17-19, so
-    // B's inputs for frames up to 26 + 23 = 49 need 33 slots in a 32-slot ring.
+    // On main with delays (0, 23): A at frame 20 (confirmed 19) still retains
+    // B's frames 17-19, so B's inputs for frames up to 26 + 23 = 49 need 33
+    // slots in a 32-slot ring.
     let b_lead = sess_b.current_frame().as_i32() - sess_b.confirmed_frame().as_i32();
     assert_eq!(
         usize::try_from(b_lead).unwrap(),
         QUEUE_MAX_PREDICTION,
-        "B must run to its prediction cap while A stalls"
+        "{case}: B must run to its prediction cap while A stalls"
     );
     assert_eq!(
         sess_a.current_frame(),
         a_frame,
-        "A must not advance while stalled"
+        "{case}: A must not advance while stalled"
     );
     let critical: Vec<_> = observer
         .violations()
@@ -828,21 +838,25 @@ fn asymmetric_legal_input_delays_survive_a_stalled_peer() -> Result<(), Fortress
         .collect();
     assert!(
         critical.is_empty(),
-        "a legal delay pair must not raise a Critical violation: {critical:?}"
+        "{case}: a legal delay pair must not raise a Critical violation: {critical:?}"
     );
     assert_eq!(
         sess_a.current_state(),
         SessionState::Running,
-        "A must not fail closed on B's legal delay"
+        "{case}: A must not fail closed on B's legal delay"
     );
-    assert_no_failure_events(&events_a, "stalled A");
+    assert_no_failure_events(&events_a, &format!("{case}: stalled A"));
 
     // Resume A: both peers must keep advancing without a failure.
     let mut events_b: Vec<FortressEvent<StubConfig>> = Vec::new();
     for i in 0..40_u32 {
         poll_with_advance(&mut sess_a, &mut sess_b, &clock, 3);
         sess_a.add_local_input(PlayerHandle::new(0), StubInput { inp: 300 + i })?;
-        stub_a.handle_requests(sess_a.advance_frame()?);
+        match sess_a.advance_frame() {
+            Ok(requests) => stub_a.handle_requests(requests),
+            Err(FortressError::PredictionThreshold) => {},
+            Err(other) => return Err(other),
+        }
         sess_b.add_local_input(PlayerHandle::new(1), StubInput { inp: 400 + i })?;
         match sess_b.advance_frame() {
             Ok(requests) => stub_b.handle_requests(requests),
@@ -852,11 +866,11 @@ fn asymmetric_legal_input_delays_survive_a_stalled_peer() -> Result<(), Fortress
         events_a.extend(sess_a.events());
         events_b.extend(sess_b.events());
     }
-    assert_no_failure_events(&events_a, "resumed A");
-    assert_no_failure_events(&events_b, "resumed B");
+    assert_no_failure_events(&events_a, &format!("{case}: resumed A"));
+    assert_no_failure_events(&events_b, &format!("{case}: resumed B"));
     assert!(
         sess_a.current_frame() > a_frame,
-        "A must advance again after resuming"
+        "{case}: A must advance again after resuming"
     );
     Ok(())
 }
