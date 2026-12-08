@@ -666,7 +666,7 @@ fn invalid_handle_input_events_are_reported_without_state_mutation() {
         Event::Input {
             input: PlayerInput::new(Frame::new(0), 0u8),
             player: PlayerHandle::new(9),
-            peer_connect_status: Arc::from(Vec::new()),
+            peer_connect_status: None,
         },
         Arc::clone(&handles),
         test_addr(9100),
@@ -676,7 +676,7 @@ fn invalid_handle_input_events_are_reported_without_state_mutation() {
         Event::Input {
             input: PlayerInput::new(Frame::new(1), 0u8),
             player: PlayerHandle::new(1),
-            peer_connect_status: Arc::from(Vec::new()),
+            peer_connect_status: None,
         },
         handles,
         test_addr(9100),
@@ -5808,7 +5808,7 @@ fn remote_capacity_refusal_does_not_advance_receipt_state() {
             Event::Input {
                 input: PlayerInput::new(Frame::new(frame), frame as u8),
                 player: PlayerHandle::new(1),
-                peer_connect_status: vec![ConnectionStatus::default(); 2].into(),
+                peer_connect_status: None,
             },
             Arc::clone(&handles),
             test_addr(8080),
@@ -5820,7 +5820,7 @@ fn remote_capacity_refusal_does_not_advance_receipt_state() {
         Event::Input {
             input: PlayerInput::new(Frame::new(3), 3),
             player: PlayerHandle::new(1),
-            peer_connect_status: vec![ConnectionStatus::default(); 2].into(),
+            peer_connect_status: None,
         },
         handles,
         test_addr(8080),
@@ -5854,7 +5854,7 @@ fn backfilled_frame_retransmission_advances_receipt_without_failing_closed() {
         Event::Input {
             input: PlayerInput::new(Frame::new(2), 2),
             player: handle,
-            peer_connect_status: vec![ConnectionStatus::default(); 2].into(),
+            peer_connect_status: None,
         },
         handles,
         test_addr(8080),
@@ -30735,7 +30735,7 @@ mod npeer_mesh {
                 Event::Input {
                     input: PlayerInput::new(Frame::new(claim.as_i32() + 5), 7),
                     player: PlayerHandle::new(0),
-                    peer_connect_status: vec![ConnectionStatus::default(); 3].into(),
+                    peer_connect_status: None,
                 },
                 Arc::clone(&handles),
                 addr_a(),
@@ -30757,7 +30757,7 @@ mod npeer_mesh {
                 Event::Input {
                     input: PlayerInput::new(claim, 7),
                     player: PlayerHandle::new(0),
-                    peer_connect_status: vec![ConnectionStatus::default(); 3].into(),
+                    peer_connect_status: None,
                 },
                 Arc::clone(&handles),
                 addr_a(),
@@ -30783,7 +30783,7 @@ mod npeer_mesh {
                 Event::Input {
                     input: PlayerInput::new(claim, retained.wrapping_add(1)),
                     player: PlayerHandle::new(0),
-                    peer_connect_status: vec![ConnectionStatus::default(); 3].into(),
+                    peer_connect_status: None,
                 },
                 Arc::clone(&handles),
                 addr_a(),
@@ -30803,7 +30803,7 @@ mod npeer_mesh {
                 Event::Input {
                     input: PlayerInput::new(Frame::new(serve_s.as_i32() - 1), 7),
                     player: PlayerHandle::new(0),
-                    peer_connect_status: vec![ConnectionStatus::default(); 3].into(),
+                    peer_connect_status: None,
                 },
                 Arc::clone(&handles),
                 addr_a(),

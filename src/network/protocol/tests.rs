@@ -6846,10 +6846,55 @@ fn pending_output_len_for_tests_reports_each_queued_input() {
     assert_eq!(protocol.pending_output_len_for_tests(), 2);
 }
 
+/// #899: an endpoint that did not opt in, which is every P2P endpoint, emits
+/// input events without a connect-status snapshot and never builds one, even
+/// when the gossip changes between packets.
+#[test]
+fn on_input_without_opt_in_builds_no_status_snapshot() {
+    let mut protocol: UdpProtocol<TestConfig> =
+        create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
+    protocol.synchronize().unwrap();
+    complete_test_sync(&mut protocol);
+    protocol.event_queue.clear();
+    let reference = protocol
+        .recv_inputs
+        .get(&Frame::NULL)
+        .expect("blank reference input")
+        .bytes
+        .clone();
+    let mut statuses = vec![ConnectionStatus::default(); 2];
+    for frame in 0..3 {
+        statuses[1].last_frame = Frame::new(frame);
+        protocol.on_input(&Input {
+            start_frame: Frame::new(frame),
+            ack_frame: Frame::NULL,
+            bytes: crate::network::compression::encode(
+                &reference,
+                std::iter::once(&vec![0_u8; reference.len()]),
+            ),
+            peer_connect_status: statuses.clone(),
+        });
+    }
+    let snapshots: Vec<_> = protocol
+        .event_queue
+        .iter()
+        .filter_map(|event| match event {
+            Event::Input {
+                peer_connect_status,
+                ..
+            } => Some(peer_connect_status.is_some()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(snapshots, vec![false; 3]);
+    assert!(protocol.peer_connect_status_snapshot.is_none());
+}
+
 #[test]
 fn on_input_reuses_status_snapshot_across_unchanged_packets() {
     let mut protocol: UdpProtocol<TestConfig> =
         create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
+    protocol.enable_input_connect_status_snapshots();
     protocol.synchronize().unwrap();
     complete_test_sync(&mut protocol);
     protocol.event_queue.clear();
@@ -6871,7 +6916,7 @@ fn on_input_reuses_status_snapshot_across_unchanged_packets() {
                 Event::Input {
                     peer_connect_status,
                     ..
-                } => Some(peer_connect_status),
+                } => peer_connect_status,
                 _ => None,
             })
             .collect::<Vec<_>>()

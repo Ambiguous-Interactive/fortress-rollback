@@ -1671,9 +1671,26 @@ impl<T: Config> SpectatorSession<T> {
             Event::Input {
                 input,
                 player,
-                peer_connect_status,
+                peer_connect_status: Some(peer_connect_status),
             } => {
                 self.handle_host_input(host_index, input, player, peer_connect_status, addr);
+            },
+            // Unreachable: the builder enables snapshots on every host endpoint
+            // (#899). Without one, the host's gossip cannot be merged, so the
+            // input is skipped rather than merged with made-up statuses.
+            Event::Input {
+                input,
+                player,
+                peer_connect_status: None,
+            } => {
+                report_violation!(
+                    ViolationSeverity::Error,
+                    ViolationKind::InternalError,
+                    "Host {} input for player {} at frame {} carried no connect-status snapshot - ignoring",
+                    host_index,
+                    player,
+                    input.frame
+                );
             },
         }
 

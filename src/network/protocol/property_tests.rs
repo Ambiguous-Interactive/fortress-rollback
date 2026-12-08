@@ -1237,6 +1237,8 @@ proptest! {
             SyncConfig::default(),
             ProtocolConfig::deterministic(seed),
         );
+        // Snapshots are opt-in (#899); this property checks their sharing.
+        protocol.enable_input_connect_status_snapshots();
 
         protocol.synchronize().unwrap();
         complete_sync(&mut protocol, 5);
@@ -1275,7 +1277,7 @@ proptest! {
             .filter_map(|e| {
                 if let Event::Input {
                     player,
-                    peer_connect_status,
+                    peer_connect_status: Some(peer_connect_status),
                     ..
                 } = e {
                     Some((*player, peer_connect_status))

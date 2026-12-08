@@ -369,6 +369,11 @@ where
     /// incoming statuses are unchanged avoids a fresh allocation per packet in
     /// steady state (status gossip is usually unchanged for long stretches).
     peer_connect_status_snapshot: Option<Arc<[ConnectionStatus]>>,
+    /// Whether `Event::Input` carries a connect-status snapshot. Only the
+    /// spectator's host endpoints read it, so they opt in with
+    /// [`Self::enable_input_connect_status_snapshots`]; P2P endpoints skip the
+    /// per-packet `Arc` (#899).
+    input_connect_status_snapshots: bool,
 
     // ---- floor-round (double-failure-relay connected-relay reorder fix, S55) ----
     // A relay reports its per-slot pessimistic floor (the `min` over its own
@@ -1045,6 +1050,7 @@ impl<T: Config> UdpProtocol<T> {
             #[cfg(test)]
             ack_classifications: std::sync::atomic::AtomicU64::new(0),
             peer_connect_status_snapshot: None,
+            input_connect_status_snapshots: false,
 
             // floor-round (double-failure-relay connected-relay reorder fix)
             round_floor,
@@ -2102,6 +2108,13 @@ impl<T: Config> UdpProtocol<T> {
 
     /// Returns the immutable snapshot shared by every input event decoded from
     /// this packet, reusing the previous allocation while the statuses match.
+    /// Makes every `Event::Input` from this endpoint carry the packet's
+    /// connect-status snapshot. The spectator session needs it to merge host
+    /// gossip; a P2P session reads connect status from the endpoint instead.
+    pub(crate) fn enable_input_connect_status_snapshots(&mut self) {
+        self.input_connect_status_snapshots = true;
+    }
+
     fn packet_connect_status_snapshot(
         &mut self,
         statuses: &[ConnectionStatus],
@@ -2325,9 +2338,11 @@ impl<T: Config> UdpProtocol<T> {
                 self.running_last_input_recv = self.now();
                 // Every event decoded from this packet observes the same immutable
                 // status snapshot. Reuse the previous snapshot when unchanged, so
-                // steady-state status gossip does not allocate per packet.
-                let peer_connect_status =
-                    self.packet_connect_status_snapshot(&body.peer_connect_status);
+                // steady-state status gossip does not allocate per packet. Only
+                // endpoints that read it build it (#899).
+                let peer_connect_status = self
+                    .input_connect_status_snapshots
+                    .then(|| self.packet_connect_status_snapshot(&body.peer_connect_status));
                 for staged in staged_frames {
                     self.recv_inputs
                         .insert(staged.input_data.frame, staged.input_data);
@@ -2338,7 +2353,7 @@ impl<T: Config> UdpProtocol<T> {
                         self.event_queue.push_back(Event::Input {
                             input: player_input,
                             player: player_handle,
-                            peer_connect_status: Arc::clone(&peer_connect_status),
+                            peer_connect_status: peer_connect_status.clone(),
                         });
                     }
                 }
