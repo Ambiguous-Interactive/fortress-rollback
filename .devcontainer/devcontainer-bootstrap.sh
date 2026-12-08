@@ -331,6 +331,10 @@ report_mcp_configuration() {
 }
 
 log "phase=${HOOK_PHASE}"
+# post-start also runs on the first start, so checking there alone warns once.
+if [ "${HOOK_PHASE}" = "post-start" ] && [ -f .devcontainer/check-image-inputs.sh ]; then
+    bash .devcontainer/check-image-inputs.sh "${WORKSPACE_DIR}" || true
+fi
 if [ "${HOOK_PHASE}" = "post-create" ]; then
     refresh_ai_clis
 else

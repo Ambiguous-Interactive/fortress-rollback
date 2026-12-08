@@ -320,6 +320,44 @@ You can tune or disable the policy through container environment variables:
 | `DEVCONTAINER_SKIP_TARGET_CLEANUP`     | `0`     | Set to `1` to disable automatic Cargo cleanup |
 | `DEVCONTAINER_SKIP_TOOL_REFRESH`       | `0`     | Set to `1` to keep image-bundled CLI versions |
 
+## Cargo Cache Volumes and Stale Images
+
+Cargo's download caches persist in two named volumes,
+`devcontainer-cargo-registry-<id>` on `/usr/local/cargo/registry` and
+`devcontainer-cargo-git-<id>` on `/usr/local/cargo/git`. Every other path under
+`/usr/local/cargo`, including `bin/`, comes from the image. The image build
+fails when a tool that hooks, scripts, or skills call is missing, or when Kani
+differs from `.kani-version`.
+
+Older containers mounted one volume, `devcontainer-cargo-cache-<id>`, over all of
+`/usr/local/cargo`. Docker fills a named volume from the image only when the
+volume is first created, so that volume hid every tool the image installed later
+(issue #889). The hidden tools included sccache, sd, hyperfine, cargo-binstall,
+the pinned Kani (#769), and the pinned cargo-shear (#792).
+
+The new layout leaves behind anything kept only in the old volume, so check it
+before you delete the volume:
+
+- Tools you installed by hand, such as `cargo-hax`. The image installs every
+  tool that hooks, scripts, and skills call, including `typos` at CI's pin.
+- Any `credentials.toml` or `config.toml` you created under `/usr/local/cargo`.
+  Recreate them, or run `cargo login` again.
+- The cargo-audit and cargo-deny advisory databases. They download again on
+  first use after each rebuild.
+
+After you rebuild, you can delete the old volume from the host:
+
+```bash
+docker volume ls --filter name=devcontainer-cargo-cache-
+docker volume rm <volume-name>
+```
+
+On every start, `check-image-inputs.sh` compares the workspace's image inputs
+with the hashes the image recorded at build time: the Dockerfile, the scripts it
+copies, and the Kani and TLA+ pins. When one has changed, it warns that the
+image is stale. Run **Dev Containers: Rebuild Container** to pick up the change.
+The warning never blocks startup.
+
 ## Build Performance
 
 The Dockerfile uses **cargo-binstall** to download pre-built binaries instead of

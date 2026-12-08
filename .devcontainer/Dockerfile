@@ -229,10 +229,52 @@ RUN for tool in cargo-nextest cargo-audit cargo-deny cargo-tarpaulin cargo-llvm-
 # ============================================================================
 # Layer 7: Development workflow tools (via binstall)
 # ============================================================================
-RUN for tool in cargo-watch sccache cargo-shear; do \
+RUN for tool in cargo-watch sccache; do \
         cargo binstall --no-confirm "$tool" \
             || echo "$tool: failed to install"; \
     done
+
+# cargo-shear at the exact release CI pins in ci-quality.yml (#792). The asset
+# reports `Version: dev`, so only the digest proves which build is installed.
+RUN set -eux; \
+    CARGO_SHEAR_VERSION="1.13.3"; \
+    ARCH="$(uname -m)"; \
+    if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then \
+        TARGET="aarch64-unknown-linux-musl"; \
+        CARGO_SHEAR_SHA256="189c2f1974d677951c8990716624fdabd31bf9dc342f2f1cb7785f89c78c3ab3"; \
+    else \
+        TARGET="x86_64-unknown-linux-musl"; \
+        CARGO_SHEAR_SHA256="21ba04662e0eaa6059ca7e1adf48f3bdf1c6656b613b926f3bda0dc6f5b38f82"; \
+    fi; \
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-delay 2 --retry-all-errors --max-time 120 \
+        "https://github.com/Boshen/cargo-shear/releases/download/v${CARGO_SHEAR_VERSION}/cargo-shear-${TARGET}.tar.gz" \
+        -o /tmp/cargo-shear.tar.gz; \
+    printf '%s  %s\n' "${CARGO_SHEAR_SHA256}" /tmp/cargo-shear.tar.gz | sha256sum -c -; \
+    tar -xzf /tmp/cargo-shear.tar.gz -C /tmp cargo-shear; \
+    install -m 0755 /tmp/cargo-shear "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-shear"; \
+    rm -f /tmp/cargo-shear /tmp/cargo-shear.tar.gz; \
+    cargo shear --version
+
+# typos at the release CI's crate-ci/typos action pins in ci-quality.yml. The
+# agent-typos hook skips silently without it, while CI blocks on it.
+RUN set -eux; \
+    TYPOS_VERSION="1.53.0"; \
+    ARCH="$(uname -m)"; \
+    if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then \
+        TARGET="aarch64-unknown-linux-musl"; \
+        TYPOS_SHA256="836dc050ba38f728ec8ed35ecb6d47d2959a8a6a9f22003c2dac0e08e605f7e6"; \
+    else \
+        TARGET="x86_64-unknown-linux-musl"; \
+        TYPOS_SHA256="e9f7ad767336661a22b4977e929bdb8fef3d3d1ddb630e0cace651058e762681"; \
+    fi; \
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-delay 2 --retry-all-errors --max-time 120 \
+        "https://github.com/crate-ci/typos/releases/download/v${TYPOS_VERSION}/typos-v${TYPOS_VERSION}-${TARGET}.tar.gz" \
+        -o /tmp/typos.tar.gz; \
+    printf '%s  %s\n' "${TYPOS_SHA256}" /tmp/typos.tar.gz | sha256sum -c -; \
+    tar -xzf /tmp/typos.tar.gz -C /tmp ./typos; \
+    install -m 0755 /tmp/typos "${CARGO_HOME:-$HOME/.cargo}/bin/typos"; \
+    rm -f /tmp/typos /tmp/typos.tar.gz; \
+    typos --version | grep -F "typos-cli ${TYPOS_VERSION}"
 
 # ============================================================================
 # Layer 8: High-performance CLI tools (via binstall)
@@ -240,6 +282,14 @@ RUN for tool in cargo-watch sccache cargo-shear; do \
 # does not block the others.
 # ============================================================================
 RUN for tool in eza git-delta du-dust duf procs sd hyperfine tokei zoxide tealdeer bottom; do \
+        cargo binstall --no-confirm "$tool" \
+            || echo "$tool: skipped (no prebuilt binary)"; \
+    done
+
+# Tools the repository's skills and scripts call that previously existed only
+# in a hand-maintained cargo volume. wasm-bindgen-cli must match the locked
+# `wasm-bindgen` crate and the ci-wasm-runtime.yml pin.
+RUN for tool in cargo-semver-checks cross cargo-outdated wasm-bindgen-cli@0.2.130; do \
         cargo binstall --no-confirm "$tool" \
             || echo "$tool: skipped (no prebuilt binary)"; \
     done
@@ -274,6 +324,13 @@ ENV CARGO_INCREMENTAL=1
 
 USER root
 
+# Create Cargo's cache mount points (devcontainer.json mounts volumes on
+# registry/ and git/ only) with the toolchain group's ownership. Docker seeds a
+# new named volume from the image directory, so the volumes start writable.
+RUN mkdir -p /usr/local/cargo/registry /usr/local/cargo/git && \
+    chown vscode:rustlang /usr/local/cargo/registry /usr/local/cargo/git && \
+    chmod 2775 /usr/local/cargo/registry /usr/local/cargo/git
+
 # Create helper script for running TLA+
 RUN echo '#!/bin/bash\njava -XX:+UseParallelGC -Xmx4g -jar /opt/tla/tla2tools.jar "$@"' > /usr/local/bin/tlc && \
     chmod +x /usr/local/bin/tlc
@@ -285,10 +342,37 @@ RUN echo '#!/bin/bash\njava -cp /opt/tla/tla2tools.jar tla2sany.SANY "$@"' > /us
 COPY --chmod=0755 .devcontainer/zai-mcp-vision.sh /usr/local/bin/zai-mcp-vision
 COPY --chmod=0755 .devcontainer/zai-mcp-remote.sh /usr/local/bin/zai-mcp-remote
 
+# Record every build input this image COPYs, so post-start can warn when the
+# workspace has changed them without a rebuild (.devcontainer/check-image-inputs.sh).
+# Keep this after the other COPYs: the layer changes with every input edit.
+COPY .devcontainer/Dockerfile .devcontainer/zai-mcp-vision.sh .devcontainer/zai-mcp-remote.sh /etc/fortress-devcontainer/inputs/.devcontainer/
+COPY .kani-version .tla-tools-version .tla-tools-digest /etc/fortress-devcontainer/inputs/
+RUN cd /etc/fortress-devcontainer/inputs && \
+    sha256sum .devcontainer/Dockerfile .devcontainer/zai-mcp-vision.sh .devcontainer/zai-mcp-remote.sh \
+        .kani-version .tla-tools-version .tla-tools-digest \
+        > /etc/fortress-devcontainer/build-inputs.sha256 && \
+    rm -rf /etc/fortress-devcontainer/inputs
+
 # Switch back to vscode user
 USER vscode
 
 WORKDIR /workspaces/fortress-rollback
+
+# Fail the build when the image lacks a tool that repository hooks, scripts, or
+# skills call, or when Kani differs from the `.kani-version` pin (issue #889).
+# Kani 0.67 prints "cargo-kani X" on stdout; later releases print
+# "Kani Rust Verifier X (cargo plugin)" on stderr. Accept either form exactly.
+# devcontainer.json must keep every mount off /usr/local/cargo/bin so the
+# container sees these binaries; test_devcontainer_layout.py enforces that.
+RUN for tool in rumdl lychee typos sccache sd hyperfine cargo-binstall cargo-shear \
+        cargo-kani cargo-semver-checks cross cargo-outdated wasm-bindgen-test-runner; do \
+        command -v "$tool" >/dev/null 2>&1 \
+            || { echo "missing from image: $tool" >&2; exit 1; }; \
+    done && \
+    KANI_VERSION="$(tr -d '[:space:]' < /tmp/kani-version)" && \
+    cargo kani --version 2>&1 \
+        | grep -qE "^(cargo-kani|Kani Rust Verifier) ${KANI_VERSION//./\\.}( |\$)" \
+        || { echo "Kani does not match the ${KANI_VERSION} pin" >&2; exit 1; }
 
 # Set up aliases for high-performance tools
 # Note: fd-find installs as 'fdfind' on Debian, bat as 'batcat'

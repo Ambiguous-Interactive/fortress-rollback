@@ -27,6 +27,10 @@ on:
       - ".devcontainer/claude-zai.mcp.json"
       - ".devcontainer/zai-mcp-vision.sh"
       - ".devcontainer/devcontainer-bootstrap.sh"
+      - ".devcontainer/check-image-inputs.sh"
+      # test_devcontainer_layout.py compares the image pins with these.
+      - ".github/workflows/ci-quality.yml"
+      - ".github/workflows/ci-wasm-runtime.yml"
       - ".devcontainer/devcontainer.json"
       - ".mcp.json"
       - ".vscode/mcp.json"
@@ -83,6 +87,10 @@ on:
       - ".devcontainer/claude-zai.mcp.json"
       - ".devcontainer/zai-mcp-vision.sh"
       - ".devcontainer/devcontainer-bootstrap.sh"
+      - ".devcontainer/check-image-inputs.sh"
+      # test_devcontainer_layout.py compares the image pins with these.
+      - ".github/workflows/ci-quality.yml"
+      - ".github/workflows/ci-wasm-runtime.yml"
       - ".devcontainer/devcontainer.json"
       - ".mcp.json"
       - ".vscode/mcp.json"
