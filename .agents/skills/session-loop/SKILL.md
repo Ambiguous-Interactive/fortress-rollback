@@ -112,9 +112,9 @@ Triage in this order:
 2. Open authored PRs from previous sessions, then unresolved review threads from PRs updated in the
    last five days.
 3. Approved `PLAN.md` or maintainer-approved issues, including the production queue (#903) and
-   P0/P1 findings already proven by a red test or benchmark. Production items rank ahead of the
-   tooling queue (operator, 2026-12-08). The one exception is #902, the hunt runner, which the
-   operator placed second.
+   P0/P1 findings approved under the `bug-hunt` rule (rubric-row evidence recorded in the issue).
+   Production items rank ahead of the tooling queue (operator, 2026-12-08). The one exception is
+   #902, the hunt runner, which the operator placed second.
 4. Correctness, consistency, or CAP findings with evidence. Within tiers 4 to 7, the `bug-hunt`
    rubric orders production findings, so a P1 speed item outranks a P2 correctness item.
 5. Missing test, simulation, or determinism coverage for a real failure mode.

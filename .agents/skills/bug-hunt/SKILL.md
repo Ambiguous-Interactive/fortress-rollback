@@ -11,9 +11,9 @@ never fixes, and may correctly report nothing. Sessions turn its findings into r
 fixes. The ranked queue lives in `PLAN.md` and is mirrored in #903.
 
 The shape follows the `run-playtest` skill in the `Ambiguous-Interactive/vibe-games` repository.
-Each run uses one lens and produces one digest
-with P0–P3 findings. Every finding records its reproduction and an acceptance check. A calibration
-period comes before any action issue is filed, and each run files at most two action issues.
+Each run uses one lens and produces one digest with P0–P3 findings. Every finding records its
+reproduction and an acceptance check. The automated runner calibrates before it files any action
+issue, and each run files at most two action issues.
 
 ## Rubric
 
@@ -101,7 +101,8 @@ Files: `src/sync_layer/*`, `src/input_queue/*`, and the rollback path in
 - State mutated before a fallible step, so an error leaves partial state.
 
 Known clean: `set_last_confirmed_frame` takes the max over each queue's `first_incorrect_frame`. That
-is correct because every caller runs after `adjust_gamestate`. the `max_prediction` casts (narrowed to `u16` in the protocol).
+is correct because every caller runs after `adjust_gamestate`. Also known clean: the
+`max_prediction` casts (narrowed to `u16` in the protocol).
 
 ### 3. Membership under loss and partition
 
