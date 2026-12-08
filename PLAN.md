@@ -17,8 +17,6 @@ Production queue, approved by the operator on 2026-12-08: correctness and speed 
 impact, ranked by the `bug-hunt` rubric, mirrored in #903. One PR each. Suspected items go red-first;
 perf items land with their benchmark.
 
-- [ ] #902 Bug-hunt runner and workflow (OpenAI, Mon/Wed/Fri), placed second by the operator. Exit: mocked tests pass and an
-  `artifact_only` dispatch writes `hunt-result.json` without filing issues.
 - [ ] #893 P1 speed: encode local input once per frame. Exit: `h16p_mesh` advance improves at
   N=8/16, an R>1 send allocation contract pins the lower count, wire goldens unchanged.
 - [ ] #894 P1: legal asymmetric input delays never fail closed mid-session. Exit: the delay-0 vs

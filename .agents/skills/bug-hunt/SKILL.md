@@ -161,7 +161,7 @@ Known clean: no `HashMap` or `HashSet` in production; `time_sync.rs` uses intege
 
 ## Running a hunt
 
-The scheduled runner (#902) and a manual session follow the same contract.
+The [scheduled runner](#scheduled-runner) and a manual session follow the same contract.
 
 1. Pick the lens. Scheduled runs rotate through all six lenses on Monday, Wednesday, and Friday.
    Manual runs take the lens of the area changed most since that lens's last digest.
@@ -178,10 +178,44 @@ The scheduled runner (#902) and a manual session follow the same contract.
    open issues by fingerprint and keywords first; update an existing issue instead of filing a
    duplicate.
 
-Calibration applies to the automated runner. The first three scheduled digests carry
+Calibration applies to the automated runner. Its first three digests, scheduled or dispatched, carry
 `hunt-calibration`, and no runner run, scheduled or dispatched, files action issues until the operator
 sets `HUNT_PUBLISH_ACTIONS=true`. A session's manual lens pass files issues under step 5 at any time,
 because each one is still `suspected` and approves nothing.
+
+## Scheduled runner
+
+`.github/workflows/bug-hunt.yml` runs `scripts/hunt/bug_hunt.py` on this contract. It is advisory,
+never a required check.
+
+- **Lens:** the date picks it (`python3 scripts/hunt/bug_hunt.py lens --date YYYY-MM-DD`). A lens
+  larger than the pack budget keeps its anchor file (`drive_frame`'s `p2p_session.rs` for lenses 4
+  and 5) and starts the rest one file later each run; the digest lists unpacked files under "Not
+  checked".
+- **`hunt` job** (`OPENAI_API_KEY`, read-only token):
+  - Packs the lens's files with test, Kani, and loom items (modules, functions, fields, statements)
+    removed and line numbers kept.
+  - Sends this skill's rubric, finding format, and lens section, plus every tracking issue as data.
+    Issues closed as "not planned" are marked rejected; digests are not tracking issues.
+  - A second request tries to refute each candidate against its cited code. Only survivors whose
+    citations land on packed production lines are reported, and every one is `suspected`.
+  - Model tools are off and `store` is false. With no key, it writes a skipped result and the run
+    stays green. A failed model call turns the run red and still uploads its usage and cost.
+- **`publish` job** (issue token, no OpenAI key): files the digest and, after calibration, at most
+  two action issues. A finding is skipped when a tracking issue from any lens carries the same
+  `path` and `kind`. Model text is quoted and defanged: no mentions, HTML, comments, links, or
+  forged `Fingerprint:` lines. The regression watch lists the lens's open tracking issues for the
+  next session to re-check.
+- **Repository variables:** `OPENAI_HUNT_MODEL` (default `gpt-6.1-sol`), `OPENAI_HUNT_EFFORT`
+  (default `high`), `HUNT_MAX_USD` (a positive spend cap per run, default 2.00, priced from the
+  pinned review-tools `prices.toml`; an unpriced model fails closed), `HUNT_MAX_PACK_CHARS`
+  (default 400000), and `HUNT_PUBLISH_ACTIONS`.
+- **Dispatch:** pick a lens and an optional focus; `artifact_only` uploads `hunt-result.json` without
+  filing anything.
+- Each digest ends with a hidden `bug-hunt-run` record (model requested and reported, effort,
+  tokens, cost) so runs with different settings can be compared.
+- Change the runner red-first: `python3 -m pytest scripts/tests/test_bug_hunt.py` mocks OpenAI and
+  GitHub.
 
 ## Consuming findings
 
