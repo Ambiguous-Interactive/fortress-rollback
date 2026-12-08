@@ -2581,6 +2581,9 @@ REFERENCE_RE = re.compile(r"\b([a-z_][a-z0-9_]*)\s*(?:\(|::\s*<)|::\s*([a-z_][a-
 # Names the drop modules share with unrelated code; a call to one says
 # nothing about a drop. Any other drop-module function name counts.
 GENERIC_DROP_NAMES = {"new", "default", "next", "record"}
+# Any identifier: drop-module code can hold a session function as a bare
+# item (`let f = helper;`), so callbacks match names, not only calls.
+IDENTIFIER_RE = re.compile(r"\b[a-z_][a-z0-9_]*\b")
 TEST_ONLY_RE = re.compile(r"#\[(?:cfg\(test\)|test|kani::proof)\]")
 # Drop-relevant functions that make no drop decision, so no drop component
 # maps them. Each reason must stay true.
@@ -2592,6 +2595,7 @@ UNMAPPED_DROP_FUNCTIONS = {
     "current_frame": "drop code calls the sync layer's current_frame, not this "
     "accessor; name matching cannot tell them apart",
     "now": "drop code names web_time::Instant::now, not this hot-join clock",
+    "num_players": "drop code names a num_players parameter, not this accessor",
     "invalidate_checksum_mismatch_from": "mapped by checksum-basis and checksum-latch",
 }
 
@@ -2643,9 +2647,10 @@ def _drop_relevant_functions() -> list[tuple[str, tuple[int, int], str]]:
 
     A definition is drop-relevant when its code names coordinated-drop state,
     references a function that the drop modules define (other than
-    `GENERIC_DROP_NAMES`), or shares its name with a function that drop-module
-    code references. Matching is by name: a call through a sibling module
-    (for example `lifecycle.rs`) is not followed.
+    `GENERIC_DROP_NAMES`), or shares its name with any identifier in
+    drop-module code (a call, a path, or a bare function item). Matching is by
+    name: a call through a sibling module (for example `lifecycle.rs`) is not
+    followed.
     """
     drop_defined = {
         name for module in DROP_MODULES for name, _, _ in _production_functions(module)
@@ -2657,7 +2662,7 @@ def _drop_relevant_functions() -> list[tuple[str, tuple[int, int], str]]:
         referenced
         for module in DROP_MODULES
         for _, _, body in _production_functions(module)
-        for referenced in _references(body)
+        for referenced in IDENTIFIER_RE.findall(body)
         if referenced in session_names and referenced not in drop_defined
     }
     relevant = []
