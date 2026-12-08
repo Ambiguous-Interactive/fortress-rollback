@@ -21,7 +21,7 @@ issue, and each run files at most two action issues.
 | --- | --- | --- |
 | P0 | Reachable panic, desync, nondeterminism, wrong rollback, a safety check silently disabled, unbounded allocation from the wire, or membership fail-open, in a supported configuration | Not used |
 | P1 | A pillar breaks under realistic stress: loss, reordering, N=16, spectators, hot-join, asymmetric config | A steady-state per-frame allocation or CPU cost that scales with players or endpoints, at least 20% on a benchmark at N=8/16 |
-| P2 | Rare but reachable, failing closed; or a degraded diagnostic such as replay checksums | 5–20% on a benchmark, or a cost off the steady path |
+| P2 | Rare but reachable, failing closed; or a degraded diagnostic such as replay checksums | 5% to under 20% on a benchmark, or a cost off the steady path |
 | P3 | Polish, diagnostics, docs, packaging | Under 5%, or build-only |
 
 - **Rank** by P-level first. Within a level, rank by reach (how many users or configurations hit
@@ -125,6 +125,11 @@ Files: the checksum paths in `src/sessions/p2p_session.rs`, plus `src/sessions/c
 - Comparisons that use the wrong frame or a cell not yet simulated.
 - Health that reports `InSync` while comparisons have stopped.
 - Recording at or above `current_frame`.
+- A save mode or configuration that never saves a scheduled frame. Lockstep is one: see #905.
+
+Known clean: the send cursor under `SaveMode::Sparse` (#892). Scheduled frames are saved into a
+checksum-only ring that rollback never loads, and a cursor whose cell was overwritten resumes inside
+the ring.
 
 ### 5. Hot-path speed
 
