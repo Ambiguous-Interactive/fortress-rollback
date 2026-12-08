@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796715974350,
+  "lastUpdate": 1796726547229,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "9b3e1442a376bdaf1104e94e31ac1d599b0e010d",
-          "message": "perf(rle): restore pre-#727 write_encoded throughput (#756) (#784)\n\n## Description\n\nRestores `rle::encode` throughput for long runs, which #727's\nmutation-safe\n`enumerate().peekable()` scan regressed by 33–88% (#756). The encoder\nnow uses the\npre-#727 cursor shape again, with termination driven by the `while let\nSome(..) =\nslice.get(cursor)` pattern instead of a cursor comparison. An inverted\nrun predicate can\ntherefore only shorten or lengthen a run (caught by exact-output tests);\nit cannot spin\npast the buffer. `wrapping_add` keeps the advance one-way and is not\nrewritten by\ncargo-mutants, so the four cursor-mutant classes stay non-timeouts.\n\nNo wire, allocation, API, or decode change: the encoded bytes are\nidentical.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main` →\n  `No mapped verification impact`)\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no new\n`unwrap`/`expect`/`panic!` in production;\nthe cursor is bounds-checked with `get` and advanced with\n`wrapping_add`)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json`\n  with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (no API/behavior\nchange)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(this restores the\nreleased performance; #727 never shipped, so there is no shipped\nbehavior to document)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added:**\n\n-\n`rle::tests::write_encoded_matches_the_cursor_reference_on_exhaustive_short_inputs`:\nbyte-for-byte differential check against the pre-#727 cursor encoder for\nall 5,461 byte\n  strings of length 0–6 over `{0x00, 0x01, 0xFE, 0xFF}`.\n-\n`rle::tests::write_encoded_matches_the_cursor_reference_on_deterministic_patterns`:\nthe same oracle for 7/31/64/255/256/4096/4097-byte patterns, long\nzero/0xFF runs, and\n  every mixed transition across the single-pass limit.\n\n**Manual testing performed:**\n\nFour interleaved pinned rounds, old (`7a150588`) vs new, criterion\nmedians (ns), load\naverage ~14 on an 8-vCPU host:\n\n| Benchmark | old medians | new medians | median delta |\n| --- | --- | --- | ---: |\n| zeros/4 | 25.6, 24.5, 26.5, 25.3 | 26.3, 24.6, 25.2, 25.9 | +0.3% |\n| zeros/8 | 25.6, 24.3, 25.4, 25.7 | 24.5, 25.5, 24.5, 25.8 | -2.0% |\n| zeros/16 | 25.8, 24.7, 26.8, 25.0 | 26.1, 25.9, 24.8, 26.2 | +2.3% |\n| zeros/64 | 45.6, 43.9, 43.5, 46.1 | 43.0, 44.1, 44.4, 44.7 | -1.1% |\n| zeros/256 | 89.7, 90.1, 89.5, 93.3 | 90.4, 89.8, 90.2, 89.9 | +0.2% |\n| random/4 | 26.5, 26.1, 26.3, 26.8 | 26.9, 26.2, 26.8, 26.5 | +0.8% |\n| random/8 | 26.9, 26.8, 26.6, 26.7 | 27.4, 27.1, 28.0, 27.8 | +3.2% |\n| random/16 | 26.9, 26.7, 27.0, 26.4 | 27.4, 27.1, 27.9, 27.3 | +2.3% |\n| random/64 | 54.2, 52.7, 52.6, 51.3 | 53.9, 50.8, 52.6, 51.0 | -1.6% |\n| random/256 | 108.0, 106.8, 108.1, 104.2 | 103.7, 102.3, 110.3, 103.6 |\n-3.5% |\n\nMaximum absolute median delta: **3.5%** (acceptance: within 5%).\n\nMutation termination: `cargo mutants -f src/rle.rs --re 'write_encoded'\n--timeout 120`\n→ 10 mutants: **9 caught, 1 unviable, 0 timeout** (~9 min). The unviable\nmutant is the\n`replace write_encoded with ()` body replacement, which does not\ncompile.\n\nTargeted mutation (oracle independence): changing the contiguous\npredicate at\n`src/rle.rs:175` from `next != byte` to `next == byte` makes the new\nexhaustive\ndifferential test fail immediately on `[0, 0]` (`left: [5, 5]`, `right:\n[9]`), then the\nsource is restored. This shows the characterization test, not only a\npre-existing\nroundtrip test, kills a `write_encoded` mutant.\n\nDeviation from #756's literal wording: the four `7a150588`-era cursor\nmutants no longer\nexist because this change replaces that scan shape. The property the\nacceptance protects\n(no timeout-class mutant remains) is demonstrated by the filtered\n`write_encoded` set:\n10 mutants, 9 caught, 1 unviable, 0 timeout.\n\nValidation: `cargo fmt --all -- --check`, `cargo clippy --workspace\n--all-targets\n--features tokio,json`, `cargo tf` (3,028 passed / 513 skipped), `cargo\ntfull` (3,840\npassed / 78 skipped), doctests (160 passed), rustdoc `-D warnings`, WASM\n(`wasm32-unknown-unknown`, no-default-features and smoke crate),\n`s390x-unknown-linux-gnu`\ncheck, and `python3 scripts/ci/agent-preflight.py --full --auto-fix` all\npass.\n\n## Goal\n\nClose #756 and the remaining bench acceptance on #726: 64–256-byte `RLE\nencode` is\nwithin 5% of pre-#727 `7a150588` while the mutation lane records no\ntimeout.\n\n## Evidence\n\n- The A/B table above (four pinned, interleaved rounds; max median delta\n3.5%).\n- The differential exact-output tests (5,461 exhaustive inputs plus\ndeterministic long\n  patterns).\n- The filtered mutation run (0 timeouts; all viable `write_encoded`\nmutants caught).\n- Full validation output in the session progress log.\n\n## Risks\n\n- Microbenchmarks are host-sensitive; the host was heavily loaded.\nMitigation:\ninterleaved A/B pairs on the same pinned CPUs and four rounds per side,\nplus a\nsame-process scan-only A/B that separated scan cost from allocation\nnoise.\n- The `wrapping_add` advance relies on the `while let` guard to keep\n`cursor <=\nslice.len()`. A future edit that removes that guard must revisit the\nmutation argument.\n\n## Rollback\n\nRevert the single commit; there is no wire, config, or state-format\nchange.\n\n## Related Issues\n\nFixes #756. Relates to #727 (the source regression) and #726 (the bench\nacceptance this\ncloses).\n\n---\n\nSession: `ses_dc1708cefffebnL9HMSB8S7G65`",
-          "timestamp": "2026-12-04T02:27:13Z",
-          "tree_id": "af23997f09ec8412406e9315323e26010b301784",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/9b3e1442a376bdaf1104e94e31ac1d599b0e010d"
-        },
-        "date": 1796351981907,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60600,
-            "range": "± 721",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 30088,
-            "range": "± 140",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1862,
-            "range": "± 126",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1555,
-            "range": "± 113",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3065,
-            "range": "± 185",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2835,
             "range": "± 292",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "3ab0c54b9495e9c861eb27c715af3bf90235cbba",
+          "message": "test(mutation): kill or justify the four checksum mutants missed on main (#913) (#914)\n\n## Description\n\n`main`'s Mutation Testing lane has been red since #906 and #909, the two\ndesync-detection checksum fixes. Their diff-scoped runs missed four\nmutants (runs 48000306651 and 48012266197). This PR kills the three that\na test can observe and excludes the one equivalent mutant, with the\nproof in the config. No production code changes. #913\n\n**Killed:**\n- **`lifecycle.rs:1028:22`, `i > 0` → `i >= 0` in `adjust_gamestate`\n(Sparse branch).** The mutant also re-saves the loaded frame's checksum\ncell. `sparse_rollback_does_not_resave_the_loaded_frame` counts\n`SaveGameState` requests between a Sparse rollback's `LoadGameState` and\nits first `AdvanceFrame`. The count is 0 on `main` and 197 over 198\nrollbacks under the mutant.\n- **`lifecycle.rs:2685:53`, `||` → `&&` in `push_checksum_cell_save`.**\nThe existing Sparse tests could not see this, because Sparse re-anchors\nby rolling back about every `max_prediction` frames, and each\nre-simulation refreshes every checksum cell.\n`sparse_save_mode_without_rollbacks_saves_over_stale_checksum_cells`\nruns both peers at input delay 4, so neither predicts and nothing rolls\nback. After the checksum ring wraps, the forward advance must save over\na cell that still holds an older frame's data. Under the mutant the\npeers compare 10 checksums instead of 190 and report 362 cell misses.\n\n- **`p2p_session.rs:4807:35`, lockstep `frame_to_send < current_frame` →\n`<=` in `check_checksum_send_interval`.** In steady play,\n`set_last_confirmed_frame` clamps to `current_frame`, so `frame_to_send\n<= last_confirmed_frame < current_frame` already holds.\n`recover_confirmed_inputs`, though, confirms the current frame without\nadvancing. The mutant then reports that frame's checksum before the\nsession has advanced past it.\n`lockstep_checksum_report_waits_until_the_frame_is_behind_the_session`\n(`src/sessions/p2p_session/tests.rs`) builds that state: frame 5 is\nconfirmed and its cell is saved. It asserts that no report goes out\nuntil the session advances, and that the report then carries frame 5's\nown checksum.\n\n**Excluded as equivalent** (`.cargo/mutants.toml`, matching exactly one\nmutant name):\n- **`p2p_session.rs:128:21`, `interval_frames > 0` → `>= 0` in\n`is_checksum_schedule_frame`.** With an interval of 0, `checked_rem(0)`\nis `None`, so the result is already false. A negative interval is false\neither way, and the only caller's interval is never negative. The\nbuilder also rejects interval 0. The guard stays in the code, because\nremoving it would edit `p2p_session.rs` and trip the #821 path mapping.\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none`: `model-impact.py affected --base origin/main` reports no\nmapped verification impact.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (test code only)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(not user-facing)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Mutation evidence** (CI configuration: nextest `--all-targets`,\nfeatures `tokio,json,hot-join,violation-census`):\n- `cargo mutants --file src/sessions/p2p_session/lifecycle.rs --re\n'lifecycle\\.rs:(1028:22|2685:53): '`: \"4 mutants tested in 6m: 4\ncaught\". That covers both target mutants, plus `>` → `==` and `>` → `<`\nat 1028.\n- `cargo mutants --file src/sessions/p2p_session.rs --re\n'p2p_session\\.rs:4807:35: '`: \"3 mutants tested in 5m: 3 caught\" (`<` →\n`<=`, `==`, and `>`).\n- `cargo mutants --list` with the new config excludes only the\n`is_checksum_schedule_frame` name.\n\n**Red-first:** each new test passes on `main`'s code and fails with its\nmutant applied by hand (counts above).\n\n**Manual testing performed:**\n- `cargo nextest run --workspace` on f0a12739: 3879 passed with\n`tokio,json`, and 3880 with `hot-join,tokio,json,sync-send,paranoid`.\n- `cargo clippy --workspace --all-targets -- -D warnings` with the\nmerge-queue set\n`hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census`:\nclean.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` on f0a12739:\nall checks passed.\n- `python3 -m pytest scripts/tests/test_ci_mutation_workflow.py`: 13\npassed.\n- **Cross-platform:** test-only and mutation-config change; no wire,\nfloat, or session behavior changes.\n\n**Fresh-context review** (a subagent, given the diff and asked to break\nthe equivalence claims): 1 should-fix and 3 nits, all addressed.\n- **Should fix:** the lockstep mutant is not equivalent, because a\nlockstep `recover_confirmed_inputs` path reaches it. Round 1\nre-justified the exclusion as benign timing. CodeRabbit then pointed out\nthat #913 asks for a boundary test when the site is reachable, and so\ndoes the mutation-testing skill for an observable `<` vs `<=`. Round 2\nreplaces the exclusion with the test above.\n- **Nits:** a stale function name, the comment on the legitimate anchor\nsave after a load, and which peer the rollback count covers.\n- **Confirmed:** the interval guard's equivalence; that each regex\nmatches exactly one mutant name; and that both tests are deterministic\nand assert real behaviour.\n\n## Related Issues\n\nFixes #913. Follows #906 and #909 (#892, #905).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-08T10:31:16Z",
+          "tree_id": "27db908f2b9ed762bb9699f99201996951497fd3",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/3ab0c54b9495e9c861eb27c715af3bf90235cbba"
+        },
+        "date": 1796726545324,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 25365,
+            "range": "± 396",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 15702,
+            "range": "± 476",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 471,
+            "range": "± 17",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 588,
+            "range": "± 19",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5297,
+            "range": "± 212",
             "unit": "ns/iter"
           }
         ]
