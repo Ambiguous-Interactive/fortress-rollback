@@ -1530,7 +1530,8 @@ With sparse saving:
 With `DesyncDetection::On { interval }`, sparse saving also requests a save at each scheduled checksum
 frame (every `interval` frames) on every pass through it. Peers need those checksums so they can
 compare the same frames. Rollback never loads these saves. Handle them like any other
-`SaveGameState` request and include a checksum.
+`SaveGameState` request and include a checksum. With `interval: 1`, this saves at least as often as
+`SaveMode::EveryFrame`, so use `EveryFrame` instead.
 
 ### Custom Sockets
 
