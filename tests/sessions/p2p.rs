@@ -509,8 +509,10 @@ fn sparse_save_mode_compares_checksums_without_false_desync() -> Result<(), Fort
 
 /// #913 (missed mutant in `adjust_gamestate`): a Sparse rollback loads its
 /// anchor and re-simulates from it. The loaded frame is not re-simulated, so
-/// it keeps its checksum cell, and no checksum save may come between the load
-/// and the first re-simulated frame.
+/// it keeps its checksum cell. `adjust_gamestate` may still save the loaded
+/// frame back as the new anchor when it equals the confirmed frame; this run
+/// never loads the confirmed frame, so no save at all may come between the
+/// load and the first re-simulated frame.
 #[test]
 fn sparse_rollback_does_not_resave_the_loaded_frame() -> Result<(), FortressError> {
     let run = run_sparse_desync_session(1, None)?;
@@ -523,7 +525,7 @@ fn sparse_rollback_does_not_resave_the_loaded_frame() -> Result<(), FortressErro
     Ok(())
 }
 
-/// #913 (missed mutant in `push_sparse_checksum_save`): with input delay no
+/// #913 (missed mutant in `push_checksum_cell_save`): with input delay no
 /// peer predicts, so Sparse never rolls back and no re-simulation refreshes a
 /// checksum cell. Once the checksum ring wraps, a scheduled frame's slot still
 /// holds an older frame's data, and the forward advance must save over it or
@@ -535,7 +537,7 @@ fn sparse_save_mode_without_rollbacks_saves_over_stale_checksum_cells() -> Resul
         let run = run_sparse_session(interval, None, 4)?;
         assert_eq!(
             run.loads, 0,
-            "interval {interval}: with input delay no peer may roll back"
+            "interval {interval}: with input delay peer 0 must not roll back"
         );
         assert_eq!(run.desyncs, 0, "interval {interval}");
         assert_eq!(

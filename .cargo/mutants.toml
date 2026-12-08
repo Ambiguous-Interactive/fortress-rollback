@@ -108,12 +108,16 @@ exclude_re = [
     # The `interval_frames > 0` guard only documents the precondition (#913).
     "replace > with >= in is_checksum_schedule_frame$",
 
-    # Equivalent: lockstep's `frame_to_send < current_frame` (column 35). The
-    # confirmed frame is clamped to `current_frame` before the advance that
-    # increments it, and lockstep never rolls back, so at this check
-    # `frame_to_send <= last_confirmed_frame < current_frame` already holds.
-    # The `<` stays as a guard against reading an unsaved cell. Anchored on
-    # the column because the function's other `<` must stay tested (#913).
+    # Benign timing only: lockstep's `frame_to_send < current_frame` (column
+    # 35). The confirmed frame is clamped to `current_frame`, so in steady
+    # play `frame_to_send <= last_confirmed_frame < current_frame` already
+    # holds. Only `recover_confirmed_inputs` (or the unreachable
+    # `SynchronizedInputsFailed` return) can leave confirmed equal to current
+    # without advancing; the mutant then sends that frame's checksum one call
+    # earlier. The value is identical: its cell was requested before the
+    # confirmed frame was set, and lockstep never re-simulates. Anchored on
+    # the column so the function's other `<` stays tested; a future `<` at
+    # column 35 in this function would also be excluded (#913).
     ":[0-9]+:35: replace < with <= in P2PSession<T>::check_checksum_send_interval$",
 ]
 
