@@ -19223,11 +19223,21 @@ fn record_confirmed_inputs_advances_past_failed_frame() {
     let mut session = create_local_only_session_with_recording();
     assert_eq!(session.last_recorded_frame, Frame::NULL);
 
-    // Attempt to record up to Frame(5). All frames should fail since no inputs
-    // have been confirmed, but last_recorded_frame must advance past ALL
-    // failed frames (continue, not break).
+    // #895: advance-time recording stops below the current frame, because a
+    // frame's checksum exists only once its SaveGameState has been handled.
+    // Nothing is simulated yet, so nothing is recorded.
     let target_frame = Frame::new(5);
     session.record_confirmed_inputs(target_frame);
+    assert_eq!(
+        session.last_recorded_frame,
+        Frame::NULL,
+        "advance-time recording must not record frames the session has not simulated"
+    );
+
+    // Attempt to record up to Frame(5) directly. All frames should fail since
+    // no inputs have been confirmed, but last_recorded_frame must advance past
+    // ALL failed frames (continue, not break).
+    session.record_confirmed_inputs_through(target_frame);
 
     // last_recorded_frame should have advanced to the target frame,
     // because continue (not break) processes every frame in the range.
@@ -19255,7 +19265,7 @@ fn record_confirmed_inputs_advances_past_failed_frame() {
 
     // Calling again should not re-attempt the same frames (no infinite loop).
     let previous = session.last_recorded_frame;
-    session.record_confirmed_inputs(target_frame);
+    session.record_confirmed_inputs_through(target_frame);
     assert_eq!(
         session.last_recorded_frame, previous,
         "last_recorded_frame should not change when called again with the same target"
