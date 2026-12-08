@@ -203,8 +203,14 @@ where
     /// This is configurable at construction time. Default is INPUT_QUEUE_LENGTH (128).
     queue_length: usize,
 
+    /// The configured queue length that input delays are validated against.
+    /// Equal to `queue_length` except in P2P rings, which hold twice as many
+    /// frames (#894); see `SyncLayer::try_for_p2p`.
+    configured_length: usize,
+
     /// Monotonic observation bit for the stable sometimes-state registry:
-    /// retained ring occupancy has reached exactly `queue_length - 1`.
+    /// retained ring occupancy has reached `configured_length - 1`, the
+    /// boundary a ring of exactly the configured length would fill.
     /// Observation only; it never participates in queue behavior.
     within_one_slot_of_capacity_seen: bool,
 
@@ -320,6 +326,7 @@ impl<T: Config> InputQueue<T> {
             inputs,
             player_index,
             queue_length,
+            configured_length: queue_length,
             within_one_slot_of_capacity_seen: false,
             last_confirmed_input: None,
             reclaimed_floor_input: None,
@@ -333,9 +340,15 @@ impl<T: Config> InputQueue<T> {
     }
 
     /// Returns whether retained ring occupancy has ever reached one slot below
-    /// this queue's fixed capacity.
+    /// the configured queue length.
     pub(crate) fn within_one_slot_of_capacity_seen(&self) -> bool {
         self.within_one_slot_of_capacity_seen
+    }
+
+    /// Records the configured queue length of a ring built larger than it
+    /// (#894), so the occupancy observation keeps the configured boundary.
+    pub(crate) fn set_configured_length(&mut self, configured_length: usize) {
+        self.configured_length = configured_length.min(self.queue_length);
     }
 
     /// Returns the maximum allowed frame delay for this queue.

@@ -5803,7 +5803,10 @@ fn remote_capacity_refusal_does_not_advance_receipt_state() {
     session.state = SessionState::Running;
     let handles: Arc<[PlayerHandle]> = Arc::from(vec![PlayerHandle::new(1)]);
 
-    for frame in 0..=2 {
+    // A P2P ring holds twice the configured two frames (#894). Frames 0-3 fill
+    // it, frame 4 reclaims frame 0 at the rollback floor, and frame 5 finds
+    // no reclaimable slot.
+    for frame in 0..=4 {
         session.handle_event(
             Event::Input {
                 input: PlayerInput::new(Frame::new(frame), frame as u8),
@@ -5814,11 +5817,11 @@ fn remote_capacity_refusal_does_not_advance_receipt_state() {
             test_addr(8080),
         );
     }
-    assert_eq!(session.local_connect_status[1].last_frame, Frame::new(2));
+    assert_eq!(session.local_connect_status[1].last_frame, Frame::new(4));
 
     session.handle_event(
         Event::Input {
-            input: PlayerInput::new(Frame::new(3), 3),
+            input: PlayerInput::new(Frame::new(5), 5),
             player: PlayerHandle::new(1),
             peer_connect_status: vec![ConnectionStatus::default(); 2].into(),
         },
@@ -5827,7 +5830,7 @@ fn remote_capacity_refusal_does_not_advance_receipt_state() {
     );
     assert_eq!(
         session.local_connect_status[1].last_frame,
-        Frame::new(2),
+        Frame::new(4),
         "an unretained input must not advance the advertised receipt frame"
     );
     assert_eq!(session.current_state(), SessionState::Synchronizing);

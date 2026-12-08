@@ -421,6 +421,9 @@ impl<T: Config> SyncLayer<T> {
         let ring_length = queue_length.saturating_mul(2);
         let mut sync_layer = Self::try_with_queue_length(num_players, max_prediction, ring_length)?;
         sync_layer.max_frame_delay = queue_length.saturating_sub(1);
+        for queue in sync_layer.input_queues.iter_mut() {
+            queue.set_configured_length(queue_length);
+        }
         Ok(sync_layer)
     }
 

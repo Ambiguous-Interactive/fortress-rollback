@@ -2642,13 +2642,18 @@ fn frozen_queue_survivors_resume_after_network_blip() {
 
 /// H-RING: directly measure the target-receipt stagger admitted by the N=4
 /// double-failure-relay topology. The low connected receipt pins the source at
-/// the ring boundary; the sampler retains the latest step whose spread is at
-/// least the running maximum, which can sit one frame past the exact edge when
-/// control-plane traffic shifts the schedule. The invariant under test is the
-/// explicit capacity fail-closed path: the queue must never evict the frozen
-/// value or silently confirm divergent state when the next input arrives.
+/// the configured queue boundary; the sampler retains the latest step whose
+/// spread is at least the running maximum, which can sit one frame past the
+/// exact edge when control-plane traffic shifts the schedule.
+///
+/// Before #894 the ring held exactly the configured 128 frames, so this
+/// stagger exhausted it and the observers failed closed. P2P rings now hold
+/// twice the configured length, which covers every stagger the prediction
+/// window admits: the observer must retain the frozen value through the high
+/// receipt, raise no capacity violation, and keep confirming. The target,
+/// which the survivors drop, still ends fail-closed.
 #[test]
-fn full_ring_receipt_stagger_fails_closed_at_retained_boundary() {
+fn full_window_receipt_stagger_stays_retained() {
     const OBSERVER: usize = 0;
     const LOW_ORIGIN: usize = 1;
     const TARGET: usize = 3;
@@ -2668,7 +2673,7 @@ fn full_ring_receipt_stagger_fails_closed_at_retained_boundary() {
         probe.max_spread
             >= u32::try_from(fortress_rollback::__internal::MAX_FRAME_DELAY)
                 .expect("frame delay bound fits u32"),
-        "H-RING must fill the inclusive input-ring boundary before the explicit fail-closed path: {probe:?}"
+        "H-RING must reach the configured input-queue boundary: {probe:?}"
     );
     assert_eq!(
         probe.connected[OBSERVER],
@@ -2688,8 +2693,8 @@ fn full_ring_receipt_stagger_fails_closed_at_retained_boundary() {
         "the retained-range observer must be an actual high-water extremum: {probe:?}"
     );
     let observer_range = probe.retained_ranges[OBSERVER].expect("observer retained range");
-    assert_eq!(
-        observer_range.first, freeze,
+    assert!(
+        observer_range.first <= freeze,
         "the boundary receipt must remain physically retained: {probe:?}"
     );
     assert_eq!(
@@ -2706,58 +2711,29 @@ fn full_ring_receipt_stagger_fails_closed_at_retained_boundary() {
         "the target->low-origin cut must actually drop traffic"
     );
     assert_eq!(report.recovered_within_b, Some(false));
-    assert!(
-        report.verdict.failures.iter().any(|failure| matches!(
-            failure,
-            OracleFailure::Violation { violation, .. }
-                if violation.contains("Input queue capacity 128 exhausted")
-        )),
-        "the full-ring boundary must take the explicit capacity fail-closed path: {:?}",
-        report.verdict.failures
-    );
+    // Only the dropped target may fail: no violation of any kind, and no
+    // survivor may stall.
     let expected_failure = |failure: &OracleFailure| match failure {
-        OracleFailure::Violation {
-            source: ViolationSource::Peer(peer),
-            violation,
-        } => {
-            // The capacity wedge can also surface as a coordinated-drop abort
-            // (a participant that stopped answering is ParticipantLost); the
-            // certificate still fails closed without evicting the frozen value.
-            *peer < 4
-                && (violation.contains("Input queue capacity 128 exhausted")
-                    || violation.contains("Input sequence violation")
-                    // The capacity wedge can also surface as a coordinated-drop
-                    // abort. Only the reasons this wedge can produce are part of
-                    // the fail-safe; unrelated drop failures stay visible.
-                    || (violation.contains("coordinated graceful drop")
-                        && (violation.contains("failed closed: ParticipantLost")
-                            || violation.contains("failed closed: MissingHistory")
-                            || violation.contains("failed closed: Timeout"))))
-        },
         OracleFailure::EndProgress { peer, state, .. } => {
-            *peer < 4 && *state == SessionState::Synchronizing
+            *peer == TARGET && *state == SessionState::Synchronizing
         },
-        OracleFailure::PostHealLiveness { peer, .. } => *peer < 4,
+        OracleFailure::PostHealLiveness { peer, .. } => *peer == TARGET,
         _ => false,
     };
     assert!(
         report.verdict.failures.iter().all(expected_failure),
-        "H-RING emitted an unexpected oracle failure outside the explicit capacity fail-safe: {:?}",
+        "H-RING survivors must retain the stagger without a violation or a stall: {:?}",
         report.verdict.failures
     );
-    for peer in [OBSERVER, TARGET] {
-        assert!(
-            report.verdict.failures.iter().any(|failure| matches!(
-                failure,
-                OracleFailure::EndProgress { peer: actual, .. } if *actual == peer
-            )),
-            "the boundary observer and target must end fail-closed for peer {peer}: {:?}",
-            report.verdict.failures
-        );
+    for (peer, confirmed) in report.final_confirmed.iter().enumerate() {
+        if peer != TARGET {
+            assert!(
+                *confirmed > 400,
+                "survivor {peer} must keep confirming past the stagger: {:?}",
+                report.final_confirmed
+            );
+        }
     }
-    // The capacity exhaustion can propagate to other observers through the
-    // mesh, so the exact set of fail-closed peers is timing-dependent; the
-    // invariant is that no survivor silently confirms divergent state.
     let final_states = report
         .trace_tail
         .last()
@@ -2765,23 +2741,12 @@ fn full_ring_receipt_stagger_fails_closed_at_retained_boundary() {
         .expect("non-empty trace");
     assert_eq!(
         final_states.get(OBSERVER),
-        Some(&TraceSessionState::Synchronizing)
+        Some(&TraceSessionState::Running),
+        "the high observer must keep running"
     );
     assert_eq!(
         final_states.get(TARGET),
         Some(&TraceSessionState::Synchronizing)
-    );
-    // The low origin's final state is part of the same timing-dependent
-    // propagation set (a coordinated-drop abort or a propagated capacity
-    // failure can also fail it closed); only the boundary observer and target
-    // are pinned.
-    assert_eq!(
-        report
-            .trace_tail
-            .last()
-            .and_then(|snapshot| snapshot.session_states.get(OBSERVER)),
-        Some(&TraceSessionState::Synchronizing),
-        "the high observer must remain in the explicit fail-closed state"
     );
     assert!(
         report.sometimes_state_by_peer[OBSERVER][4],
