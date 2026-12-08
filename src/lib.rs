@@ -2290,7 +2290,7 @@ impl<T: Config> std::fmt::Display for FortressRequest<T> {
 /// In lockstep mode (prediction window = 0), you never receive `LoadGameState`.
 /// With desync detection on (the default), you receive a `SaveGameState` at each
 /// scheduled checksum frame so peers can compare checksums; save the state with
-/// its checksum. With [`DesyncDetection::Off`](crate::DesyncDetection::Off) you
+/// its checksum. With [`DesyncDetection::Off`] you
 /// receive no save requests and can provide empty closures:
 ///
 /// ```
