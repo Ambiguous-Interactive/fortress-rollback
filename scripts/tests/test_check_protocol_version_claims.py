@@ -90,20 +90,6 @@ def test_historical_wording_is_not_a_current_claim(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_wiki_mirror_is_scanned(tmp_path: Path) -> None:
-    repo = _repo(tmp_path)
-    _write(
-        repo,
-        "wiki/Architecture.md",
-        "The stream envelope is not part of protocol-v1's message format.\n",
-    )
-
-    result = _run(repo)
-
-    assert result.returncode == 1
-    assert "wiki/Architecture.md:1" in result.stdout + result.stderr
-
-
 def test_rust_doc_comment_is_scanned(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     _write(

@@ -46,7 +46,7 @@ class TestSkippedMarkdownPaths:
         "path",
         [
             "progress/session-139-property-test-conversion.md",
-            ".claude/worktrees/agent/wiki/Home.md",
+            ".claude/worktrees/agent/docs/Home.md",
             "target/doc/readme.md",
             "node_modules/package/README.md",
             "pr-description.md",
@@ -68,7 +68,7 @@ class TestSkippedMarkdownPaths:
         "path",
         [
             "docs/PLAN.md",
-            "wiki/pr-description.md",
+            "docs/api/pr-description.md",
         ],
     )
     def test_root_only_ignored_names_are_checked_when_nested(self, path: str) -> None:

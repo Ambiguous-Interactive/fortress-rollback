@@ -72,10 +72,13 @@ progress/**
 # Lychee link checker cache
 .lycheecache
 
+# rumdl lint cache
+.rumdl_cache/
+
 # Python bytecode cache
 __pycache__/
 
-# Node.js artifacts (from npm tools like markdownlint-cli)
+# Node.js artifacts (from npm tools)
 package-lock.json
 package.json
 node_modules/

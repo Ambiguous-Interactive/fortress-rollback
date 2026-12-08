@@ -221,15 +221,6 @@ def in_code_span(pos: int, inline_ranges: list[tuple[int, int]]) -> bool:
     return any(start <= pos < end for start, end in inline_ranges)
 
 
-def is_wiki_file(source_file: Path, project_root: Path) -> bool:
-    """Check if a file is in the wiki directory."""
-    try:
-        rel_path = source_file.relative_to(project_root)
-        return rel_path.parts[0] == "wiki"
-    except ValueError:
-        return False
-
-
 def _rel(path: Path, root: Path) -> Path:
     """Return *path* relative to *root*, falling back to *path* on ValueError."""
     try:
@@ -299,15 +290,7 @@ def check_markdown_link(
 
     # Check if target exists
     if not target_path.exists():
-        # For wiki files, try adding .md extension (GitHub Wiki uses extensionless links)
-        if is_wiki_file(source_file, project_root):
-            wiki_target_path = (source_dir / f"{link_target}.md").resolve()
-            if wiki_target_path.exists():
-                target_path = wiki_target_path
-            else:
-                return False, f"Link target not found: {link_target} (from {_rel(source_file, project_root)})"
-        else:
-            return False, f"Link target not found: {link_target} (from {_rel(source_file, project_root)})"
+        return False, f"Link target not found: {link_target} (from {_rel(source_file, project_root)})"
 
     # If there's an anchor, check it exists in target file
     if anchor and target_path.suffix.lower() == ".md":

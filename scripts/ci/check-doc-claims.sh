@@ -120,7 +120,7 @@ check_removed_floor_identifiers() {
     return 0
 }
 
-# Guard against stale CURRENT wire-protocol claims in docs and wiki mirrors.
+# Guard against stale CURRENT wire-protocol claims in docs.
 # Historical sections (for example the 0.10 migration notes) use different
 # phrasing and are intentionally not matched.
 check_protocol_version_claims() {

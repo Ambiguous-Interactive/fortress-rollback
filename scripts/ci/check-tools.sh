@@ -151,8 +151,8 @@ echo ""
 
 echo "Documentation & Linting:"
 check_tool "pre-commit" "pre-commit --version" "false"
-check_tool "markdownlint" "markdownlint --version" "false"
-check_tool "markdown-link-check" "markdown-link-check --version" "false"
+check_tool "rumdl" "rumdl --version" "false"
+check_tool "lychee" "lychee --version" "false"
 check_tool "vale" "vale --version" "false"
 echo ""
 

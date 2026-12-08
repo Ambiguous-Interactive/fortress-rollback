@@ -216,6 +216,10 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          # The pull-request lane scopes cargo-spellcheck to changed files and
+          # needs HEAD^1 (the base tip) to compute the diff.
+          fetch-depth: 2
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable snapshot
@@ -228,39 +232,103 @@ jobs:
           tool: cargo-spellcheck
           version: 0.15.1
 
+      - name: Collect changed documentation inputs
+        id: changed-rust
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          if ! base_rev="$(git rev-parse HEAD^1 2>/dev/null)"; then
+            echo "scope=full" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # NUL-delimited so paths with spaces or non-ASCII bytes survive.
+          mapfile -d '' files < <(
+            git diff -z --name-only --diff-filter=ACMR "$base_rev" HEAD -- '*.rs' \
+              | while IFS= read -r -d '' path; do
+                  if [ -f "$path" ]; then printf '%s\0' "$path"; fi
+                done
+          )
+          readme_changed=false
+          if ! git diff --quiet "$base_rev" HEAD -- README.md; then
+            readme_changed=true
+          fi
+
+          if [ "${#files[@]}" -eq 0 ] && [ "$readme_changed" = false ]; then
+            echo "scope=skip" >> "$GITHUB_OUTPUT"
+          elif [ "$readme_changed" = true ]; then
+            # cargo-spellcheck reads the crate README through the manifest, so
+            # a README-only change still needs the full sweep.
+            echo "scope=full" >> "$GITHUB_OUTPUT"
+          else
+            printf '%s\0' "${files[@]}" > changed-rust-files.bin
+            {
+              echo "scope=changed"
+              echo "count=${#files[@]}"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Check spelling in documentation
         id: spellcheck
         run: |
           {
             echo "## Documentation Spelling Check"
             echo ""
-            echo "Checking spelling in doc comments and markdown files..."
+            echo "Checking spelling in Rust doc comments and the crate README..."
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
+
+          SCOPE="${{ steps.changed-rust.outputs.scope }}"
+          if [ "$SCOPE" = "skip" ]; then
+            echo "No Rust files changed; skipping cargo-spellcheck." >> "$GITHUB_STEP_SUMMARY"
+            : > spellcheck-output.txt
+            {
+              echo "issues-found=false"
+              echo "issue-count=0"
+              echo "tool-failed=false"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          targets=()
+          if [ "$SCOPE" = "changed" ]; then
+            mapfile -d '' targets < changed-rust-files.bin
+            echo "Scope: ${#targets[@]} changed Rust file(s)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Scope: full workspace." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
           # Run spellcheck on Rust doc comments
           # Use -m 1 so findings are machine-detectable, then keep this job
           # advisory by handling the status explicitly. Limit to Hunspell so
           # the checked-in Hunspell quirks are the active spelling policy.
+          # PRs pass only changed Rust files; pushes, schedules, and merge
+          # groups keep the full-workspace sweep.
           set -o pipefail
           spellcheck_status=0
-          cargo spellcheck check --checkers hunspell -m 1 2>&1 | tee spellcheck-output.txt || spellcheck_status=$?
+          cargo spellcheck check --checkers hunspell -m 1 -j 4 "${targets[@]}" 2>&1 | tee spellcheck-output.txt || spellcheck_status=$?
 
           ISSUE_COUNT=$(grep -cE "^(error|warning):|error: spellcheck|warning:" spellcheck-output.txt || true)
           ISSUE_COUNT=${ISSUE_COUNT:-0}
           echo "issue-count=$ISSUE_COUNT" >> "$GITHUB_OUTPUT"
 
           if [ "$ISSUE_COUNT" -eq 0 ] && [ "$spellcheck_status" -eq 0 ]; then
-            echo "issues-found=false" >> "$GITHUB_OUTPUT"
-            echo "tool-failed=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "issues-found=false"
+              echo "tool-failed=false"
+            } >> "$GITHUB_OUTPUT"
             echo "✅ No spelling issues found in documentation" >> "$GITHUB_STEP_SUMMARY"
           else
             if [ "$ISSUE_COUNT" -eq 0 ]; then
-              echo "issues-found=false" >> "$GITHUB_OUTPUT"
-              echo "tool-failed=true" >> "$GITHUB_OUTPUT"
+              {
+                echo "issues-found=false"
+                echo "tool-failed=true"
+              } >> "$GITHUB_OUTPUT"
             else
-              echo "issues-found=true" >> "$GITHUB_OUTPUT"
-              echo "tool-failed=false" >> "$GITHUB_OUTPUT"
+              {
+                echo "issues-found=true"
+                echo "tool-failed=false"
+              } >> "$GITHUB_OUTPUT"
             fi
             {
               if [ "$ISSUE_COUNT" -eq 0 ]; then

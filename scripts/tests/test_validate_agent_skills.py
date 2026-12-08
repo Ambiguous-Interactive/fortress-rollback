@@ -65,7 +65,6 @@ EXPECTED_MIGRATED_SKILLS = {
     "user-facing-docs",
     "verification",
     "wasm",
-    "wiki-sync",
     "workspace",
     "zero-copy",
 }

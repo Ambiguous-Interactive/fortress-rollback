@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 import shlex
 from pathlib import Path
@@ -115,12 +114,12 @@ def test_lychee_ignores_templated_runtime_urls(url: str) -> None:
         "https://docs.tlapl.us/",
         "https://docs.tlapl.us/using:vscode:start",
         "http://demsky.eecs.uci.edu/publications/c11modelcheck.pdf",
+        "https://doi.org/10.1145/1281100.1281103",
     ],
 )
-def test_markdown_link_check_ignores_known_external_false_positives(url: str) -> None:
+def test_lychee_ignores_known_external_false_positives(url: str) -> None:
     """Only known external-checker false positives are ignored."""
-    config = json.loads(
-        (REPO_ROOT / ".markdown-link-check.json").read_text(encoding="utf-8")
-    )
-    patterns = [entry["pattern"] for entry in config["ignorePatterns"]]
-    assert any(re.search(pattern, url) for pattern in patterns)
+    if not HAS_TOML:
+        pytest.skip("tomllib/tomli not available (Python < 3.11 without tomli)")
+    config = tomllib.loads((REPO_ROOT / ".lychee.toml").read_text(encoding="utf-8"))
+    assert any(re.search(pattern, url) for pattern in config["exclude"])

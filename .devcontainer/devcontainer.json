@@ -75,7 +75,6 @@
 				"PKief.material-icon-theme",
 				"GitHub.github-vscode-theme",
 				"redhat.vscode-yaml",
-				"markdownlint.markdownlint",
 				"eamodio.gitlens",
 				"serayuzgur.crates",
 				"EditorConfig.EditorConfig",
@@ -156,7 +155,6 @@
 				"yaml.schemas": {
 					"https://json.schemastore.org/github-workflow.json": ".github/workflows/*.yml"
 				},
-				"markdownlint.run": "onSave",
 				"rust-analyzer.cargo.features": "all",
 				"rust-analyzer.check.command": "clippy",
 				"rust-analyzer.check.allTargets": true,

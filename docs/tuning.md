@@ -1,4 +1,3 @@
-<!-- SYNC: This source doc syncs to wiki/Tuning.md. -->
 
 # Network Tuning Guide
 

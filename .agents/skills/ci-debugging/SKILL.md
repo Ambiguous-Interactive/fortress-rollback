@@ -18,7 +18,7 @@ description: "CI/CD Debugging Guide guidance for Fortress Rollback. Use when Deb
 | Timeout / cancelled | Performance | Add `#[kani::unwind(N)]`; increase `timeout-minutes` |
 | `actionlint` errors | Workflow syntax | Run `actionlint` locally |
 | `unresolved link` | Documentation | Add link reference definition |
-| Markdownlint errors | Markdown | `npx markdownlint --fix '**/*.md'` |
+| Markdown lint errors | Markdown | `rumdl check --fix --config rumdl.toml .` |
 
 ## Step 1: Read the Full Error
 
@@ -95,7 +95,7 @@ cargo test -- --test-threads=1   # Eliminate race conditions
 ```bash
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 vale sync && vale docs/
-npx markdownlint '**/*.md' --config .markdownlint.json
+rumdl check --config rumdl.toml .
 ```
 
 ## Environment Differences Checklist
@@ -133,5 +133,5 @@ Enable debug logging: set repo variable `ACTIONS_STEP_DEBUG=true`.
 cargo c && cargo tf                                       # Format + lint + fast test
 cargo doc --no-deps                                       # Doc changes
 actionlint                                                # Workflow changes
-npx markdownlint '**/*.md' --config .markdownlint.json --fix  # Markdown changes
+rumdl check --fix --config rumdl.toml .  # Markdown changes
 ```

@@ -311,7 +311,7 @@ takeover, heal, split view, delayed and duplicated control messages.
 | Floats, schedule, time | aarch64 and i686; wasm; injected `TestClock`; no `mul_add` unless proven bit-identical |
 | Sessions, hot-join, membership | wasm browser; Godot native and Emscripten, threaded and non-threaded |
 | Performance or allocation | Native benchmark and wasm size/benchmark; allocation-contract check |
-| Docs or CI only | Owning checks: `actionlint`, links, markdownlint |
+| Docs or CI only | Owning checks: `actionlint`, links, rumdl |
 
 Rust specifies `mul_add` as a single-rounded fused operation; a software fallback still implements
 the fused result. Do not assume a separate `a*b + c` expression produces the same bits, because
@@ -326,26 +326,26 @@ target has pinned evidence. Record which lanes ran; do not claim a lane that was
    decisions, negative results, timings, PR and CI rounds, main CI state, and residual risk.
 3. Sync the repository:
 
-```bash
-git fetch --prune origin
-git checkout main
-git pull --ff-only
-git rev-list --left-right --count origin/main...HEAD
-git status --porcelain
-```
+   ```bash
+   git fetch --prune origin
+   git checkout main
+   git pull --ff-only
+   git rev-list --left-right --count origin/main...HEAD
+   git status --porcelain
+   ```
 
-Expect `0 0` and an empty status. Delete local and remote feature branches after merge.
+   Expect `0 0` and an empty status. Delete local and remote feature branches after merge.
 4. If a PR remains open, push the branch, name the PR in the handoff, and leave the claim expiry
    visible. The next session finishes it first.
 5. Release the lease for the next session:
 
-```bash
-python3 scripts/ci/session-budget.py close --id <session_id from check --json>
-```
+   ```bash
+   python3 scripts/ci/session-budget.py close --id <session_id from check --json>
+   ```
 
-This is an agent closeout step, not an operator step. Use the session ID from
-`session-budget.py check --json`; `close` refuses a lease owned by another session. If it is
-missed, the next session takes over automatically once this lease is idle or expired.
+   This is an agent closeout step, not an operator step. Use the session ID from
+   `session-budget.py check --json`; `close` refuses a lease owned by another session. If it is
+   missed, the next session takes over automatically once this lease is idle or expired.
 6. Do not start new work after T+180.
 
 ## Metrics

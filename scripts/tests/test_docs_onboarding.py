@@ -24,11 +24,11 @@ def test_readme_stays_a_short_route_map() -> None:
     assert "Contributing" not in headings
 
     for target in (
-        "https://wallstop.github.io/fortress-rollback/getting-started/",
-        "https://wallstop.github.io/fortress-rollback/user-guide/",
+        "https://ambiguous-interactive.github.io/fortress-rollback/getting-started/",
+        "https://ambiguous-interactive.github.io/fortress-rollback/user-guide/",
         "https://github.com/wallstop/fortress-rollback/tree/main/examples",
-        "https://wallstop.github.io/fortress-rollback/tuning/",
-        "https://wallstop.github.io/fortress-rollback/production-checklist/",
+        "https://ambiguous-interactive.github.io/fortress-rollback/tuning/",
+        "https://ambiguous-interactive.github.io/fortress-rollback/production-checklist/",
     ):
         assert f"]({target}" in readme
 

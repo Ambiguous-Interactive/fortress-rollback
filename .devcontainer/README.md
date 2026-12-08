@@ -36,8 +36,8 @@ This devcontainer provides a complete environment for developing, testing, and f
 
 - **actionlint** - GitHub Actions workflow linting
 - **yamllint** - YAML file linting
-- **markdownlint** - Markdown file linting
-- **markdown-link-check** - Verify markdown links
+- **rumdl** - Markdown linting and formatting (Rust)
+- **lychee** - Link checking with caching (Rust)
 - **pre-commit** - Pre-commit hook framework
 
 ### AI Coding CLIs
@@ -418,11 +418,13 @@ cargo install cargo-shear cargo-spellcheck cargo-geiger cargo-careful
 
 # CI/CD linting tools
 pip3 install --break-system-packages yamllint pre-commit
+# rumdl and lychee are pinned Rust binaries; the Dockerfile installs them with
+# checksum verification from:
+#   https://github.com/rvben/rumdl/releases
+#   https://github.com/lycheeverse/lychee/releases
 # AI tools use the devcontainer's user-owned npm prefix (no sudo)
 npm install --global \
   --allow-scripts=@opencode/cli,@anthropic-ai/claude-code \
-  markdownlint-cli@latest \
-  markdown-link-check@latest \
   @nanocollective/nanocoder@latest \
   @opencode/cli@latest \
   @openai/codex@latest \

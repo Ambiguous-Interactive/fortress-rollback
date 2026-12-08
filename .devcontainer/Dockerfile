@@ -122,6 +122,38 @@ RUN VALE_VERSION="3.19.0" && \
     rm /tmp/vale.tar.gz && \
     chmod +x /usr/local/bin/vale
 
+# Install rumdl (Rust Markdown linter/formatter) and lychee (Rust link checker).
+# Both releases publish checksums; verify them before installing.
+RUN set -eux; \
+    RUMDL_VERSION="0.3.11"; \
+    LYCHEE_VERSION="0.24.2"; \
+    ARCH="$(uname -m)"; \
+    if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then \
+        TARGET="aarch64-unknown-linux-gnu"; \
+    else \
+        TARGET="x86_64-unknown-linux-gnu"; \
+    fi; \
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-delay 2 --retry-all-errors --max-time 120 \
+        "https://github.com/rvben/rumdl/releases/download/v${RUMDL_VERSION}/rumdl-v${RUMDL_VERSION}-${TARGET}.tar.gz" \
+        -o /tmp/rumdl.tar.gz; \
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-delay 2 --retry-all-errors --max-time 120 \
+        "https://github.com/rvben/rumdl/releases/download/v${RUMDL_VERSION}/rumdl-v${RUMDL_VERSION}-${TARGET}.tar.gz.sha256" \
+        -o /tmp/rumdl.tar.gz.sha256; \
+    printf '%s  %s\n' "$(awk '{print $1}' /tmp/rumdl.tar.gz.sha256)" /tmp/rumdl.tar.gz | sha256sum -c -; \
+    tar -xzf /tmp/rumdl.tar.gz -C /usr/local/bin rumdl; \
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-delay 2 --retry-all-errors --max-time 120 \
+        "https://github.com/lycheeverse/lychee/releases/download/lychee-v${LYCHEE_VERSION}/lychee-${TARGET}.tar.gz" \
+        -o /tmp/lychee.tar.gz; \
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-delay 2 --retry-all-errors --max-time 120 \
+        "https://github.com/lycheeverse/lychee/releases/download/lychee-v${LYCHEE_VERSION}/lychee-${TARGET}.tar.gz.sha256" \
+        -o /tmp/lychee.tar.gz.sha256; \
+    printf '%s  %s\n' "$(awk '{print $1}' /tmp/lychee.tar.gz.sha256)" /tmp/lychee.tar.gz | sha256sum -c -; \
+    tar -xzf /tmp/lychee.tar.gz -C /tmp "lychee-${TARGET}/lychee"; \
+    install -m 0755 "/tmp/lychee-${TARGET}/lychee" /usr/local/bin/lychee; \
+    rm -rf /tmp/rumdl.tar.gz* /tmp/lychee.tar.gz* "/tmp/lychee-${TARGET}"; \
+    rumdl --version; \
+    lychee --version
+
 # ============================================================================
 # Layer 3: Node.js and linting tools
 # ============================================================================
@@ -146,8 +178,6 @@ ENV PATH=/home/vscode/.local/bin:${PATH}
 RUN mkdir -p "${NPM_CONFIG_PREFIX}/bin" "${NPM_CONFIG_PREFIX}/lib/node_modules" "${NPM_CONFIG_CACHE}" && \
     npm install --global --no-audit --no-fund \
         --allow-scripts=@opencode/cli,@anthropic-ai/claude-code \
-        markdownlint-cli@latest \
-        markdown-link-check@latest \
         @nanocollective/nanocoder@latest \
         @opencode/cli@latest \
         @openai/codex@latest \

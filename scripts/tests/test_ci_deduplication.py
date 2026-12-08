@@ -32,8 +32,9 @@ def test_typos_has_one_ci_authority() -> None:
 
 def test_external_link_checks_have_one_authority() -> None:
     texts = _workflow_texts()
-    assert not any("lycheeverse/lychee-action@" in text for text in texts.values())
-    assert any("markdown-link-check" in text for text in texts.values())
+    owners = [name for name, text in texts.items() if "lycheeverse/lychee-action@" in text]
+    assert owners == ["ci-docs.yml"]
+    assert not any("markdown-link-check" in text for text in texts.values())
 
 
 def test_standard_clippy_has_one_ci_authority() -> None:

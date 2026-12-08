@@ -24,13 +24,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 GGPO_INVITE = "discord.com/invite/8FKKhCRCCE"
 GGPO_DISCORD_PHRASE = re.compile(r"ggpo\s+discord", re.IGNORECASE)
 
-# User-facing surfaces. The generated wiki/ is intentionally included so an
-# un-regenerated sync can't reintroduce the reference downstream.
+# User-facing surfaces that must not link to unaffiliated project channels.
 SCAN_TARGETS = [
     REPO_ROOT / "README.md",
     REPO_ROOT / "src" / "lib.rs",
     REPO_ROOT / "docs",
-    REPO_ROOT / "wiki",
 ]
 
 

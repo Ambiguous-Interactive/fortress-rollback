@@ -1,4 +1,3 @@
-<!-- SYNC: This source doc syncs to wiki/Formal-Specification.md. -->
 
 <p align="center">
   <img src="../assets/logo-small.svg" alt="Fortress Rollback" width="64">

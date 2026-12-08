@@ -1,4 +1,3 @@
-<!-- SYNC: This source doc syncs to wiki/Contributing.md. -->
 
 <p align="center">
   <img src="assets/logo.svg" alt="Fortress Rollback" width="128">
@@ -19,7 +18,7 @@ Visit [GitHub Issues](https://github.com/wallstop/fortress-rollback/issues) to:
 ## Contribute to Fortress Rollback
 
 Please send a [GitHub Pull Request](https://github.com/wallstop/fortress-rollback/pull/new/main) with a clear list of what you've done
-(read more about [pull requests](http://help.github.com/pull-requests/)). When you send a pull request,
+(read more about [pull requests](https://docs.github.com/en/pull-requests)). When you send a pull request,
 it would be great if you wrote unit- or integration tests for your changes. Please format your code via `cargo fmt` and
 make sure all of your commits are atomic (one feature per commit).
 
@@ -64,7 +63,8 @@ The pre-commit hook is intentionally fast (<10 seconds) and file-scoped. It
 validates:
 
 - **Code formatting**: `rustfmt` for changed Rust files
-- **Markdown formatting**: `markdownlint` for consistent documentation
+- **Markdown formatting**: `rumdl` for consistent documentation
+- **External links**: `lychee` in CI for cached, concurrent link checking
 - **Python types**: strict mypy for every production module under `scripts/`
 - **General hygiene**: Trailing whitespace, YAML/TOML syntax, merge conflicts
 
@@ -83,7 +83,6 @@ pre-commit run --hook-stage manual cargo-clippy --all-files
 pre-commit run --hook-stage manual rustdoc-links --all-files
 pre-commit run --hook-stage manual check-links --all-files
 pre-commit run --hook-stage manual cargo-hack-check --all-files
-pre-commit run --hook-stage manual sync-wiki --all-files
 pre-commit run --hook-stage manual check-agent-skills --all-files
 pre-commit run --hook-stage manual check-shell-portability --all-files
 pre-commit run --hook-stage manual sync-version-check --all-files
@@ -91,7 +90,7 @@ pre-commit run --hook-stage manual check-doc-claims --all-files
 pre-commit run --hook-stage manual check-derive-bounds --all-files
 
 # Run a specific hook
-pre-commit run markdownlint --all-files
+pre-commit run rumdl --all-files
 
 # Type-check all production Python at the supported Python 3.10 floor
 mypy --config-file mypy.ini

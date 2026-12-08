@@ -1,4 +1,3 @@
-<!-- SYNC: This source doc syncs to wiki/Changelog.md. -->
 
 # Changelog
 

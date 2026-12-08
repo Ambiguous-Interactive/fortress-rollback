@@ -1,4 +1,3 @@
-<!-- SYNC: This source doc syncs to wiki/Desync-Playbook.md. -->
 
 # Desync Incident Playbook
 

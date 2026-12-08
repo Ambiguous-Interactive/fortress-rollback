@@ -1,4 +1,3 @@
-<!-- SYNC: This source doc syncs to wiki/TLAplus-Tooling-Research.md. -->
 
 # TLA+ Tooling Ecosystem and Development Workflows
 

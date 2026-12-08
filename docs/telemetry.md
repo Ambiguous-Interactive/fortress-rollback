@@ -1,4 +1,3 @@
-<!-- SYNC: This source doc syncs to wiki/Telemetry.md. -->
 
 <p align="center">
   <img src="assets/logo.svg" alt="Fortress Rollback" width="128">

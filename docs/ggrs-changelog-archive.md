@@ -1,4 +1,3 @@
-<!-- SYNC: This source doc syncs to wiki/GGRS-Changelog-Archive.md. -->
 
 # GGRS Historical Changelog Archive
 

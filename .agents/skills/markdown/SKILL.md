@@ -1,6 +1,6 @@
 ---
 name: markdown
-description: "Markdown Formatting Standards guidance for Fortress Rollback. Use when Markdown formatting, markdownlint configuration."
+description: "Markdown Formatting Standards guidance for Fortress Rollback. Use when Markdown formatting, rumdl configuration."
 ---
 
 # Markdown Formatting Standards
@@ -8,10 +8,9 @@ description: "Markdown Formatting Standards guidance for Fortress Rollback. Use 
 ## Commands
 
 ```bash
-npx markdownlint "**/*.md" --config .markdownlint.json        # Check
-npx markdownlint --fix "**/*.md" --config .markdownlint.json   # Auto-fix
-python3 scripts/docs/check-wiki-consistency.py                      # Wiki links
-python3 scripts/docs/check-links.py                                 # Link validation
+rumdl check --config rumdl.toml .   # Check
+rumdl check --fix --config rumdl.toml .  # Auto-fix
+python3 scripts/docs/check-links.py  # Local link validation
 ```
 
 ## ATX Heading Rules
@@ -102,25 +101,13 @@ Common mistake: a repository-root path without enough `../` segments resolves
 inside the skill directory. From any `SKILL.md`, use `../../../` to reach the root
 or `../other-skill/SKILL.md` to link to a sibling skill.
 
-## Wiki Icon Stripping
-
-When removing MkDocs icons, consume trailing whitespace to prevent malformed links:
-
-```python
-# WRONG: leaves space in [Text]
-re.sub(r":octicons-[a-z0-9-]+:", "", content)
-
-# CORRECT: clean removal
-re.sub(r":octicons-[a-z0-9-]+:\s*", "", content)
-```
-
 ## Configuration
 
-Rules are in `.markdownlint.json` at the repository root. Pre-commit hooks run markdownlint with `--fix` on staged files.
+Rules are in `rumdl.toml` at the repository root. Pre-commit hooks run `rumdl check --fix` on staged files.
 
 ## Pre-Commit Checklist
 
-- [ ] `npx markdownlint '<file>' --config .markdownlint.json` passes
+- [ ] `rumdl check --config rumdl.toml '<file>'` passes
 - [ ] `python3 scripts/docs/check-links.py` -- no broken links
 - [ ] Relative paths correct for file location
 - [ ] If file moved/renamed: `rg 'old-filename\.md'` to find referencing files

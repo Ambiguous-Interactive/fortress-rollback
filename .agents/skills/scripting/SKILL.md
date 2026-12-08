@@ -222,7 +222,7 @@ if __name__ == "__main__":
 | Function | Test Class |
 |----------|------------|
 | `convert_admonitions` | `TestConvertAdmonitions` |
-| `path_to_wiki_name` | `TestPathToWikiName` |
+| `path_to_page_name` | `TestPathToPageName` |
 
 Methods: `test_empty_input_returns_empty_string`, `test_unclosed_div_is_handled_gracefully`
 

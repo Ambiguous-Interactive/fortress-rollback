@@ -205,6 +205,28 @@ def test_third_party_actions_use_reviewed_immutable_pins() -> None:
         assert comment, f"SHA pin must keep a readable version comment: {reference}"
 
 
+def test_spellcheck_scopes_pull_requests_to_changed_rust_files() -> None:
+    """PRs check changed Rust files; full sweeps stay on push/schedule/queue."""
+    workflow = _load_workflow(QUALITY_WORKFLOW)
+    steps = _steps(workflow, "spellcheck")
+    checkout = _step_by_name(steps, "Checkout code")
+    assert checkout["with"]["fetch-depth"] == 2
+
+    collector = _step_by_name(steps, "Collect changed documentation inputs")
+    assert collector["if"] == "github.event_name == 'pull_request'"
+    collect_run = collector["run"]
+    assert "git diff -z --name-only" in collect_run
+    assert "mapfile -d ''" in collect_run
+    assert "README.md" in collect_run
+    assert "changed-rust-files.bin" in collect_run
+
+    run = _step_by_name(steps, "Check spelling in documentation")["run"]
+    assert "changed-rust-files.bin" in run
+    assert "mapfile -d ''" in run
+    assert '"${targets[@]}"' in run
+    assert 'SCOPE="${{ steps.changed-rust.outputs.scope }}"' in run
+
+
 def test_quality_tools_are_immutable_and_version_pinned() -> None:
     workflow = _load_workflow(QUALITY_WORKFLOW)
 
@@ -282,7 +304,7 @@ def test_docs_workflow_runs_ai_backend_regression_suite() -> None:
             ".devcontainer/ai-backends.sh",
         }.issubset(triggers[event]["paths"])
 
-    job = workflow["jobs"]["wiki-sync-dry-run"]
+    job = workflow["jobs"]["script-tests"]
     assert job.get("continue-on-error") is not True
     step = _step_by_name(job["steps"], "Validate AI backend launchers")
     assert step["run"] == "bash scripts/tests/test-ai-backends.sh"

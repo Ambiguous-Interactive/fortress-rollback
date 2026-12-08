@@ -1,4 +1,3 @@
-<!-- SYNC: This source doc syncs to wiki/Migration.md. -->
 
 <p align="center">
   <img src="assets/logo.svg" alt="Fortress Rollback" width="128">
