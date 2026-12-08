@@ -2806,3 +2806,114 @@ fn full_ring_receipt_stagger_fails_closed_at_retained_boundary() {
     assert_eq!(report.trace_hash, replay.trace_hash);
     assert_eq!(report.receipt_range_probe, replay.receipt_range_probe);
 }
+
+/// #813: N=16 graceful removal under background loss, with the target's
+/// packets cut from half the survivors so their history must be relayed. The
+/// relay budget is `128 / participants`, eight journal entries per poll at
+/// N=16, while every other lossy removal row runs at N<=5. Background noise
+/// is only materialized into link policies by the schedule generator, so the
+/// row takes the generator's lossy links and its own events.
+fn n16_lossy_partitioned_removal_schedule(noise: BackgroundNoise, seed: u64) -> Schedule {
+    const N: usize = 16;
+    const CUT_AT: u32 = 500;
+    const DROP_AT: u32 = 550;
+    const HEAL_AT: u32 = 750;
+    let mut config = SimConfig::smoke(N);
+    config.steps = 1300;
+    config.noise = noise;
+    config.disconnect_behavior = DropPolicy::ContinueWithout;
+    let mut events: Vec<_> = (1..=8)
+        .map(|to| {
+            (
+                CUT_AT,
+                ScheduleEvent::Block {
+                    from: N - 1,
+                    to,
+                    blocked: true,
+                },
+            )
+        })
+        .collect();
+    // Peer 1 no longer hears the target, so it starts the removal from
+    // relayed history.
+    events.push((
+        DROP_AT,
+        ScheduleEvent::GracefulRemove {
+            by: 1,
+            target: N - 1,
+        },
+    ));
+    events.push((HEAL_AT, ScheduleEvent::HealAll));
+    let generated = super::harness::schedule::generate(seed, config.clone());
+    Schedule {
+        schema_version: SCHEDULE_SCHEMA_VERSION,
+        seed,
+        link_seed: generated.link_seed,
+        config,
+        initial_links: generated.initial_links,
+        events,
+        heal_at: HEAL_AT,
+    }
+}
+
+#[test]
+fn n16_lossy_partitioned_removal_commits_on_every_survivor() {
+    const N: usize = 16;
+    const TARGET: usize = N - 1;
+    for (index, (noise, seed)) in [
+        (BackgroundNoise::Rough, 0xCE45_8135_u64),
+        (BackgroundNoise::Swarm, 0xCE45_8137),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let schedule = n16_lossy_partitioned_removal_schedule(noise, seed);
+        let report = run(&schedule, &RunOptions::default());
+        let row = format!("{noise:?} seed {seed:#x}");
+
+        assert!(
+            report.net_stats.dropped_by_policy > 0,
+            "{row}: background loss must be live: {:?}",
+            report.net_stats
+        );
+        for to in 1..=8 {
+            assert!(
+                blocked_drop_count(&report, TARGET, to) > 0,
+                "{row}: the target->{to} cut must drop traffic: {:?}",
+                report.blocked_drops_by_link
+            );
+        }
+        assert!(
+            report.final_confirmed[TARGET] > 50,
+            "{row}: the target must be in steady state before its removal: {:?}",
+            report.final_confirmed
+        );
+        report.expect_pass(&schedule);
+        assert_eq!(report.recovered_within_b, Some(true), "{row}");
+        let final_snapshot = report.trace_tail.last().expect("non-empty trace");
+        for survivor in 0..TARGET {
+            assert!(
+                peer_event_payload_count(&report, survivor, peer_dropped_key(TARGET)) > 0,
+                "{row}: survivor {survivor} must emit the certified drop: {:?}",
+                report.peer_event_payload_counts_by_peer
+            );
+            assert_eq!(
+                final_snapshot.session_states.get(survivor),
+                Some(&TraceSessionState::Running),
+                "{row}: survivor {survivor} must keep Running"
+            );
+            assert!(
+                report.final_confirmed[survivor] > report.final_confirmed[TARGET],
+                "{row}: survivor {survivor} must confirm past the removed target: {:?}",
+                report.final_confirmed
+            );
+        }
+        if index == 0 {
+            let again = run(&schedule, &RunOptions::default());
+            assert_eq!(
+                report.trace_hash, again.trace_hash,
+                "{row}: the N=16 lossy removal row must reproduce its exact trace"
+            );
+        }
+    }
+}
