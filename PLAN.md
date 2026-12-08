@@ -2,9 +2,10 @@
 
 <!-- Claim format: - [ ] <outcome>. Claimed: <session> <ISO-8601>. Expires: <ISO-8601>. Exit: <criterion>. TTL <= 180 minutes. -->
 
-> Approved proof-drift and verification-impact queue (operator, 2026-11-26). Tracking issue: #580.
-> One issue per session, one PR, 180-minute budget. Scope, evidence, red/green steps, and stop
-> conditions live in each issue. Read `AGENTS.md` and the `session-loop`/`verification` skills first.
+> Approved production queue (operator, 2026-12-08), tracked in #903, followed by the #889 tooling
+> items. The proof-drift queue (#580, operator 2026-11-26) stays approved and is tracked in its
+> issue. One item per session, one PR, 180-minute budget. Scope, evidence, red/green steps, and stop
+> conditions live in each issue. Read `AGENTS.md` and the `session-loop`/`bug-hunt` skills first.
 
 ## In progress
 
@@ -18,7 +19,7 @@ perf items land with their benchmark.
 
 - [ ] #892 P0: desync detection resumes after a missed checksum frame. Exit: a Sparse,
   interval-1, 200-frame two-peer test compares checksums and detects a seeded divergence.
-- [ ] #902 Bug-hunt runner and workflow (OpenAI, Mon/Wed/Fri). Exit: mocked tests pass and an
+- [ ] #902 Bug-hunt runner and workflow (OpenAI, Mon/Wed/Fri), placed second by the operator. Exit: mocked tests pass and an
   `artifact_only` dispatch writes `hunt-result.json` without filing issues.
 - [ ] #893 P1 speed: encode local input once per frame. Exit: `h16p_mesh` advance improves at
   N=8/16, an R>1 send allocation contract pins the lower count, wire goldens unchanged.

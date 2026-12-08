@@ -10,7 +10,8 @@ Production work comes first: correctness and runtime speed of `src/`, interleave
 never fixes, and may correctly report nothing. Sessions turn its findings into red tests and then
 fixes. The ranked queue lives in `PLAN.md` and is mirrored in #903.
 
-The shape follows the sibling vibe-games playtest. Each run uses one lens and produces one digest
+The shape follows the `run-playtest` skill in the `Ambiguous-Interactive/vibe-games` repository.
+Each run uses one lens and produces one digest
 with P0–P3 findings. Every finding records its reproduction and an acceptance check. A calibration
 period comes before any action issue is filed, and each run files at most two action issues.
 
@@ -33,10 +34,18 @@ period comes before any action issue is filed, and each run files at most two ac
 
 - Writing the red test or benchmark for a suspected P0 or P1 finding is pre-approved. It changes no
   production code.
-- A P0 or P1 finding with a red test, or a benchmark that shows the cost, is approved by this policy.
-  The fix may proceed in its own PR.
-- P2 and P3 findings wait for an operator comment or a `PLAN.md` entry. The seed queue in `PLAN.md`
-  is already approved.
+- A P0 or P1 finding is approved once its evidence meets that rubric row:
+  - correctness: a red test that shows the P0 or P1 behavior;
+  - speed: a benchmark that shows at least 20% at N=8/16.
+
+  Before opening the fix PR, record three things in the issue: the P-level, the red command and its
+  failure (or the benchmark rows), and why that rubric row applies. Evidence that only meets a
+  lower row makes the finding P2 or P3.
+- The red test and its fix ship in one PR. Before the fix exists, record the red evidence in the
+  issue; never merge a red-only PR.
+- P2 and P3 findings wait for an operator comment, or for a `PLAN.md` entry the operator added or
+  approved. A session never approves its own finding by adding it to `PLAN.md`. The seed queue in
+  `PLAN.md` (2026-12-08) is approved.
 - Labels alone never approve. Sessions never add or remove approval-like labels on the operator's
   behalf.
 
@@ -75,8 +84,10 @@ Files: `src/network/{codec,messages,compression}.rs`, `src/rle.rs`,
 - Far-future or far-past frames, ack frames, and checksum reports.
 - Retention keyed off a peer-supplied value.
 
-Known clean: gaps and far-future `start_frame` in `on_input` (rejected by the next-expected check);
-ack frames from the future or past (`classify_ack_frame`).
+Known clean: once an input has been received, gaps and far-future `start_frame` in `on_input`
+(rejected by the next-expected check); ack frames from the future or past (`classify_ack_frame`).
+Not covered: the first input packet. While `last_recv_frame` is NULL, the next-expected check is
+skipped, so audit what bounds that packet's `start_frame`.
 
 ### 2. Frame arithmetic and rollback boundaries
 
@@ -89,8 +100,8 @@ Files: `src/sync_layer/*`, `src/input_queue/*`, and the rollback path in
 - `first_incorrect_frame` updates, frame-delay changes, and ring wraparound.
 - State mutated before a fallible step, so an error leaves partial state.
 
-Known clean: `set_last_confirmed_frame` uses max, which is correct because every caller runs after
-`adjust_gamestate`; the `max_prediction` casts (narrowed to `u16` in the protocol).
+Known clean: `set_last_confirmed_frame` takes the max over each queue's `first_incorrect_frame`. That
+is correct because every caller runs after `adjust_gamestate`. the `max_prediction` casts (narrowed to `u16` in the protocol).
 
 ### 3. Membership under loss and partition
 
@@ -106,8 +117,8 @@ This is where past production bugs cluster: #473, #497, #505, #512, #542, #749.
 
 ### 4. Desync detection, checksums, and replay
 
-Files: the checksum paths in `src/sessions/p2p_session.rs`, plus `src/replay.rs` and
-`src/sessions/sync_health.rs`.
+Files: the checksum paths in `src/sessions/p2p_session.rs`, plus `src/sessions/checksum_basis.rs`,
+`src/replay.rs`, and `src/sessions/sync_health.rs`.
 
 - A schedule cursor that advances only on success.
 - Comparisons that use the wrong frame or a cell not yet simulated.
@@ -161,17 +172,22 @@ The scheduled runner (#902) and a manual session follow the same contract.
    open issues by fingerprint and keywords first; update an existing issue instead of filing a
    duplicate.
 
-The first three scheduled digests carry `hunt-calibration` and file no action issues. The operator
-sets `HUNT_PUBLISH_ACTIONS=true` after reviewing them.
+Calibration applies to the automated runner. The first three scheduled digests carry
+`hunt-calibration`, and no runner run, scheduled or dispatched, files action issues until the operator
+sets `HUNT_PUBLISH_ACTIONS=true`. A session's manual lens pass files issues under step 5 at any time,
+because each one is still `suspected` and approves nothing.
 
 ## Consuming findings
 
-- New findings join the `PLAN.md` `Future` queue by rank, and are mirrored in #903.
+- A P0/P1 finding enters the `PLAN.md` `Future` queue by rank once its evidence is recorded under
+  the approval rule, and is mirrored in #903. P2/P3 findings wait under "Awaiting approval" in #903
+  until the operator approves them.
 - A session picks the highest-ranked unblocked item. Suspected items go red-first. Record the red
   command and failure, then follow
   [`session-loop` Step 5](../session-loop/SKILL.md#step-5-implement-red-to-green).
 - Perf items land with their benchmark (command, counts, and machine recorded) and, where they
-  remove allocations, a tighter allocation contract.
+  remove allocations, a tighter allocation contract. They also run the "Performance or allocation"
+  row of the [cross-platform gate](../session-loop/SKILL.md#cross-platform-gate).
 - A red test that will not go red disproves the finding. Close it as "not planned" with the negative
   result, and add it to the lens's known-clean list when it is likely to recur.
 

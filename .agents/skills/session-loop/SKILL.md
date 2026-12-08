@@ -19,8 +19,9 @@ PR or issue; a local task card is not an approval record.
 
 Production findings follow the [`bug-hunt`](../bug-hunt/SKILL.md#approval-operator-2026-12-08)
 policy (operator, 2026-12-08). Writing the red test or benchmark for a suspected P0/P1 finding is
-pre-approved. Once that evidence exists, the P0/P1 fix is approved. P2/P3 findings still need a
-maintainer comment or a `PLAN.md` entry.
+pre-approved. The P0/P1 fix is approved once evidence meeting that rubric row is recorded in the
+issue. P2/P3 findings still need an operator comment, or a `PLAN.md` entry the operator added or
+approved. A session never approves its own finding.
 
 ## Clock
 
@@ -112,8 +113,10 @@ Triage in this order:
    last five days.
 3. Approved `PLAN.md` or maintainer-approved issues, including the production queue (#903) and
    P0/P1 findings already proven by a red test or benchmark. Production items rank ahead of the
-   tooling queue (operator, 2026-12-08).
-4. Correctness, consistency, or CAP findings with evidence.
+   tooling queue (operator, 2026-12-08). The one exception is #902, the hunt runner, which the
+   operator placed second.
+4. Correctness, consistency, or CAP findings with evidence. Within tiers 4 to 7, the `bug-hunt`
+   rubric orders production findings, so a P1 speed item outranks a P2 correctness item.
 5. Missing test, simulation, or determinism coverage for a real failure mode.
 6. Cross-platform gaps.
 7. Performance or allocation issues with a benchmark.
