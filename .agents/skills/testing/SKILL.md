@@ -115,6 +115,11 @@ them to skip the work, and prove the injection took effect:
 - Prove the witness by deleting the injection: the fixture must fail on every run, not only under
   load. A witness that cannot fail is not evidence.
 
+- Run every `stats_alloc` contract as the only test of a `harness = false` binary: call
+  `run_single_test` and `assert_single_threaded` from `tests/common/single_thread_harness.rs`. A
+  region counts every thread, and libtest's main thread allocates right after it spawns the test
+  thread, which lands inside early regions on some runs (#823, #826).
+
 Worked example: `tests/allocation_contract.rs` (`frozen_protocol_config_at`,
 `assert_injected_clock_read`, and the settle-poll witness returned by
 `warmed_networked_p2p_send_settled_stats` and asserted in

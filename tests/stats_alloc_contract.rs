@@ -19,6 +19,16 @@ use std::alloc::System;
 #[global_allocator]
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
+#[path = "common/single_thread_harness.rs"]
+mod single_thread_harness;
+
+fn main() {
+    single_thread_harness::run_single_test(
+        "stats_alloc_realloc_growth_is_already_embedded_in_allocated_bytes",
+        stats_alloc_realloc_growth_is_already_embedded_in_allocated_bytes,
+    );
+}
+
 /// Net change in outstanding heap bytes over one measurement window.
 ///
 /// Mirrors the oracle in `tests/network/soak.rs`; see that module for the
@@ -29,8 +39,10 @@ fn net_live_heap_bytes(stats: stats_alloc::Stats) -> i64 {
     allocated.saturating_sub(deallocated)
 }
 
-#[test]
 fn stats_alloc_realloc_growth_is_already_embedded_in_allocated_bytes() {
+    single_thread_harness::assert_single_threaded(
+        "stats_alloc_realloc_growth_is_already_embedded_in_allocated_bytes",
+    );
     // Pins stats_alloc's realloc contract end-to-end for one buffer: an exact
     // initial allocation followed by one exact growth must leave
     // net_live_heap_bytes equal to the final outstanding size even though

@@ -408,6 +408,25 @@ inherits = "release"
 overflow-checks = true
 debug-assertions = true
 
+# The stats_alloc contracts measure the process-global allocator, so each runs
+# on its process's only thread. Under libtest, the harness's main thread
+# allocates after spawning the test thread and can land inside an early
+# measured region (#823, #826). See tests/common/single_thread_harness.rs.
+[[test]]
+name = "allocation_contract"
+path = "tests/allocation_contract.rs"
+harness = false
+
+[[test]]
+name = "periodic_allocation_contract"
+path = "tests/periodic_allocation_contract.rs"
+harness = false
+
+[[test]]
+name = "stats_alloc_contract"
+path = "tests/stats_alloc_contract.rs"
+harness = false
+
 # Loom concurrency tests - isolated from other dev-deps
 [[test]]
 name = "loom_concurrency"

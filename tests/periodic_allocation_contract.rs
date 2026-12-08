@@ -35,6 +35,16 @@ use stats_alloc::{Region, Stats, StatsAlloc, INSTRUMENTED_SYSTEM};
 #[global_allocator]
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
+#[path = "common/single_thread_harness.rs"]
+mod single_thread_harness;
+
+fn main() {
+    single_thread_harness::run_single_test(
+        "periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate",
+        periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate,
+    );
+}
+
 #[derive(Clone)]
 struct AllocationConfig;
 
@@ -506,8 +516,10 @@ fn measure_one_keepalive_send(
     (stats, keepalives_delta, messages_delta, sends_delta)
 }
 
-#[test]
 fn periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate() {
+    single_thread_harness::assert_single_threaded(
+        "periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate",
+    );
     // #666 froze the protocol clock in the per-frame fixtures so wall-clock
     // gated traffic cannot land inside a measured region. That removed the
     // periodic path from the allocation contract entirely (#674): one processed

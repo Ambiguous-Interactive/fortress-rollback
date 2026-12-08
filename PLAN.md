@@ -27,8 +27,6 @@ perf items land with their benchmark.
   `Some` checksums for most frames.
 - [ ] #896 P2 speed: one confirmed-frame fold per live advance. Exit: `h16p_mesh` fold and advance
   rows improve; a differential test shows identical results.
-- [ ] #823/#826 P2: name the source of the measured-frame allocations. Exit: size and thread are
-  recorded, and the fixture or production fix lands.
 - [ ] #901 P3 bundle, including #871 crate size, which needs an operator decision. Exit: each line
   is fixed or closed with a reason.
 
