@@ -1,11 +1,12 @@
 //! Allocation contract for the periodic quality-report and keepalive paths
 //! (#674, #811).
 //!
-//! This binary intentionally holds a single test. `stats_alloc` measures the
-//! process-wide allocator, so a second test in the same process could allocate
-//! inside a measured region - including from libtest's own harness under plain
-//! `cargo test`. One test per binary keeps both runners correct, which is the
-//! same reason `tests/allocation_contract.rs` exists separately.
+//! This binary intentionally holds a single test, run by `harness = false` on
+//! the process's only thread. `stats_alloc` measures the process-wide
+//! allocator, so a second test, or libtest's own main thread (which allocates
+//! right after spawning a test thread, #823), could otherwise allocate inside
+//! a measured region. `tests/allocation_contract.rs` is separate for the same
+//! reason.
 //!
 //! #666 froze the protocol clock in the per-frame fixtures so wall-clock-gated
 //! traffic could not land inside a measured region. That removed the periodic
@@ -36,14 +37,10 @@ use stats_alloc::{Region, Stats, StatsAlloc, INSTRUMENTED_SYSTEM};
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
 #[path = "common/single_thread_harness.rs"]
+#[macro_use]
 mod single_thread_harness;
 
-fn main() {
-    single_thread_harness::run_single_test(
-        "periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate",
-        periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate,
-    );
-}
+single_thread_main!(periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate);
 
 #[derive(Clone)]
 struct AllocationConfig;
@@ -114,6 +111,7 @@ fn switchable_socket_pair() -> (
 }
 
 fn measure<T>(operation: impl FnOnce() -> T) -> (T, Stats) {
+    single_thread_harness::assert_single_threaded();
     let region = Region::new(GLOBAL);
     let result = operation();
     let stats = region.change();
@@ -517,9 +515,6 @@ fn measure_one_keepalive_send(
 }
 
 fn periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate() {
-    single_thread_harness::assert_single_threaded(
-        "periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate",
-    );
     // #666 froze the protocol clock in the per-frame fixtures so wall-clock
     // gated traffic cannot land inside a measured region. That removed the
     // periodic path from the allocation contract entirely (#674): one processed

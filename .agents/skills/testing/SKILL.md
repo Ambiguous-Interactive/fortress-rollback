@@ -115,15 +115,21 @@ them to skip the work, and prove the injection took effect:
 - Prove the witness by deleting the injection: the fixture must fail on every run, not only under
   load. A witness that cannot fail is not evidence.
 
-- Run every `stats_alloc` contract as the only test of a `harness = false` binary: call
-  `run_single_test` and `assert_single_threaded` from `tests/common/single_thread_harness.rs`. A
-  region counts every thread, and libtest's main thread allocates right after it spawns the test
-  thread, which lands inside early regions on some runs (#823, #826).
-
 Worked example: `tests/allocation_contract.rs` (`frozen_protocol_config_at`,
 `assert_injected_clock_read`, and the settle-poll witness returned by
 `warmed_networked_p2p_send_settled_stats` and asserted in
 `warmed_hot_paths_obey_allocation_contracts`).
+
+### Allocation Contracts Run Alone
+
+A `stats_alloc` region counts every thread in the process. Under libtest, the harness's main
+thread allocates right after it spawns the test thread, which lands inside early regions on some
+runs (#823, #826). So each allocation contract is the only test of a `harness = false` binary:
+
+- Expand `single_thread_main!` from `tests/common/single_thread_harness.rs` with the test function,
+  and call `assert_single_threaded()` before every `Region::new`.
+- Add a new contract as its own binary with a `[[test]] harness = false` entry. A `#[test]` added
+  to one of these files never runs, because there is no libtest.
 
 ## Tool Selection Guide
 

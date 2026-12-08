@@ -33,14 +33,10 @@ use stats_alloc::{Region, Stats, StatsAlloc, INSTRUMENTED_SYSTEM};
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
 #[path = "common/single_thread_harness.rs"]
+#[macro_use]
 mod single_thread_harness;
 
-fn main() {
-    single_thread_harness::run_single_test(
-        "warmed_hot_paths_obey_allocation_contracts",
-        warmed_hot_paths_obey_allocation_contracts,
-    );
-}
+single_thread_main!(warmed_hot_paths_obey_allocation_contracts);
 
 #[derive(Clone)]
 struct AllocationConfig;
@@ -126,6 +122,7 @@ fn switchable_socket_pair() -> (
 }
 
 fn measure<T>(operation: impl FnOnce() -> T) -> (T, Stats) {
+    single_thread_harness::assert_single_threaded();
     let region = Region::new(GLOBAL);
     let result = operation();
     let stats = region.change();
@@ -811,12 +808,12 @@ fn input_event_snapshot_clone_stats(num_players: usize) -> Stats {
 /// `harness = false` process, so the instrumented allocator observes nothing
 /// but the measured operations (#823).
 fn warmed_hot_paths_obey_allocation_contracts() {
-    single_thread_harness::assert_single_threaded("warmed_hot_paths_obey_allocation_contracts");
-    // `stats_alloc` materializes its per-thread accounting lazily on first use.
-    // On the macOS hosted runner the first measured region was charged six
-    // one-time allocations (956 bytes beyond the known 4 KiB) before the
-    // control ran, failing the exact sensitivity assertion. Charge that
-    // one-time setup outside every measured region.
+    // On the macOS hosted runner the first measured region was once charged six
+    // allocations (956 bytes beyond the known 4 KiB) before the control ran,
+    // failing the exact sensitivity assertion. That was most likely libtest's
+    // main-thread bookkeeping (#823), which `harness = false` now rules out.
+    // Keep one unasserted region first anyway, to absorb any one-time
+    // first-use cost.
     let (warmup, _warmup_stats) = measure(|| vec![0_u8; 4_096]);
     black_box(&warmup);
     drop(warmup);
