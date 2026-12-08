@@ -206,6 +206,10 @@ where
     /// - **formal-spec.md**: INV-1 requires monotonic increase (except rollback)
     current_frame: Frame,
     input_queues: ProofVec<InputQueue<T>>,
+    /// The largest local input delay this layer accepts: the configured
+    /// `queue_length - 1`. P2P rings hold more frames than that (see
+    /// [`Self::try_for_p2p`]), so this is kept apart from the ring capacity.
+    max_frame_delay: usize,
     /// Per-player pre-activation serving floors for reactivated slots
     /// (N-peer hot-join). `None` until
     /// [`Self::set_reactivation_floor`] arms a slot; see there for the full
@@ -351,6 +355,7 @@ impl<T: Config> SyncLayer<T> {
                     current_frame: Frame::new(0),
                     saved_states: SavedStates::new(0),
                     input_queues: ProofVec::new(),
+                    max_frame_delay: 0,
                     #[cfg(feature = "hot-join")]
                     reactivation_floors: Vec::new(),
                 }
@@ -384,11 +389,39 @@ impl<T: Config> SyncLayer<T> {
             current_frame: Frame::new(0),
             saved_states,
             input_queues,
+            max_frame_delay: queue_length.saturating_sub(1),
             // alloc-bound: one entry per player; `num_players` is validated
             // at session construction (mirrors `input_queues` above).
             #[cfg(feature = "hot-join")]
             reactivation_floors: (0..num_players).map(|_| None).collect(),
         })
+    }
+
+    /// Creates the `SyncLayer` of a P2P session: input delays are limited by
+    /// `queue_length`, but every ring holds `2 * queue_length` frames (#894).
+    ///
+    /// The handshake carries neither peer's delay, so a remote peer may run
+    /// at any delay its own builder accepts. While this peer stalls at frame
+    /// `F`, the remote peer can confirm this peer's inputs up to
+    /// `F + local_delay`, predict `max_prediction` frames past that, and send
+    /// inputs `remote_delay` frames further on. The oldest frame this peer may
+    /// not reclaim is `F - max_prediction + 1`, so the ring must hold up to
+    /// `2 * max_prediction + local_delay + remote_delay - 1` frames. Each
+    /// builder enforces `max_prediction + delay <= queue_length - 1`, which
+    /// bounds that span by `2 * queue_length - 3`. A ring of `queue_length +
+    /// max_prediction` overflows once both peers use a delay. Peers that use
+    /// different `queue_length` values are not covered.
+    pub(crate) fn try_for_p2p(
+        num_players: usize,
+        max_prediction: usize,
+        queue_length: usize,
+    ) -> Result<Self, FortressError> {
+        // An unrepresentable length saturates and fails as an allocation,
+        // like any other ring the platform cannot reserve.
+        let ring_length = queue_length.saturating_mul(2);
+        let mut sync_layer = Self::try_with_queue_length(num_players, max_prediction, ring_length)?;
+        sync_layer.max_frame_delay = queue_length.saturating_sub(1);
+        Ok(sync_layer)
     }
 
     /// Returns the current simulation frame.
@@ -576,6 +609,12 @@ impl<T: Config> SyncLayer<T> {
                 max_handle: PlayerHandle::new(self.num_players.saturating_sub(1)),
             });
         }
+        // The ring may be larger than the configured queue (see
+        // `try_for_p2p`), so its own check is not the configured limit.
+        let max_delay = self.max_frame_delay();
+        if delay > max_delay {
+            return Err(crate::InvalidRequestKind::FrameDelayTooLarge { delay, max_delay }.into());
+        }
         let reclaim_before = self.rollback_window_floor();
         let len = self.input_queues.len();
         self.input_queues
@@ -610,14 +649,17 @@ impl<T: Config> SyncLayer<T> {
 
     /// Returns the maximum allowed frame delay for any player in this `SyncLayer`.
     ///
-    /// All input queues share the same `queue_length`, so this is the same value
-    /// for every player. Returns `0` when no input queues are present, which only
-    /// occurs in degenerate sessions with zero players.
+    /// This is the configured `queue_length - 1`, the same for every player,
+    /// even where the rings hold more frames (see [`Self::try_for_p2p`]).
+    /// Returns `0` when no input queues are present, which only occurs in
+    /// degenerate sessions with zero players.
     #[must_use]
     pub fn max_frame_delay(&self) -> usize {
-        self.input_queues
-            .first()
-            .map_or(0, InputQueue::max_frame_delay)
+        if self.input_queues.is_empty() {
+            0
+        } else {
+            self.max_frame_delay
+        }
     }
 
     /// Returns the most recently added input frame for the given player, or

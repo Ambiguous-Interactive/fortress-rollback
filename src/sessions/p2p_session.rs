@@ -1272,8 +1272,7 @@ impl<T: Config> P2PSession<T> {
         }
 
         // sync layer & set input delay
-        let mut sync_layer =
-            SyncLayer::try_with_queue_length(num_players, max_prediction, queue_length)?;
+        let mut sync_layer = SyncLayer::try_for_p2p(num_players, max_prediction, queue_length)?;
         for (player_handle, player_type) in players.handles.iter() {
             if matches!(player_type, PlayerType::Local) {
                 // This should never fail during construction as player handles are validated
