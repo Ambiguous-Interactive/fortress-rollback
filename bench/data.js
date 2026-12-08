@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796726547229,
+  "lastUpdate": 1796727945787,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "ca9ac1f444426f535819534b919543bef91e6962",
-          "message": "test(simulation): make duplicate census publishes idempotent (#750) (#799)\n\n## Description\n\nFixes #750. The nightly census harness publishes shard artifacts with\n`std::fs::hard_link`; when\nthe destination already exists (a retried shard or two shard processes\nsharing one\n`FORTRESS_SIM_CENSUS_DIR`), `hard_link` returns `EEXIST` and\n`run_nightly_shard` panics even though\nthe existing artifact is identical and all simulation assertions passed.\n\nThe writer now compares the existing artifact through the existing\nbounded reader after `EEXIST`:\n\n- identical bytes are an idempotent success (`Ok`, one artifact, no temp\nfiles);\n- different bytes fail with\n`duplicate census artifact at <path>: existing artifact has N bytes and\nthe new publish has M\n  bytes, but their content differs; preserving the existing artifact`;\n- every other error keeps the previous atomic-publish diagnostic.\n\nThe hard-link publish stays: the link target is a fully written and\nsynced temp file, so the\ncomparison cannot observe partial bytes. `merge_nightly_at` still\nrejects duplicate shard indices.\nNo production code, wire format, or public API changed.\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main` prints \"No mapped\n  verification impact\").\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness — the four new tests\nfailed against the unchanged writer with generic `EEXIST` diagnostics,\nthen passed after the\n  comparison was added.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** — no production code\nchanged; test-only harness code\n- [x] I have added tests that prove my fix is effective or my feature\nworks — duplicate identical,\nduplicate different, concurrent identical, and concurrent different\ncases\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no\n  warnings — `cargo fmt --all -- --check` and `cargo c` both exit 0\n- [x] I have run `cargo nextest run` and all tests pass — `cargo tfull`:\n3842 passed, 78 skipped\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly — N/A; no public\nbehavior or user-facing docs\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes —\nN/A; test-only change\n- [ ] I have updated relevant examples in the `examples/` directory —\nN/A\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `atomic_shard_writer_is_idempotent_for_identical_duplicates` — two\nidentical publishes both\n  return `Ok`, the artifact is unchanged, and no temp file leaks.\n- `atomic_shard_writer_rejects_duplicate_with_different_bytes` — a\nsame-index artifact with\ndifferent bytes fails with the duplicate-artifact diagnostic and the\nfirst artifact is preserved.\n- `concurrent_identical_atomic_shard_writers_all_succeed` — eight\nsimultaneous identical writers\n  all succeed and publish one artifact.\n-\n`concurrent_different_atomic_shard_writers_publish_one_consistent_report`\n— eight writers split\nacross two payloads produce four successes for the winning bytes, four\nduplicate diagnostics, and\n  one consistent artifact.\n- `organic_report_with_different_run_id` pins that the two differing\npayloads keep an equal encoded\nlength, so a future length-only comparison cannot make the\nduplicate-different tests pass\n  vacuously.\n- Removed the two old tests that pinned the non-idempotent `EEXIST`\nbehavior this issue asks to\n  change; the new tests replace their coverage rather than weakening it.\n- Addressed the fresh-context review's only note (equal-length fixture\nproperty); it found no\n  blocking correctness, race, portability, or oracle findings.\n\n**Commands and observed output:**\n\n```text\n# RED (before the writer change)\ncargo nextest run -p fortress-rollback --test simulation \\\n  -E 'test(simulation::sometimes_state::tests::atomic_shard_writer) \\\n      | test(simulation::sometimes_state::tests::concurrent_identical) \\\n      | test(simulation::sometimes_state::tests::concurrent_different)'\n  Summary: 4 run, 0 passed, 4 failed\n  identical duplicate: Err(\"failed to atomically publish ...: File exists (os error 17)\")\n  different duplicate: Err(\"failed to atomically publish ...: File exists (os error 17)\")\n\n# GREEN (after the writer change)\nsame command\n  Summary [0.016s] 4 tests run: 4 passed, 509 skipped\n\ncargo nextest run -p fortress-rollback --test simulation -E 'test(simulation::sometimes_state)'\n  Summary [0.118s] 27 tests run: 27 passed, 486 skipped\n\ncargo fmt --all -- --check   # exit 0\ncargo c                      # exit 0\ncargo tfull                  # 3842 passed, 78 skipped; 74.872s\npython3 scripts/hooks/check-plan-hygiene.py   # exit 0\nnpx markdownlint PLAN.md --config .markdownlint.json   # exit 0\npython3 scripts/verification/model-impact.py affected --base origin/main   # no mapped impact\npython3 scripts/verification/model-impact.py check   # OK (11 components, 43 symbols, 91 artifacts)\n```\n\n**Manual / end-to-end testing:**\n\n- Ran the issue's repro twice against one census directory\n  (`/tmp/opencode/census-750`, `FORTRESS_SIM_TIER=nightly`,\n`FORTRESS_SIM_SEED_BASE=46808551131`,\n`nightly_seed_shard_1_holds_invariants`, release,\n`--features hot-join --run-ignored ignored-only`). The literal issue\ncommand uses the default\nnextest profile, whose 60s slow-timeout kills the shard before it\npublishes; the CI profile\n(`--profile ci-simulation-nightly`) is required. The second run then\nrepublishes\n`published/shard-1.json` and the violation-sites shard without clearing\nthe directory.\n\n  Result: both runs exited 0.\n\n  ```text\n  run 1: PASS [234.925s] 1 test run: 1 passed (1 slow), 528 skipped\n  run 2: PASS [216.873s] 1 test run: 1 passed (1 slow), 528 skipped\n  ```\n\nThe second run found the existing `published/shard-1.json` (668 bytes)\nand\n`violation-sites/shard-1.json` (141 bytes), compared them, and returned\n`Ok` without rewriting\n  them. The first artifact's mtime and SHA-256 stayed unchanged.\n\n## Risks and rollback\n\n- Risk: a genuinely divergent successful rerun now fails with a longer\ndiagnostic instead of a\ngeneric `EEXIST`; the exit status stays `Err`, so the harness still\nfails closed.\n- Risk: the post-`EEXIST` read adds one bounded read only on the\ncollision path, never on the\n  successful first publish.\n- Rollback: revert this commit. No production code, schema, or wire\nformat changes.\n\n## Related Issues\n\nFixes #750. Relates to #746 (nightly simulation harness) and #543.",
-          "timestamp": "2026-12-04T17:48:09Z",
-          "tree_id": "5c455ae85dcdf4bfce659f64168767da9db9294a",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/ca9ac1f444426f535819534b919543bef91e6962"
-        },
-        "date": 1796407278438,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60584,
-            "range": "± 790",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 30156,
-            "range": "± 461",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1693,
-            "range": "± 109",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1556,
-            "range": "± 110",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3130,
-            "range": "± 173",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5297,
             "range": "± 212",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a391e8c1768f79a51f5c20221bbadbbff6277bd1",
+          "message": "fix(rng): mix restart-varying entropy into the protocol RNG seed (#897) (#915)\n\n## Description\n\nWithout `protocol_rng_seed`, connection IDs and handshake nonces come\nfrom the thread-local `Pcg32` that `random()` uses. Its seed,\n`timing_entropy_seed`, mixed only the thread ID with\n`Instant::now().elapsed()`, which is about 0 and coarse on WASM. 1000\ndraws produced about 38 distinct seeds, so a restarted peer could reuse\nits previous `conn_id` and nonce sequence. That weakens the era fence.\n#897\n\n**Change:**\n- `timing_entropy_seed` now hashes these sources into one seed through a\npure `EntropySources::seed`:\n  - wall-clock time since the Unix epoch;\n  - a process-global draw counter;\n- that counter's address, which ASLR varies per process on most native\ntargets;\n- the process ID, on native targets only, since `std::process::id`\npanics on wasm;\n  - the thread ID;\n  - the elapsed time between two clock reads.\n- Docs on `from_entropy`, `timing_entropy_seed`, and `EntropySources`\nsay which sources differ across restarts. In browsers only the\nmillisecond wall clock does, so two pages started in the same\nmillisecond can still draw the same seed. That case is filed as #911\n(`getrandom` with `wasm_js` is an operator trade-off).\n- `protocol_rng_seed` stays deterministic.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none`: `model-impact.py affected --base origin/main` reports no\nmapped verification impact.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**. A clock before the Unix\nepoch is skipped (`None`), and `std::process::id` is compiled out on\nwasm.\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added:**\n- `entropy_seeds_are_distinct_across_draws`: 1000 draws must give at\nleast 999 distinct seeds.\n- `entropy_seed_changes_with_each_restart_source`: a restarted process's\nfirst draw has the same counter and thread, and in a browser no pid.\nWall-clock time 1 ms apart, the pid, and the counter address must each\nchange the seed on their own.\n\n**Red-first:** b48ccb6d adds only the distinctness test. On `main` it\ngives 38 distinct seeds per 1000 draws. A mutation probe that drops\n`wall_nanos` from the hash turns the restart test red (\"wall-clock time\nalone must change the seed\").\n\n**Manual testing performed:**\n- `cargo nextest run --workspace --features tokio,json`: 3878 passed.\n- `cargo test --doc --features tokio,json`: 168 passed.\n- `cargo clippy --workspace --all-targets -- -D warnings` with the\nmerge-queue set\n`hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census`:\nclean.\n- `scripts/docs/check-rustdoc-links.py`: exit 0.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: all checks\npassed.\n- **Cross-platform:** `cargo check --lib` is clean on\nwasm32-unknown-unknown, wasm32-unknown-emscripten, and wasm32-wasip1.\nThe s390x and wasm runtime lanes run in the merge queue.\n\n**Fresh-context review** (a subagent, given the diff and not my\nconclusions): no blockers, 2 should-fix, and 5 nits, all addressed in\n39dfb2ca.\n- **Should fix:** the distinctness test alone passed from the draw\ncounter even with the restart sources removed. The pure mixing step and\nthe restart test fix that. The browser limit is now documented, and #911\ntracks it.\n- **Nits:** stale `from_entropy` and seed docs, the ASLR wording (\"most\nnative targets\"), a constant that added no entropy (removed), and the\nCHANGELOG wording.\n\n## Related Issues\n\nFixes #897. Part of #903. Follow-up: #911.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-08T10:53:31Z",
+          "tree_id": "8048c4a5eb57855b306ff6ba14d3af1159785de7",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/a391e8c1768f79a51f5c20221bbadbbff6277bd1"
+        },
+        "date": 1796727944500,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 60714,
+            "range": "± 574",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 31861,
+            "range": "± 135",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1863,
+            "range": "± 106",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1556,
+            "range": "± 100",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2841,
+            "range": "± 218",
             "unit": "ns/iter"
           }
         ]
