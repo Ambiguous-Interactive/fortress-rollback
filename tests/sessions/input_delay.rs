@@ -26,8 +26,9 @@
 
 use crate::common::stubs::{GameStub, StubConfig, StubInput};
 use crate::common::{
-    create_channel_pair, create_chaos_channel_pair, create_unconnected_socket, poll_with_advance,
-    synchronize_sessions_deterministic, SyncConfig, TestClock,
+    create_channel_pair, create_chaos_channel_pair, create_filtered_channel_triple,
+    create_unconnected_socket, poll_with_advance, synchronize_sessions_deterministic, SyncConfig,
+    TestClock, POLL_INTERVAL_DETERMINISTIC,
 };
 use fortress_rollback::telemetry::{CollectingObserver, ViolationSeverity};
 use fortress_rollback::{
@@ -856,6 +857,131 @@ fn asymmetric_legal_input_delays_survive_a_stalled_peer() -> Result<(), Fortress
     assert!(
         sess_a.current_frame() > a_frame,
         "A must advance again after resuming"
+    );
+    Ok(())
+}
+
+/// #894, three peers: A stalls while C's packets stop reaching it. Gossiped
+/// connect status keeps B's and C's confirmed frames at A's view, so B (delay
+/// 23, the maximum legal value for a 32-frame queue and an 8-frame window)
+/// runs to its prediction cap above that shared confirmed frame, exactly as in
+/// the two-peer case. A's ring for B must hold B's inputs up to
+/// `confirmed + 8 + 23` beside what A retains below its confirmed frame.
+#[test]
+fn asymmetric_legal_input_delays_survive_a_stalled_three_peer_partition(
+) -> Result<(), FortressError> {
+    const MAX_PREDICTION: usize = 8;
+    let clock = TestClock::new();
+    let (s1, s2, s3, a1, a2, a3, blocked) = create_filtered_channel_triple();
+    let observer = Arc::new(CollectingObserver::new());
+    let build = |local: PlayerHandle,
+                 delay: usize,
+                 socket,
+                 remotes: [(PlayerHandle, SocketAddr); 2]|
+     -> Result<fortress_rollback::P2PSession<StubConfig>, FortressError> {
+        let mut builder = SessionBuilder::<StubConfig>::new()
+            .with_protocol_config(protocol_config(&clock))
+            .with_violation_observer(observer.clone())
+            .with_num_players(3)?
+            .with_input_queue_config(InputQueueConfig::minimal())
+            .with_max_prediction_window(MAX_PREDICTION)
+            .with_disconnect_timeout(Duration::from_secs(600))
+            .with_disconnect_notify_delay(Duration::from_secs(300))
+            .add_player(PlayerType::Local, local)?;
+        for (handle, addr) in remotes {
+            builder = builder.add_player(PlayerType::Remote(addr), handle)?;
+        }
+        builder.with_input_delay(delay)?.start_p2p_session(socket)
+    };
+    let (a, b, c) = (
+        PlayerHandle::new(0),
+        PlayerHandle::new(1),
+        PlayerHandle::new(2),
+    );
+    let mut sessions = [
+        build(a, 0, s1, [(b, a2), (c, a3)])?,
+        build(b, 23, s2, [(a, a1), (c, a3)])?,
+        build(c, 0, s3, [(a, a1), (b, a2)])?,
+    ];
+    let poll = |sessions: &mut [fortress_rollback::P2PSession<StubConfig>; 3], rounds: usize| {
+        for _ in 0..rounds {
+            for session in sessions.iter_mut() {
+                session.poll_remote_clients();
+            }
+            clock.advance(POLL_INTERVAL_DETERMINISTIC);
+        }
+    };
+    for _ in 0..500 {
+        poll(&mut sessions, 1);
+        if sessions
+            .iter()
+            .all(|session| session.current_state() == SessionState::Running)
+        {
+            break;
+        }
+    }
+    assert!(
+        sessions
+            .iter()
+            .all(|session| session.current_state() == SessionState::Running),
+        "three sessions must synchronize"
+    );
+    for session in &mut sessions {
+        let _ = session.events().count();
+    }
+
+    let mut stubs = [GameStub::new(), GameStub::new(), GameStub::new()];
+    let mut step = |sessions: &mut [fortress_rollback::P2PSession<StubConfig>; 3],
+                    i: u32,
+                    first: usize|
+     -> Result<(), FortressError> {
+        for (index, (session, stub)) in sessions
+            .iter_mut()
+            .zip(stubs.iter_mut())
+            .enumerate()
+            .skip(first)
+        {
+            let handle = PlayerHandle::new(index);
+            session.add_local_input(
+                handle,
+                StubInput {
+                    inp: i * 3 + u32::try_from(index).unwrap(),
+                },
+            )?;
+            match session.advance_frame() {
+                Ok(requests) => stub.handle_requests(requests),
+                Err(FortressError::PredictionThreshold) => {},
+                Err(other) => return Err(other),
+            }
+        }
+        Ok(())
+    };
+    for i in 0..20 {
+        poll(&mut sessions, 3);
+        step(&mut sessions, i, 0)?;
+    }
+
+    // A stalls (it keeps polling but does not advance) and C's packets stop
+    // reaching it. B and C keep trying to advance.
+    blocked.block(a3, a1);
+    for i in 20..60 {
+        poll(&mut sessions, 3);
+        step(&mut sessions, i, 1)?;
+    }
+    let critical: Vec<_> = observer
+        .violations()
+        .into_iter()
+        .filter(|violation| violation.severity == ViolationSeverity::Critical)
+        .collect();
+    assert!(
+        critical.is_empty(),
+        "a legal delay mix must not raise a Critical violation under a partition: {critical:?}"
+    );
+    assert!(
+        sessions
+            .iter()
+            .all(|session| session.current_state() == SessionState::Running),
+        "no peer may fail closed on a legal delay mix"
     );
     Ok(())
 }
