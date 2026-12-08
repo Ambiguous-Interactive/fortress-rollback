@@ -9,7 +9,7 @@ use crate::report_violation;
 use crate::sessions::config::SaveMode;
 use crate::sessions::event_drain::EventDrain;
 use crate::sessions::session_trait::Session;
-use crate::sync_layer::SyncLayer;
+use crate::sync_layer::{RollbackCheckpoint, SyncLayer};
 use crate::telemetry::{ViolationKind, ViolationObserver, ViolationSeverity};
 use crate::{
     Config, FortressEvent, FortressRequest, FortressResult, Frame, HandleVec, PlayerHandle,
@@ -42,6 +42,10 @@ where
     event_queue: VecDeque<FortressEvent<T>>,
     /// Optional observer for specification violations.
     violation_observer: Option<Arc<dyn ViolationObserver>>,
+    /// Reused across advances: every advance past `check_distance` rolls
+    /// back, so a fresh checkpoint would allocate per frame above four
+    /// players (#918).
+    rollback_checkpoint: RollbackCheckpoint<T::Input>,
 }
 
 impl<T: Config> SyncTestSession<T> {
@@ -110,6 +114,7 @@ impl<T: Config> SyncTestSession<T> {
                     local_inputs: Vec::new(),
                     event_queue: VecDeque::new(),
                     violation_observer: None,
+                    rollback_checkpoint: RollbackCheckpoint::new(),
                 }
             },
         }
@@ -164,6 +169,7 @@ impl<T: Config> SyncTestSession<T> {
             local_inputs,
             event_queue: VecDeque::new(),
             violation_observer,
+            rollback_checkpoint: RollbackCheckpoint::new(),
         })
     }
 
@@ -208,6 +214,12 @@ impl<T: Config> SyncTestSession<T> {
     ///
     /// # Errors
     /// - Returns [`MismatchedChecksum`] if checksums don't match after resimulation.
+    /// - Returns [`InvalidRequestKind::MissingLocalInput`] if a player has no
+    ///   input for this frame.
+    /// - Returns an internal error such as `SynchronizedInputsFailed` if the
+    ///   rollback's re-simulation cannot assemble inputs, or an allocation
+    ///   failure if the rollback checkpoint cannot be reserved. A failed
+    ///   rollback leaves the session at the frame it started from (#918).
     ///
     /// [`RequestVec`]: crate::RequestVec
     /// [`MismatchedChecksum`]: FortressError::MismatchedChecksum
@@ -596,7 +608,32 @@ impl<T: Config> SyncTestSession<T> {
         }
     }
 
+    /// Rolls back to `frame_to` and replays to the current frame.
+    ///
+    /// The load, the prediction reset, and the replay mutate the sync layer
+    /// before the replay can fail. On failure the frame cursors and every
+    /// queue's prediction state are restored and this call's requests are
+    /// dropped, so the session stays at the frame it started from, matching
+    /// the application, which never receives them (#918, the SyncTest twin of
+    /// #900).
     fn adjust_gamestate(
+        &mut self,
+        frame_to: Frame,
+        requests: &mut RequestVec<T>,
+    ) -> Result<(), FortressError> {
+        self.sync_layer
+            .rollback_checkpoint_into(&mut self.rollback_checkpoint)?;
+        let requests_before = requests.len();
+        let result = self.load_and_replay(frame_to, requests);
+        if result.is_err() {
+            self.sync_layer
+                .restore_rollback_checkpoint(&self.rollback_checkpoint);
+            requests.truncate(requests_before);
+        }
+        result
+    }
+
+    fn load_and_replay(
         &mut self,
         frame_to: Frame,
         requests: &mut RequestVec<T>,
@@ -709,6 +746,7 @@ mod tests {
     use std::net::SocketAddr;
 
     /// A minimal test configuration for unit testing.
+    #[derive(Debug)]
     struct TestConfig;
 
     impl Config for TestConfig {
@@ -1716,5 +1754,52 @@ mod tests {
         assert!(session.events().next().is_none());
         assert!(session.events().next().is_none());
         assert!(session.events().next().is_none());
+    }
+
+    /// #918: a rollback whose replay fails must leave the session where it
+    /// started. `adjust_gamestate` loads the target and resets predictions
+    /// before the replay can fail; without a checkpoint the session was left
+    /// at the rollback target while the application, which never receives
+    /// the requests, stayed at the start frame. This fails on the first replay
+    /// step; a failure part-way through is covered at the `SyncLayer` level by
+    /// `rollback_checkpoint_restores_a_partial_replay`.
+    #[test]
+    fn failed_rollback_replay_restores_frame_cursors() {
+        let mut session: SyncTestSession<TestConfig> = SyncTestSession::new(2, 8, 2, 0, None);
+        run_session_with_checksums(&mut session, 6, |frame| Some(frame.as_i32() as u128));
+        assert_eq!(session.current_frame(), Frame::new(6));
+        let last_saved_before = session.sync_layer.last_saved_frame();
+
+        // Drop a queue so the replay cannot assemble inputs.
+        session.sync_layer.truncate_input_queues_for_test(1);
+        let queues_before = format!("{:?}", session.sync_layer.input_queues_for_test());
+        for player in 0..2 {
+            session
+                .add_local_input(PlayerHandle::new(player), 6)
+                .expect("valid handle");
+        }
+
+        let result = session.advance_frame();
+
+        assert!(
+            matches!(
+                result,
+                Err(FortressError::InternalErrorStructured {
+                    kind: InternalErrorKind::SynchronizedInputsFailed { frame }
+                }) if frame == Frame::new(4)
+            ),
+            "the replay must fail at the rollback target, got {result:?}"
+        );
+        assert_eq!(
+            session.current_frame(),
+            Frame::new(6),
+            "a failed replay must leave the session at the frame it started from"
+        );
+        assert_eq!(session.sync_layer.last_saved_frame(), last_saved_before);
+        assert_eq!(
+            format!("{:?}", session.sync_layer.input_queues_for_test()),
+            queues_before,
+            "a failed replay must restore every queue's prediction state"
+        );
     }
 }

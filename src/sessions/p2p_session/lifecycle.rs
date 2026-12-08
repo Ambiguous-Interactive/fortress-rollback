@@ -981,7 +981,7 @@ impl<T: Config> P2PSession<T> {
         }
 
         if let Err(error) = self.load_and_replay(load_target, count, min_confirmed, requests) {
-            self.sync_layer.restore_rollback_checkpoint(checkpoint);
+            self.sync_layer.restore_rollback_checkpoint(&checkpoint);
             self.pending_replay_checksum_refresh = replay_refresh_before;
             requests.truncate(requests_before);
             return Err(error);

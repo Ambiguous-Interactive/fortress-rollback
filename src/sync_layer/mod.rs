@@ -167,6 +167,18 @@ pub(crate) struct RollbackCheckpoint<I: Copy + Eq> {
     queues: SmallVec<[PredictionCheckpoint<I>; 4]>,
 }
 
+impl<I: Copy + Eq> RollbackCheckpoint<I> {
+    /// An empty checkpoint, for [`SyncLayer::rollback_checkpoint_into`] to
+    /// fill.
+    pub(crate) fn new() -> Self {
+        Self {
+            current_frame: Frame::NULL,
+            last_saved_frame: Frame::NULL,
+            queues: SmallVec::new(),
+        }
+    }
+}
+
 /// The synchronization layer manages game state, input queues, and rollback operations.
 ///
 /// # Note
@@ -839,7 +851,23 @@ impl<T: Config> SyncLayer<T> {
     pub(crate) fn rollback_checkpoint(
         &self,
     ) -> Result<RollbackCheckpoint<T::Input>, FortressError> {
-        let mut queues = SmallVec::new();
+        let mut checkpoint = RollbackCheckpoint::new();
+        self.rollback_checkpoint_into(&mut checkpoint)?;
+        Ok(checkpoint)
+    }
+
+    /// [`Self::rollback_checkpoint`] into a reused buffer: once `checkpoint`
+    /// has held this layer's queues, capturing again allocates nothing. A
+    /// caller that checkpoints every frame (`SyncTestSession`, #918) keeps one.
+    /// On failure the layer is unchanged, but `checkpoint` is not a valid
+    /// capture (its queue list is cleared): return the error rather than
+    /// restoring it.
+    pub(crate) fn rollback_checkpoint_into(
+        &self,
+        checkpoint: &mut RollbackCheckpoint<T::Input>,
+    ) -> Result<(), FortressError> {
+        let queues = &mut checkpoint.queues;
+        queues.clear();
         if queues.try_reserve(self.input_queues.len()).is_err() {
             report_violation!(
                 ViolationSeverity::Error,
@@ -857,20 +885,22 @@ impl<T: Config> SyncLayer<T> {
                 .iter()
                 .map(InputQueue::prediction_checkpoint),
         );
-        Ok(RollbackCheckpoint {
-            current_frame: self.current_frame,
-            last_saved_frame: self.last_saved_frame,
-            queues,
-        })
+        checkpoint.current_frame = self.current_frame;
+        checkpoint.last_saved_frame = self.last_saved_frame;
+        Ok(())
     }
 
-    /// Puts back the state [`Self::rollback_checkpoint`] captured, undoing a
+    /// Puts back the state [`Self::rollback_checkpoint`] or
+    /// [`Self::rollback_checkpoint_into`] captured from this layer, undoing a
     /// rollback's `load_frame`, `reset_prediction`, and partial replay.
-    pub(crate) fn restore_rollback_checkpoint(&mut self, checkpoint: RollbackCheckpoint<T::Input>) {
+    pub(crate) fn restore_rollback_checkpoint(
+        &mut self,
+        checkpoint: &RollbackCheckpoint<T::Input>,
+    ) {
         self.current_frame = checkpoint.current_frame;
         self.last_saved_frame = checkpoint.last_saved_frame;
-        for (queue, state) in self.input_queues.iter_mut().zip(checkpoint.queues) {
-            queue.restore_prediction_checkpoint(state);
+        for (queue, state) in self.input_queues.iter_mut().zip(&checkpoint.queues) {
+            queue.restore_prediction_checkpoint(*state);
         }
     }
 
