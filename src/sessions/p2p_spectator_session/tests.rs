@@ -63,6 +63,55 @@ impl NonBlockingSocket<SocketAddr> for QueuedReceiveSocket {
     }
 }
 
+/// #899: an input event without a connect-status snapshot cannot happen for
+/// a builder-made host endpoint. If it did, the spectator drops that host with
+/// one Error and a `Disconnected` event, instead of stalling on acked inputs.
+#[test]
+fn spectator_drops_a_host_whose_input_carries_no_status_snapshot() {
+    use crate::network::protocol::Event;
+    use crate::telemetry::{push_violation_observer, CollectingObserver};
+
+    let observer = Arc::new(CollectingObserver::new());
+    let _scope = push_violation_observer(
+        Arc::clone(&observer) as Arc<dyn crate::telemetry::ViolationObserver>
+    );
+    let host = test_addr(7150);
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .expect("num_players")
+        .start_spectator_session(host, DummySocket)
+        .expect("spectator session");
+    drop(session.events());
+
+    let dropped = session.handle_event(
+        0,
+        Event::Input {
+            input: PlayerInput::new(Frame::new(0), 0u8),
+            player: PlayerHandle::new(0),
+            peer_connect_status: None,
+        },
+        host,
+    );
+
+    assert_eq!(dropped, Some(0));
+    let messages: Vec<String> = observer
+        .violations()
+        .into_iter()
+        .map(|violation| violation.message)
+        .collect();
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|message| message.contains("carried no connect-status snapshot"))
+            .count(),
+        1,
+        "{messages:?}"
+    );
+    assert!(session
+        .events()
+        .any(|event| matches!(event, FortressEvent::Disconnected { addr } if addr == host)));
+}
+
 #[test]
 fn spectator_input_guards_reject_malformed_frames_handles_and_staging() {
     use crate::telemetry::{push_violation_observer, CollectingObserver};

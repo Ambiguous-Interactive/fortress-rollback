@@ -39,7 +39,12 @@ where
         input: PlayerInput<T::Input>,
         player: PlayerHandle,
         /// Connection status snapshot from the packet that carried this input.
-        peer_connect_status: Arc<[ConnectionStatus]>,
+        /// Only endpoints that opted in with
+        /// `UdpProtocol::enable_input_connect_status_snapshots` build it: the
+        /// spectator's host endpoints, which read it. A P2P session never does,
+        /// so its endpoints carry `None` and skip a per-packet allocation (#898
+        /// follow-up, #899).
+        peer_connect_status: Option<Arc<[ConnectionStatus]>>,
     },
     /// The local endpoint detected a timeout or backpressure disconnect.
     Disconnected,
@@ -170,7 +175,7 @@ mod tests {
         let event: Event<TestConfig> = Event::Input {
             input,
             player,
-            peer_connect_status: Vec::new().into(),
+            peer_connect_status: Some(Vec::new().into()),
         };
 
         match event {
@@ -183,8 +188,8 @@ mod tests {
                 assert_eq!(ev_input.input, TestInput(123));
                 assert_eq!(ev_player, PlayerHandle::new(1));
                 assert!(
-                    peer_connect_status.is_empty(),
-                    "peer_connect_status is expected to be empty"
+                    matches!(peer_connect_status.as_deref(), Some([])),
+                    "peer_connect_status is expected to be an empty snapshot"
                 );
             },
             _ => panic!("Expected Input variant"),
@@ -263,7 +268,7 @@ mod tests {
         let event: Event<TestConfig> = Event::Input {
             input,
             player,
-            peer_connect_status: Vec::new().into(),
+            peer_connect_status: Some(Vec::new().into()),
         };
         let cloned = event.clone();
         assert_eq!(event, cloned);
@@ -419,7 +424,7 @@ mod tests {
         let event: Event<TestConfig> = Event::Input {
             input,
             player,
-            peer_connect_status: Vec::new().into(),
+            peer_connect_status: Some(Vec::new().into()),
         };
         let display = format!("{}", event);
         assert_eq!(display, "Input(player=PlayerHandle(1), frame=42)");
@@ -541,7 +546,7 @@ mod tests {
         let event: Event<TestConfig> = Event::Input {
             input,
             player,
-            peer_connect_status: Vec::new().into(),
+            peer_connect_status: Some(Vec::new().into()),
         };
 
         match event {
@@ -817,7 +822,7 @@ mod kani_proofs {
         let input: Event<TestConfig> = Event::Input {
             input: PlayerInput::new(Frame::new(0), TestInput { value: 0 }),
             player: PlayerHandle::new(0),
-            peer_connect_status: Vec::new().into(),
+            peer_connect_status: Some(Vec::new().into()),
         };
         let disconnected: Event<TestConfig> = Event::Disconnected;
         let interrupted: Event<TestConfig> = Event::NetworkInterrupted {
@@ -963,7 +968,7 @@ mod kani_proofs {
         let event: Event<TestConfig> = Event::Input {
             input,
             player,
-            peer_connect_status: Vec::new().into(),
+            peer_connect_status: Some(Vec::new().into()),
         };
 
         match event {
@@ -1006,7 +1011,7 @@ mod kani_proofs {
         let event: Event<TestConfig> = Event::Input {
             input,
             player,
-            peer_connect_status: Vec::new().into(),
+            peer_connect_status: Some(Vec::new().into()),
         };
         let cloned = event.clone();
 

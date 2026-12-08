@@ -2285,6 +2285,9 @@ impl<T: Config> SessionBuilder<T> {
             self.protocol_config.clone(),
             self.time_sync_config,
         )?;
+        // The spectator merges each host's connect-status gossip from the
+        // input events (#899).
+        host.enable_input_connect_status_snapshots();
         host.synchronize()?;
         Ok(host)
     }

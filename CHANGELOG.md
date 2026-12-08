@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cargo-spellcheck` on pull requests checks only changed Rust files; pushes, schedules, and merge groups keep the full sweep.
 - `SaveMode::Sparse` with `DesyncDetection::On` (the default) also requests a `SaveGameState` at each scheduled checksum frame, used only for its checksum. Restore from the cell a `LoadGameState` names, not the latest save (#892).
 - Receiving an input packet no longer allocates a buffer for each redundant frame the peer resent; it skips frames it already holds. On a link whose RTT spans k frames, a packet costs the same number of allocations as one carrying a single frame (#898).
+- A P2P session no longer allocates a connect-status snapshot for each received input packet; only spectator sessions, which read it, build one. A 2-player receive poll drops from 5 to 4 allocations, and its cost no longer grows with the player count (#899).
 
 ### Fixed
 

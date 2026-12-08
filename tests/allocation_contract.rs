@@ -780,7 +780,7 @@ fn input_event_snapshot_clone_stats(num_players: usize) -> Stats {
     let event: Event<AllocationConfig> = Event::Input {
         input: PlayerInput::new(Frame::new(0), 0),
         player: PlayerHandle::new(0),
-        peer_connect_status: vec![ConnectionStatus::default(); num_players].into(),
+        peer_connect_status: Some(vec![ConnectionStatus::default(); num_players].into()),
     };
     let mut clones = Vec::with_capacity(num_players);
     let ((), stats) = measure(|| {
@@ -991,9 +991,11 @@ fn warmed_hot_paths_obey_allocation_contracts() {
 
     // A warmed receive poll that consumes one remote Input packet must not
     // allocate per-frame staging containers: the decode staging frame and its
-    // per-player input vector stay inline for the common <=4 case, and the
-    // per-packet connect-status snapshot is reused while gossip is unchanged.
-    // Baseline before that change: 8 operations / 1408 bytes at N=2.
+    // per-player input vector stay inline for the common <=4 case. A P2P
+    // endpoint builds no connect-status snapshot for its input events (#899),
+    // so the cost no longer grows with the player count. Baselines: 8/1408 at
+    // N=2 before the staging change, then 5/1024 at N=2 before #899.
+    let mut receive_by_players = Vec::new();
     for players in [2, 4, 16] {
         black_box(warmed_networked_p2p_receive_stats(players));
         let (first, clock_reads) = warmed_networked_p2p_receive_stats(players);
@@ -1015,8 +1017,18 @@ fn warmed_hot_paths_obey_allocation_contracts() {
         assert_allocation_ceiling(
             &format!("warmed {players}-player networked P2P receive"),
             first,
-            6,
-            1_280,
+            4,
+            992,
+        );
+        receive_by_players.push((players, first.allocations, first.bytes_allocated));
+    }
+    // #899: no per-player snapshot, so the cost is the same at every N.
+    let n2 = receive_by_players[0];
+    for &(players, allocations, bytes) in &receive_by_players {
+        assert_eq!(
+            (allocations, bytes),
+            (n2.1, n2.2),
+            "the {players}-player receive must cost the same as 2 players"
         );
     }
 

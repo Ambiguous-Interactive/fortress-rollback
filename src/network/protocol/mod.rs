@@ -366,9 +366,16 @@ where
     ///
     /// Every input frame decoded from one packet observes the same immutable
     /// status array. Keeping the most recent `Arc` and reusing it while the
-    /// incoming statuses are unchanged avoids a fresh allocation per packet in
-    /// steady state (status gossip is usually unchanged for long stretches).
+    /// incoming statuses are unchanged saves an allocation for packets that
+    /// repeat the previous gossip, such as resends. A packet with new frames
+    /// usually advances some `last_frame`, so it still builds a new snapshot.
+    /// Only endpoints that opted in build one at all (#899).
     peer_connect_status_snapshot: Option<Arc<[ConnectionStatus]>>,
+    /// Whether `Event::Input` carries a connect-status snapshot. Only the
+    /// spectator's host endpoints read it, so they opt in with
+    /// [`Self::enable_input_connect_status_snapshots`]; P2P endpoints skip the
+    /// per-packet `Arc` (#899).
+    input_connect_status_snapshots: bool,
 
     // ---- floor-round (double-failure-relay connected-relay reorder fix, S55) ----
     // A relay reports its per-slot pessimistic floor (the `min` over its own
@@ -714,6 +721,8 @@ pub fn fuzz_protocol_input_packet(
     ) else {
         return;
     };
+    // Keep the snapshot cache path under fuzzing (#899).
+    protocol.enable_input_connect_status_snapshots();
 
     protocol.state = ProtocolState::Running;
     for &frame in pending_frames
@@ -1045,6 +1054,7 @@ impl<T: Config> UdpProtocol<T> {
             #[cfg(test)]
             ack_classifications: std::sync::atomic::AtomicU64::new(0),
             peer_connect_status_snapshot: None,
+            input_connect_status_snapshots: false,
 
             // floor-round (double-failure-relay connected-relay reorder fix)
             round_floor,
@@ -1668,6 +1678,8 @@ impl<T: Config> UdpProtocol<T> {
             rebuilt.handshake_trace = self.handshake_trace.take();
         }
         rebuilt.conn_id = super::next_conn_id(old_conn_id);
+        // The snapshot opt-in is set after construction, so carry it too (#899).
+        rebuilt.input_connect_status_snapshots = self.input_connect_status_snapshots;
 
         *self = rebuilt;
         self.synchronize()
@@ -2100,6 +2112,13 @@ impl<T: Config> UdpProtocol<T> {
         self.peer_connect_status_has_disconnect = has_disconnect;
     }
 
+    /// Makes every `Event::Input` from this endpoint carry the packet's
+    /// connect-status snapshot. The spectator session needs it to merge host
+    /// gossip; a P2P session reads connect status from the endpoint instead.
+    pub(crate) fn enable_input_connect_status_snapshots(&mut self) {
+        self.input_connect_status_snapshots = true;
+    }
+
     /// Returns the immutable snapshot shared by every input event decoded from
     /// this packet, reusing the previous allocation while the statuses match.
     fn packet_connect_status_snapshot(
@@ -2324,10 +2343,11 @@ impl<T: Config> UdpProtocol<T> {
             if !staged_frames.is_empty() {
                 self.running_last_input_recv = self.now();
                 // Every event decoded from this packet observes the same immutable
-                // status snapshot. Reuse the previous snapshot when unchanged, so
-                // steady-state status gossip does not allocate per packet.
-                let peer_connect_status =
-                    self.packet_connect_status_snapshot(&body.peer_connect_status);
+                // status snapshot, reused while the gossip is unchanged. Only
+                // endpoints that read it (spectator hosts) build it (#899).
+                let peer_connect_status = self
+                    .input_connect_status_snapshots
+                    .then(|| self.packet_connect_status_snapshot(&body.peer_connect_status));
                 for staged in staged_frames {
                     self.recv_inputs
                         .insert(staged.input_data.frame, staged.input_data);
@@ -2338,7 +2358,7 @@ impl<T: Config> UdpProtocol<T> {
                         self.event_queue.push_back(Event::Input {
                             input: player_input,
                             player: player_handle,
-                            peer_connect_status: Arc::clone(&peer_connect_status),
+                            peer_connect_status: peer_connect_status.clone(),
                         });
                     }
                 }

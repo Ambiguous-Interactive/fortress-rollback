@@ -1671,9 +1671,29 @@ impl<T: Config> SpectatorSession<T> {
             Event::Input {
                 input,
                 player,
-                peer_connect_status,
+                peer_connect_status: Some(peer_connect_status),
             } => {
                 self.handle_host_input(host_index, input, player, peer_connect_status, addr);
+            },
+            // Unreachable: the builder enables snapshots on every host endpoint
+            // (#899). Without one, this host's gossip can never be merged, and
+            // its inputs are already acked, so skipping them would stall the
+            // stream silently. Drop the host instead, so the user sees it.
+            Event::Input {
+                input,
+                player,
+                peer_connect_status: None,
+            } => {
+                report_violation!(
+                    ViolationSeverity::Error,
+                    ViolationKind::InternalError,
+                    "spectator: host {} input for player {} at frame {} carried no connect-status snapshot - dropping the host",
+                    host_index,
+                    player,
+                    input.frame
+                );
+                disconnected_host = Some(host_index);
+                self.enqueue_event(FortressEvent::Disconnected { addr });
             },
         }
 
