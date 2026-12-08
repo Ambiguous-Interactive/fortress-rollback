@@ -19,10 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documentation publishes only to GitHub Pages; the generated `wiki/` mirror and its sync workflow are removed.
 - Markdown linting uses the Rust `rumdl` binary, and external link checking uses the Rust `lychee` checker with a persistent cache.
 - `cargo-spellcheck` on pull requests checks only changed Rust files; pushes, schedules, and merge groups keep the full sweep.
+- `SaveMode::Sparse` with `DesyncDetection::On`, including the default `On { interval: 60 }`, now also requests a `SaveGameState` at each scheduled checksum frame on every pass that simulates it. These saves are used only for their checksum and are never loaded. Store the full state and a checksum in the given cell as usual, and always restore from the cell a `LoadGameState` names, not from the most recent save. With `interval: 1`, Sparse now saves at least as often as `EveryFrame`; use `EveryFrame` instead (#892).
 
 ### Fixed
 
-- **Pre-existing:** desync detection works under `SaveMode::Sparse`. Before, one peer's checksum cursor could stall for the rest of the session on a scheduled frame that Sparse saving never kept, and that peer never sent another checksum, so neither peer compared. Sparse sessions with `DesyncDetection::On` now also request a checksum-only save at each scheduled frame; rollback never loads it. In every save mode, a cursor whose saved cell was overwritten now resumes at the oldest scheduled frame still held instead of waiting forever (#892).
+- **Pre-existing:** desync detection works under `SaveMode::Sparse`. Before, one peer's checksum cursor could stall for the rest of the session on a scheduled frame that Sparse saving never kept, and that peer never sent another checksum, so neither peer compared. In every save mode, a cursor whose saved cell was overwritten now resumes at the oldest scheduled frame still held instead of waiting forever (#892).
 
 ## [0.14.0] - 2026-12-06
 

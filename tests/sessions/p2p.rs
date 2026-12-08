@@ -452,6 +452,11 @@ fn sparse_save_mode_compares_checksums_without_false_desync() -> Result<(), Fort
             "interval {interval}: both Sparse peers must compare checksums, got {:?}",
             run.compared
         );
+        assert_eq!(
+            run.cell_misses, 0,
+            "interval {interval}: in steady play the cursor stays inside the checksum ring, \
+             so no scheduled frame may be skipped"
+        );
     }
     Ok(())
 }

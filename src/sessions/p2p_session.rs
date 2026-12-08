@@ -130,6 +130,17 @@ fn is_checksum_schedule_frame(frame: Frame, interval_frames: i32) -> bool {
         && frame.as_i32().checked_rem(interval_frames) == Some(0)
 }
 
+/// The `sparse_checksum_cells` index for a scheduled frame: its position on
+/// the checksum grid. `SavedStates::get_cell` reduces it modulo the ring
+/// length, so consecutive scheduled frames get consecutive cells. Each cell
+/// still records its real frame, which the lookup checks exactly.
+fn sparse_checksum_slot(frame: Frame, interval_frames: i32) -> Option<Frame> {
+    if interval_frames <= 0 {
+        return None;
+    }
+    frame.as_i32().checked_div(interval_frames).map(Frame::new)
+}
+
 /// The scheduled frame at which a stalled checksum cursor resumes (#892).
 ///
 /// It returns the smallest positive multiple of `interval_frames` that is
@@ -402,7 +413,11 @@ where
     /// frame writes its cell here (see `push_sparse_checksum_save`), and
     /// `check_checksum_send_interval` reads checksums from here. Rollback never
     /// loads these cells, so a state saved while still predicted can never
-    /// become a Sparse anchor. `None` in every other configuration.
+    /// become a Sparse anchor. Cells are indexed per scheduled frame
+    /// (`sparse_checksum_slot`), so the ring holds only the
+    /// `max_prediction / interval + 2` scheduled frames the cursor can still
+    /// read, not `max_prediction + 1` full states. `None` in every other
+    /// configuration.
     sparse_checksum_cells: Option<SavedStates<T::State>>,
     /// Converged checksum-basis state: per-frame tokens, per-slot freeze
     /// boundaries, and the adopted hot-join fold base/floor.
@@ -1354,11 +1369,19 @@ impl<T: Config> P2PSession<T> {
             save_mode
         };
 
-        // alloc-bound: `max_prediction + 1` cells, the same bound as the sync
-        // layer's own saved-state ring; allocated only for Sparse + desync on.
+        // alloc-bound: `max_prediction / interval + 2` cells, at most
+        // `max_prediction + 2`; allocated only for Sparse + desync on. The
+        // cursor stays within `max_prediction` frames of the current frame, so
+        // it can only ever read that many scheduled frames.
         let sparse_checksum_cells = match (save_mode, desync_detection) {
-            (SaveMode::Sparse, DesyncDetection::On { .. }) => {
-                Some(SavedStates::try_new(max_prediction)?)
+            (SaveMode::Sparse, DesyncDetection::On { interval }) => {
+                let interval_frames =
+                    usize::try_from(checksum_interval_frame_delta(interval).max(1)).unwrap_or(1);
+                let slots_minus_one = max_prediction
+                    .checked_div(interval_frames)
+                    .unwrap_or(max_prediction)
+                    .saturating_add(1);
+                Some(SavedStates::try_new(slots_minus_one)?)
             },
             _ => None,
         };
@@ -1759,7 +1782,13 @@ impl<T: Config> P2PSession<T> {
             let last_saved = self.sync_layer.last_saved_frame();
             if self.save_mode == SaveMode::Sparse {
                 self.check_last_saved_state(last_saved, confirmed_frame, &mut requests)?;
-                self.push_sparse_checksum_save(&mut requests);
+                // The current frame's state changes only when this call
+                // re-simulated. Otherwise a cell that already holds this frame
+                // is current, so stalled and non-advancing calls do not re-save.
+                let resimulated = requests
+                    .iter()
+                    .any(|request| matches!(request, FortressRequest::LoadGameState { .. }));
+                self.push_sparse_checksum_save(&mut requests, resimulated);
             } else {
                 // without sparse saving, always save the current frame after correcting and rollbacking
                 requests.push(self.sync_layer.save_current_state());
@@ -4779,9 +4808,8 @@ impl<T: Config> P2PSession<T> {
                     }
 
                     let cell = match self.sparse_checksum_cells.as_ref() {
-                        Some(cells) => cells
-                            .get_cell(frame_to_send)
-                            .ok()
+                        Some(cells) => sparse_checksum_slot(frame_to_send, interval_frames)
+                            .and_then(|slot| cells.get_cell(slot).ok())
                             .filter(|cell| cell.frame() == frame_to_send && cell.has_data()),
                         None => self.sync_layer.saved_state_by_frame(frame_to_send),
                     };
