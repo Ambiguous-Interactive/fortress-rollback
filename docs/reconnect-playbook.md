@@ -1,4 +1,3 @@
-<!-- SYNC: This source doc syncs to wiki/Reconnect-Playbook.md. -->
 
 # Disconnect and Rejoin Playbook
 

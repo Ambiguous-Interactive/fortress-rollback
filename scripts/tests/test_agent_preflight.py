@@ -68,12 +68,6 @@ CHECK_TRIGGER_CASES: list[tuple[str, str]] = [
     ("wire-golden-immutable", "src/serialization_golden_bincode_2_0_1.rs"),
     ("wire-golden-immutable", "src/lib.rs"),
     ("vale-advisory", "docs/index.md"),
-    ("wiki-sync", "docs/index.md"),
-    ("wiki-sync", "docs/assets/logo.svg"),
-    ("wiki-sync", "wiki/Home.md"),
-    ("wiki-sync", "scripts/docs/sync-wiki.py"),
-    ("wiki-sync", "scripts/docs/validate-wiki-output.py"),
-    ("wiki-sync", "scripts/docs/check-wiki-sync.py"),
     ("link-check", "README.md"),
     ("doc-claims", "tests/common/channel_socket.rs"),
     ("advance-frame-error-handling", "tests/sessions/spectator.rs"),
@@ -155,13 +149,12 @@ def test_plan_checks_runs_sync_version_for_version_surface_files() -> None:
     assert _ids(checks) == ["sync-version-check", "link-check", "doc-claims", "typos"]
 
 
-def test_plan_checks_docs_markdown_triggers_sync_vale_wiki_and_link() -> None:
-    """A docs/*.md file triggers version, vale, wiki-sync, link, and spell checks."""
+def test_plan_checks_docs_markdown_triggers_sync_vale_and_link() -> None:
+    """A docs/*.md file triggers version, vale, link, and spell checks."""
     checks = plan_checks({"docs/index.md"})
     assert _ids(checks) == [
         "sync-version-check",
         "vale-advisory",
-        "wiki-sync",
         "link-check",
         "doc-claims",
         "typos",
@@ -870,46 +863,6 @@ def test_plan_checks_skips_vale_advisory_when_no_docs_files() -> None:
     assert "vale-advisory" not in _ids(checks)
 
 
-def test_plan_checks_runs_wiki_sync_for_docs_and_wiki_changes() -> None:
-    """Docs edits and mirror edits both run the docs/ -> wiki/ drift check."""
-    checks = plan_checks({"docs/user-guide.md", "wiki/User-Guide.md"})
-    wiki_check = next(c for c in checks if c.check_id == "wiki-sync")
-    assert wiki_check.command == [
-        PYTHON_EXECUTABLE,
-        "scripts/docs/check-wiki-sync.py",
-    ]
-    # Regenerating the mirror is the documented remedy, so it is a safe auto-fix.
-    assert wiki_check.fix_command == [
-        PYTHON_EXECUTABLE,
-        "scripts/docs/sync-wiki.py",
-    ]
-    assert "sync-wiki.py" in (wiki_check.fix_hint or "")
-    assert "wiki-sync" not in _ids(plan_checks({"src/lib.rs"}))
-
-
-def test_wiki_sync_cache_covers_both_tree_sides_and_generators() -> None:
-    """Docs, the mirror, and the generator/validator must invalidate the cache."""
-    paths = agent_preflight._check_input_paths(
-        "wiki-sync",
-        [
-            "docs/user-guide.md",
-            "docs/assets/logo.svg",
-            "wiki/User-Guide.md",
-            "scripts/docs/sync-wiki.py",
-            "scripts/docs/validate-wiki-output.py",
-            "scripts/docs/check-wiki-sync.py",
-            "src/lib.rs",
-        ],
-    )
-    assert "docs/user-guide.md" in paths
-    assert "docs/assets/logo.svg" in paths
-    assert "wiki/User-Guide.md" in paths
-    assert "scripts/docs/sync-wiki.py" in paths
-    assert "scripts/docs/validate-wiki-output.py" in paths
-    assert "scripts/docs/check-wiki-sync.py" in paths
-    assert "src/lib.rs" not in paths
-
-
 def test_plan_checks_runs_link_check_for_markdown_files() -> None:
     """A .md change triggers the whole-tree link check."""
     checks = plan_checks({"docs/user-guide.md"})
@@ -1406,26 +1359,6 @@ def test_cache_input_paths_unions_explicit_and_untracked_paths(
 
     assert "src/lib.rs" in paths
     assert "docs/new-page.md" in paths
-
-
-def test_wiki_sync_cache_key_changes_for_ignored_docs_file(
-    tmp_path: Path,
-) -> None:
-    """The generator reads ignored docs files, so they must change the key."""
-    check = PlannedCheck(
-        check_id="wiki-sync",
-        description="wiki drift",
-        command=["tool", "check"],
-    )
-    (tmp_path / "docs").mkdir()
-    ignored = tmp_path / "docs" / "ignored-draft.md"
-    ignored.write_text("one\n", encoding="utf-8")
-    first = agent_preflight.check_cache_key(tmp_path, check, [])
-
-    ignored.write_text("two\n", encoding="utf-8")
-    second = agent_preflight.check_cache_key(tmp_path, check, [])
-
-    assert first != second
 
 
 def test_execute_checks_rekeys_auto_fixed_success(

@@ -176,9 +176,9 @@ repos:
         always_run: true
         files: '^(PLAN\.md|scripts/hooks/check-plan-hygiene\.py|scripts/tests/test_plan_hygiene\.py|\.agents/skills/(fortress-development|dev-pipeline|dst)/SKILL\.md|\.agents/skills/dst/references/fleet-search-roadmap\.md)$'
 
-      - id: markdownlint
-        name: markdownlint (autofix)
-        entry: python scripts/hooks/markdownlint.py
+      - id: rumdl
+        name: rumdl (autofix)
+        entry: python scripts/hooks/rumdl.py
         language: python
         types: [markdown]
         exclude: '^(target/|fuzz/target/|loom-tests/target/|progress/)'
@@ -207,35 +207,12 @@ repos:
         files: '\.md$'
         stages: [manual]
 
-      - id: sync-wiki
-        name: sync wiki mirrors
-        entry: python scripts/docs/sync-wiki.py
-        language: python
-        pass_filenames: false
-        files: '^(docs/.*\.md|wiki/.*\.md|scripts/docs/sync-wiki\.py)$'
-        stages: [manual]
-
-      - id: wiki-consistency
-        name: wiki consistency check
-        entry: python scripts/docs/check-wiki-consistency.py
-        language: python
-        pass_filenames: false
-        files: '^(docs/.*\.md|wiki/.*\.md|scripts/docs/sync-wiki\.py)$'
-        stages: [manual]
-
       - id: check-theme-colors
         name: check docs theme colors
         entry: python scripts/docs/check-theme-colors.py
         language: python
         pass_filenames: false
         files: '^docs/stylesheets/custom\.css$'
-
-      - id: check-sync-headers
-        name: check sync headers
-        entry: python scripts/hooks/check-sync-headers.py
-        language: python
-        files: '^(docs/.*\.md|wiki/.*\.md)$'
-        pass_filenames: false
 
       - id: sync-version-check
         name: sync version references (check)

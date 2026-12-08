@@ -1,4 +1,3 @@
-<!-- SYNC: This source doc syncs to wiki/Threat-Model.md. -->
 
 # Threat Model
 

@@ -175,27 +175,26 @@ When changing `fn old_name() -> OldType` to `fn new_name() -> NewType`:
 rg 'old_name|OldType' --type rust --type md -l
 
 # AFTER: update everywhere
-rg -l 'old_name|OldType' docs/ wiki/ examples/  # Update each
+rg -l 'old_name|OldType' docs/ examples/  # Update each
 cargo test --doc && cargo build --examples       # Verify
 
 # Verify no stale references remain (except CHANGELOG migration notes)
 rg 'old_name|OldType' --type rust --type md
 ```
 
-Update: `docs/*.md`, `wiki/*.md`, `README.md`, `examples/*.rs`, `CHANGELOG.md`, stub implementations in doc examples.
+Update: `docs/*.md`, `README.md`, `examples/*.rs`, `CHANGELOG.md`, stub implementations in doc examples.
 
 ## Parallel Documentation Sync
 
 | Primary Source | Parallel Location | Content Type |
 |----------------|-------------------|--------------|
-| `docs/user-guide.md` | `wiki/User-Guide.md` | Usage examples |
 | `README.md` | `docs/index.md` | Quick start |
 | `CHANGELOG.md` | `docs/changelog.md` | Release history |
 
 Check for drift:
 
 ```bash
-rg 'SessionBuilder|with_input_delay' docs/ wiki/ --type md
+rg 'SessionBuilder|with_input_delay' docs/ --type md
 ```
 
 ## Doc Comment Grammar
@@ -214,7 +213,7 @@ Common mistakes: missing verb ("struct that information"), wrong form ("struct t
 After bumping `Cargo.toml` version, update ALL doc snippets:
 
 ```bash
-rg 'fortress-rollback.*=.*"\d+\.\d+' docs/ wiki/ README.md --type md
+rg 'fortress-rollback.*=.*"\d+\.\d+' docs/ README.md --type md
 ```
 
 ## Enumerated-Set Counts in Prose (derive, don't hand-count)

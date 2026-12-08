@@ -1,0 +1,38 @@
+# rumdl configuration (Rust Markdown linter/formatter).
+#
+# Migrated from .markdownlint.json. Rule names and options follow the
+# markdownlint rule set that rumdl implements; keep the two in sync if the
+# policy changes.
+#
+# MD064 (multiple consecutive spaces) and MD076 (list item spacing) are
+# rumdl-only rules that markdownlint never enforced. They are disabled so the
+# migration stays behavior-preserving; enable them in a dedicated cleanup if
+# the repository wants those checks.
+
+[global]
+disable = [
+  "MD013", # line length
+  "MD024", # duplicate headings
+  "MD025", # multiple top-level headings
+  "MD033", # inline HTML
+  "MD036", # emphasis used instead of a heading
+  "MD040", # fenced code language
+  "MD041", # first line in file should be a top-level heading
+  "MD051", # link fragments
+  "MD060", # table column style
+  "MD064", # multiple consecutive spaces (rumdl-only)
+  "MD076", # list item spacing (rumdl-only)
+]
+
+[MD003]
+style = "atx"
+
+[MD004]
+style = "dash"
+
+[MD007]
+indent = 2
+style = "fixed"
+
+[MD046]
+style = "fenced"

@@ -61,6 +61,16 @@ exclude = [
     # Shell-script examples interpolate this at runtime; the literal URL is intentionally invalid.
     "^https://github\\.com/tlaplus/tlaplus/releases/download/v(\\$|%24)(\\{|%7[Bb])TLA_TOOLS_VERSION(\\}|%7[Dd])/tla2tools\\.jar$",
 
+    # Known external-checker false positives (TLA+ docs, a downed CMU PMG
+    # citation server, and a paywalled PDF).
+    "^https://pmg\\.csail\\.mit\\.edu/papers/vr-revisited\\.pdf$",
+    "^https://docs\\.tlapl\\.us/?$",
+    "^https://docs\\.tlapl\\.us/using:vscode:start$",
+    "^http://demsky\\.eecs\\.uci\\.edu/publications/c11modelcheck\\.pdf$",
+
+    # Paywalled publisher landing pages that reject automated clients.
+    "^https://doi\\.org/10\\.1145/",
+
     # Rate-limited sites
     "^https://twitter\\.com",
     "^https://x\\.com",
@@ -80,7 +90,10 @@ exclude_path = [
     "fuzz/target",
     "loom-tests/target",
     ".git",
+    ".venv",
     "node_modules",
+    "site",
+    ".rumdl_cache",
     # Progress notes may have temporary/draft links
     "progress",
 ]
@@ -93,7 +106,7 @@ include_verbatim = true
 
 # Enable validation of fragment/anchor links (e.g., #section-heading)
 # When true, lychee verifies that the target heading/ID exists in the document
-include_fragments = true
+include_fragments = "anchor-only"
 
 # Treat relative links as valid if they point to existing files
 fallback_extensions = ["html", "htm", "md"]

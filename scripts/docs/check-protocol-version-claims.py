@@ -22,7 +22,7 @@ VERSION_RE = re.compile(r"(?m)^pub const PROTOCOL_VERSION: u8 = (?P<version>\d+)
 
 # Each pattern captures every protocol version number that the sentence asserts
 # as the live contract. Keep this list aligned with the current-facing claims in
-# docs/ and wiki/; add a pattern when a new current-tense claim is introduced.
+# docs/; add a pattern when a new current-tense claim is introduced.
 DIAGRAM_VERSION_PATTERN = re.compile(r"\bversion: u8<br/>\(exactly (?P<version>\d+)\)")
 
 CLAIM_PATTERNS = (
@@ -50,12 +50,10 @@ CLAIM_PATTERNS = (
 # page (for example a future migration example), so scanning it there would be
 # a false positive.
 PATTERN_SCOPES: dict[re.Pattern[str], frozenset[str]] = {
-    DIAGRAM_VERSION_PATTERN: frozenset(
-        {"docs/architecture.md", "wiki/Architecture.md"}
-    ),
+    DIAGRAM_VERSION_PATTERN: frozenset({"docs/architecture.md"}),
 }
 
-SCAN_GLOBS = ("docs/**/*.md", "wiki/**/*.md", "src/**/*.rs", "README.md")
+SCAN_GLOBS = ("docs/**/*.md", "src/**/*.rs", "README.md")
 
 # Released wire and serialization fixtures are historical by definition; their
 # module docs name the release they pin and must not be rewritten.

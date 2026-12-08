@@ -102,17 +102,6 @@ def test_updates_markdown_dependency_snippet(tmp_path: Path) -> None:
     )
 
 
-def test_updates_wiki_home_dependency_snippet(tmp_path: Path) -> None:
-    repo = _create_workspace(tmp_path)
-    wiki_home = repo / "wiki" / "Home.md"
-    _write(wiki_home, 'fortress-rollback = "0.9"\n')
-
-    result = _run_sync(repo)
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert wiki_home.read_text(encoding="utf-8") == 'fortress-rollback = "1.2"\n'
-
-
 def test_updates_all_occurrences_in_single_file(tmp_path: Path) -> None:
     repo = _create_workspace(tmp_path)
     docs_index = repo / "docs" / "index.md"
@@ -415,7 +404,7 @@ def test_sync_version_normalizes_unreleased_with_extra_whitespace(tmp_path: Path
 
 ## [0.7.0] - 2026-01-01
 
-[Unreleased]:   https://github.com/wallstop/fortress-rollback/compare/v0.7.0...HEAD    
+[Unreleased]:   https://github.com/wallstop/fortress-rollback/compare/v0.7.0...HEAD
 [0.7.0]:\thttps://github.com/wallstop/fortress-rollback/compare/v0.6.0...v0.7.0
 """
     repo = _setup_repo(tmp_path, changelog)

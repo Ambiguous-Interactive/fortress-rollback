@@ -3,8 +3,6 @@ title: Getting Started
 description: Install Fortress Rollback and run a deterministic rollback session before connecting peers.
 ---
 
-<!-- SYNC: This source doc syncs to wiki/Getting-Started.md. -->
-
 # Build Your First Session
 
 This guide builds a small deterministic simulation and runs it through real save, load, and

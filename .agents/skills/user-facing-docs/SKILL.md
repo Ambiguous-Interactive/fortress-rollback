@@ -9,7 +9,7 @@ Structured process for creating and updating user-facing documentation alongside
 
 **Related workflows:** [dev-pipeline.md](../dev-pipeline/SKILL.md) (full development lifecycle), [review-readiness.md](../review-readiness/SKILL.md) (pre-PR checks).
 
-**Prerequisites:** `npx`/`markdownlint` for local lint checks. Skip if unavailable; CI will catch lint issues.
+**Prerequisites:** `rumdl` for local lint checks. Skip if unavailable; CI will catch lint issues.
 
 ---
 
@@ -51,9 +51,8 @@ When API changes affect public signatures, check `examples/*.rs` for outdated us
 | README | `README.md` | Yes |
 | MkDocs homepage | `docs/index.md` | Yes |
 | Examples | `examples/*.rs` | Yes |
-| Wiki files | `wiki/*.md` | **Never** -- auto-generated |
 
-Wiki files are generated from `docs/` by `scripts/docs/sync-wiki.py`. Never edit `wiki/` directly.
+Documentation deploys to GitHub Pages from `docs/`; there is no separate wiki mirror to maintain.
 
 ---
 
@@ -133,23 +132,7 @@ let session = SessionBuilder::new()
 
 ---
 
-## Step 3: Wiki Sync
-
-After editing any file in `docs/`, run the wiki sync pipeline:
-
-```bash
-# Generate wiki files from docs/
-python3 scripts/docs/sync-wiki.py
-
-# Validate consistency
-python3 scripts/docs/check-wiki-consistency.py
-```
-
-Both commands must succeed. If consistency check fails, fix the source in `docs/` and re-run.
-
----
-
-## Step 4: Verification
+## Step 3: Verification
 
 Run all checks before considering documentation complete:
 
@@ -161,14 +144,10 @@ cargo test --doc -- --nocapture
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 
 # 3. Markdown lint (all changed docs)
-npx markdownlint '**/*.md' --config .markdownlint.json --ignore 'target/**'
+rumdl check --config rumdl.toml .
 
 # 4. Link validation
 python3 scripts/docs/check-links.py
-
-# 5. Wiki sync and validation
-python3 scripts/docs/sync-wiki.py
-python3 scripts/docs/check-wiki-consistency.py
 ```
 
 ---
@@ -187,7 +166,6 @@ Complete before marking documentation work done:
 - [ ] `examples/*.rs` updated if API signatures changed
 - [ ] `cargo test --doc` passes
 - [ ] `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps` passes
-- [ ] Wiki sync run and validated
 
 ---
 
@@ -227,10 +205,8 @@ These match the project's Vale config (`.vale.ini`, `write-good`). Vale is **adv
 
 | Anti-Pattern | Do Instead |
 |-------------|------------|
-| Edit `wiki/` files directly | Edit `docs/` and run sync script |
 | Code examples without imports | Include all `use` statements |
 | `.unwrap()` in examples | Use `?` with proper error handling |
 | Document only the happy path | Show error cases and edge cases too |
-| Skip wiki sync after docs edit | Always run sync + consistency check |
 | Update docs without testing examples | Run `cargo test --doc` |
 | Use fictional API (e.g. `.start()`) | Check real signatures in `src/sessions/builder.rs` |

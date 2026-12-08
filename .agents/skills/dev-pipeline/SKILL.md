@@ -273,7 +273,7 @@ maintainer waiver, or narrow the mapping. See
 ### Post-Merge
 
 - Monitor CI on main branch
-- If the change is user-facing, consider updating wiki/docs
+- If the change is user-facing, update `docs/`
 - If the change is a breaking change, plan the next release
 
 ---

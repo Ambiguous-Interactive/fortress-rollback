@@ -3,8 +3,6 @@ title: Fortress Rollback
 description: A correctness-first peer-to-peer rollback networking library for deterministic multiplayer games in Rust.
 ---
 
-<!-- SYNC: This source doc syncs to wiki/Home.md. -->
-
 <p align="center">
   <img src="assets/logo.svg" alt="Fortress Rollback" width="160">
 </p>

@@ -1,4 +1,3 @@
-<!-- SYNC: This source doc syncs to wiki/Fortress-vs-GGRS.md. -->
 
 <p align="center">
   <img src="assets/logo.svg" alt="Fortress Rollback" width="128">

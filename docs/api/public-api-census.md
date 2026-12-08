@@ -1,4 +1,3 @@
-<!-- SYNC: This source doc syncs to wiki/Public-API-Census.md. -->
 
 # Public API Census
 

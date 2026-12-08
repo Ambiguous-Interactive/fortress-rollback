@@ -12,7 +12,6 @@ on:
       - "Cargo.lock"
       - ".cargo/config.toml"
       - "docs/**"
-      - "wiki/**"
       - "scripts/docs/**"
       # Wrapper changes must run the script-test lane that exercises them (#732).
       - "scripts/verification/**"
@@ -43,8 +42,8 @@ on:
       - "scripts/hooks/check-rust-semantic-claims.py"
       - "scripts/hooks/check-wire-golden-immutable.py"
       - "scripts/ci/check-derive-bounds.sh"
-      - ".markdownlint.json"
-      - ".markdown-link-check.json"
+      - "rumdl.toml"
+      - ".lychee.toml"
       - ".vale.ini"
       - ".vale/**"
       - ".github/actions/install-cargo-tool/**"
@@ -69,7 +68,6 @@ on:
       - "Cargo.lock"
       - ".cargo/config.toml"
       - "docs/**"
-      - "wiki/**"
       - "scripts/docs/**"
       # Wrapper changes must run the script-test lane that exercises them (#732).
       - "scripts/verification/**"
@@ -100,8 +98,8 @@ on:
       - "scripts/hooks/check-rust-semantic-claims.py"
       - "scripts/hooks/check-wire-golden-immutable.py"
       - "scripts/ci/check-derive-bounds.sh"
-      - ".markdownlint.json"
-      - ".markdown-link-check.json"
+      - "rumdl.toml"
+      - ".lychee.toml"
       - ".vale.ini"
       - ".vale/**"
       - ".github/actions/install-cargo-tool/**"
@@ -254,10 +252,10 @@ jobs:
           retention-days: 7
 
   # ============================================================================
-  # WIKI CONSISTENCY - Validate wiki links and structure
+  # TLA CONFIG CONSISTENCY - Validate FIX_MODE / config / prose consistency
   # ============================================================================
-  wiki-consistency:
-    name: Wiki Consistency
+  tla-config-consistency:
+    name: TLA Config Consistency
     runs-on: ubuntu-latest
     timeout-minutes: 8
 
@@ -269,17 +267,14 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Validate wiki consistency
-        run: python scripts/docs/check-wiki-consistency.py
-
       - name: Validate TLA FIX_MODE / config / prose consistency
         run: python scripts/docs/check-tla-config-consistency.py
 
   # ============================================================================
-  # SCRIPT TESTS & WIKI DRY-RUN - Run all script tests and validate wiki generation
+  # SCRIPT TESTS - Run all repository script tests
   # ============================================================================
-  wiki-sync-dry-run:
-    name: Script Tests & Wiki Dry-Run
+  script-tests:
+    name: Script Tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -300,27 +295,6 @@ jobs:
       - name: Validate AI backend launchers
         run: bash scripts/tests/test-ai-backends.sh
 
-      - name: Generate wiki (dry-run)
-        run: python scripts/docs/sync-wiki.py --dest wiki-test-output
-
-      - name: Validate generated wiki format
-        run: python scripts/docs/validate-wiki-output.py --wiki-dir wiki-test-output
-
-      - name: Verify committed wiki/ matches generated output
-        run: |
-          # The committed wiki/ mirror must equal what sync-wiki.py produces from
-          # docs/, so hand-edited or stale mirror content cannot drift from the
-          # docs source of truth (the source SYNC headers say "Edit docs source").
-          if ! diff -rq wiki/ wiki-test-output/; then
-            echo "::group::Wiki drift diagnostics"
-            git diff --no-index --stat wiki/ wiki-test-output/ || true
-            echo ""
-            diff -ru wiki/ wiki-test-output/ | sed -n '1,240p' || true
-            echo "::endgroup::"
-            echo "::error::Committed wiki/ is out of sync with docs/. Run 'python scripts/docs/sync-wiki.py' and commit the regenerated wiki/."
-            exit 1
-          fi
-
   markdown-lint:
     name: Markdown Lint
     runs-on: ubuntu-latest
@@ -329,16 +303,27 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: "20"
+      - name: Install rumdl
+        run: |
+          set -euo pipefail
+          rumdl_version="0.3.11"
+          rumdl_archive="rumdl-v${rumdl_version}-x86_64-unknown-linux-gnu.tar.gz"
+          # sha256 of the pinned x86_64 Linux release asset.
+          rumdl_sha256="5b384eb1de11941f7c4cf4fa2bb79596ecdb61e6d5cb52b1ff5efdb3efef346e"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+            "https://github.com/rvben/rumdl/releases/download/v${rumdl_version}/${rumdl_archive}" \
+            -o "/tmp/${rumdl_archive}"
+          printf '%s  %s\n' "$rumdl_sha256" "/tmp/${rumdl_archive}" | sha256sum -c -
+          sudo tar -xzf "/tmp/${rumdl_archive}" -C /usr/local/bin rumdl
+          rumdl --version
 
-      - name: Install markdownlint-cli
-        run: npm install -g markdownlint-cli
-
-      - name: Run markdownlint
-        run: markdownlint '**/*.md' --config .markdownlint.json --ignore 'target/**' --ignore 'fuzz/target/**' --ignore 'loom-tests/target/**' --ignore 'progress/**' --ignore 'PLAN.md'
+      - name: Run rumdl
+        run: >-
+          rumdl check
+          --config rumdl.toml
+          --respect-gitignore
+          --exclude 'target,fuzz/target,loom-tests/target,progress,node_modules,.venv,site,.rumdl_cache'
+          .
 
   # ============================================================================
   # CODE FENCE SYNTAX - Detect rustdoc-style attributes in markdown
@@ -414,69 +399,40 @@ jobs:
       - name: Check local file links
         run: python3 scripts/docs/check-links.py
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
+      - name: Restore lychee cache
+        uses: actions/cache@v6
+        continue-on-error: true
         with:
-          node-version: "20"
+          path: .lycheecache
+          key: lychee-cache-${{ hashFiles('.lychee.toml') }}
+          restore-keys: |
+            lychee-cache-
 
-      - name: Install markdown-link-check
-        run: npm install -g markdown-link-check
+      - name: Check external markdown links (lychee)
+        id: lychee
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2
+        with:
+          args: >-
+            --config .lychee.toml
+            --cache
+            --no-progress
+            '**/*.md'
+          output: lychee-report.md
+          fail: false # External links are advisory; rate limits and dead sites vary
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        continue-on-error: true
 
-      - name: Check markdown links (external)
-        run: |
-          set +e
-          total_files=0
-          failed_files=0
-          : > markdown-link-check-output.txt
-
-          while IFS= read -r file; do
-            [ -z "$file" ] && continue
-            total_files=$((total_files + 1))
-
-            echo "FILE: $file" | tee -a markdown-link-check-output.txt
-            markdown-link-check --config .markdown-link-check.json "$file" 2>&1 | tee -a markdown-link-check-output.txt
-            status=${PIPESTATUS[0]}
-            if [ "$status" -ne 0 ]; then
-              failed_files=$((failed_files + 1))
-            fi
-            echo "" | tee -a markdown-link-check-output.txt
-          done < <(
-            find . -name "*.md" \
-              -not -path "./target/*" \
-              -not -path "./fuzz/target/*" \
-              -not -path "./loom-tests/target/*" \
-              -not -path "./wiki/*" \
-              | sort
-          )
-
-          set -e
-          {
-            echo "## External Markdown Link Check"
-            echo ""
-            echo "- Files scanned: $total_files"
-            echo "- Files with dead links: $failed_files"
-            if [ "$failed_files" -gt 0 ]; then
-              echo "- Result: advisory issues detected; see markdown-link-check-output.txt for details."
-            else
-              echo "- Result: no dead links found."
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          if [ "$failed_files" -gt 0 ]; then
-            echo "::warning::markdown-link-check found dead links in $failed_files file(s). See markdown-link-check-output.txt for details."
-          fi
-        continue-on-error: true # External links may have rate limits
-
-      - name: Upload external markdown-link-check report
+      - name: Upload external lychee report
         uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: markdown-link-check-report
-          path: markdown-link-check-output.txt
+          name: lychee-report
+          path: lychee-report.md
           retention-days: 7
 
   # ============================================================================
-  # LYCHEE LINK CHECK - Fast link checking with caching
+  # RUSTDOC LINK CHECK - Validate intra-doc links
   # ============================================================================
   rustdoc-links:
     name: Rustdoc Link Check

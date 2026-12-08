@@ -1,4 +1,3 @@
-<!-- SYNC: This source doc syncs to wiki/Production-Checklist.md. -->
 
 # Production Checklist
 

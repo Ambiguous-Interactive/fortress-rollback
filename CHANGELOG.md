@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Documentation publishes only to GitHub Pages; the generated `wiki/` mirror and its sync workflow are removed.
+- Markdown linting uses the Rust `rumdl` binary, and external link checking uses the Rust `lychee` checker with a persistent cache.
+- `cargo-spellcheck` on pull requests checks only changed Rust files; pushes, schedules, and merge groups keep the full sweep.
+
 ## [0.14.0] - 2026-12-06
 
 ### Added

@@ -148,14 +148,7 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
         "scripts/hooks/check-wire-golden-immutable.py",
     ),
     "vale-advisory": ("docs/", ".vale/", ".vale.ini"),
-    "wiki-sync": (
-        "docs/",
-        "wiki/",
-        "scripts/docs/sync-wiki.py",
-        "scripts/docs/validate-wiki-output.py",
-        "scripts/docs/check-wiki-sync.py",
-    ),
-    "link-check": ("docs/", "wiki/", "src/", "tests/", "README.md"),
+    "link-check": ("docs/", "src/", "tests/", "README.md"),
     "rustdoc-links": (
         "src/",
         "Cargo.toml",
@@ -171,7 +164,6 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
         "benches/",
         "docs/",
         "specs/",
-        "wiki/",
         "README.md",
         "scripts/ci/check-doc-claims.sh",
         "scripts/docs/check-protocol-version-claims.py",
@@ -216,7 +208,6 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
         "examples/",
         "benches/",
         "docs/",
-        "wiki/",
         "scripts/",
         ".agents/",
         "README.md",
@@ -243,9 +234,7 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
 
 # Some checks read the working tree instead of a git-derived file list, so
 # ignored files in their input roots must still invalidate the cache.
-CACHE_WALK_PREFIXES: dict[str, tuple[str, ...]] = {
-    "wiki-sync": ("docs/", "wiki/"),
-}
+CACHE_WALK_PREFIXES: dict[str, tuple[str, ...]] = {}
 
 # Checks whose result also depends on external tool state that the
 # content-addressed key cannot see. A cached pass would keep reporting green
@@ -582,20 +571,6 @@ def is_advisory_disposition_surface_file(path: str) -> bool:
 def is_docs_markdown_file(path: str) -> bool:
     """Return True for markdown files under docs/ (vale targets)."""
     return path.startswith("docs/") and path.endswith(".md")
-
-
-def is_wiki_sync_surface_file(path: str) -> bool:
-    """Return True for files that can change docs/ to wiki/ mirror output.
-
-    Any docs/ file (Markdown or asset) is regenerated into wiki/, the committed
-    mirror itself is compared, and the generator/validator/check scripts define
-    the produced tree.
-    """
-    return path.startswith(("docs/", "wiki/")) or path in {
-        "scripts/docs/check-wiki-sync.py",
-        "scripts/docs/sync-wiki.py",
-        "scripts/docs/validate-wiki-output.py",
-    }
 
 
 def is_changelog_file(path: str) -> bool:
@@ -996,9 +971,6 @@ def plan_checks(
         is_advisory_disposition_surface_file(path) for path in changed_files
     )
     docs_files = sorted(path for path in extant_files if is_docs_markdown_file(path))
-    wiki_sync_changed = any(
-        is_wiki_sync_surface_file(path) for path in changed_files
-    )
     rust_changed = any(is_rust_file(path) for path in changed_files)
     rust_files = sorted(path for path in extant_files if is_rust_file(path))
     rust_source_changed = any(
@@ -1267,29 +1239,6 @@ def plan_checks(
                     "monitor->watch, terminate->end. Drop weasel words "
                     "(very, extremely, several, usually, significantly)."
                 ),
-            )
-        )
-
-    if run_all or wiki_sync_changed:
-        checks.append(
-            PlannedCheck(
-                check_id="wiki-sync",
-                description=(
-                    "regenerate docs/ into a temporary wiki and fail when the "
-                    "committed wiki/ mirror drifts"
-                ),
-                command=[
-                    PYTHON_EXECUTABLE,
-                    "scripts/docs/check-wiki-sync.py",
-                ],
-                fix_hint=(
-                    "Run 'python scripts/docs/sync-wiki.py' and commit the "
-                    "regenerated wiki/."
-                ),
-                fix_command=[
-                    PYTHON_EXECUTABLE,
-                    "scripts/docs/sync-wiki.py",
-                ],
             )
         )
 
@@ -1783,7 +1732,7 @@ def repository_paths(repo_root: Path) -> list[str]:
 
     Cache keys must cover every working-tree file a check can read. Tracked-only
     keys let a new untracked docs/ page reuse a cached pass even though the
-    regenerated wiki tree changed.
+    page itself changed.
     """
     result = subprocess.run(  # noqa: S603 - fixed executable, no shell
         [  # noqa: S607

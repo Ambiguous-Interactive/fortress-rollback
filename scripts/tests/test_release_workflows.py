@@ -807,7 +807,6 @@ def _load_workflow(text: str) -> dict:
 
 
 RELEASE_AUTOMATION_DOC = REPO_ROOT / "docs" / "release-automation.md"
-WIKI_RELEASE_AUTOMATION_DOC = REPO_ROOT / "wiki" / "Release-Automation.md"
 CONTRIBUTING = REPO_ROOT / "docs" / "contributing.md"
 RELEASE_CONTROLS_HEADING = "## Controls and kill switches"
 
@@ -851,7 +850,7 @@ def test_release_automation_docs_match_the_weekly_conductor_controls() -> None:
     implemented = _weekly_conductor_controls()
 
     assert implemented == ({"RELEASE_AUTOMATION_ENABLED"}, {"bump"}), implemented
-    for path in (RELEASE_AUTOMATION_DOC, WIKI_RELEASE_AUTOMATION_DOC):
+    for path in (RELEASE_AUTOMATION_DOC,):
         documented = _release_automation_table_controls(
             path.read_text(encoding="utf-8")
         )
@@ -872,7 +871,6 @@ def test_release_automation_prose_does_not_advertise_unimplemented_controls() ->
 
     for path in (
         RELEASE_AUTOMATION_DOC,
-        WIKI_RELEASE_AUTOMATION_DOC,
         CONTRIBUTING,
         PUBLISHING_SKILL,
     ):

@@ -27,7 +27,7 @@ considered covered if it only appears in documentation or a compile check.
 | Mutation quality | None | Changed-line mutation | Monthly full mutation sweep |
 | Coverage | None | Tarpaulin report | Nightly coverage trend |
 | Benchmark regressions | None | Paired benchmark gate | Benchmark history |
-| Documentation | Docs checks when docs change | Link, prose, and example gates | Wiki and docs deploy |
+| Documentation | Docs checks when docs change | Link, prose, and example gates | Docs deploy |
 
 ## Invariants
 

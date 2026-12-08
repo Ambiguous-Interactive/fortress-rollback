@@ -19,7 +19,6 @@ except ImportError:
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_PATH = REPO_ROOT / ".pre-commit-config.yaml"
 DOCS_CONTRIBUTING = REPO_ROOT / "docs" / "contributing.md"
-WIKI_CONTRIBUTING = REPO_ROOT / "wiki" / "Contributing.md"
 INSTALL_HOOKS = REPO_ROOT / "scripts" / "install-hooks.sh"
 LEGACY_PRE_COMMIT = REPO_ROOT / "scripts" / "pre-commit"
 CARGO_HACK_WRAPPER = REPO_ROOT / "scripts" / "build" / "check-cargo-hack.py"
@@ -39,8 +38,6 @@ SLOW_HOOK_IDS = {
     "check-shell-portability",
     "cargo-hack-check",
     "sync-version-check",
-    "sync-wiki",
-    "wiki-consistency",
 }
 PRE_PUSH_ALLOWLIST = {"check-issue-template-versions"}
 MANUAL_DOC_HOOK_IDS = {
@@ -48,7 +45,6 @@ MANUAL_DOC_HOOK_IDS = {
     "rustdoc-links",
     "check-links",
     "cargo-hack-check",
-    "sync-wiki",
     "check-agent-skills",
     "check-shell-portability",
     "sync-version-check",
@@ -62,7 +58,6 @@ DOCS_WORKFLOW_REQUIRED_PATHS = {
     "Cargo.lock",
     ".cargo/config.toml",
     "docs/**",
-    "wiki/**",
     "scripts/docs/**",
     "scripts/tests/**",
     "scripts/release/**",
@@ -70,8 +65,8 @@ DOCS_WORKFLOW_REQUIRED_PATHS = {
     "scripts/ci/sync-issue-template-versions.py",
     "scripts/hooks/check-wire-golden-immutable.py",
     "scripts/ci/check-derive-bounds.sh",
-    ".markdownlint.json",
-    ".markdown-link-check.json",
+    "rumdl.toml",
+    ".lychee.toml",
     ".vale.ini",
     ".vale/**",
     ".github/actions/install-cargo-tool/**",
@@ -162,6 +157,17 @@ def test_default_hook_stage_is_fast_pre_commit(pre_commit_config: dict) -> None:
     assert pre_commit_config.get("default_stages") == ["pre-commit"]
 
 
+def test_markdown_lint_hook_uses_rumdl(pre_commit_config: dict) -> None:
+    """The Rust markdown linter is the only staged-file markdown authority."""
+    hook = _hook_by_id(pre_commit_config, "rumdl")
+    assert hook["entry"] == "python scripts/hooks/rumdl.py"
+    assert hook["types"] == ["markdown"]
+    assert not any(
+        candidate["id"] == "markdownlint" for candidate in _all_hooks(pre_commit_config)
+    )
+    assert (REPO_ROOT / "rumdl.toml").is_file()
+
+
 def test_slow_hooks_are_manual_only(pre_commit_config: dict) -> None:
     """Slow full-repository checks must not block commit or push."""
     for hook_id in sorted(MANUAL_DOC_HOOK_IDS):
@@ -208,7 +214,7 @@ def test_workspace_lock_structure_hook_is_fast_and_surface_scoped(
     assert hook.get("stages", ["pre-commit"]) == ["pre-commit"]
 
 
-@pytest.mark.parametrize("path", [DOCS_CONTRIBUTING, WIKI_CONTRIBUTING])
+@pytest.mark.parametrize("path", [DOCS_CONTRIBUTING])
 def test_docs_install_both_framework_hooks(path: Path) -> None:
     """Contributor docs must install both managed hook types."""
     content = path.read_text(encoding="utf-8")
@@ -325,7 +331,7 @@ def test_rust_formatter_wrapper_is_file_scoped() -> None:
     assert "Failed to run cargo fmt" not in content
 
 
-@pytest.mark.parametrize("path", [DOCS_CONTRIBUTING, WIKI_CONTRIBUTING])
+@pytest.mark.parametrize("path", [DOCS_CONTRIBUTING])
 def test_manual_hook_docs_run_against_all_files(path: Path) -> None:
     """Manual safety-net commands must not silently skip unstaged checks."""
     content = path.read_text(encoding="utf-8")

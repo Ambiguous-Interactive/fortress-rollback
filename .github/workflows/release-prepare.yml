@@ -390,7 +390,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          # Match the repository's established token handling in wiki-sync.yml:
+          # Match the repository's established token handling:
           # keep credentials out of URLs and let git request them only at push.
           # shellcheck disable=SC2016
           git config --local credential.helper '!f() { echo "password=${GH_TOKEN}"; }; f'

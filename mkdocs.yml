@@ -9,9 +9,9 @@ site_name: Fortress Rollback
 site_description: >-
   A correctness-first fork of GGRS providing peer-to-peer rollback networking
   for deterministic multiplayer games
-site_url: https://wallstop.github.io/fortress-rollback/
-repo_url: https://github.com/wallstop/fortress-rollback
-repo_name: wallstop/fortress-rollback
+site_url: https://ambiguous-interactive.github.io/fortress-rollback/
+repo_url: https://github.com/Ambiguous-Interactive/fortress-rollback
+repo_name: Ambiguous-Interactive/fortress-rollback
 edit_uri: edit/main/docs/
 docs_dir: docs
 exclude_docs: |

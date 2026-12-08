@@ -98,7 +98,7 @@ Use `continue-on-error: true` only for non-critical steps (comments, labels, sta
 - run: |
     git config --global credential.helper '!f() { echo "password=${GITHUB_TOKEN}"; }; f'
     git config --global credential.https://github.com.username "x-access-token"
-    git clone "https://github.com/owner/repo.wiki.git" _wiki_clone
+    git clone "https://github.com/owner/repo.git" _repo_clone
 ```
 
 ## Directory Conflicts in Clone Operations
@@ -107,7 +107,6 @@ Clone directories must not conflict with existing repo directories. Use `_` pref
 
 | Avoid | Use Instead | Why |
 |-------|-------------|-----|
-| `wiki` | `_wiki_clone` | `wiki/` common in repos |
 | `docs` | `_docs_clone` | `docs/` exists everywhere |
 | `build` | `_build_temp` | `build/` used by many tools |
 
