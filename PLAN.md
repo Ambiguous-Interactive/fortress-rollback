@@ -17,8 +17,6 @@ Production queue, approved by the operator on 2026-12-08: correctness and speed 
 impact, ranked by the `bug-hunt` rubric, mirrored in #903. One PR each. Suspected items go red-first;
 perf items land with their benchmark.
 
-- [ ] #892 P0: desync detection resumes after a missed checksum frame. Exit: a Sparse,
-  interval-1, 200-frame two-peer test compares checksums and detects a seeded divergence.
 - [ ] #902 Bug-hunt runner and workflow (OpenAI, Mon/Wed/Fri), placed second by the operator. Exit: mocked tests pass and an
   `artifact_only` dispatch writes `hunt-result.json` without filing issues.
 - [ ] #893 P1 speed: encode local input once per frame. Exit: `h16p_mesh` advance improves at

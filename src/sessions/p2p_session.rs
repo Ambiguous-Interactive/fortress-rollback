@@ -39,7 +39,7 @@ use crate::sessions::ready_transcripts::ReadyTranscripts;
 use crate::sessions::session_trait::Session;
 use crate::sessions::sync_health::SyncHealth;
 use crate::sessions::terminal_epoch::{epoch_admission, EpochAdmission, TerminalEpochRecord};
-use crate::sync_layer::SyncLayer;
+use crate::sync_layer::{SavedStates, SyncLayer};
 use crate::telemetry::{
     InvariantChecker, InvariantViolation, SessionTelemetry, ViolationKind, ViolationObserver,
     ViolationSeverity,
@@ -119,6 +119,51 @@ pub(crate) const CHECKSUM_MISMATCH_TRUST_DOWNGRADE_THRESHOLD: u32 = 10;
 /// terminal frame" rather than wrapping into a negative frame.
 fn checksum_interval_frame_delta(interval: u32) -> i32 {
     i32::try_from(interval).unwrap_or(i32::MAX)
+}
+
+/// Whether `frame` is on the checksum schedule: a positive multiple of
+/// `interval_frames`. This is the grid `check_checksum_send_interval` walks
+/// and that hot-join re-roots a joiner onto.
+fn is_checksum_schedule_frame(frame: Frame, interval_frames: i32) -> bool {
+    interval_frames > 0
+        && frame.as_i32() >= interval_frames
+        && frame.as_i32().checked_rem(interval_frames) == Some(0)
+}
+
+/// The `sparse_checksum_cells` index for a scheduled frame: its position on
+/// the checksum grid. `SavedStates::get_cell` reduces it modulo the ring
+/// length, so consecutive scheduled frames get consecutive cells. Each cell
+/// still records its real frame, which the lookup checks exactly.
+fn sparse_checksum_slot(frame: Frame, interval_frames: i32) -> Option<Frame> {
+    if interval_frames <= 0 {
+        return None;
+    }
+    frame.as_i32().checked_div(interval_frames).map(Frame::new)
+}
+
+/// The scheduled frame at which a stalled checksum cursor resumes (#892).
+///
+/// It returns the smallest positive multiple of `interval_frames` that is
+/// after `missed` and at or above `current - max_prediction`, the oldest frame
+/// a `max_prediction + 1` ring can still hold at the next check. All arithmetic
+/// saturates, so an extreme interval or frame cannot overflow.
+fn checksum_skip_resume_frame(
+    missed: Frame,
+    current: Frame,
+    max_prediction: usize,
+    interval_frames: i32,
+) -> Frame {
+    let interval_frames = interval_frames.max(1);
+    let max_prediction = i32::try_from(max_prediction).unwrap_or(i32::MAX);
+    let oldest_retained = current.as_i32().saturating_sub(max_prediction).max(0);
+    let after_missed = missed.as_i32().max(0).saturating_add(interval_frames);
+    let floor = oldest_retained.max(after_missed);
+    let next_boundary = floor
+        .saturating_add(interval_frames)
+        .saturating_sub(1)
+        .saturating_div(interval_frames)
+        .saturating_mul(interval_frames);
+    Frame::new(next_boundary.max(interval_frames))
 }
 
 /// Returns the oldest scheduled checksum frame retained by the configured
@@ -361,6 +406,19 @@ where
     desync_detection: DesyncDetection,
     /// Desync detection over the network
     local_checksum_history: BTreeMap<Frame, u128>,
+    /// Checksum-only save cells for `SaveMode::Sparse` with desync detection on
+    /// (#892). Sparse saving keeps only its rollback anchor, so a scheduled
+    /// checksum frame is rarely saved, and two peers would almost never
+    /// checksum the same frames. Every simulation pass through a scheduled
+    /// frame writes its cell here (see `push_sparse_checksum_save`), and
+    /// `check_checksum_send_interval` reads checksums from here. Rollback never
+    /// loads these cells, so a state saved while still predicted can never
+    /// become a Sparse anchor. Cells are indexed per scheduled frame
+    /// (`sparse_checksum_slot`), so the ring holds only the
+    /// `max_prediction / interval + 2` scheduled frames the cursor can still
+    /// read, not `max_prediction + 1` full states. `None` in every other
+    /// configuration.
+    sparse_checksum_cells: Option<SavedStates<T::State>>,
     /// Converged checksum-basis state: per-frame tokens, per-slot freeze
     /// boundaries, and the adopted hot-join fold base/floor.
     checksum_basis: ChecksumBasisTracker,
@@ -1311,6 +1369,23 @@ impl<T: Config> P2PSession<T> {
             save_mode
         };
 
+        // alloc-bound: `max_prediction / interval + 2` cells, at most
+        // `max_prediction + 2`; allocated only for Sparse + desync on. The
+        // cursor stays within `max_prediction` frames of the current frame, so
+        // it can only ever read that many scheduled frames.
+        let sparse_checksum_cells = match (save_mode, desync_detection) {
+            (SaveMode::Sparse, DesyncDetection::On { interval }) => {
+                let interval_frames =
+                    usize::try_from(checksum_interval_frame_delta(interval).max(1)).unwrap_or(1);
+                let slots_minus_one = max_prediction
+                    .checked_div(interval_frames)
+                    .unwrap_or(max_prediction)
+                    .saturating_add(1);
+                Some(SavedStates::try_new(slots_minus_one)?)
+            },
+            _ => None,
+        };
+
         let mut event_queue = VecDeque::new();
         event_queue
             .try_reserve_exact(event_queue_size)
@@ -1347,6 +1422,7 @@ impl<T: Config> P2PSession<T> {
             local_inputs,
             desync_detection,
             local_checksum_history: BTreeMap::new(),
+            sparse_checksum_cells,
             checksum_basis: ChecksumBasisTracker::default(),
             last_sent_checksum_frame: Frame::NULL,
             violation_observer,
@@ -1706,6 +1782,13 @@ impl<T: Config> P2PSession<T> {
             let last_saved = self.sync_layer.last_saved_frame();
             if self.save_mode == SaveMode::Sparse {
                 self.check_last_saved_state(last_saved, confirmed_frame, &mut requests)?;
+                // The current frame's state changes only when this call
+                // re-simulated. Otherwise a cell that already holds this frame
+                // is current, so stalled and non-advancing calls do not re-save.
+                let resimulated = requests
+                    .iter()
+                    .any(|request| matches!(request, FortressRequest::LoadGameState { .. }));
+                self.push_sparse_checksum_save(&mut requests, resimulated);
             } else {
                 // without sparse saving, always save the current frame after correcting and rollbacking
                 requests.push(self.sync_layer.save_current_state());
@@ -4724,16 +4807,38 @@ impl<T: Config> P2PSession<T> {
                         return;
                     }
 
-                    let Some(cell) = self.sync_layer.saved_state_by_frame(frame_to_send) else {
-                        // This shouldn't happen if frame is within confirmed and saved range
+                    let cell = match self.sparse_checksum_cells.as_ref() {
+                        Some(cells) => sparse_checksum_slot(frame_to_send, interval_frames)
+                            .and_then(|slot| cells.get_cell(slot).ok())
+                            .filter(|cell| cell.frame() == frame_to_send && cell.has_data()),
+                        None => self.sync_layer.saved_state_by_frame(frame_to_send),
+                    };
+                    let Some(cell) = cell else {
+                        // The cell for this scheduled frame is gone: its ring
+                        // slot already holds a newer frame because the cursor
+                        // fell more than `max_prediction` frames behind. No
+                        // later save can bring it back, so waiting would stall
+                        // desync detection for the rest of the session (#892).
+                        // Resume at the oldest scheduled frame the ring can
+                        // still hold. Peers may skip different frames, but
+                        // they keep sharing every later scheduled frame.
+                        let resume = checksum_skip_resume_frame(
+                            frame_to_send,
+                            self.sync_layer.current_frame(),
+                            self.max_prediction,
+                            interval_frames,
+                        );
                         report_violation!(
                             ViolationSeverity::Warning,
                             ViolationKind::StateManagement,
-                            "Cell not found for frame {} in check_checksum_send_interval (confirmed={}, saved={}) - skipping checksum",
+                            "Cell not found for frame {} in check_checksum_send_interval (confirmed={}, saved={}) - resuming the checksum schedule at frame {}",
                             frame_to_send,
                             self.sync_layer.last_confirmed_frame(),
-                            self.sync_layer.last_saved_frame()
+                            self.sync_layer.last_saved_frame(),
+                            resume
                         );
+                        self.last_sent_checksum_frame =
+                            Frame::new(resume.as_i32().saturating_sub(interval_frames));
                         return;
                     };
 

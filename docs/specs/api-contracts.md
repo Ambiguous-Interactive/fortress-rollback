@@ -553,6 +553,9 @@ to `None`.
 - `current_frame` incremented (after processing requests)
 - If rollback needed: `LoadGameState` followed by `SaveGameState`/`AdvanceFrame` pairs
 - If no rollback: `SaveGameState` (unless sparse) then `AdvanceFrame`
+- Sparse with `DesyncDetection::On`: an extra `SaveGameState` for each scheduled checksum frame the
+  call simulates. Rollback never loads it, so always restore from the cell a `LoadGameState` names,
+  never from the most recent save
 
 **Errors:**
 

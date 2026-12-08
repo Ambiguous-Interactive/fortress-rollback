@@ -13465,6 +13465,8 @@ fn p2p_session_modules_keep_mapped_entry_points_test_visible() {
     let _ = P2PSession::<TestConfig>::coordinated_drop_apply_commit;
     let _ = P2PSession::<TestConfig>::coordinated_drop_accept_report_from;
     let _ = P2PSession::<TestConfig>::invalidate_checksum_mismatch_from;
+    let _ = P2PSession::<TestConfig>::check_checksum_send_interval;
+    let _ = P2PSession::<TestConfig>::push_sparse_checksum_save;
     let _ = P2PSession::<TestConfig>::pessimistic_floor_relay_topology;
     let _ = P2PSession::<TestConfig>::remote_slot_confirmed_bound;
     let _ = P2PSession::<TestConfig>::local_player_handles_iter;
@@ -18109,12 +18111,15 @@ fn checksum_harvest_skips_speculative_cell_above_last_confirmed_frame() {
 /// Crucially the wrapped cell CARRIES a checksum, so a guard-less lookup would
 /// genuinely harvest a wrong value (not a no-op default cell).
 ///
-/// Non-vacuity (verified by probe): replacing the `saved_state_by_frame`
-/// exact-match guard with a raw `Some(cell)` (i.e. dropping the
-/// `cell_frame == frame` check in `src/sync_layer/mod.rs` ~1305) turns this RED
-/// — the harvest would then read the stale wrapped cell at slot 1 and store its
-/// checksum (`0x5A5A_000A`) at frame 1. With the real exact-match guard, no
-/// entry is stored.
+/// Since #892, Sparse + desync reads checksums from `sparse_checksum_cells`,
+/// so a stale wrapped cell with the same checksum is also planted in frame 1's
+/// cell of that ring, and
+/// the exact-match filter there (`cell.frame() == frame_to_send`) is what
+/// rejects it. Dropping that filter turns this RED: the harvest would read
+/// the wrapped cell and store `0x5A5A_000A` at frame 1. A lost cell no longer
+/// freezes the cursor, though. It resumes at the oldest frame the ring still
+/// holds, because waiting on a lost cell stalled detection for the rest of
+/// the session (#892).
 #[test]
 fn checksum_harvest_sparse_exact_match_miss_skips_no_stale_read() {
     const MAX_PREDICTION: usize = 8; // ring size = MAX_PREDICTION + 1 = 9
@@ -18148,6 +18153,15 @@ fn checksum_harvest_sparse_exact_match_miss_skips_no_stale_read() {
         assert_eq!(frame, Frame::new(10));
         cell.save(frame, Some(0u8), Some(0x5A5A_000A));
     }
+    // The checksum ring is indexed per scheduled frame (interval 1 here), so
+    // the frame that wraps onto frame 1's cell is `1 + ring length`.
+    let checksum_ring = session
+        .sparse_checksum_cells
+        .as_ref()
+        .expect("Sparse + desync allocates the checksum ring");
+    let wrapped = Frame::new(1 + i32::try_from(checksum_ring.states.len()).expect("ring length"));
+    let checksum_cell = checksum_ring.get_cell(wrapped).expect("checksum ring cell");
+    checksum_cell.save(wrapped, Some(0u8), Some(0x5A5A_000A));
     session.sync_layer.advance_frame(); // current_frame = 11
 
     // Confirm through frame 10 (== last_saved_frame; sparse clamps to it).
@@ -18181,14 +18195,16 @@ fn checksum_harvest_sparse_exact_match_miss_skips_no_stale_read() {
 
     // Exact-match miss => harvest skipped: no history entry at frame 1. (The
     // production `report_violation!` Warning on the `None` branch is expected
-    // here and is NOT a panic.) The cursor stays put so frame 1 is retried.
+    // here and is NOT a panic.) Frame 1's cell is gone for good, so the cursor
+    // resumes at the oldest frame a 9-cell ring still holds: 11 - 8 = 3.
     assert!(
-        !session.local_checksum_history.contains_key(&frame_to_send),
+        session.local_checksum_history.is_empty(),
         "an exact-match miss must skip the harvest, never read a stale ring cell"
     );
-    assert!(
-        session.last_sent_checksum_frame.is_null(),
-        "send cursor must not advance on an exact-match miss"
+    assert_eq!(
+        session.last_sent_checksum_frame,
+        Frame::new(2),
+        "a lost cell must not freeze the send cursor (#892)"
     );
 }
 
@@ -18311,6 +18327,287 @@ fn missing_local_checksum_still_prunes_history_by_scheduled_frame() {
             .collect::<Vec<_>>(),
         vec![Frame::new(3), Frame::new(4)],
         "the basis-token map must keep the same insertion-high-water window"
+    );
+}
+
+/// #892: the resume frame for a stalled checksum cursor is the next scheduled
+/// frame that is after the missed one and still inside the ring, and the
+/// arithmetic saturates at extreme configurations.
+#[test]
+fn checksum_skip_resume_frame_lands_on_the_grid_inside_the_ring() {
+    struct Case {
+        missed: i32,
+        current: i32,
+        max_prediction: usize,
+        interval: i32,
+        expected: i32,
+        why: &'static str,
+    }
+    let cases = [
+        Case {
+            missed: 1,
+            current: 21,
+            max_prediction: 8,
+            interval: 1,
+            expected: 13,
+            why: "oldest retained frame",
+        },
+        Case {
+            missed: 5,
+            current: 21,
+            max_prediction: 8,
+            interval: 10,
+            expected: 20,
+            why: "rounded up onto the grid",
+        },
+        Case {
+            missed: 40,
+            current: 21,
+            max_prediction: 8,
+            interval: 10,
+            expected: 50,
+            why: "never at or before the missed frame",
+        },
+        Case {
+            missed: 1,
+            current: 3,
+            max_prediction: 8,
+            interval: 1,
+            expected: 2,
+            why: "early session: next frame",
+        },
+        Case {
+            missed: -1,
+            current: 5,
+            max_prediction: 8,
+            interval: 1,
+            expected: 1,
+            why: "NULL cursor starts at the first slot",
+        },
+        Case {
+            missed: 0,
+            current: 0,
+            max_prediction: 0,
+            interval: 0,
+            expected: 1,
+            why: "zero interval clamps to 1",
+        },
+        Case {
+            missed: i32::MAX - 1,
+            current: i32::MAX,
+            max_prediction: usize::MAX,
+            interval: i32::MAX,
+            expected: i32::MAX,
+            why: "saturates",
+        },
+    ];
+    for case in cases {
+        assert_eq!(
+            checksum_skip_resume_frame(
+                Frame::new(case.missed),
+                Frame::new(case.current),
+                case.max_prediction,
+                case.interval,
+            ),
+            Frame::new(case.expected),
+            "{}",
+            case.why
+        );
+    }
+}
+
+/// #892: the Sparse checksum ring holds one cell per scheduled frame the
+/// cursor can still read, not one per frame, and only Sparse + desync
+/// allocates it.
+#[test]
+fn sparse_checksum_ring_is_sized_per_scheduled_frame() {
+    for (save_mode, detection, expected) in [
+        (
+            SaveMode::Sparse,
+            DesyncDetection::On { interval: 1 },
+            Some(10),
+        ),
+        (
+            SaveMode::Sparse,
+            DesyncDetection::On { interval: 4 },
+            Some(4),
+        ),
+        (
+            SaveMode::Sparse,
+            DesyncDetection::On { interval: 60 },
+            Some(2),
+        ),
+        (SaveMode::Sparse, DesyncDetection::Off, None),
+        (
+            SaveMode::EveryFrame,
+            DesyncDetection::On { interval: 1 },
+            None,
+        ),
+    ] {
+        let session: P2PSession<TestConfig> = SessionBuilder::new()
+            .with_num_players(2)
+            .expect("num_players")
+            .with_max_prediction_window(8)
+            .with_save_mode(save_mode)
+            .with_desync_detection_mode(detection)
+            .add_player(PlayerType::Local, PlayerHandle::new(0))
+            .expect("local player")
+            .add_player(PlayerType::Remote(test_addr(8080)), PlayerHandle::new(1))
+            .expect("remote player")
+            .start_p2p_session(DummySocket)
+            .expect("session");
+        assert_eq!(
+            session
+                .sparse_checksum_cells
+                .as_ref()
+                .map(|cells| cells.states.len()),
+            expected,
+            "{save_mode:?} with {detection:?}: max_prediction / interval + 2 cells"
+        );
+    }
+}
+
+/// #892: a scheduled frame whose ring cell already holds it is re-saved only
+/// after a re-simulation, so stalled calls do not request duplicate saves.
+#[test]
+fn sparse_checksum_save_is_skipped_when_the_cell_already_holds_the_frame() {
+    let mut session: P2PSession<TestConfig> = SessionBuilder::new()
+        .with_num_players(2)
+        .expect("num_players")
+        .with_max_prediction_window(8)
+        .with_save_mode(SaveMode::Sparse)
+        .with_desync_detection_mode(DesyncDetection::On { interval: 2 })
+        .add_player(PlayerType::Local, PlayerHandle::new(0))
+        .expect("local player")
+        .add_player(PlayerType::Remote(test_addr(8080)), PlayerHandle::new(1))
+        .expect("remote player")
+        .start_p2p_session(DummySocket)
+        .expect("session");
+    for _ in 0..4 {
+        session.sync_layer.advance_frame();
+    }
+    let frame = Frame::new(4);
+    assert_eq!(session.sync_layer.current_frame(), frame);
+
+    let mut requests = RequestVec::<TestConfig>::new();
+    session.push_sparse_checksum_save(&mut requests, false);
+    assert_eq!(
+        requests.len(),
+        1,
+        "first visit to a scheduled frame saves it"
+    );
+    if let Some(FortressRequest::SaveGameState { cell, frame: saved }) = requests.first() {
+        assert_eq!(*saved, frame);
+        cell.save(frame, Some(0u8), Some(0x4E_u128));
+    }
+
+    let mut again = RequestVec::<TestConfig>::new();
+    session.push_sparse_checksum_save(&mut again, false);
+    assert!(
+        again.is_empty(),
+        "a held, unchanged frame must not be saved again"
+    );
+    session.push_sparse_checksum_save(&mut again, true);
+    assert_eq!(again.len(), 1, "a re-simulated frame must refresh its cell");
+
+    session.sync_layer.advance_frame();
+    let mut off_grid = RequestVec::<TestConfig>::new();
+    session.push_sparse_checksum_save(&mut off_grid, true);
+    assert!(off_grid.is_empty(), "frame 5 is not on the interval-2 grid");
+}
+
+#[test]
+fn sparse_checksum_slot_is_the_grid_position() {
+    assert_eq!(
+        sparse_checksum_slot(Frame::new(120), 60),
+        Some(Frame::new(2))
+    );
+    assert_eq!(sparse_checksum_slot(Frame::new(7), 1), Some(Frame::new(7)));
+    assert_eq!(
+        sparse_checksum_slot(Frame::new(7), 0),
+        None,
+        "zero interval"
+    );
+    assert_eq!(
+        sparse_checksum_slot(Frame::new(7), -3),
+        None,
+        "negative interval"
+    );
+}
+
+#[test]
+fn checksum_schedule_frames_are_positive_multiples_of_the_interval() {
+    for (frame, interval, expected) in [
+        (0, 1, false),
+        (1, 1, true),
+        (10, 10, true),
+        (15, 10, false),
+        (20, 10, true),
+        (5, 0, false),
+        (-10, 10, false),
+        (i32::MAX, i32::MAX, true),
+    ] {
+        assert_eq!(
+            is_checksum_schedule_frame(Frame::new(frame), interval),
+            expected,
+            "frame {frame}, interval {interval}"
+        );
+    }
+}
+
+/// #892: a cursor whose scheduled frame was overwritten in the saved-state
+/// ring resumes inside the ring. Before the fix it waited on the lost cell for
+/// the rest of the session and never sent another checksum.
+#[test]
+fn checksum_cursor_resumes_after_its_cell_is_overwritten() {
+    let mut session = create_three_player_desync_session();
+    let max_prediction = i32::try_from(session.max_prediction).unwrap_or(i32::MAX);
+    let last = max_prediction.saturating_mul(3);
+    for f in 0..=last {
+        let request = session.sync_layer.save_current_state();
+        if let FortressRequest::SaveGameState { cell, frame } = request {
+            assert_eq!(frame, Frame::new(f));
+            cell.save(
+                frame,
+                Some(0u8),
+                Some(0x4D_u128 + u128::from(frame.as_i32().unsigned_abs())),
+            );
+        }
+        session.sync_layer.advance_frame();
+    }
+    session
+        .sync_layer
+        .set_last_confirmed_frame(Frame::new(last), session.save_mode);
+    assert!(
+        session
+            .sync_layer
+            .saved_state_by_frame(Frame::new(1))
+            .is_none(),
+        "precondition: frame 1, the first scheduled frame, was overwritten"
+    );
+
+    session.check_checksum_send_interval();
+    let resume = session
+        .sync_layer
+        .current_frame()
+        .as_i32()
+        .saturating_sub(max_prediction);
+    assert_eq!(
+        session.last_sent_checksum_frame,
+        Frame::new(resume - 1),
+        "the cursor must jump to just before the oldest frame the ring still holds"
+    );
+    assert!(session.local_checksum_history.is_empty());
+
+    session.check_checksum_send_interval();
+    assert_eq!(session.last_sent_checksum_frame, Frame::new(resume));
+    assert_eq!(
+        session
+            .local_checksum_history
+            .get(&Frame::new(resume))
+            .copied(),
+        Some(0x4D_u128 + u128::from(resume.unsigned_abs())),
+        "the resumed frame's checksum must be sent and recorded"
     );
 }
 

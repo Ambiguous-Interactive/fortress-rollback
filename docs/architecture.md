@@ -863,7 +863,8 @@ for _ in 0..frames_to_resimulate {
 
 **Sparse Saving:**
 
-- Only saves at confirmed frames
+- Rollback anchors are saved only at confirmed frames
+- With desync detection on, each scheduled checksum frame is also saved, only for its checksum
 - Longer rollbacks but fewer saves
 - Better when save is expensive
 

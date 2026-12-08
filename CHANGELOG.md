@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documentation publishes only to GitHub Pages; the generated `wiki/` mirror and its sync workflow are removed.
 - Markdown linting uses the Rust `rumdl` binary, and external link checking uses the Rust `lychee` checker with a persistent cache.
 - `cargo-spellcheck` on pull requests checks only changed Rust files; pushes, schedules, and merge groups keep the full sweep.
+- `SaveMode::Sparse` with `DesyncDetection::On` (the default) also requests a `SaveGameState` at each scheduled checksum frame, used only for its checksum. Restore from the cell a `LoadGameState` names, not the latest save (#892).
+
+### Fixed
+
+- **Pre-existing:** desync detection works under `SaveMode::Sparse`: a checksum cursor no longer stalls for the rest of a session on a frame Sparse saving never kept, and in every save mode a cursor whose cell was overwritten resumes inside the ring (#892).
 
 ## [0.14.0] - 2026-12-06
 
