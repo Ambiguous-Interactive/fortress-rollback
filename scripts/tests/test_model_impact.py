@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 import importlib.util
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -1876,6 +1877,26 @@ def test_deletion_inside_mapped_symbol_is_flagged(tmp_path: Path) -> None:
     assert [impact.component.component_id for impact in report.drifted] == ["demo"]
 
 
+def test_change_outside_the_mapped_symbols_of_a_scoped_path_is_not_impact(
+    tmp_path: Path,
+) -> None:
+    # `src/demo.rs` lists `mapped_fn`, so only that symbol's range counts;
+    # `src/other.rs` lists none, so any edit to it still counts (#821).
+    repo = build_repo(tmp_path)
+    demo = repo / "src" / "demo.rs"
+    demo.write_text(
+        demo.read_text(encoding="utf-8") + "\npub fn unmapped_helper() -> u32 {\n    3\n}\n",
+        encoding="utf-8",
+    )
+    assert run_affected(repo).impacts == ()
+
+    other = repo / "src" / "other.rs"
+    other.write_text("pub fn other() -> u8 {\n    1\n}\n", encoding="utf-8")
+    report = run_affected(repo)
+    assert [impact.component.component_id for impact in report.drifted] == ["demo"]
+    assert report.impacts[0].reasons == ("src/other.rs (mapped path)",)
+
+
 def test_unmodeled_component_test_update_satisfies_gate(tmp_path: Path) -> None:
     repo = build_repo(tmp_path, _manifest(status="unmodeled"))
     demo = repo / "src" / "demo.rs"
@@ -2447,3 +2468,161 @@ def test_cli_check_returns_zero(tmp_path: Path, capsys: pytest.CaptureFixture[st
     repo = build_repo(tmp_path)
     assert model_impact.main(["check", "--root", str(repo)]) == 0
     assert "model-impact check: OK" in capsys.readouterr().out
+
+
+# --- repository manifest: p2p_session.rs drop scopes (#821) ----------------
+
+REPO_ROOT = scripts_dir.parent
+P2P_SESSION = "src/sessions/p2p_session.rs"
+# Components whose model is the coordinated-drop protocol. Their code lives in
+# the drop modules below, so `p2p_session.rs` maps only the functions that
+# enter, observe, or serve a drop. A whole-file mapping made every
+# `drive_frame` edit a drop-model change.
+DROP_COMPONENTS = (
+    "provisional-ready",
+    "terminal-epoch",
+    "coordinated-barrier",
+    "coordinator-failover",
+    "participant-split-view",
+)
+DROP_MODULES = (
+    "src/sessions/p2p_session/coordinated_drop.rs",
+    "src/sessions/p2p_session/coordinated_drop_transfer.rs",
+    "src/sessions/coordinated_drop.rs",
+    "src/sessions/ready_transcripts.rs",
+    "src/sessions/terminal_epoch.rs",
+)
+# A change to how the session starts, feeds, polls, or relays a drop can affect
+# every drop component.
+DROP_ENTRY_POINTS = {
+    "poll_remote_clients",
+    "remove_player",
+    "handle_event",
+    "handle_event_inner",
+    "coordinated_drop_may_change_confirmation",
+    "coordinated_drop_full_journal_count",
+}
+DROP_STATE_RE = re.compile(r"\w*(?:coordinated_drop|CoordinatedDrop)\w*")
+# A call (`f(`, `f::<T>(`) or a path reference (`Self::f`, passed as a value).
+REFERENCE_RE = re.compile(r"\b([a-z_][a-z0-9_]*)\s*(?:\(|::\s*<)|::\s*([a-z_][a-z0-9_]*)\b")
+# Names the drop modules share with unrelated code; a call to one says
+# nothing about a drop. Any other drop-module function name counts.
+GENERIC_DROP_NAMES = {"new", "default", "next", "record"}
+TEST_ONLY_RE = re.compile(r"#\[(?:cfg\(test\)|test|kani::proof)\]")
+# Drop-relevant functions that make no drop decision, so no drop component
+# maps them. Each reason must stay true.
+UNMAPPED_DROP_FUNCTIONS = {
+    "new": "builds the default drop state, the trace slot, and the confirmed "
+    "high-water that seeds held_at (residual p2p-session-driver)",
+    "activate_coordinated_drop_trace": "installs the opt-in trace recorder",
+    "coordinated_drop_trace": "returns the recorded trace rows",
+    "current_frame": "drop code calls the sync layer's current_frame, not this "
+    "accessor; name matching cannot tell them apart",
+    "now": "drop code names web_time::Instant::now, not this hot-join clock",
+    "invalidate_checksum_mismatch_from": "mapped by checksum-basis and checksum-latch",
+}
+
+
+def _production_functions(relative: str) -> list[tuple[str, tuple[int, int], str]]:
+    """Return name, line span, and comment-free body of each top-level fn.
+
+    Inline modules (tests, proofs) and `#[cfg(test)]`, `#[test]`, or
+    `#[kani::proof]` functions are skipped.
+    """
+    text = (REPO_ROOT / relative).read_text(encoding="utf-8")
+    entries, lines = model_impact._function_entries(text)
+    functions = []
+    for module, name, entry_line, column in entries:
+        if module or model_impact._has_attribute(lines, entry_line, TEST_ONLY_RE, column):
+            continue
+        start, end = model_impact._span_from_line(lines, entry_line - 1)
+        functions.append((name, (start, end), "\n".join(lines[start - 1 : end])))
+    return functions
+
+
+def _p2p_session_symbols(component_id: str) -> set[str]:
+    manifest = model_impact.load_manifest(REPO_ROOT / model_impact.MANIFEST_REL)
+    (component,) = [
+        component
+        for component in manifest.components
+        if component.component_id == component_id
+    ]
+    assert P2P_SESSION in component.paths, component_id
+    return {
+        name
+        for path_text, _, name in (symbol.partition("::") for symbol in component.symbols)
+        if path_text == P2P_SESSION
+    }
+
+
+def _references(body: str) -> set[str]:
+    return {call or path for call, path in REFERENCE_RE.findall(body)}
+
+
+def _drop_relevant_functions() -> list[tuple[str, tuple[int, int], str]]:
+    """Return each `p2p_session.rs` definition that a drop depends on.
+
+    A definition is drop-relevant when its code names coordinated-drop state,
+    references a function that the drop modules define (other than
+    `GENERIC_DROP_NAMES`), or shares its name with a function that drop-module
+    code references. Matching is by name: a call through a sibling module
+    (for example `lifecycle.rs`) is not followed.
+    """
+    drop_defined = {
+        name for module in DROP_MODULES for name, _, _ in _production_functions(module)
+    }
+    drop_only = drop_defined - GENERIC_DROP_NAMES
+    session = _production_functions(P2P_SESSION)
+    session_names = {name for name, _, _ in session}
+    callbacks = {
+        referenced
+        for module in DROP_MODULES
+        for _, _, body in _production_functions(module)
+        for referenced in _references(body)
+        if referenced in session_names and referenced not in drop_defined
+    }
+    relevant = []
+    for name, span, body in session:
+        reasons = []
+        if DROP_STATE_RE.search(body):
+            reasons.append("names drop state")
+        if (_references(body) - {name}) & drop_only:
+            reasons.append("references a drop-module function")
+        if name in callbacks:
+            reasons.append("is referenced from a drop module")
+        if reasons:
+            relevant.append((name, span, ", ".join(reasons)))
+    return relevant
+
+
+@pytest.mark.parametrize("component_id", DROP_COMPONENTS)
+def test_drop_components_map_p2p_session_by_symbol(component_id: str) -> None:
+    symbols = _p2p_session_symbols(component_id)
+    assert DROP_ENTRY_POINTS <= symbols, sorted(DROP_ENTRY_POINTS - symbols)
+    assert "drive_frame" not in symbols
+    for name in symbols:
+        assert model_impact._fn_range(REPO_ROOT / P2P_SESSION, name), name
+
+
+def test_every_drop_relevant_p2p_session_function_is_mapped() -> None:
+    mapped = set().union(*(_p2p_session_symbols(cid) for cid in DROP_COMPONENTS))
+    relevant = _drop_relevant_functions()
+    stale = set(UNMAPPED_DROP_FUNCTIONS) - {name for name, _, _ in relevant}
+    assert not stale, f"allowlisted but no longer drop-relevant: {sorted(stale)}"
+    path = REPO_ROOT / P2P_SESSION
+    failures = []
+    for name, span, reasons in relevant:
+        if name in UNMAPPED_DROP_FUNCTIONS:
+            continue
+        if name not in mapped:
+            failures.append(f"{name} (line {span[0]}; {reasons}) is not mapped")
+        elif model_impact._fn_range(path, name) != span:
+            # The gate resolves a symbol to the first definition of its name.
+            failures.append(
+                f"{name} (line {span[0]}; {reasons}) is mapped, but the gate "
+                f"resolves the name to lines {model_impact._fn_range(path, name)}"
+            )
+    assert not failures, (
+        f"drop-relevant functions in {P2P_SESSION} escape the drop components: "
+        f"{failures}; map them in docs/specs/verification-manifest.toml"
+    )
