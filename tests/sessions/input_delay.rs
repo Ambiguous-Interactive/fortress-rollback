@@ -29,11 +29,13 @@ use crate::common::{
     create_channel_pair, create_chaos_channel_pair, create_unconnected_socket, poll_with_advance,
     synchronize_sessions_deterministic, SyncConfig, TestClock,
 };
+use fortress_rollback::telemetry::{CollectingObserver, ViolationSeverity};
 use fortress_rollback::{
-    ChaosConfig, FortressError, FortressEvent, InvalidRequestKind, PlayerHandle, PlayerType,
-    ProtocolConfig, SessionBuilder, SessionState,
+    ChaosConfig, FortressError, FortressEvent, InputQueueConfig, InvalidRequestKind, PlayerHandle,
+    PlayerType, ProtocolConfig, SessionBuilder, SessionState,
 };
 use std::net::SocketAddr;
+use std::sync::Arc;
 use web_time::Duration;
 
 fn protocol_config(clock: &TestClock) -> ProtocolConfig {
@@ -736,4 +738,124 @@ fn input_delay_recommendation_event_display() {
         formatted.contains("suggested=4"),
         "Display should include the suggested delay: {formatted}"
     );
+}
+
+/// #894: input delay is validated only against the local queue
+/// (`max_prediction + delay <= queue_length - 1`), and the handshake carries
+/// neither the delay nor the queue length. Both peers here use a 32-frame queue
+/// and an 8-frame prediction window, so 23 is peer B's maximum legal delay.
+/// When peer A (delay 0) stalls, B runs on to its prediction cap and its inputs
+/// reach about A's frame + 8 + 23, which A's ring for B must hold beside the
+/// frames it still keeps below its confirmed frame. Every delay each builder
+/// accepts must interoperate: A must not fail closed, and both peers must
+/// carry on once A resumes.
+#[test]
+fn asymmetric_legal_input_delays_survive_a_stalled_peer() -> Result<(), FortressError> {
+    const QUEUE_MAX_PREDICTION: usize = 8;
+    const B_DELAY: usize = 23;
+    let clock = TestClock::new();
+    let (s1, s2, a1, a2) = create_channel_pair();
+    let observer = Arc::new(CollectingObserver::new());
+
+    let mut sess_a = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_violation_observer(observer.clone())
+        .with_input_queue_config(InputQueueConfig::minimal())
+        .with_max_prediction_window(QUEUE_MAX_PREDICTION)
+        .add_player(PlayerType::Local, PlayerHandle::new(0))?
+        .add_player(PlayerType::Remote(a2), PlayerHandle::new(1))?
+        .with_input_delay(0)?
+        .start_p2p_session(s1)?;
+    let mut sess_b = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_violation_observer(observer.clone())
+        .with_input_queue_config(InputQueueConfig::minimal())
+        .with_max_prediction_window(QUEUE_MAX_PREDICTION)
+        .add_player(PlayerType::Remote(a1), PlayerHandle::new(0))?
+        .add_player(PlayerType::Local, PlayerHandle::new(1))?
+        .with_input_delay(B_DELAY)?
+        .start_p2p_session(s2)?;
+    synchronize_sessions_deterministic(&mut sess_a, &mut sess_b, &clock, &SyncConfig::default())
+        .expect("Sessions should synchronize");
+
+    let mut stub_a = GameStub::new();
+    let mut stub_b = GameStub::new();
+    drive_frames(
+        &mut sess_a,
+        &mut sess_b,
+        &mut stub_a,
+        &mut stub_b,
+        &clock,
+        20,
+        |i| StubInput { inp: i },
+        |i| StubInput { inp: i + 100 },
+        "warm-up",
+    );
+
+    // Stall A: it keeps polling, so it receives and acknowledges B's inputs,
+    // but adds no input and does not advance. B advances until its prediction
+    // window is full and then keeps sending.
+    let a_frame = sess_a.current_frame();
+    let mut events_a: Vec<FortressEvent<StubConfig>> = Vec::new();
+    for i in 0..40_u32 {
+        poll_with_advance(&mut sess_a, &mut sess_b, &clock, 3);
+        events_a.extend(sess_a.events());
+        sess_b.add_local_input(PlayerHandle::new(1), StubInput { inp: 200 + i })?;
+        match sess_b.advance_frame() {
+            Ok(requests) => stub_b.handle_requests(requests),
+            Err(FortressError::PredictionThreshold) => {},
+            Err(other) => return Err(other),
+        }
+    }
+    // On main: A at frame 20 (confirmed 19) still retains B's frames 17-19, so
+    // B's inputs for frames up to 26 + 23 = 49 need 33 slots in a 32-slot ring.
+    let b_lead = sess_b.current_frame().as_i32() - sess_b.confirmed_frame().as_i32();
+    assert_eq!(
+        usize::try_from(b_lead).unwrap(),
+        QUEUE_MAX_PREDICTION,
+        "B must run to its prediction cap while A stalls"
+    );
+    assert_eq!(
+        sess_a.current_frame(),
+        a_frame,
+        "A must not advance while stalled"
+    );
+    let critical: Vec<_> = observer
+        .violations()
+        .into_iter()
+        .filter(|violation| violation.severity == ViolationSeverity::Critical)
+        .collect();
+    assert!(
+        critical.is_empty(),
+        "a legal delay pair must not raise a Critical violation: {critical:?}"
+    );
+    assert_eq!(
+        sess_a.current_state(),
+        SessionState::Running,
+        "A must not fail closed on B's legal delay"
+    );
+    assert_no_failure_events(&events_a, "stalled A");
+
+    // Resume A: both peers must keep advancing without a failure.
+    let mut events_b: Vec<FortressEvent<StubConfig>> = Vec::new();
+    for i in 0..40_u32 {
+        poll_with_advance(&mut sess_a, &mut sess_b, &clock, 3);
+        sess_a.add_local_input(PlayerHandle::new(0), StubInput { inp: 300 + i })?;
+        stub_a.handle_requests(sess_a.advance_frame()?);
+        sess_b.add_local_input(PlayerHandle::new(1), StubInput { inp: 400 + i })?;
+        match sess_b.advance_frame() {
+            Ok(requests) => stub_b.handle_requests(requests),
+            Err(FortressError::PredictionThreshold) => {},
+            Err(other) => return Err(other),
+        }
+        events_a.extend(sess_a.events());
+        events_b.extend(sess_b.events());
+    }
+    assert_no_failure_events(&events_a, "resumed A");
+    assert_no_failure_events(&events_b, "resumed B");
+    assert!(
+        sess_a.current_frame() > a_frame,
+        "A must advance again after resuming"
+    );
+    Ok(())
 }
