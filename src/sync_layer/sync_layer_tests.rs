@@ -66,6 +66,34 @@ fn input_ring_observation_ors_across_player_queues() {
     assert!(sync_layer.input_ring_within_one_slot_of_capacity_seen());
 }
 
+/// #918: `SyncTestSession` checkpoints on every advance, so refilling a
+/// checkpoint must reuse its buffer. Capacity tells the two apart: a buffer
+/// that once held 32 queues keeps its capacity when refilled with 16, while a
+/// fresh allocation would be sized for 16. (Comparing pointers is not enough:
+/// the allocator can hand a freed block straight back.)
+#[test]
+fn rollback_checkpoint_into_reuses_its_buffer() {
+    let large = SyncLayer::<TestConfig>::new(32, 8);
+    let small = SyncLayer::<TestConfig>::new(16, 8);
+    let mut checkpoint = RollbackCheckpoint::new();
+
+    large
+        .rollback_checkpoint_into(&mut checkpoint)
+        .expect("first capture");
+    let capacity = checkpoint.queues.capacity();
+    assert!(capacity >= 32, "32 queues need at least 32 slots");
+
+    small
+        .rollback_checkpoint_into(&mut checkpoint)
+        .expect("second capture");
+    assert_eq!(checkpoint.queues.len(), 16);
+    assert_eq!(
+        checkpoint.queues.capacity(),
+        capacity,
+        "refilling must keep the existing buffer, not allocate one sized for 16"
+    );
+}
+
 /// #900: restoring a rollback checkpoint undoes a load, a prediction reset, and
 /// a partial replay that already saved and advanced frames.
 #[test]
@@ -108,7 +136,7 @@ fn rollback_checkpoint_restores_a_partial_replay() {
         sync_layer.advance_frame();
     }
     assert_eq!(sync_layer.current_frame(), Frame::new(5));
-    sync_layer.restore_rollback_checkpoint(checkpoint);
+    sync_layer.restore_rollback_checkpoint(&checkpoint);
 
     assert_eq!(sync_layer.current_frame(), Frame::new(6));
     assert_eq!(sync_layer.last_saved_frame(), last_saved_before);

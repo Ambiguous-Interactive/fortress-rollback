@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pre-existing:** a `SyncTestSession` rollback whose re-simulation fails now leaves the session at its starting frame, as P2P sessions do since #900. Before, it was left at the rollback target, out of step with the application (#918).
 - **Pre-existing:** a P2P rollback whose re-simulation fails now leaves the session at its starting frame with the misprediction still flagged, so each advance retries it. Before, the session was left partly rewound, out of step with the application (#900).
 - **Pre-existing:** without `protocol_rng_seed`, connection IDs and handshake nonces are seeded from wall-clock time and, on native targets, the process ID. The old seed produced about 38 distinct values per 1000 draws, so a restarted peer could reuse its identity (#897).
 - **Pre-existing:** desync detection works in lockstep (`max_prediction == 0`). It never compared a checksum, because lockstep never saved one, and it keeps comparing after a peer drops (#905).
