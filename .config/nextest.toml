@@ -65,6 +65,14 @@ slow-timeout = { period = "60s", terminate-after = 3 } # 180s: above the 165s ma
 filter = 'test(probe_smoke_fleet_sixteen_player_mesh_holds_invariants)'
 slow-timeout = { period = "60s", terminate-after = 3 }
 
+# The N=16 lossy coordinated-removal census row (#813, #921) passes in about
+# 20s alone on a debug build (19.3s and 20.9s measured), but under a full
+# local `cargo tfull` it runs about 3x slower and crossed the default 60s
+# ceiling (#927). Give it the same CI-matching 180s diagnostic ceiling.
+[[profile.default.overrides]]
+filter = 'test(n16_lossy_partitioned_removal_commits_on_every_survivor)'
+slow-timeout = { period = "60s", terminate-after = 3 }
+
 [profile.default.junit]
 # Generate JUnit XML reports for CI integration
 path = "target/nextest/default/junit.xml"
