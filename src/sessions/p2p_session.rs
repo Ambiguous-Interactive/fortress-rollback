@@ -3672,7 +3672,10 @@ impl<T: Config> P2PSession<T> {
     ///   the other peers reject them as out-of-sequence at Error severity,
     ///   and the mesh stalls on the slot until the regular disconnect/kick
     ///   machinery removes it — loud and recoverable, but never what you
-    ///   want. (Once the slot's real inputs flow, later increases take the
+    ///   want. On an N-peer joiner that raises the delay before its snapshot
+    ///   is applied, the snapshot seed lands above the snapshot frame, so the
+    ///   apply fails and the joiner stays `HotJoining` until it is torn down
+    ///   (#935). (Once the slot's real inputs flow, later increases take the
     ///   ordinary gap-fill path above like any other session.) Do not raise
     ///   the delay on a session whose join is still in flight.
     ///

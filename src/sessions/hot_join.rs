@@ -54,7 +54,7 @@ use crate::frame_info::PlayerInput;
 #[cfg(feature = "hot-join")]
 use crate::network::messages::StateSnapshot;
 #[cfg(feature = "hot-join")]
-use crate::{InputStatus, InputVec, PlayerHandle};
+use crate::{InputStatus, InputVec, InternalErrorKind, PlayerHandle};
 
 /// Default cap for a complete encoded hot-join `StateSnapshot` message.
 ///
@@ -783,11 +783,15 @@ pub(crate) fn decode_bridge_inputs<T: Config>(
 /// status count differs from `expected_num_players`, and
 /// [`FortressError::SerializationErrorStructured`] when a carried status is
 /// frozen above the snapshot frame. Validation precedes every mutation: on a
-/// validation `Err` the joiner layer is untouched. (The post-validation
-/// freeze loop's [`SyncLayer::refreeze_player_with_value`] is infallible for
-/// the already-validated handles; its error arm is defensively surfaced but
-/// unreachable in correct code — the same holds for the post-bridge
-/// [`SyncLayer::set_reactivation_floor`] arm.)
+/// validation `Err` the joiner layer is untouched. After the layer is reset to
+/// `S`, [`FortressError::InternalErrorStructured`] (`Custom`) is returned when
+/// a seed input is not stored at exactly `S` (#935). That happens when a
+/// queue is missing, or when an input delay was raised on the joiner before
+/// the apply, so the seed lands at `S + delay`. The caller fails closed. (The
+/// post-validation freeze loop's [`SyncLayer::refreeze_player_with_value`] is
+/// infallible for the already-validated handles; its error arm is
+/// defensively surfaced but unreachable in correct code — the same holds for
+/// the post-bridge [`SyncLayer::set_reactivation_floor`] arm.)
 #[cfg(feature = "hot-join")]
 pub(crate) fn apply_npeer_snapshot<T: Config>(
     sync_layer: &mut SyncLayer<T>,
@@ -839,8 +843,24 @@ pub(crate) fn apply_npeer_snapshot<T: Config>(
             // JOINING slot itself must always be seeded regardless of its
             // carried freeze frame, because it goes live at F and the seed is
             // what positions its queue (and `last_confirmed_input`) so the
-            // joiner's first real local input lands at exactly F.
-            sync_layer.add_remote_input(handle, PlayerInput::new(snapshot.frame, *input));
+            // joiner's first real local input lands at exactly F. A rejected
+            // seed fails the apply (the caller fails closed) rather than going
+            // live with an unpositioned queue that drops later inputs (#935).
+            if !sync_layer.add_remote_input(handle, PlayerInput::new(snapshot.frame, *input)) {
+                report_violation!(
+                    ViolationSeverity::Error,
+                    ViolationKind::InputQueue,
+                    "hot-join N-peer snapshot seed for player handle {} was not stored at frame {}; \
+                     failing the apply instead of leaving the queue unpositioned",
+                    handle.as_usize(),
+                    snapshot.frame
+                );
+                return Err(FortressError::InternalErrorStructured {
+                    kind: InternalErrorKind::Custom(
+                        "hot-join snapshot seed input not stored at the snapshot frame",
+                    ),
+                });
+            }
         }
         if status.disconnected && handle != local_handle {
             // A (second) dead slot stays dead on the joiner: freeze its

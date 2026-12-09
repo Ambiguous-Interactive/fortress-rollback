@@ -5,6 +5,7 @@ site_id	kind	message_json
 0387d64b8190a7ee	InternalError	"\"Failed to apply remote disconnect event for endpoint at {:?} (target={}, handles={:?}): {}\""
 039ae9b42097dfb7	InternalError	"\"Ignoring ReactivateSlot for slot {}: no connection status entry\""
 04146955ad705967	FrameSync	"\"N-peer hot-join serve for slot {} aborted: a freeze convergence re-adjust at or below the captured snapshot frame {} is owed (a same-frame recapture would be indistinguishable from the stale bytes already in flight)\""
+04aa15da21b48c09	InputQueue	"\"hot-join N-peer snapshot seed for player handle {} was not stored at frame {}; \\\n                     failing the apply instead of leaving the queue unpositioned\""
 04ad6d6d3d081033	NetworkProtocol	"\"delta_decode: decoded frame count {} exceeds maximum {}\""
 04d6230f896f177d	NetworkProtocol	"\"N-peer hot-join serve for slot {} aborted: the joiner endpoint disconnected mid-serve\""
 05466f1192921cd8	NetworkProtocol	"\"Rejecting N-peer hot-join snapshot at frame {} without bridge inputs (the 2-peer serve shape): the joiner cannot invent the bridge-frame inputs\""
