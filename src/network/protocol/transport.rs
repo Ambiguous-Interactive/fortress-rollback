@@ -237,7 +237,10 @@ impl<T: Config> UdpProtocol<T> {
                 if input.frame <= ack_frame {
                     // This should always succeed since we just checked front() and is_empty()
                     if let Some(popped) = self.pending_output.pop_front() {
-                        self.last_acked_input = popped;
+                        let replaced = std::mem::replace(&mut self.last_acked_input, popped);
+                        // Keep the replaced buffer for the next shared-encoding
+                        // send (#893); a second ack in one batch just drops it.
+                        self.spare_input_bytes = Some(replaced.bytes);
                     }
                 } else {
                     break;
@@ -274,20 +277,16 @@ impl<T: Config> UdpProtocol<T> {
         }
     }
 
+    /// Encodes `inputs` for this endpoint alone and sends them. Sessions use
+    /// [`Self::send_encoded_input`] so one encoding serves every endpoint
+    /// (#893); unit tests drive a single endpoint with this.
+    #[cfg(test)]
     pub(crate) fn send_input(
         &mut self,
         inputs: &(impl InputSource<T> + ?Sized),
         connect_status: &[ConnectionStatus],
     ) {
-        if self.state != ProtocolState::Running {
-            return;
-        }
-
-        // We should never have so much pending input for a remote player. If
-        // they are no longer acking our input, disconnect before mutating the
-        // local send sequence.
-        if self.pending_output.len() >= self.protocol_config.pending_output_limit {
-            self.event_queue.push_back(Event::Disconnected);
+        if !self.ready_to_send_input() {
             return;
         }
 
@@ -303,6 +302,70 @@ impl<T: Config> UdpProtocol<T> {
                 return;
             },
         };
+        self.queue_and_send_input(endpoint_data, connect_status);
+    }
+
+    /// Sends one frame of input that the session already encoded with
+    /// [`super::encode_shared_input`] for every endpoint, so the inputs are
+    /// serialized once per frame rather than once per endpoint (#893). The
+    /// queued copy reuses the buffer of the last acknowledged reference, so a
+    /// warmed send does not allocate for it. The wire bytes are the same as
+    /// `send_input`'s, which encodes for one endpoint.
+    pub(crate) fn send_encoded_input(
+        &mut self,
+        frame: Frame,
+        bytes: &[u8],
+        connect_status: &[ConnectionStatus],
+    ) {
+        if !self.ready_to_send_input() {
+            return;
+        }
+
+        let mut buffer = self.spare_input_bytes.take().unwrap_or_default();
+        buffer.clear();
+        if buffer.try_reserve_exact(bytes.len()).is_err() {
+            report_violation!(
+                ViolationSeverity::Error,
+                ViolationKind::NetworkProtocol,
+                "send_encoded_input could not reserve {} input bytes",
+                bytes.len()
+            );
+            return;
+        }
+        buffer.extend_from_slice(bytes);
+        self.queue_and_send_input(
+            InputBytes {
+                frame,
+                bytes: buffer,
+            },
+            connect_status,
+        );
+    }
+
+    /// Whether this endpoint can take another frame of input. A peer that has
+    /// stopped acknowledging is disconnected (an [`Event::Disconnected`] is
+    /// queued) before the local send sequence changes. Sessions call this
+    /// before encoding, so the check runs even when the encode fails.
+    pub(crate) fn ready_to_send_input(&mut self) -> bool {
+        if self.state != ProtocolState::Running {
+            return false;
+        }
+
+        // We should never have so much pending input for a remote player. If
+        // they are no longer acking our input, disconnect before mutating the
+        // local send sequence.
+        if self.pending_output.len() >= self.protocol_config.pending_output_limit {
+            self.event_queue.push_back(Event::Disconnected);
+            return false;
+        }
+        true
+    }
+
+    fn queue_and_send_input(
+        &mut self,
+        endpoint_data: InputBytes,
+        connect_status: &[ConnectionStatus],
+    ) {
         if !self.pending_input_matches_reference_len(&endpoint_data, "send_input") {
             return;
         }
@@ -330,7 +393,7 @@ impl<T: Config> UdpProtocol<T> {
     /// [`pending_output_capacity_remaining`]; once the queue is full, this
     /// method drops the entry and reports a `NetworkProtocol` violation
     /// (severity `Error`) rather than triggering the disconnect path used by
-    /// `send_input`. The violation is emitted via [`report_violation!`],
+    /// `send_encoded_input`. The violation is emitted via [`report_violation!`],
     /// which routes through [`TracingObserver`]: install a
     /// `tracing-subscriber` to capture it.
     ///

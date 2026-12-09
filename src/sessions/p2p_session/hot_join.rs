@@ -56,7 +56,7 @@ impl<T: Config> P2PSession<T> {
     /// joiner endpoint's `pending_output` has been accumulating the host's inputs
     /// since the pause began (the abandoned joiner never acked them, and a paused
     /// host never trims them). Left behind, those stale inputs make the next
-    /// `send_input` see a full queue and raise an internal disconnect event on
+    /// `send_encoded_input` see a full queue and raise an internal disconnect event on
     /// *every* subsequent frame. Clearing them also leaves the endpoint able to
     /// serve a fresh join cleanly (in-session retry). The joiner never needs these
     /// pre-snapshot inputs — a retry loads a snapshot.
@@ -1472,7 +1472,7 @@ impl<T: Config> P2PSession<T> {
     /// Why this is load-bearing: the activation contract makes the joiner real
     /// from `F`, which requires **every** peer's input stream from `F` onward —
     /// but a survivor legally advanced up to `max_prediction` frames past `F`
-    /// under the pause cap BEFORE its joiner channel existed (`send_input` is
+    /// under the pause cap BEFORE its joiner channel existed (`send_encoded_input` is
     /// a no-op on a non-`Running` endpoint), so its organic stream toward the
     /// joiner would START at its current frame. The frames in between were
     /// never queued toward the joiner, no retransmit covers them, and the
@@ -4060,7 +4060,7 @@ impl<T: Config> P2PSession<T> {
 
         // Un-defer ALL remote endpoints (see the rustdoc argument above),
         // and record which endpoints are NOT yet Running: the joiner's own
-        // inputs from F onward cannot reach them organically (`send_input`
+        // inputs from F onward cannot reach them organically (`send_encoded_input`
         // no-ops pre-Running), so each gets the late-sync backfill at its
         // first observed Running — see
         // [`poll_npeer_joiner_late_backfill`](Self::poll_npeer_joiner_late_backfill)

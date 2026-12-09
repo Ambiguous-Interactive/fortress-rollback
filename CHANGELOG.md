@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SaveMode::Sparse` with `DesyncDetection::On` (the default) also requests a `SaveGameState` at each scheduled checksum frame, used only for its checksum. Restore from the cell a `LoadGameState` names, not the latest save (#892).
 - Receiving an input packet no longer allocates a buffer for each redundant frame the peer resent; it skips frames it already holds. On a link whose RTT spans k frames, a packet costs the same number of allocations as one carrying a single frame (#898).
 - A P2P session no longer allocates a connect-status snapshot for each received input packet; only spectator sessions, which read it, build one. A 2-player receive poll drops from 5 to 4 allocations, and its cost no longer grows with the player count (#899).
+- `advance_frame` encodes local input once per frame for all remote peers and spectators, and reuses each peer's acknowledged input buffer: a warmed 16-peer mesh frame allocates 31 times instead of 46, and 8- and 16-peer advances run about 4-5% faster (#893).
 
 ### Fixed
 

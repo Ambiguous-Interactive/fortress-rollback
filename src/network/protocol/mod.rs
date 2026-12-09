@@ -44,6 +44,33 @@ use crate::sessions::config::{validate_disconnect_timing, ProtocolConfig, SyncCo
 use crate::telemetry::{ViolationKind, ViolationSeverity};
 use crate::time_sync::{TimeSync, TimeSyncConfig};
 use crate::{report_violation, safe_frame_add, safe_frame_sub};
+
+/// Encodes one frame of inputs into `bytes`, replacing its contents and reusing
+/// its capacity, and returns the frame, or `None` after reporting a violation
+/// if the inputs cannot be encoded. A session encodes a frame once with this
+/// and hands the bytes to every endpoint's [`UdpProtocol::send_encoded_input`],
+/// instead of each endpoint encoding the same inputs again (#893). The bytes
+/// are exactly those `InputBytes::try_from_inputs` produces. Callers encode
+/// only once an endpoint is ready ([`UdpProtocol::ready_to_send_input`]), so a
+/// failed encode never skips an endpoint's pending-output disconnect.
+pub(crate) fn encode_shared_input<T: Config>(
+    num_players: usize,
+    inputs: &(impl InputSource<T> + ?Sized),
+    bytes: &mut Vec<u8>,
+) -> Option<Frame> {
+    match InputBytes::encode_inputs_into::<T>(num_players, inputs, bytes) {
+        Ok(frame) => Some(frame),
+        Err(err) => {
+            report_violation!(
+                ViolationSeverity::Error,
+                ViolationKind::NetworkProtocol,
+                "send_input failed to serialize input bytes: {:?}",
+                err
+            );
+            None
+        },
+    }
+}
 use crate::{
     Config, DesyncDetection, FortressError, Frame, IncompatibleSessionReason, InvalidRequestKind,
     NonBlockingSocket, PlayerHandle,
@@ -449,6 +476,11 @@ where
     /// the intermediate delta buffer is not reallocated every packet.
     encode_scratch: Vec<u8>,
     last_acked_input: InputBytes,
+    /// The buffer of the reference an ack last replaced, reused by
+    /// [`Self::send_encoded_input`] so a warmed send copies the session's
+    /// shared encoding without allocating (#893). Bounded: at most one buffer,
+    /// one frame of local input long.
+    spare_input_bytes: Option<Vec<u8>>,
     max_prediction: usize,
     recv_inputs: BTreeMap<Frame, InputBytes>,
 
@@ -1070,6 +1102,7 @@ impl<T: Config> UdpProtocol<T> {
             pending_output: VecDeque::new(),
             encode_scratch: Vec::new(),
             last_acked_input,
+            spare_input_bytes: None,
             max_prediction,
             recv_inputs,
 
@@ -3142,7 +3175,7 @@ impl<T: Config> UdpProtocol<T> {
     /// Used when a hot-join serve is aborted at the Phase-4 timeout: while a
     /// serve is open the host is paused and never sends inputs, but inputs may
     /// have accumulated *before* the pause began. Once the serve aborts the host
-    /// resumes solo and `send_input` would otherwise see a full `pending_output`
+    /// resumes solo and `send_encoded_input` would otherwise see a full `pending_output`
     /// (the abandoned joiner never acked) and emit `Event::Disconnected` on every
     /// subsequent frame. The aborted joiner never needs these pre-snapshot host
     /// inputs (a future join loads a snapshot), so discarding them is safe and

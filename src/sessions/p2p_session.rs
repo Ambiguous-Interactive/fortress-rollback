@@ -196,7 +196,7 @@ fn checksum_history_oldest_frame(frame_to_send: Frame, max_history: usize, inter
 /// On timeout the slot stays in `reserved_slots` (frozen/disconnected) so the
 /// host resumes solo. The abort also clears the joiner endpoint's accumulated
 /// `pending_output` (the abandoned joiner never needs those pre-snapshot host
-/// inputs — a retry loads a snapshot), which both stops a `send_input` overflow
+/// inputs — a retry loads a snapshot), which both stops a `send_encoded_input` overflow
 /// `Disconnected` storm and leaves the endpoint able to re-serve. Because the
 /// slot stays reserved, a still-alive joiner that keeps sending `JoinRequest`s
 /// (which it does automatically while `HotJoining`) — or a brand-new joiner
@@ -401,6 +401,12 @@ where
     /// Contains all local inputs not yet sent into the system, indexed by player handle.
     /// This should have inputs for every local player before calling `advance_frame`.
     local_inputs: Vec<Option<PlayerInput<T::Input>>>,
+    /// One frame of inputs, encoded once and shared by every endpoint that
+    /// sends it (#893): each confirmed frame for the spectators, then the
+    /// current frame's local inputs for the remote peers. Cleared and refilled
+    /// per use, so its capacity is reused. Bounded: one frame of every
+    /// player's input.
+    shared_input_bytes: Vec<u8>,
 
     /// With desync detection, the session will compare checksums for all peers to detect discrepancies / desyncs between peers
     desync_detection: DesyncDetection,
@@ -1004,7 +1010,7 @@ where
     /// blocks progress. `Frame::NULL` until the first close.
     closed_attempt_snapshot_frame: Frame,
     /// Remote endpoints that were NOT yet `Running` at the N-peer apply (S34
-    /// fix round 1, discovered finding F2): `send_input` is a no-op on a
+    /// fix round 1, discovered finding F2): `send_encoded_input` is a no-op on a
     /// non-Running endpoint, so the joiner's own inputs from `F` onward never
     /// reach a survivor whose handshake completes after the apply — that
     /// survivor's session-level sequence check (expecting exactly `F`) then
@@ -1425,6 +1431,7 @@ impl<T: Config> P2PSession<T> {
             #[cfg(test)]
             disconnect_fold_runs: std::sync::atomic::AtomicU64::new(0),
             local_inputs,
+            shared_input_bytes: Vec::new(),
             desync_detection,
             local_checksum_history: BTreeMap::new(),
             checksum_cells,
@@ -1686,7 +1693,7 @@ impl<T: Config> P2PSession<T> {
         // here holds `current_frame`/`last_saved_frame` stable so (a) the cached
         // serve snapshot frame stays in the prediction window and the ack always
         // matches an in-window frame, and (b) the joiner-endpoint `pending_output`
-        // cannot grow (no `send_input` happens), structurally preventing the
+        // cannot grow (no `send_encoded_input` happens), structurally preventing the
         // pending-output overflow disconnect. Strictly gated on a non-empty
         // `joining` map, so a normal (non-hot-join, or idle-host) session is never
         // paused. Resumes automatically once the join completes or times out.
@@ -1875,6 +1882,10 @@ impl<T: Config> P2PSession<T> {
                 .flatten()
                 .any(|input| input.frame == Frame::NULL)
             {
+                // Encode the local inputs once, at the first endpoint ready for
+                // them, and share the bytes with the rest (#893). `None` means
+                // not yet encoded; `Some(None)` means the encode failed.
+                let mut encoded_frame: Option<Option<Frame>> = None;
                 for endpoint in self.player_reg.remotes.values_mut() {
                     // A timed-out serve's retry backoff is a bounded no-serve window:
                     // the abandoned joiner cannot consume simulation inputs, and
@@ -1889,7 +1900,25 @@ impl<T: Config> P2PSession<T> {
                         endpoint.send_all_messages(&mut self.socket);
                         continue;
                     }
-                    endpoint.send_input(self.local_inputs.as_slice(), &self.local_connect_status);
+                    // The endpoint's Running and pending-output checks come
+                    // first, so a peer at its limit is disconnected even when
+                    // the inputs cannot be encoded.
+                    if endpoint.ready_to_send_input() {
+                        let frame = *encoded_frame.get_or_insert_with(|| {
+                            crate::network::protocol::encode_shared_input::<T>(
+                                self.num_players,
+                                self.local_inputs.as_slice(),
+                                &mut self.shared_input_bytes,
+                            )
+                        });
+                        if let Some(frame) = frame {
+                            endpoint.send_encoded_input(
+                                frame,
+                                &self.shared_input_bytes,
+                                &self.local_connect_status,
+                            );
+                        }
+                    }
                     endpoint.send_all_messages(&mut self.socket);
                 }
             }
@@ -4241,7 +4270,7 @@ impl<T: Config> P2PSession<T> {
                     // teardown path, which also clears the endpoint's accumulated
                     // `pending_output`. Without that clear, a host that resumes
                     // serving this slot would see a full `pending_output` on every
-                    // `send_input` and raise an internal disconnect on every frame
+                    // `send_encoded_input` and raise an internal disconnect on every frame
                     // (the same storm the Phase-4 timeout guards against). See
                     // `abort_hot_join_serve`. The N-peer counterpart additionally
                     // fans `JoinAborted` out to survivors that may already have

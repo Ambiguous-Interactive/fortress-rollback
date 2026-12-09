@@ -1185,10 +1185,27 @@ impl<T: Config> P2PSession<T> {
                 }
             }
 
-            // send it to all spectators.
+            // Send it to every running spectator, encoded once, at the first
+            // spectator ready for it (#893). A spectator's Running and
+            // pending-output checks come first, so one at its limit is
+            // disconnected even when the inputs cannot be encoded.
+            let mut encoded_frame: Option<Option<Frame>> = None;
             for endpoint in self.player_reg.spectators.values_mut() {
-                if endpoint.is_running() {
-                    endpoint.send_input(inputs.as_slice(), &self.local_connect_status);
+                if endpoint.ready_to_send_input() {
+                    let frame = *encoded_frame.get_or_insert_with(|| {
+                        crate::network::protocol::encode_shared_input::<T>(
+                            self.num_players,
+                            inputs.as_slice(),
+                            &mut self.shared_input_bytes,
+                        )
+                    });
+                    if let Some(frame) = frame {
+                        endpoint.send_encoded_input(
+                            frame,
+                            &self.shared_input_bytes,
+                            &self.local_connect_status,
+                        );
+                    }
                 }
             }
 

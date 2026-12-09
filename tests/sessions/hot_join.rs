@@ -1842,7 +1842,7 @@ fn hot_join_phase4_serve_timeout_keeps_slot_reserved() -> Result<(), FortressErr
 /// joiner endpoint's `pending_output` (the abandoned joiner never needs those
 /// pre-snapshot host inputs — a retry loads a snapshot). Without that cleanup the
 /// queue accumulates ~1 entry per timeout cycle until it hits
-/// `pending_output_limit`, after which `send_input` emits a suppressed
+/// `pending_output_limit`, after which `send_encoded_input` emits a suppressed
 /// `Event::Disconnected` on EVERY frame forever (the wedge/spam). Exponential
 /// serve-retry backoff intentionally reduces how many cycles fit in a fixed poll
 /// budget; the unit test
