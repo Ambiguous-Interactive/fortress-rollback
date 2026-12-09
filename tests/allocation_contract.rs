@@ -267,12 +267,28 @@ fn assert_allocation_ceiling(
 }
 
 fn warmed_synctest_frame_stats(num_players: usize) -> [(Frame, Stats); 3] {
+    warmed_synctest_frame_stats_at(num_players, 0)
+}
+
+fn warmed_synctest_frame_stats_at(
+    num_players: usize,
+    check_distance: usize,
+) -> [(Frame, Stats); 3] {
     let mut session: SyncTestSession<AllocationConfig> = SessionBuilder::new()
         .with_num_players(num_players)
         .expect("configure allocation-contract player count")
-        .with_check_distance(0)
+        .with_check_distance(check_distance)
         .start_synctest_session()
         .expect("construct allocation-contract sync test");
+    // Only a checking session rolls back; at distance 0 keep the handler that
+    // panics on a load, so an unexpected rollback still fails the contract.
+    let fulfill = |requests| {
+        if check_distance == 0 {
+            fulfill_save_requests(requests);
+        } else {
+            fulfill_synctest_requests(requests);
+        }
+    };
 
     for player in 0..num_players {
         session
@@ -282,7 +298,26 @@ fn warmed_synctest_frame_stats(num_players: usize) -> [(Frame, Stats); 3] {
             )
             .expect("add warm-up input");
     }
-    fulfill_save_requests(session.advance_frame().expect("advance warm-up frame"));
+    fulfill(session.advance_frame().expect("advance warm-up frame"));
+    // A checking session rolls back every frame once it passes the check
+    // distance, and its first checked frames still grow one-time storage.
+    // Warm past them so the measured frames are the steady state.
+    let extra_warm_up = if check_distance == 0 { 0 } else { 6 };
+    for _ in 0..extra_warm_up {
+        for player in 0..num_players {
+            session
+                .add_local_input(
+                    PlayerHandle::new(player),
+                    u32::try_from(player).expect("allocation-contract handle fits u32"),
+                )
+                .expect("add checking warm-up input");
+        }
+        fulfill(
+            session
+                .advance_frame()
+                .expect("advance checking warm-up frame"),
+        );
+    }
 
     std::array::from_fn(|_| {
         let (requests, stats) = measure(|| {
@@ -299,7 +334,15 @@ fn warmed_synctest_frame_stats(num_players: usize) -> [(Frame, Stats); 3] {
         // Captured outside the measured region, as in the all-local P2P row,
         // so a failure names the repetition and the absolute frame (#826).
         let frame = session.current_frame();
-        fulfill_save_requests(requests);
+        if check_distance > 0 {
+            // The load, the replay, and the frame's own save and advance.
+            assert_eq!(
+                requests.len(),
+                2 * check_distance + 2,
+                "requests at frame {frame}"
+            );
+        }
+        fulfill(requests);
         (frame, stats)
     })
 }
@@ -352,6 +395,16 @@ fn warmed_all_local_p2p_frame_stats(num_players: usize) -> [(Frame, Stats); 3] {
         fulfill_save_requests(requests);
         (frame, stats)
     })
+}
+
+/// Like [`fulfill_save_requests`], but a checking `SyncTestSession` requests a
+/// `LoadGameState` every frame by design, so loads are accepted here.
+fn fulfill_synctest_requests(requests: fortress_rollback::RequestVec<AllocationConfig>) {
+    for request in requests {
+        if let FortressRequest::SaveGameState { cell, frame } = request {
+            cell.save(frame, Some(0), Some(0));
+        }
+    }
 }
 
 fn fulfill_save_requests(requests: fortress_rollback::RequestVec<AllocationConfig>) {
@@ -1095,6 +1148,31 @@ fn warmed_hot_paths_obey_allocation_contracts() {
         }
         assert_allocation_ceiling(
             &format!("warmed {players}-player sync-test frame"),
+            first.1,
+            operation_ceiling,
+            byte_ceiling,
+        );
+    }
+
+    // The default check distance (2) rolls back every frame. A warmed frame
+    // returns six requests (the load; the replay's advance, save, and advance;
+    // and the frame's own save and advance), which spill `RequestVec`'s four inline
+    // slots: one 384-byte allocation per frame, the only one at N=2 and N=4.
+    // Removing it would need a larger public `RequestVec` inline capacity
+    // (#901). N=16 adds the 128-byte InputVec spill for each of the three
+    // AdvanceFrame requests: four allocations, 768 bytes.
+    for (players, operation_ceiling, byte_ceiling) in [(2, 1, 384), (4, 1, 384), (16, 4, 768)] {
+        black_box(warmed_synctest_frame_stats_at(players, 2));
+        let repeated = warmed_synctest_frame_stats_at(players, 2);
+        let first = repeated[0];
+        for (repetition, (frame, stats)) in repeated.iter().enumerate().skip(1) {
+            assert_eq!(
+                *stats, first.1,
+                "warmed {players}-player default-distance sync-test frame repetition {repetition} at frame {frame}"
+            );
+        }
+        assert_allocation_ceiling(
+            &format!("warmed {players}-player default-distance sync-test frame"),
             first.1,
             operation_ceiling,
             byte_ceiling,
