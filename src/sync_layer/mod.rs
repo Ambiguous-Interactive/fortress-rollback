@@ -235,6 +235,12 @@ where
     /// (nothing arms it), so their behavior is byte-identical.
     #[cfg(feature = "hot-join")]
     reactivation_floors: Vec<Option<ReactivationFloor<T::Input>>>,
+    /// Test-only fault injection (#918): when `Some(n)`, the next `n` calls to
+    /// `synchronized_inputs` succeed and every later call fails, so a test can
+    /// let a rollback's replay complete and fail a later step of the same
+    /// advance.
+    #[cfg(test)]
+    synchronized_inputs_budget_for_test: Option<usize>,
 }
 
 /// Pre-activation serving floor for a reactivated slot (N-peer hot-join).
@@ -375,6 +381,8 @@ impl<T: Config> SyncLayer<T> {
                     input_queues: ProofVec::new(),
                     #[cfg(feature = "hot-join")]
                     reactivation_floors: Vec::new(),
+                    #[cfg(test)]
+                    synchronized_inputs_budget_for_test: None,
                 }
             },
         }
@@ -420,6 +428,8 @@ impl<T: Config> SyncLayer<T> {
             // at session construction (mirrors `input_queues` above).
             #[cfg(feature = "hot-join")]
             reactivation_floors: (0..num_players).map(|_| None).collect(),
+            #[cfg(test)]
+            synchronized_inputs_budget_for_test: None,
         })
     }
 
@@ -880,6 +890,13 @@ impl<T: Config> SyncLayer<T> {
     #[cfg(test)]
     pub(crate) fn truncate_input_queues_for_test(&mut self, len: usize) {
         self.input_queues.truncate(len);
+    }
+
+    /// Lets the next `calls` calls to `synchronized_inputs` succeed and fails
+    /// every later one (#918 fault injection).
+    #[cfg(test)]
+    pub(crate) fn fail_synchronized_inputs_after_for_test(&mut self, calls: usize) {
+        self.synchronized_inputs_budget_for_test = Some(calls);
     }
 
     /// Test-only view of the input queues, for whole-state comparisons.

@@ -296,6 +296,7 @@ fa796e5f1d70a3b5	NetworkProtocol	"\"Rejecting N-peer hot-join snapshot at frame 
 faba8964da72f152	InputQueue	"\"prevalidated freeze cut {} was no longer retained\""
 faf6c227bd38d618	NetworkProtocol	"\"Received input for frame {} but last received was frame {} - gap too large to decode (likely packet loss)\""
 fb3639143a04cd2a	InternalError	"\"N-peer slot {} has no connection status entry at survivor reopen\""
+fb425360a87e89a8	StateManagement	"\"a frame drive failed after completing a rollback ({}); the rollback's requests \\\n                 cannot reach the application, so the session fails closed\""
 fb45314a8f9ec43c	NetworkProtocol	"\"Rejecting N-peer hot-join snapshot at frame {}: malformed certified-dropped handle list ({:?} for {} players)\""
 fccd8e0cf62b5aa5	InternalError	"\"Failed to serialize a hot-join bridge input: {}. This likely indicates a bug in your Config::Input serialization.\""
 fd6d60de115d7ae7	InputQueue	"\"Invalid head index {} in add_input_by_frame\""

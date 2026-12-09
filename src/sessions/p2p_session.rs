@@ -468,7 +468,8 @@ where
     /// See [`DisconnectBehavior`] for options.
     disconnect_behavior: DisconnectBehavior,
     /// Permanent public-confirmation ceiling latched when this session fails
-    /// closed on a player disconnect. `Halt` sacrifices availability; removing
+    /// closed: on a player disconnect, or when a frame drive fails after it
+    /// completed a rollback (#918). `Halt` sacrifices availability; removing
     /// dropped slots from the ordinary confirmation fold must not turn their
     /// speculative default-input tail into newly confirmed history.
     halt_confirmed_ceiling: Option<Frame>,
@@ -1723,6 +1724,16 @@ impl<T: Config> P2PSession<T> {
                 {
                     return Err(InvalidRequestKind::MissingLocalInput.into());
                 }
+                // The input step below records each local input in its status
+                // row. Check the row exists now, before the rollback, so this
+                // error leaves the session as it found it (#918).
+                if self.local_connect_status.get(handle.as_usize()).is_none() {
+                    return Err(FortressError::InternalErrorStructured {
+                        kind: InternalErrorKind::ConnectionStatusIndexOutOfBounds {
+                            player_handle: handle,
+                        },
+                    });
+                }
             }
         }
 
@@ -1803,7 +1814,15 @@ impl<T: Config> P2PSession<T> {
             // request gamestate save of current frame
             let last_saved = self.sync_layer.last_saved_frame();
             if self.save_mode == SaveMode::Sparse {
-                self.check_last_saved_state(last_saved, confirmed_frame, &mut requests)?;
+                if let Err(error) =
+                    self.check_last_saved_state(last_saved, confirmed_frame, &mut requests)
+                {
+                    return Err(self.fail_closed_if_rollback_dropped(
+                        &requests,
+                        confirmed_frame,
+                        error,
+                    ));
+                }
                 // The current frame's state changes only when this call
                 // re-simulated. Otherwise a cell that already holds this frame
                 // is current, so stalled and non-advancing calls do not re-save.
@@ -1859,30 +1878,43 @@ impl<T: Config> P2PSession<T> {
         // and services the remote rows that are already present.
         if advancing {
             // register local inputs in the system and send them (zero-allocation via iterator)
+            let mut local_input_error = None;
             for handle in self.player_reg.local_player_handles_iter() {
-                // we have checked that these all exist above, but return error for safety
-                let player_input = self
+                // The check above proved these exist; an error here still fails
+                // closed if this advance already completed a rollback (#918).
+                let Some(player_input) = self
                     .local_inputs
                     .get_mut(handle.as_usize())
                     .and_then(Option::as_mut)
-                    .ok_or_else(|| FortressError::MissingInput {
+                else {
+                    local_input_error = Some(FortressError::MissingInput {
                         player_handle: handle,
                         frame: self.sync_layer.current_frame(),
-                    })?;
+                    });
+                    break;
+                };
                 // send the input into the sync layer
                 let actual_frame = self.sync_layer.add_local_input(handle, *player_input);
                 player_input.frame = actual_frame;
                 // if the input has not been dropped
                 if actual_frame != Frame::NULL {
-                    self.local_connect_status
-                        .get_mut(handle.as_usize())
-                        .ok_or(FortressError::InternalErrorStructured {
+                    let Some(status) = self.local_connect_status.get_mut(handle.as_usize()) else {
+                        local_input_error = Some(FortressError::InternalErrorStructured {
                             kind: InternalErrorKind::ConnectionStatusIndexOutOfBounds {
                                 player_handle: handle,
                             },
-                        })?
-                        .last_frame = actual_frame;
+                        });
+                        break;
+                    };
+                    status.last_frame = actual_frame;
                 }
+            }
+            if let Some(error) = local_input_error {
+                return Err(self.fail_closed_if_rollback_dropped(
+                    &requests,
+                    confirmed_frame,
+                    error,
+                ));
             }
 
             // if the local inputs have not been dropped by the sync layer, send to all remote clients
@@ -1980,11 +2012,16 @@ impl<T: Config> P2PSession<T> {
                         "Failed to get synchronized inputs for frame {}",
                         self.sync_layer.current_frame()
                     );
-                    return Err(FortressError::InternalErrorStructured {
+                    let error = FortressError::InternalErrorStructured {
                         kind: InternalErrorKind::SynchronizedInputsFailed {
                             frame: self.sync_layer.current_frame(),
                         },
-                    });
+                    };
+                    return Err(self.fail_closed_if_rollback_dropped(
+                        &requests,
+                        confirmed_frame,
+                        error,
+                    ));
                 },
             };
             // advance the frame count
@@ -2024,6 +2061,39 @@ impl<T: Config> P2PSession<T> {
         }
 
         Ok(requests)
+    }
+
+    /// Fails the session closed when an advance returns `Err` after it already
+    /// completed a rollback (#918), and returns `error` either way.
+    ///
+    /// The `Err` drops the rollback's `LoadGameState`, `AdvanceFrame`, and
+    /// `SaveGameState` requests, but the sync layer already treats the replay
+    /// as done: predictions are reset and `disconnect_frame` is cleared. The
+    /// application never loads the corrected state, so a retry would continue
+    /// from a state the application never reached. Halting is the explicit
+    /// fail-closed outcome; rebuilding the session is the recovery boundary.
+    /// An `Err` with no completed rollback is returned unchanged, as before
+    /// #918, and the next advance retries.
+    fn fail_closed_if_rollback_dropped(
+        &mut self,
+        requests: &RequestVec<T>,
+        confirmed_frame: Frame,
+        error: FortressError,
+    ) -> FortressError {
+        let rolled_back = requests
+            .iter()
+            .any(|request| matches!(request, FortressRequest::LoadGameState { .. }));
+        if rolled_back {
+            report_violation!(
+                ViolationSeverity::Error,
+                ViolationKind::StateManagement,
+                "a frame drive failed after completing a rollback ({}); the rollback's requests \
+                 cannot reach the application, so the session fails closed",
+                error
+            );
+            self.enter_fail_closed_disconnect_state_at(confirmed_frame);
+        }
+        error
     }
 
     /// Whether live coordinated-drop orchestration may change input or status
@@ -3083,7 +3153,8 @@ impl<T: Config> P2PSession<T> {
     /// capped at the pre-transition bound; rebuilding the session is the
     /// recovery boundary. Fail-closed transitions include an explicit
     /// [`DisconnectBehavior::Halt`] drop, an error while applying disconnect
-    /// knowledge, and a hot-join disconnect fold below the snapshot baseline.
+    /// knowledge, a hot-join disconnect fold below the snapshot baseline, and
+    /// an error after an advance already completed a rollback.
     #[must_use]
     pub fn confirmed_frame(&self) -> Frame {
         // This public accessor can itself emit a violation (the all-disconnected
