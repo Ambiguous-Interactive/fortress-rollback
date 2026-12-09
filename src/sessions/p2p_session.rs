@@ -270,6 +270,9 @@ const SOMETIMES_LOWER_FLOOR_CONSUMED: u8 = 1 << 1;
 const SOMETIMES_CONNECT_STATUS_NUDGE_SENT: u8 = 1 << 2;
 const SOMETIMES_SPARSE_EARLIER_CHECKPOINT_SELECTED: u8 = 1 << 3;
 const SOMETIMES_INPUT_RING_WITHIN_ONE_SLOT: u8 = 1 << 4;
+// Not in the v1 vector: reported by
+// `diagnostic_input_ring_physical_capacity_seen` (#894).
+const SOMETIMES_INPUT_RING_PHYSICAL_CAPACITY: u8 = 1 << 5;
 
 const fn completed_rollback_at_prediction_limit(depth: usize, max_prediction: usize) -> bool {
     max_prediction != 0 && depth == max_prediction

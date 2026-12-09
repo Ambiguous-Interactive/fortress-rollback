@@ -13655,6 +13655,7 @@ fn p2p_session_modules_keep_mapped_entry_points_test_visible() {
     let _ = P2PSession::<TestConfig>::diagnostic_announced_backfill_chunks_installed;
     let _ = P2PSession::<TestConfig>::diagnostic_backfill_chunks_installed;
     let _ = P2PSession::<TestConfig>::diagnostic_sometimes_state_vector;
+    let _ = P2PSession::<TestConfig>::diagnostic_input_ring_physical_capacity_seen;
     let _ = P2PSession::<TestConfig>::diagnostic_coordinated_drop_membership_epoch;
     let _ = P2PSession::<TestConfig>::diagnostic_terminal_replay_prepare_bytes;
     let _ = P2PSession::<TestConfig>::diagnostic_coordinated_drop_active_sequence;

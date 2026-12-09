@@ -2002,6 +2002,18 @@ fn test_freeze_prediction_returns_last_confirmed_with_disconnected_status() {
 // ----------------------------------------------------------------------
 
 /// Adds sequential confirmed inputs `0..=last` with payload `inp == frame`.
+fn fill_sequential_from(queue: &mut InputQueue<TestConfig>, first: i32, last: i32) {
+    for f in first..=last {
+        let input = TestInput {
+            inp: u8::try_from(f).expect("frame fits in u8 for test"),
+        };
+        assert_eq!(
+            queue.add_input(PlayerInput::new(Frame::new(f), input)),
+            Frame::new(f)
+        );
+    }
+}
+
 fn fill_sequential(queue: &mut InputQueue<TestConfig>, last: i32) {
     for f in 0..=last {
         let added = queue.add_input(PlayerInput::new(
@@ -2050,6 +2062,49 @@ fn within_one_slot_observation_latches_at_exact_retained_length() {
         queue.within_one_slot_of_capacity_seen(),
         "the observation must remain monotonic after occupancy falls"
     );
+}
+
+#[test]
+fn physical_capacity_observation_latches_one_slot_below_the_ring() {
+    // A P2P ring holds twice the configured length (#894): the configured bit
+    // latches at 3 retained, the physical bit only at 7 of 8 slots.
+    let mut queue =
+        InputQueue::<TestConfig>::try_with_ring_capacity(0, 4, 8).expect("valid test queue");
+
+    fill_sequential(&mut queue, 2);
+    assert!(queue.within_one_slot_of_capacity_seen());
+    assert!(!queue.within_one_slot_of_physical_capacity_seen());
+
+    fill_sequential_from(&mut queue, 3, 5);
+    assert!(
+        !queue.within_one_slot_of_physical_capacity_seen(),
+        "six retained is the adjacent negative for an eight-slot ring"
+    );
+
+    assert_eq!(
+        queue.add_input(PlayerInput::new(Frame::new(6), TestInput { inp: 6 })),
+        Frame::new(6)
+    );
+    assert!(queue.within_one_slot_of_physical_capacity_seen());
+
+    queue.discard_confirmed_frames(Frame::new(6));
+    assert!(
+        queue.within_one_slot_of_physical_capacity_seen(),
+        "the observation must remain monotonic after occupancy falls"
+    );
+}
+
+#[test]
+fn configured_length_ring_latches_both_observations_together() {
+    let mut queue = InputQueue::<TestConfig>::with_queue_length(0, 4).expect("valid test queue");
+    fill_sequential(&mut queue, 1);
+    assert!(!queue.within_one_slot_of_physical_capacity_seen());
+    assert_eq!(
+        queue.add_input(PlayerInput::new(Frame::new(2), TestInput { inp: 2 })),
+        Frame::new(2)
+    );
+    assert!(queue.within_one_slot_of_capacity_seen());
+    assert!(queue.within_one_slot_of_physical_capacity_seen());
 }
 
 #[test]

@@ -756,14 +756,17 @@ fn input_delay_recommendation_event_display() {
 /// closed, and both peers must carry on once A resumes.
 #[test]
 fn asymmetric_legal_input_delays_survive_a_stalled_peer() -> Result<(), FortressError> {
-    for (max_prediction, a_delay, b_delay) in [
-        (8, 0, 23),
-        (8, 13, 23),
-        (8, 23, 23),
-        (8, 23, 0),
-        (0, 31, 31),
+    // The last field: whether A's ring reaches one slot below its physical
+    // capacity (twice the queue length). Only the tightest legal span does;
+    // it is the targeted witness for the physical-capacity sometimes-state.
+    for (max_prediction, a_delay, b_delay, reaches_physical_boundary) in [
+        (8, 0, 23, false),
+        (8, 13, 23, false),
+        (8, 23, 23, false),
+        (8, 23, 0, false),
+        (0, 31, 31, true),
     ] {
-        stalled_peer_case(max_prediction, a_delay, b_delay)?;
+        stalled_peer_case(max_prediction, a_delay, b_delay, reaches_physical_boundary)?;
     }
     Ok(())
 }
@@ -772,6 +775,7 @@ fn stalled_peer_case(
     max_prediction: usize,
     a_delay: usize,
     b_delay: usize,
+    reaches_physical_boundary: bool,
 ) -> Result<(), FortressError> {
     let case = format!("max_prediction {max_prediction}, A delay {a_delay}, B delay {b_delay}");
     let clock = TestClock::new();
@@ -857,6 +861,15 @@ fn stalled_peer_case(
         "{case}: A must not fail closed on B's legal delay"
     );
     assert_no_failure_events(&events_a, &format!("{case}: stalled A"));
+    assert!(
+        sess_a.diagnostic_sometimes_state_vector()[4],
+        "{case}: A's ring must pass the configured boundary"
+    );
+    assert_eq!(
+        sess_a.diagnostic_input_ring_physical_capacity_seen(),
+        reaches_physical_boundary,
+        "{case}: A's ring must reach one slot below its physical capacity only at the tightest span"
+    );
 
     // Resume A: both peers must keep advancing without a failure.
     let mut events_b: Vec<FortressEvent<StubConfig>> = Vec::new();

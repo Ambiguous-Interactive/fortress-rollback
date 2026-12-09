@@ -794,12 +794,21 @@ impl<T: Config> SyncLayer<T> {
             .map(InputQueue::retained_input_range)
     }
 
-    /// Returns whether any player queue has ever retained exactly one slot less
-    /// than its fixed capacity.
+    /// Returns whether any player queue has ever retained one slot less than
+    /// its configured queue length.
     pub(crate) fn input_ring_within_one_slot_of_capacity_seen(&self) -> bool {
         self.input_queues
             .iter()
             .any(InputQueue::within_one_slot_of_capacity_seen)
+    }
+
+    /// Returns whether any player queue has ever retained one slot less than
+    /// its physical ring capacity, which is twice the configured length for
+    /// P2P sessions (#894).
+    pub(crate) fn input_ring_within_one_slot_of_physical_capacity_seen(&self) -> bool {
+        self.input_queues
+            .iter()
+            .any(InputQueue::within_one_slot_of_physical_capacity_seen)
     }
 
     /// Validates retained overlaps and installs only a sequential missing

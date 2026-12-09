@@ -214,6 +214,13 @@ where
     /// Observation only; it never participates in queue behavior.
     within_one_slot_of_capacity_seen: bool,
 
+    /// Monotonic observation bit: retained ring occupancy has reached
+    /// `queue_length - 1`, one slot below the ring's physical capacity. P2P
+    /// rings hold twice the configured length (#894), so this boundary is
+    /// separate from `within_one_slot_of_capacity_seen`. Observation only; it
+    /// never participates in queue behavior.
+    within_one_slot_of_physical_capacity_seen: bool,
+
     /// Our cyclic input queue
     inputs: ProofVec<PlayerInput<T::Input>>,
     /// A pre-allocated prediction we are going to use to return predictions from.
@@ -342,6 +349,7 @@ impl<T: Config> InputQueue<T> {
             queue_length,
             configured_length,
             within_one_slot_of_capacity_seen: false,
+            within_one_slot_of_physical_capacity_seen: false,
             last_confirmed_input: None,
             reclaimed_floor_input: None,
             frozen: false,
@@ -357,6 +365,12 @@ impl<T: Config> InputQueue<T> {
     /// the configured queue length.
     pub(crate) fn within_one_slot_of_capacity_seen(&self) -> bool {
         self.within_one_slot_of_capacity_seen
+    }
+
+    /// Returns whether retained ring occupancy has ever reached one slot below
+    /// the ring's physical capacity (`queue_length`).
+    pub(crate) fn within_one_slot_of_physical_capacity_seen(&self) -> bool {
+        self.within_one_slot_of_physical_capacity_seen
     }
 
     /// Returns the maximum allowed frame delay for this queue: the configured
