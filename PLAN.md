@@ -17,8 +17,10 @@ Production queue, approved by the operator on 2026-12-08: correctness and speed 
 impact, ranked by the `bug-hunt` rubric, mirrored in #903. One PR each. Suspected items go red-first;
 perf items land with their benchmark.
 
-- [ ] #896 P2 speed: one confirmed-frame fold per live advance. Exit: `h16p_mesh` fold and advance
-  rows improve; a differential test shows identical results.
+- [ ] #896 P3 speed (re-ranked from P2 on 2026-12-09: no measurable gain from a prototype on a
+  loaded runner): one confirmed-frame fold per live advance. Exit: a quiet-runner or
+  instruction-count benchmark shows at least a 5% `advance_frame warmed_mesh` gain, and a
+  differential test shows identical results.
 - [ ] #901 P3 bundle, including #871 crate size, which needs an operator decision. Exit: each line
   is fixed or closed with a reason.
 

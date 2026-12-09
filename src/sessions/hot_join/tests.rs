@@ -1018,6 +1018,92 @@ fn apply_npeer_snapshot_bridge_count_mismatch_leaves_joiner_unmutated() {
     assert_eq!(joiner.last_saved_frame(), Frame::NULL);
 }
 
+/// #935: the seed positions each queue so the joiner's first real input lands
+/// at the activation frame. A rejected seed must fail the apply (the caller
+/// fails closed) instead of going live with an unpositioned queue whose later
+/// inputs are dropped silently.
+#[test]
+fn apply_npeer_snapshot_fails_when_a_seed_input_is_rejected() {
+    let snapshot_frame = Frame::new(4);
+    let host = layer_with_saved_state(2, snapshot_frame, VecState::sample(), None);
+    let snapshot = capture_npeer_snapshot_with_max_wire_bytes(
+        &host,
+        snapshot_frame,
+        2,
+        4096,
+        sample_bridge_wire(&[7, 9]),
+        sample_statuses(snapshot_frame),
+    )
+    .unwrap()
+    .unwrap();
+    let bridge_inputs = decode_bridge_inputs::<TestConfig>(&snapshot.bridge_inputs, 2).unwrap();
+
+    let mut joiner = SyncLayer::<TestConfig>::new(2, 8);
+    // Drop the joining slot's queue, so its seed at S is rejected.
+    joiner.truncate_input_queues_for_test(1);
+    let result = apply_npeer_snapshot(
+        &mut joiner,
+        &snapshot,
+        &bridge_inputs,
+        2,
+        PlayerHandle::new(1),
+    );
+
+    assert!(
+        matches!(
+            result,
+            Err(FortressError::InternalErrorStructured {
+                kind: InternalErrorKind::Custom(_)
+            })
+        ),
+        "a rejected seed must fail the apply: {:?}",
+        result.as_ref().err()
+    );
+}
+
+/// #935: an input delay raised on the joining slot before the apply stores the
+/// seed above `S`, so the joiner's first real input could not land at `F`.
+/// The apply must fail instead of returning a mispositioned queue.
+#[test]
+fn apply_npeer_snapshot_fails_when_a_seed_lands_above_the_snapshot_frame() {
+    let snapshot_frame = Frame::new(4);
+    let host = layer_with_saved_state(2, snapshot_frame, VecState::sample(), None);
+    let snapshot = capture_npeer_snapshot_with_max_wire_bytes(
+        &host,
+        snapshot_frame,
+        2,
+        4096,
+        sample_bridge_wire(&[7, 9]),
+        sample_statuses(snapshot_frame),
+    )
+    .unwrap()
+    .unwrap();
+    let bridge_inputs = decode_bridge_inputs::<TestConfig>(&snapshot.bridge_inputs, 2).unwrap();
+
+    let mut joiner = SyncLayer::<TestConfig>::new(2, 8);
+    joiner
+        .set_frame_delay(PlayerHandle::new(1), 1)
+        .expect("raise the joining slot's delay before the apply");
+    let result = apply_npeer_snapshot(
+        &mut joiner,
+        &snapshot,
+        &bridge_inputs,
+        2,
+        PlayerHandle::new(1),
+    );
+
+    assert!(
+        matches!(
+            result,
+            Err(FortressError::InternalErrorStructured {
+                kind: InternalErrorKind::Custom(_)
+            })
+        ),
+        "a seed stored above S must fail the apply: {:?}",
+        result.as_ref().err()
+    );
+}
+
 /// S34 fix round 1, MAJOR-1 (unit half): a SECOND dead slot (carried
 /// `{disconnected, f0' < S}`) must be presented `Disconnected` on the
 /// bridge AND left frozen at its carried value — every survivor's
