@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796796495042,
+  "lastUpdate": 1796798074466,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "188dacf93e9cbebffc7101b2963c1c0e476352e8",
-          "message": "refactor(sessions): extract coordinated drop into a child module (#593) (#831)\n\n## Description\n\nAdvances #593 with a bounded, behavior-preserving modularization slice.\n\nThe contiguous coordinated-drop inherent-method block in\n`src/sessions/p2p_session.rs` (from `coordinated_drop_now` through\n`poll_coordinated_drop`, 4,969 lines) now lives in the child module\n`src/sessions/p2p_session/coordinated_drop.rs`. The parent keeps the\nsame\n`P2PSession` struct, fields, constructors, drive path, and public\nmethods; the\nnew module is an inherent `impl<T: Config> P2PSession<T>` block with\n`use super::*;`.\n\nOnly two kinds of edit were needed inside the moved text:\n\n- private methods became `pub(super)` so the parent module and its test\nmodule\n  can still call them (this does not change the public API);\n- rustfmt wrapped the same signatures that were already over the line\nwidth.\n\nA normalization check compared the original 4,969-line block with the\nmoved\nblock after removing the `pub(super)` prefixes and found the text\nidentical\nbefore formatting. File sizes:\n\n| File | Before | After |\n| --- | ---: | ---: |\n| `src/sessions/p2p_session.rs` | 52,181 lines | 47,237 lines |\n| `src/sessions/p2p_session/coordinated_drop.rs` | 0 | 5,033 lines |\n\nThe verification manifest now maps the moved symbols to the child\nmodule, the\ngenerated alignment table/wiki mirror were regenerated, and a\ncompile-time\nregression test asserts the mapped entry points remain callable from the\nparent\ntest module. The remaining modularization/comments/test-relocation scope\nis\ntracked in #830 as ordered follow-up slices.\n\nNo production logic, comments, wire format, allocation behavior, or\npublic API\nchanged.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main`\n  → `No mapped verification impact (base origin/main).`)\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production logic\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (existing coordinated-drop suite is the characterization oracle;\nno new behavior)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (module docs added;\nno user-facing behavior change)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(none)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Characterization evidence:**\n\n- Original block: 4,969 lines.\n- Normalized moved block (remove `pub(super) ` prefixes) before\nformatting:\n  **identical**, 4,969 lines.\n- `python3 scripts/api/public_api_census.py --check` → `public API\nsnapshot\n  matches (2940 symbols)` (same count as before the move).\n- Targeted coordinated-drop tests → 28/28 pass.\n- New compile-time module-boundary test\n`coordinated_drop_module_keeps_mapped_entry_points_test_visible` → pass.\n- Fast tier `cargo tf` → 3,040 passed / 515 skipped (baseline plus the\none new\n  module-boundary test; no existing test changed).\n- `python3 scripts/verification/model-impact.py affected --base\norigin/main` →\n  all five mapped components report `verification update: present`.\n\n**Validation on the final head:**\n\n- `cargo fmt --all -- --check` → clean.\n- `cargo c` → clean.\n- `cargo tfull` → 3,854 passed / 78 skipped (74.6 s).\n- `cargo test --doc` → 160 passed, 52 ignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` → pass.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` → all checks\npassed.\n- `python3 scripts/verification/model-impact.py check` → OK (11\ncomponents, 43 symbols, 96 artifacts).\n\n## Goal\n\nMake `src/sessions/p2p_session.rs` smaller on a real responsibility\nboundary\nwithout changing behavior, as the first bounded slice of #593.\n\n## Evidence\n\n- Text-equivalence and public API census above.\n- File-size table above.\n- Full validation results above.\n\n## Risks\n\n- A method-visibility change could alter name resolution only inside the\ncrate;\n  the public API census and full test suite are the controls.\n- The module split does not shrink the crate payload (inline tests\nremain in\n  `p2p_session.rs`); that is explicitly deferred to #830.\n- No production behavior or wire change.\n\n## Rollback\n\nRevert the single move commit. The original file is restored; no state,\nwire,\nor public API migration is involved.\n\n## Related Issues\n\nRelates to #593. Follow-up modularization slices: #830.\n\n---\n\nSession: `ses_db85f0b8affeRG6sX4dDUMhVMj`",
-          "timestamp": "2026-12-05T21:27:41Z",
-          "tree_id": "9d2e2ce04ef9a4131ee11f7611e3429496579f83",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/188dacf93e9cbebffc7101b2963c1c0e476352e8"
-        },
-        "date": 1796506812730,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60811,
-            "range": "± 628",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 31677,
-            "range": "± 1137",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1666,
-            "range": "± 114",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1556,
-            "range": "± 115",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3010,
-            "range": "± 185",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2771,
             "range": "± 210",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "f08b037702a3b6aa13b273ed0a2e4b3492ef6c09",
+          "message": "fix(hot-join): fail the N-peer apply when a seed input is not stored at S (#935) (#936)\n\n## Description\n\n`apply_npeer_snapshot` (`src/sessions/hot_join.rs`) seeds each input\nqueue at the snapshot frame `S`. The seed positions the queue so the\njoiner's first real input lands at exactly the activation frame `F`. It\ndiscarded the `bool` from `add_remote_input`, so a seed that was not\nstored at `S` still let the apply return `Ok`. The joiner then went live\nwith a mispositioned queue, and its later inputs were dropped or out of\nsequence.\n\n**Fix.** Check the result. On failure, report an Error violation and\nreturn `Err(InternalErrorStructured { kind: Custom(..) })`. The caller\n(`P2PSession`'s N-peer apply) already fails closed on `Err`: it stays\n`HotJoining` until it is torn down, matching the existing\n`refreeze_player_with_value(...)?` in the same loop. `Custom` reuses an\nexisting variant. `InternalErrorKind` is not `#[non_exhaustive]`, so a\nnew variant would be a breaking API change.\n\nWhen a seed is not stored at `S`:\n- **A missing queue:** an internal invariant break.\n- **An input delay raised on the joining slot before the apply:**\nreachable through the public `set_input_delay`, which the docs already\nwarn against. The seed then lands at `S + delay`. The `set_input_delay`\nrustdoc and the `# Errors` section of `apply_npeer_snapshot` now\ndescribe this outcome.\n\nAlso re-labels PLAN.md's #896 line from P2 to P3, matching the issue (no\nmeasurable gain from a prototype on a loaded runner; the reopen bar is\non #896).\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n\n## Verification Impact\n\n- [x] `none`: `model-impact.py affected --base origin/main` reports no\nmapped impact.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] Zero-panic policy: no `unwrap`, `expect`, or panics in production\ncode\n- [x] I have added tests that prove the change is effective\n- [x] fmt, clippy `-D warnings`, the test tier, and the preflight pass\n(see Testing)\n\n### If Applicable\n\n- [x] CHANGELOG updated (Unreleased → Fixed)\n- [x] Rustdoc updated (`apply_npeer_snapshot` errors, `set_input_delay`)\n\n## Testing\n\n**Red-first.** Both tests fail with the fix removed (the apply returns\n`Ok`) and pass with it:\n- `apply_npeer_snapshot_fails_when_a_seed_input_is_rejected`: the\njoining slot's queue is dropped with\n`truncate_input_queues_for_test(1)`.\n-\n`apply_npeer_snapshot_fails_when_a_seed_lands_above_the_snapshot_frame`:\n`set_frame_delay(joining slot, 1)` before the apply, so the seed is\nstored at `S + 1`.\n\nThe existing `apply_npeer_snapshot_*` tests pass unchanged. All 126\nhot-join unit tests pass.\n\n**Tier** (on `main` 3021cee8, 8-core devcontainer):\n- `cargo fmt --check` passes.\n- `cargo clippy --all-targets --all-features -- -D warnings` and `cargo\nclippy --all-targets -- -D warnings` are clean.\n- `cargo nextest run --workspace --features tokio,json --profile ci`:\n3905 passed.\n- `cargo nextest run --features hot-join --lib`: 2427 passed.\n- `cargo test --doc --features tokio,json,hot-join` passes, and\n`RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps --all-features` builds\nclean.\n- `violation_sites.py --check` passes; the new site is in the baseline.\n- `check-changelog-release-ready.py` passes (longest entry 275\ncharacters).\n- `agent-preflight.py --full --auto-fix` passes.\n\nAfter the review fixes I reran the two seed tests, the 126 hot-join\ntests, fmt, all-features clippy, rustdoc, the violation baseline, and\nthe preflight, and they all pass.\n\n**Fresh-context review** (one round, before opening). No Critical or\nMajor findings. It confirmed:\n- a valid apply always stores the seed at `S`, because `reset_to_frame`\nleaves every queue empty and the joiner is built with delay 0;\n- no other seeding site ignores the result;\n- `Custom` is the right choice.\n\nIts Minor findings are fixed here: the delay path (second test and\ndocs), the violation wording (\"not stored at\", not \"rejected\"), the `#\nErrors` doc, and the CHANGELOG's \"silently\".\n\n## Related Issues\n\nFixes #935. Part of #901 (the bundle's hot-join seed line). Relates to\n#903.\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-09T06:20:20Z",
+          "tree_id": "44ccf411ae5cf80028e2ec024b66ce435f203e97",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/f08b037702a3b6aa13b273ed0a2e4b3492ef6c09"
+        },
+        "date": 1796798073058,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 60832,
+            "range": "± 514",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 31476,
+            "range": "± 376",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1862,
+            "range": "± 112",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1560,
+            "range": "± 91",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2890,
+            "range": "± 183",
             "unit": "ns/iter"
           }
         ]
