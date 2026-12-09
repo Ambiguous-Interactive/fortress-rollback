@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796798922806,
+  "lastUpdate": 1796800650231,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "95ee5c09b8b28cc41b5a4bb667085a67e8923d68",
-          "message": "test(verification): retire the tautological Z3 tests (#609) (#833)\n\n## Description\n\nRetires the tautology half of #609.\n\nThe manifest already classified 28 `fn z3_*` tests as `tautology` (the\n#575\nclassification): they negate a premise or definition in the same test,\nassert a\nconstant/identical expression, or only print a summary. Keeping them\nmade the\nZ3 suite look larger than its actual proof surface. This change deletes\nall 28,\nleaves the 29 `model_only` and 9 `witness_only` rows in place, and\nupdates the\nmanifest, component Z3 maps, generated alignment table, wiki mirror, and\ncurrent\npublic count.\n\nDeleted set verification against `HEAD`:\n\n```text\ndeleted count: 28\ndeleted set equals base tautology list: True\nmissing from deletion: []\nextra deleted: []\n```\n\nRemaining inventory: 38 `fn z3_*`, each classified exactly once; none\nignored.\nThe 29 model-only rows still need the controls tracked by #609, so that\nissue\nstays open.\n\nNo production code, wire format, allocation behavior, or public API\nchanged.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main`\n  → `No mapped verification impact (base origin/main).`)\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (test/verification only)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (retirement is the issue-requested disposition; the remaining Z3\nsuite is the non-vacuity witness)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (current Z3 counts\nand module note)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(test/verification-only)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Retirement evidence:**\n\n- 28 deleted tests = exactly the 28 names in the base\n  `[z3_proof_strength].tautology` list; no missing/extra names.\n- Remaining `fn z3_*` count: 38; all are classified exactly once in\n  `model_only` or `witness_only`.\n- `input-queue-freeze` no longer maps a deleted Z3 proof;\n`checksum-basis` keeps\n  the non-tautological different-basis proof.\n- `docs/specs/spec-divergences.md` and `wiki/Spec-Divergences.md`\nregenerated.\n- Current public count corrected from 65 to 38 Z3 SMT proofs.\n\n**Validation on the final head:**\n\n- `cargo fmt --all -- --check` → clean.\n- `cargo tf` → 3,040 passed / 515 skipped.\n- `cargo tfull` → 3,854 passed / 78 skipped (74.7 s).\n- `cargo test --doc` → 160 passed, 52 ignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` → pass.\n- Z3 verification:\n`RUSTFLAGS=\"-L native=/usr/local/lib/python3.13/dist-packages/z3/lib\"\ncargo test --features z3-verification --test verification z3`\n  → **38 passed, 0 failed, 0 ignored**.\n- `python3 scripts/verification/model-impact.py check` → OK (11\ncomponents,\n  43 symbols, 97 artifacts).\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` → all checks\npassed.\n- `python3 scripts/api/public_api_census.py --check` → 2,940 symbols,\nunchanged.\n\n## Goal\n\nRemove the 28 Z3 tests that were already classified as tautologies so\nthe\nremaining verification inventory is honest, while keeping the model-only\nrows\nand their outstanding control work tracked in #609.\n\n## Evidence\n\n- The exact deleted-set comparison above.\n- The 38/38 remaining Z3 tests passing.\n- The regenerated manifest/alignment/wiki artifacts and updated public\ncount.\n\n## Risks\n\n- Deleting a test that was not truly tautological would reduce coverage.\nThe\nretirement is driven by the reviewed #575 classification, the issue\nlists each\nname, and the deleted set is compared exactly against the base manifest.\n- #609 remains open; this PR does not claim the model-only controls are\ndone.\n- No production behavior or wire change.\n\n## Rollback\n\nRevert the single commit; the 28 tests and their two component Z3\nmappings are\nrestored, and the docs counts return to 65.\n\n## Related Issues\n\nRelates to #609. The model-only control work remains in #609.\n\n---\n\nSession: `ses_db85f0b8affeRG6sX4dDUMhVMj`",
-          "timestamp": "2026-12-05T22:14:28Z",
-          "tree_id": "10fd8cb228828d96925300c94f043c793e1cec06",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/95ee5c09b8b28cc41b5a4bb667085a67e8923d68"
-        },
-        "date": 1796509555571,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 26796,
-            "range": "± 1983",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 16386,
-            "range": "± 247",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 495,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 612,
-            "range": "± 13",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5563,
-            "range": "± 419",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5336,
             "range": "± 142",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "1519705900cb38b05272715c19e268b395c5577d",
+          "message": "fix(network): anchor checksum retention at the sent-input horizon (#939) (#940)\n\n## Description\n\n`UdpProtocol::on_checksum_report` keeps a bounded map of peer checksum\nreports until desync detection can compare them. When the map was full:\n- it ran `retain(frame >= body.frame - span)`, keyed off the\npeer-controlled report frame;\n- the count cap then popped the **lowest** frames.\n\nSo one report at `i32::MAX` evicted every comparable entry and stayed in\nthe map. `max_checksum_history` such reports leave the map full of\nentries that can't be compared, and every legitimate report is popped as\nit arrives, blinding detection against that peer.\n\n**Fix.** While our slot is connected at a peer, it cannot confirm, and\nso cannot checksum, a frame past our own input for it. Once this\nendpoint has sent an input, the newest one (the back of\n`pending_output`, else `last_acked_input`) is a horizon for the reports\nwe can compare now:\n- retention is anchored at `min(report frame, horizon)`;\n- under the count cap, entries above the horizon are evicted before the\nlowest frames.\n\n**What does not change:**\n- **Acceptance.** No report is rejected.\n- **Normal operation.** When the report frame is at or below the horizon\nthe anchor equals it, and the eviction reordering fires only at the cap\nwith an above-horizon entry present.\n- **Endpoints with a NULL horizon.** Before we send any input, and on\nspectator endpoints, retention is the old logic.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n\n## Verification Impact\n\n- [x] `none`: `model-impact.py affected --base origin/main` reports no\nmapped impact.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] Zero-panic policy: no `unwrap`, `expect`, or panics in production\ncode\n- [x] I have added tests that prove the change is effective\n- [x] fmt, clippy `-D warnings`, the test tier, and the preflight pass\n(see Testing)\n\n### If Applicable\n\n- [x] CHANGELOG updated (Unreleased → Fixed)\n\n## Testing\n\n**Red-first.**\n`far_future_checksum_report_does_not_evict_comparable_reports`: with a\nhorizon of 90 and history 4 holding the comparable reports 60, 70, 80,\nand 90, one report arrives at `i32::MAX`.\n- With only the fix stashed, `main` leaves `[i32::MAX]`.\n- After the fix the four comparable reports stay, and the far-future one\nis the entry evicted, in both the checksum and basis-token maps.\n\nThe test covers both horizon sources: the newest unacked input, and the\nlast acked input. All 95 checksum tests pass, including the existing\n`checksum_history_*` tests and the INV-PROTO-7 property tests, which run\nwith a NULL horizon and so are unchanged.\n\n**Tier** (on `main` 1e00d353, 8-core devcontainer):\n- `cargo fmt --check` passes.\n- `cargo clippy --all-targets --all-features -- -D warnings` and `cargo\nclippy --all-targets -- -D warnings` are clean.\n- `cargo nextest run --workspace --features tokio,json --profile ci`:\n3908 passed.\n- `cargo nextest run --features hot-join --lib`: 2430 passed.\n- `cargo test --doc --features tokio,json,hot-join` passes, and\n`RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps --all-features` builds\nclean.\n- `violation_sites.py --check` passes with no change to the baseline.\n- `check-changelog-release-ready.py` passes.\n- `agent-preflight.py --full --auto-fix` passes.\n\nAfter the review fixes I reran the checksum tests, the red check,\nall-features clippy, the changelog check, and the preflight, and they\nall pass.\n\n**Fresh-context review** (one round, before opening). No Critical or\nMajor findings. It verified by reading:\n- the horizon claim, for input delay, lockstep, spectators, and\nhot-join;\n- that `last_acked_input` is never above `pending_output.back()` and is\nreset only when the whole endpoint is rebuilt;\n- that INV-PROTO-7 still holds structurally;\n- that the two maps evict identically.\n\nOne honest above-horizon case exists: a peer that has already\nmesh-dropped our slot, before our side processes its Goodbye. It matters\nonly at the cap, on an endpoint that is being dropped. Fixed from its\nMinors: the comments now say \"while our slot is connected\" and \"cannot\nbe compared yet\"; the test uses `seed_last_acked_input_frame_for_tests`\nand covers the `pending_output` source; and the CHANGELOG line scopes\nitself to after the first input is sent.\n\n## Related Issues\n\nFixes #939. Part of #901 (the bundle's far-future checksum line).\nRelates to #903.\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-09T07:03:31Z",
+          "tree_id": "23b2d39162d15818f1df29b42987bd1775498612",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/1519705900cb38b05272715c19e268b395c5577d"
+        },
+        "date": 1796800648488,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39692,
+            "range": "± 666",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 25627,
+            "range": "± 812",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1242,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2768,
+            "range": "± 170",
             "unit": "ns/iter"
           }
         ]
