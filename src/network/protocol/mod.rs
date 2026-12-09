@@ -2690,6 +2690,21 @@ impl<T: Config> UdpProtocol<T> {
         };
 
         let max_history = self.protocol_config.max_checksum_history;
+        // While our slot is connected at the peer, it cannot confirm, and so
+        // cannot checksum, a frame past our own input for it. Once we have sent
+        // this endpoint an input, its newest frame bounds the reports we can
+        // compare now, so a peer-controlled far-future frame must not anchor
+        // retention or outlive comparable reports at the cap (#939).
+        // Acceptance is unchanged; with nothing sent yet, so is retention.
+        let sent_horizon = self
+            .pending_output
+            .back()
+            .map_or(self.last_acked_input.frame, |input| input.frame);
+        let anchor = if sent_horizon.is_null() {
+            body.frame
+        } else {
+            std::cmp::min(body.frame, sent_horizon)
+        };
         if self.pending_checksums.len() >= max_history {
             // Calculate frames to keep, using saturating arithmetic to prevent underflow
             let history_frames = i32::try_from(max_history).unwrap_or(i32::MAX);
@@ -2698,7 +2713,7 @@ impl<T: Config> UdpProtocol<T> {
                 .saturating_sub(1)
                 .saturating_mul(interval_frames);
             let oldest_frame_to_keep = safe_frame_sub!(
-                body.frame,
+                anchor,
                 frames_to_subtract,
                 "UdpProtocol::on_checksum_report"
             );
@@ -2715,9 +2730,20 @@ impl<T: Config> UdpProtocol<T> {
         // makes the frame-relative retain above keep every existing entry, so
         // it cannot be the only bound. Enforce the configured count cap
         // unconditionally, dropping the lowest frames just as an in-order
-        // stream's retain would.
+        // stream's retain would, except that entries past the sent horizon
+        // (which cannot be compared yet) go first (#939).
         while self.pending_checksums.len() > max_history {
-            let Some((frame, _checksum)) = self.pending_checksums.pop_first() else {
+            let above_horizon = !sent_horizon.is_null()
+                && self
+                    .pending_checksums
+                    .last_key_value()
+                    .is_some_and(|(&frame, _)| frame > sent_horizon);
+            let evicted = if above_horizon {
+                self.pending_checksums.pop_last()
+            } else {
+                self.pending_checksums.pop_first()
+            };
+            let Some((frame, _checksum)) = evicted else {
                 break;
             };
             self.pending_checksum_basis_tokens.remove(&frame);

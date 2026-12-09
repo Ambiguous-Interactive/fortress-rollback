@@ -3276,6 +3276,90 @@ fn checksum_history_retention_drops_everything_below_the_window() {
     );
 }
 
+/// #939: while our slot is connected at a peer, it cannot checksum a frame
+/// past our own input for it. With a known sent-input horizon, one far-future
+/// report must not evict the pending reports we can compare, and it is the
+/// entry evicted at the cap. Covers both horizon sources: the newest unacked
+/// input, and the last acked input when nothing is pending.
+#[test]
+fn far_future_checksum_report_does_not_evict_comparable_reports() {
+    for horizon_in_pending_output in [false, true] {
+        let max_history = 4;
+        let protocol_config = ProtocolConfig {
+            max_checksum_history: max_history,
+            ..ProtocolConfig::default()
+        };
+        let mut protocol: UdpProtocol<TestConfig> = UdpProtocol::new(
+            vec![PlayerHandle::new(0)],
+            test_addr(),
+            2,
+            1,
+            8,
+            Duration::from_secs(5),
+            Duration::from_secs(3),
+            60,
+            DesyncDetection::On { interval: 10 },
+            SyncConfig::default(),
+            protocol_config,
+            TimeSyncConfig::default(),
+        )
+        .expect("Failed to create test protocol");
+        // We have sent this peer our inputs through frame 90, so the retention
+        // window (span (4 - 1) * 10) around the horizon keeps frames 60..=90.
+        if horizon_in_pending_output {
+            protocol.seed_last_acked_input_frame_for_tests(Frame::new(80));
+            protocol.pending_output.push_back(InputBytes {
+                frame: Frame::new(90),
+                bytes: vec![0],
+            });
+        } else {
+            protocol.seed_last_acked_input_frame_for_tests(Frame::new(90));
+        }
+
+        let legitimate = [
+            Frame::new(60),
+            Frame::new(70),
+            Frame::new(80),
+            Frame::new(90),
+        ];
+        for frame in legitimate {
+            protocol.on_checksum_report(&ChecksumReport {
+                frame,
+                checksum: 1,
+                basis_token: 0,
+            });
+        }
+        assert_eq!(protocol.pending_checksums.len(), max_history);
+
+        protocol.on_checksum_report(&ChecksumReport {
+            frame: Frame::new(i32::MAX),
+            checksum: 2,
+            basis_token: 0,
+        });
+
+        assert_eq!(
+            protocol
+                .pending_checksums
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            legitimate.to_vec(),
+            "pending horizon {horizon_in_pending_output}: the comparable reports must stay; \
+             the far-future one is evicted"
+        );
+        assert_eq!(
+            protocol
+                .pending_checksum_basis_tokens
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            legitimate.to_vec(),
+            "pending horizon {horizon_in_pending_output}: the basis-token map must evict the \
+             same entry"
+        );
+    }
+}
+
 #[test]
 fn checksum_history_stays_bounded_for_descending_frame_reports() {
     // `frame` is peer-chosen, so the retention bound must not depend on
