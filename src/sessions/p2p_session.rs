@@ -443,6 +443,13 @@ where
     recording: Option<ReplayRecorder<T::Input>>,
     /// The last frame recorded to the replay recorder.
     last_recorded_frame: Frame,
+    /// The highest confirmed frame an advance has offered the replay recorder.
+    /// An advance records only frames it has already simulated (#895), so
+    /// frames up to this bound may still be pending, and the replay exports
+    /// record them. Exports never record past it: a row confirmed after the
+    /// last advance stays out until an advance or `recover_confirmed_inputs`
+    /// finalizes it.
+    replay_confirmed_bound: Frame,
     /// Lowest frame whose recorded replay checksum may have been captured
     /// before a rollback correction executed.
     ///
@@ -1443,6 +1450,7 @@ impl<T: Config> P2PSession<T> {
             max_event_queue_size: event_queue_size,
             recording: recording.then(|| ReplayRecorder::new(num_players)),
             last_recorded_frame: Frame::NULL,
+            replay_confirmed_bound: Frame::NULL,
             pending_replay_checksum_refresh: None,
             disconnect_behavior,
             halt_confirmed_ceiling: None,
@@ -3328,6 +3336,8 @@ impl<T: Config> P2PSession<T> {
     ///
     /// [`SessionBuilder::with_recording`]: crate::SessionBuilder::with_recording
     pub fn into_replay(mut self) -> FortressResult<Replay<T::Input>> {
+        let _violation_scope = self.scoped_violation_observer();
+        self.record_deferred_replay_frames();
         self.finalize_pending_replay_checksums();
         self.recording
             .map(ReplayRecorder::into_replay)
@@ -3357,6 +3367,8 @@ impl<T: Config> P2PSession<T> {
     /// // Session continues without recording
     /// ```
     pub fn take_replay(&mut self) -> FortressResult<Replay<T::Input>> {
+        let _violation_scope = self.scoped_violation_observer();
+        self.record_deferred_replay_frames();
         self.finalize_pending_replay_checksums();
         self.recording
             .take()
@@ -3387,9 +3399,11 @@ impl<T: Config> P2PSession<T> {
         }
 
         // Only cells still buffered by the saved-state ring can have been
-        // resimulated, and `last_recorded_frame` never exceeds the current
-        // frame, so this window bounds the walk independently of how far the
-        // rollback target was gossiped down.
+        // resimulated, so this window bounds the walk independently of how far
+        // the rollback target was gossiped down. `advance_frame` records only
+        // frames below the current frame; an export may also record confirmed
+        // frames this peer has not simulated yet, which have no saved cell and
+        // stay `None`.
         let window_floor = Frame::new(
             self.sync_layer
                 .current_frame()
@@ -3415,14 +3429,51 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Records confirmed inputs up to the given frame into the replay recorder.
+    /// Records confirmed inputs into the replay recorder, up to the given frame
+    /// but only for frames this session has already simulated.
     ///
     /// When a frame's inputs cannot be retrieved (e.g., because the frame was
     /// already discarded from the input queue), default placeholder inputs are
     /// recorded to maintain frame index alignment, and the recorder's
     /// `skipped_frames` counter is incremented. Recording continues with
     /// subsequent frames rather than stopping at the first failure.
+    ///
+    /// Only frames this session has already simulated are recorded: a frame's
+    /// saved-state checksum exists once the application has handled that
+    /// frame's `SaveGameState`, which happens after the `advance_frame` call
+    /// that requested it. With input delay the confirmed frame runs ahead of
+    /// the current frame, and recording those frames early stored `None`
+    /// checksums that nothing refreshed (#895). Their inputs stay queued,
+    /// because discarding never passes the last requested frame, so a later
+    /// advance (or the replay export) records them.
     fn record_confirmed_inputs(&mut self, confirmed_frame: Frame) {
+        self.replay_confirmed_bound = self.replay_confirmed_bound.max(confirmed_frame);
+        // Lockstep never fills the saved-state ring that replay checksums read,
+        // so deferring gains nothing there, and it would only narrow the margin
+        // before a deferred frame's input slot is overwritten.
+        let last_frame = if self.max_prediction == 0 {
+            confirmed_frame
+        } else {
+            confirmed_frame.min(self.sync_layer.current_frame().saturating_prev())
+        };
+        self.record_confirmed_inputs_through(last_frame);
+    }
+
+    /// Records the frames an advance deferred because it had not simulated
+    /// them yet, so an exported replay covers the same confirmed frames as
+    /// before #895. Frames this peer has not simulated record no checksum. The
+    /// bound is capped at the current confirmed frame, so a frame whose
+    /// confirmation was rolled back is left out rather than recorded as a
+    /// placeholder.
+    fn record_deferred_replay_frames(&mut self) {
+        let bound = self.replay_confirmed_bound.min(self.confirmed_frame());
+        self.record_confirmed_inputs_through(bound);
+    }
+
+    /// Records confirmed inputs for every frame after the last recorded one,
+    /// through `last_frame`, with each frame's saved-state checksum if its cell
+    /// is still buffered and saved.
+    fn record_confirmed_inputs_through(&mut self, last_frame: Frame) {
         if self.recording.is_none() {
             return;
         }
@@ -3431,7 +3482,7 @@ impl<T: Config> P2PSession<T> {
         // Entries are tagged as either real inputs or skipped placeholders.
         let mut frames_to_record: Vec<(Frame, Option<Vec<T::Input>>)> = Vec::new();
         let mut frame_to_record = self.last_recorded_frame.saturating_next();
-        while frame_to_record <= confirmed_frame {
+        while frame_to_record <= last_frame {
             match self.confirmed_inputs_for_frame(frame_to_record) {
                 Ok(inputs) => {
                     frames_to_record.push((frame_to_record, Some(inputs)));

@@ -613,6 +613,69 @@ fn recover_confirmed_inputs_does_not_invent_the_withheld_row() -> Result<(), For
     Ok(())
 }
 
+/// #895: with input delay `d`, the local confirmed frame runs `d` frames ahead
+/// of the frames this peer has simulated, because its own inputs are queued
+/// `d` frames early. Recording must still store the checksum of every frame
+/// this peer simulated, and those checksums must match playback. Delay 0 is the
+/// control; the last `d + 1` confirmed frames may be unsimulated at export and
+/// carry no checksum.
+#[test]
+fn recording_with_input_delay_keeps_frame_checksums() -> Result<(), FortressError> {
+    for delay in [0_usize, 1, 3] {
+        let clock = TestClock::new();
+        let (s1, s2, a1, a2, _links) = channel_pair();
+        let mut sess1 = SessionBuilder::<StubConfig>::new()
+            .with_protocol_config(protocol_config(&clock))
+            .add_player(PlayerType::Local, PlayerHandle::new(0))?
+            .add_player(PlayerType::Remote(a2), PlayerHandle::new(1))?
+            .with_input_delay(delay)?
+            .with_recording(true)
+            .start_p2p_session(s1)?;
+        let mut sess2 = SessionBuilder::<StubConfig>::new()
+            .with_protocol_config(protocol_config(&clock))
+            .add_player(PlayerType::Remote(a1), PlayerHandle::new(0))?
+            .add_player(PlayerType::Local, PlayerHandle::new(1))?
+            .with_input_delay(delay)?
+            .start_p2p_session(s2)?;
+        synchronize_sessions_deterministic(&mut sess1, &mut sess2, &clock, &SyncConfig::default())
+            .expect("sessions synchronize");
+
+        let mut stub1 = GameStub::new();
+        let mut stub2 = GameStub::new();
+        drive_lockstep(
+            &mut sess1, &mut sess2, &mut stub1, &mut stub2, &clock, 0, 120,
+        )?;
+        poll_with_advance(&mut sess1, &mut sess2, &clock, 10);
+
+        let replay = sess1.take_replay()?;
+        replay.validate()?;
+        let total = replay.checksums.len();
+        let recorded = replay
+            .checksums
+            .iter()
+            .filter(|checksum| checksum.is_some())
+            .count();
+        assert!(
+            total >= 100,
+            "[delay {delay}] the recording must cover the session: {total} frames"
+        );
+        assert!(
+            recorded + delay + 1 >= total,
+            "[delay {delay}] only {recorded} of {total} recorded frames carry a checksum"
+        );
+        assert_eq!(
+            replay.metadata.skipped_frames, 0,
+            "[delay {delay}] deferred recording must not lose any frame's inputs"
+        );
+        assert_eq!(
+            replay_desync_frames(replay),
+            Vec::<Frame>::new(),
+            "[delay {delay}] the recorded checksums must match playback"
+        );
+    }
+    Ok(())
+}
+
 /// Builds a connected pair of directionally-blockable channel sockets.
 fn channel_pair() -> (
     FilterSocket,

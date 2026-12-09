@@ -129,7 +129,8 @@ Files: the checksum paths in `src/sessions/p2p_session.rs`, plus `src/sessions/c
 
 Known clean: the send cursor under `SaveMode::Sparse` (#892) and in lockstep (#905). Scheduled
 frames are saved into a checksum-only ring that rollback never loads, and a cursor whose cell was
-overwritten resumes inside the ring.
+overwritten resumes inside the ring. Replay recording under input delay (#895): `advance_frame`
+records only frames below `current_frame`, and the exports record the deferred confirmed frames.
 
 ### 5. Hot-path speed
 
