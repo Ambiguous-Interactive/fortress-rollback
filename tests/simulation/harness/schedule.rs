@@ -357,7 +357,7 @@ pub struct SimConfig {
     /// default of 128 and preserves pre-existing corpus artifacts byte for
     /// byte. A ring whose capacity sits just above the retained
     /// `input_delay + max_prediction` window makes the
-    /// `input_ring.within_one_slot_of_capacity.v1` sometimes-state reachable
+    /// `input_ring.within_one_slot_of_capacity.v2` sometimes-state reachable
     /// organically instead of only through a focused session test.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_queue_length: Option<usize>,

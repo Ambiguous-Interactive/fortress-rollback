@@ -7,16 +7,38 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub const SOMETIMES_STATE_COUNT: usize = 5;
+pub const SOMETIMES_STATE_COUNT: usize = 6;
 pub type SometimesStateVector = [bool; SOMETIMES_STATE_COUNT];
 
+/// Registry positions folded into schema-20 final trace identity.
+///
+/// The census registry may grow, but trace identity for existing schedule
+/// schemas must not: a failure artifact records its run's `trace_hash`, and
+/// corpus promotion rejects a reproduction whose hash differs. Position 5
+/// (#894) is census-only.
+pub const TRACE_SOMETIMES_STATE_COUNT: usize = 5;
+pub type TraceSometimesStateVector = [bool; TRACE_SOMETIMES_STATE_COUNT];
+
+/// Position 4 is `.v2`: since #894, P2P input rings hold twice the configured
+/// queue length, and position 4 means retained occupancy reached the
+/// configured boundary (`queue_length - 1`). The predicate is the one `.v1`
+/// measured when the ring was exactly the configured length. Position 5 is
+/// the ring's physical boundary.
 pub const SOMETIMES_STATE_IDS: [&str; SOMETIMES_STATE_COUNT] = [
     "rollback.at_prediction_limit.v1",
     "floor_round.lower_floor_consumable.v1",
     "connect_status.nudge_sent.v1",
     "rollback.sparse_earlier_checkpoint_selected.v1",
-    "input_ring.within_one_slot_of_capacity.v1",
+    "input_ring.within_one_slot_of_capacity.v2",
+    "input_ring.within_one_slot_of_physical_capacity.v1",
 ];
+
+/// The schema-20 trace-identity prefix of a census vector.
+pub fn trace_identity_vector(vector: &SometimesStateVector) -> TraceSometimesStateVector {
+    let mut prefix = [false; TRACE_SOMETIMES_STATE_COUNT];
+    prefix.copy_from_slice(&vector[..TRACE_SOMETIMES_STATE_COUNT]);
+    prefix
+}
 
 /// IDs whose organic presence may back the nightly ratchet.
 ///
@@ -28,8 +50,14 @@ pub const SOMETIMES_STATE_IDS: [&str; SOMETIMES_STATE_COUNT] = [
 /// `sparse_disconnect_rollback_loading_earlier_checkpoint_reestablishes_last_saved_frame`
 /// covers the production branch. Excluding it here keeps the ratchet
 /// attainable and records the reason next to the registry (#402).
+///
+/// `input_ring.within_one_slot_of_physical_capacity.v1` is targeted-only too.
+/// A P2P ring holds twice the configured length, and only the tightest legal
+/// span (lockstep, both peers at the maximum delay) reaches one slot below
+/// it. `asymmetric_legal_input_delays_survive_a_stalled_peer` pins that
+/// witness and the adjacent negatives (#894).
 pub const SOMETIMES_STATE_ORGANIC_ELIGIBLE: [bool; SOMETIMES_STATE_COUNT] =
-    [true, true, true, false, true];
+    [true, true, true, false, true, false];
 
 /// Consecutive nightly windows required before a presence ratchet may retain
 /// an ID, and the minimum number of qualifying IDs that makes the ratchet
@@ -48,11 +76,18 @@ pub const RATCHET_MIN_QUALIFYING_STATES: usize = 3;
 /// The nightly merge fails when a retained ID records zero organic hits, so a
 /// search-power regression cannot silently drop a state the fleet has proven
 /// reachable. The targeted-only sparse-earlier ID is excluded (#402).
+///
+/// `input_ring.within_one_slot_of_capacity.v2` keeps the `.v1` evidence: #894
+/// doubles the P2P ring but leaves the latch at the configured boundary, and
+/// below that boundary ring behavior is unchanged, so every organic run that
+/// latched `.v1` latches `.v2`. Those windows predate census schema 2, so the
+/// ignored evaluator reproduces this set again once seven schema-2 windows
+/// exist.
 pub const RATCHET_RETAINED_IDS: [&str; 4] = [
     "rollback.at_prediction_limit.v1",
     "floor_round.lower_floor_consumable.v1",
     "connect_status.nudge_sent.v1",
-    "input_ring.within_one_slot_of_capacity.v1",
+    "input_ring.within_one_slot_of_capacity.v2",
 ];
 
 pub const ORGANIC_SHARDS: u32 = 8;
@@ -61,7 +96,9 @@ pub const ORGANIC_STEPS_PER_SCHEDULE: u64 = 5_000;
 pub const ORGANIC_SCHEDULES: u64 = 1_000;
 pub const ORGANIC_STEPS: u64 = 5_000_000;
 pub const MAX_CENSUS_ARTIFACT_BYTES: usize = 65_536;
-pub const CENSUS_SCHEMA_VERSION: u32 = 1;
+/// Schema 2 (#894): the registry gained the physical-capacity position and
+/// position 4 became `.v2`.
+pub const CENSUS_SCHEMA_VERSION: u32 = 2;
 pub const VIOLATION_SITES_SCHEMA_VERSION: u32 = 1;
 pub const MAX_VIOLATION_SITE_LOCATIONS: usize = 512;
 
@@ -1358,15 +1395,15 @@ mod tests {
         let encoded = serde_json::to_string(&SOMETIMES_STATE_IDS).expect("registry serializes");
         assert_eq!(
             encoded,
-            "[\"rollback.at_prediction_limit.v1\",\"floor_round.lower_floor_consumable.v1\",\"connect_status.nudge_sent.v1\",\"rollback.sparse_earlier_checkpoint_selected.v1\",\"input_ring.within_one_slot_of_capacity.v1\"]"
+            "[\"rollback.at_prediction_limit.v1\",\"floor_round.lower_floor_consumable.v1\",\"connect_status.nudge_sent.v1\",\"rollback.sparse_earlier_checkpoint_selected.v1\",\"input_ring.within_one_slot_of_capacity.v2\",\"input_ring.within_one_slot_of_physical_capacity.v1\"]"
         );
     }
 
     #[test]
     fn one_materialized_schedule_is_idempotent_across_replays() {
         let first = vec![
-            [true, false, false, false, false],
-            [true, true, false, false, false],
+            [true, false, false, false, false, false],
+            [true, true, false, false, false, false],
         ];
         let replay = first.clone();
         let mut accumulator = CensusAccumulator::default();
@@ -1376,8 +1413,8 @@ mod tests {
         assert_eq!(accumulator.schedule_count, 1);
         assert_eq!(accumulator.execution_count, 2);
         assert_eq!(accumulator.peer_session_count, 4);
-        assert_eq!(accumulator.schedules_hit, [1, 1, 0, 0, 0]);
-        assert_eq!(accumulator.peer_sessions_hit, [4, 2, 0, 0, 0]);
+        assert_eq!(accumulator.schedules_hit, [1, 1, 0, 0, 0, 0]);
+        assert_eq!(accumulator.peer_sessions_hit, [4, 2, 0, 0, 0, 0]);
     }
 
     #[test]
@@ -1814,7 +1851,7 @@ mod tests {
                 "rollback.at_prediction_limit.v1",
                 "floor_round.lower_floor_consumable.v1",
                 "connect_status.nudge_sent.v1",
-                "input_ring.within_one_slot_of_capacity.v1",
+                "input_ring.within_one_slot_of_capacity.v2",
             ]
         );
         for id in RATCHET_RETAINED_IDS {
@@ -1959,7 +1996,7 @@ mod tests {
     #[test]
     fn seven_window_ratchet_rejects_fewer_than_three_qualifying_ids() {
         let windows = (0..RATCHET_WINDOW_COUNT)
-            .map(|index| merged_window(200 + index as u64, [true, true, false, true, false]))
+            .map(|index| merged_window(200 + index as u64, [true, true, false, true, false, true]))
             .collect::<Vec<_>>();
         let report =
             evaluate_seven_window_ratchet(&windows).expect("complete seven-window set evaluates");

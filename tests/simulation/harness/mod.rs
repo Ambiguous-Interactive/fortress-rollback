@@ -25,7 +25,10 @@ pub use components::{
     ComponentScopeEvidence, ComponentScopeOptions,
 };
 
-use super::sometimes_state::{aggregate_peer_vectors, SometimesStateVector, SOMETIMES_STATE_COUNT};
+use super::sometimes_state::{
+    aggregate_peer_vectors, trace_identity_vector, SometimesStateVector, TraceSometimesStateVector,
+    SOMETIMES_STATE_COUNT,
+};
 use crate::common::sim_net::{SimNet, SimPayloadMetadata, SimSocket, SimSocketBinding};
 use crate::common::stubs::{StateStub, StubConfig, StubInput};
 use crate::common::test_clock::TestClock;
@@ -1111,7 +1114,7 @@ struct TraceFinalSummary {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     first_synchronized_step: Vec<Vec<Option<u32>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    sometimes_state: Option<SometimesStateVector>,
+    sometimes_state: Option<TraceSometimesStateVector>,
     net: TraceNetStats,
 }
 
@@ -1991,6 +1994,16 @@ impl NonBlockingSocket<SocketAddr> for HostileGossipSocket {
     fn receive_all_messages(&mut self) -> Vec<(SocketAddr, Message)> {
         self.inner.receive_all_messages()
     }
+}
+
+/// One peer's census vector: the doc-hidden v1 vector (positions 0-4) plus the
+/// physical input-ring boundary (position 5, #894).
+fn census_vector<T: Config>(session: &P2PSession<T>) -> SometimesStateVector {
+    let v1 = session.diagnostic_sometimes_state_vector();
+    let mut vector = [false; SOMETIMES_STATE_COUNT];
+    vector[..v1.len()].copy_from_slice(&v1);
+    vector[v1.len()] = session.diagnostic_input_ring_physical_capacity_seen();
+    vector
 }
 
 struct PeerSlot<I: SimInput> {
@@ -5949,7 +5962,7 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
     let sometimes_state_by_peer = if schedule.schema_version >= 20 {
         peers
             .iter()
-            .map(|peer| peer.session.diagnostic_sometimes_state_vector())
+            .map(|peer| census_vector(&peer.session))
             .collect::<Vec<_>>()
     } else {
         Vec::new()
@@ -6023,7 +6036,8 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
         receive_stats_by_peer: receive_stats_by_peer.clone(),
         first_running_step: reported_first_running_step.clone(),
         first_synchronized_step: reported_first_synchronized_step.clone(),
-        sometimes_state: (schedule.schema_version >= 20).then_some(sometimes_state),
+        sometimes_state: (schedule.schema_version >= 20)
+            .then(|| trace_identity_vector(&sometimes_state)),
         net: TraceNetStats::from(net.stats()),
     };
     fold_trace(&mut trace_hash, &final_trace_summary, &mut trace_scratch);
@@ -6539,12 +6553,33 @@ mod tests {
             receive_stats_by_peer: Vec::new(),
             first_running_step: Vec::new(),
             first_synchronized_step: Vec::new(),
-            sometimes_state: (schema_version >= 20).then_some(sometimes_state),
+            sometimes_state: (schema_version >= 20)
+                .then(|| trace_identity_vector(&sometimes_state)),
             net: TraceNetStats::default(),
         };
         let mut hash = 0xcbf2_9ce4_8422_2325;
         fold_trace(&mut hash, &summary, &mut Vec::new());
         hash
+    }
+
+    #[test]
+    fn schema_v20_final_trace_identity_excludes_census_only_positions() {
+        // Position 5 (#894) is census-only: adding it must not change the
+        // trace hash of any schema-20 schedule a corpus pins.
+        let all_false = [false; SOMETIMES_STATE_COUNT];
+        let mut physical_seen = all_false;
+        physical_seen[5] = true;
+        assert_eq!(
+            final_summary_hash(20, all_false),
+            final_summary_hash(20, physical_seen),
+        );
+        let mut configured_seen = all_false;
+        configured_seen[4] = true;
+        assert_ne!(
+            final_summary_hash(20, all_false),
+            final_summary_hash(20, configured_seen),
+            "position 4 stays in schema-20 trace identity"
+        );
     }
 
     #[test]

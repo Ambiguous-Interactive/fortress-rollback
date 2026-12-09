@@ -133,7 +133,7 @@ fn assert_scheduled_removal_committed(report: &RunReport, by: usize, target: usi
 fn nightly_schedule(seed: u64, n_players: usize, noise: BackgroundNoise) -> Schedule {
     if nightly_rare_state_coverage_seed(seed) {
         // A tiny input ring is the only organic way to reach
-        // `input_ring.within_one_slot_of_capacity.v1`; `max_prediction = 1`
+        // `input_ring.within_one_slot_of_capacity.v2`; `max_prediction = 1`
         // makes `rollback.at_prediction_limit.v1` reachable on the same row.
         // Clean network-only schedules keep this boundary cell green while the
         // rest of the fleet keeps its full fault/lifecycle mix.
