@@ -173,8 +173,8 @@ repos:
 
       - id: check-doc-claims
         name: check doc comment accuracy
-        entry: bash scripts/ci/check-doc-claims.sh
-        language: system
+        entry: python scripts/ci/check-doc-claims.py
+        language: python
         pass_filenames: false
         files: '\.rs$'
         stages: [manual]

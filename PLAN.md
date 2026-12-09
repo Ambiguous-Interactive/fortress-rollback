@@ -27,8 +27,6 @@ perf items land with their benchmark.
 Tooling-time queue (#889), approved 2026-12-08 (session-6ea3a8e5); runs after the production
 queue. Evidence, scope, and measurements live in #889; take items in order, one PR each.
 
-- [ ] #889 item 4: port `check-doc-claims.sh` to single-process Python. Exit: a differential
-  test matches the bash findings, and the run drops from 11.2s to under 1s.
 - [ ] #889 item 5: port `check-derive-bounds.sh` to Python. Exit: a differential test matches,
   and the run drops from 7.5s to under 1s.
 - [ ] #889 item 6: port `check-shell-portability.sh` to Python. Exit: a differential test

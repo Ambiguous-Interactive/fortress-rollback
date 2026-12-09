@@ -69,8 +69,8 @@ def test_collect_rust_files_prunes_generated_dirs_without_git(tmp_path: Path) ->
 
 
 def test_doc_claims_scanner_uses_semantic_claim_file_list() -> None:
-    """The shell gate and the semantic checker share one scan source."""
-    script = (scripts_dir / "ci" / "check-doc-claims.sh").read_text(encoding="utf-8")
+    """The doc-claims gate and the semantic checker share one scan source."""
+    script = (scripts_dir / "ci" / "check-doc-claims.py").read_text(encoding="utf-8")
 
-    assert 'python3 "$semantic_claim_checker" --list-files' in script
-    assert 'find "$PROJECT_ROOT/src" "$PROJECT_ROOT/tests"' not in script
+    assert "semantic.collect_rust_files" in script
+    assert "rglob(" not in script

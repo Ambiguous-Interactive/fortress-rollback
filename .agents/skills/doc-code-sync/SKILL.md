@@ -263,7 +263,7 @@ rg '# Panics' src/ --type rust
 ```
 
 A *removed* `pub(crate)`/private identifier still named in docs is the same drift in
-reverse (a doc claiming code that no longer exists). `scripts/ci/check-doc-claims.sh`
+reverse (a doc claiming code that no longer exists). `scripts/ci/check-doc-claims.py`
 (`check_removed_floor_identifiers`) enforces that any tracked doc/comment naming a
 known-removed identifier carries a same-line historical qualifier
 (`legacy`/`formerly`/`removed`/`pre-S55`); when you delete a referenced item, add a

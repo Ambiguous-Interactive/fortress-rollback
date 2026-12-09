@@ -939,13 +939,13 @@ def test_plan_checks_runs_doc_claims_for_rust_files() -> None:
     """A .rs change triggers Rust semantic-claim checks."""
     checks = plan_checks({"src/lib.rs"})
     doc_claims_check = next(c for c in checks if c.check_id == "doc-claims")
-    assert doc_claims_check.command == ["bash", "scripts/ci/check-doc-claims.sh"]
+    assert doc_claims_check.command == ["python3", "scripts/ci/check-doc-claims.py"]
 
 
 @pytest.mark.parametrize(
     "changed_file",
     [
-        "scripts/ci/check-doc-claims.sh",
+        "scripts/ci/check-doc-claims.py",
         "scripts/docs/check-protocol-version-claims.py",
         "scripts/hooks/check-rust-semantic-claims.py",
     ],
@@ -957,7 +957,7 @@ def test_plan_checks_runs_doc_claims_for_doc_claims_tooling(
     checks = plan_checks({changed_file})
     check_ids = _ids(checks)
     doc_claims_check = next(c for c in checks if c.check_id == "doc-claims")
-    assert doc_claims_check.command == ["bash", "scripts/ci/check-doc-claims.sh"]
+    assert doc_claims_check.command == ["python3", "scripts/ci/check-doc-claims.py"]
     assert "advance-frame-error-handling" not in check_ids
 
 
