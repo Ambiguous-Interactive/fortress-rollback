@@ -263,6 +263,222 @@ fn failed_rollback_restores_frame_and_prediction_state() {
     assert_eq!(session.pending_replay_checksum_refresh, None);
 }
 
+/// #918 fixture: a 2-player session (remote 0, local 1) that simulated frames
+/// 0..=3 while predicting the remote player, saving each frame in `saved`, and
+/// then received the remote's real inputs `remote_inputs` for frames 0..=3.
+fn session_with_simulated_frames(
+    save_mode: SaveMode,
+    max_prediction: usize,
+    saved: &[i32],
+    remote_inputs: [u8; 4],
+) -> P2PSession<TestConfig> {
+    let remote = PlayerHandle::new(0);
+    let local = PlayerHandle::new(1);
+    let mut session: P2PSession<TestConfig> = SessionBuilder::new()
+        .with_num_players(2)
+        .expect("num_players")
+        .with_max_prediction_window(max_prediction)
+        .with_save_mode(save_mode)
+        .add_player(PlayerType::Remote(test_addr(8092)), remote)
+        .expect("remote player")
+        .add_player(PlayerType::Local, local)
+        .expect("local player")
+        .start_p2p_session(DummySocket)
+        .expect("session");
+    session.state = SessionState::Running;
+    for f in 0..4i32 {
+        let frame = Frame::new(f);
+        assert_eq!(
+            session
+                .sync_layer
+                .add_local_input(local, PlayerInput::new(frame, 1u8)),
+            frame
+        );
+        assert!(session
+            .sync_layer
+            .synchronized_inputs(&session.local_connect_status)
+            .is_some());
+        if saved.contains(&f) {
+            if let FortressRequest::SaveGameState { cell, frame } =
+                session.sync_layer.save_current_state()
+            {
+                cell.save(frame, Some(0), Some(0));
+            }
+        }
+        session.sync_layer.advance_frame();
+    }
+    for (f, value) in (0..4i32).zip(remote_inputs) {
+        assert!(session
+            .sync_layer
+            .add_remote_input(remote, PlayerInput::new(Frame::new(f), value)));
+    }
+    session
+}
+
+/// Asserts the session failed closed: it left `Running` for good, so every
+/// later advance is refused instead of continuing from a state the
+/// application never reached.
+fn assert_failed_closed(session: &mut P2PSession<TestConfig>) {
+    assert_eq!(
+        session.state,
+        SessionState::Synchronizing,
+        "the session must fail closed"
+    );
+    assert!(session.halt_confirmed_ceiling.is_some());
+    let _ = session.add_local_input(PlayerHandle::new(1), 1u8);
+    let retry = session.advance_frame();
+    assert!(
+        matches!(retry, Err(FortressError::NotSynchronized)),
+        "a failed-closed session must refuse later advances: {retry:?}"
+    );
+}
+
+/// #918: when the frame's final input assembly fails after this advance
+/// completed a rollback, the `Err` drops the rollback's requests while the
+/// sync layer already treats the replay as done. The application never loads
+/// the corrected state, so the session must fail closed instead of letting
+/// the next advance continue from the mismatch.
+#[test]
+fn failed_input_assembly_after_a_completed_rollback_fails_closed() {
+    let local = PlayerHandle::new(1);
+    let mut session =
+        session_with_simulated_frames(SaveMode::EveryFrame, 8, &[0, 1, 2, 3], [0, 0, 7, 7]);
+    assert_eq!(
+        session.sync_layer.check_simulation_consistency(Frame::NULL),
+        Frame::new(2)
+    );
+    // The replay of frames 2 and 3 succeeds; the frame-4 assembly fails.
+    session
+        .sync_layer
+        .fail_synchronized_inputs_after_for_test(2);
+    session
+        .add_local_input(local, 1u8)
+        .expect("stage the local input");
+
+    let result = session.advance_frame();
+
+    assert!(
+        matches!(
+            result,
+            Err(FortressError::InternalErrorStructured {
+                kind: InternalErrorKind::SynchronizedInputsFailed { frame }
+            }) if frame == Frame::new(4)
+        ),
+        "{result:?}"
+    );
+    assert_failed_closed(&mut session);
+}
+
+/// #918: under `SaveMode::Sparse`, `check_last_saved_state` can start a second
+/// rollback after the first one completed. If that second rollback fails, the
+/// `Err` drops the first rollback's requests, so the session must fail closed.
+#[test]
+fn failed_sparse_save_rollback_after_a_completed_rollback_fails_closed() {
+    let local = PlayerHandle::new(1);
+    let mut session = session_with_simulated_frames(SaveMode::Sparse, 4, &[0], [0, 7, 7, 7]);
+    assert_eq!(
+        session.sync_layer.check_simulation_consistency(Frame::NULL),
+        Frame::new(1)
+    );
+    // The first rollback replays frames 0..=3 from the only saved frame; the
+    // save-refresh rollback that follows fails on its first assembly.
+    session
+        .sync_layer
+        .fail_synchronized_inputs_after_for_test(4);
+    session
+        .add_local_input(local, 1u8)
+        .expect("stage the local input");
+
+    let result = session.advance_frame();
+
+    assert!(
+        matches!(
+            result,
+            Err(FortressError::InternalErrorStructured {
+                kind: InternalErrorKind::SynchronizedInputsFailed { frame }
+            }) if frame == Frame::new(0)
+        ),
+        "{result:?}"
+    );
+    assert_failed_closed(&mut session);
+}
+
+/// #918: a missing status row for a local player is an `Err` the frame's input
+/// step would hit after the rollback. It is checked before any mutation, so
+/// the advance fails with the session as it found it: the misprediction is
+/// still flagged and the session keeps running for the retry.
+#[test]
+fn missing_local_status_row_is_rejected_before_the_rollback() {
+    let local = PlayerHandle::new(1);
+    let mut session =
+        session_with_simulated_frames(SaveMode::EveryFrame, 8, &[0, 1, 2, 3], [0, 0, 7, 7]);
+    session.local_connect_status.truncate(1);
+    session
+        .add_local_input(local, 1u8)
+        .expect("stage the local input");
+
+    let result = session.advance_frame();
+
+    assert!(
+        matches!(
+            result,
+            Err(FortressError::InternalErrorStructured {
+                kind: InternalErrorKind::ConnectionStatusIndexOutOfBounds { player_handle }
+            }) if player_handle == local
+        ),
+        "{result:?}"
+    );
+    assert_eq!(session.sync_layer.current_frame(), Frame::new(4));
+    assert_eq!(
+        session.sync_layer.check_simulation_consistency(Frame::NULL),
+        Frame::new(2),
+        "the rollback must not run before the frame's preconditions are checked"
+    );
+    assert_eq!(session.state, SessionState::Running);
+    assert!(session.halt_confirmed_ceiling.is_none());
+}
+
+/// #918 (from the #919 review): a rollback triggered only by `disconnect_frame`
+/// must be retried after a failed replay. `disconnect_frame` is cleared only
+/// after `adjust_gamestate` succeeds, so a failed replay leaves it in place.
+#[test]
+fn disconnect_frame_rollback_is_retried_after_a_failed_replay() {
+    let local = PlayerHandle::new(1);
+    let mut session =
+        session_with_simulated_frames(SaveMode::EveryFrame, 8, &[0, 1, 2, 3], [0, 0, 0, 0]);
+    assert_eq!(
+        session.sync_layer.check_simulation_consistency(Frame::NULL),
+        Frame::NULL,
+        "no misprediction: only the disconnect frame triggers the rollback"
+    );
+    session.disconnect_frame = Frame::new(2);
+    session.sync_layer.truncate_input_queues_for_test(1);
+
+    for attempt in 0..2 {
+        session
+            .add_local_input(local, 1u8)
+            .expect("stage the local input");
+        let result = session.advance_frame();
+        assert!(
+            matches!(
+                result,
+                Err(FortressError::InternalErrorStructured {
+                    kind: InternalErrorKind::SynchronizedInputsFailed { frame }
+                }) if frame == Frame::new(2)
+            ),
+            "attempt {attempt}: {result:?}"
+        );
+        assert_eq!(session.sync_layer.current_frame(), Frame::new(4));
+        assert_eq!(
+            session.disconnect_frame,
+            Frame::new(2),
+            "attempt {attempt}: the disconnect rollback must stay pending for the retry"
+        );
+        assert_eq!(session.state, SessionState::Running);
+        assert!(session.halt_confirmed_ceiling.is_none());
+    }
+}
+
 #[test]
 fn input_ring_occupancy_reaches_exact_session_vector_position() {
     let mut session: P2PSession<TestConfig> = SessionBuilder::new()

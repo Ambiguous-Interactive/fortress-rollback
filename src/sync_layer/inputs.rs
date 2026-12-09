@@ -80,6 +80,10 @@ impl<T: Config> SyncLayer<T> {
         &mut self,
         connect_status: &[ConnectionStatus],
     ) -> Option<InputVec<T::Input>> {
+        #[cfg(test)]
+        if let Some(budget) = self.synchronized_inputs_budget_for_test.as_mut() {
+            *budget = budget.checked_sub(1)?;
+        }
         let num_players = connect_status.len();
         let mut inputs = InputVec::new();
         if inputs.try_reserve(num_players).is_err() {
