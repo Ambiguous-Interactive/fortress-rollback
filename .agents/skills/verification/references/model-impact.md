@@ -117,7 +117,8 @@ floor, relay, prune, and the slot-bound functions), or is named in one, to be ma
 definition the gate resolves; it has no state-name check like the drop test's. `drive_frame` is not
 mapped. `test_drive_frame_resets_the_floor_round_before_reading_the_fold` instead requires it to
 call `reset_floor_round_on_prune()` as a top-level statement after the poll and the
-propagated-disconnect fold, with no early exit before it, and before it reads the confirmation fold.
+propagated-disconnect fold, both of which must also run unconditionally at the top level (#926),
+with no early exit before it, and before it reads the confirmation fold.
 
 ## Proof-strength levels
 
