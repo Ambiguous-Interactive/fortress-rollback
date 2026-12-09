@@ -11893,6 +11893,54 @@ fn advance_frame_reuses_the_poll_confirmation_fold_when_no_state_changed() {
     );
 }
 
+/// #937: recording reads each newly confirmed frame's inputs without
+/// re-running the confirmation fold, because its callers already bound the
+/// recorded range by that fold. A recording session must fold exactly as often
+/// as an identical non-recording one.
+#[test]
+fn recording_does_not_rerun_the_confirmation_fold() {
+    let build = |recording: bool| -> P2PSession<TestConfig> {
+        SessionBuilder::new()
+            .with_num_players(1)
+            .expect("num_players")
+            .with_recording(recording)
+            .add_player(PlayerType::Local, PlayerHandle::new(0))
+            .expect("local player")
+            .start_p2p_session(DummySocket)
+            .expect("session")
+    };
+    let folds = |session: &P2PSession<TestConfig>| {
+        session
+            .confirmed_frame_folds
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let mut plain = build(false);
+    let mut recording = build(true);
+    for input in 0..6_u8 {
+        for session in [&mut plain, &mut recording] {
+            session
+                .add_local_input(PlayerHandle::new(0), input)
+                .expect("stage the local input");
+            for request in session.advance_frame().expect("advance") {
+                if let FortressRequest::SaveGameState { cell, frame } = request {
+                    cell.save(frame, Some(0), Some(0));
+                }
+            }
+        }
+    }
+
+    assert!(
+        recording.last_recorded_frame >= Frame::new(3),
+        "the recording session must have recorded frames: {}",
+        recording.last_recorded_frame
+    );
+    assert_eq!(
+        folds(&recording),
+        folds(&plain),
+        "recording must not add confirmation folds"
+    );
+}
+
 #[test]
 fn advance_frame_recomputes_confirmation_when_the_prune_rearms_the_floor_round() {
     let (mut session, addr_b, addr_c, addr_d) = build_abcd_live_session();
@@ -19437,9 +19485,10 @@ fn take_replay_without_recording_returns_error() {
 
 #[test]
 fn record_confirmed_inputs_advances_past_failed_frame() {
-    // A fresh session with recording enabled: confirmed_frame() is Frame::NULL,
-    // so requesting inputs for Frame(0) will fail. The bug was that
-    // last_recorded_frame was never advanced on error, causing infinite retries.
+    // A fresh session with recording enabled: its input queues hold no
+    // received input yet, so reading confirmed inputs for Frame(0) fails
+    // (`NoConfirmedInput`). The bug was that last_recorded_frame was never
+    // advanced on error, causing infinite retries.
     let mut session = create_local_only_session_with_recording();
     assert_eq!(session.last_recorded_frame, Frame::NULL);
 
@@ -19454,8 +19503,9 @@ fn record_confirmed_inputs_advances_past_failed_frame() {
         "advance-time recording must not record frames the session has not simulated"
     );
 
-    // Attempt to record up to Frame(5) directly. All frames should fail since
-    // no inputs have been confirmed, but last_recorded_frame must advance past
+    // Attempt to record up to Frame(5) directly (past the callers' usual fold
+    // bound, to force the error path). All frames should fail since the
+    // queues hold no inputs, but last_recorded_frame must advance past
     // ALL failed frames (continue, not break).
     session.record_confirmed_inputs_through(target_frame);
 
