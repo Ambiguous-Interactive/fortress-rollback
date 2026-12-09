@@ -2952,6 +2952,9 @@ def test_drive_frame_resets_the_floor_round_before_reading_the_fold() -> None:
     # no early exit before it, and before it reads the confirmation fold: a
     # same-advance prune must not fold a pre-prune round floor.
     (body,) = [b for n, _, b in _production_functions(P2P_SESSION) if n == "drive_frame"]
+    # The body comes from the comment- and literal-blanked structure, so a call
+    # that appears only in a comment or a string cannot satisfy the pin.
+    assert "//" not in body and "/*" not in body, "the pin must read comment-free source"
     reset = re.search(
         r"[;{}]\s*(self\s*\.\s*reset_floor_round_on_prune\s*\(\s*\)\s*;)", body
     )
@@ -2960,8 +2963,23 @@ def test_drive_frame_resets_the_floor_round_before_reading_the_fold() -> None:
     assert prologue.count("{") - prologue.count("}") == 1, (
         "the floor-round reset must be a top-level statement of drive_frame"
     )
-    for call in ("poll_remote_clients", "update_player_disconnects"):
-        assert re.search(rf"\.\s*{call}\s*\(", prologue), f"the reset must follow {call}()"
+    # Both earlier passes must run unconditionally: the poll as a top-level
+    # statement, and the disconnect fold as a top-level statement or as the
+    # whole condition of a top-level `if` (#926).
+    poll = re.search(r"[;{}]\s*(self\s*\.\s*poll_remote_clients\s*\(\s*\)\s*;)", prologue)
+    assert poll, "the reset must follow self.poll_remote_clients(); as a statement"
+    fold_pass = re.search(
+        r"[;{}]\s*(?:if\s+)?(self\s*\.\s*update_player_disconnects\s*\(\s*\))\s*[;{]",
+        prologue,
+    )
+    assert fold_pass, (
+        "the reset must follow self.update_player_disconnects() as a statement or `if` condition"
+    )
+    for name, match in (("poll_remote_clients", poll), ("update_player_disconnects", fold_pass)):
+        before = prologue[: match.start(1)]
+        assert before.count("{") - before.count("}") == 1, (
+            f"{name}() must run unconditionally at the top level of drive_frame"
+        )
     assert not re.search(r"\breturn\b|\?", prologue), "no early exit may precede the reset"
     fold = re.search(
         r"confirmed_frame_cache\s*\.\s*take\b|\.\s*confirmed_frame\s*\(\s*\)", body
