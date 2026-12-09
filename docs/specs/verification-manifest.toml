@@ -157,11 +157,11 @@ status = "modeled"
 owner = "maintainer"
 last_reviewed = "2026-11-26"
 paths = ["src/sessions/p2p_session.rs", "src/sessions/p2p_session/lifecycle.rs", "src/network/protocol/mod.rs", "src/network/messages.rs"]
-symbols = ["src/sessions/p2p_session/lifecycle.rs::remote_slot_confirmed_bound", "src/sessions/p2p_session/lifecycle.rs::pessimistic_floor_relay_topology", "src/network/protocol/mod.rs::merge_peer_connect_status", "src/network/protocol/mod.rs::send_floor_reply"]
+symbols = ["src/sessions/p2p_session/lifecycle.rs::remote_slot_confirmed_bound", "src/sessions/p2p_session/lifecycle.rs::pessimistic_floor_relay_topology", "src/network/protocol/mod.rs::merge_peer_connect_status", "src/network/protocol/mod.rs::send_floor_reply", "src/sessions/p2p_session.rs::poll_remote_clients", "src/sessions/p2p_session.rs::confirmed_frame", "src/sessions/p2p_session.rs::endpoint_is_reserved"]
 specs = ["specs/tla/DoubleFailureRelay.tla"]
-tests = ["sessions::p2p_session::tests::remote_slot_confirmed_bound_consumes_relay_floor_round_after_prune", "sessions::p2p_session::tests::confirmed_frame_post_prune_unreplied_relay_holds_at_last_confirmed", "sessions::p2p_session::tests::p2p_session_modules_keep_mapped_entry_points_test_visible"]
+tests = ["sessions::p2p_session::tests::remote_slot_confirmed_bound_consumes_relay_floor_round_after_prune", "sessions::p2p_session::tests::confirmed_frame_post_prune_unreplied_relay_holds_at_last_confirmed", "sessions::p2p_session::tests::p2p_session_modules_keep_mapped_entry_points_test_visible", "sessions::p2p_session::tests::same_advance_propagated_prune_resets_the_floor_round_before_the_fold"]
 scope = "N>=4 relay residual with the seq-validated pessimistic floor round; non-hot-join topology and monotone healing stay in Rust"
-residuals = [{ id = "relay-topology", description = "non-hot-join relay topology and monotone-healing partitions are outside the model", review_by = "2027-06-01" }]
+residuals = [{ id = "relay-topology", description = "non-hot-join relay topology and monotone-healing partitions are outside the model", review_by = "2027-06-01" }, { id = "p2p-session-driver", description = "drive_frame resets the floor round on prune after the poll and the propagated-disconnect fold and before it reads the (possibly cached) confirmation fold; a repository test pins that order (a top-level statement, no early exit before it) and the Rust test same_advance_propagated_prune_resets_the_floor_round_before_the_fold exercises it, but the rest of drive_frame, including indirect fold reads through helpers, is outside the symbol scope (#879)", review_by = "2027-06-01" }]
 
 [[component]]
 id = "spectator-reactivation"
@@ -184,19 +184,8 @@ residuals = [{ id = "cross-cycle-high-water", description = "a cross-cycle high-
 
 # A waiver is a named, time-boxed approval to change mapped code without a
 # matching model/proof update. Keep this list empty unless a maintainer records
-# the approval in the tracked PR or issue.
-
-[[waiver]]
-component = "double-failure-relay"
-reason = "doc-only clarification of ChecksumReport::basis_token for #572; no behavior or wire change"
-approver = "wallstop"
-expires = "2026-12-31"
-
-[[waiver]]
-component = "spectator-reactivation"
-reason = "behavior-preserving module split of reactivation_provenance and consume_drop_witnesses into p2p_spectator_session/convergence.rs (#830); moved text and mapped tests are unchanged"
-approver = "wallstop"
-expires = "2026-12-21"
+# the approval in the tracked PR or issue. Within 14 days of `expires`, `check`
+# fails unless the waiver links a re-triage issue (`issue = <number>`).
 
 # Z3 proof-strength classification (#575).
 #

@@ -108,7 +108,16 @@ component's symbol resolves to (the gate takes the first definition of a name), 
 allowlist must give a reason. A second definition of a mapped name, such as the `Session` trait
 forwarder of `poll_remote_clients`, must stay the exact forward that the test records.
 `drive_frame`, the struct fields, and `new()` stay unmapped; the coordinated-barrier residual
-`p2p-session-driver` records that gap. double-failure-relay still maps the whole file.
+`p2p-session-driver` records that gap. double-failure-relay scopes the same file to
+`poll_remote_clients` (it drives the floor round), `confirmed_frame` (the fold and its hold), and
+`endpoint_is_reserved` (relay topology and floor code call it) (#879).
+`test_every_relay_relevant_p2p_session_function_is_mapped` requires every function in that file that
+calls or references a floor-round function of `lifecycle.rs` or `protocol/mod.rs` (selected by name:
+floor, relay, prune, and the slot-bound functions), or is named in one, to be mapped at the
+definition the gate resolves; it has no state-name check like the drop test's. `drive_frame` is not
+mapped. `test_drive_frame_resets_the_floor_round_before_reading_the_fold` instead requires it to
+call `reset_floor_round_on_prune()` as a top-level statement after the poll and the
+propagated-disconnect fold, with no early exit before it, and before it reads the confirmation fold.
 
 ## Proof-strength levels
 
@@ -170,6 +179,8 @@ expires = "2026-12-15"
 - The approver must be a named maintainer or coordinator other than the implementer.
 - Record the approval in the tracked PR or issue; the manifest entry is not the approval.
 - Keep the expiry short. An expired waiver no longer suppresses drift and `check` fails.
+- Within 14 days of `expires`, `check` fails unless the waiver links a re-triage issue with
+  `issue = <number>`, so an expiry that would fail every PR is visible two weeks ahead (#879).
 - Prefer updating the model/proof or narrowing the mapping over adding a waiver.
 
 ## Wiring
