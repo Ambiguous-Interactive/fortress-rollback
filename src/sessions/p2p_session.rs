@@ -3546,62 +3546,57 @@ impl<T: Config> P2PSession<T> {
     /// Records confirmed inputs for every frame after the last recorded one,
     /// through `last_frame`, with each frame's saved-state checksum if its cell
     /// is still buffered and saved.
+    ///
+    /// Every caller bounds `last_frame` by the confirmation fold
+    /// (`drive_frame`'s fold, the paused hot-join path's fresh fold, or
+    /// `min(replay_confirmed_bound, confirmed_frame())`), so this reads the sync
+    /// layer's confirmed inputs directly instead of re-running the O(N·R) fold
+    /// for every recorded frame (#937).
     fn record_confirmed_inputs_through(&mut self, last_frame: Frame) {
-        if self.recording.is_none() {
+        let Some(recorder) = self.recording.as_mut() else {
             return;
-        }
-
-        // Collect inputs first, then record them, to avoid overlapping borrows.
-        // Entries are tagged as either real inputs or skipped placeholders.
-        let mut frames_to_record: Vec<(Frame, Option<Vec<T::Input>>)> = Vec::new();
-        let mut frame_to_record = self.last_recorded_frame.saturating_next();
-        while frame_to_record <= last_frame {
-            match self.confirmed_inputs_for_frame(frame_to_record) {
+        };
+        let mut frame = self.last_recorded_frame.saturating_next();
+        while frame <= last_frame {
+            match self
+                .sync_layer
+                .confirmed_inputs(frame, &self.local_connect_status)
+            {
                 Ok(inputs) => {
-                    frames_to_record.push((frame_to_record, Some(inputs)));
+                    let checksum = self
+                        .sync_layer
+                        .saved_state_by_frame(frame)
+                        .and_then(|cell| cell.checksum());
+                    recorder.record_frame(
+                        inputs.into_iter().map(|input| input.input).collect(),
+                        checksum,
+                    );
                 },
                 Err(err) => {
-                    // If we can't get inputs for this frame, record a placeholder
-                    // and continue collecting subsequent frames. This maintains
-                    // frame index alignment in the replay.
+                    // The frame was confirmed but its inputs are no longer
+                    // retrievable (for example, discarded from the queue).
+                    // Record a skipped placeholder so frame indices stay
+                    // aligned with the simulation.
                     report_violation!(
                         ViolationSeverity::Warning,
                         ViolationKind::InputQueue,
                         "record_confirmed_inputs: failed to get inputs for frame {} (skipping): {}",
-                        frame_to_record,
+                        frame,
                         err
                     );
-                    frames_to_record.push((frame_to_record, None));
+                    if let Err(error) = recorder.record_skipped_frame() {
+                        report_violation!(
+                            ViolationSeverity::Error,
+                            ViolationKind::InternalError,
+                            "Failed to record skipped replay frame {}: {}",
+                            frame,
+                            error
+                        );
+                    }
                 },
             }
-            frame_to_record = frame_to_record.saturating_next();
-        }
-
-        // Now record all collected frames
-        if let Some(recorder) = self.recording.as_mut() {
-            for (frame, maybe_inputs) in frames_to_record {
-                match maybe_inputs {
-                    Some(inputs) => {
-                        let checksum = self
-                            .sync_layer
-                            .saved_state_by_frame(frame)
-                            .and_then(|cell| cell.checksum());
-                        recorder.record_frame(inputs, checksum);
-                    },
-                    None => {
-                        if let Err(error) = recorder.record_skipped_frame() {
-                            report_violation!(
-                                ViolationSeverity::Error,
-                                ViolationKind::InternalError,
-                                "Failed to record skipped replay frame {}: {}",
-                                frame,
-                                error
-                            );
-                        }
-                    },
-                }
-                self.last_recorded_frame = frame;
-            }
+            self.last_recorded_frame = frame;
+            frame = frame.saturating_next();
         }
     }
 
