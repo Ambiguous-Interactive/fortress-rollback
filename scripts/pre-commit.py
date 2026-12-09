@@ -8,12 +8,12 @@ It performs the following checks:
   2. Code formatting (cargo fmt --check)
 
 ⚠️ NOTE: This is a STANDALONE script that uses --check mode (fails on unformatted code).
-If you use the pre-commit framework (recommended), it uses run-cargo-fmt.py instead,
+If you use the hook framework (prek, recommended), it uses run-cargo-fmt.py instead,
 which auto-fixes formatting and stages modified files.
 
-Installation (use pre-commit framework instead):
-  pip install pre-commit
-  pre-commit install
+Installation (use the prek-managed hooks instead):
+  pip install prek==0.6.1
+  prek install --hook-type pre-commit --hook-type pre-push
 
 Or for legacy hook installation:
   - Linux/macOS: cp scripts/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit

@@ -279,6 +279,15 @@ cleanup_target_if_needed() {
 
 # Report the credentials actually present in this process. The generated file is
 # only a cross-check: stale or file-only values must never look successfully injected.
+migrate_git_hooks() {
+    # The image installs prek instead of pre-commit; hooks that pre-commit
+    # generated would otherwise fail every commit after a rebuild (#889).
+    local installer="${WORKSPACE_DIR}/scripts/install-hooks.sh"
+    if [ -f "${installer}" ] && ! bash "${installer}" --migrate; then
+        warn "Could not migrate pre-commit Git hooks to prek; run scripts/install-hooks.sh."
+    fi
+}
+
 report_mcp_configuration() {
     if [ "${DEVCONTAINER_SKIP_MCP_NOTICE:-0}" = "1" ]; then
         return 0
@@ -341,6 +350,7 @@ else
     log "Skipping npm CLI refresh outside post-create."
 fi
 cleanup_target_if_needed
+migrate_git_hooks
 if [ -f .devcontainer/ai-backends.sh ]; then
     if ! bash .devcontainer/ai-backends.sh install; then
         warn "AI backend launcher setup failed; native CLIs remain available."

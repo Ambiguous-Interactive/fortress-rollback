@@ -21,7 +21,7 @@ per argument) and exits non-zero with a remediation message if any of them
 live under
 `.tla-tools/`. It also performs a repository-wide sweep via
 `git ls-files .tla-tools/` so that even a hook invocation that received no
-arguments (`pre-commit run --all-files` against an empty fileset) will catch
+arguments (`prek run --all-files` against an empty fileset) will catch
 already-tracked entries.
 """
 from __future__ import annotations
