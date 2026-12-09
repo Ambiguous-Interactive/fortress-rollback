@@ -2952,6 +2952,9 @@ def test_drive_frame_resets_the_floor_round_before_reading_the_fold() -> None:
     # no early exit before it, and before it reads the confirmation fold: a
     # same-advance prune must not fold a pre-prune round floor.
     (body,) = [b for n, _, b in _production_functions(P2P_SESSION) if n == "drive_frame"]
+    # The body comes from the comment- and literal-blanked structure, so a call
+    # that appears only in a comment or a string cannot satisfy the pin.
+    assert "//" not in body and "/*" not in body, "the pin must read comment-free source"
     reset = re.search(
         r"[;{}]\s*(self\s*\.\s*reset_floor_round_on_prune\s*\(\s*\)\s*;)", body
     )
