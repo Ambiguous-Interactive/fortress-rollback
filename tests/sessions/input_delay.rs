@@ -874,6 +874,7 @@ fn stalled_peer_case(
     );
 
     // Resume A: both peers must keep advancing without a failure.
+    let b_frame = sess_b.current_frame();
     let mut events_b: Vec<FortressEvent<StubConfig>> = Vec::new();
     for i in 0..40_u32 {
         poll_with_advance(&mut sess_a, &mut sess_b, &clock, 3);
@@ -897,6 +898,10 @@ fn stalled_peer_case(
     assert!(
         sess_a.current_frame() > a_frame,
         "{case}: A must advance again after resuming"
+    );
+    assert!(
+        sess_b.current_frame() > b_frame,
+        "{case}: B must leave its prediction cap once A resumes"
     );
     Ok(())
 }
@@ -1008,6 +1013,22 @@ fn asymmetric_legal_input_delays_survive_a_stalled_three_peer_partition(
         poll(&mut sessions, 3);
         step(&mut sessions, i, 1)?;
     }
+    // The cut must put the intended pressure on A's ring: B runs to its
+    // prediction cap, and A retains more of B's inputs than the 32 slots a
+    // ring of `queue_length` holds.
+    let b_lead = sessions[1].current_frame().as_i32() - sessions[1].confirmed_frame().as_i32();
+    assert_eq!(
+        usize::try_from(b_lead).unwrap(),
+        MAX_PREDICTION,
+        "B must run to its prediction cap during the cut"
+    );
+    let (first, last) = sessions[0]
+        .diagnostic_player_retained_input_range(b)
+        .expect("A retains B's inputs");
+    assert!(
+        last.as_i32() - first.as_i32() + 1 > 32,
+        "A must retain B's inputs across the old 32-slot boundary: {first:?}..={last:?}"
+    );
     let critical: Vec<_> = observer
         .violations()
         .into_iter()

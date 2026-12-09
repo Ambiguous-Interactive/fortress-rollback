@@ -2711,8 +2711,8 @@ fn full_window_receipt_stagger_stays_retained() {
         "the target->low-origin cut must actually drop traffic"
     );
     assert_eq!(report.recovered_within_b, Some(false));
-    // Only the dropped target may fail: no violation of any kind, and no
-    // survivor may stall.
+    // Only the dropped target may fail: no Error or Critical violation (the
+    // severities the oracle turns into failures), and no survivor may stall.
     let expected_failure = |failure: &OracleFailure| match failure {
         OracleFailure::EndProgress { peer, state, .. } => {
             *peer == TARGET && *state == SessionState::Synchronizing
