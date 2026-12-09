@@ -1,8 +1,14 @@
-# Pre-commit hooks for Fortress Rollback
-# Install: pip install pre-commit && pre-commit install --hook-type pre-commit --hook-type pre-push
-# Run staged/current checks manually: pre-commit run
+# Git hooks for Fortress Rollback, run by prek (https://github.com/j178/prek)
+# Install: pip install prek==0.6.1 && prek install --hook-type pre-commit --hook-type pre-push
+# Run staged/current checks manually: prek run
 #
-# See https://pre-commit.com for more information
+# Priorities (prek only): hooks that share a `priority` run concurrently, and
+# lower priorities run first. The five fixers, which rewrite files or the Git
+# index, each get their own priority (0-4) so they run one at a time; every other
+# commit-stage hook is read-only and shares priority 10. Manual and pre-push
+# hooks set no priority, so prek runs them one at a time in file order.
+# scripts/tests/test_git_hook_policy.py pins this. pre-commit ignores the key
+# with a warning and runs every hook in file order.
 #
 # Cross-platform notes:
 # - Fast pre-commit hooks work on Linux, macOS, and Windows
@@ -23,42 +29,49 @@ repos:
       # ══════════════════════════════════════════════════════════════════════
       - id: trailing-whitespace
         name: trim trailing whitespace
+        priority: 0
         entry: python scripts/hooks/trailing-whitespace.py
         language: python
         types: [text]
 
       - id: end-of-file-fixer
         name: fix end of files
+        priority: 1
         entry: python scripts/hooks/end-of-file-fixer.py
         language: python
         types: [text]
 
       - id: check-yaml
         name: check yaml
+        priority: 10
         entry: python scripts/hooks/check-yaml.py
         language: python
         types: [yaml]
 
       - id: check-toml
         name: check toml
+        priority: 10
         entry: python scripts/hooks/check-toml.py
         language: python
         types: [toml]
 
       - id: check-json
         name: check json
+        priority: 10
         entry: python scripts/hooks/check-json.py
         language: python
         types: [json]
 
       - id: check-merge-conflict
         name: check for merge conflicts
+        priority: 10
         entry: python scripts/hooks/check-merge-conflict.py
         language: python
         types: [text]
 
       - id: check-no-tla-tools-cache
         name: reject commits under .tla-tools/ (runtime cache)
+        priority: 10
         entry: python scripts/hooks/check-no-tla-tools-cache.py
         language: python
         pass_filenames: true
@@ -66,6 +79,7 @@ repos:
 
       - id: mixed-line-ending
         name: fix line endings (LF)
+        priority: 2
         entry: python scripts/hooks/mixed-line-ending.py
         language: python
         types: [text]
@@ -75,6 +89,7 @@ repos:
       # ══════════════════════════════════════════════════════════════════════
       - id: check-empty-tests
         name: check for empty test methods
+        priority: 10
         entry: python scripts/hooks/check-empty-tests.py
         language: python
         types: [python]
@@ -82,12 +97,14 @@ repos:
 
       - id: check-tomllib-fallback
         name: require tomli fallback for tomllib imports
+        priority: 10
         entry: python scripts/hooks/check-tomllib-fallback.py
         language: python
         types: [python]
 
       - id: mypy
         name: type-check production Python
+        priority: 10
         entry: mypy --config-file mypy.ini
         language: python
         additional_dependencies:
@@ -99,6 +116,7 @@ repos:
 
       - id: advisory-dispositions
         name: check advisory dispositions
+        priority: 10
         entry: python scripts/ci/check-advisory-dispositions.py
         language: python
         pass_filenames: false
@@ -109,6 +127,7 @@ repos:
       # ══════════════════════════════════════════════════════════════════════
       - id: cargo-fmt
         name: cargo fmt
+        priority: 3
         entry: python scripts/build/run-cargo-fmt.py
         language: python
         types: [rust]
@@ -116,18 +135,21 @@ repos:
 
       - id: check-track-caller-async
         name: check track_caller on async fn
+        priority: 10
         entry: python scripts/hooks/check-track-caller-async.py
         language: python
         types: [rust]
 
       - id: check-advance-frame-error-handling
         name: check advance_frame error handling
+        priority: 10
         entry: python scripts/hooks/check-advance-frame-error-handling.py
         language: python
         types: [rust]
 
       - id: unbounded-alloc
         name: check // alloc-bound and // reserve-in-loop justifications
+        priority: 10
         entry: python scripts/hooks/check-unbounded-alloc.py
         language: python
         types: [rust]
@@ -170,6 +192,7 @@ repos:
       # ══════════════════════════════════════════════════════════════════════
       - id: check-plan-hygiene
         name: keep PLAN.md limited to active work
+        priority: 10
         entry: python scripts/hooks/check-plan-hygiene.py
         language: python
         pass_filenames: false
@@ -178,6 +201,7 @@ repos:
 
       - id: rumdl
         name: rumdl (autofix)
+        priority: 4
         entry: python scripts/hooks/rumdl.py
         language: python
         types: [markdown]
@@ -185,6 +209,7 @@ repos:
 
       - id: vale
         name: vale prose linting (advisory)
+        priority: 10
         entry: python scripts/hooks/vale.py
         language: python
         types: [markdown]
@@ -209,6 +234,7 @@ repos:
 
       - id: check-theme-colors
         name: check docs theme colors
+        priority: 10
         entry: python scripts/docs/check-theme-colors.py
         language: python
         pass_filenames: false
@@ -224,6 +250,7 @@ repos:
 
       - id: changelog-unreleased-rule
         name: changelog unreleased code rule
+        priority: 10
         entry: python scripts/hooks/check-changelog-unreleased.py
         language: python
         pass_filenames: false
@@ -231,6 +258,7 @@ repos:
 
       - id: wire-golden-immutable
         name: released serialization golden immutability
+        priority: 10
         entry: python scripts/hooks/check-wire-golden-immutable.py --cached
         language: python
         pass_filenames: false
@@ -238,6 +266,7 @@ repos:
 
       - id: workspace-lock-structure
         name: check Cargo workspace lock ownership
+        priority: 10
         entry: python scripts/release/workspace_locks.py check-structure
         language: python
         pass_filenames: false
@@ -245,6 +274,7 @@ repos:
 
       - id: validate-agent-skills
         name: validate Agent Skills open format
+        priority: 10
         entry: python scripts/hooks/validate-agent-skills.py
         language: python
         additional_dependencies: [pyyaml==6.0.3]
@@ -264,6 +294,7 @@ repos:
       # ══════════════════════════════════════════════════════════════════════
       - id: check-dockerfile
         name: check Dockerfile best practices
+        priority: 10
         entry: python scripts/hooks/check-dockerfile.py
         language: python
         files: '(Dockerfile|devcontainer\.json)$'
@@ -271,6 +302,7 @@ repos:
 
       - id: check-network-timing-invariants
         name: check network timing invariants
+        priority: 10
         entry: python scripts/hooks/check-network-timing-invariants.py
         language: python
         pass_filenames: false
@@ -300,6 +332,7 @@ repos:
       # ══════════════════════════════════════════════════════════════════════
       - id: actionlint
         name: actionlint (GitHub Actions)
+        priority: 10
         entry: python scripts/hooks/actionlint.py
         language: python
         files: '^\.github/workflows/.*\.ya?ml$'
@@ -307,6 +340,7 @@ repos:
 
       - id: kani-coverage
         name: kani proof coverage
+        priority: 10
         entry: python scripts/verification/check-kani-coverage.py
         language: python
         pass_filenames: false

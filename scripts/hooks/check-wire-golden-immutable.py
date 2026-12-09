@@ -143,6 +143,12 @@ def _candidate_has_path(
     return (repo_root / path).is_file()
 
 
+# Matched at an offset with `Pattern.match(text, index)`: slicing `text[index:]`
+# for every character copied the rest of the file each time, which made this
+# hook the slowest commit-stage check on `src/lib.rs` (#889).
+_RAW_STRING_START = re.compile(r"(?:br|r)(?P<hashes>#{0,255})\"")
+
+
 def _rust_code_only(text: str) -> str:
     """Blank comments and literal syntax while preserving code layout/path text."""
     output: list[str] = []
@@ -198,9 +204,9 @@ def _rust_code_only(text: str) -> str:
                 index = end
                 continue
 
-        raw_match = re.match(r"(?:br|r)(?P<hashes>#{0,255})\"", text[index:])
+        raw_match = _RAW_STRING_START.match(text, index)
         if raw_match is not None:
-            prefix_len = raw_match.end()
+            prefix_len = raw_match.end() - index
             hashes = raw_match.group("hashes")
             closing = f'"{hashes}'
             end = text.find(closing, index + prefix_len)

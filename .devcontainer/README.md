@@ -38,7 +38,7 @@ This devcontainer provides a complete environment for developing, testing, and f
 - **yamllint** - YAML file linting
 - **rumdl** - Markdown linting and formatting (Rust)
 - **lychee** - Link checking with caching (Rust)
-- **pre-commit** - Pre-commit hook framework
+- **prek** - Git hook runner for `.pre-commit-config.yaml`
 
 ### AI Coding CLIs
 
@@ -455,7 +455,7 @@ cargo install cargo-nextest cargo-audit cargo-deny cargo-llvm-cov cargo-mutants
 cargo install cargo-shear cargo-spellcheck cargo-geiger cargo-careful
 
 # CI/CD linting tools
-pip3 install --break-system-packages yamllint pre-commit
+pip3 install --break-system-packages yamllint prek==0.6.1
 # rumdl and lychee are pinned Rust binaries; the Dockerfile installs them with
 # checksum verification from:
 #   https://github.com/rvben/rumdl/releases

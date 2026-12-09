@@ -43,18 +43,20 @@ More about the [Conventional Commits Specification](https://www.conventionalcomm
 
 ## Local Hooks
 
-This project uses [pre-commit](https://pre-commit.com/) for fast local feedback
-before commits and pushes. CI runs exhaustive Rust, documentation, and
-feature-matrix checks; developers can run those checks manually when needed.
+This project uses [prek](https://github.com/j178/prek) for fast local feedback
+before commits and pushes. prek reads the standard `.pre-commit-config.yaml`,
+runs the file fixers one at a time, then runs every read-only check in parallel.
+CI runs exhaustive Rust, documentation, and feature-matrix checks; developers
+can run those checks manually when needed.
 
 ### Setup
 
 ```bash
-# Install pre-commit (requires Python)
-pip install pre-commit
+# Install prek (a single binary; pip is one of several installers)
+pip install prek==0.6.1
 
 # Install the git hooks managed by .pre-commit-config.yaml
-pre-commit install --hook-type pre-commit --hook-type pre-push
+prek install --hook-type pre-commit --hook-type pre-push
 ```
 
 ### What's Checked
@@ -76,21 +78,21 @@ commit or push.
 
 ```bash
 # Run fast pre-commit hooks on current changes
-pre-commit run
+prek run
 
 # Run manual full-repository hooks
-pre-commit run --hook-stage manual cargo-clippy --all-files
-pre-commit run --hook-stage manual rustdoc-links --all-files
-pre-commit run --hook-stage manual check-links --all-files
-pre-commit run --hook-stage manual cargo-hack-check --all-files
-pre-commit run --hook-stage manual check-agent-skills --all-files
-pre-commit run --hook-stage manual check-shell-portability --all-files
-pre-commit run --hook-stage manual sync-version-check --all-files
-pre-commit run --hook-stage manual check-doc-claims --all-files
-pre-commit run --hook-stage manual check-derive-bounds --all-files
+prek run --hook-stage manual cargo-clippy --all-files
+prek run --hook-stage manual rustdoc-links --all-files
+prek run --hook-stage manual check-links --all-files
+prek run --hook-stage manual cargo-hack-check --all-files
+prek run --hook-stage manual check-agent-skills --all-files
+prek run --hook-stage manual check-shell-portability --all-files
+prek run --hook-stage manual sync-version-check --all-files
+prek run --hook-stage manual check-doc-claims --all-files
+prek run --hook-stage manual check-derive-bounds --all-files
 
 # Run a specific hook
-pre-commit run rumdl --all-files
+prek run rumdl --all-files
 
 # Type-check all production Python at the supported Python 3.10 floor
 mypy --config-file mypy.ini

@@ -150,7 +150,7 @@ check_tool "rustfmt" "cargo fmt --version"
 echo ""
 
 echo "Documentation & Linting:"
-check_tool "pre-commit" "pre-commit --version" "false"
+check_tool "prek" "prek --version" "false"
 check_tool "rumdl" "rumdl --version" "false"
 check_tool "lychee" "lychee --version" "false"
 check_tool "vale" "vale --version" "false"
