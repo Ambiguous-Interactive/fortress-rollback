@@ -270,6 +270,9 @@ const SOMETIMES_LOWER_FLOOR_CONSUMED: u8 = 1 << 1;
 const SOMETIMES_CONNECT_STATUS_NUDGE_SENT: u8 = 1 << 2;
 const SOMETIMES_SPARSE_EARLIER_CHECKPOINT_SELECTED: u8 = 1 << 3;
 const SOMETIMES_INPUT_RING_WITHIN_ONE_SLOT: u8 = 1 << 4;
+// Not in the v1 vector: reported by
+// `diagnostic_input_ring_physical_capacity_seen` (#894).
+const SOMETIMES_INPUT_RING_PHYSICAL_CAPACITY: u8 = 1 << 5;
 
 const fn completed_rollback_at_prediction_limit(depth: usize, max_prediction: usize) -> bool {
     max_prediction != 0 && depth == max_prediction
@@ -1285,8 +1288,7 @@ impl<T: Config> P2PSession<T> {
         }
 
         // sync layer & set input delay
-        let mut sync_layer =
-            SyncLayer::try_with_queue_length(num_players, max_prediction, queue_length)?;
+        let mut sync_layer = SyncLayer::try_for_p2p(num_players, max_prediction, queue_length)?;
         for (player_handle, player_type) in players.handles.iter() {
             if matches!(player_type, PlayerType::Local) {
                 // This should never fail during construction as player handles are validated

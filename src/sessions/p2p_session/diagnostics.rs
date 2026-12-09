@@ -225,7 +225,9 @@ impl<T: Config> P2PSession<T> {
     /// sometimes-state vector in this exact order:
     /// rollback at prediction limit, lower floor consumed, connect-status nudge
     /// sent, sparse earlier checkpoint selected, input ring within one slot of
-    /// capacity.
+    /// the configured queue length. P2P input rings hold twice that length
+    /// (#894); [`Self::diagnostic_input_ring_physical_capacity_seen`] reports
+    /// the physical boundary.
     #[doc(hidden)]
     #[must_use]
     pub fn diagnostic_sometimes_state_vector(&self) -> [bool; 5] {
@@ -243,6 +245,23 @@ impl<T: Config> P2PSession<T> {
             bits & SOMETIMES_SPARSE_EARLIER_CHECKPOINT_SELECTED != 0,
             bits & SOMETIMES_INPUT_RING_WITHIN_ONE_SLOT != 0,
         ]
+    }
+
+    /// Doc-hidden diagnostic surface: whether any input ring has ever retained
+    /// one slot less than its physical capacity. P2P rings hold twice the
+    /// configured queue length (#894), so this is separate from position 4 of
+    /// [`Self::diagnostic_sometimes_state_vector`]. Monotonic.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn diagnostic_input_ring_physical_capacity_seen(&self) -> bool {
+        if self
+            .sync_layer
+            .input_ring_within_one_slot_of_physical_capacity_seen()
+        {
+            self.record_sometimes_state(SOMETIMES_INPUT_RING_PHYSICAL_CAPACITY);
+        }
+        self.sometimes_state_seen.load(Ordering::Relaxed) & SOMETIMES_INPUT_RING_PHYSICAL_CAPACITY
+            != 0
     }
 
     pub(super) fn record_sometimes_state(&self, mask: u8) {

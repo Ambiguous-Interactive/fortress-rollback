@@ -26,14 +26,17 @@
 
 use crate::common::stubs::{GameStub, StubConfig, StubInput};
 use crate::common::{
-    create_channel_pair, create_chaos_channel_pair, create_unconnected_socket, poll_with_advance,
-    synchronize_sessions_deterministic, SyncConfig, TestClock,
+    create_channel_pair, create_chaos_channel_pair, create_filtered_channel_triple,
+    create_unconnected_socket, poll_with_advance, synchronize_sessions_deterministic, SyncConfig,
+    TestClock, POLL_INTERVAL_DETERMINISTIC,
 };
+use fortress_rollback::telemetry::{CollectingObserver, ViolationSeverity};
 use fortress_rollback::{
-    ChaosConfig, FortressError, FortressEvent, InvalidRequestKind, PlayerHandle, PlayerType,
-    ProtocolConfig, SessionBuilder, SessionState,
+    ChaosConfig, FortressError, FortressEvent, InputQueueConfig, InvalidRequestKind, PlayerHandle,
+    PlayerType, ProtocolConfig, SessionBuilder, SessionState,
 };
 use std::net::SocketAddr;
+use std::sync::Arc;
 use web_time::Duration;
 
 fn protocol_config(clock: &TestClock) -> ProtocolConfig {
@@ -736,4 +739,310 @@ fn input_delay_recommendation_event_display() {
         formatted.contains("suggested=4"),
         "Display should include the suggested delay: {formatted}"
     );
+}
+
+/// #894: input delay is validated only against the local queue
+/// (`max_prediction + delay <= queue_length - 1`), and the handshake carries
+/// neither the delay nor the queue length. Both peers here use a 32-frame queue
+/// and an 8-frame prediction window, so 23 is each peer's maximum legal delay.
+/// When peer A stalls, B can confirm A's inputs up to A's frame + `d_A`, runs
+/// on to its prediction cap, and sends inputs up to about A's frame + `d_A` +
+/// 8 + `d_B`. A's ring for B must hold those beside the frames it still keeps
+/// below its own frame: up to `2 * 8 + d_A + d_B - 1` frames, so a ring of
+/// `queue_length + max_prediction` is not enough once A has a delay too.
+/// Lockstep (`max_prediction` 0, both delays 31) is the tightest legal span:
+/// B still runs one frame past its confirmed frame.
+/// Every delay pair the builders accept must interoperate: A must not fail
+/// closed, and both peers must carry on once A resumes.
+#[test]
+fn asymmetric_legal_input_delays_survive_a_stalled_peer() -> Result<(), FortressError> {
+    // The last field: whether A's ring reaches one slot below its physical
+    // capacity (twice the queue length). Of these pairs, which all share one
+    // `InputQueueConfig` (#912), only the tightest legal span does, and it
+    // fills the ring exactly: the targeted witness for the physical-capacity
+    // sometimes-state.
+    for (max_prediction, a_delay, b_delay, reaches_physical_boundary) in [
+        (8, 0, 23, false),
+        (8, 13, 23, false),
+        (8, 23, 23, false),
+        (8, 23, 0, false),
+        (0, 31, 31, true),
+    ] {
+        stalled_peer_case(max_prediction, a_delay, b_delay, reaches_physical_boundary)?;
+    }
+    Ok(())
+}
+
+fn stalled_peer_case(
+    max_prediction: usize,
+    a_delay: usize,
+    b_delay: usize,
+    reaches_physical_boundary: bool,
+) -> Result<(), FortressError> {
+    let case = format!("max_prediction {max_prediction}, A delay {a_delay}, B delay {b_delay}");
+    let clock = TestClock::new();
+    let (s1, s2, a1, a2) = create_channel_pair();
+    let observer = Arc::new(CollectingObserver::new());
+
+    let mut sess_a = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_violation_observer(observer.clone())
+        .with_input_queue_config(InputQueueConfig::minimal())
+        .with_max_prediction_window(max_prediction)
+        .add_player(PlayerType::Local, PlayerHandle::new(0))?
+        .add_player(PlayerType::Remote(a2), PlayerHandle::new(1))?
+        .with_input_delay(a_delay)?
+        .start_p2p_session(s1)?;
+    let mut sess_b = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_violation_observer(observer.clone())
+        .with_input_queue_config(InputQueueConfig::minimal())
+        .with_max_prediction_window(max_prediction)
+        .add_player(PlayerType::Remote(a1), PlayerHandle::new(0))?
+        .add_player(PlayerType::Local, PlayerHandle::new(1))?
+        .with_input_delay(b_delay)?
+        .start_p2p_session(s2)?;
+    synchronize_sessions_deterministic(&mut sess_a, &mut sess_b, &clock, &SyncConfig::default())
+        .expect("Sessions should synchronize");
+
+    let mut stub_a = GameStub::new();
+    let mut stub_b = GameStub::new();
+    drive_frames(
+        &mut sess_a,
+        &mut sess_b,
+        &mut stub_a,
+        &mut stub_b,
+        &clock,
+        20,
+        |i| StubInput { inp: i },
+        |i| StubInput { inp: i + 100 },
+        "warm-up",
+    );
+
+    // Stall A: it keeps polling, so it receives and acknowledges B's inputs,
+    // but adds no input and does not advance. B advances until its prediction
+    // window is full and then keeps sending.
+    let a_frame = sess_a.current_frame();
+    let mut events_a: Vec<FortressEvent<StubConfig>> = Vec::new();
+    for i in 0..40_u32 {
+        poll_with_advance(&mut sess_a, &mut sess_b, &clock, 3);
+        events_a.extend(sess_a.events());
+        sess_b.add_local_input(PlayerHandle::new(1), StubInput { inp: 200 + i })?;
+        match sess_b.advance_frame() {
+            Ok(requests) => stub_b.handle_requests(requests),
+            Err(FortressError::PredictionThreshold) => {},
+            Err(other) => return Err(other),
+        }
+    }
+    // On main with delays (0, 23): A at frame 20 (confirmed 19) still retains
+    // B's frames 17-19, so B's inputs for frames up to 26 + 23 = 49 need 33
+    // slots in a 32-slot ring.
+    let b_lead = sess_b.current_frame().as_i32() - sess_b.confirmed_frame().as_i32();
+    assert_eq!(
+        usize::try_from(b_lead).unwrap(),
+        max_prediction.max(1),
+        "{case}: B must run to its prediction cap (one frame in lockstep) while A stalls"
+    );
+    assert_eq!(
+        sess_a.current_frame(),
+        a_frame,
+        "{case}: A must not advance while stalled"
+    );
+    let critical: Vec<_> = observer
+        .violations()
+        .into_iter()
+        .filter(|violation| violation.severity == ViolationSeverity::Critical)
+        .collect();
+    assert!(
+        critical.is_empty(),
+        "{case}: a legal delay pair must not raise a Critical violation: {critical:?}"
+    );
+    assert_eq!(
+        sess_a.current_state(),
+        SessionState::Running,
+        "{case}: A must not fail closed on B's legal delay"
+    );
+    assert_no_failure_events(&events_a, &format!("{case}: stalled A"));
+    assert!(
+        sess_a.diagnostic_sometimes_state_vector()[4],
+        "{case}: A's ring must pass the configured boundary"
+    );
+    assert_eq!(
+        sess_a.diagnostic_input_ring_physical_capacity_seen(),
+        reaches_physical_boundary,
+        "{case}: of these pairs, only the tightest span reaches one slot below A's physical capacity"
+    );
+
+    // Resume A: both peers must keep advancing without a failure.
+    let b_frame = sess_b.current_frame();
+    let mut events_b: Vec<FortressEvent<StubConfig>> = Vec::new();
+    for i in 0..40_u32 {
+        poll_with_advance(&mut sess_a, &mut sess_b, &clock, 3);
+        sess_a.add_local_input(PlayerHandle::new(0), StubInput { inp: 300 + i })?;
+        match sess_a.advance_frame() {
+            Ok(requests) => stub_a.handle_requests(requests),
+            Err(FortressError::PredictionThreshold) => {},
+            Err(other) => return Err(other),
+        }
+        sess_b.add_local_input(PlayerHandle::new(1), StubInput { inp: 400 + i })?;
+        match sess_b.advance_frame() {
+            Ok(requests) => stub_b.handle_requests(requests),
+            Err(FortressError::PredictionThreshold) => {},
+            Err(other) => return Err(other),
+        }
+        events_a.extend(sess_a.events());
+        events_b.extend(sess_b.events());
+    }
+    assert_no_failure_events(&events_a, &format!("{case}: resumed A"));
+    assert_no_failure_events(&events_b, &format!("{case}: resumed B"));
+    assert!(
+        sess_a.current_frame() > a_frame,
+        "{case}: A must advance again after resuming"
+    );
+    assert!(
+        sess_b.current_frame() > b_frame,
+        "{case}: B must leave its prediction cap once A resumes"
+    );
+    Ok(())
+}
+
+/// #894, three peers: A stalls while C's packets stop reaching it. Gossiped
+/// connect status keeps B's and C's confirmed frames at A's view, so B (delay
+/// 23, the maximum legal value for a 32-frame queue and an 8-frame window)
+/// runs to its prediction cap above that shared confirmed frame, exactly as in
+/// the two-peer case. A's ring for B must hold B's inputs up to
+/// `confirmed + 8 + 23` beside what A retains below its confirmed frame.
+#[test]
+fn asymmetric_legal_input_delays_survive_a_stalled_three_peer_partition(
+) -> Result<(), FortressError> {
+    const MAX_PREDICTION: usize = 8;
+    let clock = TestClock::new();
+    let (s1, s2, s3, a1, a2, a3, blocked) = create_filtered_channel_triple();
+    let observer = Arc::new(CollectingObserver::new());
+    let build = |local: PlayerHandle,
+                 delay: usize,
+                 socket,
+                 remotes: [(PlayerHandle, SocketAddr); 2]|
+     -> Result<fortress_rollback::P2PSession<StubConfig>, FortressError> {
+        let mut builder = SessionBuilder::<StubConfig>::new()
+            .with_protocol_config(protocol_config(&clock))
+            .with_violation_observer(observer.clone())
+            .with_num_players(3)?
+            .with_input_queue_config(InputQueueConfig::minimal())
+            .with_max_prediction_window(MAX_PREDICTION)
+            .with_disconnect_timeout(Duration::from_secs(600))
+            .with_disconnect_notify_delay(Duration::from_secs(300))
+            .add_player(PlayerType::Local, local)?;
+        for (handle, addr) in remotes {
+            builder = builder.add_player(PlayerType::Remote(addr), handle)?;
+        }
+        builder.with_input_delay(delay)?.start_p2p_session(socket)
+    };
+    let (a, b, c) = (
+        PlayerHandle::new(0),
+        PlayerHandle::new(1),
+        PlayerHandle::new(2),
+    );
+    let mut sessions = [
+        build(a, 0, s1, [(b, a2), (c, a3)])?,
+        build(b, 23, s2, [(a, a1), (c, a3)])?,
+        build(c, 0, s3, [(a, a1), (b, a2)])?,
+    ];
+    let poll = |sessions: &mut [fortress_rollback::P2PSession<StubConfig>; 3], rounds: usize| {
+        for _ in 0..rounds {
+            for session in sessions.iter_mut() {
+                session.poll_remote_clients();
+            }
+            clock.advance(POLL_INTERVAL_DETERMINISTIC);
+        }
+    };
+    for _ in 0..500 {
+        poll(&mut sessions, 1);
+        if sessions
+            .iter()
+            .all(|session| session.current_state() == SessionState::Running)
+        {
+            break;
+        }
+    }
+    assert!(
+        sessions
+            .iter()
+            .all(|session| session.current_state() == SessionState::Running),
+        "three sessions must synchronize"
+    );
+    for session in &mut sessions {
+        let _ = session.events().count();
+    }
+
+    let mut stubs = [GameStub::new(), GameStub::new(), GameStub::new()];
+    let mut step = |sessions: &mut [fortress_rollback::P2PSession<StubConfig>; 3],
+                    i: u32,
+                    first: usize|
+     -> Result<(), FortressError> {
+        for (index, (session, stub)) in sessions
+            .iter_mut()
+            .zip(stubs.iter_mut())
+            .enumerate()
+            .skip(first)
+        {
+            let handle = PlayerHandle::new(index);
+            session.add_local_input(
+                handle,
+                StubInput {
+                    inp: i * 3 + u32::try_from(index).unwrap(),
+                },
+            )?;
+            match session.advance_frame() {
+                Ok(requests) => stub.handle_requests(requests),
+                Err(FortressError::PredictionThreshold) => {},
+                Err(other) => return Err(other),
+            }
+        }
+        Ok(())
+    };
+    for i in 0..20 {
+        poll(&mut sessions, 3);
+        step(&mut sessions, i, 0)?;
+    }
+
+    // A stalls (it keeps polling but does not advance) and C's packets stop
+    // reaching it. B and C keep trying to advance.
+    blocked.block(a3, a1);
+    for i in 20..60 {
+        poll(&mut sessions, 3);
+        step(&mut sessions, i, 1)?;
+    }
+    // The cut must put the intended pressure on A's ring: B runs to its
+    // prediction cap, and A retains more of B's inputs than the 32 slots a
+    // ring of `queue_length` holds.
+    let b_lead = sessions[1].current_frame().as_i32() - sessions[1].confirmed_frame().as_i32();
+    assert_eq!(
+        usize::try_from(b_lead).unwrap(),
+        MAX_PREDICTION,
+        "B must run to its prediction cap during the cut"
+    );
+    let (first, last) = sessions[0]
+        .diagnostic_player_retained_input_range(b)
+        .expect("A retains B's inputs");
+    assert!(
+        last.as_i32() - first.as_i32() + 1 > 32,
+        "A must retain B's inputs across the old 32-slot boundary: {first:?}..={last:?}"
+    );
+    let critical: Vec<_> = observer
+        .violations()
+        .into_iter()
+        .filter(|violation| violation.severity == ViolationSeverity::Critical)
+        .collect();
+    assert!(
+        critical.is_empty(),
+        "a legal delay mix must not raise a Critical violation under a partition: {critical:?}"
+    );
+    assert!(
+        sessions
+            .iter()
+            .all(|session| session.current_state() == SessionState::Running),
+        "no peer may fail closed on a legal delay mix"
+    );
+    Ok(())
 }

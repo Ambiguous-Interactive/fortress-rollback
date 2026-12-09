@@ -133,7 +133,7 @@ fn assert_scheduled_removal_committed(report: &RunReport, by: usize, target: usi
 fn nightly_schedule(seed: u64, n_players: usize, noise: BackgroundNoise) -> Schedule {
     if nightly_rare_state_coverage_seed(seed) {
         // A tiny input ring is the only organic way to reach
-        // `input_ring.within_one_slot_of_capacity.v1`; `max_prediction = 1`
+        // `input_ring.within_one_slot_of_capacity.v2`; `max_prediction = 1`
         // makes `rollback.at_prediction_limit.v1` reachable on the same row.
         // Clean network-only schedules keep this boundary cell green while the
         // rest of the fleet keeps its full fault/lifecycle mix.
@@ -5642,7 +5642,11 @@ fn nightly_rare_state_coverage_cell_is_present_and_exercises_ring_and_prediction
         );
         assert!(
             first.sometimes_state[4],
-            "coverage seed {seed} must fill the input ring to one slot below capacity"
+            "coverage seed {seed} must retain one input below the configured queue length"
+        );
+        assert!(
+            first.sometimes_state[5],
+            "coverage seed {seed} must retain one input below the physical P2P ring (#894)"
         );
     }
 

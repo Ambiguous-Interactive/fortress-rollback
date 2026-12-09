@@ -203,10 +203,23 @@ where
     /// This is configurable at construction time. Default is INPUT_QUEUE_LENGTH (128).
     queue_length: usize,
 
+    /// The configured queue length that input delays are validated against.
+    /// Equal to `queue_length` except in P2P rings, which hold twice as many
+    /// frames (#894); see `SyncLayer::try_for_p2p`.
+    configured_length: usize,
+
     /// Monotonic observation bit for the stable sometimes-state registry:
-    /// retained ring occupancy has reached exactly `queue_length - 1`.
+    /// retained ring occupancy has reached `configured_length - 1`, the
+    /// boundary a ring of exactly the configured length would fill.
     /// Observation only; it never participates in queue behavior.
     within_one_slot_of_capacity_seen: bool,
+
+    /// Monotonic observation bit: retained ring occupancy has reached
+    /// `queue_length - 1`, one slot below the ring's physical capacity. P2P
+    /// rings hold twice the configured length (#894), so this boundary is
+    /// separate from `within_one_slot_of_capacity_seen`. Observation only; it
+    /// never participates in queue behavior.
+    within_one_slot_of_physical_capacity_seen: bool,
 
     /// Our cyclic input queue
     inputs: ProofVec<PlayerInput<T::Input>>,
@@ -290,18 +303,31 @@ impl<T: Config> InputQueue<T> {
         player_index: usize,
         queue_length: usize,
     ) -> Result<Self, FortressError> {
+        Self::try_with_ring_capacity(player_index, queue_length, queue_length)
+    }
+
+    /// Creates a queue whose delay limit comes from `configured_length` but
+    /// whose ring holds `ring_capacity` frames (#894; see
+    /// `SyncLayer::try_for_p2p`). `ring_capacity` below `configured_length`
+    /// is raised to it.
+    pub(crate) fn try_with_ring_capacity(
+        player_index: usize,
+        configured_length: usize,
+        ring_capacity: usize,
+    ) -> Result<Self, FortressError> {
         // Return the structured error WITHOUT logging: this fallible constructor
         // is wrapped by the infallible `with_queue_length`, which reports the
         // violation. Logging here too would emit duplicate telemetry for the
         // same invalid input. (Matches `SavedStates::try_new`,
         // `TimeSync::try_with_config`, and `SyncLayer::try_with_queue_length`,
         // which all stay silent and let their wrapper report.)
-        if queue_length < 2 {
+        if configured_length < 2 {
             return Err(InvalidRequestKind::QueueLengthTooSmall {
-                length: queue_length,
+                length: configured_length,
             }
             .into());
         }
+        let queue_length = ring_capacity.max(configured_length);
 
         let mut inputs = crate::error::try_with_capacity(queue_length, "input_queue.inputs")?;
         for _ in 0..queue_length {
@@ -321,7 +347,9 @@ impl<T: Config> InputQueue<T> {
             inputs,
             player_index,
             queue_length,
+            configured_length,
             within_one_slot_of_capacity_seen: false,
+            within_one_slot_of_physical_capacity_seen: false,
             last_confirmed_input: None,
             reclaimed_floor_input: None,
             frozen: false,
@@ -334,15 +362,22 @@ impl<T: Config> InputQueue<T> {
     }
 
     /// Returns whether retained ring occupancy has ever reached one slot below
-    /// this queue's fixed capacity.
+    /// the configured queue length.
     pub(crate) fn within_one_slot_of_capacity_seen(&self) -> bool {
         self.within_one_slot_of_capacity_seen
     }
 
-    /// Returns the maximum allowed frame delay for this queue.
-    /// This is always `queue_length - 1`.
+    /// Returns whether retained ring occupancy has ever reached one slot below
+    /// the ring's physical capacity (`queue_length`).
+    pub(crate) fn within_one_slot_of_physical_capacity_seen(&self) -> bool {
+        self.within_one_slot_of_physical_capacity_seen
+    }
+
+    /// Returns the maximum allowed frame delay for this queue: the configured
+    /// queue length minus one. A P2P ring holds more frames than that (#894),
+    /// but the delay limit stays at the configured length.
     pub fn max_frame_delay(&self) -> usize {
-        self.queue_length.saturating_sub(1)
+        self.configured_length.saturating_sub(1)
     }
 
     /// Returns the first frame in the queue that is known to be an incorrect prediction.

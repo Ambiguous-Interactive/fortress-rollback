@@ -218,8 +218,11 @@ impl<T: Config> InputQueue<T> {
         };
         self.head = next_head;
         self.length = next_length;
-        if self.length == self.queue_length.saturating_sub(1) {
+        if self.length >= self.configured_length.saturating_sub(1) {
             self.within_one_slot_of_capacity_seen = true;
+        }
+        if self.length >= self.queue_length.saturating_sub(1) {
+            self.within_one_slot_of_physical_capacity_seen = true;
         }
 
         // Verify queue doesn't overflow

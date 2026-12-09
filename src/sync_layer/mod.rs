@@ -387,12 +387,22 @@ impl<T: Config> SyncLayer<T> {
         max_prediction: usize,
         queue_length: usize,
     ) -> Result<Self, FortressError> {
+        Self::try_with_ring_capacity(num_players, max_prediction, queue_length, queue_length)
+    }
+
+    fn try_with_ring_capacity(
+        num_players: usize,
+        max_prediction: usize,
+        queue_length: usize,
+        ring_capacity: usize,
+    ) -> Result<Self, FortressError> {
         let mut input_queues =
             crate::error::try_with_capacity(num_players, "sync_layer.input_queues")?;
         for player_index in 0..num_players {
-            input_queues.push(InputQueue::try_with_queue_length(
+            input_queues.push(InputQueue::try_with_ring_capacity(
                 player_index,
                 queue_length,
+                ring_capacity,
             )?);
         }
 
@@ -411,6 +421,39 @@ impl<T: Config> SyncLayer<T> {
             #[cfg(feature = "hot-join")]
             reactivation_floors: (0..num_players).map(|_| None).collect(),
         })
+    }
+
+    /// Creates the `SyncLayer` of a P2P session: input delays are limited by
+    /// `queue_length`, but every ring holds `2 * queue_length` frames (#894).
+    ///
+    /// The handshake carries neither peer's delay, so a remote peer may run
+    /// at any delay its own builder accepts. A's ring for B must hold every
+    /// frame from the oldest one A may not reclaim to B's newest input. With
+    /// `P` for `max_prediction` and `d` for a delay, that span is at most
+    /// `P_A + d_A + max(P_B, 1) + d_B`: A may be held at its own prediction
+    /// cap with its current frame's input already sent, and B predicts past
+    /// what it confirmed of A's input (one frame in lockstep) before adding
+    /// its delay. Each builder enforces `P + d <= queue_length - 1`, so the
+    /// span is at most `2 * queue_length - 1` when both peers share an
+    /// `InputQueueConfig`. Peers with different `queue_length` values are not
+    /// covered (#912). A ring of `queue_length + max_prediction` overflows
+    /// once both peers use a delay. Retained occupancy can exceed this span by
+    /// one input: the tightest legal case (lockstep, both delays
+    /// `queue_length - 1`) fills all `2 * queue_length` slots, which
+    /// `asymmetric_legal_input_delays_survive_a_stalled_peer` pins.
+    pub(crate) fn try_for_p2p(
+        num_players: usize,
+        max_prediction: usize,
+        queue_length: usize,
+    ) -> Result<Self, FortressError> {
+        // An unrepresentable length saturates and fails as an allocation,
+        // like any other ring the platform cannot reserve.
+        Self::try_with_ring_capacity(
+            num_players,
+            max_prediction,
+            queue_length,
+            queue_length.saturating_mul(2),
+        )
     }
 
     /// Returns the current simulation frame.
@@ -632,9 +675,10 @@ impl<T: Config> SyncLayer<T> {
 
     /// Returns the maximum allowed frame delay for any player in this `SyncLayer`.
     ///
-    /// All input queues share the same `queue_length`, so this is the same value
-    /// for every player. Returns `0` when no input queues are present, which only
-    /// occurs in degenerate sessions with zero players.
+    /// All input queues share the same configured `queue_length`, so this is
+    /// the same value for every player, even where the rings hold more frames
+    /// (see [`Self::try_for_p2p`]). Returns `0` when no input queues are
+    /// present, which only occurs in degenerate sessions with zero players.
     #[must_use]
     pub fn max_frame_delay(&self) -> usize {
         self.input_queues
@@ -753,12 +797,21 @@ impl<T: Config> SyncLayer<T> {
             .map(InputQueue::retained_input_range)
     }
 
-    /// Returns whether any player queue has ever retained exactly one slot less
-    /// than its fixed capacity.
+    /// Returns whether any player queue has ever retained one slot less than
+    /// its configured queue length.
     pub(crate) fn input_ring_within_one_slot_of_capacity_seen(&self) -> bool {
         self.input_queues
             .iter()
             .any(InputQueue::within_one_slot_of_capacity_seen)
+    }
+
+    /// Returns whether any player queue has ever retained one slot less than
+    /// its physical ring capacity, which is twice the configured length for
+    /// P2P sessions (#894).
+    pub(crate) fn input_ring_within_one_slot_of_physical_capacity_seen(&self) -> bool {
+        self.input_queues
+            .iter()
+            .any(InputQueue::within_one_slot_of_physical_capacity_seen)
     }
 
     /// Validates retained overlaps and installs only a sequential missing

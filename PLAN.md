@@ -17,8 +17,6 @@ Production queue, approved by the operator on 2026-12-08: correctness and speed 
 impact, ranked by the `bug-hunt` rubric, mirrored in #903. One PR each. Suspected items go red-first;
 perf items land with their benchmark.
 
-- [ ] #894 P1: legal asymmetric input delays never fail closed mid-session. Exit: the delay-0 vs
-  max-delay red test passes, or the handshake rejects the pair with a typed error.
 - [ ] #896 P2 speed: one confirmed-frame fold per live advance. Exit: `h16p_mesh` fold and advance
   rows improve; a differential test shows identical results.
 - [ ] #901 P3 bundle, including #871 crate size, which needs an operator decision. Exit: each line
