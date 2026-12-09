@@ -757,8 +757,10 @@ fn input_delay_recommendation_event_display() {
 #[test]
 fn asymmetric_legal_input_delays_survive_a_stalled_peer() -> Result<(), FortressError> {
     // The last field: whether A's ring reaches one slot below its physical
-    // capacity (twice the queue length). Only the tightest legal span does;
-    // it is the targeted witness for the physical-capacity sometimes-state.
+    // capacity (twice the queue length). Of these pairs, which all share one
+    // `InputQueueConfig` (#912), only the tightest legal span does, and it
+    // fills the ring exactly: the targeted witness for the physical-capacity
+    // sometimes-state.
     for (max_prediction, a_delay, b_delay, reaches_physical_boundary) in [
         (8, 0, 23, false),
         (8, 13, 23, false),
@@ -868,7 +870,7 @@ fn stalled_peer_case(
     assert_eq!(
         sess_a.diagnostic_input_ring_physical_capacity_seen(),
         reaches_physical_boundary,
-        "{case}: A's ring must reach one slot below its physical capacity only at the tightest span"
+        "{case}: of these pairs, only the tightest span reaches one slot below A's physical capacity"
     );
 
     // Resume A: both peers must keep advancing without a failure.

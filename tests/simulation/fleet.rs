@@ -5642,7 +5642,11 @@ fn nightly_rare_state_coverage_cell_is_present_and_exercises_ring_and_prediction
         );
         assert!(
             first.sometimes_state[4],
-            "coverage seed {seed} must fill the input ring to one slot below capacity"
+            "coverage seed {seed} must retain one input below the configured queue length"
+        );
+        assert!(
+            first.sometimes_state[5],
+            "coverage seed {seed} must retain one input below the physical P2P ring (#894)"
         );
     }
 

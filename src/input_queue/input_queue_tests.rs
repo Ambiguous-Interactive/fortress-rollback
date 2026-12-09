@@ -2001,7 +2001,7 @@ fn test_freeze_prediction_returns_last_confirmed_with_disconnected_status() {
 // Frozen-value rollback (graceful peer drop, under-loss convergence)
 // ----------------------------------------------------------------------
 
-/// Adds sequential confirmed inputs `0..=last` with payload `inp == frame`.
+/// Adds sequential confirmed inputs `first..=last` with payload `inp == frame`.
 fn fill_sequential_from(queue: &mut InputQueue<TestConfig>, first: i32, last: i32) {
     for f in first..=last {
         let input = TestInput {
@@ -2014,6 +2014,7 @@ fn fill_sequential_from(queue: &mut InputQueue<TestConfig>, first: i32, last: i3
     }
 }
 
+/// Adds sequential confirmed inputs `0..=last` with payload `inp == frame`.
 fn fill_sequential(queue: &mut InputQueue<TestConfig>, last: i32) {
     for f in 0..=last {
         let added = queue.add_input(PlayerInput::new(

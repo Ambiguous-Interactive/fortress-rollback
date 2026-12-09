@@ -437,7 +437,10 @@ impl<T: Config> SyncLayer<T> {
     /// span is at most `2 * queue_length - 1` when both peers share an
     /// `InputQueueConfig`. Peers with different `queue_length` values are not
     /// covered (#912). A ring of `queue_length + max_prediction` overflows
-    /// once both peers use a delay.
+    /// once both peers use a delay. Retained occupancy can exceed this span by
+    /// one input: the tightest legal case (lockstep, both delays
+    /// `queue_length - 1`) fills all `2 * queue_length` slots, which
+    /// `asymmetric_legal_input_delays_survive_a_stalled_peer` pins.
     pub(crate) fn try_for_p2p(
         num_players: usize,
         max_prediction: usize,

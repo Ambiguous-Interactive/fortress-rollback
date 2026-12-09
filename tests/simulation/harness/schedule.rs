@@ -352,8 +352,9 @@ pub struct SimConfig {
     /// (D9) reachable within a short schedule.
     #[serde(default)]
     pub event_queue_size: Option<usize>,
-    /// Optional override for every session's input-ring capacity
-    /// (`SessionBuilder::with_input_queue_config`). `None` keeps the library
+    /// Optional override for every session's configured input-queue length
+    /// (`SessionBuilder::with_input_queue_config`); P2P rings hold twice it
+    /// (#894). `None` keeps the library
     /// default of 128 and preserves pre-existing corpus artifacts byte for
     /// byte. A ring whose capacity sits just above the retained
     /// `input_delay + max_prediction` window makes the
