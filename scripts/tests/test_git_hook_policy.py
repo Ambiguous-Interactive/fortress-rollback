@@ -109,7 +109,7 @@ DOCS_WORKFLOW_REQUIRED_PATHS = {
     "scripts/ci/check-doc-claims.py",
     "scripts/ci/sync-issue-template-versions.py",
     "scripts/hooks/check-wire-golden-immutable.py",
-    "scripts/ci/check-derive-bounds.sh",
+    "scripts/ci/check-derive-bounds.py",
     "rumdl.toml",
     ".lychee.toml",
     ".vale.ini",
@@ -582,7 +582,7 @@ def test_ci_docs_enforces_manual_policy_checks() -> None:
     content = CI_DOCS_WORKFLOW.read_text(encoding="utf-8")
 
     assert "python3 scripts/ci/check-doc-claims.py" in content
-    assert "./scripts/ci/check-derive-bounds.sh" in content
+    assert "python3 scripts/ci/check-derive-bounds.py" in content
     assert "bash scripts/sync-version.sh --check" not in content
 
 

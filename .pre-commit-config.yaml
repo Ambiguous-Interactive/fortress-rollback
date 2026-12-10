@@ -181,8 +181,8 @@ repos:
 
       - id: check-derive-bounds
         name: check derive bounds
-        entry: bash scripts/ci/check-derive-bounds.sh
-        language: system
+        entry: python scripts/ci/check-derive-bounds.py
+        language: python
         pass_filenames: false
         files: '\.rs$'
         stages: [manual]
