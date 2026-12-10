@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the removed-floor-identifier guard in scripts/ci/check-doc-claims.sh.
+"""Tests for the removed-floor-identifier guard in scripts/ci/check-doc-claims.py.
 
 The floor-round work (S55) removed two production identifiers:
 ``UdpProtocol::peer_pessimistic_floor`` (now ``round_floor``) and the
@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-CHECKER_SOURCE = REPO_ROOT / "scripts" / "ci" / "check-doc-claims.sh"
+CHECKER_SOURCE = REPO_ROOT / "scripts" / "ci" / "check-doc-claims.py"
 PROTOCOL_CLAIMS_SOURCE = (
     REPO_ROOT / "scripts" / "docs" / "check-protocol-version-claims.py"
 )
@@ -25,8 +26,8 @@ PROTOCOL_CLAIMS_SOURCE = (
 def _setup_repo(tmp_path: Path) -> Path:
     """Create a temp tree with the checker plus the stubs it needs to run.
 
-    The script also runs a codec-helper scan, a protocol-version claim scan, and
-    shells out to the Rust semantic-claim checker; provide minimal stand-ins so
+    The checker also runs a codec-helper scan, a protocol-version claim scan, and
+    the Rust semantic-claim checker in process; provide minimal stand-ins so
     execution reaches the floor-identifier guard regardless of those unrelated
     checks.
     """
@@ -50,13 +51,34 @@ def _setup_repo(tmp_path: Path) -> Path:
     codec.write_text("fn decode_bounded_with_consumed() {}\n", encoding="utf-8")
 
     # Stub semantic-claim checker that always succeeds (it is a separate concern).
+    _write_semantic_stub(repo, SEMANTIC_STUB)
+    return repo
+
+
+# The API check-doc-claims.py imports from the semantic checker: an empty Rust
+# file scope and a passing check.
+SEMANTIC_STUB = """\
+from pathlib import Path
+
+
+def repo_root_from_script():
+    return Path(__file__).resolve().parents[2]
+
+
+def collect_rust_files(repo_root, files):
+    return []
+
+
+def main(argv=None):
+    print("stub ok")
+    return 0
+"""
+
+
+def _write_semantic_stub(repo: Path, source: str) -> None:
     semantic = repo / "scripts" / "hooks" / "check-rust-semantic-claims.py"
     semantic.parent.mkdir(parents=True, exist_ok=True)
-    semantic.write_text(
-        "#!/usr/bin/env python3\nimport sys\nprint('stub ok')\nsys.exit(0)\n",
-        encoding="utf-8",
-    )
-    return repo
+    semantic.write_text(source, encoding="utf-8")
 
 
 def _write(repo: Path, rel_path: str, content: str) -> Path:
@@ -68,7 +90,7 @@ def _write(repo: Path, rel_path: str, content: str) -> Path:
 
 def _run(repo: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", "scripts/ci/check-doc-claims.sh"],
+        [sys.executable, "scripts/ci/check-doc-claims.py"],
         cwd=repo,
         capture_output=True,
         text=True,
@@ -127,6 +149,39 @@ def test_accepts_qualified_historical_mention(tmp_path: Path) -> None:
     assert "no removed floor identifiers" in combined
 
 
+def test_a_bare_carriage_return_does_not_split_a_qualified_line(tmp_path: Path) -> None:
+    """A bare CR stays inside its line, as bash `read` keeps it, so the qualifier still applies."""
+    repo = _setup_repo(tmp_path)
+    target = repo / "docs" / "guide.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"The cache `peer_pessimistic_floor`\rwas the legacy design.\n")
+
+    result = _run(repo)
+
+    combined = result.stdout + result.stderr
+    assert result.returncode == 0, combined
+    assert "no removed floor identifiers" in combined
+
+
+def test_a_failed_rust_file_listing_fails_and_the_rest_still_run(tmp_path: Path) -> None:
+    """A collector that raises (for example, no git) fails its scan; later checks still run."""
+    repo = _setup_repo(tmp_path)
+    _write_semantic_stub(
+        repo,
+        SEMANTIC_STUB.replace(
+            "    return []\n",
+            '    raise FileNotFoundError("git")\n',
+        ),
+    )
+
+    result = _run(repo)
+
+    assert result.returncode == 1, result.stdout
+    assert "cannot list Rust files" in result.stdout
+    assert "no removed floor identifiers" in result.stdout
+    assert "FAILED: 1 misleading doc claim(s) detected." in result.stdout
+
+
 def test_does_not_flag_current_pessimistic_floors_plural(tmp_path: Path) -> None:
     """The CURRENT `P2PSession::pessimistic_floors` plural is not a false hit."""
     repo = _setup_repo(tmp_path)
@@ -157,3 +212,48 @@ def test_does_not_flag_current_helper_identifiers(tmp_path: Path) -> None:
     combined = result.stdout + result.stderr
     assert result.returncode == 0
     assert "no removed floor identifiers" in combined
+
+
+def test_a_checker_that_exits_at_import_fails_closed(tmp_path: Path) -> None:
+    """In process, `sys.exit(0)` at import must not end the run as a success."""
+    repo = _setup_repo(tmp_path)
+    _write_semantic_stub(repo, "import sys\nsys.exit(0)\n")
+
+    result = _run(repo)
+
+    assert result.returncode == 1, result.stdout
+    assert "cannot load" in result.stdout
+    # The checks after the failed load still run, and the failure counts once.
+    assert "no removed floor identifiers" in result.stdout
+    assert "FAILED: 1 misleading doc claim(s) detected." in result.stdout
+    assert result.stdout.count("cannot load") == 1
+
+
+def test_a_checker_that_crashes_fails_its_check_and_the_rest_still_run(
+    tmp_path: Path,
+) -> None:
+    """An exception inside a sibling's main fails that check, as a crashed subprocess did."""
+    repo = _setup_repo(tmp_path)
+    _write_semantic_stub(
+        repo,
+        SEMANTIC_STUB.replace('    print("stub ok")\n    return 0\n', '    raise RuntimeError("boom")\n'),
+    )
+
+    result = _run(repo)
+
+    assert result.returncode == 1, result.stdout
+    assert "crashed: RuntimeError('boom')" in result.stderr
+    assert "no removed floor identifiers" in result.stdout
+    assert "FAILED: 1 misleading doc claim(s) detected." in result.stdout
+
+
+def test_a_checker_that_raises_systemexit_with_a_message_fails(tmp_path: Path) -> None:
+    """A sibling `raise SystemExit("msg")` counts as a failure, as a subprocess did."""
+    repo = _setup_repo(tmp_path)
+    (repo / "src" / "lib.rs").write_text("// no version here\n", encoding="utf-8")
+
+    result = _run(repo)
+
+    assert result.returncode == 1, result.stdout
+    assert "PROTOCOL_VERSION" in result.stderr
+    assert "stub ok" in result.stdout

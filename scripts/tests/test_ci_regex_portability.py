@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DOC_CLAIMS_SOURCE = REPO_ROOT / "scripts" / "ci" / "check-doc-claims.sh"
+DOC_CLAIMS_SOURCE = REPO_ROOT / "scripts" / "ci" / "check-doc-claims.py"
 PROTOCOL_CLAIMS_SOURCE = (
     REPO_ROOT / "scripts" / "docs" / "check-protocol-version-claims.py"
 )
@@ -48,9 +49,10 @@ def _write_rust(repo: Path, rel_path: str, content: str) -> Path:
 
 
 def _run_script(script_path: Path) -> subprocess.CompletedProcess[str]:
-    """Run a copied CI shell script in its temporary repo."""
+    """Run a copied CI script in its temporary repo."""
+    interpreter = sys.executable if script_path.suffix == ".py" else "bash"
     return subprocess.run(
-        ["bash", str(script_path)],
+        [interpreter, str(script_path)],
         cwd=script_path.parent.parent.parent,
         capture_output=True,
         text=True,
@@ -252,14 +254,6 @@ def test_doc_claims_flags_stale_codec_decode_reference_in_alloc_bound_comment(
     assert result.returncode == 1
     assert "unknown codec decode helper" in combined
     assert "alloc-bound" in combined
-
-
-def test_doc_claims_avoids_bash_four_lowercase_expansion() -> None:
-    """Doc-claims script must stay compatible with macOS /bin/bash 3.2."""
-    content = DOC_CLAIMS_SOURCE.read_text(encoding="utf-8")
-
-    assert ",," not in content
-    assert "tr '[:upper:]' '[:lower:]'" in content
 
 
 def test_derive_bounds_flags_eq_without_eq_bound(tmp_path: Path) -> None:

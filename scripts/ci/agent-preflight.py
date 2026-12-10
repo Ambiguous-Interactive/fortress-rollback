@@ -181,7 +181,7 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
         "docs/",
         "specs/",
         "README.md",
-        "scripts/ci/check-doc-claims.sh",
+        "scripts/ci/check-doc-claims.py",
         "scripts/docs/check-protocol-version-claims.py",
         "scripts/hooks/check-rust-semantic-claims.py",
     ),
@@ -707,7 +707,7 @@ def is_link_check_surface_file(path: str) -> bool:
 def is_doc_claims_surface_file(path: str) -> bool:
     """Return True for files that can affect check-doc-claims output."""
     return is_rust_file(path) or is_markdown_file(path) or path in {
-        "scripts/ci/check-doc-claims.sh",
+        "scripts/ci/check-doc-claims.py",
         "scripts/docs/check-protocol-version-claims.py",
         "scripts/hooks/check-rust-semantic-claims.py",
     }
@@ -1309,7 +1309,7 @@ def plan_checks(
                     "validate Rust doc comments and test names against "
                     "implementation clues"
                 ),
-                command=["bash", "scripts/ci/check-doc-claims.sh"],
+                command=["python3", "scripts/ci/check-doc-claims.py"],
                 fix_hint=(
                     "Update stale rustdoc/test names, or adjust the implementation "
                     "if the documented contract is the intended behavior."

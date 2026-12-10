@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,6 +27,9 @@ GENERATED_DIR_NAMES = frozenset(
 )
 
 FN_RE = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^({;]*>)?\s*\(")
+# FN_RE without its leading `\b`, which keeps the regex engine from scanning for
+# the literal `fn` prefix. `iter_fn_matches` uses it to find candidates only.
+_FN_CANDIDATE_RE = re.compile(FN_RE.pattern.removeprefix(r"\b"))
 INCLUSIVE_RANGE_ASSERT_RE = re.compile(
     r"assert!\s*\(\s*"
     r"\(\s*(?P<lower>[0-9]+)\s*\.\.=\s*(?P<upper>[0-9]+)\s*\)"
@@ -130,17 +134,15 @@ def raw_string_end(text: str, index: int) -> int | None:
     return end + len(terminator)
 
 
+# A string body: any character but a quote or backslash, or a backslash escape
+# that consumes the next character (newlines included), then the closing quote.
+_QUOTED_STRING_REST = re.compile(r'(?:[^"\\]|\\.)*"', re.DOTALL)
+
+
 def quoted_string_end(text: str, index: int) -> int:
     """Return the exclusive end of a normal quoted string."""
-    cursor = index + 1
-    while cursor < len(text):
-        if text[cursor] == "\\":
-            cursor += 2
-            continue
-        if text[cursor] == '"':
-            return cursor + 1
-        cursor += 1
-    return len(text)
+    rest = _QUOTED_STRING_REST.match(text, index + 1)
+    return len(text) if rest is None else rest.end()
 
 
 def char_literal_end(text: str, index: int) -> int | None:
@@ -162,75 +164,81 @@ def char_literal_end(text: str, index: int) -> int | None:
     return None
 
 
+# The first position where any `mask_non_code` branch can fire: a raw string
+# (`r"`, `r#"`, `br"`), a comment, a byte or normal string, or a quote that may
+# open a char literal. No branch fires anywhere else, so jumping straight to the
+# next match scans the same positions as stepping one character at a time.
+_TOKEN_START = re.compile(r"""b?r#*"|//|/\*|b?"|'""")
+_BLOCK_COMMENT_DELIMITER = re.compile(r"/\*|\*/")
+_NOT_NEWLINE = re.compile(r"[^\n]")
+
+
+def _blank(segment: str) -> str:
+    """Replace every character but newlines with a space."""
+    if "\n" not in segment:
+        return " " * len(segment)
+    return _NOT_NEWLINE.sub(" ", segment)
+
+
+def _block_comment_end(text: str, start: int) -> int:
+    """Return the exclusive end of the (nested) block comment opened at start."""
+    depth = 1
+    inner = start + 2
+    while depth > 0:
+        delimiter = _BLOCK_COMMENT_DELIMITER.search(text, inner)
+        if delimiter is None:
+            return len(text)
+        depth += 1 if delimiter.group() == "/*" else -1
+        inner = delimiter.end()
+    return inner
+
+
 def mask_non_code(text: str) -> str:
     """Mask comments and string literals so simple Rust scans avoid false hits."""
-    chars = list(text)
+    pieces: list[str] = []
+    copied = 0
     cursor = 0
-    while cursor < len(text):
-        raw_end = raw_string_end(text, cursor)
-        if raw_end is not None:
-            blank_range(chars, cursor, raw_end)
-            cursor = raw_end
+    while True:
+        token = _TOKEN_START.search(text, cursor)
+        if token is None:
+            break
+        cursor = token.start()
+        end: int | None = raw_string_end(text, cursor)
+        if end is None:
+            if text.startswith("//", cursor):
+                newline = text.find("\n", cursor)
+                end = len(text) if newline == -1 else newline
+            elif text.startswith("/*", cursor):
+                end = _block_comment_end(text, cursor)
+            elif text.startswith('b"', cursor):
+                end = quoted_string_end(text, cursor + 1)
+            elif text[cursor] == '"':
+                end = quoted_string_end(text, cursor)
+            elif text[cursor] == "'":
+                end = char_literal_end(text, cursor)
+        if end is None:
+            cursor += 1
             continue
+        pieces.append(text[copied:cursor])
+        pieces.append(_blank(text[cursor:end]))
+        copied = cursor = end
+    pieces.append(text[copied:])
+    return "".join(pieces)
 
-        if text.startswith("//", cursor):
-            end = text.find("\n", cursor)
-            if end == -1:
-                end = len(text)
-            blank_range(chars, cursor, end)
-            cursor = end
-            continue
 
-        if text.startswith("/*", cursor):
-            depth = 1
-            inner = cursor + 2
-            while inner < len(text) and depth > 0:
-                if text.startswith("/*", inner):
-                    depth += 1
-                    inner += 2
-                elif text.startswith("*/", inner):
-                    depth -= 1
-                    inner += 2
-                else:
-                    inner += 1
-            blank_range(chars, cursor, inner)
-            cursor = inner
-            continue
-
-        if text.startswith('b"', cursor):
-            end = quoted_string_end(text, cursor + 1)
-            blank_range(chars, cursor, end)
-            cursor = end
-            continue
-
-        if text[cursor] == '"':
-            end = quoted_string_end(text, cursor)
-            blank_range(chars, cursor, end)
-            cursor = end
-            continue
-
-        if text[cursor] == "'":
-            char_end = char_literal_end(text, cursor)
-            if char_end is not None:
-                blank_range(chars, cursor, char_end)
-                cursor = char_end
-                continue
-
-        cursor += 1
-
-    return "".join(chars)
+_BRACE = re.compile(r"[{}]")
 
 
 def find_matching_brace(masked: str, open_brace: int) -> int | None:
     """Return the matching closing brace in already-masked Rust source."""
     depth = 0
-    for cursor in range(open_brace, len(masked)):
-        if masked[cursor] == "{":
+    for brace in _BRACE.finditer(masked, open_brace):
+        if brace.group() == "{":
             depth += 1
-        elif masked[cursor] == "}":
+        else:
             depth -= 1
             if depth == 0:
-                return cursor
+                return brace.start()
     return None
 
 
@@ -242,8 +250,10 @@ def line_number(text: str, offset: int) -> int:
 def line_start_offsets(text: str) -> list[int]:
     """Return byte offsets for the start of each source line."""
     offsets = [0]
-    for match in re.finditer("\n", text):
-        offsets.append(match.end())
+    newline = text.find("\n")
+    while newline != -1:
+        offsets.append(newline + 1)
+        newline = text.find("\n", newline + 1)
     return offsets
 
 
@@ -281,6 +291,26 @@ def function_metadata(lines: list[str], fn_line_index: int) -> tuple[str, tuple[
     return "\n".join(doc_lines), tuple(attrs)
 
 
+def iter_fn_matches(masked: str) -> Iterator[re.Match[str]]:
+    """Yield exactly the matches of `FN_RE.finditer(masked)`, faster.
+
+    `FN_RE` can only match where the candidate pattern matches, so checking each
+    leftmost candidate with `FN_RE.match` (whose `\b` still sees the preceding
+    character) and resuming as `finditer` would visits the same positions.
+    """
+    position = 0
+    while True:
+        candidate = _FN_CANDIDATE_RE.search(masked, position)
+        if candidate is None:
+            return
+        match = FN_RE.match(masked, candidate.start())
+        if match is None:
+            position = candidate.start() + 1
+            continue
+        yield match
+        position = match.end()
+
+
 def iter_functions(text: str) -> list[RustFunction]:
     """Extract Rust functions from source text."""
     masked = mask_non_code(text)
@@ -288,7 +318,7 @@ def iter_functions(text: str) -> list[RustFunction]:
     lines = text.splitlines(keepends=True)
     functions: list[RustFunction] = []
 
-    for match in FN_RE.finditer(masked):
+    for match in iter_fn_matches(masked):
         open_brace = masked.find("{", match.end())
         semicolon = masked.find(";", match.end())
         if open_brace == -1 or (semicolon != -1 and semicolon < open_brace):
@@ -303,7 +333,9 @@ def iter_functions(text: str) -> list[RustFunction]:
         functions.append(
             RustFunction(
                 name=match.group(1),
-                line=line_number(text, match.start()),
+                # Same as line_number(text, match.start()), without recounting
+                # every newline from the start of the file for each function.
+                line=fn_line_index + 1,
                 body=text[open_brace : close_brace + 1],
                 masked_body=masked[open_brace : close_brace + 1],
                 doc_text=doc_text,

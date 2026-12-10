@@ -115,13 +115,15 @@ def _join_paragraph(lines: list[str], start_line: int) -> tuple[str, list[int]]:
     return "".join(parts), line_map
 
 
-def _paragraph_windows(text: str) -> Iterable[tuple[str, list[int]]]:
-    """Yield `(joined_text, line_map)` for each non-empty Markdown paragraph.
+# A necessary condition for every claim pattern. Each one needs `v` or `V`
+# directly before a digit, which cannot straddle a joined line break, or the
+# diagram's `(exactly N`, whose space a join can create from a line break. A
+# paragraph without either cannot match, so it is skipped before it is joined.
+_CLAIM_PREFILTER = re.compile(r"[vV]\d|\(exactly\s+\d")
 
-    Markdown soft-wraps prose at arbitrary widths, so a claim can span two
-    source lines. Joining only within a paragraph preserves blank-line
-    boundaries, which avoids matching unrelated sentences across sections.
-    """
+
+def _paragraphs(text: str) -> Iterable[tuple[list[str], int]]:
+    """Yield `(lines, start_line)` for each non-empty Markdown paragraph."""
     lines = text.splitlines()
     current: list[str] = []
     start_line = 0
@@ -132,10 +134,21 @@ def _paragraph_windows(text: str) -> Iterable[tuple[str, list[int]]]:
             current.append(line)
             continue
         if current:
-            yield _join_paragraph(current, start_line)
+            yield current, start_line
             current = []
     if current:
-        yield _join_paragraph(current, start_line)
+        yield current, start_line
+
+
+def _paragraph_windows(text: str) -> Iterable[tuple[str, list[int]]]:
+    """Yield `(joined_text, line_map)` for each non-empty Markdown paragraph.
+
+    Markdown soft-wraps prose at arbitrary widths, so a claim can span two
+    source lines. Joining only within a paragraph preserves blank-line
+    boundaries, which avoids matching unrelated sentences across sections.
+    """
+    for lines, start_line in _paragraphs(text):
+        yield _join_paragraph(lines, start_line)
 
 
 def find_claims(
@@ -145,7 +158,10 @@ def find_claims(
     lines = text.splitlines()
     stale: list[tuple[int, str, int]] = []
     seen: set[tuple[int, int]] = set()
-    for joined, line_map in _paragraph_windows(text):
+    for paragraph, start_line in _paragraphs(text):
+        if _CLAIM_PREFILTER.search("\n".join(paragraph)) is None:
+            continue
+        joined, line_map = _join_paragraph(paragraph, start_line)
         for pattern in CLAIM_PATTERNS:
             scope = PATTERN_SCOPES.get(pattern)
             if scope is not None and rel_path not in scope:
