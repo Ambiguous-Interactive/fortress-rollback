@@ -149,6 +149,39 @@ def test_accepts_qualified_historical_mention(tmp_path: Path) -> None:
     assert "no removed floor identifiers" in combined
 
 
+def test_a_bare_carriage_return_does_not_split_a_qualified_line(tmp_path: Path) -> None:
+    """A bare CR stays inside its line, as bash `read` keeps it, so the qualifier still applies."""
+    repo = _setup_repo(tmp_path)
+    target = repo / "docs" / "guide.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"The cache `peer_pessimistic_floor`\rwas the legacy design.\n")
+
+    result = _run(repo)
+
+    combined = result.stdout + result.stderr
+    assert result.returncode == 0, combined
+    assert "no removed floor identifiers" in combined
+
+
+def test_a_failed_rust_file_listing_fails_and_the_rest_still_run(tmp_path: Path) -> None:
+    """A collector that raises (for example, no git) fails its scan; later checks still run."""
+    repo = _setup_repo(tmp_path)
+    _write_semantic_stub(
+        repo,
+        SEMANTIC_STUB.replace(
+            "    return []\n",
+            '    raise FileNotFoundError("git")\n',
+        ),
+    )
+
+    result = _run(repo)
+
+    assert result.returncode == 1, result.stdout
+    assert "cannot list Rust files" in result.stdout
+    assert "no removed floor identifiers" in result.stdout
+    assert "FAILED: 1 misleading doc claim(s) detected." in result.stdout
+
+
 def test_does_not_flag_current_pessimistic_floors_plural(tmp_path: Path) -> None:
     """The CURRENT `P2PSession::pessimistic_floors` plural is not a false hit."""
     repo = _setup_repo(tmp_path)

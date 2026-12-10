@@ -98,6 +98,16 @@ def repo_root_from_script() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def read_source(path: Path) -> str:
+    """Read a file without newline translation, as bash `read` sees it.
+
+    `Path.read_text` turns a bare CR into LF, which would split a line that
+    bash keeps whole (a CR stays inside its line).
+    """
+    with path.open(encoding="utf-8", errors="surrogateescape", newline="") as handle:
+        return handle.read()
+
+
 def source_lines(text: str) -> list[str]:
     """Split like bash `while IFS= read -r line || [[ -n "$line" ]]`."""
     if not text:
@@ -160,7 +170,7 @@ def codec_decode_helpers(codec_file: Path) -> set[str]:
     if not codec_file.is_file():
         return set()
     helpers: set[str] = set()
-    for line in source_lines(codec_file.read_text(encoding="utf-8", errors="surrogateescape")):
+    for line in source_lines(read_source(codec_file)):
         if CODEC_DECODE_HELPER_RE.search(line):
             name = CODEC_DECODE_NAME_RE.match(line)
             if name is not None:
@@ -214,7 +224,7 @@ class Totals:
 
 def check_rust_file(path: Path, rel_path: str, helpers: set[str], totals: Totals, verbose: bool) -> None:
     """Run the downcast, bounded-decode, and codec-reference checks on one file."""
-    text = path.read_text(encoding="utf-8", errors="surrogateescape")
+    text = read_source(path)
     lines = source_lines(text)
 
     doc_matches = numbered_matches(DOWNCAST_DOC_RE, lines) if DOWNCAST_WORD_RE.search(text) else []
@@ -314,7 +324,7 @@ def check_removed_floor_identifiers(project_root: Path) -> bool:
     for path in floor_scan_files(project_root):
         if not path.is_file():
             continue
-        text = path.read_text(encoding="utf-8", errors="surrogateescape")
+        text = read_source(path)
         if REMOVED_FLOOR_WORD not in text:
             continue
         rel_path = path.relative_to(project_root).as_posix()
@@ -402,6 +412,9 @@ def main(argv: list[str] | None = None) -> int:
             pass
         except AttributeError as error:
             report_load_error(CheckerLoadError(f"semantic claim checker: {error}"))
+            totals.issues += 1
+        except Exception as error:  # A failed file listing fails only this scan, as in bash.
+            report_load_error(CheckerLoadError(f"cannot list Rust files: {error!r}"))
             totals.issues += 1
     for path in rust_files:
         if path.is_file():
