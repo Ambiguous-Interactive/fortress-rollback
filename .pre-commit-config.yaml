@@ -321,8 +321,8 @@ repos:
 
       - id: check-shell-portability
         name: check shell portability
-        entry: bash scripts/ci/check-shell-portability.sh
-        language: system
+        entry: python scripts/ci/check-shell-portability.py
+        language: python
         files: '\.sh$'
         pass_filenames: false
         stages: [manual]
