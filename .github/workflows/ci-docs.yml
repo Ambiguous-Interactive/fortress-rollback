@@ -45,7 +45,7 @@ on:
       - "scripts/ci/sync-issue-template-versions.py"
       - "scripts/hooks/check-rust-semantic-claims.py"
       - "scripts/hooks/check-wire-golden-immutable.py"
-      - "scripts/ci/check-derive-bounds.sh"
+      - "scripts/ci/check-derive-bounds.py"
       - "rumdl.toml"
       - ".lychee.toml"
       - ".vale.ini"
@@ -105,7 +105,7 @@ on:
       - "scripts/ci/sync-issue-template-versions.py"
       - "scripts/hooks/check-rust-semantic-claims.py"
       - "scripts/hooks/check-wire-golden-immutable.py"
-      - "scripts/ci/check-derive-bounds.sh"
+      - "scripts/ci/check-derive-bounds.py"
       - "rumdl.toml"
       - ".lychee.toml"
       - ".vale.ini"
@@ -398,7 +398,7 @@ jobs:
         run: python3 scripts/ci/check-doc-claims.py
 
       - name: Check derive bounds
-        run: ./scripts/ci/check-derive-bounds.sh
+        run: python3 scripts/ci/check-derive-bounds.py
 
   link-check:
     name: Link Check

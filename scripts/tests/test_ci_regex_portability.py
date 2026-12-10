@@ -13,7 +13,7 @@ DOC_CLAIMS_SOURCE = REPO_ROOT / "scripts" / "ci" / "check-doc-claims.py"
 PROTOCOL_CLAIMS_SOURCE = (
     REPO_ROOT / "scripts" / "docs" / "check-protocol-version-claims.py"
 )
-DERIVE_BOUNDS_SOURCE = REPO_ROOT / "scripts" / "ci" / "check-derive-bounds.sh"
+DERIVE_BOUNDS_SOURCE = REPO_ROOT / "scripts" / "ci" / "check-derive-bounds.py"
 RUST_SEMANTIC_CLAIMS_SOURCE = (
     REPO_ROOT / "scripts" / "hooks" / "check-rust-semantic-claims.py"
 )
