@@ -1311,11 +1311,14 @@ impl<T: Config> P2PSession<T> {
                         "coordinated drop could not inspect retained target history",
                     ),
                 })?;
-            // Before the first gameplay input, `confirmed_frame()` exposes the
-            // documented frame-0 fallback and every peer's canonical target
-            // value is `Input::default()`. Materialize that one value so the
-            // same transactional cut path handles a pristine removal; this is
-            // not fabricated mid-session history.
+            // With nothing exposed yet, the hold is clamped to frame 0. Write
+            // the target's frame 0 as `Input::default()` so the same
+            // transactional cut path handles a pristine removal. The default
+            // is only a stand-in: another participant may hold the target's
+            // real frame 0. Under a cut above 0,
+            // `coordinated_drop_required_start` re-sends frame 0 for this
+            // receipt and the backfill overlap check fails the attempt closed
+            // if the two differ (#945).
             if range.is_none() && exposed_confirmed == Frame::new(0) {
                 self.sync_layer
                     .install_missing_backfill(

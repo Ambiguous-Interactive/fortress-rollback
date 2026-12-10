@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pre-existing:** a `ContinueWithout` drop no longer splits survivors' histories when one survivor received none of the dropped peer's inputs. Its default stand-in for frame 0 is now checked against a survivor's real input, and the drop fails closed if they differ (#945).
 - **Pre-existing:** a `SyncTestSession` rollback whose re-simulation fails now leaves the session at its starting frame, as P2P sessions do (#900). Before, it was left partly rewound, out of step with the application (#918).
 - **Pre-existing:** a P2P rollback whose re-simulation fails now leaves the session at its starting frame with the misprediction still flagged, so each advance retries it. Before, the session was left partly rewound, out of step with the application (#900).
 - **Pre-existing:** once a P2P session has sent a peer input, that peer's checksum report for a frame past the inputs it was sent no longer evicts the pending reports desync detection can compare, and is evicted first when the history is full (#939).

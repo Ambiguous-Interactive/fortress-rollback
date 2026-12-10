@@ -201,12 +201,26 @@ impl<T: Config> P2PSession<T> {
                     .find(|receipt| receipt.target == target.handle)
                     .ok_or(DropAbortReason::MissingHistory)?;
                 if receipt.contiguous_through < cut {
-                    let missing = receipt
-                        .contiguous_through
-                        .as_i32()
-                        .checked_add(1)
-                        .map(Frame::new)
-                        .ok_or(DropAbortReason::ResourceLimit)?;
+                    // A receipt ending at frame 0 may be the pristine stand-in:
+                    // the default a participant writes for a target it received
+                    // nothing from (see `coordinated_drop_inventory`). A cut
+                    // above 0 means another participant reported the target's real
+                    // history through the cut, so re-send frame 0 too. The
+                    // receiver's overlap check then installs the range only if
+                    // the stand-in equals the real frame 0, and fails closed
+                    // with `ConflictingHistory` otherwise. A donor that no longer
+                    // retains frame 0 cannot cover this start, so the attempt
+                    // fails closed rather than certify an unchecked stand-in.
+                    let missing = if receipt.contiguous_through == Frame::new(0) {
+                        Frame::new(0)
+                    } else {
+                        receipt
+                            .contiguous_through
+                            .as_i32()
+                            .checked_add(1)
+                            .map(Frame::new)
+                            .ok_or(DropAbortReason::ResourceLimit)?
+                    };
                     start = Some(start.map_or(missing, |current| std::cmp::min(current, missing)));
                 }
             }
