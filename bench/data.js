@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796891785425,
+  "lastUpdate": 1796925692323,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "e4079956a4aa7d40be89809c9dbc0f33ea79c15c",
-          "message": "refactor(sync-layer): split tests and freeze logic into child modules (#593) (#836)\n\n## Description\n\nFifth bounded slice of #593 / #830.\n\n`src/sync_layer/mod.rs` (4,971 lines) is now 1,718 lines:\n\n- `sync_layer_tests` moved to `src/sync_layer/sync_layer_tests.rs`;\n- `kani_sync_layer_proofs` moved to\n  `src/sync_layer/kani_sync_layer_proofs.rs`;\n- `hot_join_sync_layer_tests` moved to\n  `src/sync_layer/hot_join_sync_layer_tests.rs`;\n- the contiguous freeze/reactivation production block (`freeze_player`\nthrough\n  `reactivate_player_at_frame`, 310 lines) moved to\n  `src/sync_layer/freeze.rs`.\n\nAll module paths are unchanged, so every test/proof FQN is unchanged.\nThe freeze\nblock is identical to the original apart from a trailing blank line. The\nparent\nkeeps the same `#[cfg]`/`#[allow]` attributes on each module\ndeclaration.\n\nNo production logic, wire format, allocation behavior, or public API\nchanged.\nRemaining #593 slices are tracked in #830. `sync_layer` is not a\nmodel-impact-mapped path, so there is no proof/model update requirement.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (moving tests only; no behavior change)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main`\n  → `No mapped verification impact (base origin/main).`)\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production logic\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (all existing tests/proofs moved unchanged)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (internal module\nmove)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(none)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Characterization evidence:**\n\n- `#[test]` count before/after: 85 / 85; `#[kani::proof]`: 18 / 18.\n- Freeze block: original 310 lines vs moved 309 (trailing blank only).\n- Module paths/FQNs unchanged.\n- `cargo tf` → 3,040 passed / 515 skipped, identical to baseline.\n- Targeted sync_layer filter with hot-join → 155/155 pass.\n- Full hot-join suite → 3,855 passed / 78 skipped, identical to\nbaseline.\n- Public API census → 2,940 symbols, unchanged.\n- `model-impact.py affected` → no mapped impact.\n\n**Validation on the final head:**\n\n- `cargo fmt --all -- --check` → clean.\n- `cargo test --doc --features hot-join,tokio,json` → 169 passed, 56\nignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` → pass.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` → all checks\npassed.\n\n## Goal\n\nReduce `src/sync_layer/mod.rs` by moving its test/proof modules and the\nfreeze\nresponsibility to child files, without changing any behavior or API, as\nthe next\nbounded slice of #593.\n\n## Evidence\n\n- File-size table above and identical test/proof counts.\n- Unchanged public API and no model-impact mapping.\n- Full suite, doctests, rustdoc, and preflight green.\n\n## Risks\n\n- Module-path or attribute mistakes are the main risk; the same module\nnames,\ncfg/allow attributes, test counts, Kani proof counts, and full suite are\nthe\n  controls.\n- Moving tests does not shrink the crate payload; remaining work is\ntracked in\n  #830.\n- No production behavior or wire change.\n\n## Rollback\n\nRevert the single move commit. No state, wire, or public API migration\nis\ninvolved.\n\n## Related Issues\n\nRelates to #593. Follow-up modularization slices: #830.\n\n---\n\nSession: `ses_db85f0b8affeRG6sX4dDUMhVMj`",
-          "timestamp": "2026-12-05T23:26:08Z",
-          "tree_id": "2de5f1301caf8cb8976973c4d98e314cc0d2bd4b",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/e4079956a4aa7d40be89809c9dbc0f33ea79c15c"
-        },
-        "date": 1796513930460,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 51004,
-            "range": "± 525",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 30927,
-            "range": "± 243",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1406,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1604,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3198,
-            "range": "± 205",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 6581,
             "range": "± 189",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "58471b448f344c9e8b2afafa8cc12b12ccf73ccc",
+          "message": "perf(sessions): collect the fold endpoints once per confirmation fold (#896) (#950)\n\n## Description\n\n**#896, production queue item 6.** `P2PSession::confirmed_frame` takes a\nper-slot minimum over the mesh. On `main`, each remote slot's bound\nwalked the whole remote-endpoint `BTreeMap` and retested two filters\nthat don't depend on the slot: whether the endpoint is running and, with\n`hot-join`, whether it is reserved. At 16 players that is 16 map walks\nover 15 large `UdpProtocol` values on every fold. A session folds about\n3.75 times per frame in the bench (once per poll, plus once in\n`drive_frame`).\n\n**The change.** The relay-topology walk already passes over every\nnon-reserved remote once per fold, and it uses the same definition of\n\"running\". That walk now also collects the fold endpoints into a\n`SmallVec` with an inline capacity of 16, and every slot reads that\nlist.\n- Pushes stop at the capacity, so the fold never allocates.\n- A mesh with more than 16 running remotes walks the map per slot, as\nbefore.\n\n**Unchanged:** the fold logic, the endpoint set, the census bit, and\nevery other caller. The bodies moved into `fold_endpoints`,\n`relay_topology_visiting_fold_endpoints`, and\n`remote_slot_confirmed_bound_observation_over`. The old entry points now\nwrap them.\n\n### Measurement\n\n#896 set its reopen bar after wall-clock criterion couldn't resolve\nchanges below about 15% on this loaded 8-core machine (load ≈ 7). That\nbar: an instruction-count benchmark showing at least 5% on\n`advance_frame warmed_mesh`.\n\n**Method.**\n- The bench's own `synchronized_mesh` fixture runs fixed iteration\ncounts under `valgrind --tool=cachegrind`.\n- Each figure is the difference of two run lengths, which cancels setup.\n- \"Frame\" is two polls plus one advance per session, as in the bench.\n- Baseline: `main` 32257262. Both builds use the bench profile.\n\n| N | One fold (Ir) | `advance_frame`, per session | Frame, per session\n|\n| --- | --- | --- | --- |\n| 2 | 277 → 263 (−5.1%) | −0.2% | −0.3% |\n| 3 | 540 → 406 (−24.9%) | −1.2% | −1.9% |\n| 4 | 906 → 605 (−33.2%) | −2.8% | −3.5% |\n| 8 | 3,399 → 1,759 (−48.2%) | −4.6% | −6.9% |\n| 16 | 13,569 → 5,710 (−57.9%) | −10.0% | −14.0% |\n\n**Callgrind on `main`, N=16 live frame:**\n- The fold is about 19% of a frame's instructions.\n- About 41% of the fold is `BTreeMap` navigation (`btree/node.rs`,\n`navigate.rs`).\n\n**Two discarded variants:**\n- Collecting in a separate pass for 2..=16 remotes: N=2 got 15% slower\nper fold.\n- One generic helper per fold, cloning the iterator per slot: worse at\nevery N.\n\nFolding the collection into the existing walk is the only version that\nimproves every size.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [ ] `none` — no mapped production path or symbol changed\n- [x] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- **double-failure-relay** now maps the functions its logic moved into:\nthe gate in `relay_topology_visiting_fold_endpoints`, the fold body in\n`remote_slot_confirmed_bound_observation_over`, plus `fold_endpoints`\nand `remote_slot_confirmed_bound_with_topology`. On `main` the body's\nold home, `remote_slot_confirmed_bound_observation`, was unmapped.\n- **double-failure-relay** and **coordinated-barrier**, the two\ncomponents that map `confirmed_frame`, both list the two new tests.\n- `model-impact.py affected` reports \"verification update: present\" for\nboth, and `spec-divergences.md` is re-rendered.\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n  - Every mutant below fails a new test:\n    - the walk visiting pruned endpoints;\n- the overflow folding a truncated list (it confirms 10 instead of 3);\n- `collected.len() < FOLD_ENDPOINTS_INLINE` mutated to `==`, `>`, or\n`<=`;\n    - the test switch's `&&` mutated to `||`, or its `!` deleted.\n- The path-choice mutants don't change the fold's result, so the tests\ncount which path ran. Without that, the merge-queue mutation lane would\nmiss them.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`fold_endpoint_list_differential::collected_endpoint_list_folds_like_the_per_slot_walk`\nruns 512 random meshes with failure persistence on.\n- Mesh shape: 2–8 players, a random local slot, pruned relays,\ndisconnected and stale reports, fresh round floors, and the relay\ntopology both on and off.\n- Slot by slot, it checks that the collected list and `fold_endpoints()`\ngive equal bounds and census bits.\n- It then builds two identical sessions, one forced onto the per-slot\nmap walk by a `cfg(test)` switch. Their confirmed frame and census\nvector must match, and each session must take the path it was set to.\n- `live_fold_count::a_live_advance_with_arriving_inputs_folds_twice`\npins the fold count of a live advance at exactly two, as #896's\nacceptance requires. It uses a synchronized three-peer mesh on an\nin-memory fabric, with the other peers' inputs queued.\n- The first fold is in `drive_frame`'s poll, for the nudge decision. The\narriving `Input` events invalidate it, so `drive_frame` folds again.\n  - The idle advance stays pinned at one fold by the existing test.\n- Cutting the count to one means moving the nudge decision, which #896\nputs out of scope. This change makes each fold cheaper instead.\n- `confirmed_frame_folds_the_endpoint_past_the_inline_capacity` runs at\n17 and 18 players.\n  - The last endpoint in map order holds the mesh minimum.\n  - 17 players must read the list; 18 must fall back to the map walk.\n\n**Manual testing performed:**\n\n- Full tier: fmt, clippy with default and `hot-join` features, `cargo\ntfull`, `p2p_session` tests under `hot-join`, doc tests, rustdoc `-D\nwarnings`, `agent-preflight.py --full`.\n- Instruction-count A/B as above.\n\n**Fresh-context review** (one round, before opening): the change is\nequivalent and allocation-free. It found no Critical findings and one\nMajor:\n- **Major:** path-choice mutants would survive the merge-queue mutation\nlane. Fixed with the `cfg(test)` path counter, and all five are killed.\n\nMinors fixed:\n- the differential used -1 too often and had no per-slot check;\n- proptest persistence was off;\n- `fold_endpoints` had an unused `Clone` bound;\n- `remote_slot_confirmed_bound_with_topology` was unmapped;\n- the CHANGELOG line now says \"for up to 16 remotes\".\n\nMinors left, with reasons:\n- The running/reserved filter is spelled out in both the relay walk and\n`fold_endpoints`. The differential pins that they agree, and doc\ncomments link the two.\n- `slot_round_incomplete` still walks the map per slot. It does so only\nin the post-prune relay topology, which is off in a steady mesh. It is\nmodeled code, so it should change in its own PR.\n\n**PLAN.md:** removes #896 and records the operator's 2026-12-10\ndecisions:\n- #947 approved behind a version gate;\n- #912's handshake check approved;\n- #908 approved;\n- #871's crate size goes ahead by excluding test and proof modules from\nthe package.\n\n## Related Issues\n\nCloses #896. Part of #903.\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-10T17:47:12Z",
+          "tree_id": "93849c6f53454ef7f59cbd9b58dcec12ed8ace4b",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/58471b448f344c9e8b2afafa8cc12b12ccf73ccc"
+        },
+        "date": 1796925690295,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 50844,
+            "range": "± 243",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 31557,
+            "range": "± 151",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1407,
+            "range": "± 15",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1602,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3191,
+            "range": "± 214",
             "unit": "ns/iter"
           }
         ]
