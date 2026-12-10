@@ -2187,6 +2187,29 @@ fn build_filtered_three_player_sessions_with_timeouts_and_prediction(
     ),
     FortressError,
 > {
+    build_filtered_three_player_sessions_observed(timeouts, max_prediction, None)
+}
+
+/// Like [`build_filtered_three_player_sessions_with_timeouts_and_prediction`],
+/// and when `observer` is given, every session reports its violations to it.
+#[allow(clippy::type_complexity)]
+fn build_filtered_three_player_sessions_observed(
+    timeouts: [Duration; 3],
+    max_prediction: usize,
+    observer: Option<Arc<CollectingObserver>>,
+) -> Result<
+    (
+        P2PSession<StubConfig>,
+        P2PSession<StubConfig>,
+        P2PSession<StubConfig>,
+        BlockedLinks,
+        SocketAddr,
+        SocketAddr,
+        SocketAddr,
+        TestClock,
+    ),
+    FortressError,
+> {
     let clock = TestClock::new();
     let (s1, s2, s3, a1, a2, a3, blocked) = create_filtered_channel_triple();
     let pc = protocol_config(&clock);
@@ -2206,6 +2229,9 @@ fn build_filtered_three_player_sessions_with_timeouts_and_prediction(
             .add_player(PlayerType::Local, local)?;
         for (handle, addr) in remotes {
             builder = builder.add_player(PlayerType::Remote(addr), handle)?;
+        }
+        if let Some(observer) = &observer {
+            builder = builder.with_violation_observer(observer.clone());
         }
         builder.start_p2p_session(socket)
     };
@@ -2449,6 +2475,211 @@ fn p2p_continue_without_under_asymmetric_loss_freezes_dropped_peer_consistently(
          (bound={confirmed_bound}, compared={compared}): {divergences:?}"
     );
 
+    Ok(())
+}
+
+/// Outcome of [`run_drop_before_one_survivor_hears_the_target`].
+struct UnheardTargetDrop {
+    sessions: [P2PSession<StubConfig>; 2],
+    dropped: [bool; 2],
+    desyncs: u32,
+    divergences: Vec<(i32, StateStub, StateStub)>,
+    /// Every "failed closed" violation the sessions reported.
+    fail_closed: Vec<String>,
+}
+
+/// P3 never reaches P1, so when P3 times out P1 holds none of P3's inputs
+/// while P2 holds P3's real inputs from frame 0. P1's inventory writes P3's
+/// frame 0 as the default (the pristine-removal stand-in), and the certified
+/// cut lands above frame 0 because P2's receipt does. Pre-fix the backfill
+/// started at frame 1 and never compared the stand-in with P2's real frame 0,
+/// so with a non-default frame-0 input both survivors committed the drop and
+/// confirmed different histories: a silent split that only the optional
+/// checksum exchange reported.
+fn run_drop_before_one_survivor_hears_the_target(
+    p3_frame_zero: u32,
+) -> Result<UnheardTargetDrop, FortressError> {
+    let observer = Arc::new(CollectingObserver::new());
+    let (mut sess1, mut sess2, mut sess3, blocked, a1, a2, a3, clock) =
+        build_filtered_three_player_sessions_observed(
+            [Duration::from_millis(400); 3],
+            8,
+            Some(observer.clone()),
+        )?;
+
+    let mut stub1 = GameStub::new();
+    let mut stub2 = GameStub::new();
+    let mut stub3 = GameStub::new();
+    let mut states1: BTreeMap<i32, StateStub> = BTreeMap::new();
+    let mut states2: BTreeMap<i32, StateStub> = BTreeMap::new();
+    let mut sink: BTreeMap<i32, StateStub> = BTreeMap::new();
+
+    blocked.block(a3, a1);
+    for i in 0..3_u32 {
+        poll_three(&mut sess1, &mut sess2, &mut sess3, &clock, 3);
+        let p3_input = if i == 0 { p3_frame_zero } else { i + 3001 };
+        try_advance_recording(
+            &mut sess1,
+            &mut stub1,
+            PlayerHandle::new(0),
+            i + 1,
+            &mut states1,
+        )?;
+        try_advance_recording(
+            &mut sess2,
+            &mut stub2,
+            PlayerHandle::new(1),
+            i + 1001,
+            &mut states2,
+        )?;
+        try_advance_recording(
+            &mut sess3,
+            &mut stub3,
+            PlayerHandle::new(2),
+            p3_input,
+            &mut sink,
+        )?;
+    }
+    blocked.block(a3, a2);
+
+    let mut dropped = [false, false];
+    let mut desyncs = 0_u32;
+    for _ in 0..80 {
+        sess1.poll_remote_clients();
+        sess2.poll_remote_clients();
+        clock.advance(POLL_INTERVAL_DETERMINISTIC);
+        try_advance_recording(
+            &mut sess1,
+            &mut stub1,
+            PlayerHandle::new(0),
+            500,
+            &mut states1,
+        )?;
+        try_advance_recording(
+            &mut sess2,
+            &mut stub2,
+            PlayerHandle::new(1),
+            1500,
+            &mut states2,
+        )?;
+        for (index, session) in [&mut sess1, &mut sess2].into_iter().enumerate() {
+            for event in session.events() {
+                match event {
+                    FortressEvent::PeerDropped { .. } => dropped[index] = true,
+                    FortressEvent::DesyncDetected { .. } => desyncs += 1,
+                    _ => {},
+                }
+            }
+        }
+    }
+
+    let confirmed_bound = std::cmp::min(
+        sess1.confirmed_frame().as_i32(),
+        sess2.confirmed_frame().as_i32(),
+    );
+    let divergences = states1
+        .iter()
+        .filter(|(&frame, _)| frame <= confirmed_bound)
+        .filter_map(|(&frame, &state1)| {
+            states2
+                .get(&frame)
+                .filter(|&&state2| state2 != state1)
+                .map(|&state2| (frame, state1, state2))
+        })
+        .collect();
+    let fail_closed = observer
+        .violations()
+        .into_iter()
+        .map(|violation| violation.message)
+        .filter(|message| message.contains("failed closed"))
+        .collect();
+    Ok(UnheardTargetDrop {
+        sessions: [sess1, sess2],
+        dropped,
+        desyncs,
+        divergences,
+        fail_closed,
+    })
+}
+
+#[test]
+fn p2p_continue_without_drop_unheard_by_one_survivor_fails_closed_on_a_real_frame_zero(
+) -> Result<(), FortressError> {
+    // P3's odd frame-0 input differs from P1's default stand-in. The backfill
+    // re-sends frame 0, P1's overlap check rejects it, and the drop fails
+    // closed on both survivors with nothing confirmed.
+    let outcome = run_drop_before_one_survivor_hears_the_target(3001)?;
+
+    assert!(
+        outcome.divergences.is_empty(),
+        "survivors confirmed different histories: {:?}",
+        outcome.divergences
+    );
+    assert_eq!(
+        outcome.desyncs, 0,
+        "no mismatched checksums may be exchanged"
+    );
+    assert_eq!(
+        outcome.dropped,
+        [false, false],
+        "no survivor may commit the drop"
+    );
+    assert_eq!(
+        outcome.fail_closed.len(),
+        2,
+        "each survivor fails the attempt closed once: {:?}",
+        outcome.fail_closed
+    );
+    assert!(
+        outcome
+            .fail_closed
+            .iter()
+            .all(|message| message.contains("failed closed: ConflictingHistory")),
+        "the re-sent frame 0 conflicts with the stand-in: {:?}",
+        outcome.fail_closed
+    );
+    for session in &outcome.sessions {
+        assert_ne!(session.current_state(), SessionState::Running);
+        assert!(session.confirmed_frame().is_null());
+    }
+    Ok(())
+}
+
+#[test]
+fn p2p_continue_without_drop_unheard_by_one_survivor_commits_when_frame_zero_is_default(
+) -> Result<(), FortressError> {
+    // P3's real frame-0 input is the default, so P1's stand-in is correct: the
+    // re-sent frame 0 matches, the drop commits on both survivors, and they
+    // keep one confirmed history past P3's inputs.
+    let outcome = run_drop_before_one_survivor_hears_the_target(0)?;
+
+    assert!(
+        outcome.divergences.is_empty(),
+        "survivors confirmed different histories: {:?}",
+        outcome.divergences
+    );
+    assert_eq!(
+        outcome.desyncs, 0,
+        "no mismatched checksums may be exchanged"
+    );
+    assert_eq!(
+        outcome.dropped,
+        [true, true],
+        "both survivors commit the drop"
+    );
+    assert!(
+        outcome.fail_closed.is_empty(),
+        "a matching stand-in must not fail the attempt: {:?}",
+        outcome.fail_closed
+    );
+    for session in &outcome.sessions {
+        assert_eq!(session.current_state(), SessionState::Running);
+        assert!(
+            session.confirmed_frame() > Frame::new(3),
+            "confirmation continues past the dropped peer's inputs: {:?}",
+            session.confirmed_frame()
+        );
+    }
     Ok(())
 }
 

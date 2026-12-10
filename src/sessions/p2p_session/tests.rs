@@ -9050,7 +9050,13 @@ fn multi_chunk_backfill_uses_each_chunks_grid_position() {
         let handle = PlayerHandle::new(usize::from(target.handle));
         session
             .sync_layer
-            .install_missing_backfill(handle, &[PlayerInput::new(Frame::new(0), 0_u8)])
+            .install_missing_backfill(
+                handle,
+                &[
+                    PlayerInput::new(Frame::new(0), 0_u8),
+                    PlayerInput::new(Frame::new(1), 0_u8),
+                ],
+            )
             .expect("frame zero");
     }
     let now = session.coordinated_drop_now();
@@ -9059,7 +9065,7 @@ fn multi_chunk_backfill_uses_each_chunks_grid_position() {
         .map(|target| DropReceipt {
             target: target.handle,
             available_from: Frame::new(0),
-            contiguous_through: Frame::new(0),
+            contiguous_through: Frame::new(1),
         })
         .collect();
     session.coordinated_drop.active = Some(CoordinatedDropAttempt {
@@ -9100,18 +9106,18 @@ fn multi_chunk_backfill_uses_each_chunks_grid_position() {
         started_at: now,
     });
     session
-        .coordinated_drop_accept_report_from(donor_report(operation, 0, Frame::new(1)), Some(0))
+        .coordinated_drop_accept_report_from(donor_report(operation, 0, Frame::new(2)), Some(0))
         .expect("the current-history donor announcement is accepted");
     let targets_len = targets.len();
     let plan = P2PSession::<TestConfig>::coordinated_drop_backfill_plan(
         targets_len,
-        Frame::new(1),
+        Frame::new(2),
         Frame::new(127),
     )
     .expect("plan");
     assert_eq!(plan.chunk_count, 2, "the fixture needs two chunks");
-    let total_frames = 127_usize;
-    let mut cursor = 1_usize;
+    let total_frames = 126_usize;
+    let mut cursor = 2_usize;
     let mut chunks = Vec::new();
     for chunk_index in 0..2_u16 {
         let remaining =
@@ -9126,7 +9132,7 @@ fn multi_chunk_backfill_uses_each_chunks_grid_position() {
         chunks.push(DropBackfill {
             operation,
             donor: 0,
-            range_start: Frame::new(1),
+            range_start: Frame::new(2),
             chunk_index,
             chunk_count: 2,
             start_frame: Frame::new(i32::try_from(cursor).expect("frame fits")),
@@ -9172,7 +9178,13 @@ fn announced_donor_must_cover_the_required_start() {
         let handle = PlayerHandle::new(usize::from(target.handle));
         session
             .sync_layer
-            .install_missing_backfill(handle, &[PlayerInput::new(Frame::new(0), 0_u8)])
+            .install_missing_backfill(
+                handle,
+                &[
+                    PlayerInput::new(Frame::new(0), 0_u8),
+                    PlayerInput::new(Frame::new(1), 0_u8),
+                ],
+            )
             .expect("frame zero");
     }
     let now = session.coordinated_drop_now();
@@ -9181,7 +9193,7 @@ fn announced_donor_must_cover_the_required_start() {
         .map(|target| DropReceipt {
             target: target.handle,
             available_from: Frame::new(0),
-            contiguous_through: Frame::new(0),
+            contiguous_through: Frame::new(1),
         })
         .collect();
     let reports = [0_u16, 1, 2]
@@ -9230,14 +9242,14 @@ fn announced_donor_must_cover_the_required_start() {
     // Donor 1 announces a later start that does not cover the required
     // start (1); donor 2 announces the covering range. The deterministic
     // choice must skip donor 1 even though its handle is lower.
-    for (donor, start) in [(1_u16, Frame::new(5)), (2, Frame::new(1))] {
+    for (donor, start) in [(1_u16, Frame::new(5)), (2, Frame::new(2))] {
         session
             .coordinated_drop_accept_report_from(donor_report(operation, donor, start), Some(donor))
             .expect("donor announcement accepted");
     }
     let plan = P2PSession::<TestConfig>::coordinated_drop_backfill_plan(
         targets.len(),
-        Frame::new(1),
+        Frame::new(2),
         Frame::new(127),
     )
     .expect("plan");
@@ -9249,25 +9261,25 @@ fn announced_donor_must_cover_the_required_start() {
         }
         bytes
     };
-    let trailing_frames = 127 - plan.frames_per_chunk;
+    let trailing_frames = 126 - plan.frames_per_chunk;
     for chunk in [
         DropBackfill {
             operation,
             donor: 2,
-            range_start: Frame::new(1),
+            range_start: Frame::new(2),
             chunk_index: 0,
             chunk_count: 2,
-            start_frame: Frame::new(1),
+            start_frame: Frame::new(2),
             frame_count: u16::try_from(plan.frames_per_chunk).expect("frames fit"),
             bytes: chunk_bytes(plan.frames_per_chunk),
         },
         DropBackfill {
             operation,
             donor: 2,
-            range_start: Frame::new(1),
+            range_start: Frame::new(2),
             chunk_index: 1,
             chunk_count: 2,
-            start_frame: Frame::new(i32::try_from(1 + plan.frames_per_chunk).expect("frame fits")),
+            start_frame: Frame::new(i32::try_from(2 + plan.frames_per_chunk).expect("frame fits")),
             frame_count: u16::try_from(trailing_frames).expect("frames fit"),
             bytes: chunk_bytes(trailing_frames),
         },
@@ -9348,7 +9360,13 @@ fn announced_donor_grid_resets_when_the_selected_donor_changes() {
         let handle = PlayerHandle::new(usize::from(target.handle));
         session
             .sync_layer
-            .install_missing_backfill(handle, &[PlayerInput::new(Frame::new(0), 0_u8)])
+            .install_missing_backfill(
+                handle,
+                &[
+                    PlayerInput::new(Frame::new(0), 0_u8),
+                    PlayerInput::new(Frame::new(1), 0_u8),
+                ],
+            )
             .expect("frame zero");
     }
     let now = session.coordinated_drop_now();
@@ -9357,7 +9375,7 @@ fn announced_donor_grid_resets_when_the_selected_donor_changes() {
         .map(|target| DropReceipt {
             target: target.handle,
             available_from: Frame::new(0),
-            contiguous_through: Frame::new(0),
+            contiguous_through: Frame::new(1),
         })
         .collect();
     let reports = [0_u16, 1, 2]
@@ -9406,7 +9424,7 @@ fn announced_donor_grid_resets_when_the_selected_donor_changes() {
     for donor in [1_u16, 2] {
         session
             .coordinated_drop_accept_report_from(
-                donor_report(operation, donor, Frame::new(1)),
+                donor_report(operation, donor, Frame::new(2)),
                 Some(donor),
             )
             .expect("donor announcement accepted");
@@ -9414,12 +9432,12 @@ fn announced_donor_grid_resets_when_the_selected_donor_changes() {
     let targets_len = targets.len();
     let plan = P2PSession::<TestConfig>::coordinated_drop_backfill_plan(
         targets_len,
-        Frame::new(1),
+        Frame::new(2),
         Frame::new(127),
     )
     .expect("plan");
     assert_eq!(plan.chunk_count, 2, "the fixture needs two chunks");
-    let trailing_frames = 127 - plan.frames_per_chunk;
+    let trailing_frames = 126 - plan.frames_per_chunk;
     let chunk_bytes = |frames: usize| {
         let mut bytes = Vec::new();
         for _ in 0..frames * targets_len {
@@ -9435,11 +9453,11 @@ fn announced_donor_grid_resets_when_the_selected_donor_changes() {
             DropBackfill {
                 operation,
                 donor: 1,
-                range_start: Frame::new(1),
+                range_start: Frame::new(2),
                 chunk_index: 1,
                 chunk_count: 2,
                 start_frame: Frame::new(
-                    i32::try_from(1 + plan.frames_per_chunk).expect("frame fits"),
+                    i32::try_from(2 + plan.frames_per_chunk).expect("frame fits"),
                 ),
                 frame_count: u16::try_from(trailing_frames).expect("frames fit"),
                 bytes: chunk_bytes(trailing_frames),
@@ -9469,11 +9487,11 @@ fn announced_donor_grid_resets_when_the_selected_donor_changes() {
             DropBackfill {
                 operation,
                 donor: 2,
-                range_start: Frame::new(1),
+                range_start: Frame::new(2),
                 chunk_index: 1,
                 chunk_count: 2,
                 start_frame: Frame::new(
-                    i32::try_from(1 + plan.frames_per_chunk).expect("frame fits"),
+                    i32::try_from(2 + plan.frames_per_chunk).expect("frame fits"),
                 ),
                 frame_count: u16::try_from(trailing_frames).expect("frames fit"),
                 bytes: chunk_bytes(trailing_frames),
@@ -9486,10 +9504,10 @@ fn announced_donor_grid_resets_when_the_selected_donor_changes() {
             DropBackfill {
                 operation,
                 donor: 2,
-                range_start: Frame::new(1),
+                range_start: Frame::new(2),
                 chunk_index: 0,
                 chunk_count: 2,
-                start_frame: Frame::new(1),
+                start_frame: Frame::new(2),
                 frame_count: u16::try_from(plan.frames_per_chunk).expect("frames fit"),
                 bytes: chunk_bytes(plan.frames_per_chunk),
             },
@@ -9526,7 +9544,13 @@ fn inventory_donor_multi_chunk_reordered_installs() {
         let handle = PlayerHandle::new(usize::from(target.handle));
         session
             .sync_layer
-            .install_missing_backfill(handle, &[PlayerInput::new(Frame::new(0), 0_u8)])
+            .install_missing_backfill(
+                handle,
+                &[
+                    PlayerInput::new(Frame::new(0), 0_u8),
+                    PlayerInput::new(Frame::new(1), 0_u8),
+                ],
+            )
             .expect("frame zero");
     }
     let covering: Vec<DropReceipt> = targets
@@ -9542,7 +9566,7 @@ fn inventory_donor_multi_chunk_reordered_installs() {
         .map(|target| DropReceipt {
             target: target.handle,
             available_from: Frame::new(0),
-            contiguous_through: Frame::new(0),
+            contiguous_through: Frame::new(1),
         })
         .collect();
     let now = session.coordinated_drop_now();
@@ -9599,15 +9623,15 @@ fn inventory_donor_multi_chunk_reordered_installs() {
     });
     let plan = P2PSession::<TestConfig>::coordinated_drop_backfill_plan(
         targets.len(),
-        Frame::new(1),
+        Frame::new(2),
         Frame::new(127),
     )
     .expect("plan");
     assert_eq!(plan.chunk_count, 2, "the fixture needs two chunks");
     let mut chunks = Vec::new();
-    let mut cursor = 1_usize;
+    let mut cursor = 2_usize;
     for chunk_index in 0..2_u16 {
-        let remaining = 127_usize.saturating_sub(usize::from(chunk_index) * plan.frames_per_chunk);
+        let remaining = 126_usize.saturating_sub(usize::from(chunk_index) * plan.frames_per_chunk);
         let frames = std::cmp::min(plan.frames_per_chunk, remaining);
         let mut bytes = Vec::new();
         for _ in 0..frames {
@@ -9618,7 +9642,7 @@ fn inventory_donor_multi_chunk_reordered_installs() {
         chunks.push(DropBackfill {
             operation,
             donor: 0,
-            range_start: Frame::new(1),
+            range_start: Frame::new(2),
             chunk_index,
             chunk_count: 2,
             start_frame: Frame::new(i32::try_from(cursor).expect("frame fits")),
@@ -13571,6 +13595,53 @@ fn local_history_locks_the_digest_despite_a_conflicting_provisional_ready() {
         !active.ready.is_counted(1),
         "the conflicting provisional digest must not count"
     );
+}
+
+/// Sets participant `participant`'s receipt in the staged attempt to end at
+/// `contiguous_through`, as its inventory would have reported it.
+fn set_staged_receipt(
+    session: &mut P2PSession<TestConfig>,
+    participant: u16,
+    contiguous_through: Frame,
+) {
+    let report = session
+        .coordinated_drop
+        .active
+        .as_mut()
+        .and_then(|active| active.reports.get_mut(&participant))
+        .expect("staged report");
+    report.exposed_confirmed = std::cmp::min(report.exposed_confirmed, contiguous_through);
+    report.receipts[0].contiguous_through = contiguous_through;
+}
+
+fn staged_required_start(session: &P2PSession<TestConfig>, cut: Frame) -> Option<Frame> {
+    let active = session.coordinated_drop.active.as_ref().expect("active");
+    P2PSession::<TestConfig>::coordinated_drop_required_start(active, cut)
+        .expect("staged receipts are well formed")
+}
+
+#[test]
+fn backfill_resends_frame_zero_to_a_receipt_that_ends_there() {
+    let mut session = five_player_majority_session(PlayerHandle::new(0));
+    let (_operation, cut) = staged_post_inventory_backfill_attempt(&mut session);
+    // Participant 2 holds only frame 0, which may be the pristine stand-in a
+    // participant writes for a target it received nothing from. The cut above
+    // 0 proves a real holder exists, so frame 0 is re-sent for comparison.
+    set_staged_receipt(&mut session, 2, Frame::new(0));
+
+    assert_eq!(staged_required_start(&session, cut), Some(Frame::new(0)));
+    // A cut at frame 0 needs no backfill: its Ready digest covers frame 0.
+    assert_eq!(staged_required_start(&session, Frame::new(0)), None);
+}
+
+#[test]
+fn backfill_starts_after_a_receipt_past_frame_zero() {
+    let mut session = five_player_majority_session(PlayerHandle::new(0));
+    let (_operation, cut) = staged_post_inventory_backfill_attempt(&mut session);
+    assert_eq!(staged_required_start(&session, cut), Some(Frame::new(3)));
+
+    set_staged_receipt(&mut session, 2, Frame::new(1));
+    assert_eq!(staged_required_start(&session, cut), Some(Frame::new(2)));
 }
 
 #[test]
