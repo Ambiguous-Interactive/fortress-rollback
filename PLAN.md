@@ -17,9 +17,15 @@ Production queue, approved by the operator on 2026-12-08: correctness and speed 
 impact, ranked by the `bug-hunt` rubric, mirrored in #903. One PR each. Suspected items go red-first;
 perf items land with their benchmark.
 
-- [ ] #896 P3 speed (re-ranked from P2 on 2026-12-09: no measurable gain from a prototype on a
-  loaded runner): one confirmed-frame fold per live advance. Exit: a quiet-runner or
-  instruction-count benchmark shows at least a 5% `advance_frame warmed_mesh` gain, and a
-  differential test shows identical results.
-- [ ] #901 P3 bundle, including #871 crate size, which needs an operator decision. Exit: each line
-  is fixed or closed with a reason.
+- [ ] #947 P2 liveness (operator approved 2026-12-10, behind a version gate): a coordinated-drop
+  survivor with no target history sends an empty receipt and installs the donor's real frame 0.
+  Exit: the fail-closed test flips to a commit on both survivors, mixed-version peers still fail
+  closed, and `CoordinatedPeerDrop.tla` models the empty receipt or its scope says why not.
+- [ ] #912 P2 (operator approved 2026-12-10): the sync handshake carries `queue_length` behind a
+  version gate and rejects a mismatch before the session runs. Exit: a mismatched pair fails the
+  handshake with a clear error, and an older peer still fails closed mid-session as today.
+- [ ] #901 P3 bundle. For #871 crate size, the operator decided on 2026-12-10 to exclude test and
+  proof modules from the package. Exit: each line is fixed or closed with a reason.
+- [ ] #908 P3 (operator approved 2026-12-10): on a re-run the bug-hunt runner pages through every
+  digest, and it reports a missing or invalid verdict as not checked. Exit: the issue's two
+  acceptance tests.

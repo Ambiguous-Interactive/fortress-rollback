@@ -52,6 +52,7 @@ use crate::{
     SessionState,
 };
 use crate::{report_violation, safe_frame_add};
+use smallvec::SmallVec;
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::convert::TryInto;
@@ -86,6 +87,12 @@ const MIN_RECOMMENDATION: u32 = 3;
 /// configurable via SessionBuilder::with_event_queue_size().
 #[cfg(test)]
 const DEFAULT_MAX_EVENT_QUEUE_SIZE: usize = 100;
+
+/// Inline capacity of the endpoint list [`P2PSession::confirmed_frame`]
+/// collects once per fold. Sixteen remote endpoints cover a 17-player mesh;
+/// a larger mesh walks the endpoint map per slot instead, so the fold never
+/// allocates.
+const FOLD_ENDPOINTS_INLINE: usize = 16;
 
 /// Number of mismatching confirmed-frame checksums from a single peer at which
 /// the library emits a one-time advisory trust-downgrade WARNING (B3 Byzantine
@@ -397,6 +404,15 @@ where
     /// Test-only count of actual `confirmed_frame` mesh folds.
     #[cfg(test)]
     confirmed_frame_folds: std::sync::atomic::AtomicU64,
+    /// Test-only switch that makes `confirmed_frame` walk the endpoint map
+    /// per slot instead of using its collected endpoint list, so a
+    /// differential test can compare the two paths.
+    #[cfg(test)]
+    confirmed_frame_map_walk: std::sync::atomic::AtomicBool,
+    /// Test-only count of `confirmed_frame` folds that read the collected
+    /// endpoint list rather than walking the endpoint map per slot.
+    #[cfg(test)]
+    confirmed_frame_inline_folds: std::sync::atomic::AtomicU64,
     /// Test-only count of disconnect-fold entries that passed the healthy
     /// early-out.
     #[cfg(test)]
@@ -1438,6 +1454,10 @@ impl<T: Config> P2PSession<T> {
             confirmed_frame_cache: None,
             #[cfg(test)]
             confirmed_frame_folds: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            confirmed_frame_map_walk: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            confirmed_frame_inline_folds: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             disconnect_fold_runs: std::sync::atomic::AtomicU64::new(0),
             local_inputs,
@@ -3167,13 +3187,36 @@ impl<T: Config> P2PSession<T> {
         #[cfg(test)]
         self.confirmed_frame_folds
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut confirmed_frame = Frame::new(i32::MAX);
-
         // The double-failure-relay fold-membership-asymmetry gate is
         // slot-independent — compute it once and reuse it for the per-slot
         // bounds (`remote_slot_confirmed_bound_with_topology`) and the
         // floor-round hold check (`slot_round_incomplete`) below.
-        let relay_topology = self.pessimistic_floor_relay_topology();
+        //
+        // The fold endpoints do not depend on the slot either, so the same walk
+        // collects them once instead of every slot re-walking the endpoint map
+        // (#896). Past the inline capacity, slots walk the map instead, so the
+        // list never spills to the heap.
+        let mut collected: SmallVec<[&UdpProtocol<T>; FOLD_ENDPOINTS_INLINE]> = SmallVec::new();
+        let mut collected_all = true;
+        let relay_topology = self.relay_topology_visiting_fold_endpoints(|endpoint| {
+            if collected.len() < FOLD_ENDPOINTS_INLINE {
+                collected.push(endpoint);
+            } else {
+                collected_all = false;
+            }
+        });
+        #[cfg(test)]
+        let collected_all = collected_all
+            && !self
+                .confirmed_frame_map_walk
+                .load(std::sync::atomic::Ordering::Relaxed);
+        let inline_endpoints = collected_all.then_some(collected);
+        #[cfg(test)]
+        if inline_endpoints.is_some() {
+            self.confirmed_frame_inline_folds
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let mut confirmed_frame = Frame::new(i32::MAX);
 
         for (idx, con_stat) in self.local_connect_status.iter().enumerate() {
             let handle = PlayerHandle::new(idx);
@@ -3182,9 +3225,20 @@ impl<T: Config> P2PSession<T> {
                 // `disconnect_player` both reject local handles), so the local
                 // slot always contributes its own last added frame.
                 confirmed_frame = std::cmp::min(confirmed_frame, con_stat.last_frame);
-            } else if let Some(bound) =
-                self.remote_slot_confirmed_bound_with_topology(handle, con_stat, relay_topology)
-            {
+            } else if let Some(bound) = match &inline_endpoints {
+                Some(endpoints) => self.remote_slot_confirmed_bound_with_topology(
+                    handle,
+                    con_stat,
+                    relay_topology,
+                    endpoints.iter().copied(),
+                ),
+                None => self.remote_slot_confirmed_bound_with_topology(
+                    handle,
+                    con_stat,
+                    relay_topology,
+                    self.fold_endpoints(),
+                ),
+            } {
                 // Post-prune fresh-ack HOLD (the double-failure-relay floor round,
                 // `AsyncAckSoundRoundSeq`, S55 — closing the connected-relay
                 // reorder facet and subsuming the S49 cold-cache facet). When a
