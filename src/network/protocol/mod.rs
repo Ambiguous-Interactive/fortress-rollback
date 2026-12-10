@@ -263,6 +263,12 @@ impl HandshakeConfig {
                 theirs: theirs.config.desync_interval,
             });
         }
+        if self.config.queue_length != theirs.config.queue_length {
+            return Some(IncompatibleSessionReason::QueueLength {
+                ours: self.config.queue_length,
+                theirs: theirs.config.queue_length,
+            });
+        }
         if self.features != theirs.features {
             return Some(IncompatibleSessionReason::Features {
                 ours: self.features,
@@ -287,6 +293,7 @@ fn config_digest(config: SessionConfigBlock, features: u32) -> u64 {
     hasher.write(&config.fps.to_le_bytes());
     hasher.write(&config.max_prediction.to_le_bytes());
     hasher.write(&config.desync_interval.to_le_bytes());
+    hasher.write(&config.queue_length.to_le_bytes());
     hasher.write(&features.to_le_bytes());
     hasher.finish()
 }
@@ -743,6 +750,7 @@ pub fn fuzz_protocol_input_packet(
         2,
         1,
         8,
+        crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
         60,
@@ -953,6 +961,7 @@ impl<T: Config> UdpProtocol<T> {
         num_players: usize,
         local_players: usize,
         max_prediction: usize,
+        queue_length: usize,
         disconnect_timeout: Duration,
         disconnect_notify_start: Duration,
         fps: usize,
@@ -993,6 +1002,7 @@ impl<T: Config> UdpProtocol<T> {
             fps: narrow_u32("fps", fps)?,
             max_prediction: narrow_u16("max_prediction", max_prediction)?,
             desync_interval,
+            queue_length: narrow_u32("queue_length", queue_length)?,
         });
 
         // Initialize protocol RNG if a deterministic seed is provided
@@ -1684,6 +1694,9 @@ impl<T: Config> UdpProtocol<T> {
             self.num_players,
             self.local_players,
             self.max_prediction,
+            // `new` narrowed this from a `usize`, so widening it back is
+            // lossless; a 16-bit target that cannot hold it fails `new`.
+            usize::try_from(self.local_handshake.config.queue_length).unwrap_or(usize::MAX),
             self.disconnect_timeout,
             self.disconnect_notify_start,
             self.fps,

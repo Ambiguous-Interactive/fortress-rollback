@@ -125,6 +125,7 @@ pub fn wire_codec_digest() -> u64 {
                 fps: 60,
                 max_prediction: 8,
                 desync_interval: 120,
+                queue_length: 128,
             },
             config_digest: 0x0F0E_0D0C_0B0A_0908,
         }),
@@ -716,9 +717,10 @@ pub(crate) fn ensure_length_within_remaining(
 fn decode_session_config(
     bytes: &[u8],
     cursor: &mut usize,
-    fields: [&'static str; 5],
+    fields: [&'static str; 6],
 ) -> CodecResult<SessionConfigBlock> {
-    let [num_players, input_bytes_per_player, fps, max_prediction, desync_interval] = fields;
+    let [num_players, input_bytes_per_player, fps, max_prediction, desync_interval, queue_length] =
+        fields;
 
     Ok(SessionConfigBlock {
         num_players: read_u16(bytes, cursor, num_players)?,
@@ -726,6 +728,7 @@ fn decode_session_config(
         fps: read_u32(bytes, cursor, fps)?,
         max_prediction: read_u16(bytes, cursor, max_prediction)?,
         desync_interval: read_u32(bytes, cursor, desync_interval)?,
+        queue_length: read_u32(bytes, cursor, queue_length)?,
     })
 }
 
@@ -743,6 +746,7 @@ fn decode_sync_request(bytes: &[u8], cursor: &mut usize) -> CodecResult<SyncRequ
                 "sync_request.config.fps",
                 "sync_request.config.max_prediction",
                 "sync_request.config.desync_interval",
+                "sync_request.config.queue_length",
             ],
         )?,
         config_digest: read_u64(bytes, cursor, "sync_request.config_digest")?,
@@ -763,6 +767,7 @@ fn decode_sync_reply(bytes: &[u8], cursor: &mut usize) -> CodecResult<SyncReply>
                 "sync_reply.config.fps",
                 "sync_reply.config.max_prediction",
                 "sync_reply.config.desync_interval",
+                "sync_reply.config.queue_length",
             ],
         )?,
         config_digest: read_u64(bytes, cursor, "sync_reply.config_digest")?,
@@ -2093,21 +2098,18 @@ fn assert_wire_golden_suite(
 }
 
 #[cfg(test)]
-#[path = "wire_golden_v3.rs"]
-mod wire_golden_v3;
+#[path = "wire_golden_v4.rs"]
+mod wire_golden_v4;
 
-// Compile the released v2/v1 literals as rejection suites without presenting
-// them as the active golden registration. The immutable legacy-0.9 fixture
-// module imports the historical v1 name for its opposite-direction framing
-// checks.
+// The released v1-v3 suites are frozen bytes. Their Rust literals build the
+// current message structs, which v4 changed, so they are checked as packet
+// bytes rather than compiled. The immutable legacy-0.9 fixture module imports
+// the historical v1 name for its opposite-direction framing checks.
 #[cfg(test)]
-#[path = "wire_golden_v1.rs"]
-mod released_wire_golden_v1;
+#[path = "released_wire_goldens.rs"]
+mod released_wire_goldens;
 #[cfg(test)]
-#[path = "wire_golden_v2.rs"]
-mod released_wire_golden_v2;
-#[cfg(test)]
-use self::released_wire_golden_v1 as wire_golden_v1;
+use self::released_wire_goldens::v1 as wire_golden_v1;
 
 #[cfg(test)]
 #[path = "wire_golden_legacy_0_9.rs"]

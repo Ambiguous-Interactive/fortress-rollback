@@ -92,6 +92,12 @@ pub(crate) struct SessionConfigBlock {
     pub max_prediction: u16,
     /// `0` means [`crate::DesyncDetection::Off`].
     pub desync_interval: u32,
+    /// The player link's input-queue length ([`crate::InputQueueConfig`]),
+    /// which sizes its input rings (#894, #912). Spectator links send `0`:
+    /// a spectator's buffering does not depend on the players' rings, so the
+    /// field is compared only between player links. A real queue length is
+    /// at least 2, so `0` never matches a player link.
+    pub queue_length: u32,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -774,7 +780,7 @@ impl MessageBody {
                 4 // random token: u32
                     + 1 // min_compat_version: u8
                     + 4 // features: u32
-                    + 14 // SessionConfigBlock
+                    + 18 // SessionConfigBlock
                     + 8 // config_digest: u64
             },
             Self::Input(input) => {

@@ -533,10 +533,13 @@ pub mod __internal {
 /// current-history donor and target-acknowledgement drop report stages, binds
 /// coordinated-drop operations to the agreed participant set, carries a
 /// monotone terminal-attempt epoch on every operation and abort, and derives
-/// checksum-report basis tokens from converged freeze boundaries. Those changes
-/// are one wire contract, so v3 is the only unreleased protocol version;
-/// released v2 peers cannot decode it and must fail closed at the header check.
-pub const PROTOCOL_VERSION: u8 = 3;
+/// checksum-report basis tokens from converged freeze boundaries; it shipped in
+/// v0.14.0. Protocol v4 adds the player link's input-queue length to the
+/// session configuration block, so peers whose input rings differ fail the
+/// handshake instead of overflowing mid-session (#912). It is the only
+/// unreleased protocol version; released v3 peers cannot decode it and fail
+/// closed at the header check.
+pub const PROTOCOL_VERSION: u8 = 4;
 
 /// Internally, -1 represents no frame / invalid frame.
 ///
@@ -1760,6 +1763,16 @@ pub enum IncompatibleSessionReason {
         /// The remote checksum interval, or zero when disabled.
         theirs: u32,
     },
+    /// The player peers configured different input-queue lengths
+    /// ([`InputQueueConfig::queue_length`]). Input rings are sized from the
+    /// local length, so a peer with a longer queue could legally run a delay
+    /// that overflows them (#912).
+    QueueLength {
+        /// The local input-queue length.
+        ours: u32,
+        /// The remote input-queue length.
+        theirs: u32,
+    },
     /// The peers support different protocol feature sets.
     Features {
         /// The local protocol feature bitset.
@@ -1794,6 +1807,9 @@ impl std::fmt::Display for IncompatibleSessionReason {
             },
             Self::DesyncInterval { ours, theirs } => {
                 write!(f, "desync interval (ours={ours}, theirs={theirs})")
+            },
+            Self::QueueLength { ours, theirs } => {
+                write!(f, "input queue length (ours={ours}, theirs={theirs})")
             },
             Self::Features { ours, theirs } => {
                 write!(f, "features (ours=0x{ours:08x}, theirs=0x{theirs:08x})")

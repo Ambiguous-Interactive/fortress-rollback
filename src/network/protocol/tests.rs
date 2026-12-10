@@ -157,6 +157,7 @@ fn create_protocol_with_config(
         num_players,
         local_players,
         max_prediction,
+        crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
         60,
@@ -646,17 +647,24 @@ fn handshake_trace_activation_rejects_invalid_capacity_and_late_start() {
 }
 
 #[test]
-fn config_digest_uses_exact_canonical_v1_bytes() {
+fn config_digest_uses_exact_canonical_bytes() {
     let config = SessionConfigBlock {
         num_players: 2,
         input_bytes_per_player: 4,
         fps: 60,
         max_prediction: 8,
         desync_interval: 60,
+        queue_length: 128,
     };
 
-    assert_eq!(config_digest(config, 1), 0x5082_C060_858A_E1C8);
+    assert_eq!(config_digest(config, 1), 0x0DEB_341D_BC3F_6058);
     assert_ne!(config_digest(config, 0), config_digest(config, 1));
+    // #912: the queue length is part of the canonical configuration.
+    let shorter = SessionConfigBlock {
+        queue_length: 32,
+        ..config
+    };
+    assert_ne!(config_digest(config, 1), config_digest(shorter, 1));
 }
 
 fn handshake_test_config() -> SessionConfigBlock {
@@ -666,6 +674,7 @@ fn handshake_test_config() -> SessionConfigBlock {
         fps: 60,
         max_prediction: 8,
         desync_interval: 60,
+        queue_length: 128,
     }
 }
 
@@ -854,6 +863,7 @@ fn handshake_mismatch_reports_each_field_in_locked_precedence_order() {
         fps: 60,
         max_prediction: 8,
         desync_interval: 60,
+        queue_length: 128,
     });
 
     let mut theirs = ours;
@@ -908,6 +918,17 @@ fn handshake_mismatch_reports_each_field_in_locked_precedence_order() {
         Some(IncompatibleSessionReason::DesyncInterval {
             ours: 60,
             theirs: 30,
+        })
+    );
+
+    let mut theirs = ours;
+    theirs.config.queue_length = 32;
+    theirs.features ^= HOT_JOIN_FEATURE;
+    assert_eq!(
+        ours.first_mismatch(theirs),
+        Some(IncompatibleSessionReason::QueueLength {
+            ours: 128,
+            theirs: 32,
         })
     );
 
@@ -1043,13 +1064,14 @@ fn failed_handshake_stops_retries_and_timeout_but_keeps_answering() {
 
 #[test]
 fn endpoint_rejects_nonrepresentable_handshake_config() {
-    let make = |num_players, fps, desync_detection| {
+    let make_with_queue = |num_players, queue_length, fps, desync_detection| {
         UdpProtocol::<TestConfig>::new(
             vec![PlayerHandle::new(0)],
             test_addr(),
             num_players,
             1,
             8,
+            queue_length,
             Duration::from_secs(5),
             Duration::from_secs(3),
             fps,
@@ -1057,6 +1079,14 @@ fn endpoint_rejects_nonrepresentable_handshake_config() {
             SyncConfig::default(),
             ProtocolConfig::default(),
             TimeSyncConfig::default(),
+        )
+    };
+    let make = |num_players, fps, desync_detection| {
+        make_with_queue(
+            num_players,
+            crate::input_queue::INPUT_QUEUE_LENGTH,
+            fps,
+            desync_detection,
         )
     };
 
@@ -1089,6 +1119,28 @@ fn endpoint_rejects_nonrepresentable_handshake_config() {
             kind: InvalidRequestKind::ConfigValueOutOfRange { field: "fps", .. }
         })
     ));
+    // #912: the handshake carries the queue length as a u32.
+    #[cfg(target_pointer_width = "64")]
+    assert!(matches!(
+        make_with_queue(
+            2,
+            usize::try_from(u64::from(u32::MAX) + 1).unwrap(),
+            60,
+            DesyncDetection::Off
+        ),
+        Err(FortressError::InvalidRequestStructured {
+            kind: InvalidRequestKind::ConfigValueOutOfRange {
+                field: "queue_length",
+                ..
+            }
+        })
+    ));
+    assert_eq!(
+        make_with_queue(2, 32, 60, DesyncDetection::Off)
+            .map(|endpoint| endpoint.local_handshake.config.queue_length)
+            .ok(),
+        Some(32)
+    );
 }
 
 #[test]
@@ -3170,6 +3222,7 @@ fn checksum_report_limits_history_size() {
         2,
         1,
         8,
+        crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
         60,
@@ -3229,6 +3282,7 @@ fn checksum_history_retention_drops_everything_below_the_window() {
         2,
         1,
         8,
+        crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
         60,
@@ -3295,6 +3349,7 @@ fn far_future_checksum_report_does_not_evict_comparable_reports() {
             2,
             1,
             8,
+            crate::input_queue::INPUT_QUEUE_LENGTH,
             Duration::from_secs(5),
             Duration::from_secs(3),
             60,
@@ -3377,6 +3432,7 @@ fn checksum_history_stays_bounded_for_descending_frame_reports() {
                 2,
                 1,
                 8,
+                crate::input_queue::INPUT_QUEUE_LENGTH,
                 Duration::from_secs(5),
                 Duration::from_secs(3),
                 60,
@@ -3873,6 +3929,7 @@ fn sync_timeout_event_emitted_only_once() {
         2,
         1,
         8,
+        crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
         60,
@@ -4784,6 +4841,7 @@ fn protocol_equality_is_by_peer_address() {
         2,
         1,
         8,
+        crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
         60,
@@ -5198,6 +5256,7 @@ fn on_input_rejects_malformed_per_player_decode_atomically() {
         2,
         1,
         8,
+        crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
         60,
@@ -6184,6 +6243,7 @@ fn protocol_new_rejects_zero_byte_input_type() {
         2,
         1,
         8,
+        crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
         60,
@@ -6234,6 +6294,7 @@ fn protocol_new_rejects_local_input_frame_larger_than_decode_cap() {
         local_players,
         local_players,
         8,
+        crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
         60,
@@ -6385,6 +6446,7 @@ fn enqueue_replicated_input_reports_input_serialization_failure() {
         2,
         1,
         8,
+        crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
         60,
@@ -6790,6 +6852,7 @@ fn send_input_rejects_variable_width_serialized_input_without_queueing() {
         2,
         1,
         8,
+        crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
         60,
@@ -6835,6 +6898,7 @@ fn send_input_rejects_per_player_width_mismatch_even_when_aggregate_matches() {
         2,
         2,
         8,
+        crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(5),
         Duration::from_secs(3),
         60,

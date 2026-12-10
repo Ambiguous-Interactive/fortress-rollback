@@ -26,9 +26,9 @@ fn keep_alive(conn_id: u32) -> Message {
 #[test]
 fn shared_wire_golden_harness_accepts_current_v3_suite() {
     assert_wire_golden_suite(
-        super::wire_golden_v3::WIRE_GOLDEN_VERSION,
-        super::wire_golden_v3::fixtures(),
-        super::wire_golden_v3::expected,
+        super::wire_golden_v4::WIRE_GOLDEN_VERSION,
+        super::wire_golden_v4::fixtures(),
+        super::wire_golden_v4::expected,
     );
 }
 
@@ -261,7 +261,7 @@ fn test_encode_decode_roundtrip_message() {
 fn codec_wire_format_uses_fixed_little_endian_bytes() {
     assert_eq!(
         crate::PROTOCOL_VERSION,
-        3,
+        4,
         "wire bytes changed without a version bump"
     );
     let cases = [
@@ -279,22 +279,24 @@ fn codec_wire_format_uses_fixed_little_endian_bytes() {
                         fps: 60,
                         max_prediction: 8,
                         desync_interval: 60,
+                        queue_length: 128,
                     },
                     config_digest: 0x5082_C060_858A_E1C8,
                 }),
             },
             vec![
-                0xF5, 0x52, 0x03, 0x00, // sentinel, version, flags
+                0xF5, 0x52, 0x04, 0x00, // sentinel, version, flags
                 0xCD, 0xAB, 0x00, 0x00, // conn_id
                 0x00, 0x00, 0x00, 0x00, // MessageBody::SyncRequest tag
                 0xE7, 0x03, 0x00, 0x00, // random_request
-                0x03, // min_compat_version
+                0x04, // min_compat_version
                 0x01, 0x00, 0x00, 0x00, // features
                 0x02, 0x00, // config.num_players
                 0x04, 0x00, // config.input_bytes_per_player
                 0x3C, 0x00, 0x00, 0x00, // config.fps
                 0x08, 0x00, // config.max_prediction
                 0x3C, 0x00, 0x00, 0x00, // config.desync_interval
+                0x80, 0x00, 0x00, 0x00, // config.queue_length
                 0xC8, 0xE1, 0x8A, 0x85, 0x60, 0xC0, 0x82, 0x50, // config_digest
             ],
         ),
@@ -308,7 +310,7 @@ fn codec_wire_format_uses_fixed_little_endian_bytes() {
                 }),
             },
             vec![
-                0xF5, 0x52, 0x03, 0x00, // sentinel, version, flags
+                0xF5, 0x52, 0x04, 0x00, // sentinel, version, flags
                 0x34, 0x12, 0x00, 0x00, // MessageHeader::conn_id
                 0x04, 0x00, 0x00, 0x00, // MessageBody::QualityReport tag
                 0xFE, 0xFF, // frame_advantage: i16 -2
@@ -323,7 +325,7 @@ fn codec_wire_format_uses_fixed_little_endian_bytes() {
                 body: MessageBody::Goodbye(Goodbye { reason: 7 }),
             },
             vec![
-                0xF5, 0x52, 0x03, 0x00, // sentinel, version, flags
+                0xF5, 0x52, 0x04, 0x00, // sentinel, version, flags
                 0x34, 0x12, 0x00, 0x00, // MessageHeader::conn_id
                 0x11, 0x00, 0x00, 0x00, // MessageBody::Goodbye tag 17
                 0x07, // reason
@@ -357,12 +359,13 @@ fn decode_message_rejects_every_truncated_handshake_field() {
                 fps: 60,
                 max_prediction: 8,
                 desync_interval: 60,
+                queue_length: 128,
             },
             config_digest: 0x5082_C060_858A_E1C8,
         }),
     };
     let bytes = encode(&message).unwrap();
-    assert_eq!(bytes.len(), 43);
+    assert_eq!(bytes.len(), 47);
 
     for len in 0..bytes.len() {
         assert!(
@@ -681,7 +684,7 @@ fn coordinated_drop_v6_goldens_roundtrip_with_manual_generic_parity() {
         let bytes = encode(&original).unwrap();
         let expected: &[u8] = match tag {
             18 => &[
-                0xF5, 0x52, 0x03, 0x00, 0x34, 0x12, 0x00, 0x00, 0x12, 0x00, 0x00, 0x00, 0x02, 0x00,
+                0xF5, 0x52, 0x04, 0x00, 0x34, 0x12, 0x00, 0x00, 0x12, 0x00, 0x00, 0x00, 0x02, 0x00,
                 0x07, 0x00, 0x40, 0x30, 0x20, 0x10, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
                 0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00,
                 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x09, 0x00, 0x05, 0x00, 0x09, 0x00,
@@ -689,7 +692,7 @@ fn coordinated_drop_v6_goldens_roundtrip_with_manual_generic_parity() {
                 0x03, 0x00,
             ],
             19 => &[
-                0xF5, 0x52, 0x03, 0x00, 0x34, 0x12, 0x00, 0x00, 0x13, 0x00, 0x00, 0x00, 0x02, 0x00,
+                0xF5, 0x52, 0x04, 0x00, 0x34, 0x12, 0x00, 0x00, 0x13, 0x00, 0x00, 0x00, 0x02, 0x00,
                 0x07, 0x00, 0x40, 0x30, 0x20, 0x10, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
                 0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
                 0x00, 0x00, 0x00, 0x00, 0x1E, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00,
@@ -698,20 +701,20 @@ fn coordinated_drop_v6_goldens_roundtrip_with_manual_generic_parity() {
                 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00,
             ],
             20 => &[
-                0xF5, 0x52, 0x03, 0x00, 0x34, 0x12, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x02, 0x00,
+                0xF5, 0x52, 0x04, 0x00, 0x34, 0x12, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x02, 0x00,
                 0x07, 0x00, 0x40, 0x30, 0x20, 0x10, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
                 0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x03, 0x00, 0x18, 0x00, 0x00, 0x00, 0x02, 0x00,
                 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xAA, 0xBB, 0xCC, 0xDD,
             ],
             21 => &[
-                0xF5, 0x52, 0x03, 0x00, 0x34, 0x12, 0x00, 0x00, 0x15, 0x00, 0x00, 0x00, 0x02, 0x00,
+                0xF5, 0x52, 0x04, 0x00, 0x34, 0x12, 0x00, 0x00, 0x15, 0x00, 0x00, 0x00, 0x02, 0x00,
                 0x07, 0x00, 0x40, 0x30, 0x20, 0x10, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
                 0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, 0x00, 0x00, 0x00, 0x00, 0x1F, 0x00,
                 0x00, 0x00, 0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11,
             ],
             22 => &[
-                0xF5, 0x52, 0x03, 0x00, 0x34, 0x12, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00, 0x02, 0x00,
+                0xF5, 0x52, 0x04, 0x00, 0x34, 0x12, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00, 0x02, 0x00,
                 0x07, 0x00, 0x40, 0x30, 0x20, 0x10, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
                 0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00,
                 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -721,7 +724,7 @@ fn coordinated_drop_v6_goldens_roundtrip_with_manual_generic_parity() {
         };
         assert_eq!(
             bytes, expected,
-            "immutable protocol-v3 golden for tag {tag}"
+            "immutable protocol-v4 golden for tag {tag}"
         );
         assert_eq!(bytes.get(8..12), Some(tag.to_le_bytes().as_slice()));
         assert_eq!(original.encoded_len(), bytes.len());
@@ -736,13 +739,13 @@ fn coordinated_drop_v6_goldens_roundtrip_with_manual_generic_parity() {
 
 #[test]
 fn wire_codec_digest_is_pinned() {
-    assert_eq!(wire_codec_digest(), 4_778_034_551_147_971_864);
+    assert_eq!(wire_codec_digest(), 10_782_689_830_320_427_151);
 }
 
 #[cfg(feature = "hot-join")]
 #[test]
 fn wire_codec_hot_join_digest_is_pinned() {
-    assert_eq!(wire_codec_digest_hot_join(), 9_270_798_242_690_779_945);
+    assert_eq!(wire_codec_digest_hot_join(), 10_831_297_900_119_354_970);
 }
 
 #[test]
@@ -919,6 +922,7 @@ fn arb_message() -> impl proptest::strategy::Strategy<Value = Message> {
             any::<u32>(),
             any::<u16>(),
             any::<u32>(),
+            any::<u32>(),
             any::<u64>(),
         )
             .prop_map(
@@ -931,6 +935,7 @@ fn arb_message() -> impl proptest::strategy::Strategy<Value = Message> {
                     fps,
                     max_prediction,
                     desync_interval,
+                    queue_length,
                     config_digest,
                 )| {
                     MessageBody::SyncRequest(SyncRequest {
@@ -943,6 +948,7 @@ fn arb_message() -> impl proptest::strategy::Strategy<Value = Message> {
                             fps,
                             max_prediction,
                             desync_interval,
+                            queue_length,
                         },
                         config_digest,
                     })
@@ -958,6 +964,7 @@ fn arb_message() -> impl proptest::strategy::Strategy<Value = Message> {
             any::<u32>(),
             any::<u16>(),
             any::<u32>(),
+            any::<u32>(),
             any::<u64>(),
         )
             .prop_map(
@@ -970,6 +977,7 @@ fn arb_message() -> impl proptest::strategy::Strategy<Value = Message> {
                     fps,
                     max_prediction,
                     desync_interval,
+                    queue_length,
                     config_digest,
                 )| {
                     MessageBody::SyncReply(SyncReply {
@@ -982,6 +990,7 @@ fn arb_message() -> impl proptest::strategy::Strategy<Value = Message> {
                             fps,
                             max_prediction,
                             desync_interval,
+                            queue_length,
                         },
                         config_digest,
                     })

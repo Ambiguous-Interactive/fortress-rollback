@@ -1907,6 +1907,7 @@ fn joiner_backfill_reports_guard_failures() {
         2,
         1,
         8,
+        crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(2),
         Duration::from_millis(500),
         60,
@@ -1932,6 +1933,7 @@ fn joiner_backfill_reports_guard_failures() {
         2,
         1,
         8,
+        crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(2),
         Duration::from_millis(500),
         60,
@@ -1999,6 +2001,7 @@ fn remote_disconnect_snapshot_reports_missing_handles_and_unbounded_frame() {
         2,
         1,
         8,
+        crate::input_queue::INPUT_QUEUE_LENGTH,
         Duration::from_secs(2),
         Duration::from_millis(500),
         60,
@@ -24097,6 +24100,7 @@ mod npeer_mesh {
                 3, // num_players
                 1, // local players (the joiner's own slot)
                 8, // max_prediction
+                crate::input_queue::INPUT_QUEUE_LENGTH,
                 Duration::from_secs(2),
                 Duration::from_millis(500),
                 60,
@@ -24126,6 +24130,7 @@ mod npeer_mesh {
                 num_players,
                 num_players, // the spectator's host sends inputs for all players
                 8,           // max_prediction
+                crate::input_queue::INPUT_QUEUE_LENGTH,
                 Duration::from_secs(2),
                 Duration::from_millis(500),
                 60,

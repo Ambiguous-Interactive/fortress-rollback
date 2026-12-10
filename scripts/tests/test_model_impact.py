@@ -1939,6 +1939,94 @@ def test_untracked_mapped_path_is_flagged(tmp_path: Path) -> None:
 # --- affected: mapped symbol drift -----------------------------------------
 
 
+TYPE_ITEMS = (
+    "\nconst TABLE: &[u8] = &[\n    1,\n    2,\n];\n"
+    "\n/// Mapped wire type.\n"
+    "#[cfg_attr(\n    test,\n    derive(Debug)\n)]\n"
+    "#[derive(Clone)]\n"
+    "pub struct Mapped {\n    pub field: u32,\n}\n"
+    "\npub struct Wrapper(u32);\n"
+    "pub struct Unmapped {\n    pub field: u32,\n}\n"
+    "\npub const LIMIT: usize = 64;\n"
+)
+
+
+def _type_symbol_repo(tmp_path: Path) -> Path:
+    """A repository whose `src/demo.rs` maps type and constant items (#912)."""
+    manifest = _manifest().replace(
+        'symbols = ["src/demo.rs::mapped_fn"]',
+        'symbols = ["src/demo.rs::mapped_fn", "src/demo.rs::Mapped", '
+        '"src/demo.rs::Wrapper", "src/demo.rs::LIMIT"]',
+    )
+    repo = build_repo(tmp_path, manifest)
+    demo = repo / "src" / "demo.rs"
+    demo.write_text(demo.read_text(encoding="utf-8") + TYPE_ITEMS, encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "add type items")
+    return repo
+
+
+def _edit_demo(repo: Path, old: str, new: str) -> model_impact.ImpactReport:
+    demo = repo / "src" / "demo.rs"
+    text = demo.read_text(encoding="utf-8")
+    assert text.count(old) == 1, old
+    demo.write_text(text.replace(old, new), encoding="utf-8")
+    return run_affected(repo)
+
+
+def test_item_span_covers_outer_attributes_and_stops_at_the_item() -> None:
+    lines = TYPE_ITEMS.split("\n")
+    mapped = model_impact._item_range_text(TYPE_ITEMS, "Mapped")
+    assert mapped is not None
+    assert lines[mapped[0] - 1] == "#[cfg_attr("
+    assert lines[mapped[1] - 1] == "}"
+    wrapper = model_impact._item_range_text(TYPE_ITEMS, "Wrapper")
+    assert wrapper is not None
+    assert wrapper[0] == wrapper[1]
+    assert lines[wrapper[0] - 1] == "pub struct Wrapper(u32);"
+    limit = model_impact._item_range_text(TYPE_ITEMS, "LIMIT")
+    assert limit is not None and lines[limit[0] - 1] == "pub const LIMIT: usize = 64;"
+    # A function of the same name wins, as it did before type symbols.
+    assert model_impact._symbol_range_text(
+        "pub struct Twin;\nfn Twin() {\n}\n", "Twin"
+    ) == (2, 3)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "symbol"),
+    [
+        ("    pub field: u32,\n}\n\npub struct Wrapper", "    pub field: u64,\n}\n\npub struct Wrapper", "Mapped"),
+        ("#[derive(Clone)]", "#[derive(Clone, Copy)]", "Mapped"),
+        ("    derive(Debug)", "    derive(Debug, Default)", "Mapped"),
+        ("pub struct Wrapper(u32);", "pub struct Wrapper(u64);", "Wrapper"),
+        ("LIMIT: usize = 64;", "LIMIT: usize = 65;", "LIMIT"),
+    ],
+)
+def test_a_changed_mapped_type_item_is_impact(
+    tmp_path: Path, old: str, new: str, symbol: str
+) -> None:
+    report = _edit_demo(_type_symbol_repo(tmp_path), old, new)
+    assert [impact.component.component_id for impact in report.drifted] == ["demo"]
+    assert report.impacts[0].reasons == (f"src/demo.rs ({symbol})",)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # An unmapped item beside the mapped ones.
+        ("pub struct Unmapped {\n    pub field: u32,", "pub struct Unmapped {\n    pub field: u64,"),
+        # The preceding item's array literal is not the mapped item's attribute.
+        ("    1,\n    2,\n];", "    1,\n    3,\n];"),
+        # A doc comment on a mapped item is not code.
+        ("/// Mapped wire type.", "/// The mapped wire type."),
+    ],
+)
+def test_a_change_beside_a_mapped_type_item_is_not_impact(
+    tmp_path: Path, old: str, new: str
+) -> None:
+    assert _edit_demo(_type_symbol_repo(tmp_path), old, new).impacts == ()
+
+
 def test_mapped_symbol_change_without_update_is_flagged(tmp_path: Path) -> None:
     repo = build_repo(tmp_path)
     demo = repo / "src" / "demo.rs"

@@ -2197,6 +2197,77 @@ def _fn_range(path: Path, name: str) -> tuple[int, int] | None:
     return _fn_range_text(_read(path) or "", name)
 
 
+_ITEM_RE = r"\b(?:struct|enum|union|trait|type|const|static)\s+{name}\b"
+
+
+def _attribute_start(lines: list[str], start: int) -> int:
+    """Return the first line of the outer attributes directly above *start*.
+
+    Blank lines (comments are already blank) are skipped. A multi-line
+    attribute is followed upward through its unmatched closing brackets, so a
+    `#[cfg_attr(` head is found; a preceding item's array literal is not
+    taken, because its first line does not start with `#[`.
+    """
+    first = start
+    index = start - 1
+    pending = 0
+    while index >= 0:
+        stripped = lines[index].strip()
+        if not stripped and pending == 0:
+            index -= 1
+            continue
+        pending += stripped.count("]") - stripped.count("[")
+        if pending == 0 and stripped.startswith("#["):
+            first = index
+        elif pending <= 0:
+            break
+        index -= 1
+    return first
+
+
+def _item_end(lines: list[str], start: int) -> int:
+    """Return the last line of the item starting at *start*.
+
+    The item ends at its first top-level `;` (a unit or tuple struct, a
+    `const`, a `type`) or where its braced body closes.
+    """
+    depth = 0
+    for end in range(start, len(lines)):
+        for char in lines[end]:
+            if char in "{([":
+                depth += 1
+            elif char in "})]":
+                depth -= 1
+                if depth == 0 and char == "}":
+                    return end
+            elif char == ";" and depth == 0:
+                return end
+    return len(lines) - 1
+
+
+def _item_range_text(text: str, name: str) -> tuple[int, int] | None:
+    """Return the 1-based span of a type or constant item, with its attributes.
+
+    Outer attributes are part of the span: a changed `derive` or `serde`
+    attribute changes the item as much as a changed field does.
+    """
+    lines = _strip_structure(text, "rust").split("\n")
+    pattern = re.compile(_ITEM_RE.format(name=re.escape(name)))
+    for start, line in enumerate(lines):
+        if pattern.search(line):
+            return _attribute_start(lines, start) + 1, _item_end(lines, start) + 1
+    return None
+
+
+def _symbol_range_text(text: str, name: str) -> tuple[int, int] | None:
+    """Return a mapped symbol's span: a function, else a type or constant item."""
+    return _fn_range_text(text, name) or _item_range_text(text, name)
+
+
+def _symbol_range(path: Path, name: str) -> tuple[int, int] | None:
+    return _symbol_range_text(_read(path) or "", name)
+
+
 def _range_hit(diff: FileDiff | None, span: tuple[int, int] | None) -> bool:
     return bool(diff and span and any(span[0] <= line <= span[1] for line in diff.new_lines))
 
@@ -2300,8 +2371,8 @@ def _symbol_hits(
         current_text = _read(root / path_text)
         base_text = _base_text(root, base, path_text, base_cache)
         for name in names:
-            current_span = _fn_range(root / path_text, name)
-            base_span = _fn_range_text(base_text or "", name)
+            current_span = _symbol_range(root / path_text, name)
+            base_span = _symbol_range_text(base_text or "", name)
             # A hunk inside the span counts only when the function's code
             # changed: comment- and whitespace-only edits are not impact.
             if (
@@ -2316,7 +2387,7 @@ def _symbol_hits(
                 hit_names.append(name)
         if hit_names:
             reasons.append(f"{path_text} ({', '.join(hit_names)})")
-        elif not any(_fn_range(root / path_text, name) for name in names):
+        elif not any(_symbol_range(root / path_text, name) for name in names):
             reasons.append(f"{path_text} (mapped path; symbol ranges not found)")
     return reasons
 
