@@ -11917,6 +11917,390 @@ fn advance_frame_reuses_the_poll_confirmation_fold_when_no_state_changed() {
     );
 }
 
+/// #896: `confirmed_frame` collects the fold endpoints once per fold, in the
+/// relay-topology walk, instead of walking the endpoint map for every slot.
+/// The collected list must fold exactly what the per-slot walk folds: the same
+/// confirmed frame and the same lower-floor census bit, across random
+/// meshes with pruned relays, disconnected and stale slot reports, fresh round
+/// floors, and the relay topology both on and off.
+mod fold_endpoint_list_differential {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[derive(Clone, Debug)]
+    struct EndpointScript {
+        pruned: bool,
+        /// Per slot: (disconnected, last_frame, fresh round floor).
+        slots: Vec<(bool, i32, Option<i32>)>,
+    }
+
+    #[derive(Clone, Debug)]
+    struct MeshScript {
+        num_players: usize,
+        local: usize,
+        local_status: Vec<(bool, i32)>,
+        endpoints: Vec<EndpointScript>,
+    }
+
+    /// Mostly real frames: a `NULL` report pins the whole fold, so it stays
+    /// rare enough that most cases fold distinct values.
+    fn frame_value() -> impl Strategy<Value = i32> {
+        prop_oneof![1 => Just(-1_i32), 7 => 0_i32..24]
+    }
+
+    fn mesh_script() -> impl Strategy<Value = MeshScript> {
+        (2_usize..=8).prop_flat_map(|num_players| {
+            let slot = (
+                any::<bool>(),
+                frame_value(),
+                prop::option::weighted(0.4, frame_value()),
+            );
+            let endpoint = (
+                prop::bool::weighted(0.3),
+                prop::collection::vec(slot, num_players),
+            )
+                .prop_map(|(pruned, slots)| EndpointScript { pruned, slots });
+            (
+                0..num_players,
+                prop::collection::vec((prop::bool::weighted(0.2), frame_value()), num_players),
+                prop::collection::vec(endpoint, num_players - 1),
+            )
+                .prop_map(move |(local, local_status, endpoints)| MeshScript {
+                    num_players,
+                    local,
+                    local_status,
+                    endpoints,
+                })
+        })
+    }
+
+    fn build(script: &MeshScript, map_walk: bool) -> P2PSession<TestConfig> {
+        let mut session =
+            n_player_majority_session(PlayerHandle::new(script.local), script.num_players);
+        for (idx, &(disconnected, last_frame)) in script.local_status.iter().enumerate() {
+            session.local_connect_status[idx] = ConnectionStatus {
+                // Local slots are never disconnected.
+                disconnected: disconnected && idx != script.local,
+                last_frame: Frame::new(last_frame),
+                epoch: 0,
+            };
+        }
+        for (endpoint, endpoint_script) in session
+            .player_reg
+            .remotes
+            .values_mut()
+            .zip(&script.endpoints)
+        {
+            for (idx, &(disconnected, last_frame, floor)) in
+                endpoint_script.slots.iter().enumerate()
+            {
+                let handle = PlayerHandle::new(idx);
+                endpoint.set_peer_connect_status_for_tests(
+                    handle,
+                    ConnectionStatus {
+                        disconnected,
+                        last_frame: Frame::new(last_frame),
+                        epoch: 0,
+                    },
+                );
+                if let Some(floor) = floor {
+                    endpoint.set_round_floor_for_tests(handle, Frame::new(floor));
+                }
+            }
+            if endpoint_script.pruned {
+                endpoint.disconnect_remote();
+            }
+        }
+        session
+            .confirmed_frame_map_walk
+            .store(map_walk, std::sync::atomic::Ordering::Relaxed);
+        session
+    }
+
+    fn inline_folds(session: &P2PSession<TestConfig>) -> u64 {
+        session
+            .confirmed_frame_inline_folds
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[test]
+    fn collected_endpoint_list_folds_like_the_per_slot_walk() {
+        let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig {
+            cases: 512,
+            ..ProptestConfig::with_source_file(file!())
+        });
+        runner
+            .run(&mesh_script(), |script| {
+                let collected = build(&script, false);
+                let walked = build(&script, true);
+
+                // Slot by slot: the list the relay walk collects folds exactly
+                // what the per-slot map walk folds, census bit included.
+                let mut visited = Vec::new();
+                let topology = collected
+                    .relay_topology_visiting_fold_endpoints(|endpoint| visited.push(endpoint));
+                prop_assert_eq!(topology, collected.pessimistic_floor_relay_topology());
+                for (idx, status) in collected.local_connect_status.iter().enumerate() {
+                    let handle = PlayerHandle::new(idx);
+                    prop_assert_eq!(
+                        collected.remote_slot_confirmed_bound_observation_over(
+                            handle,
+                            status,
+                            topology,
+                            visited.iter().copied(),
+                        ),
+                        collected.remote_slot_confirmed_bound_observation_over(
+                            handle,
+                            status,
+                            topology,
+                            collected.fold_endpoints(),
+                        )
+                    );
+                }
+
+                // Whole fold: the same frame and census through each path,
+                // and each session took the path it was set to.
+                let (collected_before, walked_before) =
+                    (inline_folds(&collected), inline_folds(&walked));
+                prop_assert_eq!(collected.confirmed_frame(), walked.confirmed_frame());
+                prop_assert_eq!(inline_folds(&collected) - collected_before, 1);
+                prop_assert_eq!(inline_folds(&walked) - walked_before, 0);
+                prop_assert_eq!(
+                    collected.diagnostic_sometimes_state_vector(),
+                    walked.diagnostic_sometimes_state_vector()
+                );
+                Ok(())
+            })
+            .expect("the collected list and the per-slot walk fold the same mesh");
+    }
+}
+
+/// #896: the collected fold-endpoint list holds at most
+/// `FOLD_ENDPOINTS_INLINE` endpoints, so it never allocates. At exactly that
+/// many remotes the fold reads the list; one more and it must fall back to the
+/// per-slot walk instead of folding a truncated list. The last endpoint in map
+/// order holds the mesh minimum here, so a truncated list misses it.
+#[test]
+fn confirmed_frame_folds_the_endpoint_past_the_inline_capacity() {
+    for (num_players, inline) in [
+        (FOLD_ENDPOINTS_INLINE + 1, true),
+        (FOLD_ENDPOINTS_INLINE + 2, false),
+    ] {
+        let mut session = n_player_majority_session(PlayerHandle::new(0), num_players);
+        for endpoint in session.player_reg.remotes.values_mut() {
+            for idx in 0..num_players {
+                endpoint.set_peer_connect_status_for_tests(
+                    PlayerHandle::new(idx),
+                    ConnectionStatus {
+                        disconnected: false,
+                        last_frame: Frame::new(10),
+                        epoch: 0,
+                    },
+                );
+            }
+        }
+        session
+            .player_reg
+            .remotes
+            .values_mut()
+            .last()
+            .expect("remote endpoints")
+            .set_peer_connect_status_for_tests(
+                PlayerHandle::new(1),
+                ConnectionStatus {
+                    disconnected: false,
+                    last_frame: Frame::new(3),
+                    epoch: 0,
+                },
+            );
+        let inline_before = session
+            .confirmed_frame_inline_folds
+            .load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            session.confirmed_frame(),
+            Frame::new(3),
+            "{num_players} players: the last endpoint's low report must be folded"
+        );
+        assert_eq!(
+            session
+                .confirmed_frame_inline_folds
+                .load(std::sync::atomic::Ordering::Relaxed)
+                - inline_before,
+            u64::from(inline),
+            "{num_players} players: the fold must read the collected list only up to its capacity"
+        );
+    }
+}
+
+/// #896: how many confirmation folds a live advance runs. The idle case is
+/// pinned by `advance_frame_reuses_the_poll_confirmation_fold_when_no_state_changed`
+/// (one fold: the poll's is reused). With peer inputs arriving, the poll inside
+/// `drive_frame` folds for its nudge decision, the arriving `Input` events
+/// invalidate that fold, and `drive_frame` folds again: two folds. Moving the
+/// nudge decision after the event pass is out of #896's scope, so this pins two
+/// to catch any change that adds a fold to the live path.
+#[cfg(not(feature = "hot-join"))]
+mod live_fold_count {
+    use super::*;
+    use crate::sessions::config::ClockFn;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+    use web_time::{Duration, Instant};
+
+    type Fabric = Arc<Mutex<BTreeMap<SocketAddr, VecDeque<(SocketAddr, Message)>>>>;
+
+    struct FabricSocket {
+        local: SocketAddr,
+        fabric: Fabric,
+    }
+
+    impl NonBlockingSocket<SocketAddr> for FabricSocket {
+        fn send_to(&mut self, msg: &Message, addr: &SocketAddr) {
+            self.fabric
+                .lock()
+                .expect("fabric lock")
+                .entry(*addr)
+                .or_default()
+                .push_back((self.local, msg.clone()));
+        }
+
+        fn receive_all_messages(&mut self) -> Vec<(SocketAddr, Message)> {
+            self.fabric
+                .lock()
+                .expect("fabric lock")
+                .get_mut(&self.local)
+                .map(|inbox| inbox.drain(..).collect())
+                .unwrap_or_default()
+        }
+    }
+
+    fn fulfill(requests: RequestVec<TestConfig>) {
+        for request in requests {
+            if let FortressRequest::SaveGameState { cell, frame } = request {
+                cell.save(frame, Some(0_u8), None);
+            }
+        }
+    }
+
+    fn folds(session: &P2PSession<TestConfig>) -> u64 {
+        session.confirmed_frame_folds.load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn a_live_advance_with_arriving_inputs_folds_twice() {
+        const PLAYERS: usize = 3;
+        let addrs: Vec<SocketAddr> = (0..PLAYERS)
+            .map(|idx| test_addr(9700 + u16::try_from(idx).expect("small index")))
+            .collect();
+        let fabric = Fabric::default();
+        let offset_ms = Arc::new(AtomicU64::new(0));
+        let base = Instant::now();
+        let clock: ClockFn = {
+            let offset_ms = Arc::clone(&offset_ms);
+            Arc::new(move || base + Duration::from_millis(offset_ms.load(Ordering::Relaxed)))
+        };
+        let mut sessions: Vec<P2PSession<TestConfig>> = (0..PLAYERS)
+            .map(|local| {
+                let mut builder = SessionBuilder::<TestConfig>::new()
+                    .with_num_players(PLAYERS)
+                    .expect("player count")
+                    .with_protocol_config(ProtocolConfig {
+                        protocol_rng_seed: Some(u64::try_from(local).expect("small index") + 1),
+                        clock: Some(Arc::clone(&clock)),
+                        ..ProtocolConfig::default()
+                    });
+                for (idx, &addr) in addrs.iter().enumerate() {
+                    let player = if idx == local {
+                        PlayerType::Local
+                    } else {
+                        PlayerType::Remote(addr)
+                    };
+                    builder = builder
+                        .add_player(player, PlayerHandle::new(idx))
+                        .expect("add player");
+                }
+                builder
+                    .start_p2p_session(FabricSocket {
+                        local: addrs[local],
+                        fabric: Arc::clone(&fabric),
+                    })
+                    .expect("start session")
+            })
+            .collect();
+        let poll_all = |sessions: &mut Vec<P2PSession<TestConfig>>| {
+            for session in sessions.iter_mut() {
+                session.poll_remote_clients();
+            }
+            offset_ms.fetch_add(50, Ordering::Relaxed);
+        };
+        for _ in 0..256 {
+            poll_all(&mut sessions);
+            if sessions
+                .iter()
+                .all(|session| session.current_state() == SessionState::Running)
+            {
+                break;
+            }
+        }
+        assert!(
+            sessions
+                .iter()
+                .all(|session| session.current_state() == SessionState::Running),
+            "the mesh must synchronize"
+        );
+        let advance_all = |sessions: &mut Vec<P2PSession<TestConfig>>, input: u8| {
+            for (idx, session) in sessions.iter_mut().enumerate() {
+                session
+                    .add_local_input(PlayerHandle::new(idx), input)
+                    .expect("local input");
+                fulfill(session.advance_frame().expect("advance"));
+            }
+        };
+        for input in 0..8_u8 {
+            advance_all(&mut sessions, input);
+            poll_all(&mut sessions);
+            poll_all(&mut sessions);
+        }
+
+        // The other peers advance first, so their inputs for this frame are
+        // queued for session 0 when it advances.
+        for (idx, session) in sessions.iter_mut().enumerate().skip(1) {
+            session
+                .add_local_input(PlayerHandle::new(idx), 9)
+                .expect("local input");
+            fulfill(session.advance_frame().expect("advance"));
+        }
+        let queued_for_zero = |fabric: &Fabric| {
+            fabric
+                .lock()
+                .expect("fabric lock")
+                .get(&addrs[0])
+                .map_or(0, VecDeque::len)
+        };
+        assert!(
+            queued_for_zero(&fabric) > 0,
+            "peer inputs must be in flight to session 0"
+        );
+        sessions[0]
+            .add_local_input(PlayerHandle::new(0), 9)
+            .expect("local input");
+        let before = folds(&sessions[0]);
+        fulfill(sessions[0].advance_frame().expect("live advance"));
+        assert_eq!(
+            queued_for_zero(&fabric),
+            0,
+            "the advance must have received the peer inputs"
+        );
+        assert_eq!(
+            folds(&sessions[0]) - before,
+            2,
+            "a live advance folds in its poll, then again after the arriving inputs \
+             invalidate that fold"
+        );
+    }
+}
+
 /// #937: recording reads each newly confirmed frame's inputs without
 /// re-running the confirmation fold, because its callers already bound the
 /// recorded range by that fold. A recording session must fold exactly as often

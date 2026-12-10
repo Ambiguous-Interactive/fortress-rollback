@@ -1524,6 +1524,16 @@ impl<T: Config> P2PSession<T> {
     /// `AsyncSoundTarget`. Reserved hot-join endpoints (a slot awaiting its
     /// joiner) are neither a prune nor a relay, so they are excluded from both.
     pub(super) fn pessimistic_floor_relay_topology(&self) -> bool {
+        self.relay_topology_visiting_fold_endpoints(|_| {})
+    }
+
+    /// [`Self::pessimistic_floor_relay_topology`], handing each
+    /// [`Self::fold_endpoints`] endpoint to `visit` from the same walk, so
+    /// [`Self::confirmed_frame`] gets both from one pass over the endpoint map.
+    pub(super) fn relay_topology_visiting_fold_endpoints<'a>(
+        &'a self,
+        mut visit: impl FnMut(&'a UdpProtocol<T>),
+    ) -> bool {
         let mut observer_pruned_a_peer = false;
         let mut running_remote_count = 0_usize;
         for endpoint in self.player_reg.remotes.values() {
@@ -1533,6 +1543,7 @@ impl<T: Config> P2PSession<T> {
             }
             if endpoint.is_running() {
                 running_remote_count += 1;
+                visit(endpoint);
             } else {
                 observer_pruned_a_peer = true;
             }
@@ -1696,6 +1707,7 @@ impl<T: Config> P2PSession<T> {
             handle,
             local_status,
             self.pessimistic_floor_relay_topology(),
+            self.fold_endpoints(),
         )
     }
 
@@ -1706,14 +1718,19 @@ impl<T: Config> P2PSession<T> {
     /// once; without this entry point each per-slot fold would rescan every
     /// remote endpoint to recompute the same predicate, making the steady-mesh
     /// fold pay an extra O(N²) pass.
-    pub(super) fn remote_slot_confirmed_bound_with_topology(
-        &self,
+    pub(super) fn remote_slot_confirmed_bound_with_topology<'a>(
+        &'a self,
         handle: PlayerHandle,
         local_status: &ConnectionStatus,
         relay_topology: bool,
+        fold_endpoints: impl IntoIterator<Item = &'a UdpProtocol<T>>,
     ) -> Option<Frame> {
-        let observation =
-            self.remote_slot_confirmed_bound_observation(handle, local_status, relay_topology);
+        let observation = self.remote_slot_confirmed_bound_observation_over(
+            handle,
+            local_status,
+            relay_topology,
+            fold_endpoints,
+        );
         if observation.lower_floor_consumed {
             self.record_sometimes_state(SOMETIMES_LOWER_FLOOR_CONSUMED);
         }
@@ -1732,6 +1749,38 @@ impl<T: Config> P2PSession<T> {
         handle: PlayerHandle,
         local_status: &ConnectionStatus,
         relay_topology: bool,
+    ) -> RemoteSlotConfirmedBoundObservation {
+        self.remote_slot_confirmed_bound_observation_over(
+            handle,
+            local_status,
+            relay_topology,
+            self.fold_endpoints(),
+        )
+    }
+
+    /// The endpoints every confirmation fold reads: running ones, minus
+    /// hot-join reserved endpoints. Neither filter depends on the slot, so a
+    /// whole-mesh fold can collect this list once and reuse it for every slot.
+    /// [`Self::relay_topology_visiting_fold_endpoints`] visits exactly these
+    /// endpoints; `fold_endpoint_list_differential` pins that the two agree.
+    pub(super) fn fold_endpoints(&self) -> impl Iterator<Item = &UdpProtocol<T>> + '_ {
+        self.player_reg.remotes.values().filter(move |endpoint| {
+            #[cfg(feature = "hot-join")]
+            if self.hot_join.endpoint_is_reserved(endpoint) {
+                return false;
+            }
+            endpoint.is_running()
+        })
+    }
+
+    /// [`Self::remote_slot_confirmed_bound_observation`] over a caller-supplied
+    /// [`Self::fold_endpoints`] sequence.
+    pub(super) fn remote_slot_confirmed_bound_observation_over<'a>(
+        &'a self,
+        handle: PlayerHandle,
+        local_status: &ConnectionStatus,
+        relay_topology: bool,
+        fold_endpoints: impl IntoIterator<Item = &'a UdpProtocol<T>>,
     ) -> RemoteSlotConfirmedBoundObservation {
         // N-peer pending-reactivation shield, bound leg (companion to the
         // fold shield in `update_player_disconnects`): while this survivor
@@ -1835,14 +1884,7 @@ impl<T: Config> P2PSession<T> {
         let mut any_reports_connected = false;
         let mut gossip_min: Option<Frame> = None;
         let mut lower_floor_consumed = false;
-        for endpoint in self.player_reg.remotes.values() {
-            if !endpoint.is_running() {
-                continue;
-            }
-            #[cfg(feature = "hot-join")]
-            if self.hot_join.endpoint_is_reserved(endpoint) {
-                continue;
-            }
+        for endpoint in fold_endpoints {
             let status = endpoint.peer_connect_status(handle);
             // Double-failure-relay fix (audit follow-up; verified-sound mode
             // `AsyncAckSoundRoundSeq` in `specs/tla/DoubleFailureRelay.tla`, S55):
