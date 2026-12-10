@@ -281,7 +281,7 @@ oracle. Generator fixes made on release branches must also land on `main`.
 - **After doc changes:** `cargo doc --no-deps`
 - **After markdown changes:** `rumdl check --fix --config rumdl.toml 'file.md'`
 - **Before finalizing agent work:** `python3 scripts/ci/agent-preflight.py --auto-fix` (changed-file-aware early checks; if output includes `Falling back to --all checks.`, resolve git-state issues and rerun). When a pytest-backed check is planned, the devcontainer image's system interpreter already has pytest and PyYAML; if it cannot import them, the preflight falls back to an activated `VIRTUAL_ENV` or the repository `.venv`, prints the `Python:` selection, and fails once with one actionable `python-test-environment` message when neither candidate has both. Runs with no pytest-backed checks do not probe.
-- **After shell-script changes:** `bash scripts/ci/check-shell-portability.sh`
+- **After shell-script changes:** `python3 scripts/ci/check-shell-portability.py`
 - **Hook policy:** `pre-commit`/`pre-push` target <10s; slow full-repo checks belong in manual hooks, agent preflight, or CI.
 - **After Agent Skills changes:** Run `python scripts/hooks/validate-agent-skills.py`; every `SKILL.md` must stay within the 500-line open-format recommendation
 - **Doc/link validation:** `python3 scripts/docs/check-links.py` plus `python3 scripts/ci/check-doc-claims.py` for Rust semantic claim drift (also flags rustdoc intra-doc links whose backticked text names an item the `crate::`/`super::`/`self::` target's last segment does not -- they resolve but land on the wrong page; see [doc-code-sync.md](../doc-code-sync/SKILL.md#intra-doc-link-text-vs-target)). Runs in agent preflight when `.rs`/`.md` files change.

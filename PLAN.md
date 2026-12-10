@@ -2,10 +2,10 @@
 
 <!-- Claim format: - [ ] <outcome>. Claimed: <session> <ISO-8601>. Expires: <ISO-8601>. Exit: <criterion>. TTL <= 180 minutes. -->
 
-> Approved production queue (operator, 2026-12-08), tracked in #903, followed by the #889 tooling
-> items. The proof-drift queue (#580, operator 2026-11-26) stays approved and is tracked in its
-> issue. One item per session, one PR, 180-minute budget. Scope, evidence, red/green steps, and stop
-> conditions live in each issue. Read `AGENTS.md` and the `session-loop`/`bug-hunt` skills first.
+> Approved production queue (operator, 2026-12-08), tracked in #903. The proof-drift queue (#580,
+> operator 2026-11-26) stays approved and is tracked in its issue. One item per session, one PR,
+> 180-minute budget. Scope, evidence, red/green steps, and stop conditions live in each issue. Read
+> `AGENTS.md` and the `session-loop`/`bug-hunt` skills first.
 
 ## In progress
 
@@ -23,9 +23,3 @@ perf items land with their benchmark.
   differential test shows identical results.
 - [ ] #901 P3 bundle, including #871 crate size, which needs an operator decision. Exit: each line
   is fixed or closed with a reason.
-
-Tooling-time queue (#889), approved 2026-12-08 (session-6ea3a8e5); runs after the production
-queue. Evidence, scope, and measurements live in #889; take items in order, one PR each.
-
-- [ ] #889 item 6: port `check-shell-portability.sh` to Python. Exit: a differential test
-  matches, and the run drops from 6.4s to under 1s.
