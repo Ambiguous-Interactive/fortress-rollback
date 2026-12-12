@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797065015639,
+  "lastUpdate": 1797066640407,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "6a774dae7633dd7fbb29c60cfdec5ab28a4701ce",
-          "message": "refactor(sessions): move config test and proof modules to child files (#593) (#841)\n\n## Description\n\nTenth bounded slice of #593 / #830.\n\n`src/sessions/config.rs` drops from 3,075 to 1,592 lines by moving its\ntwo\ninline modules to same-named child files:\n\n- `tests` → `src/sessions/config/tests.rs`\n- `kani_config_proofs` → `src/sessions/config/kani_config_proofs.rs`\n\nModule paths and `#[cfg]`/`#[allow]` attributes are unchanged. Counts\nremain\n`#[test]` 92/92 and `#[kani::proof]` 7/7.\n\nNo public API or behavior change. `model-impact.py affected` reports no\nmapped\nimpact. Remaining #593 slices are tracked in #830.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (moving tests/proofs only; no behavior change)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main`\n  → `No mapped verification impact (base origin/main).`)\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production code\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (all existing tests/proofs moved unchanged)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (internal module\nmove)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(none)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Characterization evidence:**\n\n- `#[test]` 92/92; `#[kani::proof]` 7/7; module paths/FQNs unchanged.\n- Targeted `sessions::config` filter with hot-join → 92/92 pass.\n- `cargo tf` → 3,040 passed / 515 skipped, identical to baseline.\n- Full hot-join suite → 3,855 passed / 78 skipped, identical to\nbaseline.\n- Public API census → 2,940 symbols, unchanged.\n- `model-impact.py affected` → no mapped impact.\n\n**Validation on the final head:**\n\n- `cargo fmt --all -- --check` → clean.\n- `cargo test --doc --features hot-join,tokio,json` → 169 passed, 56\nignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` → pass.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` → all checks\npassed.\n\n## Goal\n\nReduce `src/sessions/config.rs` to production code by moving its\ntest/proof\nmodules to child files, without changing behavior or API, as the next\nbounded\nslice of #593.\n\n## Evidence\n\n- File-size table above and identical test/proof counts.\n- Unchanged public API and no mapped verification impact.\n- Full suite, doctests, rustdoc, and preflight green.\n\n## Risks\n\n- Module-path or cfg-attribute mistakes are the main risk; identical\nmodule\nnames, attributes, counts, full suite, and public API are the controls.\n- Moving tests does not shrink the crate payload; remaining work is in\n#830.\n- No production behavior or wire change.\n\n## Rollback\n\nRevert the single move commit. No state, wire, or public API migration\nis\ninvolved.\n\n## Related Issues\n\nRelates to #593. Follow-up modularization slices: #830.\n\n---\n\nSession: `ses_db85f0b8affeRG6sX4dDUMhVMj`",
-          "timestamp": "2026-12-06T01:27:42Z",
-          "tree_id": "992615810dc5f4835a571dd7b223f104ff91d7a1",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/6a774dae7633dd7fbb29c60cfdec5ab28a4701ce"
-        },
-        "date": 1796521157804,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 40128,
-            "range": "± 226",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 24043,
-            "range": "± 295",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 649,
-            "range": "± 91",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 845,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 6652,
-            "range": "± 118",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2766,
             "range": "± 167",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "e5726c1d13968fe569b461e0132e6b3cba02798a",
+          "message": "test(sessions): skip the fold-endpoint differential proptest under Miri (#958)\n\n## Description\n\nSince #950 (`58471b44`), every `main` push has had three Miri jobs\ncancelled at their 30-minute timeout: `Miri (Linux - sessions)`, `Miri\n(Windows - sessions)`, and `Miri (macOS - core)`. They were green\nthrough `dd3cfb6a`, and they are not required checks.\n\n**Cause.** #950 added\n`fold_endpoint_list_differential::collected_endpoint_list_folds_like_the_per_slot_walk`,\na 512-case proptest that builds two sessions per case. Its module name\ndoesn't match the lanes' `--skip property_tests`, so the three lanes\nthat run `sessions::` execute it under Miri.\n\n**Measured locally under Miri**, with the CI `MIRIFLAGS`:\n\n| Test | Result |\n| --- | --- |\n| the proptest | had not finished after 5 minutes (killed by `timeout\n300`) |\n| `live_fold_count::a_live_advance_with_arriving_inputs_folds_twice`\n(also #950) | 7.8 s |\n| `confirmed_frame_folds_the_endpoint_past_the_inline_capacity` (also\n#950) | finished in CI in a few seconds |\n\nOn a timed-out run (job 150555568707), the log goes silent at the\nproptest's position in the test order, until the cancel.\n\n**Fix.** `#[cfg_attr(miri, ignore)]` on that one proptest, with the\nreason, matching the codec proptests (`src/network/codec/tests.rs:1281`,\n`:1296`, `:1323`). It still runs in every non-Miri lane, and the\ndeterministic fold tests still run under Miri.\n\nBookkeeping: `PLAN.md` drops #947, which #957 completed.\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none`: no mapped production path or symbol changed (test\nattribute and PLAN.md only)\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (test-only change)\n- [x] I have added tests that prove my fix is effective or my feature\nworks: the local Miri run below is the evidence\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (via the full preflight)\n- [x] I have run `cargo nextest run` and all tests pass: the affected\ntest still passes under nextest\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (not needed)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(not user-facing)\n- [ ] I have updated relevant examples in the `examples/` directory (not\nneeded)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n- `cargo +nightly miri test --lib -- fold_endpoint_list_differential`:\n`1 ignored`, finished in 0.05 s.\n- `cargo nextest run --features hot-join -E\n'test(fold_endpoint_list_differential)'`: passes.\n- Full `Miri (Linux - sessions)` lane locally (`-Zmiri-many-seeds=0..2`,\n`sessions:: --skip property_tests --skip concurrent`): 831 passed and 1\nignored (this test) for each of the two seeds, in 438 s and 451 s; 474 s\ntotal wall clock. The last green CI run (`dd3cfb6a`) took about 700 s\nfor 822 tests.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: all checks\npassed.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-12T08:57:15Z",
+          "tree_id": "c10de69d38e4e463c0142a108fea38db6c2da44c",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/e5726c1d13968fe569b461e0132e6b3cba02798a"
+        },
+        "date": 1797066637704,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 61089,
+            "range": "± 5113",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 32082,
+            "range": "± 245",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1683,
+            "range": "± 111",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1555,
+            "range": "± 95",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2865,
+            "range": "± 257",
             "unit": "ns/iter"
           }
         ]
