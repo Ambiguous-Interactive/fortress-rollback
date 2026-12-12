@@ -2129,6 +2129,281 @@ fn two_peer_serve_abort_after_apply_fails_closed() -> Result<(), FortressError> 
     Ok(())
 }
 
+/// Shares one joiner socket between successive joiner sessions, the way a
+/// rebuilt session reuses its address.
+struct SharedJoinerSocket(Arc<std::sync::Mutex<GatedJoinerSocket>>);
+
+impl NonBlockingSocket<std::net::SocketAddr> for SharedJoinerSocket {
+    fn send_to(&mut self, msg: &Message, addr: &std::net::SocketAddr) {
+        self.0
+            .lock()
+            .expect("joiner socket lock")
+            .send_to(msg, addr);
+    }
+
+    fn receive_all_messages(&mut self) -> Vec<(std::net::SocketAddr, Message)> {
+        self.0
+            .lock()
+            .expect("joiner socket lock")
+            .receive_all_messages()
+    }
+}
+
+/// After the host fails closed on a split join, the reserved slot must stay
+/// joinable: a joiner that reacts to its `Disconnected` by rebuilding a fresh
+/// session at the same address joins the slot.
+#[test]
+fn two_peer_fail_closed_slot_rejoins_with_a_fresh_session() -> Result<(), FortressError> {
+    let clock = TestClock::new();
+    let (host_socket, joiner_socket, host_addr, joiner_addr) = crate::common::create_channel_pair();
+    let silence = Arc::new(AtomicBool::new(false));
+    let shared = Arc::new(std::sync::Mutex::new(GatedJoinerSocket {
+        inner: joiner_socket,
+        dropping_acks: Arc::new(AtomicBool::new(false)),
+        silent: Arc::clone(&silence),
+        dropped_acks: Arc::new(AtomicUsize::new(0)),
+    }));
+    let mut host = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_num_players(2)?
+        .with_hot_join(true)
+        .with_hot_join_serve_timeout_polls(20)?
+        .add_player(PlayerType::Local, PlayerHandle::new(0))?
+        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .start_p2p_session(host_socket)?;
+    host.poll_remote_clients();
+    let _ = drain_events(&mut host);
+    let new_joiner = || {
+        SessionBuilder::<StubConfig>::new()
+            .with_protocol_config(protocol_config(&clock))
+            .with_num_players(2)?
+            .add_player(PlayerType::Remote(host_addr), PlayerHandle::new(0))?
+            .add_player(PlayerType::Local, PlayerHandle::new(1))?
+            .start_hot_join_session(SharedJoinerSocket(Arc::clone(&shared)), host_addr)
+    };
+    let mut joiner = new_joiner()?;
+    let mut host_stub = GameStub::new();
+    let mut joiner_stub = GameStub::new();
+    let mut silent_left: Option<usize> = None;
+    let mut rebuilt = false;
+    let mut rejoined = false;
+
+    for _ in 0..3000 {
+        match silent_left {
+            Some(0) => {
+                silence.store(false, Ordering::Relaxed);
+                silent_left = None;
+            },
+            Some(left) => silent_left = Some(left - 1),
+            None => {},
+        }
+        host.poll_remote_clients();
+        for event in drain_events(&mut host) {
+            match event {
+                // The first joiner goes silent once its serve opens, so the
+                // serve times out after it applies.
+                FortressEvent::JoinRequested { .. } if !rebuilt && silent_left.is_none() => {
+                    silence.store(true, Ordering::Relaxed);
+                    silent_left = Some(30);
+                },
+                FortressEvent::PeerJoined { .. } if rebuilt => rejoined = true,
+                _ => {},
+            }
+        }
+        if host.current_state() == SessionState::Running {
+            advance_session(&mut host, &mut host_stub, PlayerHandle::new(0), 7)?;
+        }
+        joiner.poll_remote_clients();
+        let torn_down = drain_events(&mut joiner)
+            .into_iter()
+            .any(|event| matches!(event, FortressEvent::Disconnected { .. }));
+        if joiner.current_state() == SessionState::Running {
+            advance_session(&mut joiner, &mut joiner_stub, PlayerHandle::new(1), 3)?;
+        }
+        clock.advance(POLL_INTERVAL_DETERMINISTIC);
+        if torn_down && !rebuilt {
+            rebuilt = true;
+            joiner = new_joiner()?;
+            joiner_stub = GameStub::new();
+        }
+        if rejoined {
+            break;
+        }
+    }
+    assert!(
+        rebuilt,
+        "the first joiner must be torn down by the fail-close"
+    );
+    assert!(
+        rejoined,
+        "a fresh joiner session must join the fail-closed slot (joiner {:?})",
+        joiner.current_state()
+    );
+    Ok(())
+}
+
+/// Returns `true` if `msg` is a hot-join `JoinRequest`.
+fn is_join_request(msg: &Message) -> bool {
+    serde_json::to_string(msg).is_ok_and(|json| json.contains("JoinRequest\":"))
+}
+
+/// A joiner socket that can hold everything it sends (`HOLD_ALL`), then
+/// release only the held `JoinRequest`s (`RELEASE_REQUESTS`), then the rest
+/// (`PASS`). It lets a late `JoinRequest` reach the host before the inputs
+/// sent alongside it.
+struct StagedJoinerSocket {
+    inner: crate::common::ChannelSocket,
+    mode: Arc<AtomicUsize>,
+    held: Vec<(Message, std::net::SocketAddr)>,
+    /// Set once the held traffic other than `JoinRequest`s goes out.
+    released_rest: Arc<AtomicBool>,
+}
+
+const PASS: usize = 0;
+const HOLD_ALL: usize = 1;
+const RELEASE_REQUESTS: usize = 2;
+
+impl NonBlockingSocket<std::net::SocketAddr> for StagedJoinerSocket {
+    fn send_to(&mut self, msg: &Message, addr: &std::net::SocketAddr) {
+        let mode = self.mode.load(Ordering::Relaxed);
+        if mode == PASS && self.held.iter().any(|(held, _)| !is_join_request(held)) {
+            self.released_rest.store(true, Ordering::Relaxed);
+        }
+        self.held.push((msg.clone(), *addr));
+        let held = std::mem::take(&mut self.held);
+        for (msg, addr) in held {
+            if mode == PASS || (mode == RELEASE_REQUESTS && is_join_request(&msg)) {
+                self.inner.send_to(&msg, &addr);
+            } else {
+                self.held.push((msg, addr));
+            }
+        }
+    }
+
+    fn receive_all_messages(&mut self) -> Vec<(std::net::SocketAddr, Message)> {
+        self.inner.receive_all_messages()
+    }
+}
+
+/// The joiner sends its last `JoinRequest` in the poll it applies. If that
+/// request reaches the host only after the serve timed out, the host reopens
+/// a serve for a joiner that already runs. The ack and input that follow
+/// prove the split, so the host must fail closed as soon as they arrive
+/// instead of pausing for another full serve timeout. A long disconnect
+/// timeout keeps the endpoint's own silence timeout out of the picture.
+#[test]
+fn two_peer_late_join_request_after_apply_fails_closed_at_once() -> Result<(), FortressError> {
+    const SERVE_TIMEOUT: usize = 20;
+    let disconnect_timeout = std::time::Duration::from_secs(30);
+    let clock = TestClock::new();
+    let (host_socket, joiner_socket, host_addr, joiner_addr) = crate::common::create_channel_pair();
+    let mode = Arc::new(AtomicUsize::new(PASS));
+    let released_rest = Arc::new(AtomicBool::new(false));
+    let mut host = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_disconnect_timeout(disconnect_timeout)
+        .with_num_players(2)?
+        .with_hot_join(true)
+        .with_hot_join_serve_timeout_polls(SERVE_TIMEOUT)?
+        .add_player(PlayerType::Local, PlayerHandle::new(0))?
+        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .start_p2p_session(host_socket)?;
+    host.poll_remote_clients();
+    let _ = drain_events(&mut host);
+    let mut joiner = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_num_players(2)?
+        .add_player(PlayerType::Remote(host_addr), PlayerHandle::new(0))?
+        .add_player(PlayerType::Local, PlayerHandle::new(1))?
+        .start_hot_join_session(
+            StagedJoinerSocket {
+                inner: joiner_socket,
+                mode: Arc::clone(&mode),
+                held: Vec::new(),
+                released_rest: Arc::clone(&released_rest),
+            },
+            host_addr,
+        )?;
+    let mut host_stub = GameStub::new();
+    let mut joiner_stub = GameStub::new();
+    let mut join_requests = 0_usize;
+    let mut since_hold: Option<usize> = None;
+    let mut second_serve_at: Option<usize> = None;
+    let mut torn_down_at: Option<usize> = None;
+    let mut resumed_at: Option<usize> = None;
+    let mut released_at: Option<usize> = None;
+    let mut peer_joined = false;
+
+    for poll in 0..400 {
+        if let Some(polls) = since_hold.as_mut() {
+            *polls += 1;
+            // Past the serve timeout and its one-frame retry backoff, let the
+            // held JoinRequest through alone, then everything else.
+            if *polls == 30 {
+                mode.store(RELEASE_REQUESTS, Ordering::Relaxed);
+            } else if *polls == 32 {
+                mode.store(PASS, Ordering::Relaxed);
+            }
+        }
+        host.poll_remote_clients();
+        for event in drain_events(&mut host) {
+            match event {
+                FortressEvent::JoinRequested { .. } => {
+                    join_requests += 1;
+                    if join_requests == 1 {
+                        mode.store(HOLD_ALL, Ordering::Relaxed);
+                        since_hold = Some(0);
+                    } else if second_serve_at.is_none() {
+                        second_serve_at = Some(poll);
+                    }
+                },
+                FortressEvent::PeerJoined { .. } => peer_joined = true,
+                _ => {},
+            }
+        }
+        if host.current_state() == SessionState::Running {
+            let before = host.current_frame();
+            advance_session(&mut host, &mut host_stub, PlayerHandle::new(0), 7)?;
+            if second_serve_at.is_some() && resumed_at.is_none() && host.current_frame() > before {
+                resumed_at = Some(poll);
+            }
+        }
+        joiner.poll_remote_clients();
+        if drain_events(&mut joiner)
+            .into_iter()
+            .any(|event| matches!(event, FortressEvent::Disconnected { .. }))
+            && torn_down_at.is_none()
+        {
+            torn_down_at = Some(poll);
+        }
+        if joiner.current_state() == SessionState::Running {
+            advance_session(&mut joiner, &mut joiner_stub, PlayerHandle::new(1), 3)?;
+        }
+        if released_at.is_none() && released_rest.load(Ordering::Relaxed) {
+            released_at = Some(poll);
+        }
+        clock.advance(POLL_INTERVAL_DETERMINISTIC);
+    }
+
+    assert!(
+        !peer_joined,
+        "the first serve must time out without a commit"
+    );
+    let second_serve_at =
+        second_serve_at.expect("the late JoinRequest must reach the host and open a serve");
+    assert!(torn_down_at.is_some(), "the joiner must be torn down");
+    let released_at = released_at.expect("the held ack and input must be released");
+    let resumed_at = resumed_at.expect("the host must resume after the reopened serve");
+    assert!(
+        released_at >= second_serve_at && resumed_at <= released_at + 2,
+        "the host must fail closed as soon as the joiner's ack and input arrive, not stay \
+         paused on a serve that cannot succeed (serve reopened at poll {second_serve_at}, \
+         held traffic released at poll {released_at}, host resumed at poll {resumed_at}, \
+         joiner torn down at poll {torn_down_at:?})"
+    );
+    Ok(())
+}
+
 // ============================================================================
 // FIX 3a: a Phase-4 serve abort must NOT leave the host endpoint's pending_output
 // growing without bound (no `Disconnected`-overflow spam)
