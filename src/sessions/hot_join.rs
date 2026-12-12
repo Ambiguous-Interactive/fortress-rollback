@@ -786,8 +786,9 @@ pub(crate) fn decode_bridge_inputs<T: Config>(
 /// validation `Err` the joiner layer is untouched. After the layer is reset to
 /// `S`, [`FortressError::InternalErrorStructured`] (`Custom`) is returned when
 /// a seed input is not stored at exactly `S` (#935). That happens when a
-/// queue is missing, or when an input delay was raised on the joiner before
-/// the apply, so the seed lands at `S + delay`. The caller fails closed. (The
+/// queue is missing, or when the joiner's input delay is non-zero, so the
+/// seed lands at `S + delay` (`set_input_delay` now rejects a non-zero delay
+/// while `HotJoining`). The caller tears the joiner down (#953). (The
 /// post-validation freeze loop's [`SyncLayer::refreeze_player_with_value`] is
 /// infallible for the already-validated handles; its error arm is
 /// defensively surfaced but unreachable in correct code — the same holds for

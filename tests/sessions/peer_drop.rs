@@ -8358,6 +8358,41 @@ mod npeer_hot_join_joiner_integration {
         Ok(())
     }
 
+    /// An N-peer joiner whose input delay is raised while it is `HotJoining`
+    /// used to fail its apply after the coordinator committed, then stay
+    /// `HotJoining` and keep every link alive: the whole mesh stalled at its
+    /// prediction cap, past any disconnect timeout (#953). The setter now
+    /// rejects the delay, the join completes, and the mesh keeps advancing.
+    #[test]
+    fn npeer_hot_join_joiner_rejects_a_raised_input_delay_and_the_mesh_runs(
+    ) -> Result<(), FortressError> {
+        let mut mesh = build_mesh5()?;
+        for i in 0..8_u32 {
+            mesh.poll_all(3);
+            mesh.advance_all(i);
+        }
+        drop_c_cleanly(&mut mesh);
+        let mut joiner = Joiner::build(&mesh)?;
+        assert!(
+            matches!(
+                joiner.session.set_input_delay(H_C, 2),
+                Err(FortressError::InvalidRequestStructured {
+                    kind: fortress_rollback::InvalidRequestKind::NotSupported { .. }
+                })
+            ),
+            "a raised input delay must be rejected while the joiner is HotJoining"
+        );
+
+        let serve_s = drive_joiner_to_running(&mut mesh, &mut joiner);
+        run_mesh_and_joiner(&mut mesh, &mut joiner, 60);
+        assert!(
+            mesh.a.current_frame().as_i32() > serve_s.as_i32() + 20,
+            "the mesh must keep advancing after the join (A at {:?}, S = {serve_s:?})",
+            mesh.a.current_frame()
+        );
+        Ok(())
+    }
+
     /// The foundational leg of the fold-below-`S` corner: stage the carried-dead
     /// slot D (died mesh-wide before the serve) so the committed joiner inherits
     /// it disconnected and frozen strictly BELOW its snapshot baseline `S`, over
