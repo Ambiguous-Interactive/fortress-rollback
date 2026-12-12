@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797067863954,
+  "lastUpdate": 1797072102349,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "830f055b8f897e99c3c943ecd0edce44cd3e6dc2",
-          "message": "refactor(sessions): move builder tests to a child module (#593) (#843)\n\n## Description\n\nTwelfth bounded slice of #593 / #830.\n\n`src/sessions/builder.rs` drops from 3,642 to 2,480 lines by moving its\ninline\n`tests` module to `src/sessions/builder/tests.rs`. The module path\n(`sessions::builder::tests`), cfg/allow attributes, and every FQN are\nunchanged.\n`#[test]` count remains 67/67.\n\nNo public API or behavior change. `model-impact.py affected` reports no\nmapped\nimpact. Remaining #593 slices are tracked in #830.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (moving tests only; no behavior change)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main`)\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production code\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (all existing tests moved unchanged)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (internal module\nmove)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(none)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Characterization evidence:**\n\n- `#[test]` count: 67/67; targeted builder filter 63/63.\n- `cargo tf` → 3,040 passed / 515 skipped, identical to baseline.\n- Full hot-join suite → 3,855 passed / 78 skipped, identical to\nbaseline.\n- Public API census → 2,940 symbols, unchanged.\n- `model-impact.py affected` → no mapped impact.\n\n**Validation on the final head:**\n\n- `cargo fmt --all -- --check` → clean.\n- `cargo test --doc --features hot-join,tokio,json` → 169 passed, 56\nignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` → pass.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` → all checks\npassed.\n\n## Goal\n\nReduce `src/sessions/builder.rs` to production code by moving its tests\nto a\nchild file, without changing behavior or API, as the next bounded slice\nof #593.\n\n## Evidence\n\n- File-size table above and identical test count/FQNs.\n- Unchanged public API and no mapped verification impact.\n- Full suite, doctests, rustdoc, and preflight green.\n\n## Risks\n\n- Module-path or lint-scope mistakes are the main risk; same module\npath, test\n  count, full suite, public API, and preflight are the controls.\n- Moving tests does not shrink the crate payload; remaining work is in\n#830.\n- No production behavior or wire change.\n\n## Rollback\n\nRevert the single move commit. No state, wire, or public API migration\nis\ninvolved.\n\n## Related Issues\n\nRelates to #593. Follow-up modularization slices: #830.\n\n---\n\nSession: `ses_db85f0b8affeRG6sX4dDUMhVMj`",
-          "timestamp": "2026-12-06T02:19:05Z",
-          "tree_id": "2a75ea9b747bcea2ab177c42a9e0e7b19ba57e52",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/830f055b8f897e99c3c943ecd0edce44cd3e6dc2"
-        },
-        "date": 1796524253191,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39810,
-            "range": "± 527",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 24837,
-            "range": "± 591",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1243,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2779,
-            "range": "± 180",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 7891,
             "range": "± 116",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "243b104fa3f0e8a7caef63f799467c3f2b75b488",
+          "message": "fix(hot-join): commit a 2-peer join on the joiner's input; fail closed after an abort (#961) (#962)\n\n## Description\n\nCloses #961, the P0 from bug-hunt digest #953 (finding 1), which a red\ntest confirmed.\n\nA 2-peer hot-join joiner applies the snapshot and goes `Running` before\nthe host sees its `StateSnapshotAck`. If every ack was lost through the\nserve timeout, the host aborted the serve and resumed with the slot\nreserved and frozen, while the joiner kept playing its real input. The\npeers stayed connected and diverged at every confirmed frame. Desync\ndetection reported it, but the session never resolved it.\n\nWhile the serve was open, the host's endpoint discarded the joiner's\ninputs (`defer_input_processing`), so they could not rescue the join.\n\n### Fix\n\n1. **Implicit ack** (`UdpProtocol::on_input`, Phase 3 of\n`poll_hot_join_host`). The joiner sends input only after it applies the\nsnapshot. Its unacked stream starts at the activation frame `F`:\nhot-join requires input delay 0, and the apply aligns the queue at `F`.\n- A deferring endpoint now records the `start_frame` of the newest\ndeferred `Input` that carries data.\n- Phase 3 commits when that frame equals `F`, exactly as it does on the\nack.\n- Inputs cross the same link as the ack and are sent every frame, so ack\nloss alone no longer aborts a join whose joiner is running.\n2. **Fail closed on a split** (`abort_hot_join_serve`,\n`fail_closed_on_abandoned_joiners`, `fail_close_abandoned_joiner`).\n- The endpoint keeps deferring after an abort. A joiner that never\napplied sends no input, so input on a reserved slot with no open serve\nproves a split. The scan runs before Phase 1, so a late `JoinRequest`\nfrom that joiner cannot reopen a serve for it.\n- In Phase 3, an ack for another frame, or input that starts anywhere\nbut `F`, also proves a split: a joiner applies at most once. That serve\naborts at once instead of pausing the host until the timeout. This\nretires the old \"Ignoring hot-join ack\" branch, which this rule makes\nunreachable.\n- On a split, the host reports an Error violation, sends the joiner a\nGoodbye (`send_goodbye_now`), re-arms the endpoint (`rearm_for_rejoin`:\na fresh connection ID), and clears the retry backoff. That is the same\nrecovery as when a reserved slot's peer dies.\n- The joiner sees `Disconnected` instead of running a slot the host\nkeeps frozen. A rebuilt joiner session can join the slot again.\n\n**Scope:** only 2-peer serves defer a reserved slot's input; a 2-peer\nserve opens only when `remotes.len() <= 1`. N-peer joins already buffer\nthe snapshot until commit and are unchanged.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n\n## Verification Impact\n\n- [x] `none`: `model-impact.py affected --base origin/main` reports no\nmapped verification impact. No TLA spec models hot-join.\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (no doc describes the\nabort's input handling)\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n(**Pre-existing:**, since hot-join shipped in 0.10.0)\n- [ ] I have updated relevant examples in the `examples/` directory (not\nneeded)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\nRed first. Both integration tests fail on `main` with the `src/` change\nstashed:\n\n- `two_peer_lost_snapshot_acks_still_complete_the_join`: only the\njoiner's acks are lost, through a full 600-poll serve timeout.\n- On `main`: `peer_joined=false`, both peers `Running`, no disconnects.\nAn earlier draft of this test measured divergence at 695 of 696 common\nconfirmed frames, with 22 `DesyncDetected`.\n- Now: the join commits and the states match at every common confirmed\nframe from `F`.\n- `two_peer_serve_abort_after_apply_fails_closed`: every joiner packet\nis lost from the serve's opening for 30 polls. A 20-poll serve timeout\nfires, while the 2-second (40-poll) disconnect timeout does not.\n  - On `main`: diverged at 515 of 516 frames, both `Running`.\n- Now: the host's serve times out, the host resumes solo, and the peers\ntear down.\n- `two_peer_fail_closed_slot_rejoins_with_a_fresh_session`: after the\nfail-close, the joiner rebuilds its session at the same address and\njoins the slot. It fails on the first commit, where the joiner stayed\n`HotJoining`.\n- `two_peer_late_join_request_after_apply_fails_closed_at_once`: the\njoiner's last `JoinRequest` reaches the host only after the serve timed\nout, and its ack and input arrive two polls later. The host must resume\nwithin 2 polls of their release. With this change it resumes in 1 poll;\non the first commit it stayed paused for 6.\n-\n`staged_legacy_serve_reports_stale_ack_invalid_handle_and_missing_status`\n(unit): a mismatched ack now aborts the serve and reports the split,\ninstead of being ignored.\n- `deferred_input_records_only_framed_input_and_clears_on_toggle`\n(protocol unit test): empty and unframed packets are not evidence, the\nnewest framed one is, taking it drains it, and toggling deferral clears\nit.\n\nFull runs:\n\n- `cargo nextest run`: 3544 passed. With\n`tokio,json,hot-join,violation-census`: 3919 passed.\n- `cargo test --doc --features tokio,json,hot-join`: 169 passed.\n- `cargo clippy --workspace --all-targets -D warnings` with\n`tokio,json`, `+hot-join`, and `+violation-census,trace-validation`:\nclean.\n- `violation-site-baseline.tsv` regenerated: adds the split\n`NetworkProtocol` site and its re-arm `InternalError` site, and removes\nthe unreachable stale-ack site.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: all checks\npassed.\n\n## Review\n\n- **Fresh-context review, round 1.** Both findings are fixed in\n02fcb368.\n- Major: the first commit's `UdpProtocol::disconnect` raised no event,\nso the dead-endpoint re-arm never ran and the slot could not be joined\nagain.\n- Minor: a late `JoinRequest` reopened a serve that wiped the split\nevidence.\n- It checked and found sound: the implicit ack cannot be forged; no\nfail-close can fire falsely on N-peer meshes or on a joiner that never\napplied; and the joiner re-sends input from `F` after the implicit\ncommit.\n- **CI round 1:** Changelog Reminder failed because `[Unreleased]` had\n25 entries against a budget of 24. The #945 and #947 `ContinueWithout`\nentries, which describe the same case, are now one final-state entry.\n- **CodeRabbit:** its first review was on 1cbaef8c.\n  - The changelog-budget and re-join findings were fixed in 02fcb368.\n- The input-delay finding cannot happen in a working join. The builder\nrejects any non-zero delay, and a runtime delay set while `HotJoining`\nalready breaks the joiner's own first advance. That joiner-side gap is\nfiled as #963.\n  - It approved 02fcb368. OpenAI review: 0 findings on both commits.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-12T10:27:54Z",
+          "tree_id": "552e6e7d8f4c6c14640572e5481ec5382d2d2ffb",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/243b104fa3f0e8a7caef63f799467c3f2b75b488"
+        },
+        "date": 1797072100184,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 60800,
+            "range": "± 1168",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 31133,
+            "range": "± 111",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1862,
+            "range": "± 130",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1555,
+            "range": "± 113",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3022,
+            "range": "± 220",
             "unit": "ns/iter"
           }
         ]
