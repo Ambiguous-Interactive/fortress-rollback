@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797066640407,
+  "lastUpdate": 1797067863954,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "f54571ed92c1e2c3a89d997750c07b80b9b18034",
-          "message": "refactor(telemetry): move tests to a child module (#593) (#842)\n\n## Description\n\nEleventh bounded slice of #593 / #830.\n\n`src/telemetry.rs` drops from 4,105 to 2,327 lines by moving its inline\ntests\nmodule to `src/telemetry/tests.rs`. The module path\n(`telemetry::tests`), lint\nattributes, and all FQNs are unchanged. `#[test]` count remains 83/83.\n\nThe moved tests contain test-only `report_violation!` calls. To keep the\nviolation-site inventory production-only, the child file has file-level\n`#![cfg(test)]`, and `scripts/simulation/violation_sites.py` now skips\nfile-level cfg(test) modules with a regression test. The baseline\nremains 301\nproduction entries.\n\nNo public API or behavior change. `model-impact.py affected` reports no\nmapped\nimpact. Remaining #593 slices are tracked in #830.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (moving tests only; no behavior change)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main`)\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production code\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (all existing tests moved unchanged; checker regression test\nadded)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (internal module\nmove)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(none)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Characterization evidence:**\n\n- `#[test]` count: 83/83; targeted telemetry filter 70/70.\n- `cargo tf` → 3,040 passed / 515 skipped.\n- Full hot-join suite → 3,855 passed / 78 skipped.\n- Public API census → 2,940 symbols, unchanged.\n- Violation-site inventory → 301 baseline entries match production\nsource.\n- `model-impact.py affected` → no mapped impact.\n\n**Validation on the final head:**\n\n- `cargo fmt --all -- --check` → clean.\n- `cargo test --doc --features hot-join,tokio,json` → 169 passed, 56\nignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` → pass.\n- `python3 -m pytest scripts/tests/test_violation_sites.py -q` → 18\npassed.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` → all checks\npassed.\n\n## Goal\n\nReduce `src/telemetry.rs` to production code by moving its tests to a\nchild file,\nwithout changing behavior or API, as the next bounded slice of #593.\n\n## Evidence\n\n- File-size table above and identical test count/FQNs.\n- Unchanged public API and production violation inventory.\n- Full suite, doctests, rustdoc, and preflight green.\n\n## Risks\n\n- Module-path or lint-scope mistakes are the main risk; same module\npath, test\n  count, full suite, public API, and preflight are the controls.\n- Moving tests does not shrink the crate payload; remaining work is in\n#830.\n- No production behavior or wire change.\n\n## Rollback\n\nRevert the single move commit. No state, wire, or public API migration\nis\ninvolved.\n\n## Related Issues\n\nRelates to #593. Follow-up modularization slices: #830.\n\n---\n\nSession: `ses_db85f0b8affeRG6sX4dDUMhVMj`",
-          "timestamp": "2026-12-06T02:02:49Z",
-          "tree_id": "8fd8e536e7e8f7cce4d23cbbdb996e08e7e53129",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/f54571ed92c1e2c3a89d997750c07b80b9b18034"
-        },
-        "date": 1796523393819,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60608,
-            "range": "± 429",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 32547,
-            "range": "± 283",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1693,
-            "range": "± 112",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1556,
-            "range": "± 110",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3001,
-            "range": "± 241",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2865,
             "range": "± 257",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "2c76d52c3b0c60fd82ec16e835def7eee48fa4f2",
+          "message": "chore(package): ship the library only, without test and proof modules (#871) (#959)\n\n## Description\n\nCloses #871. Closes #901.\n\nThe crates.io archive shipped every file under `src/`, including about\n2.7 MB of unit-test, golden-fixture, and Kani proof modules that compile\nonly under `cfg(test)` or `cfg(kani)`. On 2026-12-10 the operator\ndecided to leave them out (#871). The packaged crate is therefore no\nlonger self-testable.\n\n**Change.** The `Cargo.toml` allowlist negates those modules. The\nexternal `tests/network/wire_golden_legacy_0_9.rs` fixture goes too:\nonly a `cfg(test)` module read it.\n\n| | Files | Size | Compressed |\n| --- | --- | --- | --- |\n| `main` | 104 | 5.7 MiB | 1.1 MiB |\n| this PR | 72 | 3.1 MiB | 722 KiB |\n\n**What the packaged sources match.** The packaged `src/` set is exactly\nthe 65 files that a library build compiles, according to its dep-info,\nwith every feature except z3 and `loom`. The features are `sync-send`,\n`graphical-examples`, `trace-validation`, `hot-join`,\n`violation-census`, `test-probes`, `paranoid`, `tokio`, and `json`. No\nmodule is gated by `loom` or `z3`, and nothing is gated by `docsrs`.\n`src/proof_vec.rs` stays because it is compiled unconditionally.\n\n**Guard.** CI's Package Dry Run now also runs `cargo package` with every\nfeature except z3. If a feature-gated module's file name matches an\nexclusion pattern, that build fails. A contract test keeps the step's\nfeature list equal to `Cargo.toml`'s features minus `z3-*`, so a new\nfeature must join the build.\n\n`PLAN.md` drops #901. Every other line of that bundle was already fixed\nor measured by #936, #938, #940, and #941. The optional `RequestVec`\ninline-capacity change from #941 stays an operator decision: it would\nchange a public type.\n\n## Type of Change\n\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none`: no mapped production path or symbol changed (packaging\nallowlist, CI, and tests only)\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no Rust source changed)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (via the full preflight)\n- [x] I have run `cargo nextest run` and all tests pass (no Rust source\nchanged; the full preflight passed)\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (no doc described the\nself-testable package)\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory (not\nneeded)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n- `scripts/tests/test_package_payload.py`:\n  - Pins the new allowlist.\n- Asserts that no packaged `src/` path is a test, golden, Kani, or\n`test_config` module, and that `src/lib.rs` and `src/proof_vec.rs` still\nship.\n- Against `main`'s `Cargo.toml`, both manifest tests fail. With this\nchange, all 3 pass.\n-\n`scripts/tests/test_ci_rust_workflow.py::test_package_dry_run_builds_the_package_with_every_feature`:\npasses.\n- `cargo package --allow-dirty` (default features, verified build) and\n`cargo package --allow-dirty --features <every feature but z3>`: both\nbuild the packaged crate.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: all checks\npassed.\n\n## Review\n\n- **Fresh-context review:** no Critical or Major findings. It confirmed:\n- each of the 31 dropped files is declared only under `cfg(test)`,\n`cfg(kani)`, or `cfg(all(test, feature = \"hot-join\"))`;\n  - the only `include_str!` sites are inside a dropped test module;\n  - the globs match whole filenames;\n  - the CHANGELOG sizes are accurate.\n- **Minor findings, recorded and not fixed:**\n- The payload test's regex matches `test_config.rs` at any depth, but\nCargo drops only `/src/test_config.rs`. A future nested production file\nwith that name would fail the test in the strict direction.\n- The new package build runs on Linux only. A future module gated only\non a target or on `cfg(loom)`, whose file matches a dropped pattern,\nwould not be caught there. No such module exists.\n- **OpenAI review:** its one finding said `!` is not negation in Cargo's\n`include`. That is a false positive: Cargo uses gitignore semantics, and\nthe package listing and payload test show the files are gone. I replied\nwith the evidence and resolved the thread.\n- **CI - Rust** runs only in the merge queue and on `main`. The new\nstep's exact command passes locally on this head: 72 files, verified\nbuild.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-12T09:17:39Z",
+          "tree_id": "84b1e3678a17eeb665d59cc2e07c22143044ec6f",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/2c76d52c3b0c60fd82ec16e835def7eee48fa4f2"
+        },
+        "date": 1797067862401,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 48687,
+            "range": "± 336",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 28503,
+            "range": "± 237",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 800,
+            "range": "± 83",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1017,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 7891,
+            "range": "± 116",
             "unit": "ns/iter"
           }
         ]
