@@ -72,6 +72,12 @@ exclude_globs = [
     # Their behavior is covered by the registered Kani harness fleet instead.
     "src/proof_vec.rs",
 
+    # Compiled only under the opt-in `trace-validation` feature, which the
+    # mutation build does not enable, so every mutant here is a guaranteed
+    # false "missed". The hot-join CI job runs its recorder and projection
+    # tests with the feature on ("Run handshake trace recorder tests").
+    "src/network/protocol/handshake_trace.rs",
+
     # Generated code (if any)
     # "src/generated/**/*.rs",
 ]
