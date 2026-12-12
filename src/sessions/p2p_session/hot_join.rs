@@ -1660,19 +1660,16 @@ impl<T: Config> P2PSession<T> {
         }
         // The backfill ceiling: the most recent frame EVERY local queue has
         // recorded (they advance in lockstep on one session; min is defensive).
-        let mut last_added = Frame::NULL;
+        // A queue with nothing recorded reports `Frame::NULL`, which sorts
+        // below every real frame, so the minimum is NULL and the check below
+        // treats the window as covered: the organic stream will start at F
+        // or earlier.
+        let mut ceiling: Option<Frame> = None;
         for &local in &locals {
             match self.sync_layer.last_added_frame(local) {
-                Ok(frame) if !frame.is_null() => {
-                    last_added = if last_added.is_null() {
-                        frame
-                    } else {
-                        std::cmp::min(last_added, frame)
-                    };
+                Ok(frame) => {
+                    ceiling = Some(ceiling.map_or(frame, |seen| std::cmp::min(seen, frame)));
                 },
-                // A NULL last-added frame: nothing recorded yet, nothing to
-                // backfill (the organic stream will start at F or earlier).
-                Ok(_) => return Some(JoinerBackfill::Covered),
                 Err(e) => {
                     // Should-never-happen: `locals` is registry-derived, so a
                     // failed lookup is an internal-invariant violation. Fail
@@ -1691,6 +1688,7 @@ impl<T: Config> P2PSession<T> {
                 },
             }
         }
+        let last_added = ceiling.unwrap_or(Frame::NULL);
         if last_added.is_null() || last_added < activation_frame {
             // This survivor has not simulated past F yet: its organic stream
             // starts at or before F and covers the window on its own.
