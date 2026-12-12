@@ -427,6 +427,18 @@ def test_missing_verdict_and_bad_citations_are_dropped() -> None:
     assert result["verifier"] == {"ran": True, "refuted": 0}
 
 
+@pytest.mark.parametrize("verdict", [{"index": 0}, {"index": 0, "verdict": "maybe", "reason": "unsure"}])
+def test_a_missing_or_unknown_verdict_value_is_not_checked(verdict: dict[str, Any]) -> None:
+    """#908: only `refuted` counts as refuted; any other value leaves the candidate unverified."""
+    model = FakeModel([finder_answer([finding()]), response({"verdicts": [verdict]})])
+    result = bug_hunt.run_hunt(repo_root, settings(), model, PRICE, [])
+    assert result["findings"] == []
+    assert result["verifier"] == {"ran": True, "refuted": 0}
+    assert not any("Refuted" in item for item in result["checked_clean"])
+    not_checked = " ".join(result["not_checked"])
+    assert "No valid verdict returned" in not_checked and "not reported" in not_checked
+
+
 def test_citations_of_removed_test_lines_are_dropped() -> None:
     source = (repo_root / "src/rng.rs").read_text().splitlines()
     test_line = next(number for number, line in enumerate(source, 1) if bug_hunt.SKIP_ATTR_RE.match(line))
@@ -574,13 +586,9 @@ class FakeGitHub:
         self.created: list[tuple[str, str, list[str]]] = []
         self.labels: list[str] = []
 
-    def recent_issues(self, label: str, count: int) -> list[dict[str, Any]]:
-        assert label == "hunt-digest"
-        return self.digests[:count]
-
     def list_issues(self, label: str, max_pages: int = 30) -> list[dict[str, Any]]:
-        assert label == "bug-hunt"
-        return self.hunt_issues
+        assert label in {"bug-hunt", "hunt-digest"}
+        return self.digests if label == "hunt-digest" else self.hunt_issues
 
     def ensure_label(self, name: str) -> None:
         self.labels.append(name)
@@ -801,6 +809,30 @@ def test_a_rerun_after_the_digest_landed_files_nothing() -> None:
     assert github.created == []
     other = FakeGitHub(digests=3, digest_bodies=[landed])
     assert bug_hunt.run_publish({**result, "run_id": "4243"}, other, publish_actions=True)["filed"]
+
+
+def test_a_rerun_finds_its_digest_behind_ten_newer_ones() -> None:
+    """#908: a re-run up to 30 days later must still find its digest, however many came after it."""
+    result = {**result_with([finding()]), "run_id": "4242"}
+    landed = f"Digest\n{bug_hunt.run_record(result, 0, False)}"
+    github = FakeGitHub(digests=0, digest_bodies=[""] * 10 + [landed])
+    outcome = bug_hunt.run_publish(result, github, publish_actions=True)
+    assert outcome == {"filed": False, "reason": "this run already filed its digest", "digest": 610}
+    assert github.created == []
+
+
+def test_a_rerun_pages_through_every_digest(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#908: the digest lookup pages with the fail-closed client, so page 2 is read."""
+    result = {**result_with([finding()]), "run_id": "4242"}
+    landed = f"Digest\n{bug_hunt.run_record(result, 0, False)}"
+    newer = [{"number": 700 + n, "body": ""} for n in range(100)]
+    http = FakeHTTP([newer, [{"number": 600, "body": landed}]])
+    monkeypatch.setattr(bug_hunt.urllib.request, "urlopen", http)
+    outcome = bug_hunt.run_publish(result, bug_hunt.GitHub("o/r", "t"), publish_actions=True)
+    assert outcome == {"filed": False, "reason": "this run already filed its digest", "digest": 600}
+    assert len(http.urls) == 2
+    assert all("labels=hunt-digest" in url and "state=all" in url and "per_page=100" in url for url in http.urls)
+    assert "page=2" in http.urls[1]
 
 
 def test_model_text_cannot_forge_a_run_record() -> None:

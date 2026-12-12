@@ -59,8 +59,6 @@ MODEL_TIMEOUT_SECONDS = 900
 MAX_FINDINGS = 3
 MAX_ACTION_ISSUES = 2
 CALIBRATION_DIGESTS = 3
-# Newest digests checked for this run's record before filing; also enough to count calibration.
-RECENT_DIGESTS = 10
 VERIFIER_CONTEXT_LINES = 40
 FIELD_LIMIT = 2_000
 ISSUE_PAGE_LIMIT = 30
@@ -925,7 +923,11 @@ def run_hunt(
                     not_checked.append(
                         f"No verdict returned for {candidate['title'][:200]!r}: it was not verified and is not reported."
                     )
-                elif verdict.get("verdict") != "survives":
+                elif verdict.get("verdict") not in ("survives", "refuted"):
+                    not_checked.append(
+                        f"No valid verdict returned for {candidate['title'][:200]!r}: it was not verified and is not reported."
+                    )
+                elif verdict["verdict"] == "refuted":
                     refuted += 1
                     reason = str(verdict.get("reason", ""))
                     checked_clean.append(f"Refuted by the verifier: {candidate['title'][:200]!r}: {reason[:500]}")
@@ -998,14 +1000,6 @@ class GitHub:
             if len(batch) < 100:
                 return issues
         raise HuntError(f"more than {max_pages * 100} {label!r} issues; raise ISSUE_PAGE_LIMIT")
-
-    def recent_issues(self, label: str, count: int) -> list[dict[str, Any]]:
-        """The newest `count` issues with `label`, in any state."""
-        query = urllib.parse.urlencode({"labels": label, "state": "all", "per_page": max(count, 1)})
-        batch = self._request("GET", f"/issues?{query}")
-        if not isinstance(batch, list):
-            raise HuntError(f"GitHub returned a non-list page of {label!r} issues")
-        return [item for item in batch if isinstance(item, dict) and "pull_request" not in item]
 
     def ensure_label(self, name: str) -> None:
         self._request("POST", "/labels", {"name": name, "color": LABEL_COLORS.get(name, "ededed")})
@@ -1197,7 +1191,9 @@ def run_publish(result: Mapping[str, Any], github: GitHub, publish_actions: bool
     if result.get("status") != "ok":
         return {"filed": False, "reason": f"hunt status is {result.get('status')!r}"}
     validate_result(result)
-    digests = github.recent_issues("hunt-digest", RECENT_DIGESTS)
+    # Every digest, not only the newest few: GitHub allows a re-run for 30 days,
+    # and a later digest must not hide the one this run already filed (#908).
+    digests = github.list_issues("hunt-digest")
     run_id = str(result.get("run_id") or "")
     if run_id:
         for issue in digests:
