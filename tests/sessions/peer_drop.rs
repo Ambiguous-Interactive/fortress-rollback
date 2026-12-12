@@ -8424,6 +8424,7 @@ mod npeer_hot_join_joiner_integration {
             let mut joiner_frames = 0_u32;
             let mut killed_at: Option<Frame> = None;
             let mut dropped = [false; 3];
+            let mut desyncs = [false; 3];
             // 1600 polls of 50 ms: 80 s against the 20 s disconnect timeout.
             for round in 0..1600_u32 {
                 mesh.poll_all(1);
@@ -8439,16 +8440,20 @@ mod npeer_hot_join_joiner_integration {
                         }
                     }
                 }
-                for (seen, session) in
-                    dropped
-                        .iter_mut()
-                        .zip([&mut mesh.a, &mut mesh.b, &mut mesh.e])
+                let sessions = [&mut mesh.a, &mut mesh.b, &mut mesh.e];
+                for ((seen, desynced), session) in
+                    dropped.iter_mut().zip(desyncs.iter_mut()).zip(sessions)
                 {
-                    if session.events().any(|event| {
-                        matches!(event, FortressEvent::PeerDropped { handle, .. } if handle == H_C)
-                    }) && killed_at.is_some()
-                    {
-                        *seen = true;
+                    for event in session.events() {
+                        match event {
+                            FortressEvent::PeerDropped { handle, .. }
+                                if handle == H_C && killed_at.is_some() =>
+                            {
+                                *seen = true;
+                            },
+                            FortressEvent::DesyncDetected { .. } => *desynced = true,
+                            _ => {},
+                        }
                     }
                 }
                 if round % 3 == 2 {
@@ -8456,10 +8461,16 @@ mod npeer_hot_join_joiner_integration {
                 }
             }
             let killed_at = killed_at.expect("the joiner must reach Running and be killed");
-            for (name, (seen, session)) in ["A", "B", "E"]
+            let sessions = [&mesh.a, &mesh.b, &mesh.e];
+            for (name, ((seen, desynced), session)) in ["A", "B", "E"]
                 .into_iter()
-                .zip(dropped.iter().zip([&mesh.a, &mesh.b, &mesh.e]))
+                .zip(dropped.iter().zip(desyncs.iter()).zip(sessions))
             {
+                assert!(
+                    !*desynced,
+                    "survivor {name} must not desync across the drop (killed after \
+                     {kill_after_frames} frames)"
+                );
                 assert!(
                     *seen,
                     "survivor {name} must drop the dead slot (killed after {kill_after_frames} \

@@ -446,3 +446,96 @@ fn inject_snapshot_state_after_seek_succeeds() {
     assert_eq!(sync_layer.last_saved_frame(), f);
     assert!(sync_layer.check_invariants().is_ok());
 }
+
+/// A coordinated drop of a slot that died before any of its input at or above
+/// `F` spread cuts at `F - 1`, inside the slot's floor window (#964). The
+/// window is `[f0 + 1, F - 1]`; the reset's seeded `F - 1` entry equals the
+/// floor value, and the drop's transactional freeze at such a cut freezes the
+/// queue with the floor's value. A cut at or below `f0` stays unservable, and
+/// a failing handle leaves every queue untouched.
+#[test]
+fn a_cut_in_the_reactivation_floor_window_freezes_through_the_floor() {
+    let mut sync_layer = SyncLayer::<TestConfig>::new(2, 8);
+    let slot = PlayerHandle::new(0);
+    for i in 0..=4i32 {
+        let input = PlayerInput::new(Frame::new(i), TestInput { inp: 40 + i as u8 });
+        assert!(sync_layer.add_remote_input(slot, input));
+        assert!(sync_layer.add_remote_input(PlayerHandle::new(1), input));
+    }
+    sync_layer
+        .freeze_player(slot, Frame::new(4))
+        .expect("freeze the slot at f0");
+    sync_layer
+        .reactivate_player_at_frame(slot, Frame::new(10))
+        .expect("reopen the slot at F");
+    sync_layer
+        .set_reactivation_floor(slot, Frame::new(10), Frame::new(4))
+        .expect("arm the floor");
+    let frozen = sync_layer
+        .input_queues
+        .first()
+        .and_then(InputQueue::last_confirmed_input)
+        .expect("the reopen preserves the frozen value");
+    assert_eq!(frozen, TestInput { inp: 44 });
+
+    assert_eq!(
+        sync_layer.reactivation_floor_window(slot),
+        Some((Frame::new(5), Frame::new(9)))
+    );
+    assert_eq!(
+        sync_layer.reactivation_floor_window(PlayerHandle::new(1)),
+        None,
+        "a slot with no floor has no window"
+    );
+
+    assert!(
+        sync_layer.confirmed_input(slot, Frame::new(5)).is_err(),
+        "the reopen blanked the ring below F"
+    );
+    assert_eq!(
+        sync_layer
+            .confirmed_input(slot, Frame::new(9))
+            .expect("the reset seeds F - 1")
+            .input,
+        frozen,
+        "a drop cutting at F - 1 digests the seeded entry, which must equal the floor value"
+    );
+    for frame in [5, 9] {
+        assert_eq!(
+            sync_layer.reactivation_floor_input(slot, Frame::new(frame)),
+            Some(frozen),
+            "the floor serves its whole window"
+        );
+    }
+    assert_eq!(
+        sync_layer.reactivation_floor_input(slot, Frame::new(4)),
+        None,
+        "the slot's live era at or below f0 was discarded"
+    );
+
+    assert!(sync_layer
+        .freeze_players_at_cuts(&[(slot, Frame::new(4))])
+        .is_err());
+    assert!(
+        sync_layer
+            .freeze_players_at_cuts(&[(slot, Frame::new(9)), (PlayerHandle::new(1), Frame::new(7))])
+            .is_err(),
+        "player 1 holds no frame 7"
+    );
+    assert!(
+        !queue_frozen(&sync_layer, 0),
+        "a failed transactional freeze must not freeze the floor slot"
+    );
+
+    sync_layer
+        .freeze_players_at_cuts(&[(slot, Frame::new(9))])
+        .expect("a cut in the floor window freezes through the floor");
+    assert!(queue_frozen(&sync_layer, 0));
+    assert_eq!(
+        sync_layer
+            .input_queues
+            .first()
+            .and_then(InputQueue::last_confirmed_input),
+        Some(frozen)
+    );
+}

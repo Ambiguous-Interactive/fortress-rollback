@@ -1052,9 +1052,12 @@ impl<T: Config> InputQueue<T> {
         // slot's frame equals `last_added_frame`; without restoring it the
         // (just-blanked, NULL-framed) slot would make `advance_queue_head`
         // expect frame 0 and attempt a spurious gap-fill, dropping the input. We
-        // stamp it with `last_added_frame` and the preserved confirmed value
-        // (the value is never read for this empty queue — `input` predicts via
-        // `last_confirmed_input` — but keeping it consistent avoids surprises).
+        // stamp it with `last_added_frame` and the preserved confirmed value.
+        // `input` predicts via `last_confirmed_input`, not this slot, but
+        // `confirmed_input(F - 1)` does read it: a coordinated drop of a
+        // reactivated slot that cuts at `F - 1` digests it, and it must equal
+        // the reactivation floor's frozen value, which captures the same
+        // preserved value (#964).
         // When `last_added_frame.is_null()` (`first_frame == true`, the frame-0
         // path) `advance_queue_head` ignores this slot entirely, so we leave it
         // blank.

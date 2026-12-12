@@ -272,6 +272,43 @@ impl<T: Config> SyncLayer<T> {
             .map(|floor| floor.activation_frame)
     }
 
+    /// Returns the inclusive frame window `[frozen_bound + 1, F - 1]` that the
+    /// armed [`ReactivationFloor`] of `handle` serves, or `None` when no
+    /// floor is armed or the window is empty.
+    ///
+    /// Every participant that reopened the slot armed the same floor, so the
+    /// window is history every one of them can serve identically. A
+    /// coordinated drop of a slot that died before any of its input at or
+    /// above `F` spread uses it as the slot's agreed history (#964).
+    #[cfg(feature = "hot-join")]
+    pub(crate) fn reactivation_floor_window(&self, handle: PlayerHandle) -> Option<(Frame, Frame)> {
+        let floor = self
+            .reactivation_floors
+            .get(handle.as_usize())
+            .and_then(Option::as_ref)?;
+        let first = floor.frozen_bound.saturating_add(1);
+        let last = floor.activation_frame.saturating_sub(1);
+        (first.is_valid() && first <= last).then_some((first, last))
+    }
+
+    /// The input the armed [`ReactivationFloor`] of `handle` serves at
+    /// `frame`: its captured frozen value (the default input when none was
+    /// captured) for `frame` in `(frozen_bound, F)`, as
+    /// [`Self::confirmed_inputs`] serves it; `None` outside that window.
+    #[cfg(feature = "hot-join")]
+    pub(crate) fn reactivation_floor_input(
+        &self,
+        handle: PlayerHandle,
+        frame: Frame,
+    ) -> Option<T::Input> {
+        let floor = self
+            .reactivation_floors
+            .get(handle.as_usize())
+            .and_then(Option::as_ref)?;
+        (floor.frozen_bound < frame && frame < floor.activation_frame)
+            .then(|| floor.frozen_input.unwrap_or_default())
+    }
+
     /// Reactivates a frozen/reserved slot at game frame `frame` (host side).
     ///
     /// Used by the host to reactivate a slot when a peer hot-joins, so the slot
