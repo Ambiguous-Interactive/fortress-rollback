@@ -12027,6 +12027,10 @@ mod fold_endpoint_list_differential {
     }
 
     #[test]
+    // 512 cases, each building two sessions, run for well over 5 minutes
+    // under Miri and pushed the sessions lanes past their 30-minute timeout.
+    // The deterministic fold tests still run there.
+    #[cfg_attr(miri, ignore)]
     fn collected_endpoint_list_folds_like_the_per_slot_walk() {
         let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig {
             cases: 512,
