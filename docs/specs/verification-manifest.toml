@@ -18,7 +18,8 @@
 # definitions; paths, specs, harnesses, proofs, and tests fail closed. A symbol
 # resolves to the first function of that name, else to the first struct, enum,
 # union, trait, type, const, or static item of that name together with its outer
-# attributes. A path that lists symbols counts only changes inside them.
+# attributes and every `impl` block for it in the file. A path that lists
+# symbols counts only changes inside them.
 # Expired residual review_by dates fail the check so the gap is re-triaged.
 #
 # Rust test entries use the libtest/nextest ID `<module path>::<name>`. The
@@ -70,7 +71,7 @@ status = "bounded"
 owner = "maintainer"
 last_reviewed = "2026-11-26"
 paths = ["src/sessions/checksum_basis.rs", "src/sessions/p2p_session.rs", "src/network/messages.rs"]
-symbols = ["src/sessions/checksum_basis.rs::record_freeze", "src/sessions/checksum_basis.rs::token_at", "src/sessions/checksum_basis.rs::history_token_for", "src/sessions/p2p_session.rs::invalidate_checksum_mismatch_from", "src/network/messages.rs::ChecksumReport", "src/network/messages.rs::ChecksumBasis", "src/network/messages.rs::MAX_CHECKSUM_BASIS_EVENTS", "src/network/messages.rs::none", "src/network/messages.rs::is_valid", "src/network/messages.rs::slots_are_valid_for", "src/network/messages.rs::StateSnapshot"]
+symbols = ["src/sessions/checksum_basis.rs::record_freeze", "src/sessions/checksum_basis.rs::token_at", "src/sessions/checksum_basis.rs::history_token_for", "src/sessions/p2p_session.rs::invalidate_checksum_mismatch_from", "src/network/messages.rs::ChecksumReport", "src/network/messages.rs::ChecksumBasis", "src/network/messages.rs::MAX_CHECKSUM_BASIS_EVENTS", "src/network/messages.rs::StateSnapshot", "src/network/messages.rs::ConnectionStatus"]
 specs = ["specs/tla/ChecksumExchange.tla", "specs/tla/ChecksumBasis.tla"]
 kani = ["proof_checksum_basis_same_converged_history_same_token", "proof_checksum_basis_lower_boundary_replaces_term", "proof_checksum_basis_higher_or_equal_redetection_idempotent", "proof_checksum_basis_token_unchanged_below_boundary", "proof_checksum_basis_adopt_preserves_tokens_above_snapshot"]
 z3 = ["z3_proof_different_basis_is_never_compared"]

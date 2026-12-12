@@ -1961,6 +1961,45 @@ fn remote_disconnect_verdict_never_sends_goodbye() {
     );
 }
 
+/// #912: a rejoin rebuilds the endpoint, and the rebuilt handshake must keep
+/// advertising the endpoint's own queue length, not the default: a rejoin
+/// between two `InputQueueConfig::minimal()` peers would otherwise fail.
+#[test]
+#[cfg(feature = "hot-join")]
+fn rearm_keeps_the_advertised_queue_length() {
+    for queue_length in [0, 32, crate::input_queue::INPUT_QUEUE_LENGTH + 1] {
+        let mut protocol = UdpProtocol::<TestConfig>::new(
+            vec![PlayerHandle::new(0)],
+            test_addr(),
+            2,
+            1,
+            8,
+            queue_length,
+            Duration::from_secs(5),
+            Duration::from_secs(3),
+            60,
+            DesyncDetection::Off,
+            SyncConfig::default(),
+            ProtocolConfig::default(),
+            TimeSyncConfig::default(),
+        )
+        .expect("a representable configuration constructs");
+        let advertised = protocol.local_handshake;
+        protocol.force_running_for_tests();
+        protocol.disconnect();
+
+        protocol
+            .rearm_for_rejoin()
+            .expect("a disconnected endpoint can be rearmed");
+
+        assert_eq!(
+            usize::try_from(protocol.local_handshake.config.queue_length).ok(),
+            Some(queue_length)
+        );
+        assert_eq!(protocol.local_handshake, advertised);
+    }
+}
+
 #[test]
 #[cfg(feature = "hot-join")]
 fn rearm_discards_old_era_queue_before_new_sync_request() {

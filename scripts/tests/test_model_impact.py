@@ -1948,6 +1948,9 @@ TYPE_ITEMS = (
     "\npub struct Wrapper(u32);\n"
     "pub struct Unmapped {\n    pub field: u32,\n}\n"
     "\npub const LIMIT: usize = 64;\n"
+    "\nimpl Default for Mapped {\n    fn default() -> Self {\n        Self { field: 1 }\n    }\n}\n"
+    "\nimpl Mapped {\n    pub fn get(&self) -> u32 {\n        self.field\n    }\n}\n"
+    "\nimpl Default for Unmapped {\n    fn default() -> Self {\n        Self { field: 2 }\n    }\n}\n"
 )
 
 
@@ -2000,6 +2003,9 @@ def test_item_span_covers_outer_attributes_and_stops_at_the_item() -> None:
         ("    derive(Debug)", "    derive(Debug, Default)", "Mapped"),
         ("pub struct Wrapper(u32);", "pub struct Wrapper(u64);", "Wrapper"),
         ("LIMIT: usize = 64;", "LIMIT: usize = 65;", "LIMIT"),
+        # A type symbol covers its trait and inherent `impl` blocks.
+        ("Self { field: 1 }", "Self { field: 3 }", "Mapped"),
+        ("        self.field\n", "        self.field + 1\n", "Mapped"),
     ],
 )
 def test_a_changed_mapped_type_item_is_impact(
@@ -2019,6 +2025,8 @@ def test_a_changed_mapped_type_item_is_impact(
         ("    1,\n    2,\n];", "    1,\n    3,\n];"),
         # A doc comment on a mapped item is not code.
         ("/// Mapped wire type.", "/// The mapped wire type."),
+        # An `impl` block for an unmapped type whose name contains the mapped one.
+        ("Self { field: 2 }", "Self { field: 4 }"),
     ],
 )
 def test_a_change_beside_a_mapped_type_item_is_not_impact(

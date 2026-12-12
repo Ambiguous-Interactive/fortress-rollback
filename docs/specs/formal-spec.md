@@ -543,10 +543,12 @@ handshake_failed != None →
 ```
 
 `SessionConfigBlock` contains fixed-width player count, serialized input width,
-FPS, maximum prediction, and desync interval fields. Compatibility floor and
-feature bits are compared before the canonical digest. Mismatch precedence is
-protocol floor, player count, input width, FPS, maximum prediction, desync
-interval, feature bits, then digest.
+FPS, maximum prediction, desync interval, and input-queue length fields. A
+player link sends its `InputQueueConfig::queue_length`; a spectator link sends
+`0` on both ends. Compatibility floor and feature bits are compared before the
+canonical digest. Mismatch precedence is protocol floor, player count, input
+width, FPS, maximum prediction, desync interval, input-queue length, feature
+bits, then digest.
 
 ### Message Types
 

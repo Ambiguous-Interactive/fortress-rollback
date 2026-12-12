@@ -24094,13 +24094,30 @@ mod npeer_mesh {
         /// Creates + starts synchronizing a protocol endpoint toward
         /// `peer` (which owns player `peer_handle`).
         fn connect(&mut self, peer: SocketAddr, peer_handle: usize, clock: &MeshClock) {
+            self.connect_with_queue_length(
+                peer,
+                peer_handle,
+                crate::input_queue::INPUT_QUEUE_LENGTH,
+                clock,
+            );
+        }
+
+        /// [`connect`](Self::connect), advertising `queue_length` in the
+        /// handshake: a peer's spectator endpoint expects `0` (#912).
+        fn connect_with_queue_length(
+            &mut self,
+            peer: SocketAddr,
+            peer_handle: usize,
+            queue_length: usize,
+            clock: &MeshClock,
+        ) {
             let mut proto = UdpProtocol::<TestConfig>::new(
                 vec![PlayerHandle::new(peer_handle)],
                 peer,
                 3, // num_players
                 1, // local players (the joiner's own slot)
                 8, // max_prediction
-                crate::input_queue::INPUT_QUEUE_LENGTH,
+                queue_length,
                 Duration::from_secs(2),
                 Duration::from_millis(500),
                 60,
@@ -24130,7 +24147,7 @@ mod npeer_mesh {
                 num_players,
                 num_players, // the spectator's host sends inputs for all players
                 8,           // max_prediction
-                crate::input_queue::INPUT_QUEUE_LENGTH,
+                0,           // a spectator link sends no queue length (#912)
                 Duration::from_secs(2),
                 Duration::from_millis(500),
                 60,
@@ -24554,7 +24571,7 @@ mod npeer_mesh {
         // the same `UdpProtocol` handshake a real spectator session would).
         let mut spectator = spectator_on_b.then(|| {
             let mut spectator = ManualJoiner::new(&duo.bus.clone(), addr_d(), DesyncDetection::Off);
-            spectator.connect(addr_b(), 1, &duo.clock.clone());
+            spectator.connect_with_queue_length(addr_b(), 1, 0, &duo.clock.clone());
             spectator
         });
 

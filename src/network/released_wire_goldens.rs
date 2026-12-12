@@ -31,17 +31,12 @@ fn packets(source: &'static str) -> Vec<(&'static str, Vec<u8>)> {
     const OPEN: &str = ": &[u8] = &[";
     let mut packets = Vec::new();
     let mut rest = source;
-    while let Some(open) = rest.find(OPEN) {
-        let name_start = rest[..open]
-            .rfind("const ")
-            .expect("packet constant has a name")
-            + 6;
-        let name = &rest[name_start..open];
-        let body_start = open + OPEN.len();
-        let close = rest[body_start..]
-            .find("];")
-            .expect("packet constant is closed");
-        let bytes = rest[body_start..body_start + close]
+    while let Some((before, after)) = rest.split_once(OPEN) {
+        let (_, name) = before
+            .rsplit_once("const ")
+            .expect("packet constant has a name");
+        let (body, tail) = after.split_once("];").expect("packet constant is closed");
+        let bytes = body
             .split(',')
             .map(str::trim)
             .filter(|token| !token.is_empty())
@@ -53,7 +48,7 @@ fn packets(source: &'static str) -> Vec<(&'static str, Vec<u8>)> {
             })
             .collect();
         packets.push((name, bytes));
-        rest = &rest[body_start + close..];
+        rest = tail;
     }
     packets
 }

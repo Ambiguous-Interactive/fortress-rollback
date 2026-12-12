@@ -26,6 +26,8 @@ pub struct HandshakeTraceConfig {
     pub max_prediction: u16,
     /// Checksum interval, or zero when disabled.
     pub desync_interval: u32,
+    /// Player-link input-queue length, or zero on a spectator link.
+    pub queue_length: u32,
     /// Canonical digest over the complete compatibility block.
     pub config_digest: u64,
 }
@@ -40,6 +42,7 @@ impl From<HandshakeConfig> for HandshakeTraceConfig {
             fps: value.config.fps,
             max_prediction: value.config.max_prediction,
             desync_interval: value.config.desync_interval,
+            queue_length: value.config.queue_length,
             config_digest: value.config_digest,
         }
     }

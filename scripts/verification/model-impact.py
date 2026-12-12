@@ -2259,13 +2259,58 @@ def _item_range_text(text: str, name: str) -> tuple[int, int] | None:
     return None
 
 
+_IMPL_RE = (
+    r"^\s*(?:unsafe\s+)?impl\b(?:"
+    # A trait implementation for the type: `impl Default for Name`.
+    r".*\bfor\s+(?:\w+::)*{name}\b"
+    # An inherent implementation: `impl Name`, `impl<T> Name<T>`.
+    r"|(?:\s*<[^>]*>)?\s+(?:\w+::)*{name}\b(?!.*\bfor\b)"
+    r")"
+)
+
+
+def _impl_ranges_text(text: str, name: str) -> list[tuple[int, int]]:
+    """Return the 1-based spans of every `impl` block for type *name*."""
+    lines = _strip_structure(text, "rust").split("\n")
+    pattern = re.compile(_IMPL_RE.format(name=re.escape(name)))
+    return [
+        (_attribute_start(lines, start) + 1, _item_end(lines, start) + 1)
+        for start, line in enumerate(lines)
+        if pattern.search(line)
+    ]
+
+
+def _symbol_spans_text(text: str, name: str) -> tuple[tuple[int, int], ...]:
+    """Return a mapped symbol's spans.
+
+    A function maps to its own span. Otherwise the symbol is a type or
+    constant item: its definition, with outer attributes, and every `impl`
+    block for it in the file, so a changed `Default` or method counts too.
+    """
+    function = _fn_range_text(text, name)
+    if function is not None:
+        return (function,)
+    item = _item_range_text(text, name)
+    if item is None:
+        return ()
+    return (item, *_impl_ranges_text(text, name))
+
+
 def _symbol_range_text(text: str, name: str) -> tuple[int, int] | None:
-    """Return a mapped symbol's span: a function, else a type or constant item."""
-    return _fn_range_text(text, name) or _item_range_text(text, name)
+    """Return a mapped symbol's defining span: a function, or a type item."""
+    spans = _symbol_spans_text(text, name)
+    return spans[0] if spans else None
 
 
-def _symbol_range(path: Path, name: str) -> tuple[int, int] | None:
-    return _symbol_range_text(_read(path) or "", name)
+def _spans_hit(diff: FileDiff | None, spans: tuple[tuple[int, int], ...], old: bool) -> bool:
+    hit = _range_hit_old if old else _range_hit
+    return any(hit(diff, span) for span in spans)
+
+
+def _spans_signature(
+    text: str | None, spans: tuple[tuple[int, int], ...]
+) -> tuple[tuple[str, tuple[str, ...]] | None, ...]:
+    return tuple(_impact_signature(text, span) for span in spans)
 
 
 def _range_hit(diff: FileDiff | None, span: tuple[int, int] | None) -> bool:
@@ -2371,23 +2416,29 @@ def _symbol_hits(
         current_text = _read(root / path_text)
         base_text = _base_text(root, base, path_text, base_cache)
         for name in names:
-            current_span = _symbol_range(root / path_text, name)
-            base_span = _symbol_range_text(base_text or "", name)
-            # A hunk inside the span counts only when the function's code
-            # changed: comment- and whitespace-only edits are not impact.
+            current_spans = _symbol_spans_text(current_text or "", name)
+            base_spans = _symbol_spans_text(base_text or "", name)
+            # A hunk inside a span counts only when the symbol's code changed:
+            # comment- and whitespace-only edits are not impact.
             if (
-                _range_hit(diff, current_span) or _range_hit_old(diff, base_span)
-            ) and _impact_signature(current_text, current_span) != _impact_signature(
-                base_text, base_span
+                _spans_hit(diff, current_spans, old=False)
+                or _spans_hit(diff, base_spans, old=True)
+            ) and _spans_signature(current_text, current_spans) != _spans_signature(
+                base_text, base_spans
             ):
                 hit_names.append(name)
             elif _definition_outside(
-                diff, name, current_text, current_span, base_text, base_span
+                diff,
+                name,
+                current_text,
+                current_spans[0] if current_spans else None,
+                base_text,
+                base_spans[0] if base_spans else None,
             ):
                 hit_names.append(name)
         if hit_names:
             reasons.append(f"{path_text} ({', '.join(hit_names)})")
-        elif not any(_symbol_range(root / path_text, name) for name in names):
+        elif not any(_symbol_spans_text(current_text or "", name) for name in names):
             reasons.append(f"{path_text} (mapped path; symbol ranges not found)")
     return reasons
 

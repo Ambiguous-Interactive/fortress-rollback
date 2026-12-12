@@ -2,8 +2,8 @@
 # rustdoc-toolchain=nightly-2026-08-26
 # all-features-excludes=z3-verification,z3-verification-bundled (test/build-only)
 # generated-by=scripts/api/public_api_census.py
-# symbols=2943
-# textual-paths=2937
+# symbols=2951
+# textual-paths=2945
 path	kind	availability	documented	owner	usage-evidence	risk	disposition	alias-of	source
 fortress_rollback	module	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/lib.rs
 fortress_rollback::BlankPrediction	struct	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/input_queue/prediction.rs
@@ -292,6 +292,9 @@ fortress_rollback::IncompatibleSessionReason::NumPlayers::theirs	struct_field	no
 fortress_rollback::IncompatibleSessionReason::ProtocolVersion	variant	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
 fortress_rollback::IncompatibleSessionReason::ProtocolVersion::ours	struct_field	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
 fortress_rollback::IncompatibleSessionReason::ProtocolVersion::theirs	struct_field	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
+fortress_rollback::IncompatibleSessionReason::QueueLength	variant	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
+fortress_rollback::IncompatibleSessionReason::QueueLength::ours	struct_field	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
+fortress_rollback::IncompatibleSessionReason::QueueLength::theirs	struct_field	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
 fortress_rollback::IndexOutOfBounds	struct	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/error.rs
 fortress_rollback::IndexOutOfBounds::index	struct_field	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/error.rs
 fortress_rollback::IndexOutOfBounds::length	struct_field	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/error.rs
@@ -1061,6 +1064,7 @@ fortress_rollback::__internal::HandshakeTraceConfig::input_bytes_per_player	stru
 fortress_rollback::__internal::HandshakeTraceConfig::max_prediction	struct_field	all-features	no	verification	public-data-shape	hidden-semver-surface	keep-verification-compatibility	-	src/network/protocol/handshake_trace.rs
 fortress_rollback::__internal::HandshakeTraceConfig::min_compat_version	struct_field	all-features	no	verification	public-data-shape	hidden-semver-surface	keep-verification-compatibility	-	src/network/protocol/handshake_trace.rs
 fortress_rollback::__internal::HandshakeTraceConfig::num_players	struct_field	all-features	no	verification	public-data-shape	hidden-semver-surface	keep-verification-compatibility	-	src/network/protocol/handshake_trace.rs
+fortress_rollback::__internal::HandshakeTraceConfig::queue_length	struct_field	all-features	no	verification	public-data-shape	hidden-semver-surface	keep-verification-compatibility	-	src/network/protocol/handshake_trace.rs
 fortress_rollback::__internal::HandshakeTraceEvent	struct	all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/network/protocol/handshake_trace.rs
 fortress_rollback::__internal::HandshakeTraceEvent::action	struct_field	all-features	no	verification	public-data-shape	hidden-semver-surface	keep-verification-compatibility	-	src/network/protocol/handshake_trace.rs
 fortress_rollback::__internal::HandshakeTraceEvent::incompatibility	struct_field	all-features	no	verification	public-data-shape	hidden-semver-surface	keep-verification-compatibility	-	src/network/protocol/handshake_trace.rs
@@ -1789,6 +1793,7 @@ fortress_rollback::network::protocol::HandshakeTraceConfig::input_bytes_per_play
 fortress_rollback::network::protocol::HandshakeTraceConfig::max_prediction	struct_field	all-features	no	transport	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::__internal::HandshakeTraceConfig::max_prediction	src/network/protocol/handshake_trace.rs
 fortress_rollback::network::protocol::HandshakeTraceConfig::min_compat_version	struct_field	all-features	no	transport	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::__internal::HandshakeTraceConfig::min_compat_version	src/network/protocol/handshake_trace.rs
 fortress_rollback::network::protocol::HandshakeTraceConfig::num_players	struct_field	all-features	no	transport	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::__internal::HandshakeTraceConfig::num_players	src/network/protocol/handshake_trace.rs
+fortress_rollback::network::protocol::HandshakeTraceConfig::queue_length	struct_field	all-features	no	transport	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::__internal::HandshakeTraceConfig::queue_length	src/network/protocol/handshake_trace.rs
 fortress_rollback::network::protocol::HandshakeTraceEvent	alias	all-features	no	transport	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::__internal::HandshakeTraceEvent	src/network/protocol/mod.rs
 fortress_rollback::network::protocol::HandshakeTraceEvent::action	struct_field	all-features	no	transport	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::__internal::HandshakeTraceEvent::action	src/network/protocol/handshake_trace.rs
 fortress_rollback::network::protocol::HandshakeTraceEvent::incompatibility	struct_field	all-features	no	transport	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::__internal::HandshakeTraceEvent::incompatibility	src/network/protocol/handshake_trace.rs
@@ -2024,6 +2029,9 @@ fortress_rollback::prelude::IncompatibleSessionReason::NumPlayers::theirs	struct
 fortress_rollback::prelude::IncompatibleSessionReason::ProtocolVersion	variant	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::IncompatibleSessionReason::ProtocolVersion	src/lib.rs
 fortress_rollback::prelude::IncompatibleSessionReason::ProtocolVersion::ours	struct_field	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::IncompatibleSessionReason::ProtocolVersion::ours	src/lib.rs
 fortress_rollback::prelude::IncompatibleSessionReason::ProtocolVersion::theirs	struct_field	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::IncompatibleSessionReason::ProtocolVersion::theirs	src/lib.rs
+fortress_rollback::prelude::IncompatibleSessionReason::QueueLength	variant	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::IncompatibleSessionReason::QueueLength	src/lib.rs
+fortress_rollback::prelude::IncompatibleSessionReason::QueueLength::ours	struct_field	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::IncompatibleSessionReason::QueueLength::ours	src/lib.rs
+fortress_rollback::prelude::IncompatibleSessionReason::QueueLength::theirs	struct_field	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::IncompatibleSessionReason::QueueLength::theirs	src/lib.rs
 fortress_rollback::prelude::InputStatus	alias	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::InputStatus	src/prelude.rs
 fortress_rollback::prelude::InputStatus::Confirmed	variant	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::InputStatus::Confirmed	src/lib.rs
 fortress_rollback::prelude::InputStatus::Disconnected	variant	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::InputStatus::Disconnected	src/lib.rs
