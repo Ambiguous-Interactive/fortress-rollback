@@ -8361,8 +8361,9 @@ mod npeer_hot_join_joiner_integration {
     /// An N-peer joiner whose input delay is raised while it is `HotJoining`
     /// used to fail its apply after the coordinator committed, then stay
     /// `HotJoining` and keep every link alive: the whole mesh stalled at its
-    /// prediction cap, past any disconnect timeout (#953). The setter now
-    /// rejects the delay, the join completes, and the mesh keeps advancing.
+    /// prediction cap, past any disconnect timeout (#965). The setter now
+    /// rejects the delay, the join completes, and the mesh keeps advancing,
+    /// also after the running joiner raises its delay.
     #[test]
     fn npeer_hot_join_joiner_rejects_a_raised_input_delay_and_the_mesh_runs(
     ) -> Result<(), FortressError> {
@@ -8384,7 +8385,17 @@ mod npeer_hot_join_joiner_integration {
         );
 
         let serve_s = drive_joiner_to_running(&mut mesh, &mut joiner);
+        // Once the joiner runs, an increase takes the ordinary gap-fill path.
+        joiner.session.set_input_delay(H_C, 2)?;
         run_mesh_and_joiner(&mut mesh, &mut joiner, 60);
+        assert!(
+            !joiner
+                .events
+                .iter()
+                .chain(mesh.a.events().collect::<Vec<_>>().iter())
+                .any(|event| matches!(event, FortressEvent::DesyncDetected { .. })),
+            "the post-join delay increase must not desync"
+        );
         assert!(
             mesh.a.current_frame().as_i32() > serve_s.as_i32() + 20,
             "the mesh must keep advancing after the join (A at {:?}, S = {serve_s:?})",

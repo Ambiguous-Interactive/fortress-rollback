@@ -1017,9 +1017,10 @@ where
     /// matching `JoinCommitted{handle, F}` arrives. Discarded on a matching
     /// `JoinAborted` (retry from scratch; nothing user-visible was loaded),
     /// on coordinator-endpoint death (teardown; the app observes the
-    /// endpoint's `Disconnected` event), or on the bounded buffered-attempt
+    /// endpoint's `Disconnected` event), on the bounded buffered-attempt
     /// timeout (terminal teardown, same `Disconnected` surface — see
-    /// [`BufferedNPeerSnapshot::polls_buffered`]). A snapshot at a strictly
+    /// [`BufferedNPeerSnapshot::polls_buffered`]), or when the apply on the
+    /// matching commit fails (terminal teardown, #965). A snapshot at a strictly
     /// NEWER frame than the buffered one supersedes it (R3 monotonicity
     /// proves it is a newer attempt — S34 fix round 1, CRITICAL-1(b)).
     /// Always `None` in the 2-peer role.
@@ -1052,9 +1053,13 @@ where
     /// [`P2PSession::teardown_npeer_joiner_terminal`] when this joiner
     /// concludes its session is unrecoverable: the buffered-attempt timeout
     /// fired with no lifecycle close (the attempt's outcome is unknowable —
-    /// a lost-commit world has no in-session recovery at all), or the
+    /// a lost-commit world has no in-session recovery at all), the
     /// committed joiner detected a disconnect fold it structurally cannot
-    /// comply with (a converged freeze below its snapshot baseline).
+    /// comply with (a converged freeze below its snapshot baseline), or the
+    /// apply on the matching `JoinCommitted` failed after the coordinator
+    /// committed the slot (#965). In that last case the session is still
+    /// `HotJoining` and its sync layer may be partly reset to `S`;
+    /// `advance_frame` keeps returning `NotSynchronized`, so it is never read.
     ///
     /// Durable by design (the MAJOR-2 lesson: `is_synchronized()` latches
     /// true for `Running | Disconnected | Shutdown` endpoints, so a bare

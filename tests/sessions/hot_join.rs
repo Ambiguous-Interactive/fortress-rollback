@@ -504,8 +504,9 @@ fn hot_join_joiner_advance_before_snapshot_errs() -> Result<(), FortressError> {
 /// A joiner applies the snapshot with input delay 0, as the builder requires.
 /// A delay raised while it is still `HotJoining` used to be accepted, and the
 /// join then broke: the 2-peer joiner's first advance after the load failed,
-/// and an N-peer joiner failed its apply after the commit (#963, #953). The
-/// setter now rejects it until the joiner runs; delay 0 stays a no-op.
+/// and an N-peer joiner failed its apply after the commit (#963, #965). The
+/// setter now rejects it until the joiner runs; delay 0 stays a no-op, and
+/// once the joiner runs an increase is accepted again.
 #[test]
 fn hot_join_joiner_rejects_a_raised_input_delay_until_it_runs() -> Result<(), FortressError> {
     let clock = TestClock::new();
@@ -546,6 +547,11 @@ fn hot_join_joiner_rejects_a_raised_input_delay_until_it_runs() -> Result<(), Fo
         }
         joiner.poll_remote_clients();
         if joiner.current_state() == SessionState::Running {
+            if joiner_frames == 0 {
+                // Running, before the first input: an increase takes the
+                // ordinary gap-fill path again.
+                joiner.set_input_delay(PlayerHandle::new(1), 2)?;
+            }
             advance_session(&mut joiner, &mut joiner_stub, PlayerHandle::new(1), 3)?;
             joiner_frames += 1;
         }
