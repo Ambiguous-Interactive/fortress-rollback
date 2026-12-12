@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797074533576,
+  "lastUpdate": 1797077890792,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "87b1682b4bcc28eede91d86d71ff2c15f063ae81",
-          "message": "refactor(error): move tests to a child module (#593) (#845)\n\n## Description\n\nFourteenth bounded slice of #593 / #830.\n\n`src/error.rs` drops from 2,867 to 1,665 lines by moving its inline\n`tests`\nmodule to `src/error/tests.rs`. The module path (`error::tests`),\ncfg/allow\nattributes, and every FQN are unchanged. `#[test]` count remains\n106/106.\n\nNo public API or behavior change. `model-impact.py affected` reports no\nmapped\nimpact. Remaining #593 slices are tracked in #830.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (moving tests only; no behavior change)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main`)\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production code\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (all existing tests moved unchanged)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (internal module\nmove)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(none)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Characterization evidence:**\n\n- `#[test]` count: 106/106; targeted error filter 170/170.\n- `cargo tf` → 3,040 passed / 515 skipped, identical to baseline.\n- Full hot-join suite → 3,855 passed / 78 skipped, identical to\nbaseline.\n- Public API census → 2,940 symbols, unchanged.\n- `model-impact.py affected` → no mapped impact.\n\n**Validation on the final head:**\n\n- `cargo fmt --all -- --check` → clean.\n- `cargo test --doc --features hot-join,tokio,json` → 169 passed, 56\nignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` → pass.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` → all checks\npassed.\n\n## Goal\n\nReduce `src/error.rs` to production code by moving its tests to a child\nfile,\nwithout changing behavior or API, as the next bounded slice of #593.\n\n## Evidence\n\n- File-size table above and identical test count/FQNs.\n- Unchanged public API and no mapped verification impact.\n- Full suite, doctests, rustdoc, and preflight green.\n\n## Risks\n\n- Module-path or lint-scope mistakes are the main risk; same module\npath, test\n  count, full suite, public API, and preflight are the controls.\n- Moving tests does not shrink the crate payload; remaining work is in\n#830.\n- No production behavior or wire change.\n\n## Rollback\n\nRevert the single move commit. No state, wire, or public API migration\nis\ninvolved.\n\n## Related Issues\n\nRelates to #593. Follow-up modularization slices: #830.\n\n---\n\nSession: `ses_db85f0b8affeRG6sX4dDUMhVMj`",
-          "timestamp": "2026-12-06T02:53:02Z",
-          "tree_id": "822b98c0d529cf7d89d38008d1a0e90c8dbf9521",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/87b1682b4bcc28eede91d86d71ff2c15f063ae81"
-        },
-        "date": 1796526212774,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 25586,
-            "range": "± 404",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 15321,
-            "range": "± 310",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 461,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 578,
-            "range": "± 11",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5361,
-            "range": "± 527",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 7827,
             "range": "± 126",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "5479793b7c4632d23c42dc4137682546f3a70c20",
+          "message": "fix(hot-join): certify the drop of a slot that died before its input at F spread (#964) (#967)\n\n## Description\n\nCloses #964.\n\n**Defect.** In an N-peer `ContinueWithout` mesh, a reactivated\n(hot-joined) slot that died before any of its input at or above the\nactivation frame `F` reached the survivors could not be dropped. The\nreopen blanks the slot's input ring below `F`, so every participant's\ninventory receipt for it was empty, while every participant had already\nexposed confirmed frames (`S = F - 1`). The #947 rule accepts an empty\nreceipt only when nothing is exposed (frame 0). Every report was\ntherefore discarded for `MissingHistory`, the Inventory phase timed out,\nand every survivor failed closed to `Synchronizing` for good.\n\nA joiner that crashes right after `PeerJoined`, or a committed joiner\nthat never applies, wedged the whole mesh. Over the wire (5 peers, 20 s\ntimeout), survivors went to `Synchronizing` about 20 s after the joiner\nwent silent when it was killed 0, 1 or 3 frames into `Running`. Killed\n40 frames in, it dropped cleanly.\n\n**Fix.** Every participant that reopened the slot armed the same\nreactivation floor, coordinator included. The floor serves `(f0, F)`\nwith the agreed frozen value (`SyncLayer::confirmed_inputs` already uses\nit for rollbacks and spectator flushes), so that window is history every\nparticipant holds identically.\n\n1. **Receipt** (`coordinated_drop.rs`, local inventory): when a slot\nwith a non-empty floor window retains nothing in its ring, its receipt\nreports the reset-seeded `F - 1` entry as held, `(F - 1, F - 1)`. Every\nparticipant then reports through at least `F - 1`, so the cut never\nfalls below it, backfill only asks for frames at or above `F`, and a\ndonor serves exactly what it advertises. A slot with a retained ring, or\nwithout a floor, reports exactly as before.\n2. **Freeze** (`SyncLayer::freeze_players_at_cuts`): a cut inside the\nfloor window freezes the queue with the floor's value. The freeze stays\nall-or-nothing: every handle validates before any queue mutates.\n3. **Cut digest and history check:** unchanged. At a cut of exactly `F -\n1` they read the reset's seeded `F - 1` entry, which holds the same\npreserved value the floor captured. The `reset_to_frame` comment, which\nsaid the entry is never read, now records the dependency, and a unit\ntest pins the equality. Keeping the digest untouched leaves the mapped\n`coordinated_drop_cut_digest` (TLA+ `CoordinatedPeerDrop`) as it is. A\nversion that also made the digest and history reads floor-aware passed\nthe same tests and was dropped as redundant; receipts alone, without the\nfreeze, do not fix the wedge.\n\n**Out of scope: #968.** At the idle-mesh boundary `f0 == S`, the floor\nwindow is empty, and frame `F - 1` was the slot's last live frame. A cut\nthere would re-simulate a frame that neither the floor nor the seeded\nentry can present as it was first simulated, so that shape still fails\nclosed. It is filed as #968, found by the fresh-context review.\n\n**Changed oracle tests (D14).** Three tests pinned the old fail-closed\noutcome for exactly these shapes, on the premise that the drop\ncertificate \"cannot be completed\". With the floor-window receipt it can,\nand recovery still goes only through the exact certificate, never\ngossip. The tests are renamed and now assert the certified recovery:\n\n- `npeer_buffered_joiner_commit_starvation_survivors_certify_the_drop`:\nthe joiner is torn down after the commit is lost. Both survivors emit\n`PeerDropped`, stay `Running`, confirm past their held prefix, and raise\nno `DesyncDetected`. They also freeze the slot at the same cut and\nbyte-agree on every frame both saved, including frames past the cut.\n- `npeer_commit_loss_past_output_bound_survivors_certify_the_drop`:\nsame, with the joiner still buffered and alive. It never reaches\n`Running`. As the drop's target, it halts in `Synchronizing` on the\nsurvivors' certified commit (`coordinated_drop_accept_commit`), with its\nsnapshot still buffered and never applied.\n- `npeer_starved_survivor_certifies_the_drop_through_backfill`: survivor\nB missed `JoinCommitted` and every joiner input. B's floor receipt lets\nthe coordinator backfill the joiner's real suffix (the coordinator holds\ninput at or above `F` only because the join committed). Both certify the\nsame cut at or above `F`; B emits `PeerDropped`, stays `Running`, and\nits saved states match the coordinator's byte for byte on all 93 common\nframes.\n\n**Scope:** `src/sessions/p2p_session/coordinated_drop.rs` (receipt),\n`src/sync_layer/{freeze,mod}.rs` (floor window and input, floor-aware\ncut freeze), `src/input_queue/mod.rs` (comment only), tests, and\nCHANGELOG.\n\n## Type of Change\n\n- [x] Bug fix (non-breaking change that fixes an issue)\n\n## Testing\n\nRed first (3713c0df):\n\n- `npeer_joiner_dying_right_after_commit_is_dropped_by_every_survivor`\n(5 peers over the wire): kills the joiner after it has advanced 0, 3 and\n40 frames past its first `Running` poll and asserts that every survivor\nemits `PeerDropped`, stays `Running`, advances more than 100 frames past\nthe kill, and raises no `DesyncDetected`. On `main` it fails at the\n0-frame kill: A ends in `Synchronizing`.\n- `a_cut_in_the_reactivation_floor_window_freezes_through_the_floor`\n(sync-layer unit test): checks the window bounds, the floor input inside\nand outside the window, that the seeded `F - 1` entry equals the floor\nvalue, the rejection of a cut at `f0`, the all-or-nothing rejection when\nanother handle's cut is missing, and the freeze at `F - 1` with the\nfloor value.\n- The three D14 tests above fail on `main`, where the survivors end in\n`Synchronizing`.\n\nValidation:\n\n- `cargo nextest run`: 3544 passed. With\n`tokio,json,hot-join,violation-census`: 3924 passed.\n- `cargo test --doc --features tokio,json,hot-join`: 169 passed.\n- `cargo clippy --workspace --all-targets -D warnings` with\n`tokio,json`, `tokio,json,hot-join`, and\n`tokio,json,hot-join,violation-census,trace-validation`: clean.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\ntokio,json,hot-join`: clean.\n- `agent-preflight.py --full --auto-fix`: passed, including\n`model-impact-affected`.\n\n## Checklist\n\n- [x] Red test first; full tier run locally\n- [x] CHANGELOG: new Fixed entry, which names #968 as still open. Two\ntooling entries in Changed (rumdl/lychee, cargo-spellcheck) are merged\ninto one, so `[Unreleased]` stays at 24\n- [x] No new violation sites; no mapped verification symbol changed\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-12T12:05:49Z",
+          "tree_id": "14d06489cfdd0d0edb414f74b8202e1d423f04ae",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/5479793b7c4632d23c42dc4137682546f3a70c20"
+        },
+        "date": 1797077889344,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 40104,
+            "range": "± 781",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 24862,
+            "range": "± 201",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1244,
+            "range": "± 10",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2773,
+            "range": "± 169",
             "unit": "ns/iter"
           }
         ]
