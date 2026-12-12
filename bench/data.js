@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797061606443,
+  "lastUpdate": 1797063068735,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "045f1e142632aa3810ef56f53c55b3c2c0bf3204",
-          "message": "refactor(protocol): move test and proof modules to child files (#593) (#839)\n\n## Description\n\nEighth bounded slice of #593 / #830.\n\n`src/network/protocol/mod.rs` drops from 13,297 to 4,015 lines by moving\nits\nthree inline test/proof modules to same-named child files:\n\n- `tests` → `src/network/protocol/tests.rs`\n- `property_tests` → `src/network/protocol/property_tests.rs`\n- `kani_proofs` → `src/network/protocol/kani_proofs.rs`\n\nModule paths and `#[cfg]`/`#[allow]` attributes are unchanged. Counts\nremain\n`#[test]` 237, `proptest!` 12, and `#[kani::proof]` 14. Twelve test-only\nallocations gained `// alloc-bound:` justifications because the\nstandalone child\nfiles are scanned as production source; no test logic changed.\n\nNo public API or behavior change. `model-impact.py affected` reports no\nmapped\nimpact. Remaining #593 slices are tracked in #830.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (moving tests/proofs only; no behavior change)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main`\n  → `No mapped verification impact (base origin/main).`)\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production code\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (all existing tests/proofs moved unchanged)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (internal module\nmove)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(none)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Characterization evidence:**\n\n- `#[test]` 237/237; `proptest!` 12/12; `#[kani::proof]` 14/14.\n- Module paths/FQNs unchanged; same cfg/allow attributes.\n- Targeted `network::protocol` filter with hot-join → 307/307 pass.\n- `cargo tf` → 3,040 passed / 515 skipped, identical to baseline.\n- Full hot-join suite → 3,855 passed / 78 skipped, identical to\nbaseline.\n- Public API census → 2,940 symbols, unchanged.\n- `model-impact.py affected` → no mapped impact.\n\n**Validation on the final head:**\n\n- `cargo fmt --all -- --check` → clean.\n- `cargo test --doc --features hot-join,tokio,json` → 169 passed, 56\nignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` → pass.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` → all checks\npassed.\n\n## Goal\n\nReduce `src/network/protocol/mod.rs` to production code by moving its\ntest/proof modules to child files, without changing behavior or API, as\nthe next\nbounded slice of #593.\n\n## Evidence\n\n- File-size table above and identical test/proof counts.\n- Unchanged public API and no mapped verification impact.\n- Full suite, doctests, rustdoc, and preflight green.\n\n## Risks\n\n- Module-path or attribute mistakes are the main risk; identical module\nnames,\ncfg/allow attributes, counts, full suite, and public API are the\ncontrols.\n- Moving tests does not shrink the crate payload; remaining work is in\n#830.\n- No production behavior or wire change.\n\n## Rollback\n\nRevert the single move commit. No state, wire, or public API migration\nis\ninvolved.\n\n## Related Issues\n\nRelates to #593. Follow-up modularization slices: #830.\n\n---\n\nSession: `ses_db85f0b8affeRG6sX4dDUMhVMj`",
-          "timestamp": "2026-12-06T00:49:44Z",
-          "tree_id": "f5475bf4280960d9c5b6fc5299248a15c513b5e9",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/045f1e142632aa3810ef56f53c55b3c2c0bf3204"
-        },
-        "date": 1796518932020,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 24365,
-            "range": "± 256",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 15005,
-            "range": "± 225",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 451,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 562,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5151,
-            "range": "± 318",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5231,
             "range": "± 139",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "fdf5d4fe6b8988c1a99d3c2b94bf67cdb3d01624",
+          "message": "fix(ci): restore main's mutation and TLA+ lanes after #954 (#956)\n\n## Description\n\nTwo `main` lanes went red on the #954 merge (`df2f45c8`). Neither was\nvisible on the PR.\n\n**1. Mutation Testing: \"diff scope has 1 missed mutants\".**\n\n```text\nsrc/network/protocol/handshake_trace.rs:37:9: replace <impl From<HandshakeConfig> for HandshakeTraceConfig>::from -> Self with Default::default()\n```\n\n- #954 added `queue_length` to that projection, so the diff-scoped run\nselected it.\n- The module compiles only under the opt-in `trace-validation` feature,\nwhich the mutation build (`tokio,json,hot-join,violation-census`) does\nnot enable. Any mutant there is therefore a guaranteed false \"missed\".\n`HandshakeTraceConfig` doesn't even implement `Default`, so the mutant\ncould never have compiled.\n- The fix excludes the file in `.cargo/mutants.toml`, following the\nexisting `src/proof_vec.rs` (`cfg(kani)`) precedent. With the config,\n`cargo mutants --list --file src/network/protocol/handshake_trace.rs`\nlists 0 mutants; with `--no-config`, it lists 10.\n\nExcluding the file means its tests have to be the oracle, and they had\ntwo gaps, both fixed here:\n\n- `handshake_trace_config_copies_every_field` (new) pins every projected\nfield to a distinct source value. The recorder tests compare against\n`.into()` of the same config, so they could not see a dropped or swapped\nfield. Mutation-checked: with `queue_length: 0` in the projection, only\nthis test fails.\n- No CI lane ran the 11 `handshake_trace` unit tests with\n`trace-validation` on; the hot-join job ran only\n`coordinated_drop_trace`. A sibling step, \"Run handshake trace recorder\ntests\", now runs them with the same exact-count guard (`expected=11`).\n`test_hot_join_runs_handshake_trace_recorder_tests` pins the step's\nshape.\n\n**2. Verification / TLA+ Model Checking: \"TLA+ tools digest mismatch for\nv1.8.0\".**\n\nThis is the documented rolling rebuild (#665, #729, #775): upstream\nrepublished `tla2tools.jar` for the v1.8.0 tag on 2026-12-11. It is\nunrelated to #954, which only happened to be the first merge after it.\nThe new pin was checked three ways:\n\n- `check-tla-tools-digest.py` against the live release metadata reports\n\"sha256 f2f243b0… matches tlaplus/tlaplus release asset tla2tools.jar\".\n- An independent `sha256sum` of the downloaded jar matches: 4,515,705\nbytes, manifest `Implementation-Version: 2.0 2026-12-11`, asset\n`updated_at` 2026-12-11T04:50:47Z.\n- `./scripts/verification/verify-tla.sh` with the new jar: 31 passed, 0\nfailed, including both runtime trace contracts.\n\nThe remaining `main` push failures on `df2f45c8` (No Panics, WASM,\nARM64) were the `unused_self` lint that #955 fixed. Semver Check is the\nexpected advisory red until the 0.15.0 bump (see #954).\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none`: no mapped production path or symbol changed (test, CI, and\ntool-pin only; `.tla-tools-digest` is checked by its own gate above)\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness: no proof changed; the new unit test is mutation-checked as\ndescribed above\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (test and CI changes\nonly)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (also clippy `--lib --tests`\nwith `trace-validation` and the full hot-join feature set)\n- [ ] I have run `cargo nextest run` and all tests pass: ran the 11\n`handshake_trace` tests with `trace-validation` (11 passed); the full\nsuite runs in the PR lanes, and no production code changed\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (not needed)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(not user-facing)\n- [ ] I have updated relevant examples in the `examples/` directory (not\nneeded)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n- `cargo nextest run -p fortress-rollback --lib --features\nhot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census\nhandshake_trace`: 11 passed (10 passed and 1 failed with the projection\nmutated)\n- `python3 -m pytest scripts/tests`: 3363 passed, 2 skipped\n- `./scripts/verification/verify-tla.sh`: 31 passed, 0 failed\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: all checks\npassed. The run unset a stale local `GITHUB_PERSONAL_ACCESS_TOKEN` that\nreturned 401; unauthenticated, the digest check passes.\n\n**Tests added/modified:**\n\n- `src/network/protocol/tests.rs`:\n`handshake_trace_config_copies_every_field`\n- `scripts/tests/test_ci_rust_workflow.py`:\n`test_hot_join_runs_handshake_trace_recorder_tests`\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-12T08:00:29Z",
+          "tree_id": "672509823a2da64112c66fece6c04ce76c49ae71",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/fdf5d4fe6b8988c1a99d3c2b94bf67cdb3d01624"
+        },
+        "date": 1797063067386,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 24271,
+            "range": "± 258",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 13466,
+            "range": "± 72",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 449,
+            "range": "± 34",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 559,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5077,
+            "range": "± 155",
             "unit": "ns/iter"
           }
         ]
