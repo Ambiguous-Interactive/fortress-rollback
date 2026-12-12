@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797083940919,
+  "lastUpdate": 1797119808682,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "6b6293c786484683ae55d75215c946b110a4e958",
-          "message": "refactor(sync-layer): extract input ingestion and confirmation (#593) (#848)\n\n## Description\n\nSeventeenth bounded slice of #593 / #830 — a real production-block\nextraction,\nnot a test move.\n\nThe contiguous input ingestion/synchronization/confirmation block in\n`src/sync_layer/mod.rs` (`add_local_input` through\n`set_last_confirmed_frame`, 292 lines) now lives in\n`src/sync_layer/inputs.rs`. The moved text is identical to the original\napart\nfrom a trailing blank line; no visibility changes were needed because\nthe\nmethods were already `pub(crate)`/`pub`.\n\n`src/sync_layer/mod.rs` drops from 1,718 to 1,432 lines.\n\nNo public API or behavior change. `sync_layer` is not a mapped\nverification\npath, so `model-impact.py affected` reports no mapped impact. Remaining\n#593\nslices are tracked in #830.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main`)\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production logic\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (existing sync_layer suite is the characterization oracle)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (module docs added)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(none)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Characterization evidence:**\n\n- Source block: 292 lines; moved block identical except the trailing\nblank line.\n- Targeted `sync_layer::` filter with hot-join → 132/132 pass.\n- `cargo tf` → 3,040 passed / 515 skipped, identical to baseline.\n- Full hot-join suite → 3,855 passed / 78 skipped, identical to\nbaseline.\n- Public API census → 2,940 symbols, unchanged.\n- `model-impact.py affected` → no mapped impact.\n\n**Validation on the final head:**\n\n- `cargo fmt --all -- --check` → clean.\n- `cargo test --doc --features hot-join,tokio,json` → 169 passed, 56\nignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` → pass.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` → all checks\npassed.\n\n## Goal\n\nReduce `src/sync_layer/mod.rs` by extracting the input\ningestion/confirmation\nresponsibility into a child module without changing behavior or API, as\nthe next\nbounded production-library slice of #593.\n\n## Evidence\n\n- File-size and text-equivalence evidence above.\n- Unchanged public API and no mapped verification impact.\n- Full suite, doctests, rustdoc, and preflight green.\n\n## Risks\n\n- Visibility/import mistakes are the main risk; the targeted suite, full\nsuite,\n  public API census, and preflight are the controls.\n- No production behavior or wire change.\n\n## Rollback\n\nRevert the single move commit. No state, wire, or public API migration\nis\ninvolved.\n\n## Related Issues\n\nRelates to #593. Follow-up modularization slices: #830.\n\n---\n\nSession: `ses_db85f0b8affeRG6sX4dDUMhVMj`",
-          "timestamp": "2026-12-06T03:54:26Z",
-          "tree_id": "a49d69cf625ef6518d68a63574181627ff204d36",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/6b6293c786484683ae55d75215c946b110a4e958"
-        },
-        "date": 1796529972750,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39810,
-            "range": "± 152",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 25285,
-            "range": "± 212",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 16",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1243,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2772,
-            "range": "± 162",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3141,
             "range": "± 181",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "07ca04807586b728548d78d7a55cc881d3e601d0",
+          "message": "test(hot-join): catch the mutants the recent hot-join merges left on main (#973)\n\n## Summary\n\nAfter #962, #967, #970 and #971 merged, CI's diff-scoped mutation\ntesting on `main` (`CI - Mutation Testing`, runs only on push) reported\nmutants that no test caught. #967's two were in code #971 has since\nreplaced. This PR catches the three still live, plus one more found in\nreview, and removes one equivalent mutant.\n\n| Mutant | From | Now caught by |\n| --- | --- | --- |\n| `src/sync_layer/mod.rs:305` `<` → `<=` in\n`ReactivationFloor::presentation` | #971 | Both floor unit tests assert\n`reactivation_floor_input(slot, F) == None`: `F` belongs to the reopened\nring, not the floor. |\n| `hot_join.rs` `delete !` in `clear: !oldest_pending.is_null()`\n(`plan_joiner_backfill`) | #970 | New\n`joiner_backfill_replaces_organic_output_that_starts_after_f`, which\ncovers the gap case: the joiner endpoint already holds organic output\nstarting after `F`. The queue must restart at `F` and hold exactly the\nwindow. |\n| `hot_join.rs` `>` → `>=` in `needed > capacity` (found by review) |\n#970 | The same test sets the session's `pending_output_limit` to the\nwindow size. That pins the exact-fit boundary and the whole-limit\ncapacity used when clearing. |\n| `hot_join.rs` `fail_closed_on_abandoned_joiners` → `()` | #962, #970 |\n`SplitScenario` records whether the host itself reported the fail-close,\nand how many serves it opened.\n`two_peer_serve_abort_after_apply_fails_closed` asserts one serve and\nthe host's fail-close. Before, it asserted only that something tore\ndown, and with the function gone a much later, unrelated teardown\nsatisfied it (127 diverged frames instead of 25).\n`two_peer_lost_snapshot_acks_still_complete_the_join` asserts a\ncommitted join is never failed closed. |\n\n**Production change, no behavior change:** `plan_joiner_backfill`'s\nceiling is now an `Option<Frame>` minimum. `Frame::NULL` sorts below\nevery frame, so a local queue with nothing recorded still makes the\nwindow \"covered\". This removes a match arm whose guard mutation\n(`!frame.is_null()` → `true`) was equivalent.\n\nNo CHANGELOG entry: nothing a user can observe changes.\n\n## Verification\n\n- `cargo mutants --file src/sync_layer/mod.rs --file\nsrc/sessions/p2p_session/hot_join.rs`, run over every mutant in\n`presentation`, `plan_joiner_backfill`, `apply_joiner_backfill` and\n`fail_closed_on_abandoned_joiners`: 31 mutants, 22 caught, 9 unviable\n(whole-body replacements that don't compile), 0 missed.\n- `cargo nextest run`:\n  - with `tokio,json,hot-join,violation-census`: 3932 passed;\n  - with default features: 3544 passed.\n- Clippy with `-D warnings` on three feature sets.\n- Rustdoc with `-D warnings`; doc tests: 169 passed.\n- The violation-site baseline is unchanged (312).\n- `agent-preflight.py --full`.\n\n## Review\n\nThe fresh-context review found no Critical or Major issues. Its Minor\nfindings are applied: the exact-fit mutant, the equivalent guard mutant,\nand a serve-count check so that only the abandoned-joiner path can\nsatisfy the fail-close assertion. Its low-confidence suggestion of a\nbehavior-level `freeze_players_at_cuts` check at `F` is not included;\nthe floor-level assertion already catches the mutant.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-12T23:44:04Z",
+          "tree_id": "6953c967d4648dee7f1d0396f203909b3c09b56c",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/07ca04807586b728548d78d7a55cc881d3e601d0"
+        },
+        "date": 1797119807216,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39673,
+            "range": "± 2179",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 20879,
+            "range": "± 124",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 616,
+            "range": "± 91",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 843,
+            "range": "± 10",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 6240,
+            "range": "± 140",
             "unit": "ns/iter"
           }
         ]
