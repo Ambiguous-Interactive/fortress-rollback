@@ -1291,7 +1291,7 @@ impl<T: Config> P2PSession<T> {
     }
 
     pub(super) fn coordinated_drop_inventory(
-        &self,
+        &mut self,
         operation: DropOperationId,
         participant: u16,
         targets: &[DropTarget],
@@ -1301,9 +1301,16 @@ impl<T: Config> P2PSession<T> {
         receipts
             .try_reserve_exact(targets.len())
             .map_err(|_error| allocation_failed("p2p.coordinated_drop.receipts", targets.len()))?;
+        // `exposed_confirmed` clamps "nothing confirmed" to frame 0, so read
+        // the unclamped high-water to tell it from a confirmed frame 0.
+        let nothing_confirmed = std::cmp::max(
+            self.confirmed_frame(),
+            Frame::new(self.exposed_confirmed_high_water.load(Ordering::Relaxed)),
+        )
+        .is_null();
         for target in targets {
             let handle = PlayerHandle::new(usize::from(target.handle));
-            let range = self
+            let mut range = self
                 .sync_layer
                 .retained_input_range(handle)
                 .map_err(|_error| FortressError::InternalErrorStructured {
@@ -1311,13 +1318,37 @@ impl<T: Config> P2PSession<T> {
                         "coordinated drop could not inspect retained target history",
                     ),
                 })?;
-            // No retained target history reports an empty receipt
-            // (`Frame::NULL` on both ends). Report validation accepts it only
-            // while nothing is exposed, and `coordinated_drop_required_start`
-            // then backfills the target's real history from frame 0. Only when
-            // no participant holds any target history and the cut is frame 0
-            // does `coordinated_drop_install_pristine_stand_ins` write the
-            // default as frame 0 (#947).
+            // With nothing confirmed, no retained target history reports an
+            // empty receipt (`Frame::NULL` on both ends): the backfill installs
+            // the target's real history from frame 0, and only an attempt in
+            // which nobody holds the target writes a default frame 0 after the
+            // cut (`coordinated_drop_install_pristine_stand_ins`, #947).
+            //
+            // A frame 0 confirmed without target history keeps the checked
+            // stand-in: write the default now, and under a cut above 0
+            // `coordinated_drop_required_start` re-sends frame 0 so the
+            // backfill overlap check fails the attempt closed if the two
+            // differ (#945).
+            if range.is_none() && exposed_confirmed == Frame::new(0) && !nothing_confirmed {
+                self.sync_layer
+                    .install_missing_backfill(
+                        handle,
+                        &[PlayerInput::new(Frame::new(0), T::Input::default())],
+                    )
+                    .map_err(|_error| FortressError::InternalErrorStructured {
+                        kind: InternalErrorKind::Custom(
+                            "coordinated drop could not materialize confirmed frame zero",
+                        ),
+                    })?;
+                range = self
+                    .sync_layer
+                    .retained_input_range(handle)
+                    .map_err(|_error| FortressError::InternalErrorStructured {
+                        kind: InternalErrorKind::Custom(
+                            "coordinated drop could not re-read confirmed frame zero",
+                        ),
+                    })?;
+            }
             let (available_from, contiguous_through) = range
                 .map_or((Frame::NULL, Frame::NULL), |retained| {
                     (retained.first, retained.last)

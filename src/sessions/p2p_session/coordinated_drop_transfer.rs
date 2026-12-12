@@ -61,13 +61,24 @@ impl<T: Config> P2PSession<T> {
         targets: &[DropTarget],
         cut: Frame,
     ) -> Result<u64, DropAbortReason> {
+        Self::coordinated_drop_digest_inputs(targets, |target| {
+            self.sync_layer
+                .confirmed_input(PlayerHandle::new(usize::from(target.handle)), cut)
+                .map(|input| input.input)
+                .map_err(|_error| DropAbortReason::MissingHistory)
+        })
+    }
+
+    /// Hashes one input per target in target order: the canonical cut digest
+    /// over whatever inputs `input_for` supplies.
+    fn coordinated_drop_digest_inputs(
+        targets: &[DropTarget],
+        mut input_for: impl FnMut(&DropTarget) -> Result<T::Input, DropAbortReason>,
+    ) -> Result<u64, DropAbortReason> {
         let mut hasher = crate::hash::DeterministicHasher::new();
         for target in targets {
-            let input = self
-                .sync_layer
-                .confirmed_input(PlayerHandle::new(usize::from(target.handle)), cut)
-                .map_err(|_error| DropAbortReason::MissingHistory)?;
-            let bytes = crate::network::codec::encode(&input.input)
+            let input = input_for(target)?;
+            let bytes = crate::network::codec::encode(&input)
                 .map_err(|_error| DropAbortReason::ResourceLimit)?;
             hasher.write(&target.handle.to_le_bytes());
             hasher.write(&bytes);
@@ -210,6 +221,13 @@ impl<T: Config> P2PSession<T> {
     /// same default, so the Ready digest still covers one shared frame 0.
     /// `coordinated_drop_required_start` skips these targets. A target held
     /// by any participant is backfilled from its real frame 0 instead (#947).
+    ///
+    /// The stand-in cannot be undone, so it is written only from a view that
+    /// cannot miss a holder's report: the effective coordinator's, which
+    /// certified the cut; a view holding every participant's report; or one
+    /// whose stand-in digest equals the authority's locked digest, which at a
+    /// cut of 0 covers exactly the targets' frame 0. Otherwise the node keeps
+    /// waiting for a report or chunk from a holder.
     pub(super) fn coordinated_drop_install_pristine_stand_ins(
         &mut self,
         targets: &[DropTarget],
@@ -217,6 +235,27 @@ impl<T: Config> P2PSession<T> {
         let Some(active) = self.coordinated_drop.active.as_ref() else {
             return Ok(());
         };
+        let decided = active.effective_coordinator() == Some(active.local_participant)
+            || active
+                .participants
+                .iter()
+                .all(|participant| active.reports.contains_key(participant))
+            || active.ready.digest().is_some_and(|locked| {
+                Self::coordinated_drop_digest_inputs(targets, |target| {
+                    let handle = PlayerHandle::new(usize::from(target.handle));
+                    match self.sync_layer.confirmed_input(handle, Frame::new(0)) {
+                        Ok(input) => Ok(input.input),
+                        Err(_error) if Self::coordinated_drop_target_unheld(active, target) => {
+                            Ok(T::Input::default())
+                        },
+                        Err(_error) => Err(DropAbortReason::MissingHistory),
+                    }
+                })
+                .is_ok_and(|digest| digest == locked)
+            });
+        if !decided {
+            return Ok(());
+        }
         for target in targets {
             if !Self::coordinated_drop_target_unheld(active, target) {
                 continue;
