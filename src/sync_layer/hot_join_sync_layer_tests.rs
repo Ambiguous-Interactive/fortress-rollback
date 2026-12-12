@@ -513,6 +513,15 @@ fn a_cut_in_the_reactivation_floor_window_freezes_through_the_floor() {
         "the slot's live era at or below f0 was discarded"
     );
 
+    assert!(
+        sync_layer
+            .input_queues
+            .first()
+            .expect("slot queue")
+            .validate_freeze_at_cut(Frame::new(9))
+            .is_err(),
+        "the ring retains nothing below F, so a freeze at F - 1 must go through the floor"
+    );
     assert!(sync_layer
         .freeze_players_at_cuts(&[(slot, Frame::new(4))])
         .is_err());

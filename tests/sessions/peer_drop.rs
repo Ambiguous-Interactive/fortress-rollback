@@ -8413,7 +8413,7 @@ mod npeer_hot_join_joiner_integration {
     #[test]
     fn npeer_joiner_dying_right_after_commit_is_dropped_by_every_survivor(
     ) -> Result<(), FortressError> {
-        for kill_after_frames in [0_u32, 3, 40] {
+        for kill_after_frames in [0_i32, 3, 40] {
             let mut mesh = build_mesh5()?;
             for i in 0..8_u32 {
                 mesh.poll_all(3);
@@ -8421,7 +8421,9 @@ mod npeer_hot_join_joiner_integration {
             }
             drop_c_cleanly(&mut mesh);
             let mut joiner = Some(Joiner::build(&mesh)?);
-            let mut joiner_frames = 0_u32;
+            // The joiner's frame on its first `Running` poll; the kill waits
+            // for the frames it actually advanced, not for polls.
+            let mut running_from: Option<Frame> = None;
             let mut killed_at: Option<Frame> = None;
             let mut dropped = [false; 3];
             let mut desyncs = [false; 3];
@@ -8431,11 +8433,12 @@ mod npeer_hot_join_joiner_integration {
                 if let Some(live) = joiner.as_mut() {
                     live.poll();
                     if live.session.current_state() == SessionState::Running {
-                        if joiner_frames >= kill_after_frames {
+                        let from = *running_from.get_or_insert(live.session.current_frame());
+                        let advanced = live.session.current_frame().as_i32() - from.as_i32();
+                        if advanced >= kill_after_frames {
                             joiner = None;
                             killed_at = Some(mesh.a.current_frame());
                         } else {
-                            joiner_frames += 1;
                             live.advance_recording(95 + round % 8);
                         }
                     }

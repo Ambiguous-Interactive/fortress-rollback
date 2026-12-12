@@ -35987,10 +35987,17 @@ mod npeer_mesh {
             (a_events_before_drop, b_events_before_drop),
             (a_held, b_held),
         );
-        assert_ne!(
+        // The live joiner is the drop's target: the certified commit omits
+        // it, so it halts (`coordinated_drop_accept_commit`) with its
+        // snapshot still buffered, never applied.
+        assert_eq!(
             c2.session.current_state(),
-            SessionState::Running,
-            "the buffered joiner never applies on the dropped slot",
+            SessionState::Synchronizing,
+            "the dropped joiner halts on the survivors' certified commit",
+        );
+        assert!(
+            c2.buffered_frames().is_some(),
+            "the uncommitted snapshot stays buffered, never applied"
         );
     }
 
