@@ -667,6 +667,42 @@ fn config_digest_uses_exact_canonical_bytes() {
     assert_ne!(config_digest(config, 1), config_digest(shorter, 1));
 }
 
+/// Pins each field of the trace projection to a distinct source value. The
+/// recorder tests compare against `.into()` of the same config, so they cannot
+/// see a projection that drops or swaps a field.
+#[cfg(feature = "trace-validation")]
+#[test]
+fn handshake_trace_config_copies_every_field() {
+    let handshake = HandshakeConfig {
+        min_compat_version: 3,
+        features: 0x0000_0105,
+        config: SessionConfigBlock {
+            num_players: 7,
+            input_bytes_per_player: 11,
+            fps: 13,
+            max_prediction: 17,
+            desync_interval: 19,
+            queue_length: 23,
+        },
+        config_digest: 0x0102_0304_0506_0708,
+    };
+
+    assert_eq!(
+        HandshakeTraceConfig::from(handshake),
+        HandshakeTraceConfig {
+            min_compat_version: 3,
+            features: 0x0000_0105,
+            num_players: 7,
+            input_bytes_per_player: 11,
+            fps: 13,
+            max_prediction: 17,
+            desync_interval: 19,
+            queue_length: 23,
+            config_digest: 0x0102_0304_0506_0708,
+        }
+    );
+}
+
 fn handshake_test_config() -> SessionConfigBlock {
     SessionConfigBlock {
         num_players: 2,

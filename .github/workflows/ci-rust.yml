@@ -247,6 +247,20 @@ jobs:
           fi
           cargo nextest run --profile ci --no-tests=fail -p fortress-rollback --lib --features hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census coordinated_drop_trace
 
+      - name: Run handshake trace recorder tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected=11
+          export CARGO_TERM_COLOR=never
+          cargo nextest list --profile ci -p fortress-rollback --lib --features hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census handshake_trace > target/handshake-trace-tests.txt
+          actual=$(grep -Ec '^(    |fortress-rollback )' target/handshake-trace-tests.txt || true)
+          if [ "$actual" -ne "$expected" ]; then
+            echo "error: expected $expected handshake_trace tests, found $actual" >&2
+            exit 1
+          fi
+          cargo nextest run --profile ci --no-tests=fail -p fortress-rollback --lib --features hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census handshake_trace
+
   # Miri undefined behavior check (cross-platform, optimized)
   #
   # OPTIMIZATION STRATEGY (January 2026):

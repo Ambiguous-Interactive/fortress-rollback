@@ -574,6 +574,49 @@ def test_hot_join_runs_trace_validation_recorder_tests() -> None:
     assert commands.index(listed) < commands.index(command)
 
 
+def test_hot_join_runs_handshake_trace_recorder_tests() -> None:
+    """The handshake trace module compiles only under trace-validation, and
+    mutation testing excludes it, so these unit tests are its only oracle."""
+    workflow = _load_ci_rust_workflow()
+    steps = workflow["jobs"]["hot-join"]["steps"]
+    trace_step = next(
+        step for step in steps if step.get("name") == "Run handshake trace recorder tests"
+    )
+    commands = _shell_commands(trace_step)
+    listed_commands = [
+        command for command in commands if command[:3] == ["cargo", "nextest", "list"]
+    ]
+    run_commands = [
+        command for command in commands if command[:3] == ["cargo", "nextest", "run"]
+    ]
+
+    # Nine protocol tests plus two builder capacity tests match the filter.
+    assert len(listed_commands) == 1
+    listed = listed_commands[0]
+    assert _option_values(listed, "--profile") == ["ci"]
+    assert (
+        _option_values(listed, "-p") + _option_values(listed, "--package")
+        == ["fortress-rollback"]
+    )
+    assert listed.count("--lib") == 1
+    assert _feature_set(listed) == HOT_JOIN_FEATURES
+    assert "handshake_trace" in listed
+
+    assert len(run_commands) == 1
+    command = run_commands[0]
+    assert _option_values(command, "--no-tests") == ["fail"]
+    assert command.count("--lib") == 1
+    assert _feature_set(command) == HOT_JOIN_FEATURES
+    assert command[-1] == "handshake_trace"
+
+    assert "expected=11" in trace_step["run"]
+    assert "CARGO_TERM_COLOR=never" in trace_step["run"]
+    assert "grep -Ec '^(    |fortress-rollback )'" in trace_step["run"]
+    assert "--no-run" not in trace_step["run"]
+    assert "--no-tests=pass" not in trace_step["run"]
+    assert commands.index(listed) < commands.index(command)
+
+
 def test_wasm_job_rejects_browser_dependencies_only_on_emscripten() -> None:
     """The JS bridge ban must not reject legitimate browser dependencies."""
     workflow = _load_ci_rust_workflow()
