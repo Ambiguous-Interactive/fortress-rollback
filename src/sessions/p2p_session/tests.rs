@@ -33933,21 +33933,11 @@ mod npeer_mesh {
         );
     }
 
-    /// S34 fix round 1, CRITICAL-2: the idle-lobby boundary `f0 == S`.
-    /// A peer drops, the mesh stops advancing (receipts settled, so both
-    /// survivors freeze the slot at the same frame `f0`), and the rejoin
-    /// serve opens before any further advance — pinning the snapshot
-    /// frame `S == f0`. At that boundary every survivor's history of `S`
-    /// presents the slot's REAL frame-`S` input with a non-`Disconnected`
-    /// status (`synchronized_inputs`' frozen branch requires
-    /// `last_frame < S`), so the joiner's bridge must present it the same
-    /// way. The shadows fold the per-slot DISCONNECTED bit into the state
-    /// (see [`next_state_disconnect_folding`]): a joiner that hardcodes
-    /// its own slot `Disconnected` at the bridge desyncs byte-visibly at
-    /// `F` and every probe after.
-    #[test]
-    fn npeer_real_joiner_bridge_agrees_at_freeze_frame_equal_snapshot_frame_boundary() {
-        let mut duo = mesh_with_dropped_slot_idle(600, 6);
+    /// Stages the idle-lobby boundary `f0 == S` on `duo` (built by
+    /// [`mesh_with_dropped_slot_idle`]) and drives a real joiner through the
+    /// commit. Returns the joiner, now `Running`, with the serve's snapshot
+    /// frame `S` and activation frame `F`.
+    fn stage_idle_boundary_join(duo: &mut Duo) -> (RealJoiner, Frame, Frame) {
         let f0 = duo
             .a
             .local_connect_status
@@ -33977,7 +33967,7 @@ mod npeer_mesh {
         let mut serve = None;
         let mut committed = false;
         for i in 0..600_u32 {
-            poll_round_real(&mut duo, &mut c2);
+            poll_round_real(duo, &mut c2);
             if serve.is_none() {
                 if let Some(open) = duo.a.hot_join.npeer.as_ref() {
                     serve = Some((open.snapshot_frame, open.activation_frame));
@@ -34023,6 +34013,114 @@ mod npeer_mesh {
             "staging: the serve pinned the boundary case S == f0 \
                  (S {serve_s}, f0 {f0}) — without it this test is vacuous"
         );
+        (c2, serve_s, serve_f)
+    }
+
+    /// #968: the joiner of an idle-boundary serve (`S == f0`, so the floor
+    /// window `(f0, F)` is empty) dies right after the commit, before its
+    /// input at `F` spreads. The survivors must certify the slot's drop at
+    /// `F - 1 == f0` and re-simulate that frame exactly as they first
+    /// simulated it: the slot's real input with a live status, which the
+    /// disconnect-folding shadows would expose at state@`F`. Before the fix
+    /// every inventory was discarded for `MissingHistory` and both
+    /// survivors failed closed to `Synchronizing`.
+    #[test]
+    fn npeer_idle_boundary_joiner_death_survivors_certify_the_drop() {
+        let mut duo = mesh_with_dropped_slot_idle(600, 6);
+        let (c2, _serve_s, serve_f) = stage_idle_boundary_join(&mut duo);
+        // The joiner dies before its first advance: nothing at or above `F`
+        // ever leaves it.
+        drop(c2);
+        let a_held = duo.a.confirmed_frame();
+        let b_held = duo.b.confirmed_frame();
+        let a_events_before_drop = duo.a_events.len();
+        let b_events_before_drop = duo.b_events.len();
+        let at_f = serve_f.as_i32();
+        let mut first_simulation = None;
+        for i in 0..900_u32 {
+            duo.poll_round(None);
+            if i % 3 == 2 {
+                #[allow(clippy::cast_possible_truncation)]
+                // test: bounded loop counter.
+                {
+                    // A survivor that failed closed stops advancing; the
+                    // certification assertions below report it.
+                    if duo.a.current_state() == SessionState::Running {
+                        try_advance_capped(
+                            &mut duo.a,
+                            0,
+                            60 + (i % 8) as u8,
+                            &mut duo.a_shadow,
+                            apply_requests_disconnect_folding,
+                        );
+                    }
+                    if duo.b.current_state() == SessionState::Running {
+                        try_advance_capped(
+                            &mut duo.b,
+                            1,
+                            61 + (i % 8) as u8,
+                            &mut duo.b_shadow,
+                            apply_requests_disconnect_folding,
+                        );
+                    }
+                }
+            }
+            if first_simulation.is_none() {
+                if let (Some(a), Some(b)) = (
+                    duo.a_shadow.states.get(&at_f),
+                    duo.b_shadow.states.get(&at_f),
+                ) {
+                    assert!(
+                        duo.a_events[a_events_before_drop..]
+                            .iter()
+                            .chain(&duo.b_events[b_events_before_drop..])
+                            .all(|event| !matches!(event, FortressEvent::PeerDropped { .. })),
+                        "staging: state@F is recorded before the drop re-simulates it"
+                    );
+                    first_simulation = Some((*a, *b));
+                }
+            }
+        }
+        assert_npeer_survivors_certify_the_dead_slot(
+            &duo,
+            (a_events_before_drop, b_events_before_drop),
+            (a_held, b_held),
+        );
+        assert_eq!(
+            duo.a.local_connect_status[2].last_frame,
+            Frame::new(at_f - 1),
+            "the drop cuts at F - 1 == f0"
+        );
+        let (a_first, b_first) = first_simulation.expect("both survivors saved state@F");
+        assert_eq!(a_first, b_first, "A and B first simulated frame f0 alike");
+        assert_eq!(
+            duo.a_shadow.states.get(&at_f),
+            Some(&a_first),
+            "re-simulating frame f0 reproduces its first simulation on A"
+        );
+        assert_eq!(
+            duo.b_shadow.states.get(&at_f),
+            Some(&b_first),
+            "re-simulating frame f0 reproduces its first simulation on B"
+        );
+    }
+
+    /// S34 fix round 1, CRITICAL-2: the idle-lobby boundary `f0 == S`.
+    /// A peer drops, the mesh stops advancing (receipts settled, so both
+    /// survivors freeze the slot at the same frame `f0`), and the rejoin
+    /// serve opens before any further advance — pinning the snapshot
+    /// frame `S == f0`. At that boundary every survivor's history of `S`
+    /// presents the slot's REAL frame-`S` input with a non-`Disconnected`
+    /// status (`synchronized_inputs`' frozen branch requires
+    /// `last_frame < S`), so the joiner's bridge must present it the same
+    /// way. The shadows fold the per-slot DISCONNECTED bit into the state
+    /// (see [`next_state_disconnect_folding`]): a joiner that hardcodes
+    /// its own slot `Disconnected` at the bridge desyncs byte-visibly at
+    /// `F` and every probe after.
+    #[test]
+    fn npeer_real_joiner_bridge_agrees_at_freeze_frame_equal_snapshot_frame_boundary() {
+        let mut duo = mesh_with_dropped_slot_idle(600, 6);
+        let (mut c2, serve_s, serve_f) = stage_idle_boundary_join(&mut duo);
 
         // First advance: [LoadGameState(S), AdvanceFrame(bridge)], folded
         // with the disconnect-bit-folding shadow.

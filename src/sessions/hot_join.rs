@@ -896,7 +896,7 @@ pub(crate) fn apply_npeer_snapshot<T: Config>(
     // fails closed at `<= f0` exactly like the survivor sites. Armed only
     // for a carried `f0 < S`: at the `f0 == S` boundary the window
     // `(f0, F)` is empty and a replay of `S` must serve the seeded ring
-    // entry `Confirmed` (arming would fail it closed).
+    // entry `Confirmed`, which the ring itself does.
     if let Some(own) = snapshot.bridge_statuses.get(local_handle.as_usize()) {
         if own.disconnected && own.last_frame < snapshot.frame {
             // Infallible for the validated handle range (the carried status

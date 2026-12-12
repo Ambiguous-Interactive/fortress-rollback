@@ -189,6 +189,8 @@ fn synchronized_inputs_reports_reactivation_floor_below_bound() {
         activation_frame: Frame::new(5),
         frozen_bound: Frame::new(2),
         frozen_input: Some(TestInput { inp: 7 }),
+        // A non-empty window records no bound presentation (#968).
+        bound: None,
     });
 
     let inputs = sync_layer.synchronized_inputs(&[ConnectionStatus::default()]);

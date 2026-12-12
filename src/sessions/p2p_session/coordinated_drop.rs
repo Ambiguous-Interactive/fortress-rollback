@@ -1340,18 +1340,18 @@ impl<T: Config> P2PSession<T> {
             // below it and backfill only asks for frames a retained `[F, ..]`
             // holds; a donor serves exactly what it advertises.
             //
-            // Only when the floor window `(f0, F)` is non-empty: a cut at
-            // `F - 1` re-simulates that frame, which the floor then serves as
-            // it was first simulated, and the freeze reads the floor (see
-            // `SyncLayer::freeze_players_at_cuts`). At `f0 == F - 1` frame
-            // `F - 1` was the slot's last live frame, which neither the floor
-            // nor the seeded entry can re-present; that boundary still fails
-            // closed (#968).
+            // Only when the floor serves `F - 1`: a cut there re-simulates
+            // that frame, which the floor then presents as it was first
+            // simulated, and the freeze reads the floor (see
+            // `SyncLayer::freeze_players_at_cuts`). Inside a non-empty window
+            // `(f0, F)` that is the frozen value as `Disconnected` (#964). At
+            // `f0 == F - 1` it is the slot's last live frame, which the floor
+            // recorded when it was armed (#968).
             #[cfg(feature = "hot-join")]
-            let floor_window = self.sync_layer.reactivation_floor_window(handle);
+            let floor_last = self.sync_layer.reactivation_floor_last_served(handle);
             #[cfg(not(feature = "hot-join"))]
-            let floor_window: Option<(Frame, Frame)> = None;
-            if floor_window.is_none()
+            let floor_last: Option<Frame> = None;
+            if floor_last.is_none()
                 && range.is_none()
                 && exposed_confirmed == Frame::new(0)
                 && !nothing_confirmed
@@ -1375,9 +1375,9 @@ impl<T: Config> P2PSession<T> {
                         ),
                     })?;
             }
-            let (available_from, contiguous_through) = match (range, floor_window) {
+            let (available_from, contiguous_through) = match (range, floor_last) {
                 (Some(retained), _) => (retained.first, retained.last),
-                (None, Some((_first, last))) => (last, last),
+                (None, Some(last)) => (last, last),
                 (None, None) => (Frame::NULL, Frame::NULL),
             };
             receipts.push(DropReceipt {
