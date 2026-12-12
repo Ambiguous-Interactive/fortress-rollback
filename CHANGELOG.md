@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking:** lockstep with `DesyncDetection::On` (the default) requests a `SaveGameState` at each scheduled checksum frame. Save it with a checksum, or set `DesyncDetection::Off` to get no saves; see `docs/migration.md` (#905).
 - Documentation publishes only to GitHub Pages; the generated `wiki/` mirror and its sync workflow are removed.
+- The crates.io package ships the library only: unit-test, golden-fixture, and Kani proof modules are left out, so the download drops from 1.1 MiB to 722 KiB compressed. The packaged crate is no longer self-testable (#871).
 - Markdown linting uses the Rust `rumdl` binary, and external link checking uses the Rust `lychee` checker with a persistent cache.
 - `cargo-spellcheck` on pull requests checks only changed Rust files; pushes, schedules, and merge groups keep the full sweep.
 - `SaveMode::Sparse` with `DesyncDetection::On` (the default) also requests a `SaveGameState` at each scheduled checksum frame, used only for its checksum. Restore from the cell a `LoadGameState` names, not the latest save (#892).
