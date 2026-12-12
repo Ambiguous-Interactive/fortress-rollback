@@ -2261,7 +2261,7 @@ def _item_range_text(text: str, name: str) -> tuple[int, int] | None:
     for start, line in enumerate(lines):
         match = pattern.search(line)
         if match:
-            value = match.group(1) in _VALUE_ITEMS
+            value = is_member(match.group(1), _VALUE_ITEMS)
             return (
                 _attribute_start(lines, start) + 1,
                 _item_end(lines, start, value=value) + 1,
