@@ -2489,13 +2489,13 @@ struct UnheardTargetDrop {
 }
 
 /// P3 never reaches P1, so when P3 times out P1 holds none of P3's inputs
-/// while P2 holds P3's real inputs from frame 0. P1's inventory writes P3's
-/// frame 0 as the default (the pristine-removal stand-in), and the certified
-/// cut lands above frame 0 because P2's receipt does. Pre-fix the backfill
-/// started at frame 1 and never compared the stand-in with P2's real frame 0,
-/// so with a non-default frame-0 input both survivors committed the drop and
-/// confirmed different histories: a silent split that only the optional
-/// checksum exchange reported.
+/// while P2 holds P3's real inputs from frame 0. P1's inventory reports an
+/// empty receipt, and the certified cut lands above frame 0 because P2's
+/// receipt does, so P1 backfills P3's real history from frame 0 (#947).
+///
+/// Before #946 P1 wrote a default frame-0 stand-in and backfilled from frame
+/// 1, so a non-default frame 0 split the survivors silently. #946 re-sent
+/// frame 0 and failed closed on the conflict instead.
 fn run_drop_before_one_survivor_hears_the_target(
     p3_frame_zero: u32,
 ) -> Result<UnheardTargetDrop, FortressError> {
@@ -2603,11 +2603,11 @@ fn run_drop_before_one_survivor_hears_the_target(
 }
 
 #[test]
-fn p2p_continue_without_drop_unheard_by_one_survivor_fails_closed_on_a_real_frame_zero(
+fn p2p_continue_without_drop_unheard_by_one_survivor_installs_the_real_frame_zero(
 ) -> Result<(), FortressError> {
-    // P3's odd frame-0 input differs from P1's default stand-in. The backfill
-    // re-sends frame 0, P1's overlap check rejects it, and the drop fails
-    // closed on both survivors with nothing confirmed.
+    // P3's odd frame-0 input is not the default. P1 holds none of P3's inputs,
+    // so it reports an empty receipt and installs P2's real frame 0: the drop
+    // commits on both survivors with one confirmed history (#947).
     let outcome = run_drop_before_one_survivor_hears_the_target(3001)?;
 
     assert!(
@@ -2621,26 +2621,21 @@ fn p2p_continue_without_drop_unheard_by_one_survivor_fails_closed_on_a_real_fram
     );
     assert_eq!(
         outcome.dropped,
-        [false, false],
-        "no survivor may commit the drop"
-    );
-    assert_eq!(
-        outcome.fail_closed.len(),
-        2,
-        "each survivor fails the attempt closed once: {:?}",
-        outcome.fail_closed
+        [true, true],
+        "both survivors commit the drop"
     );
     assert!(
-        outcome
-            .fail_closed
-            .iter()
-            .all(|message| message.contains("failed closed: ConflictingHistory")),
-        "the re-sent frame 0 conflicts with the stand-in: {:?}",
+        outcome.fail_closed.is_empty(),
+        "the empty receipt must not fail the attempt: {:?}",
         outcome.fail_closed
     );
     for session in &outcome.sessions {
-        assert_ne!(session.current_state(), SessionState::Running);
-        assert!(session.confirmed_frame().is_null());
+        assert_eq!(session.current_state(), SessionState::Running);
+        assert!(
+            session.confirmed_frame() > Frame::new(3),
+            "confirmation continues past the dropped peer's inputs: {:?}",
+            session.confirmed_frame()
+        );
     }
     Ok(())
 }
@@ -2648,9 +2643,9 @@ fn p2p_continue_without_drop_unheard_by_one_survivor_fails_closed_on_a_real_fram
 #[test]
 fn p2p_continue_without_drop_unheard_by_one_survivor_commits_when_frame_zero_is_default(
 ) -> Result<(), FortressError> {
-    // P3's real frame-0 input is the default, so P1's stand-in is correct: the
-    // re-sent frame 0 matches, the drop commits on both survivors, and they
-    // keep one confirmed history past P3's inputs.
+    // P3's real frame-0 input is the default. P1 installs it from P2 like any
+    // other frame 0, the drop commits on both survivors, and they keep one
+    // confirmed history past P3's inputs.
     let outcome = run_drop_before_one_survivor_hears_the_target(0)?;
 
     assert!(

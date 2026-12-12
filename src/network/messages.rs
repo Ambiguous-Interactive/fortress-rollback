@@ -598,6 +598,9 @@ pub(crate) enum DropReportStage {
 }
 
 /// Contiguous retained input range for one target slot.
+///
+/// `Frame::NULL` on both ends is an empty receipt: the participant holds none
+/// of the target's inputs. It is valid only while nothing is exposed (#947).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct DropReceipt {
     pub target: u16,

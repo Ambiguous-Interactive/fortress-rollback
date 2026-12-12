@@ -14011,14 +14011,319 @@ fn staged_required_start(session: &P2PSession<TestConfig>, cut: Frame) -> Option
 fn backfill_resends_frame_zero_to_a_receipt_that_ends_there() {
     let mut session = five_player_majority_session(PlayerHandle::new(0));
     let (_operation, cut) = staged_post_inventory_backfill_attempt(&mut session);
-    // Participant 2 holds only frame 0, which may be the pristine stand-in a
-    // participant writes for a target it received nothing from. The cut above
-    // 0 proves a real holder exists, so frame 0 is re-sent for comparison.
+    // Participant 2 holds only frame 0, which may be a pristine stand-in an
+    // earlier attempt wrote under a cut of 0. The cut above 0 proves a real
+    // holder exists, so frame 0 is re-sent for comparison.
     set_staged_receipt(&mut session, 2, Frame::new(0));
 
     assert_eq!(staged_required_start(&session, cut), Some(Frame::new(0)));
     // A cut at frame 0 needs no backfill: its Ready digest covers frame 0.
     assert_eq!(staged_required_start(&session, Frame::new(0)), None);
+}
+
+/// Empties participant `participant`'s receipt in the staged attempt, as an
+/// inventory with no retained target history reports it (#947).
+fn set_staged_empty_receipt(session: &mut P2PSession<TestConfig>, participant: u16) {
+    let report = session
+        .coordinated_drop
+        .active
+        .as_mut()
+        .and_then(|active| active.reports.get_mut(&participant))
+        .expect("staged report");
+    report.exposed_confirmed = Frame::new(0);
+    report.receipts[0].available_from = Frame::NULL;
+    report.receipts[0].contiguous_through = Frame::NULL;
+}
+
+#[test]
+fn backfill_starts_at_frame_zero_for_an_empty_receipt() {
+    let mut session = five_player_majority_session(PlayerHandle::new(0));
+    let (_operation, cut) = staged_post_inventory_backfill_attempt(&mut session);
+    // Participant 2 holds none of the target's history while others do, so
+    // it installs the real history from frame 0 under any cut, including 0.
+    set_staged_empty_receipt(&mut session, 2);
+
+    assert_eq!(staged_required_start(&session, cut), Some(Frame::new(0)));
+    assert_eq!(
+        staged_required_start(&session, Frame::new(0)),
+        Some(Frame::new(0))
+    );
+}
+
+#[test]
+fn an_unheld_target_takes_the_stand_in_only_under_a_cut_of_frame_zero() {
+    let mut session = five_player_majority_session(PlayerHandle::new(0));
+    let (_operation, cut) = staged_post_inventory_backfill_attempt(&mut session);
+    let participants: Vec<u16> = session
+        .coordinated_drop
+        .active
+        .as_ref()
+        .map(|active| active.reports.keys().copied().collect())
+        .expect("active");
+    for participant in participants {
+        set_staged_empty_receipt(&mut session, participant);
+    }
+
+    // Nobody holds the target: under a cut of 0 every participant writes
+    // the same stand-in, so nothing is backfilled.
+    assert_eq!(staged_required_start(&session, Frame::new(0)), None);
+    // Above 0 the history must come from a donor, and none exists, so the
+    // attempt keeps waiting and fails closed at its deadline.
+    assert_eq!(staged_required_start(&session, cut), Some(Frame::new(0)));
+}
+
+/// Stages a Backfill attempt at a cut of frame 0 that removes target 3,
+/// which no participant holds: `local` is the local participant, and only
+/// the participants in `reported` have delivered their (empty) inventories.
+fn staged_unheld_cut_zero_attempt(
+    session: &mut P2PSession<TestConfig>,
+    local: u16,
+    reported: &[u16],
+) -> Vec<DropTarget> {
+    let mut session_targets = vec![];
+    staged_post_inventory_backfill_attempt_without_history(session, &mut session_targets);
+    let active = session.coordinated_drop.active.as_mut().expect("active");
+    active.local_participant = local;
+    active.cut = Some(Frame::new(0));
+    active.held_at = Frame::new(0);
+    active.reports.clear();
+    for &participant in reported {
+        active.reports.insert(
+            participant,
+            DropReport {
+                operation: active.operation,
+                participant,
+                stage: DropReportStage::Inventory,
+                exposed_confirmed: Frame::new(0),
+                cut: Frame::NULL,
+                cut_digest: 0,
+                receipts: vec![DropReceipt {
+                    target: 3,
+                    available_from: Frame::NULL,
+                    contiguous_through: Frame::NULL,
+                }],
+            },
+        );
+    }
+    session_targets
+}
+
+/// The staged attempt with no preexisting target history.
+fn staged_post_inventory_backfill_attempt_without_history(
+    session: &mut P2PSession<TestConfig>,
+    targets: &mut Vec<DropTarget>,
+) {
+    let mut probe = five_player_majority_session(PlayerHandle::new(0));
+    staged_post_inventory_backfill_attempt(&mut probe);
+    let attempt = probe
+        .coordinated_drop
+        .active
+        .take()
+        .expect("staged attempt");
+    targets.clone_from(&attempt.targets);
+    session.coordinated_drop.active = Some(attempt);
+}
+
+/// The cut-0 digest of a session whose target-3 frame 0 is `value`.
+fn frame_zero_digest(value: u8) -> u64 {
+    let mut probe = five_player_majority_session(PlayerHandle::new(0));
+    probe
+        .sync_layer
+        .install_missing_backfill(
+            PlayerHandle::new(3),
+            &[PlayerInput::new(Frame::new(0), value)],
+        )
+        .expect("probe frame 0");
+    probe
+        .coordinated_drop_cut_digest(
+            &[DropTarget {
+                handle: 3,
+                generation: 0,
+            }],
+            Frame::new(0),
+        )
+        .expect("probe digest")
+}
+
+fn holds_frame_zero(session: &P2PSession<TestConfig>) -> bool {
+    session
+        .sync_layer
+        .confirmed_input(PlayerHandle::new(3), Frame::new(0))
+        .is_ok()
+}
+
+#[test]
+fn inventory_reports_an_empty_receipt_only_when_nothing_is_confirmed() {
+    let targets = [DropTarget {
+        handle: 3,
+        generation: 0,
+    }];
+    let operation = DropOperationId {
+        coordinator: 0,
+        coordinator_generation: 0,
+        sequence: 1,
+        target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(&targets),
+        participant_set_digest: 0,
+        terminal_epoch: 0,
+    };
+
+    let mut pristine = five_player_majority_session(PlayerHandle::new(0));
+    let report = pristine
+        .coordinated_drop_inventory(operation, 0, &targets, Frame::new(0))
+        .expect("inventory");
+    assert_eq!(
+        (
+            report.receipts[0].available_from,
+            report.receipts[0].contiguous_through
+        ),
+        (Frame::NULL, Frame::NULL)
+    );
+    assert!(!holds_frame_zero(&pristine), "no stand-in at inventory");
+
+    // A frame 0 confirmed without target history keeps the checked stand-in
+    // (#945): the default is written now and re-sent frame 0 is compared.
+    let mut confirmed = five_player_majority_session(PlayerHandle::new(0));
+    confirmed
+        .exposed_confirmed_high_water
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    let report = confirmed
+        .coordinated_drop_inventory(operation, 0, &targets, Frame::new(0))
+        .expect("inventory");
+    assert_eq!(
+        (
+            report.receipts[0].available_from,
+            report.receipts[0].contiguous_through
+        ),
+        (Frame::new(0), Frame::new(0))
+    );
+    assert!(holds_frame_zero(&confirmed));
+}
+
+#[test]
+fn a_partial_view_does_not_write_the_stand_in() {
+    let mut session = five_player_majority_session(PlayerHandle::new(1));
+    // Participant 1 holds only its own and participant 2's empty receipts.
+    // A holder's report may still be in flight, so writing the default now
+    // could not be undone (#947 review).
+    let targets = staged_unheld_cut_zero_attempt(&mut session, 1, &[1, 2]);
+
+    session
+        .coordinated_drop_install_pristine_stand_ins(&targets)
+        .expect("no error");
+    assert!(!holds_frame_zero(&session));
+
+    // An authority digest over a different frame 0 means a holder exists.
+    session
+        .coordinated_drop
+        .active
+        .as_mut()
+        .expect("active")
+        .ready
+        .set_lock_for_test(Some((Frame::new(0), frame_zero_digest(7))));
+    session
+        .coordinated_drop_install_pristine_stand_ins(&targets)
+        .expect("no error");
+    assert!(!holds_frame_zero(&session));
+}
+
+#[test]
+fn a_partial_view_writes_the_stand_in_the_authority_certified() {
+    let mut session = five_player_majority_session(PlayerHandle::new(1));
+    let targets = staged_unheld_cut_zero_attempt(&mut session, 1, &[1, 2]);
+    session
+        .coordinated_drop
+        .active
+        .as_mut()
+        .expect("active")
+        .ready
+        .set_lock_for_test(Some((Frame::new(0), frame_zero_digest(0))));
+
+    session
+        .coordinated_drop_install_pristine_stand_ins(&targets)
+        .expect("no error");
+    assert!(holds_frame_zero(&session));
+}
+
+#[test]
+fn a_complete_view_or_the_coordinator_writes_the_stand_in() {
+    let mut complete = five_player_majority_session(PlayerHandle::new(1));
+    let targets = staged_unheld_cut_zero_attempt(&mut complete, 1, &[0, 1, 2, 4]);
+    complete
+        .coordinated_drop_install_pristine_stand_ins(&targets)
+        .expect("no error");
+    assert!(holds_frame_zero(&complete));
+
+    // The coordinator certified the cut from its own reports, so it decides
+    // even with an excused participant's report missing.
+    let mut coordinator = five_player_majority_session(PlayerHandle::new(0));
+    let targets = staged_unheld_cut_zero_attempt(&mut coordinator, 0, &[0, 1, 2]);
+    coordinator
+        .coordinated_drop_install_pristine_stand_ins(&targets)
+        .expect("no error");
+    assert!(holds_frame_zero(&coordinator));
+}
+
+#[test]
+fn inventory_accepts_an_empty_receipt_only_while_nothing_is_exposed() {
+    let (mut session, _addr_b, _addr_c, _addr_d) = build_abcd_live_session();
+    session
+        .begin_coordinated_drop(PlayerHandle::new(1))
+        .expect("begin the drop");
+    let (operation, targets) = session
+        .coordinated_drop
+        .active
+        .as_ref()
+        .map(|active| (active.operation, active.targets.clone()))
+        .expect("active");
+    let report = |participant: u16, exposed: i32, from: Frame, through: Frame| DropReport {
+        operation,
+        participant,
+        stage: DropReportStage::Inventory,
+        exposed_confirmed: Frame::new(exposed),
+        cut: Frame::NULL,
+        cut_digest: 0,
+        receipts: targets
+            .iter()
+            .map(|target| DropReceipt {
+                target: target.handle,
+                available_from: from,
+                contiguous_through: through,
+            })
+            .collect(),
+    };
+
+    for rejected in [
+        // A participant that exposed frame 1 must hold history through it.
+        report(2, 1, Frame::NULL, Frame::NULL),
+        // Half-empty receipts are malformed.
+        report(2, 0, Frame::new(0), Frame::NULL),
+        report(2, 0, Frame::NULL, Frame::new(0)),
+    ] {
+        session
+            .coordinated_drop_accept_report(rejected)
+            .expect("a rejected report is discarded, not an error");
+        let reports = &session
+            .coordinated_drop
+            .active
+            .as_ref()
+            .expect("active")
+            .reports;
+        assert!(!reports.contains_key(&2), "the receipt must be rejected");
+    }
+
+    session
+        .coordinated_drop_accept_report(report(2, 0, Frame::NULL, Frame::NULL))
+        .expect("an empty receipt is accepted");
+    let reports = &session
+        .coordinated_drop
+        .active
+        .as_ref()
+        .expect("active")
+        .reports;
+    assert!(
+        reports.contains_key(&2),
+        "the empty receipt must be accepted"
+    );
 }
 
 #[test]
@@ -15305,13 +15610,15 @@ fn retried_removal_after_supersede_collects_reports_and_commits() {
     let retry = retry_active.operation;
     assert_ne!(retry, first, "the retry must use a fresh identity");
     let participants = retry_active.participants.clone();
+    // No participant has received the target's inputs, so each reports an
+    // empty receipt and every node writes the same frame-0 stand-in (#947).
     let receipts: Vec<DropReceipt> = retry_active
         .targets
         .iter()
         .map(|target| DropReceipt {
             target: target.handle,
-            available_from: Frame::new(0),
-            contiguous_through: Frame::new(0),
+            available_from: Frame::NULL,
+            contiguous_through: Frame::NULL,
         })
         .collect();
 

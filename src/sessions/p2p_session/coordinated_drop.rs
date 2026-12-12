@@ -1301,6 +1301,13 @@ impl<T: Config> P2PSession<T> {
         receipts
             .try_reserve_exact(targets.len())
             .map_err(|_error| allocation_failed("p2p.coordinated_drop.receipts", targets.len()))?;
+        // `exposed_confirmed` clamps "nothing confirmed" to frame 0, so read
+        // the unclamped high-water to tell it from a confirmed frame 0.
+        let nothing_confirmed = std::cmp::max(
+            self.confirmed_frame(),
+            Frame::new(self.exposed_confirmed_high_water.load(Ordering::Relaxed)),
+        )
+        .is_null();
         for target in targets {
             let handle = PlayerHandle::new(usize::from(target.handle));
             let mut range = self
@@ -1311,15 +1318,18 @@ impl<T: Config> P2PSession<T> {
                         "coordinated drop could not inspect retained target history",
                     ),
                 })?;
-            // With nothing exposed yet, the hold is clamped to frame 0. Write
-            // the target's frame 0 as `Input::default()` so the same
-            // transactional cut path handles a pristine removal. The default
-            // is only a stand-in: another participant may hold the target's
-            // real frame 0. Under a cut above 0,
-            // `coordinated_drop_required_start` re-sends frame 0 for this
-            // receipt and the backfill overlap check fails the attempt closed
-            // if the two differ (#945).
-            if range.is_none() && exposed_confirmed == Frame::new(0) {
+            // With nothing confirmed, no retained target history reports an
+            // empty receipt (`Frame::NULL` on both ends): the backfill installs
+            // the target's real history from frame 0, and only an attempt in
+            // which nobody holds the target writes a default frame 0 after the
+            // cut (`coordinated_drop_install_pristine_stand_ins`, #947).
+            //
+            // A frame 0 confirmed without target history keeps the checked
+            // stand-in: write the default now, and under a cut above 0
+            // `coordinated_drop_required_start` re-sends frame 0 so the
+            // backfill overlap check fails the attempt closed if the two
+            // differ (#945).
+            if range.is_none() && exposed_confirmed == Frame::new(0) && !nothing_confirmed {
                 self.sync_layer
                     .install_missing_backfill(
                         handle,
@@ -1327,7 +1337,7 @@ impl<T: Config> P2PSession<T> {
                     )
                     .map_err(|_error| FortressError::InternalErrorStructured {
                         kind: InternalErrorKind::Custom(
-                            "coordinated drop could not materialize pristine frame zero",
+                            "coordinated drop could not materialize confirmed frame zero",
                         ),
                     })?;
                 range = self
@@ -1335,7 +1345,7 @@ impl<T: Config> P2PSession<T> {
                     .retained_input_range(handle)
                     .map_err(|_error| FortressError::InternalErrorStructured {
                         kind: InternalErrorKind::Custom(
-                            "coordinated drop could not re-read pristine history",
+                            "coordinated drop could not re-read confirmed frame zero",
                         ),
                     })?;
             }
@@ -2537,13 +2547,19 @@ impl<T: Config> P2PSession<T> {
                             .iter()
                             .zip(&active.targets)
                             .any(|(receipt, target)| {
+                                // An empty receipt holds no target history; it
+                                // is valid only while nothing is exposed (#947).
+                                let empty = receipt.available_from.is_null()
+                                    && receipt.contiguous_through.is_null()
+                                    && report.exposed_confirmed == Frame::new(0);
                                 let exposed_beyond_receipt =
                                     report.exposed_confirmed > receipt.contiguous_through;
                                 receipt.target != target.handle
-                                    || !receipt.contiguous_through.is_valid()
-                                    || !receipt.available_from.is_valid()
-                                    || receipt.available_from > receipt.contiguous_through
-                                    || exposed_beyond_receipt
+                                    || (!empty
+                                        && (!receipt.contiguous_through.is_valid()
+                                            || !receipt.available_from.is_valid()
+                                            || receipt.available_from > receipt.contiguous_through
+                                            || exposed_beyond_receipt))
                             })
                     {
                         Self::coordinated_drop_discard_artifact(
@@ -3928,6 +3944,12 @@ impl<T: Config> P2PSession<T> {
                 required_start,
             )
         };
+        if cut == Frame::new(0) {
+            if let Err(reason) = self.coordinated_drop_install_pristine_stand_ins(&targets) {
+                self.coordinated_drop_fail_closed(reason, true);
+                return;
+            }
+        }
         if let (Some(_), None) = (required_start, donor) {
             // Inventory completeness reports what peers retained when they
             // snapshotted, not what they can retain later. A participant can

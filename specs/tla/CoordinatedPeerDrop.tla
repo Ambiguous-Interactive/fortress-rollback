@@ -10,7 +10,7 @@
 (* composition remains a Rust-level obligation.                            *)
 (***************************************************************************)
 
-EXTENDS Naturals, FiniteSets, Sequences, TLC
+EXTENDS Integers, FiniteSets, Sequences, TLC
 
 CONSTANTS
     PEERS,
@@ -47,6 +47,13 @@ Frames == 0..MAX_FRAME
 Ops == 1..2
 Generations == 0..MAX_GENERATION
 FrameOrNone == Frames \union {NO_FRAME}
+\* An inventory with no retained target history reports an empty receipt
+\* (#947). It sorts below every frame, so the cut is unchanged and the
+\* receiver's needed range starts at frame 0 with no overlap to compare.
+EMPTY_RECEIPT == -1
+ReceiptFrames == Frames \union {EMPTY_RECEIPT}
+ReceiptOrNone == ReceiptFrames \union {NO_FRAME}
+ASSUME NO_FRAME # EMPTY_RECEIPT
 OpOrNone == Ops \union {NO_OP}
 ValueOrNone == INPUTS \union {NO_VALUE}
 PeerPhases == {"Running", "Prepared", "Ready", "Committed", "Failed"}
@@ -66,7 +73,7 @@ Message == [kind: MessageKinds,
             to: PEERS,
             generation: Generations,
             exposed: FrameOrNone,
-            receipt: FrameOrNone,
+            receipt: ReceiptOrNone,
             retained: FrameOrNone,
             cut: FrameOrNone,
             frame: FrameOrNone,
@@ -189,7 +196,10 @@ vars == <<stream, baseReceipt, baseExposed, baseRetained, phase, activeOp,
 Init ==
     /\ stream \in [Frames -> INPUTS]
     /\ IF INIT_MODE = "ReceiptWitness"
-       THEN /\ baseReceipt = [p \in PEERS |-> IF p = COORD THEN 0 ELSE 1]
+       \* The coordinator holds the target's frame 0 only, or none of its
+       \* history (#947); the other peer holds frames 0 and 1 either way.
+       THEN /\ baseReceipt \in {[p \in PEERS |-> IF p = COORD THEN r ELSE 1]:
+                                r \in {EMPTY_RECEIPT, 0}}
             /\ baseExposed = [p \in PEERS |-> 0]
             /\ baseRetained = [p \in PEERS |-> 0]
        ELSE IF INIT_MODE = "Mutation"
@@ -1014,7 +1024,7 @@ FairSpec == Init /\ [][Next]_vars /\ Fairness
 
 TypeInvariant ==
     /\ stream \in [Frames -> INPUTS]
-    /\ baseReceipt \in [PEERS -> Frames]
+    /\ baseReceipt \in [PEERS -> ReceiptFrames]
     /\ baseExposed \in [PEERS -> Frames]
     /\ baseRetained \in [PEERS -> Frames]
     /\ phase \in [PEERS -> PeerPhases]
@@ -1024,12 +1034,12 @@ TypeInvariant ==
     /\ targetGeneration \in [PEERS -> Generations]
     /\ lockedOp \in [PEERS -> OpOrNone]
     /\ exposed \in [PEERS -> Frames]
-    /\ receipt \in [PEERS -> Frames]
+    /\ receipt \in [PEERS -> ReceiptFrames]
     /\ retainedStart \in [PEERS -> Frames]
     /\ history \in [PEERS -> [Frames -> ValueOrNone]]
     /\ heldAt \in [PEERS -> FrameOrNone]
     /\ reportedExposed \in [PEERS -> FrameOrNone]
-    /\ reportedReceipt \in [PEERS -> FrameOrNone]
+    /\ reportedReceipt \in [PEERS -> ReceiptOrNone]
     /\ reportedRetained \in [PEERS -> FrameOrNone]
     /\ reportSeen \subseteq PEERS
     /\ cut \in FrameOrNone
