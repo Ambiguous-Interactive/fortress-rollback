@@ -34238,7 +34238,9 @@ mod npeer_mesh {
     /// The survivors of a committed joiner that never delivered input at or
     /// above `F` certify its drop (#964): each emits `PeerDropped` for slot 2,
     /// stays `Running`, advances its confirmed frame past the prefix it held
-    /// when the slot went dark, and raises no `DesyncDetected`.
+    /// when the slot went dark, and raises no `DesyncDetected`; both freeze
+    /// the slot at the same certified cut and agree byte for byte on every
+    /// frame both saved, including frames past the cut.
     fn assert_npeer_survivors_certify_the_dead_slot(
         duo: &Duo,
         (a_events_before_drop, b_events_before_drop): (usize, usize),
@@ -34273,6 +34275,20 @@ mod npeer_mesh {
                 session.confirmed_frame()
             );
         }
+        let status = duo.a.local_connect_status[2];
+        assert!(status.disconnected, "the slot is frozen on A");
+        assert_eq!(
+            duo.b.local_connect_status[2], status,
+            "both survivors certify the same cut"
+        );
+        let mut past_cut = false;
+        for (frame, state) in &duo.a_shadow.states {
+            if let Some(other) = duo.b_shadow.states.get(frame) {
+                assert_eq!(state, other, "A and B byte-agree at frame {frame}");
+                past_cut |= *frame > status.last_frame.as_i32();
+            }
+        }
+        assert!(past_cut, "both survivors saved frames past the cut");
     }
 
     /// N5 buffered-attempt timeout, counter semantics (seam-staged):

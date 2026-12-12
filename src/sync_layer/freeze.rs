@@ -277,9 +277,10 @@ impl<T: Config> SyncLayer<T> {
     /// floor is armed or the window is empty.
     ///
     /// Every participant that reopened the slot armed the same floor, so the
-    /// window is history every one of them can serve identically. A
+    /// window is history every one of them presents identically. A
     /// coordinated drop of a slot that died before any of its input at or
-    /// above `F` spread uses it as the slot's agreed history (#964).
+    /// above `F` spread may cut at `F - 1` only when this window is
+    /// non-empty (#964, #968).
     #[cfg(feature = "hot-join")]
     pub(crate) fn reactivation_floor_window(&self, handle: PlayerHandle) -> Option<(Frame, Frame)> {
         let floor = self

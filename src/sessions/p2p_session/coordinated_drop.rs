@@ -1329,17 +1329,24 @@ impl<T: Config> P2PSession<T> {
             // `coordinated_drop_required_start` re-sends frame 0 so the
             // backfill overlap check fails the attempt closed if the two
             // differ (#945).
-            // A reactivated slot's floor window `(f0, F)` is history every
-            // participant serves identically, and the reopen blanked the ring
-            // below `F`. Report it as held, contiguous with any retained
-            // `[F, ..]`: otherwise a slot that died before its input at `F`
-            // spread leaves only empty receipts above frame 0, which the
-            // inventory rejects, and the drop fails closed (#964). Every
-            // participant then reports through at least `F - 1`, so the cut
-            // never falls below it. At a cut of exactly `F - 1` the digest and
-            // history checks read the reset's seeded `F - 1` entry (the
-            // frozen value), and the freeze reads the floor; see
-            // `SyncLayer::freeze_players_at_cuts`.
+            // The reopen blanked a reactivated slot's ring below `F` but
+            // seeded frame `F - 1` with the frozen value, which every
+            // participant that reopened the slot holds identically. When the
+            // ring retains nothing at or above `F`, report that entry as held:
+            // otherwise a slot that died before its input at `F` spread
+            // leaves only empty receipts above frame 0, which the inventory
+            // rejects, and the drop fails closed (#964). Every participant
+            // then reports through at least `F - 1`, so the cut never falls
+            // below it and backfill only asks for frames a retained `[F, ..]`
+            // holds; a donor serves exactly what it advertises.
+            //
+            // Only when the floor window `(f0, F)` is non-empty: a cut at
+            // `F - 1` re-simulates that frame, which the floor then serves as
+            // it was first simulated, and the freeze reads the floor (see
+            // `SyncLayer::freeze_players_at_cuts`). At `f0 == F - 1` frame
+            // `F - 1` was the slot's last live frame, which neither the floor
+            // nor the seeded entry can re-present; that boundary still fails
+            // closed (#968).
             #[cfg(feature = "hot-join")]
             let floor_window = self.sync_layer.reactivation_floor_window(handle);
             #[cfg(not(feature = "hot-join"))]
@@ -1369,13 +1376,8 @@ impl<T: Config> P2PSession<T> {
                     })?;
             }
             let (available_from, contiguous_through) = match (range, floor_window) {
-                (None, Some((first, last))) => (first, last),
-                (Some(retained), Some((first, last)))
-                    if retained.first == last.saturating_add(1) =>
-                {
-                    (first, retained.last)
-                },
                 (Some(retained), _) => (retained.first, retained.last),
+                (None, Some((_first, last))) => (last, last),
                 (None, None) => (Frame::NULL, Frame::NULL),
             };
             receipts.push(DropReceipt {
