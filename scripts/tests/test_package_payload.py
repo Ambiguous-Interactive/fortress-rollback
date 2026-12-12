@@ -18,7 +18,11 @@ ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_INCLUDE = [
     "/src/**/*.rs",
-    "/tests/network/wire_golden_legacy_0_9.rs",
+    "!/src/**/tests.rs",
+    "!/src/**/*_tests.rs",
+    "!/src/**/kani_*.rs",
+    "!/src/**/*golden*.rs",
+    "!/src/test_config.rs",
     "/README.md",
     "/LICENSE-APACHE",
     "/LICENSE-MIT",
@@ -30,7 +34,11 @@ GENERATED_ROOT_FILES = {
     "Cargo.toml.orig",
 }
 PUBLISHED_ROOT_FILES = {"README.md", "LICENSE-APACHE", "LICENSE-MIT"}
-SELF_TEST_FILES = {"tests/network/wire_golden_legacy_0_9.rs"}
+# #871: the archive ships the library only. These modules compile only under
+# cfg(test) or cfg(kani), so consumers never build them.
+TEST_AND_PROOF_SOURCE = re.compile(
+    r"(^|/)(tests|[a-z0-9_]+_tests|kani_[a-z0-9_]+|[a-z0-9_]*golden[a-z0-9_]*|test_config)\.rs$"
+)
 
 
 def test_manifest_uses_one_anchored_package_allowlist() -> None:
@@ -39,7 +47,7 @@ def test_manifest_uses_one_anchored_package_allowlist() -> None:
 
     assert package["include"] == EXPECTED_INCLUDE
     assert "exclude" not in package
-    assert all(pattern.startswith("/") for pattern in package["include"])
+    assert all(pattern.lstrip("!").startswith("/") for pattern in package["include"])
 
 
 def test_packaged_readme_does_not_link_to_excluded_paths() -> None:
@@ -71,5 +79,18 @@ def test_cargo_package_list_contains_only_runtime_sources_and_metadata() -> None
     source_files = {path for path in paths if path.startswith("src/")}
 
     assert root_files == GENERATED_ROOT_FILES | PUBLISHED_ROOT_FILES
-    assert source_files
-    assert paths == root_files | source_files | SELF_TEST_FILES
+    assert {"src/lib.rs", "src/proof_vec.rs"} <= source_files
+    assert paths == root_files | source_files
+    assert sorted(path for path in source_files if TEST_AND_PROOF_SOURCE.search(path)) == []
+    excluded = {
+        path.relative_to(ROOT).as_posix()
+        for path in (ROOT / "src").rglob("*.rs")
+        if TEST_AND_PROOF_SOURCE.search(path.relative_to(ROOT).as_posix())
+    }
+    assert {
+        "src/sessions/p2p_session/tests.rs",
+        "src/input_queue/input_queue_tests.rs",
+        "src/sync_layer/kani_sync_layer_proofs.rs",
+        "src/network/released_wire_goldens.rs",
+        "src/test_config.rs",
+    } <= excluded

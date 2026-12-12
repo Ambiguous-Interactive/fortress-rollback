@@ -566,6 +566,11 @@ jobs:
       - uses: actions/checkout@v7
       - name: Ensure crate is publishable (dry-run)
         run: cargo publish --dry-run
+      # The package leaves out test, golden, and Kani proof modules (#871).
+      # Build it with every feature except z3, which needs a system solver,
+      # so a feature-gated module whose file the allowlist drops fails here.
+      - name: Verify the package builds with every feature
+        run: cargo package --features sync-send,graphical-examples,trace-validation,hot-join,violation-census,test-probes,paranoid,loom,tokio,json
 
   # Semver compatibility check (enforced gate)
   #

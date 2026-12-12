@@ -1012,3 +1012,23 @@ def test_cross_arch_runtime_executes_arm_and_32_bit_usize_targets() -> None:
         "always enables fortress-rollback/hot-join, so a workspace build unifies "
         "the hot-join queues into this suite and exceeds the QEMU per-test budget"
     )
+
+
+def test_package_dry_run_builds_the_package_with_every_feature() -> None:
+    """The package allowlist drops test, golden, and Kani proof modules (#871).
+    Building the package with every feature but z3 proves no feature needs a
+    dropped file; a feature added to Cargo.toml must join this build."""
+    if tomllib is None:
+        pytest.skip("tomllib/tomli not available")
+    manifest = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    every_feature = frozenset(
+        name for name in manifest["features"] if name != "default" and not name.startswith("z3-")
+    )
+    steps = _load_ci_rust_workflow()["jobs"]["package-dry-run"]["steps"]
+    package_commands = _cargo_commands(steps, "package")
+
+    assert len(package_commands) == 1
+    command = package_commands[0]
+    assert "--no-verify" not in command
+    assert "--all-features" not in command
+    assert _feature_set(command) == every_feature

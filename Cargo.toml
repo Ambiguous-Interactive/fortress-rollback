@@ -17,13 +17,18 @@ keywords = ["gamedev", "networking", "ggpo", "rollback"]
 categories = ["network-programming", "game-development"]
 documentation = "https://docs.rs/fortress-rollback"
 publish = ["crates-io"]
-# The crates.io archive is a source distribution, not a repository snapshot.
-# Keep this allowlist explicit so new CI, documentation, test, and tool files cannot
-# silently increase every consumer download. The one external fixture is required by
-# an inline source test, keeping the packaged library self-testable.
+# The crates.io archive ships the library only, not a repository snapshot. Keep
+# this allowlist explicit so new CI, documentation, test, and tool files cannot
+# silently increase every consumer download. Unit-test, golden-fixture, and Kani
+# proof modules compile only under `cfg(test)` or `cfg(kani)`, so they are left
+# out: the packaged library builds but is not self-testable (#871).
 include = [
     "/src/**/*.rs",
-    "/tests/network/wire_golden_legacy_0_9.rs",
+    "!/src/**/tests.rs",
+    "!/src/**/*_tests.rs",
+    "!/src/**/kani_*.rs",
+    "!/src/**/*golden*.rs",
+    "!/src/test_config.rs",
     "/README.md",
     "/LICENSE-APACHE",
     "/LICENSE-MIT",
