@@ -873,13 +873,30 @@ impl<T: Config> SyncLayer<T> {
                 return Err(TransactionalHistoryError::DuplicateHandle { handle });
             }
             let queue = self.history_queue(handle)?;
-            queue
-                .validate_freeze_at_cut(cut)
-                .map_err(|source| TransactionalHistoryError::Queue { handle, source })?;
+            if let Err(source) = queue.validate_freeze_at_cut(cut) {
+                // A cut inside a reactivated slot's floor window freezes with
+                // the floor's value: the reopen blanked the ring there, and
+                // the floor is the history every participant agrees on (#964).
+                #[cfg(feature = "hot-join")]
+                if matches!(source, RetainedHistoryError::MissingRetainedInput { .. })
+                    && self.reactivation_floor_input(handle, cut).is_some()
+                {
+                    continue;
+                }
+                return Err(TransactionalHistoryError::Queue { handle, source });
+            }
         }
 
         for &(handle, cut) in cuts {
+            #[cfg(feature = "hot-join")]
+            let floor_value = self.reactivation_floor_input(handle, cut);
             if let Some(queue) = self.input_queues.get_mut(handle.as_usize()) {
+                #[cfg(feature = "hot-join")]
+                if queue.validate_freeze_at_cut(cut).is_err() {
+                    // Validated above: the floor serves this cut.
+                    queue.refreeze_with_value(floor_value);
+                    continue;
+                }
                 queue.freeze_at_prevalidated_cut(cut);
             }
         }

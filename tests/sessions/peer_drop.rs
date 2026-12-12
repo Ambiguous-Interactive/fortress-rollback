@@ -8404,6 +8404,98 @@ mod npeer_hot_join_joiner_integration {
         Ok(())
     }
 
+    /// A joiner that dies right after the commit must be dropped like any
+    /// other dead peer. The survivors used to fail closed instead: their
+    /// coordinated drop of the fresh slot timed out in Inventory, every report
+    /// discarded for `MissingHistory`, and the whole mesh sat in
+    /// `Synchronizing` for good (#964). A joiner killed 40 frames in already
+    /// dropped cleanly; it stays as the control.
+    #[test]
+    fn npeer_joiner_dying_right_after_commit_is_dropped_by_every_survivor(
+    ) -> Result<(), FortressError> {
+        for kill_after_frames in [0_i32, 3, 40] {
+            let mut mesh = build_mesh5()?;
+            for i in 0..8_u32 {
+                mesh.poll_all(3);
+                mesh.advance_all(i);
+            }
+            drop_c_cleanly(&mut mesh);
+            let mut joiner = Some(Joiner::build(&mesh)?);
+            // The joiner's frame on its first `Running` poll; the kill waits
+            // for the frames it actually advanced, not for polls.
+            let mut running_from: Option<Frame> = None;
+            let mut killed_at: Option<Frame> = None;
+            let mut dropped = [false; 3];
+            let mut desyncs = [false; 3];
+            // 1600 polls of 50 ms: 80 s against the 20 s disconnect timeout.
+            for round in 0..1600_u32 {
+                mesh.poll_all(1);
+                if let Some(live) = joiner.as_mut() {
+                    live.poll();
+                    if live.session.current_state() == SessionState::Running {
+                        let from = *running_from.get_or_insert(live.session.current_frame());
+                        let advanced = live.session.current_frame().as_i32() - from.as_i32();
+                        if advanced >= kill_after_frames {
+                            joiner = None;
+                            killed_at = Some(mesh.a.current_frame());
+                        } else {
+                            live.advance_recording(95 + round % 8);
+                        }
+                    }
+                }
+                let sessions = [&mut mesh.a, &mut mesh.b, &mut mesh.e];
+                for ((seen, desynced), session) in
+                    dropped.iter_mut().zip(desyncs.iter_mut()).zip(sessions)
+                {
+                    for event in session.events() {
+                        match event {
+                            FortressEvent::PeerDropped { handle, .. }
+                                if handle == H_C && killed_at.is_some() =>
+                            {
+                                *seen = true;
+                            },
+                            FortressEvent::DesyncDetected { .. } => *desynced = true,
+                            _ => {},
+                        }
+                    }
+                }
+                if round % 3 == 2 {
+                    mesh.advance_all(80 + (round % 8));
+                }
+            }
+            let killed_at = killed_at.expect("the joiner must reach Running and be killed");
+            let sessions = [&mesh.a, &mesh.b, &mesh.e];
+            for (name, ((seen, desynced), session)) in ["A", "B", "E"]
+                .into_iter()
+                .zip(dropped.iter().zip(desyncs.iter()).zip(sessions))
+            {
+                assert!(
+                    !*desynced,
+                    "survivor {name} must not desync across the drop (killed after \
+                     {kill_after_frames} frames)"
+                );
+                assert!(
+                    *seen,
+                    "survivor {name} must drop the dead slot (killed after {kill_after_frames} \
+                     frames; state {:?})",
+                    session.current_state()
+                );
+                assert_eq!(
+                    session.current_state(),
+                    SessionState::Running,
+                    "survivor {name} must keep running (killed after {kill_after_frames} frames)"
+                );
+                assert!(
+                    session.current_frame().as_i32() > killed_at.as_i32() + 100,
+                    "survivor {name} must advance well past the drop (killed at {killed_at:?}, \
+                     now {:?}, killed after {kill_after_frames} frames)",
+                    session.current_frame()
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// The foundational leg of the fold-below-`S` corner: stage the carried-dead
     /// slot D (died mesh-wide before the serve) so the committed joiner inherits
     /// it disconnected and frozen strictly BELOW its snapshot baseline `S`, over

@@ -27216,11 +27216,17 @@ mod npeer_mesh {
     /// permanent stall): the repo principle is stall over desync, but
     /// here the commit is provable from the caches, so neither is
     /// D14: a survivor that misses both the certified commit and the
-    /// joiner's value-bearing suffix cannot infer success from later
-    /// disconnect gossip. It preserves its held prefix, enters
-    /// `Synchronizing`, and emits no target `PeerDropped` or desync.
+    /// joiner's value-bearing suffix still cannot infer success from later
+    /// disconnect gossip. It learns the slot's history through the
+    /// graceful-drop certificate instead: its inventory reports the slot's
+    /// floor window `(f0, F)` as held (#964), the coordinator, which only
+    /// holds input at or above `F` because the join committed, backfills
+    /// the suffix, and both certify the same cut. B emits `PeerDropped`,
+    /// keeps running, and agrees with A byte for byte; it never desyncs.
+    /// Before #964, B's inventory was discarded for `MissingHistory` and B
+    /// failed closed for good.
     #[test]
-    fn npeer_starved_survivor_fails_closed_without_commit_certificate() {
+    fn npeer_starved_survivor_certifies_the_drop_through_backfill() {
         let mut duo = mesh_with_dropped_slot(600, 6);
         let slot = PlayerHandle::new(2);
         let pre_status = duo.b.local_connect_status[2];
@@ -27358,28 +27364,56 @@ mod npeer_mesh {
         }
         assert_eq!(
             duo.b.current_state(),
-            SessionState::Synchronizing,
-            "the starved survivor fails closed without the exact certificate",
+            SessionState::Running,
+            "the starved survivor recovers through the drop certificate",
         );
         assert!(
-            duo.b.confirmed_frame() <= held_confirmed,
-            "fail-close preserves the held confirmed prefix",
-        );
-        assert!(
-            !duo.b_events[b_events_before_failure..]
+            duo.b_events[b_events_before_failure..]
                 .iter()
                 .any(|event| matches!(
                     event,
                     FortressEvent::PeerDropped { handle, .. } if *handle == slot
                 )),
-            "gossip cannot synthesize an uncertified PeerDropped event",
+            "the certified drop emits PeerDropped",
         );
         assert!(
             !duo.b_events
                 .iter()
                 .any(|event| matches!(event, FortressEvent::DesyncDetected { .. })),
-            "the survivor stops before exposing a desynchronized confirmed stream",
+            "the survivor never exposes a desynchronized confirmed stream",
         );
+        assert!(
+            duo.b.confirmed_frame() > held_confirmed,
+            "B confirms past its held prefix {held_confirmed:?} (now {:?})",
+            duo.b.confirmed_frame()
+        );
+        let status = duo.b.local_connect_status[slot.as_usize()];
+        assert!(status.disconnected && status.last_frame >= serve_f);
+        assert_eq!(
+            duo.a.local_connect_status[slot.as_usize()],
+            status,
+            "both certify the same cut, at or above F (backfilled from A)"
+        );
+        let common: Vec<i32> = duo
+            .a_shadow
+            .states
+            .keys()
+            .filter(|frame| duo.b_shadow.states.contains_key(frame))
+            .copied()
+            .collect();
+        assert!(
+            common
+                .iter()
+                .any(|frame| *frame > status.last_frame.as_i32()),
+            "both saved frames past the cut"
+        );
+        for frame in common {
+            assert_eq!(
+                duo.a_shadow.states.get(&frame),
+                duo.b_shadow.states.get(&frame),
+                "A and B byte-agree at frame {frame}"
+            );
+        }
     }
 
     /// Stale-attempt discrimination (R3): lifecycle messages whose
@@ -34025,11 +34059,15 @@ mod npeer_mesh {
     /// must not depend on the app ceasing to poll, and the polled dead
     /// session is pinned inert (no resume, no re-buffer, terminal
     /// D14 commit-starvation: the joiner's bounded terminal teardown is
-    /// still required, but survivors may not replace the unavailable
-    /// graceful-drop certificate with gossip recovery. Both preserve their
-    /// held prefixes and enter `Synchronizing` without `PeerDropped`.
+    /// still required, and survivors still may not recover from gossip.
+    /// The graceful-drop certificate is completable, though: the slot never
+    /// delivered input at or above `F`, and its floor window `(f0, F)` is
+    /// history every participant holds identically. The survivors certify
+    /// a drop at `F - 1`, emit `PeerDropped`, and keep running without a
+    /// desync. Before #964 every inventory was discarded for
+    /// `MissingHistory` and both survivors failed closed for good.
     #[test]
-    fn npeer_buffered_joiner_commit_starvation_fails_survivors_closed() {
+    fn npeer_buffered_joiner_commit_starvation_survivors_certify_the_drop() {
         // Serve budget 600: the serve concludes (commits) long before
         // any timeout. Session defaults otherwise — at defaults the
         // pre-fix wedge has NO escape hatch (the T2 bound is
@@ -34160,46 +34198,97 @@ mod npeer_mesh {
                  can never be recovered"
         );
 
-        // The joiner teardown remains a valid hot-join oracle. D14
-        // changes the survivor outcome: the exact graceful-drop
-        // certificate cannot be completed after the declared participant
-        // disappears, so neither survivor may recover from gossip.
+        // The joiner teardown remains a valid hot-join oracle. The
+        // survivors recover through the graceful-drop certificate, cut at
+        // `F - 1` inside the slot's floor window (#964), never from gossip.
         let a_held = duo.a.confirmed_frame();
         let b_held = duo.b.confirmed_frame();
-        let a_events_before_failure = duo.a_events.len();
-        let b_events_before_failure = duo.b_events.len();
-        for _ in 0..240 {
+        let a_events_before_drop = duo.a_events.len();
+        let b_events_before_drop = duo.b_events.len();
+        for i in 0..600_u32 {
             poll_round_real(&mut duo, &mut c2);
-            if duo.a.current_state() == SessionState::Synchronizing
-                && duo.b.current_state() == SessionState::Synchronizing
-            {
-                break;
+            if i % 3 == 2 {
+                #[allow(clippy::cast_possible_truncation)]
+                // test: bounded loop counter.
+                {
+                    try_advance_capped(
+                        &mut duo.a,
+                        0,
+                        80 + (i % 8) as u8,
+                        &mut duo.a_shadow,
+                        apply_requests,
+                    );
+                    try_advance_capped(
+                        &mut duo.b,
+                        1,
+                        81 + (i % 8) as u8,
+                        &mut duo.b_shadow,
+                        apply_requests,
+                    );
+                }
             }
         }
-        assert_eq!(duo.a.current_state(), SessionState::Synchronizing);
-        assert_eq!(duo.b.current_state(), SessionState::Synchronizing);
-        assert!(duo.a.confirmed_frame() <= a_held);
-        assert!(duo.b.confirmed_frame() <= b_held);
-        duo.a_events.extend(duo.a.events());
-        duo.b_events.extend(duo.b.events());
-        assert!(
-            !duo.a_events[a_events_before_failure..]
-                .iter()
-                .chain(&duo.b_events[b_events_before_failure..])
-                .any(|event| matches!(
+        assert_npeer_survivors_certify_the_dead_slot(
+            &duo,
+            (a_events_before_drop, b_events_before_drop),
+            (a_held, b_held),
+        );
+    }
+
+    /// The survivors of a committed joiner that never delivered input at or
+    /// above `F` certify its drop (#964): each emits `PeerDropped` for slot 2,
+    /// stays `Running`, advances its confirmed frame past the prefix it held
+    /// when the slot went dark, and raises no `DesyncDetected`; both freeze
+    /// the slot at the same certified cut and agree byte for byte on every
+    /// frame both saved, including frames past the cut.
+    fn assert_npeer_survivors_certify_the_dead_slot(
+        duo: &Duo,
+        (a_events_before_drop, b_events_before_drop): (usize, usize),
+        (a_held, b_held): (Frame, Frame),
+    ) {
+        for (name, session, events, held) in [
+            ("A", &duo.a, &duo.a_events[a_events_before_drop..], a_held),
+            ("B", &duo.b, &duo.b_events[b_events_before_drop..], b_held),
+        ] {
+            assert!(
+                events.iter().any(|event| matches!(
                     event,
                     FortressEvent::PeerDropped { handle, .. }
                         if *handle == PlayerHandle::new(2)
                 )),
-            "the unavailable certificate cannot emit PeerDropped",
+                "survivor {name} must certify the dead slot's drop",
+            );
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, FortressEvent::DesyncDetected { .. })),
+                "survivor {name} must not desync across the drop",
+            );
+            assert_eq!(
+                session.current_state(),
+                SessionState::Running,
+                "survivor {name}"
+            );
+            assert!(
+                session.confirmed_frame() > held,
+                "survivor {name} must confirm past its held prefix {held:?} (now {:?})",
+                session.confirmed_frame()
+            );
+        }
+        let status = duo.a.local_connect_status[2];
+        assert!(status.disconnected, "the slot is frozen on A");
+        assert_eq!(
+            duo.b.local_connect_status[2], status,
+            "both survivors certify the same cut"
         );
-        assert!(
-            !duo.a_events[a_events_before_failure..]
-                .iter()
-                .chain(&duo.b_events[b_events_before_failure..])
-                .any(|event| matches!(event, FortressEvent::DesyncDetected { .. })),
-            "fail-close prevents a confirmed-stream desync",
-        );
+        let mut past_cut = false;
+        for (frame, state) in &duo.a_shadow.states {
+            if let Some(other) = duo.b_shadow.states.get(frame) {
+                assert_eq!(state, other, "A and B byte-agree at frame {frame}");
+                past_cut |= *frame > status.last_frame.as_i32();
+            }
+        }
+        assert!(past_cut, "both survivors saved frames past the cut");
     }
 
     /// N5 buffered-attempt timeout, counter semantics (seam-staged):
@@ -35781,12 +35870,15 @@ mod npeer_mesh {
     /// in BOTH directions, never a wedge. This test stages
     /// `pending_output_limit = 6 < 8` so the pending-output bound
     /// itself is reachable and the full S34-predicted abort+retry shape
-    /// D14 pending-output loss: once the buffered joiner's certificate
-    /// path is permanently unavailable, both survivors hold their
-    /// confirmed prefixes and fail closed. The joiner remains quarantined;
-    /// no gossip re-drop or automatic retry is accepted as success.
+    /// D14 pending-output loss: no gossip re-drop or automatic retry is
+    /// accepted as success, and the buffered joiner, which never applied,
+    /// stays quarantined: it must never reach `Running` on a slot the
+    /// survivors dropped. The survivors themselves certify the drop at
+    /// `F - 1` inside the slot's floor window and keep running (#964);
+    /// before, every inventory was discarded for `MissingHistory` and both
+    /// failed closed for good.
     #[test]
-    fn npeer_commit_loss_past_output_bound_fails_certificate_closed() {
+    fn npeer_commit_loss_past_output_bound_survivors_certify_the_drop() {
         let mut duo = mesh_with_dropped_slot_opts(
             600,
             6,
@@ -35856,18 +35948,18 @@ mod npeer_mesh {
 
         let a_held = duo.a.confirmed_frame();
         let b_held = duo.b.confirmed_frame();
-        let a_events_before_failure = duo.a_events.len();
-        let b_events_before_failure = duo.b_events.len();
+        let a_events_before_drop = duo.a_events.len();
+        let b_events_before_drop = duo.b_events.len();
         // Keep driving the real outage. The old oracle expected an
-        // uncertified gossip re-drop and retry; D14 requires both
-        // certificate participants to stop at their held prefixes.
-        for step in 0..120_u32 {
+        // uncertified gossip re-drop and retry; D14 accepts only the
+        // certified drop, which the slot's floor window makes completable.
+        for step in 0..600_u32 {
             poll_round_real(&mut duo, &mut c2);
-            if duo.a.current_state() == SessionState::Synchronizing
-                && duo.b.current_state() == SessionState::Synchronizing
-            {
-                break;
-            }
+            assert_ne!(
+                c2.session.current_state(),
+                SessionState::Running,
+                "the quarantined joiner must never run on the survivors' dropped slot"
+            );
             if step % 3 == 2 {
                 for (session, handle, input, shadow) in [
                     (&mut duo.a, 0, 60, &mut duo.a_shadow),
@@ -35888,38 +35980,24 @@ mod npeer_mesh {
                 }
             }
         }
-        assert_eq!(duo.a.current_state(), SessionState::Synchronizing);
-        assert_eq!(duo.b.current_state(), SessionState::Synchronizing);
-        assert!(duo.a.confirmed_frame() <= a_held);
-        assert!(duo.b.confirmed_frame() <= b_held);
         duo.a_events.extend(duo.a.events());
         duo.b_events.extend(duo.b.events());
-        assert!(
-            !duo.a_events[a_events_before_failure..]
-                .iter()
-                .chain(&duo.b_events[b_events_before_failure..])
-                .any(|event| matches!(
-                    event,
-                    FortressEvent::PeerDropped { handle, .. }
-                        if *handle == PlayerHandle::new(2)
-                )),
-            "pending-output loss cannot manufacture a graceful-drop certificate",
+        assert_npeer_survivors_certify_the_dead_slot(
+            &duo,
+            (a_events_before_drop, b_events_before_drop),
+            (a_held, b_held),
         );
-        assert!(
-            !duo.a_events[a_events_before_failure..]
-                .iter()
-                .chain(&duo.b_events[b_events_before_failure..])
-                .any(|event| matches!(event, FortressEvent::DesyncDetected { .. })),
-            "the mesh fails closed before confirmed histories diverge",
-        );
+        // The live joiner is the drop's target: the certified commit omits
+        // it, so it halts (`coordinated_drop_accept_commit`) with its
+        // snapshot still buffered, never applied.
         assert_eq!(
             c2.session.current_state(),
-            SessionState::HotJoining,
-            "the buffered joiner remains quarantined while both survivors fail closed",
+            SessionState::Synchronizing,
+            "the dropped joiner halts on the survivors' certified commit",
         );
         assert!(
             c2.buffered_frames().is_some(),
-            "uncommitted bytes remain buffered"
+            "the uncommitted snapshot stays buffered, never applied"
         );
     }
 
