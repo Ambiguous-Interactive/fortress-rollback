@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pre-existing:** a `ContinueWithout` drop now commits when one survivor received none of the dropped peer's inputs and its real frame 0 is not the default. That survivor reports an empty receipt and installs the real input from another survivor instead of failing closed (#947).
 - **Pre-existing:** a `ContinueWithout` drop no longer splits survivors' histories when one survivor received none of the dropped peer's inputs. Its default stand-in for frame 0 is now checked against a survivor's real input, and the drop fails closed if they differ (#945).
 - **Pre-existing:** a `SyncTestSession` rollback whose re-simulation fails now leaves the session at its starting frame, as P2P sessions do (#900). Before, it was left partly rewound, out of step with the application (#918).
 - **Pre-existing:** a P2P rollback whose re-simulation fails now leaves the session at its starting frame with the misprediction still flagged, so each advance retries it. Before, the session was left partly rewound, out of step with the application (#900).

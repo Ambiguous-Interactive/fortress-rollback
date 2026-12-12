@@ -188,6 +188,57 @@ impl<T: Config> P2PSession<T> {
         Ok(())
     }
 
+    /// Whether no reported participant holds any history for `target`.
+    ///
+    /// Every report carries one receipt per target; an absent receipt counts
+    /// as held so a malformed attempt never takes the stand-in path.
+    fn coordinated_drop_target_unheld(
+        active: &CoordinatedDropAttempt<T::Address>,
+        target: &DropTarget,
+    ) -> bool {
+        active.reports.values().all(|report| {
+            report.receipts.iter().any(|receipt| {
+                receipt.target == target.handle && receipt.contiguous_through.is_null()
+            })
+        })
+    }
+
+    /// Writes `Input::default()` as frame 0 for each target that no reported
+    /// participant holds any history for, under a cut of frame 0.
+    ///
+    /// Nobody can backfill such a target, and every participant writes the
+    /// same default, so the Ready digest still covers one shared frame 0.
+    /// `coordinated_drop_required_start` skips these targets. A target held
+    /// by any participant is backfilled from its real frame 0 instead (#947).
+    pub(super) fn coordinated_drop_install_pristine_stand_ins(
+        &mut self,
+        targets: &[DropTarget],
+    ) -> Result<(), DropAbortReason> {
+        let Some(active) = self.coordinated_drop.active.as_ref() else {
+            return Ok(());
+        };
+        for target in targets {
+            if !Self::coordinated_drop_target_unheld(active, target) {
+                continue;
+            }
+            let handle = PlayerHandle::new(usize::from(target.handle));
+            if self
+                .sync_layer
+                .confirmed_input(handle, Frame::new(0))
+                .is_ok()
+            {
+                continue;
+            }
+            self.sync_layer
+                .install_missing_backfill(
+                    handle,
+                    &[PlayerInput::new(Frame::new(0), T::Input::default())],
+                )
+                .map_err(|_error| DropAbortReason::MissingHistory)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn coordinated_drop_required_start(
         active: &CoordinatedDropAttempt<T::Address>,
         cut: Frame,
@@ -200,12 +251,25 @@ impl<T: Config> P2PSession<T> {
                     .iter()
                     .find(|receipt| receipt.target == target.handle)
                     .ok_or(DropAbortReason::MissingHistory)?;
+                if receipt.contiguous_through.is_null() {
+                    // An empty receipt backfills the target's real history
+                    // from frame 0, with no overlap to compare. Under a cut of
+                    // frame 0 with nobody holding the target, every
+                    // participant writes the same stand-in instead; see
+                    // `coordinated_drop_install_pristine_stand_ins` (#947).
+                    if cut != Frame::new(0) || !Self::coordinated_drop_target_unheld(active, target)
+                    {
+                        start = Some(Frame::new(0));
+                    }
+                    continue;
+                }
                 if receipt.contiguous_through < cut {
-                    // A receipt ending at frame 0 may be the pristine stand-in:
-                    // the default a participant writes for a target it received
-                    // nothing from (see `coordinated_drop_inventory`). A cut
-                    // above 0 means another participant reported the target's real
-                    // history through the cut, so re-send frame 0 too. The
+                    // A receipt ending at frame 0 may still be a pristine
+                    // stand-in that an earlier attempt wrote under a cut of
+                    // frame 0 (see `coordinated_drop_install_pristine_stand_ins`).
+                    // A cut above 0 means another participant reported the
+                    // target's real history through the cut, so re-send frame 0
+                    // too. The
                     // receiver's overlap check then installs the range only if
                     // the stand-in equals the real frame 0, and fails closed
                     // with `ConflictingHistory` otherwise. A donor that no longer

@@ -1291,7 +1291,7 @@ impl<T: Config> P2PSession<T> {
     }
 
     pub(super) fn coordinated_drop_inventory(
-        &mut self,
+        &self,
         operation: DropOperationId,
         participant: u16,
         targets: &[DropTarget],
@@ -1303,7 +1303,7 @@ impl<T: Config> P2PSession<T> {
             .map_err(|_error| allocation_failed("p2p.coordinated_drop.receipts", targets.len()))?;
         for target in targets {
             let handle = PlayerHandle::new(usize::from(target.handle));
-            let mut range = self
+            let range = self
                 .sync_layer
                 .retained_input_range(handle)
                 .map_err(|_error| FortressError::InternalErrorStructured {
@@ -1311,34 +1311,13 @@ impl<T: Config> P2PSession<T> {
                         "coordinated drop could not inspect retained target history",
                     ),
                 })?;
-            // With nothing exposed yet, the hold is clamped to frame 0. Write
-            // the target's frame 0 as `Input::default()` so the same
-            // transactional cut path handles a pristine removal. The default
-            // is only a stand-in: another participant may hold the target's
-            // real frame 0. Under a cut above 0,
-            // `coordinated_drop_required_start` re-sends frame 0 for this
-            // receipt and the backfill overlap check fails the attempt closed
-            // if the two differ (#945).
-            if range.is_none() && exposed_confirmed == Frame::new(0) {
-                self.sync_layer
-                    .install_missing_backfill(
-                        handle,
-                        &[PlayerInput::new(Frame::new(0), T::Input::default())],
-                    )
-                    .map_err(|_error| FortressError::InternalErrorStructured {
-                        kind: InternalErrorKind::Custom(
-                            "coordinated drop could not materialize pristine frame zero",
-                        ),
-                    })?;
-                range = self
-                    .sync_layer
-                    .retained_input_range(handle)
-                    .map_err(|_error| FortressError::InternalErrorStructured {
-                        kind: InternalErrorKind::Custom(
-                            "coordinated drop could not re-read pristine history",
-                        ),
-                    })?;
-            }
+            // No retained target history reports an empty receipt
+            // (`Frame::NULL` on both ends). Report validation accepts it only
+            // while nothing is exposed, and `coordinated_drop_required_start`
+            // then backfills the target's real history from frame 0. Only when
+            // no participant holds any target history and the cut is frame 0
+            // does `coordinated_drop_install_pristine_stand_ins` write the
+            // default as frame 0 (#947).
             let (available_from, contiguous_through) = range
                 .map_or((Frame::NULL, Frame::NULL), |retained| {
                     (retained.first, retained.last)
@@ -2537,13 +2516,19 @@ impl<T: Config> P2PSession<T> {
                             .iter()
                             .zip(&active.targets)
                             .any(|(receipt, target)| {
+                                // An empty receipt holds no target history; it
+                                // is valid only while nothing is exposed (#947).
+                                let empty = receipt.available_from.is_null()
+                                    && receipt.contiguous_through.is_null()
+                                    && report.exposed_confirmed == Frame::new(0);
                                 let exposed_beyond_receipt =
                                     report.exposed_confirmed > receipt.contiguous_through;
                                 receipt.target != target.handle
-                                    || !receipt.contiguous_through.is_valid()
-                                    || !receipt.available_from.is_valid()
-                                    || receipt.available_from > receipt.contiguous_through
-                                    || exposed_beyond_receipt
+                                    || (!empty
+                                        && (!receipt.contiguous_through.is_valid()
+                                            || !receipt.available_from.is_valid()
+                                            || receipt.available_from > receipt.contiguous_through
+                                            || exposed_beyond_receipt))
                             })
                     {
                         Self::coordinated_drop_discard_artifact(
@@ -3928,6 +3913,12 @@ impl<T: Config> P2PSession<T> {
                 required_start,
             )
         };
+        if cut == Frame::new(0) {
+            if let Err(reason) = self.coordinated_drop_install_pristine_stand_ins(&targets) {
+                self.coordinated_drop_fail_closed(reason, true);
+                return;
+            }
+        }
         if let (Some(_), None) = (required_start, donor) {
             // Inventory completeness reports what peers retained when they
             // snapshotted, not what they can retain later. A participant can
