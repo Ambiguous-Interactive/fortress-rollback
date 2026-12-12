@@ -1989,6 +1989,86 @@ fn joiner_backfill_reports_guard_failures() {
     }
 }
 
+/// The persisted-endpoint gap case: the joiner's endpoint already holds
+/// organic output that starts after the activation frame `F`, so `[F, ..)`
+/// is missing in front of it. The backfill must replace those entries with
+/// the whole window, keeping the queue frame-monotonic from `F`; appending
+/// the window behind them would leave the gap at the front of the queue.
+/// Because the entries are cleared, the whole `pending_output_limit` is
+/// available to the window.
+#[test]
+#[cfg(feature = "hot-join")]
+fn joiner_backfill_replaces_organic_output_that_starts_after_f() {
+    use crate::sessions::config::SyncConfig;
+    use crate::time_sync::TimeSyncConfig;
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+    let addr = test_addr(9121);
+    // The four-frame window fits a four-entry limit only once the two
+    // organic entries are cleared: the plan must count the whole limit, and
+    // an exact fit is still a fit.
+    let mut host: P2PSession<TestConfig> = SessionBuilder::new()
+        .with_protocol_config(ProtocolConfig {
+            pending_output_limit: 4,
+            ..ProtocolConfig::default()
+        })
+        .with_num_players(2)
+        .expect("num_players")
+        .add_player(PlayerType::Local, PlayerHandle::new(0))
+        .expect("local player")
+        .add_reserved_player(addr, PlayerHandle::new(1))
+        .expect("reserved slot")
+        .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
+        .expect("staged serving host");
+    host.poll_remote_clients();
+    for _ in 0..4 {
+        advance_host_and_save(&mut host);
+    }
+    let mut endpoint = UdpProtocol::<TestConfig>::new(
+        vec![PlayerHandle::new(1)],
+        addr,
+        2,
+        1,
+        8,
+        crate::input_queue::INPUT_QUEUE_LENGTH,
+        Duration::from_secs(2),
+        Duration::from_millis(500),
+        60,
+        DesyncDetection::Off,
+        SyncConfig::default(),
+        ProtocolConfig::default(),
+        TimeSyncConfig::default(),
+    )
+    .expect("endpoint constructs");
+    endpoint.force_running_for_tests();
+    for frame in [2, 3] {
+        let mut inputs = BTreeMap::new();
+        inputs.insert(
+            PlayerHandle::new(0),
+            PlayerInput::new(Frame::new(frame), 0u8),
+        );
+        endpoint.enqueue_replicated_input(&inputs);
+    }
+    assert_eq!(endpoint.oldest_pending_input_frame(), Frame::new(2));
+    host.player_reg.remotes.insert(addr, endpoint);
+
+    assert!(
+        host.backfill_joiner_pending_inputs(&addr, Frame::new(0)),
+        "the window [0, 3] fits the limit once the organic entries are cleared"
+    );
+    let endpoint = host.player_reg.remotes.get(&addr).expect("joiner endpoint");
+    assert_eq!(
+        endpoint.oldest_pending_input_frame(),
+        Frame::new(0),
+        "the queue restarts at F"
+    );
+    assert_eq!(
+        endpoint.pending_output_len_for_tests(),
+        4,
+        "the window replaced the organic entries instead of joining them"
+    );
+}
+
 #[test]
 fn remote_disconnect_snapshot_reports_missing_handles_and_unbounded_frame() {
     use crate::sessions::config::SyncConfig;

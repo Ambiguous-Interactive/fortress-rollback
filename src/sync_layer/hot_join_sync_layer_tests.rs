@@ -513,6 +513,11 @@ fn a_cut_in_the_reactivation_floor_window_freezes_through_the_floor() {
         None,
         "the slot's live era at or below f0 was discarded"
     );
+    assert_eq!(
+        sync_layer.reactivation_floor_input(slot, Frame::new(10)),
+        None,
+        "F itself belongs to the reopened ring, not the floor"
+    );
 
     assert!(
         sync_layer
@@ -588,6 +593,11 @@ fn an_empty_reactivation_window_serves_its_bound_frame_as_first_presented() {
         sync_layer.reactivation_floor_input(slot, Frame::new(3)),
         None,
         "the live era below f0 was discarded"
+    );
+    assert_eq!(
+        sync_layer.reactivation_floor_input(slot, Frame::new(5)),
+        None,
+        "F itself belongs to the reopened ring, not the floor"
     );
 
     let connect_status = vec![ConnectionStatus::default(); 2];

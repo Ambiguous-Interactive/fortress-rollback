@@ -1946,6 +1946,11 @@ struct SplitScenario {
     host_disconnects: usize,
     joiner_disconnects: usize,
     joiner_state: SessionState,
+    /// The host reported disconnecting a joiner whose snapshot its serve
+    /// never committed.
+    host_failed_closed: bool,
+    /// `JoinRequested` events the host raised, one per serve it opened.
+    join_requests: usize,
     /// Common confirmed frames from `F` that both peers simulated.
     compared: usize,
     /// Common confirmed frames from `F` where the peers' states differ.
@@ -1988,11 +1993,13 @@ fn run_split_scenario(
         dropped_acks: Arc::clone(&dropped_acks),
     };
 
+    let observer = Arc::new(CollectingObserver::new());
     let mut host = SessionBuilder::<StubConfig>::new()
         .with_protocol_config(protocol_config(&clock))
         .with_num_players(2)?
         .with_hot_join(true)
         .with_hot_join_serve_timeout_polls(serve_timeout_polls)?
+        .with_violation_observer(observer.clone())
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
         .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
         .start_p2p_session(host_socket)?;
@@ -2016,6 +2023,7 @@ fn run_split_scenario(
     let mut peer_joined = false;
     let mut host_disconnects = 0_usize;
     let mut joiner_disconnects = 0_usize;
+    let mut join_requests = 0_usize;
     let mut paused_frame: Option<i32> = None;
     let mut resumed_solo = false;
     let mut lossy_left: Option<usize> = if silent { None } else { Some(lossy_polls) };
@@ -2032,6 +2040,9 @@ fn run_split_scenario(
         }
         host.poll_remote_clients();
         for event in drain_events(&mut host) {
+            if matches!(event, FortressEvent::JoinRequested { .. }) {
+                join_requests += 1;
+            }
             match event {
                 FortressEvent::JoinRequested { .. } if paused_frame.is_none() => {
                     paused_frame = Some(host.current_frame().as_i32());
@@ -2116,6 +2127,12 @@ fn run_split_scenario(
         host_disconnects,
         joiner_disconnects,
         joiner_state: joiner.current_state(),
+        host_failed_closed: observer.violations().iter().any(|violation| {
+            violation
+                .message
+                .contains("that its serve never committed; disconnecting it")
+        }),
+        join_requests,
         compared,
         diverged,
     })
@@ -2137,6 +2154,10 @@ fn two_peer_lost_snapshot_acks_still_complete_the_join() -> Result<(), FortressE
     assert!(
         run.dropped_acks > 0,
         "acks must have been dropped (non-vacuous)"
+    );
+    assert!(
+        !run.host_failed_closed,
+        "a committed join is never disconnected as abandoned"
     );
     assert!(
         run.peer_joined && !run.torn_down(),
@@ -2179,6 +2200,17 @@ fn two_peer_serve_abort_after_apply_fails_closed() -> Result<(), FortressError> 
          (peer_joined={}, resumed={})",
         run.peer_joined,
         run.host_paused_then_resumed_solo,
+    );
+    assert_eq!(
+        run.join_requests, 1,
+        "no second serve opened, so only the abandoned-joiner check can disconnect the joiner"
+    );
+    assert!(
+        run.host_failed_closed,
+        "the host itself disconnects the joiner once its input arrives, rather than \
+         leaving the split to some later timeout (diverged at {} of {} frames)",
+        run.diverged.len(),
+        run.compared,
     );
     assert!(
         run.torn_down(),
