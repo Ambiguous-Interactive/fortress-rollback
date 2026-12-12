@@ -15,7 +15,11 @@
 #
 # TLA check names derive from the spec file stems (a `*Trace.tla` spec maps to
 # its registered `<stem>Contract` check). Symbols are advisory `path::name`
-# definitions; paths, specs, harnesses, proofs, and tests fail closed.
+# definitions; paths, specs, harnesses, proofs, and tests fail closed. A symbol
+# resolves to the first function of that name, else to the first struct, enum,
+# union, trait, type, const, or static item of that name together with its outer
+# attributes and every `impl` block for it in the file. A path that lists
+# symbols counts only changes inside them.
 # Expired residual review_by dates fail the check so the gap is re-triaged.
 #
 # Rust test entries use the libtest/nextest ID `<module path>::<name>`. The
@@ -67,7 +71,7 @@ status = "bounded"
 owner = "maintainer"
 last_reviewed = "2026-11-26"
 paths = ["src/sessions/checksum_basis.rs", "src/sessions/p2p_session.rs", "src/network/messages.rs"]
-symbols = ["src/sessions/checksum_basis.rs::record_freeze", "src/sessions/checksum_basis.rs::token_at", "src/sessions/checksum_basis.rs::history_token_for", "src/sessions/p2p_session.rs::invalidate_checksum_mismatch_from"]
+symbols = ["src/sessions/checksum_basis.rs::record_freeze", "src/sessions/checksum_basis.rs::token_at", "src/sessions/checksum_basis.rs::history_token_for", "src/sessions/p2p_session.rs::invalidate_checksum_mismatch_from", "src/network/messages.rs::ChecksumReport", "src/network/messages.rs::ChecksumBasis", "src/network/messages.rs::MAX_CHECKSUM_BASIS_EVENTS", "src/network/messages.rs::StateSnapshot", "src/network/messages.rs::ConnectionStatus"]
 specs = ["specs/tla/ChecksumExchange.tla", "specs/tla/ChecksumBasis.tla"]
 kani = ["proof_checksum_basis_same_converged_history_same_token", "proof_checksum_basis_lower_boundary_replaces_term", "proof_checksum_basis_higher_or_equal_redetection_idempotent", "proof_checksum_basis_token_unchanged_below_boundary", "proof_checksum_basis_adopt_preserves_tokens_above_snapshot"]
 z3 = ["z3_proof_different_basis_is_never_compared"]
@@ -157,7 +161,7 @@ status = "modeled"
 owner = "maintainer"
 last_reviewed = "2026-11-26"
 paths = ["src/sessions/p2p_session.rs", "src/sessions/p2p_session/lifecycle.rs", "src/network/protocol/mod.rs", "src/network/messages.rs"]
-symbols = ["src/sessions/p2p_session/lifecycle.rs::remote_slot_confirmed_bound", "src/sessions/p2p_session/lifecycle.rs::remote_slot_confirmed_bound_with_topology", "src/sessions/p2p_session/lifecycle.rs::remote_slot_confirmed_bound_observation_over", "src/sessions/p2p_session/lifecycle.rs::fold_endpoints", "src/sessions/p2p_session/lifecycle.rs::pessimistic_floor_relay_topology", "src/sessions/p2p_session/lifecycle.rs::relay_topology_visiting_fold_endpoints", "src/network/protocol/mod.rs::merge_peer_connect_status", "src/network/protocol/mod.rs::send_floor_reply", "src/sessions/p2p_session.rs::poll_remote_clients", "src/sessions/p2p_session.rs::confirmed_frame", "src/sessions/p2p_session.rs::endpoint_is_reserved"]
+symbols = ["src/sessions/p2p_session/lifecycle.rs::remote_slot_confirmed_bound", "src/sessions/p2p_session/lifecycle.rs::remote_slot_confirmed_bound_with_topology", "src/sessions/p2p_session/lifecycle.rs::remote_slot_confirmed_bound_observation_over", "src/sessions/p2p_session/lifecycle.rs::fold_endpoints", "src/sessions/p2p_session/lifecycle.rs::pessimistic_floor_relay_topology", "src/sessions/p2p_session/lifecycle.rs::relay_topology_visiting_fold_endpoints", "src/network/protocol/mod.rs::merge_peer_connect_status", "src/network/protocol/mod.rs::send_floor_reply", "src/sessions/p2p_session.rs::poll_remote_clients", "src/sessions/p2p_session.rs::confirmed_frame", "src/sessions/p2p_session.rs::endpoint_is_reserved", "src/network/messages.rs::ConnectionStatus", "src/network/messages.rs::Input", "src/network/messages.rs::FloorRequest", "src/network/messages.rs::FloorReply"]
 specs = ["specs/tla/DoubleFailureRelay.tla"]
 tests = ["sessions::p2p_session::tests::remote_slot_confirmed_bound_consumes_relay_floor_round_after_prune", "sessions::p2p_session::tests::confirmed_frame_post_prune_unreplied_relay_holds_at_last_confirmed", "sessions::p2p_session::tests::p2p_session_modules_keep_mapped_entry_points_test_visible", "sessions::p2p_session::tests::same_advance_propagated_prune_resets_the_floor_round_before_the_fold", "sessions::p2p_session::tests::fold_endpoint_list_differential::collected_endpoint_list_folds_like_the_per_slot_walk", "sessions::p2p_session::tests::confirmed_frame_folds_the_endpoint_past_the_inline_capacity"]
 scope = "N>=4 relay residual with the seq-validated pessimistic floor round; non-hot-join topology and monotone healing stay in Rust"

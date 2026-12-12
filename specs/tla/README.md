@@ -112,7 +112,7 @@ runtime refinement mapping and its explicit abstraction gaps.
 The field-reason model covers `NumPlayers` before `InputWidth`, which is enough
 to verify ordering and `ours`/`theirs` orientation. Rust tests for M5 §8.3 must
 still cover every omitted reason (`ProtocolVersion`, `Fps`, `MaxPrediction`,
-`DesyncInterval`, `Features`, and `ConfigDigest`), translation into both public
+`DesyncInterval`, `QueueLength`, `Features`, and `ConfigDigest`), translation into both public
 session event types, and exactly-once delivery across repeated mismatched
 requests. Digest calculation, token entropy, and hostile-source authentication
 are outside this model.

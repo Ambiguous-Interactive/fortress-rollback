@@ -1676,6 +1676,7 @@ impl<T: Config> SessionBuilder<T> {
                         peer_addr.clone(),
                         self.local_players,
                         self.desync_detection,
+                        self.input_queue_config.queue_length,
                     )?;
                     self.player_reg.remotes.insert(peer_addr, endpoint);
                 },
@@ -1687,6 +1688,7 @@ impl<T: Config> SessionBuilder<T> {
                         peer_addr.clone(),
                         self.num_players,
                         DesyncDetection::Off,
+                        0,
                     )?;
                     self.player_reg.spectators.insert(peer_addr, endpoint);
                 },
@@ -1971,6 +1973,7 @@ impl<T: Config> SessionBuilder<T> {
                         peer_addr.clone(),
                         self.local_players,
                         self.desync_detection,
+                        self.input_queue_config.queue_length,
                     )?;
                     // Defer input processing until the snapshot is applied: the
                     // joiner must not ack the host's inputs before the activation
@@ -1986,6 +1989,7 @@ impl<T: Config> SessionBuilder<T> {
                         peer_addr.clone(),
                         self.num_players,
                         DesyncDetection::Off,
+                        0,
                     )?;
                     self.player_reg.spectators.insert(peer_addr, endpoint);
                 },
@@ -2277,6 +2281,8 @@ impl<T: Config> SessionBuilder<T> {
             self.num_players,
             1, //should not matter since the spectator is never sending
             self.max_prediction,
+            // A spectator link does not compare input-queue lengths.
+            0,
             self.disconnect_timeout,
             self.disconnect_notify_start,
             self.fps,
@@ -2443,12 +2449,16 @@ impl<T: Config> SessionBuilder<T> {
         )
     }
 
+    /// `queue_length` is the input-queue length the handshake advertises and
+    /// compares: the builder's own for a player link, `0` for a spectator link
+    /// (see `SessionConfigBlock::queue_length`).
     fn create_endpoint(
         &self,
         handles: Vec<PlayerHandle>,
         peer_addr: T::Address,
         local_players: usize,
         desync_detection: DesyncDetection,
+        queue_length: usize,
     ) -> Result<UdpProtocol<T>, FortressError> {
         // create the endpoint, set parameters
         let mut endpoint = UdpProtocol::new(
@@ -2457,6 +2467,7 @@ impl<T: Config> SessionBuilder<T> {
             self.num_players,
             local_players,
             self.max_prediction,
+            queue_length,
             self.disconnect_timeout,
             self.disconnect_notify_start,
             self.fps,

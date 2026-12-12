@@ -2197,6 +2197,202 @@ def _fn_range(path: Path, name: str) -> tuple[int, int] | None:
     return _fn_range_text(_read(path) or "", name)
 
 
+_ITEM_RE = r"\b(struct|enum|union|trait|type|const|static)\s+(?:mut\s+)?{name}\b"
+# Items whose span is a value: they end at their terminating `;`, past any
+# block inside the initializer (`const X: usize = if c {{ 1 }} else {{ 2 }};`).
+_VALUE_ITEMS = frozenset({"type", "const", "static"})
+
+
+def _attribute_start(lines: list[str], start: int) -> int:
+    """Return the first line of the outer attributes directly above *start*.
+
+    Blank lines (comments are already blank) are skipped. A multi-line
+    attribute is followed upward through its unmatched closing brackets, so a
+    `#[cfg_attr(` head is found; a preceding item's array literal is not
+    taken, because its first line does not start with `#[`.
+    """
+    first = start
+    index = start - 1
+    pending = 0
+    while index >= 0:
+        stripped = lines[index].strip()
+        if not stripped and pending == 0:
+            index -= 1
+            continue
+        pending += stripped.count("]") - stripped.count("[")
+        if pending == 0 and stripped.startswith("#["):
+            first = index
+        elif pending <= 0:
+            break
+        index -= 1
+    return first
+
+
+def _item_end(
+    lines: list[str], start: int, *, value: bool = False, column: int = 0
+) -> int:
+    """Return the last line of the item starting at *start*.
+
+    Every item ends at its first top-level `;` (a unit or tuple struct, a
+    `const`, a `type`). A braced item (a struct, enum, trait, or `impl`) also
+    ends where its body closes; a *value* item does not, so a block in its
+    initializer stays inside the span. Scanning starts at *column* of the
+    first line, so an `impl` span can start at its body's opening brace.
+    """
+    depth = 0
+    for end in range(start, len(lines)):
+        for char in lines[end][column if end == start else 0 :]:
+            if char in "{([":
+                depth += 1
+            elif char in "})]":
+                depth -= 1
+                if depth == 0 and char == "}" and not value:
+                    return end
+            elif char == ";" and depth == 0:
+                return end
+    return len(lines) - 1
+
+
+def _item_range_text(text: str, name: str) -> tuple[int, int] | None:
+    """Return the 1-based span of a type or constant item, with its attributes.
+
+    Outer attributes are part of the span: a changed `derive` or `serde`
+    attribute changes the item as much as a changed field does.
+    """
+    lines = _strip_structure(text, "rust").split("\n")
+    pattern = re.compile(_ITEM_RE.format(name=re.escape(name)))
+    matches: list[tuple[int, int, re.Match[str]]] = []
+    depth = 0
+    for start, line in enumerate(lines):
+        match = pattern.search(line)
+        if match:
+            # The depth at the match itself, so a one-line
+            # `trait T { type Name; }` is nested, not file-level.
+            prefix = line[: match.start()]
+            matches.append((depth + prefix.count("{") - prefix.count("}"), start, match))
+        depth += line.count("{") - line.count("}")
+    if not matches:
+        return None
+    # A file-level item wins over a nested one of the same name, such as a
+    # trait's associated `type Name;` declared earlier.
+    _, start, match = min(matches, key=lambda found: (found[0] != 0, found[1]))
+    value = is_member(match.group(1), _VALUE_ITEMS)
+    return (
+        _attribute_start(lines, start) + 1,
+        _item_end(lines, start, value=value, column=match.start()) + 1,
+    )
+
+
+_IMPL_START_RE = re.compile(r"^\s*(?:unsafe\s+)?impl\b")
+
+
+def _impl_header(lines: list[str], start: int) -> tuple[str, int, int]:
+    """Return an `impl` header on one line, and its body's `{` line and column.
+
+    The body opens at the first `{` outside the header's generic arguments,
+    parentheses, and braced const expressions. A `->` arrow is not a closing
+    `>`.
+    """
+    parts: list[str] = []
+    angle = paren = brace = 0
+    for index in range(start, len(lines)):
+        line = lines[index].replace("->", "  ")
+        for column, char in enumerate(line):
+            if char == "{":
+                if angle <= 0 and paren == 0 and brace == 0:
+                    parts.append(line[:column])
+                    return " ".join(parts), index, column
+                brace += 1
+            elif char == "}":
+                brace -= 1
+            elif brace == 0 and char == "<":
+                angle += 1
+            elif brace == 0 and char == ">":
+                angle -= 1
+            elif char in "([":
+                paren += 1
+            elif char in ")]":
+                paren -= 1
+        parts.append(line)
+    return " ".join(parts), len(lines) - 1, 0
+
+
+def _impl_is_for(header: str, name: str) -> bool:
+    """Return whether an `impl` header implements something for type *name*.
+
+    The header may span lines. Its generics are skipped by bracket depth, a
+    `where` clause is ignored, and the self type is the path after `for` in a
+    trait implementation, or the first path in an inherent one.
+    """
+    rest = _IMPL_START_RE.sub("", re.split(r"\bwhere\b", header, maxsplit=1)[0], count=1)
+    rest = rest.replace("->", "  ").lstrip()
+    if rest.startswith("<"):
+        depth = 0
+        for index, char in enumerate(rest):
+            depth += (char == "<") - (char == ">")
+            if depth == 0:
+                rest = rest[index + 1 :]
+                break
+        else:
+            return False
+    trait_and_self = re.split(r"\bfor\s+", rest, maxsplit=1)
+    self_type = trait_and_self[-1]
+    return (
+        re.match(
+            rf"\s*(?:&\s*(?:'\w+\s+)?(?:mut\s+)?)?(?:\w+::)*{re.escape(name)}\b",
+            self_type,
+        )
+        is not None
+    )
+
+
+def _impl_ranges_text(text: str, name: str) -> list[tuple[int, int]]:
+    """Return the 1-based spans of every `impl` block for type *name*."""
+    lines = _strip_structure(text, "rust").split("\n")
+    spans: list[tuple[int, int]] = []
+    for start, line in enumerate(lines):
+        if not _IMPL_START_RE.match(line):
+            continue
+        header, body_line, body_column = _impl_header(lines, start)
+        if _impl_is_for(header, name):
+            end = _item_end(lines, body_line, column=body_column)
+            spans.append((_attribute_start(lines, start) + 1, end + 1))
+    return spans
+
+
+def _symbol_spans_text(text: str, name: str) -> tuple[tuple[int, int], ...]:
+    """Return a mapped symbol's spans.
+
+    A function maps to its own span. Otherwise the symbol is a type or
+    constant item: its definition, with outer attributes, and every `impl`
+    block for it in the file, so a changed `Default` or method counts too.
+    """
+    function = _fn_range_text(text, name)
+    if function is not None:
+        return (function,)
+    item = _item_range_text(text, name)
+    if item is None:
+        return ()
+    return (item, *_impl_ranges_text(text, name))
+
+
+def _symbol_range_text(text: str, name: str) -> tuple[int, int] | None:
+    """Return a mapped symbol's defining span: a function, or a type item."""
+    spans = _symbol_spans_text(text, name)
+    return spans[0] if spans else None
+
+
+def _spans_hit(diff: FileDiff | None, spans: tuple[tuple[int, int], ...], old: bool) -> bool:
+    hit = _range_hit_old if old else _range_hit
+    return any(hit(diff, span) for span in spans)
+
+
+def _spans_signature(
+    text: str | None, spans: tuple[tuple[int, int], ...]
+) -> tuple[tuple[str, tuple[str, ...]] | None, ...]:
+    return tuple(_impact_signature(text, span) for span in spans)
+
+
 def _range_hit(diff: FileDiff | None, span: tuple[int, int] | None) -> bool:
     return bool(diff and span and any(span[0] <= line <= span[1] for line in diff.new_lines))
 
@@ -2300,23 +2496,29 @@ def _symbol_hits(
         current_text = _read(root / path_text)
         base_text = _base_text(root, base, path_text, base_cache)
         for name in names:
-            current_span = _fn_range(root / path_text, name)
-            base_span = _fn_range_text(base_text or "", name)
-            # A hunk inside the span counts only when the function's code
-            # changed: comment- and whitespace-only edits are not impact.
+            current_spans = _symbol_spans_text(current_text or "", name)
+            base_spans = _symbol_spans_text(base_text or "", name)
+            # A hunk inside a span counts only when the symbol's code changed:
+            # comment- and whitespace-only edits are not impact.
             if (
-                _range_hit(diff, current_span) or _range_hit_old(diff, base_span)
-            ) and _impact_signature(current_text, current_span) != _impact_signature(
-                base_text, base_span
+                _spans_hit(diff, current_spans, old=False)
+                or _spans_hit(diff, base_spans, old=True)
+            ) and _spans_signature(current_text, current_spans) != _spans_signature(
+                base_text, base_spans
             ):
                 hit_names.append(name)
             elif _definition_outside(
-                diff, name, current_text, current_span, base_text, base_span
+                diff,
+                name,
+                current_text,
+                current_spans[0] if current_spans else None,
+                base_text,
+                base_spans[0] if base_spans else None,
             ):
                 hit_names.append(name)
         if hit_names:
             reasons.append(f"{path_text} ({', '.join(hit_names)})")
-        elif not any(_fn_range(root / path_text, name) for name in names):
+        elif not any(_symbol_spans_text(current_text or "", name) for name in names):
             reasons.append(f"{path_text} (mapped path; symbol ranges not found)")
     return reasons
 

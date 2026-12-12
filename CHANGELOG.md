@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With recording on, `advance_frame` no longer re-runs the confirmation fold for each recorded frame or stages frames in a per-advance `Vec`: a recording session folds as often as one without recording (#937).
 - Confirming a frame walks the remote endpoints once per fold, for up to 16 remotes, instead of once per player slot. A fold runs 48% fewer instructions at 8 players and 58% fewer at 16, and a 16-player frame 14% fewer. Results are unchanged (#896).
 - `advance_frame` encodes local input once per frame for all remote peers and spectators, and reuses each peer's acknowledged input buffer: a warmed 16-peer mesh frame allocates 31 times instead of 46, and 8- and 16-peer advances run about 4-5% faster (#893).
+- **Breaking:** protocol v4 adds the input-queue length to the sync handshake. Player peers with different `InputQueueConfig::queue_length` now fail with the new `IncompatibleSessionReason::QueueLength` instead of overflowing mid-session; v3 peers are rejected (#912).
 
 ### Fixed
 
