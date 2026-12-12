@@ -87,7 +87,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable snapshot
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
         with:
           toolchain: stable
           components: rustfmt, clippy
@@ -196,7 +196,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable snapshot
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
         with:
           toolchain: stable
           components: clippy
@@ -497,7 +497,7 @@ jobs:
           echo "✅ MSRV versions match: $CARGO_MSRV"
 
       - name: Install MSRV toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master snapshot
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master snapshot
         with:
           toolchain: ${{ steps.cargo-msrv.outputs.msrv }}
 
@@ -520,7 +520,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install stable toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master snapshot
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master snapshot
         with:
           toolchain: stable
 
@@ -594,7 +594,7 @@ jobs:
 
       - name: Check semver compatibility
         id: semver
-        uses: obi1kenobi/cargo-semver-checks-action@6b69fcf40e9b5fb17adeb57e4b6ecd020649a239 # v2
+        uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2
 
       # Surface an actionable explanation in the job summary when the gate trips,
       # so the fix (bump + document, or revert) is visible without reading logs.
@@ -644,7 +644,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install Rust toolchain with WASM target
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable snapshot
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
@@ -731,7 +731,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install Godot Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master snapshot
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master snapshot
         with:
           toolchain: nightly-2026-08-26
           components: clippy,rust-src,rustfmt
@@ -893,7 +893,7 @@ jobs:
             arm64-${{ runner.os }}-cargo-
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable snapshot
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
         with:
           toolchain: stable
 
@@ -996,7 +996,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable snapshot
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
@@ -1081,7 +1081,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable snapshot
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable snapshot
         with:
           toolchain: stable
           targets: s390x-unknown-linux-gnu
