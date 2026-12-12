@@ -4044,10 +4044,7 @@ impl<T: Config> P2PSession<T> {
                         // Halt first, as the baseline-violation teardown
                         // does, so `advance_frame` stops; going dark then
                         // lets every survivor time this joiner out and
-                        // certify the slot's drop (except in #968's shape,
-                        // where no survivor holds this joiner's input at
-                        // `F` and the snapshot sits at the slot's freeze
-                        // frame).
+                        // certify the slot's drop.
                         report_violation!(
                             ViolationSeverity::Warning,
                             ViolationKind::NetworkProtocol,

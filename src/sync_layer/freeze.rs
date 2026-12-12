@@ -220,7 +220,8 @@ impl<T: Config> SyncLayer<T> {
     /// floor. A subsequent re-freeze deliberately leaves the floor armed:
     /// frames above the restored frozen bound are then served by the ordinary
     /// frozen branch before the floor is consulted, and frames at or below it
-    /// keep failing closed exactly as they would have.
+    /// are served exactly as they would have been: the recorded bound frame
+    /// of an empty window as first presented, everything else failing closed.
     ///
     /// # Errors
     /// Returns [`FortressError::InvalidPlayerHandle`] if `player_handle` is
@@ -247,10 +248,29 @@ impl<T: Config> SyncLayer<T> {
             .reactivation_floors
             .get_mut(player_handle.as_usize())
             .ok_or_else(|| input_queue_oob(player_handle.as_usize(), len))?;
+        // With an empty window, record how frame `frozen_bound` was
+        // presented (#968). An earlier floor that served it decided its
+        // presentation (defense in depth: survivors reject a reopen at or
+        // below a committed activation frame, so this is not expected).
+        // Otherwise it was the slot's last live frame, whose real input every
+        // survivor holds as the agreed frozen value. It presents as a live,
+        // `Confirmed` input, as a certified cut's re-simulation of it does; a
+        // survivor that predicted it correctly ran it as `Predicted`, which
+        // differs only in a status the peers need not agree on. With no
+        // captured value it stays unservable.
+        let bound = if frozen_bound.is_valid() && frozen_bound.saturating_add(1) == activation_frame
+        {
+            slot.as_ref()
+                .and_then(|earlier| earlier.presentation(frozen_bound))
+                .or_else(|| frozen_input.map(|input| (input, InputStatus::Confirmed)))
+        } else {
+            None
+        };
         *slot = Some(ReactivationFloor {
             activation_frame,
             frozen_bound,
             frozen_input,
+            bound,
         });
         Ok(())
     }
@@ -272,30 +292,29 @@ impl<T: Config> SyncLayer<T> {
             .map(|floor| floor.activation_frame)
     }
 
-    /// Returns the inclusive frame window `[frozen_bound + 1, F - 1]` that the
-    /// armed [`ReactivationFloor`] of `handle` serves, or `None` when no
-    /// floor is armed or the window is empty.
+    /// Returns `F - 1` when the armed [`ReactivationFloor`] of `handle`
+    /// serves that frame: inside a non-empty window `(frozen_bound, F)`, or
+    /// as the recorded bound frame of an empty one. `None` otherwise.
     ///
-    /// Every participant that reopened the slot armed the same floor, so the
-    /// window is history every one of them presents identically. A
-    /// coordinated drop of a slot that died before any of its input at or
-    /// above `F` spread may cut at `F - 1` only when this window is
-    /// non-empty (#964, #968).
+    /// Every participant that reopened the slot armed the same floor, so it
+    /// presents `F - 1` identically on each of them. A coordinated drop of a
+    /// slot that died before any of its input at or above `F` spread may cut
+    /// at `F - 1` only when this holds (#964, #968).
     #[cfg(feature = "hot-join")]
-    pub(crate) fn reactivation_floor_window(&self, handle: PlayerHandle) -> Option<(Frame, Frame)> {
+    pub(crate) fn reactivation_floor_last_served(&self, handle: PlayerHandle) -> Option<Frame> {
         let floor = self
             .reactivation_floors
             .get(handle.as_usize())
             .and_then(Option::as_ref)?;
-        let first = floor.frozen_bound.saturating_add(1);
         let last = floor.activation_frame.saturating_sub(1);
-        (first.is_valid() && first <= last).then_some((first, last))
+        (last.is_valid() && floor.presentation(last).is_some()).then_some(last)
     }
 
     /// The input the armed [`ReactivationFloor`] of `handle` serves at
-    /// `frame`: its captured frozen value (the default input when none was
-    /// captured) for `frame` in `(frozen_bound, F)`, as
-    /// [`Self::confirmed_inputs`] serves it; `None` outside that window.
+    /// `frame`, as [`Self::confirmed_inputs`] serves it: its captured frozen
+    /// value (the default input when none was captured) for `frame` in
+    /// `(frozen_bound, F)`, the recorded value at `frozen_bound` when the
+    /// window is empty (#968), and `None` anywhere else.
     #[cfg(feature = "hot-join")]
     pub(crate) fn reactivation_floor_input(
         &self,
@@ -306,8 +325,7 @@ impl<T: Config> SyncLayer<T> {
             .reactivation_floors
             .get(handle.as_usize())
             .and_then(Option::as_ref)?;
-        (floor.frozen_bound < frame && frame < floor.activation_frame)
-            .then(|| floor.frozen_input.unwrap_or_default())
+        floor.presentation(frame).map(|(input, _status)| input)
     }
 
     /// Reactivates a frozen/reserved slot at game frame `frame` (host side).

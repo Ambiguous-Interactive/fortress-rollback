@@ -129,11 +129,8 @@ impl<T: Config> SyncLayer<T> {
                 #[cfg(feature = "hot-join")]
                 if let Some(floor) = self.reactivation_floors.get(i).and_then(Option::as_ref) {
                     if self.current_frame < floor.activation_frame {
-                        if floor.frozen_bound < self.current_frame {
-                            inputs.push((
-                                floor.frozen_input.unwrap_or_default(),
-                                InputStatus::Disconnected,
-                            ));
+                        if let Some(presented) = floor.presentation(self.current_frame) {
+                            inputs.push(presented);
                             continue;
                         }
                         report_violation!(
@@ -227,14 +224,20 @@ impl<T: Config> SyncLayer<T> {
                 #[cfg(feature = "hot-join")]
                 if let Some(floor) = self.reactivation_floors.get(i).and_then(Option::as_ref) {
                     if frame < floor.activation_frame {
-                        if floor.frozen_bound < frame {
-                            match floor.frozen_input {
-                                Some(input) => inputs.push(PlayerInput {
-                                    frame: Frame::NULL,
-                                    input,
-                                }),
-                                None => inputs.push(PlayerInput::blank_input(Frame::NULL)),
-                            }
+                        // A frozen presentation carries the `Frame::NULL`
+                        // stamp of the frozen branch above; a live one (the
+                        // empty window's bound frame, #968) carries its
+                        // frame, as the queue would have.
+                        if let Some((input, status)) = floor.presentation(frame) {
+                            let stamp = if status == InputStatus::Disconnected {
+                                Frame::NULL
+                            } else {
+                                frame
+                            };
+                            inputs.push(PlayerInput {
+                                frame: stamp,
+                                input,
+                            });
                             continue;
                         }
                         return Err(InvalidRequestKind::NoConfirmedInput { frame }.into());

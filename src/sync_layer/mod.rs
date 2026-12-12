@@ -254,7 +254,11 @@ where
 /// value with `Disconnected` status for frames in `(frozen_bound, F)` — or
 /// fail closed where even that is impossible (frames at or below
 /// `frozen_bound` belonged to the slot's live era, whose real ring history
-/// the reset discarded). Without the floor, a sub-`F` request either leaks
+/// the reset discarded). The one exception is frame `frozen_bound` itself
+/// when the window is empty (`frozen_bound == F - 1`, a serve whose snapshot
+/// sits at the slot's freeze frame): the floor records how that frame was
+/// presented when it was armed and serves exactly that (#968). Without the
+/// floor, a sub-`F` request either leaks
 /// `InputStatus::Predicted` where every non-rolling-back peer simulated
 /// `Disconnected` (silent status divergence) or fails deep inside the queue
 /// (`SynchronizedInputsFailed` / `NoConfirmedInput`) once the joiner's real
@@ -277,12 +281,38 @@ struct ReactivationFloor<I> {
     activation_frame: Frame,
     /// The pre-reactivation frozen bound (the slot's agreed freeze frame
     /// `f0`): frames in `(f0, F)` are served with the frozen value +
-    /// `Disconnected`; frames `<= f0` are unservable (fail closed).
+    /// `Disconnected`; frames `< f0` are unservable (fail closed), and so is
+    /// `f0` itself unless `bound` records it.
     frozen_bound: Frame,
     /// The frozen value, captured when the floor is armed — the reopened
     /// queue's own tracked value is later overwritten by the joiner's real
     /// confirms, so it cannot be read lazily.
     frozen_input: Option<I>,
+    /// How frame `frozen_bound` was presented when the floor was armed, kept
+    /// only when the window `(frozen_bound, F)` is empty. A certified drop of
+    /// the slot then cuts at `F - 1 == frozen_bound` and re-simulates that
+    /// frame, which must present exactly as it first did (#968). `None` when
+    /// the window is non-empty or the presentation is unknown.
+    bound: Option<(I, InputStatus)>,
+}
+
+#[cfg(feature = "hot-join")]
+impl<I: Copy + Default> ReactivationFloor<I> {
+    /// How this floor presents `frame`: the frozen value with `Disconnected`
+    /// inside the window `(frozen_bound, F)`, the recorded presentation at
+    /// `frozen_bound`, and `None` (unservable) anywhere else below `F`.
+    fn presentation(&self, frame: Frame) -> Option<(I, InputStatus)> {
+        if self.frozen_bound < frame && frame < self.activation_frame {
+            Some((
+                self.frozen_input.unwrap_or_default(),
+                InputStatus::Disconnected,
+            ))
+        } else if frame == self.frozen_bound {
+            self.bound
+        } else {
+            None
+        }
+    }
 }
 
 /// Builds an `InternalErrorStructured`/`IndexOutOfBounds` error tagged with
@@ -529,12 +559,12 @@ impl<T: Config> SyncLayer<T> {
     /// pre-activation frames provided by a hot-join reactivation floor.
     ///
     /// `oldest_retained_input_frame` reports the oldest ring entry. A reopened
-    /// slot's ring begins at its
-    /// activation frame, but its [`ReactivationFloor`] can still serve the
-    /// frozen `(frozen_bound, activation_frame)` window exactly as the
-    /// pre-reopen simulation did. A rollback target inside that window is
-    /// servable and must not be raised merely because the ring's oldest entry
-    /// is newer. Queues with no retained range (empty/frozen) impose no
+    /// slot's ring begins at its activation frame, but its
+    /// [`ReactivationFloor`] can still serve the frozen
+    /// `(frozen_bound, activation_frame)` window, or the bound frame of an
+    /// empty one, exactly as the pre-reopen simulation did. A rollback target
+    /// there is servable and must not be raised merely because the ring's
+    /// oldest entry is newer. Queues with no retained range (empty/frozen) impose no
     /// constraint here; `synchronized_inputs` serves them from frozen/default
     /// semantics. `Frame::NULL` means no live queue constrains the target.
     pub(crate) fn oldest_servable_input_frame(&self, connect_status: &[ConnectionStatus]) -> Frame {
@@ -567,6 +597,10 @@ impl<T: Config> SyncLayer<T> {
                 // ring begins at the activation frame.
                 if floor.frozen_bound < floor.activation_frame {
                     first = first.min(floor.frozen_bound.saturating_add(1));
+                }
+                // With an empty window it also serves `frozen_bound` (#968).
+                if floor.bound.is_some() {
+                    first = first.min(floor.frozen_bound);
                 }
             }
             oldest = Some(oldest.map_or(first, |current| current.max(first)));

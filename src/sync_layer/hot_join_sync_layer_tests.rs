@@ -479,13 +479,14 @@ fn a_cut_in_the_reactivation_floor_window_freezes_through_the_floor() {
     assert_eq!(frozen, TestInput { inp: 44 });
 
     assert_eq!(
-        sync_layer.reactivation_floor_window(slot),
-        Some((Frame::new(5), Frame::new(9)))
+        sync_layer.reactivation_floor_last_served(slot),
+        Some(Frame::new(9)),
+        "the window (f0, F) serves F - 1"
     );
     assert_eq!(
-        sync_layer.reactivation_floor_window(PlayerHandle::new(1)),
+        sync_layer.reactivation_floor_last_served(PlayerHandle::new(1)),
         None,
-        "a slot with no floor has no window"
+        "a slot with no floor serves nothing"
     );
 
     assert!(
@@ -546,5 +547,148 @@ fn a_cut_in_the_reactivation_floor_window_freezes_through_the_floor() {
             .first()
             .and_then(InputQueue::last_confirmed_input),
         Some(frozen)
+    );
+}
+
+/// A serve whose snapshot sits at the slot's freeze frame reopens it with an
+/// empty window: `f0 == F - 1` (#968). The floor records how frame `f0` was
+/// first presented, the slot's real input as `Confirmed`, and serves exactly
+/// that to a re-simulation, a confirmed-input read, and a drop that cuts
+/// there. Frames below `f0` stay unservable.
+#[test]
+fn an_empty_reactivation_window_serves_its_bound_frame_as_first_presented() {
+    let mut sync_layer = SyncLayer::<TestConfig>::new(2, 8);
+    let slot = PlayerHandle::new(0);
+    for i in 0..=4i32 {
+        let input = PlayerInput::new(Frame::new(i), TestInput { inp: 40 + i as u8 });
+        assert!(sync_layer.add_remote_input(slot, input));
+        assert!(sync_layer.add_remote_input(PlayerHandle::new(1), input));
+    }
+    sync_layer
+        .freeze_player(slot, Frame::new(4))
+        .expect("freeze the slot at f0");
+    sync_layer
+        .reactivate_player_at_frame(slot, Frame::new(5))
+        .expect("reopen the slot at F = f0 + 1");
+    sync_layer
+        .set_reactivation_floor(slot, Frame::new(5), Frame::new(4))
+        .expect("arm the floor");
+    let live = TestInput { inp: 44 };
+
+    assert_eq!(
+        sync_layer.reactivation_floor_last_served(slot),
+        Some(Frame::new(4)),
+        "the empty window's bound frame is F - 1, and the floor serves it"
+    );
+    assert_eq!(
+        sync_layer.reactivation_floor_input(slot, Frame::new(4)),
+        Some(live)
+    );
+    assert_eq!(
+        sync_layer.reactivation_floor_input(slot, Frame::new(3)),
+        None,
+        "the live era below f0 was discarded"
+    );
+
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    sync_layer.current_frame = Frame::new(4);
+    let inputs = sync_layer
+        .synchronized_inputs(&connect_status)
+        .expect("the bound frame is servable");
+    assert_eq!(
+        inputs[0],
+        (live, InputStatus::Confirmed),
+        "frame f0 presents as first simulated: the real input, confirmed"
+    );
+    let confirmed = sync_layer
+        .confirmed_inputs(Frame::new(4), &connect_status)
+        .expect("the bound frame is confirmed");
+    assert_eq!(confirmed[0], PlayerInput::new(Frame::new(4), live));
+    sync_layer.current_frame = Frame::new(3);
+    assert!(
+        sync_layer.synchronized_inputs(&connect_status).is_none(),
+        "frames below f0 still fail closed"
+    );
+
+    assert!(sync_layer.add_remote_input(slot, PlayerInput::new(Frame::new(5), live)));
+    assert_eq!(
+        sync_layer.oldest_servable_input_frame(&connect_status),
+        Frame::new(4),
+        "a rollback to f0 is servable, so it must not be raised to F"
+    );
+
+    sync_layer
+        .freeze_players_at_cuts(&[(slot, Frame::new(4))])
+        .expect("a cut at the bound frame freezes through the floor");
+    assert!(queue_frozen(&sync_layer, 0));
+    assert_eq!(
+        sync_layer
+            .input_queues
+            .first()
+            .and_then(InputQueue::last_confirmed_input),
+        Some(live)
+    );
+}
+
+/// The bound frame keeps the presentation an earlier floor gave it (#968).
+/// A drop cut inside a non-empty window (#964) leaves its last frame
+/// presented as the frozen value with `Disconnected`. A re-arm over that
+/// frame with an empty window must serve it that way, not as a live frame.
+/// Survivors reject a reopen at or below a committed activation frame, so
+/// this is defense in depth at the sync layer. With no captured value the
+/// bound frame stays unservable.
+#[test]
+fn an_empty_reactivation_window_inherits_or_withholds_its_bound_presentation() {
+    let mut sync_layer = SyncLayer::<TestConfig>::new(2, 8);
+    let slot = PlayerHandle::new(0);
+    for i in 0..=5i32 {
+        let input = PlayerInput::new(Frame::new(i), TestInput { inp: 40 + i as u8 });
+        if i <= 2 {
+            assert!(sync_layer.add_remote_input(slot, input));
+        }
+        assert!(sync_layer.add_remote_input(PlayerHandle::new(1), input));
+    }
+    sync_layer
+        .freeze_player(slot, Frame::new(2))
+        .expect("freeze the slot at f0");
+    sync_layer
+        .reactivate_player_at_frame(slot, Frame::new(6))
+        .expect("first reopen");
+    sync_layer
+        .set_reactivation_floor(slot, Frame::new(6), Frame::new(2))
+        .expect("arm the first floor");
+    sync_layer
+        .freeze_players_at_cuts(&[(slot, Frame::new(5))])
+        .expect("the joiner died: cut at F - 1 inside the window");
+    sync_layer
+        .reactivate_player_at_frame(slot, Frame::new(6))
+        .expect("second reopen at the same F");
+    sync_layer
+        .set_reactivation_floor(slot, Frame::new(6), Frame::new(5))
+        .expect("arm the empty-window floor");
+
+    let frozen = TestInput { inp: 42 };
+    assert_eq!(
+        sync_layer.reactivation_floor_last_served(slot),
+        Some(Frame::new(5))
+    );
+    sync_layer.current_frame = Frame::new(5);
+    let inputs = sync_layer
+        .synchronized_inputs(&[ConnectionStatus::default(); 2])
+        .expect("the bound frame is servable");
+    assert_eq!(
+        inputs[0],
+        (frozen, InputStatus::Disconnected),
+        "frame 5 keeps the earlier floor's frozen presentation"
+    );
+
+    let mut fresh = SyncLayer::<TestConfig>::new(2, 8);
+    fresh
+        .set_reactivation_floor(slot, Frame::new(5), Frame::new(4))
+        .expect("arm a floor over a slot that never confirmed an input");
+    assert_eq!(
+        fresh.reactivation_floor_last_served(slot),
+        None,
+        "with no captured value the bound frame stays unservable"
     );
 }
