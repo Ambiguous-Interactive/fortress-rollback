@@ -1775,6 +1775,8 @@ impl<T: Config> P2PSession<T> {
 
     /// [`Self::remote_slot_confirmed_bound_observation`] over a caller-supplied
     /// [`Self::fold_endpoints`] sequence.
+    // Only the hot-join reactivation shield reads `self`.
+    #[cfg_attr(not(feature = "hot-join"), allow(clippy::unused_self))]
     pub(super) fn remote_slot_confirmed_bound_observation_over<'a>(
         &'a self,
         handle: PlayerHandle,
