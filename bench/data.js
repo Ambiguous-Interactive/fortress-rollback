@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797063068735,
+  "lastUpdate": 1797065015639,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "69721a9976333fbdea726809f0f0f1f35291b343",
-          "message": "refactor(network): move codec tests to child modules (#593) (#840)\n\n## Description\n\nNinth bounded slice of #593 / #830.\n\n`src/network/codec.rs` drops from 4,544 to 2,132 lines by moving its two\ninline\ntest modules to same-named child files:\n\n- `tests` → `src/network/codec/tests.rs`\n- `hot_join_tests` → `src/network/codec/hot_join_tests.rs`\n\nModule paths and `#[cfg]`/`#[allow]` attributes are unchanged. The\nshared\n`cfg(test)` wire-golden helper stays in the parent because\n`wire_golden_v3.rs`\ncalls it from there. `#[test]` count remains 87/87.\n\nNo public API or behavior change. `model-impact.py affected` reports no\nmapped\nimpact. Remaining #593 slices are tracked in #830.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (moving tests only; no behavior change)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main`\n  → `No mapped verification impact (base origin/main).`)\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production code\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (all existing tests moved unchanged)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (internal module\nmove)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(none)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Characterization evidence:**\n\n- `#[test]` count: 87/87; module paths/FQNs unchanged.\n- Targeted `network::codec` filter with hot-join → 98/98 pass.\n- `cargo tf` → 3,040 passed / 515 skipped, identical to baseline.\n- Full hot-join suite → 3,855 passed / 78 skipped, identical to\nbaseline.\n- Public API census → 2,940 symbols, unchanged.\n- `model-impact.py affected` → no mapped impact.\n\n**Validation on the final head:**\n\n- `cargo fmt --all -- --check` → clean.\n- `cargo test --doc --features hot-join,tokio,json` → 169 passed, 56\nignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` → pass.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` → all checks\npassed.\n\n## Goal\n\nReduce `src/network/codec.rs` to production code by moving its test\nmodules to\nchild files, without changing behavior or API, as the next bounded slice\nof\n#593.\n\n## Evidence\n\n- File-size table above and identical test count/FQNs.\n- Unchanged public API and no mapped verification impact.\n- Full suite, doctests, rustdoc, and preflight green.\n\n## Risks\n\n- Module-path or lint-scope mistakes are the main risk; same module\npath, test\n  count, full suite, public API, and preflight are the controls.\n- Moving tests does not shrink the crate payload; remaining work is in\n#830.\n- No production behavior or wire change.\n\n## Rollback\n\nRevert the single move commit. No state, wire, or public API migration\nis\ninvolved.\n\n## Related Issues\n\nRelates to #593. Follow-up modularization slices: #830.\n\n---\n\nSession: `ses_db85f0b8affeRG6sX4dDUMhVMj`",
-          "timestamp": "2026-12-06T01:07:11Z",
-          "tree_id": "f15d3f9242ceba13366b279ad681590ece5faddb",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/69721a9976333fbdea726809f0f0f1f35291b343"
-        },
-        "date": 1796520014482,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 40113,
-            "range": "± 319",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 23031,
-            "range": "± 537",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1244,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2774,
-            "range": "± 181",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5077,
             "range": "± 155",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "9de3bb5de66682017a097ecbdff80e50675d99ab",
+          "message": "fix(sessions): install a dropped peer's real frame 0 from an empty receipt (#947) (#957)\n\n## Description\n\nFixes #947 (operator-approved 2026-12-10).\n\nA `ContinueWithout` survivor that received none of the dropped peer's\ninputs could not say so. Its inventory wrote `Input::default()` as the\ntarget's frame 0 and reported a `(0, 0)` receipt. Since #946, under a\ncut above frame 0, the donor re-sent frame 0. If the real input was not\nthe default, the overlap check failed the drop closed with\n`ConflictingHistory`, although a donor held the real frame 0.\n\n**What changes**\n\n- **Empty receipt.** With nothing confirmed and no retained target\nhistory, the inventory reports `Frame::NULL` on both ends of the receipt\ninstead of writing a stand-in. Report validation accepts an empty\nreceipt only while `exposed_confirmed` is 0. Half-empty receipts, and\nempty receipts beside an exposed frame, are still rejected.\n- **Backfill from frame 0.** `coordinated_drop_required_start` backfills\nan empty receipt from frame 0, with no overlap to compare, so the\ndonor's real frame 0 installs.\n- **Stand-in only when nobody holds the target.** Under a cut of frame\n0, when no participant holds any target history, each participant writes\nthe default frame 0 after the cut\n(`coordinated_drop_install_pristine_stand_ins`). A stand-in cannot be\nundone, so it is written only from a view that cannot miss a holder:\n  - the effective coordinator's, which certified the cut;\n  - a view that holds every participant's report; or\n- a view whose stand-in digest equals the locked authority digest. At a\ncut of 0, that digest covers exactly the targets' frame 0.\n  Otherwise the node waits for a holder's report or chunk.\n- **#945 check kept where it still applies.** A frame 0 confirmed\nwithout target history keeps the old checked stand-in.\n`exposed_confirmed` clamps \"nothing confirmed\" to 0, so the inventory\nreads the unclamped high-water. A receipt ending at frame 0 is still\nre-sent frame 0 under a cut above 0.\n\n**Wire compatibility.** The codec already accepts NULL receipt frames,\nso the encoding and the v4 goldens are unchanged. Protocol v4 is\nunreleased, and v3 peers are rejected at the v4 handshake (#954), so\nmixed versions still fail closed before any drop runs.\n\n**Model.** `CoordinatedPeerDrop.tla` adds `EMPTY_RECEIPT == -1` (now\n`EXTENDS Integers`). The `ReceiptWitness` init lets the coordinator\nstart with frame 0 only or with no target history, so the base, fair,\nand faults configs all check the #947 path: backfill frames 0..1 from\nthe donor and commit.\n\n- The positive configs allow two backfilled frames (`MAX_BACKFILL` 1→2)\nand three in-flight messages (`MAX_NETWORK` 2→3) for that start.\n- Non-vacuity: with `MAX_BACKFILL = 1`, the fair config fails from the\nempty-receipt start (over budget). With `MAX_NETWORK = 2`, a duplicate\nbackfill that the Ready coordinator can never consume fills the bounded\nnetwork.\n- The model doesn't write the pristine stand-in or model partial report\nviews; the manifest scope records that Rust tests cover them.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n\n## Verification Impact\n\n- [x] `updated: specs/tla/CoordinatedPeerDrop.tla` (+ its four configs,\nREADME, and manifest scope): `coordinated-barrier` is the only affected\ncomponent, and its verification update is present\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness: see Model above. Each new Rust branch has a test that fails\nwhen the branch is removed (below).\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no `unwrap`, `expect`,\nindexing, or allocation in the new production paths)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (also `--no-default-features`,\ndefault, and the full hot-join/trace-validation set)\n- [x] I have run `cargo nextest run` and all tests pass (default and\n`--features hot-join`)\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (user guide,\n`DropReceipt` docs, TLA README, verification manifest)\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory (not\nneeded)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\nRed first, on `main`:\n\n-\n`p2p_continue_without_drop_unheard_by_one_survivor_installs_the_real_frame_zero`\n(renamed from `..._fails_closed_on_a_real_frame_zero`, whose expectation\nit flips): `dropped` was `[false, false]`; expected `[true, true]`, one\nshared confirmed history, no fail-closed violations. The default-frame-0\ncompanion still commits.\n- `inventory_accepts_an_empty_receipt_only_while_nothing_is_exposed`,\n`an_unheld_target_takes_the_stand_in_only_under_a_cut_of_frame_zero`,\nand `retried_removal_after_supersede_collects_reports_and_commits` (its\npeers now send empty receipts, as real peers do) fail on `main`.\n\nGate tests, each mutation-checked by disabling the branch it covers:\n\n- `a_partial_view_does_not_write_the_stand_in`: no stand-in from a\npartial view, or when the authority digest is over a different frame 0.\n- `a_partial_view_writes_the_stand_in_the_authority_certified`\n- `a_complete_view_or_the_coordinator_writes_the_stand_in`\n- `inventory_reports_an_empty_receipt_only_when_nothing_is_confirmed`: a\nconfirmed frame 0 keeps the checked stand-in.\n- `backfill_starts_at_frame_zero_for_an_empty_receipt`\n\nSuites: `cargo nextest run --features hot-join` (3871+ passed), `cargo\nnextest run`, `cargo test --doc`, clippy across four feature sets, and\n`./scripts/verification/verify-tla.sh` (31 passed, 0 failed, including\n`CoordinatedDropTraceContract`).\n\n**Residual risk** (fails closed, never splits):\n\n- The effective coordinator decides from the reports it certified the\ncut with. If it excused an unresponsive participant that in fact held a\nnon-default frame 0, and that participant's report arrives late, the\nattempt fails closed. The old code let the majority commit with the\ndefault and halted that participant.\n- On an endpoint with several handles, where one target is held by\nnobody and another is held, the holder donates through the\nannounced-donor path one poll later. Traced to converge; no test covers\nit.\n\nA fresh-context review found no safety issue. It found one Major\nliveness gap (the partial-view stand-in) and one Minor gap (confirmed\nframe 0); both are fixed above.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-12T08:30:40Z",
+          "tree_id": "48f0500b8b775f02732924f8c6be4e84bd9b0a76",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/9de3bb5de66682017a097ecbdff80e50675d99ab"
+        },
+        "date": 1797065013880,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39861,
+            "range": "± 442",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 25116,
+            "range": "± 122",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1090,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1242,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2766,
+            "range": "± 167",
             "unit": "ns/iter"
           }
         ]
