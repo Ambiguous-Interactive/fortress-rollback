@@ -2197,7 +2197,7 @@ def _fn_range(path: Path, name: str) -> tuple[int, int] | None:
     return _fn_range_text(_read(path) or "", name)
 
 
-_ITEM_RE = r"\b(struct|enum|union|trait|type|const|static)\s+{name}\b"
+_ITEM_RE = r"\b(struct|enum|union|trait|type|const|static)\s+(?:mut\s+)?{name}\b"
 # Items whose span is a value: they end at their terminating `;`, past any
 # block inside the initializer (`const X: usize = if c {{ 1 }} else {{ 2 }};`).
 _VALUE_ITEMS = frozenset({"type", "const", "static"})
@@ -2228,17 +2228,20 @@ def _attribute_start(lines: list[str], start: int) -> int:
     return first
 
 
-def _item_end(lines: list[str], start: int, *, value: bool = False) -> int:
+def _item_end(
+    lines: list[str], start: int, *, value: bool = False, column: int = 0
+) -> int:
     """Return the last line of the item starting at *start*.
 
     Every item ends at its first top-level `;` (a unit or tuple struct, a
     `const`, a `type`). A braced item (a struct, enum, trait, or `impl`) also
     ends where its body closes; a *value* item does not, so a block in its
-    initializer stays inside the span.
+    initializer stays inside the span. Scanning starts at *column* of the
+    first line, so an `impl` span can start at its body's opening brace.
     """
     depth = 0
     for end in range(start, len(lines)):
-        for char in lines[end]:
+        for char in lines[end][column if end == start else 0 :]:
             if char in "{([":
                 depth += 1
             elif char in "})]":
@@ -2258,30 +2261,57 @@ def _item_range_text(text: str, name: str) -> tuple[int, int] | None:
     """
     lines = _strip_structure(text, "rust").split("\n")
     pattern = re.compile(_ITEM_RE.format(name=re.escape(name)))
+    matches: list[tuple[int, int, re.Match[str]]] = []
+    depth = 0
     for start, line in enumerate(lines):
         match = pattern.search(line)
         if match:
-            value = is_member(match.group(1), _VALUE_ITEMS)
-            return (
-                _attribute_start(lines, start) + 1,
-                _item_end(lines, start, value=value) + 1,
-            )
-    return None
+            matches.append((depth, start, match))
+        depth += line.count("{") - line.count("}")
+    if not matches:
+        return None
+    # A file-level item wins over a nested one of the same name, such as a
+    # trait's associated `type Name;` declared earlier.
+    _, start, match = min(matches, key=lambda found: (found[0] != 0, found[1]))
+    value = is_member(match.group(1), _VALUE_ITEMS)
+    return (
+        _attribute_start(lines, start) + 1,
+        _item_end(lines, start, value=value) + 1,
+    )
 
 
 _IMPL_START_RE = re.compile(r"^\s*(?:unsafe\s+)?impl\b")
 
 
-def _impl_header(lines: list[str], start: int) -> str:
-    """Return an `impl` header from *start* up to its body's `{`, on one line."""
+def _impl_header(lines: list[str], start: int) -> tuple[str, int, int]:
+    """Return an `impl` header on one line, and its body's `{` line and column.
+
+    The body opens at the first `{` outside the header's generic arguments,
+    parentheses, and braced const expressions. A `->` arrow is not a closing
+    `>`.
+    """
     parts: list[str] = []
-    for line in lines[start:]:
-        brace = line.find("{")
-        if brace >= 0:
-            parts.append(line[:brace])
-            break
+    angle = paren = brace = 0
+    for index in range(start, len(lines)):
+        line = lines[index].replace("->", "  ")
+        for column, char in enumerate(line):
+            if char == "{":
+                if angle <= 0 and paren == 0 and brace == 0:
+                    parts.append(line[:column])
+                    return " ".join(parts), index, column
+                brace += 1
+            elif char == "}":
+                brace -= 1
+            elif brace == 0 and char == "<":
+                angle += 1
+            elif brace == 0 and char == ">":
+                angle -= 1
+            elif char in "([":
+                paren += 1
+            elif char in ")]":
+                paren -= 1
         parts.append(line)
-    return " ".join(parts)
+    return " ".join(parts), len(lines) - 1, 0
 
 
 def _impl_is_for(header: str, name: str) -> bool:
@@ -2292,7 +2322,7 @@ def _impl_is_for(header: str, name: str) -> bool:
     trait implementation, or the first path in an inherent one.
     """
     rest = _IMPL_START_RE.sub("", re.split(r"\bwhere\b", header, maxsplit=1)[0], count=1)
-    rest = rest.lstrip()
+    rest = rest.replace("->", "  ").lstrip()
     if rest.startswith("<"):
         depth = 0
         for index, char in enumerate(rest):
@@ -2316,11 +2346,15 @@ def _impl_is_for(header: str, name: str) -> bool:
 def _impl_ranges_text(text: str, name: str) -> list[tuple[int, int]]:
     """Return the 1-based spans of every `impl` block for type *name*."""
     lines = _strip_structure(text, "rust").split("\n")
-    return [
-        (_attribute_start(lines, start) + 1, _item_end(lines, start) + 1)
-        for start, line in enumerate(lines)
-        if _IMPL_START_RE.match(line) and _impl_is_for(_impl_header(lines, start), name)
-    ]
+    spans: list[tuple[int, int]] = []
+    for start, line in enumerate(lines):
+        if not _IMPL_START_RE.match(line):
+            continue
+        header, body_line, body_column = _impl_header(lines, start)
+        if _impl_is_for(header, name):
+            end = _item_end(lines, body_line, column=body_column)
+            spans.append((_attribute_start(lines, start) + 1, end + 1))
+    return spans
 
 
 def _symbol_spans_text(text: str, name: str) -> tuple[tuple[int, int], ...]:

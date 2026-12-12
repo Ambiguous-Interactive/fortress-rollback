@@ -1940,6 +1940,7 @@ def test_untracked_mapped_path_is_flagged(tmp_path: Path) -> None:
 
 
 TYPE_ITEMS = (
+    "\npub trait Shape {\n    type Mapped;\n}\n"
     "\nconst TABLE: &[u8] = &[\n    1,\n    2,\n];\n"
     "\n/// Mapped wire type.\n"
     "#[cfg_attr(\n    test,\n    derive(Debug)\n)]\n"
@@ -1956,6 +1957,9 @@ TYPE_ITEMS = (
     "    fn from(value: T) -> Self {\n        Self { field: value.into() }\n    }\n}\n"
     "\nimpl<T: Into<Vec<u8>>> From<T>\n    for Unmapped\n{\n"
     "    fn from(_: T) -> Self {\n        Self { field: 5 }\n    }\n}\n"
+    "\nimpl<F: Fn() -> u32> Mapped {\n    fn hold(&self) -> u32 {\n        7\n    }\n}\n"
+    "\nimpl Sized2<{ 1 + 1 }> for Mapped {\n    fn size(&self) -> usize {\n        9\n    }\n}\n"
+    "\nstatic mut COUNTER: u32 = 0;\n"
 )
 
 
@@ -1964,7 +1968,8 @@ def _type_symbol_repo(tmp_path: Path) -> Path:
     manifest = _manifest().replace(
         'symbols = ["src/demo.rs::mapped_fn"]',
         'symbols = ["src/demo.rs::mapped_fn", "src/demo.rs::Mapped", '
-        '"src/demo.rs::Wrapper", "src/demo.rs::LIMIT", "src/demo.rs::WIDE"]',
+        '"src/demo.rs::Wrapper", "src/demo.rs::LIMIT", "src/demo.rs::WIDE", '
+        '"src/demo.rs::COUNTER"]',
     )
     repo = build_repo(tmp_path, manifest)
     demo = repo / "src" / "demo.rs"
@@ -2015,6 +2020,11 @@ def test_item_span_covers_outer_attributes_and_stops_at_the_item() -> None:
         ("} else {\n    64\n};", "} else {\n    32\n};", "WIDE"),
         # An `impl` header split across lines, with generics and a `where`.
         ("Self { field: value.into() }", "Self { field: value.into() + 1 }", "Mapped"),
+        # A `->` in a generic bound is not a closing `>`.
+        ("        7\n", "        8\n", "Mapped"),
+        # Braces in a const generic argument do not open or close the body.
+        ("        9\n", "        10\n", "Mapped"),
+        ("static mut COUNTER: u32 = 0;", "static mut COUNTER: u32 = 1;", "COUNTER"),
     ],
 )
 def test_a_changed_mapped_type_item_is_impact(
