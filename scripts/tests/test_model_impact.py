@@ -1940,6 +1940,7 @@ def test_untracked_mapped_path_is_flagged(tmp_path: Path) -> None:
 
 
 TYPE_ITEMS = (
+    "\ntrait Earlier { type Mapped; }\n"
     "\npub trait Shape {\n    type Mapped;\n}\n"
     "\nconst TABLE: &[u8] = &[\n    1,\n    2,\n];\n"
     "\n/// Mapped wire type.\n"

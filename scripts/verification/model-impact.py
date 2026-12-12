@@ -2266,7 +2266,10 @@ def _item_range_text(text: str, name: str) -> tuple[int, int] | None:
     for start, line in enumerate(lines):
         match = pattern.search(line)
         if match:
-            matches.append((depth, start, match))
+            # The depth at the match itself, so a one-line
+            # `trait T { type Name; }` is nested, not file-level.
+            prefix = line[: match.start()]
+            matches.append((depth + prefix.count("{") - prefix.count("}"), start, match))
         depth += line.count("{") - line.count("}")
     if not matches:
         return None
@@ -2276,7 +2279,7 @@ def _item_range_text(text: str, name: str) -> tuple[int, int] | None:
     value = is_member(match.group(1), _VALUE_ITEMS)
     return (
         _attribute_start(lines, start) + 1,
-        _item_end(lines, start, value=value) + 1,
+        _item_end(lines, start, value=value, column=match.start()) + 1,
     )
 
 
