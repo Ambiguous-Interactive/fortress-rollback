@@ -2197,7 +2197,10 @@ def _fn_range(path: Path, name: str) -> tuple[int, int] | None:
     return _fn_range_text(_read(path) or "", name)
 
 
-_ITEM_RE = r"\b(?:struct|enum|union|trait|type|const|static)\s+{name}\b"
+_ITEM_RE = r"\b(struct|enum|union|trait|type|const|static)\s+{name}\b"
+# Items whose span is a value: they end at their terminating `;`, past any
+# block inside the initializer (`const X: usize = if c {{ 1 }} else {{ 2 }};`).
+_VALUE_ITEMS = frozenset({"type", "const", "static"})
 
 
 def _attribute_start(lines: list[str], start: int) -> int:
@@ -2225,11 +2228,13 @@ def _attribute_start(lines: list[str], start: int) -> int:
     return first
 
 
-def _item_end(lines: list[str], start: int) -> int:
+def _item_end(lines: list[str], start: int, *, value: bool = False) -> int:
     """Return the last line of the item starting at *start*.
 
-    The item ends at its first top-level `;` (a unit or tuple struct, a
-    `const`, a `type`) or where its braced body closes.
+    Every item ends at its first top-level `;` (a unit or tuple struct, a
+    `const`, a `type`). A braced item (a struct, enum, trait, or `impl`) also
+    ends where its body closes; a *value* item does not, so a block in its
+    initializer stays inside the span.
     """
     depth = 0
     for end in range(start, len(lines)):
@@ -2238,7 +2243,7 @@ def _item_end(lines: list[str], start: int) -> int:
                 depth += 1
             elif char in "})]":
                 depth -= 1
-                if depth == 0 and char == "}":
+                if depth == 0 and char == "}" and not value:
                     return end
             elif char == ";" and depth == 0:
                 return end
@@ -2254,29 +2259,67 @@ def _item_range_text(text: str, name: str) -> tuple[int, int] | None:
     lines = _strip_structure(text, "rust").split("\n")
     pattern = re.compile(_ITEM_RE.format(name=re.escape(name)))
     for start, line in enumerate(lines):
-        if pattern.search(line):
-            return _attribute_start(lines, start) + 1, _item_end(lines, start) + 1
+        match = pattern.search(line)
+        if match:
+            value = match.group(1) in _VALUE_ITEMS
+            return (
+                _attribute_start(lines, start) + 1,
+                _item_end(lines, start, value=value) + 1,
+            )
     return None
 
 
-_IMPL_RE = (
-    r"^\s*(?:unsafe\s+)?impl\b(?:"
-    # A trait implementation for the type: `impl Default for Name`.
-    r".*\bfor\s+(?:\w+::)*{name}\b"
-    # An inherent implementation: `impl Name`, `impl<T> Name<T>`.
-    r"|(?:\s*<[^>]*>)?\s+(?:\w+::)*{name}\b(?!.*\bfor\b)"
-    r")"
-)
+_IMPL_START_RE = re.compile(r"^\s*(?:unsafe\s+)?impl\b")
+
+
+def _impl_header(lines: list[str], start: int) -> str:
+    """Return an `impl` header from *start* up to its body's `{`, on one line."""
+    parts: list[str] = []
+    for line in lines[start:]:
+        brace = line.find("{")
+        if brace >= 0:
+            parts.append(line[:brace])
+            break
+        parts.append(line)
+    return " ".join(parts)
+
+
+def _impl_is_for(header: str, name: str) -> bool:
+    """Return whether an `impl` header implements something for type *name*.
+
+    The header may span lines. Its generics are skipped by bracket depth, a
+    `where` clause is ignored, and the self type is the path after `for` in a
+    trait implementation, or the first path in an inherent one.
+    """
+    rest = _IMPL_START_RE.sub("", re.split(r"\bwhere\b", header, maxsplit=1)[0], count=1)
+    rest = rest.lstrip()
+    if rest.startswith("<"):
+        depth = 0
+        for index, char in enumerate(rest):
+            depth += (char == "<") - (char == ">")
+            if depth == 0:
+                rest = rest[index + 1 :]
+                break
+        else:
+            return False
+    trait_and_self = re.split(r"\bfor\s+", rest, maxsplit=1)
+    self_type = trait_and_self[-1]
+    return (
+        re.match(
+            rf"\s*(?:&\s*(?:'\w+\s+)?(?:mut\s+)?)?(?:\w+::)*{re.escape(name)}\b",
+            self_type,
+        )
+        is not None
+    )
 
 
 def _impl_ranges_text(text: str, name: str) -> list[tuple[int, int]]:
     """Return the 1-based spans of every `impl` block for type *name*."""
     lines = _strip_structure(text, "rust").split("\n")
-    pattern = re.compile(_IMPL_RE.format(name=re.escape(name)))
     return [
         (_attribute_start(lines, start) + 1, _item_end(lines, start) + 1)
         for start, line in enumerate(lines)
-        if pattern.search(line)
+        if _IMPL_START_RE.match(line) and _impl_is_for(_impl_header(lines, start), name)
     ]
 
 

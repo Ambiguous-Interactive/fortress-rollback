@@ -1951,6 +1951,11 @@ TYPE_ITEMS = (
     "\nimpl Default for Mapped {\n    fn default() -> Self {\n        Self { field: 1 }\n    }\n}\n"
     "\nimpl Mapped {\n    pub fn get(&self) -> u32 {\n        self.field\n    }\n}\n"
     "\nimpl Default for Unmapped {\n    fn default() -> Self {\n        Self { field: 2 }\n    }\n}\n"
+    "\npub const WIDE: usize = if cfg!(test) {\n    128\n} else {\n    64\n};\n"
+    "\nimpl<T>\n    From<T> for Mapped\nwhere\n    T: Into<u32>,\n{\n"
+    "    fn from(value: T) -> Self {\n        Self { field: value.into() }\n    }\n}\n"
+    "\nimpl<T: Into<Vec<u8>>> From<T>\n    for Unmapped\n{\n"
+    "    fn from(_: T) -> Self {\n        Self { field: 5 }\n    }\n}\n"
 )
 
 
@@ -1959,7 +1964,7 @@ def _type_symbol_repo(tmp_path: Path) -> Path:
     manifest = _manifest().replace(
         'symbols = ["src/demo.rs::mapped_fn"]',
         'symbols = ["src/demo.rs::mapped_fn", "src/demo.rs::Mapped", '
-        '"src/demo.rs::Wrapper", "src/demo.rs::LIMIT"]',
+        '"src/demo.rs::Wrapper", "src/demo.rs::LIMIT", "src/demo.rs::WIDE"]',
     )
     repo = build_repo(tmp_path, manifest)
     demo = repo / "src" / "demo.rs"
@@ -2006,6 +2011,10 @@ def test_item_span_covers_outer_attributes_and_stops_at_the_item() -> None:
         # A type symbol covers its trait and inherent `impl` blocks.
         ("Self { field: 1 }", "Self { field: 3 }", "Mapped"),
         ("        self.field\n", "        self.field + 1\n", "Mapped"),
+        # A value item's span runs past a block in its initializer.
+        ("} else {\n    64\n};", "} else {\n    32\n};", "WIDE"),
+        # An `impl` header split across lines, with generics and a `where`.
+        ("Self { field: value.into() }", "Self { field: value.into() + 1 }", "Mapped"),
     ],
 )
 def test_a_changed_mapped_type_item_is_impact(
@@ -2027,6 +2036,8 @@ def test_a_changed_mapped_type_item_is_impact(
         ("/// Mapped wire type.", "/// The mapped wire type."),
         # An `impl` block for an unmapped type whose name contains the mapped one.
         ("Self { field: 2 }", "Self { field: 4 }"),
+        # A split-header `impl` for that unmapped type.
+        ("Self { field: 5 }", "Self { field: 6 }"),
     ],
 )
 def test_a_change_beside_a_mapped_type_item_is_not_impact(
