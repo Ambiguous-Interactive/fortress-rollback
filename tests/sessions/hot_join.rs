@@ -2509,6 +2509,7 @@ fn try_advance(
 fn two_peer_host_window_beyond_the_output_limit_ends_the_join() -> Result<(), FortressError> {
     let clock = TestClock::new();
     let (host_socket, joiner_socket, host_addr, joiner_addr) = crate::common::create_channel_pair();
+    let observer = Arc::new(CollectingObserver::new());
     let mut host = SessionBuilder::<StubConfig>::new()
         .with_protocol_config(ProtocolConfig {
             pending_output_limit: 4,
@@ -2517,6 +2518,7 @@ fn two_peer_host_window_beyond_the_output_limit_ends_the_join() -> Result<(), Fo
         .with_num_players(2)?
         .with_input_delay(4)?
         .with_hot_join(true)
+        .with_violation_observer(observer.clone())
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
         .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
         .start_p2p_session(host_socket)?;
@@ -2560,6 +2562,12 @@ fn two_peer_host_window_beyond_the_output_limit_ends_the_join() -> Result<(), Fo
         "the host cannot queue its 5-frame window (limit 4), so the join must not commit"
     );
     assert!(joiner_disconnected, "the joiner learns the join ended");
+    assert!(
+        observer.violations().iter().any(|violation| violation
+            .message
+            .starts_with("Cannot backfill 5 activation-window input frame(s)")),
+        "the capacity refusal is what ended the join"
+    );
     assert!(
         host.confirmed_frame().as_i32() > 200,
         "the host runs on solo (confirmed {:?})",

@@ -115,7 +115,7 @@ impl<T: Config> P2PSession<T> {
             }
         }
         for (handle, addr, start) in abandoned {
-            self.fail_close_abandoned_joiner(handle, &addr, start);
+            self.fail_close_abandoned_joiner(handle, &addr, start, true);
         }
     }
 
@@ -128,12 +128,16 @@ impl<T: Config> P2PSession<T> {
     /// (a fresh connection ID, synchronizing) and the retry backoff cleared,
     /// as when a reserved slot's peer dies, so a rebuilt joiner session can
     /// join the slot again. The slot stays reserved and frozen throughout.
+    ///
+    /// `clear_retry` clears the slot's serve-retry backoff, as for a joiner
+    /// that died. A failure that every retry will repeat keeps it instead.
     #[cfg(feature = "hot-join")]
     fn fail_close_abandoned_joiner(
         &mut self,
         handle: PlayerHandle,
         addr: &T::Address,
         applied: Frame,
+        clear_retry: bool,
     ) {
         report_violation!(
             ViolationSeverity::Error,
@@ -142,7 +146,9 @@ impl<T: Config> P2PSession<T> {
             handle,
             applied
         );
-        self.hot_join.clear_serve_retry(handle);
+        if clear_retry {
+            self.hot_join.clear_serve_retry(handle);
+        }
         if let Some(endpoint) = self.player_reg.remotes.get_mut(addr) {
             endpoint.send_goodbye_now(&mut self.socket, 0);
             if let Err(e) = endpoint.rearm_for_rejoin() {
@@ -408,7 +414,7 @@ impl<T: Config> P2PSession<T> {
         }
         for (handle, addr, start) in split {
             self.abort_hot_join_serve(handle);
-            self.fail_close_abandoned_joiner(handle, &addr, start);
+            self.fail_close_abandoned_joiner(handle, &addr, start, true);
         }
         for handle in acks {
             let Some(serve) = self.hot_join.joining.get(&handle) else {
@@ -430,7 +436,10 @@ impl<T: Config> P2PSession<T> {
             // the slot stays reserved and frozen for a fresh attempt.
             let Some(backfill) = self.plan_joiner_backfill(&addr, activation_frame) else {
                 self.abort_hot_join_serve(handle);
-                self.fail_close_abandoned_joiner(handle, &addr, activation_frame);
+                self.fail_close_abandoned_joiner(handle, &addr, activation_frame, false);
+                // The limit is configuration, so every retry fails the same
+                // way: charge it the growing backoff of a timed-out serve.
+                self.hot_join.record_serve_timeout(handle, activation_frame);
                 continue;
             };
 
@@ -1637,8 +1646,8 @@ impl<T: Config> P2PSession<T> {
     /// The read-only half of [`Self::backfill_joiner_pending_inputs`]: checks
     /// the endpoint and capacity and gathers the window's inputs without
     /// touching anything, so a survivor can refuse a reactivation before it
-    /// mutates the slot. `None` means the window cannot be delivered; the
-    /// reason is already reported as a violation.
+    /// mutates the slot. `None` means the window cannot be delivered. Every
+    /// reason except a vanished endpoint is already reported as a violation.
     #[cfg(feature = "hot-join")]
     pub(super) fn plan_joiner_backfill(
         &self,
