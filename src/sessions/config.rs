@@ -522,11 +522,13 @@ pub struct ProtocolConfig {
     /// input frames a peer packet may decode into, so values above
     /// [`ProtocolConfig::MAX_PENDING_OUTPUT_LIMIT`] are rejected.
     ///
-    /// With N-peer hot-join, keep it above the prediction window. A peer that
-    /// ran ahead of a joiner's activation frame before its link to the
-    /// joiner came up must queue that whole window in one go; if the limit
-    /// cannot hold it, a survivor refuses the join (it aborts and the joiner
-    /// may retry) and a running joiner tears down.
+    /// With hot-join, keep it above the prediction window plus the input
+    /// delay. A peer that recorded inputs past a joiner's activation frame
+    /// before its link to the joiner came up must queue that whole window in
+    /// one go. If the limit cannot hold it, the join ends instead of
+    /// committing: an N-peer survivor refuses it (the serve aborts and the
+    /// joiner may retry), a 2-peer host disconnects the joiner, and a running
+    /// N-peer joiner tears down.
     ///
     /// Default: 128
     pub pending_output_limit: usize,

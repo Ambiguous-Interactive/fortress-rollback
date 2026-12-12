@@ -33571,6 +33571,18 @@ mod npeer_mesh {
                 try_advance_capped(&mut duo.b, 1, 61 + k, &mut duo.b_shadow, apply_requests);
             }
         }
+        assert!(
+            duo.b.hot_join.pending_reactivation.is_none(),
+            "B concludes the refused attempt when the serve aborts"
+        );
+        assert!(
+            duo.b
+                .hot_join
+                .reserved_slots
+                .contains(&PlayerHandle::new(2))
+                && duo.b.local_connect_status[2].disconnected,
+            "the refused slot stays reserved and frozen on B"
+        );
         for (name, session, before) in [("A", &duo.a, a_before), ("B", &duo.b, b_before)] {
             assert_eq!(session.current_state(), SessionState::Running, "{name}");
             assert!(
@@ -33733,6 +33745,15 @@ mod npeer_mesh {
                 .as_ref()
                 .is_some_and(|joiner| joiner.torn_down),
             "the joiner that cannot backfill B tears down"
+        );
+        assert_eq!(
+            c2.session.current_state(),
+            SessionState::Synchronizing,
+            "the torn-down joiner halts"
+        );
+        assert!(
+            c2.session.advance_frame().is_err(),
+            "a torn-down joiner never advances again"
         );
         assert!(
             c2.events.iter().any(

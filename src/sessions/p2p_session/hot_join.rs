@@ -420,6 +420,20 @@ impl<T: Config> P2PSession<T> {
             let activation_frame = serve.frame;
             let addr = serve.addr.clone();
 
+            // The commit hands the joiner this host's inputs from `F`. A host
+            // with input delay `d` has recorded `[F, F + d]` already, and a
+            // `pending_output_limit` that cannot hold that window would leave
+            // the joiner unable to confirm past `F` while both peers keep the
+            // link alive (#953). Plan the window before touching the slot; if
+            // it cannot be queued, the join cannot succeed on this link: end
+            // it like a split join, so the joiner reports `Disconnected` and
+            // the slot stays reserved and frozen for a fresh attempt.
+            let Some(backfill) = self.plan_joiner_backfill(&addr, activation_frame) else {
+                self.abort_hot_join_serve(handle);
+                self.fail_close_abandoned_joiner(handle, &addr, activation_frame);
+                continue;
+            };
+
             // NOW reactivate the slot: unfreeze + reposition the queue at F, mark
             // it connected, and reopen frames >= F as unconfirmed
             // (last_frame = F-1). `confirmed_frame` reports NULL from here until
@@ -498,11 +512,9 @@ impl<T: Config> P2PSession<T> {
             // the reliable stream begin at F in both the empty-queue and
             // persisted-gap cases. Without this, the joiner consumes F+1
             // first and rejects the entire stream as out of sequence. The
-            // host is paused through the serve and hot-join runs at input
-            // delay 0, so the window holds at most the frame `F`, which any
-            // valid `pending_output_limit` fits: only an internal error,
-            // which the helper reports, can fail it.
-            let _window_covered = self.backfill_joiner_pending_inputs(&addr, activation_frame);
+            // window was planned above, before the slot changed; only a
+            // vanished endpoint, which the helper reports, can fail the apply.
+            let _window_queued = self.apply_joiner_backfill(&addr, backfill);
             if let Some(endpoint) = self.player_reg.remotes.get_mut(&addr) {
                 endpoint.set_defer_input_processing(false);
             }
@@ -4020,8 +4032,13 @@ impl<T: Config> P2PSession<T> {
                         // and the whole mesh stops confirming while ordinary
                         // traffic keeps every link alive (#953). The join
                         // cannot be completed on this link: leave the mesh.
-                        // Going dark lets every survivor time this joiner out
-                        // and certify the slot's drop.
+                        // Halt first, as the baseline-violation teardown
+                        // does, so `advance_frame` stops; going dark then
+                        // lets every survivor time this joiner out and
+                        // certify the slot's drop (except in #968's shape,
+                        // where no survivor holds this joiner's input at
+                        // `F` and the snapshot sits at the slot's freeze
+                        // frame).
                         report_violation!(
                             ViolationSeverity::Warning,
                             ViolationKind::NetworkProtocol,
@@ -4029,6 +4046,7 @@ impl<T: Config> P2PSession<T> {
                             activation_frame,
                             addr
                         );
+                        self.enter_fail_closed_disconnect_state_at(self.confirmed_frame());
                         self.teardown_npeer_joiner_terminal();
                         return;
                     }
