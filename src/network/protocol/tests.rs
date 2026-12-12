@@ -2077,6 +2077,72 @@ fn rearm_discards_old_era_queue_before_new_sync_request() {
 // skipped (frame 0 <= last received frame 0), but the connect-status merge
 // still runs — isolating exactly the per-slot merge under test.
 
+/// #953: while input processing is deferred, the endpoint ignores `Input`
+/// but keeps the `start_frame` of the newest one that carries input, which a
+/// 2-peer host reads as proof that its joiner applied the snapshot. Empty or
+/// unframed packets are not evidence, and toggling deferral clears it.
+#[cfg(feature = "hot-join")]
+#[test]
+fn deferred_input_records_only_framed_input_and_clears_on_toggle() {
+    let mut protocol: UdpProtocol<TestConfig> =
+        create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
+    protocol.synchronize().unwrap();
+    complete_test_sync(&mut protocol);
+    protocol.event_queue.clear();
+    protocol.set_defer_input_processing(true);
+    let input = |start_frame: Frame, bytes: Vec<u8>| Input {
+        start_frame,
+        ack_frame: Frame::NULL,
+        bytes,
+        peer_connect_status: vec![ConnectionStatus::default(); 2],
+    };
+
+    protocol.on_input(&input(Frame::new(5), Vec::new()));
+    assert_eq!(
+        protocol.take_deferred_input_start(),
+        None,
+        "an empty packet"
+    );
+    protocol.on_input(&input(Frame::NULL, vec![1]));
+    assert_eq!(
+        protocol.take_deferred_input_start(),
+        None,
+        "an unframed packet"
+    );
+
+    protocol.on_input(&input(Frame::new(5), vec![1]));
+    protocol.on_input(&input(Frame::new(6), vec![1]));
+    assert_eq!(
+        protocol.take_deferred_input_start(),
+        Some(Frame::new(6)),
+        "the newest framed packet"
+    );
+    assert_eq!(
+        protocol.take_deferred_input_start(),
+        None,
+        "taking drains it"
+    );
+    assert!(
+        protocol.event_queue.is_empty(),
+        "deferred input is not processed"
+    );
+
+    protocol.on_input(&input(Frame::new(7), vec![1]));
+    protocol.set_defer_input_processing(true);
+    assert_eq!(
+        protocol.take_deferred_input_start(),
+        None,
+        "re-arming deferral clears stale evidence"
+    );
+    protocol.on_input(&input(Frame::new(7), vec![1]));
+    protocol.set_defer_input_processing(false);
+    assert_eq!(
+        protocol.take_deferred_input_start(),
+        None,
+        "ending deferral clears it"
+    );
+}
+
 /// Build a synced, running protocol whose `recv_inputs` holds frame 0, so
 /// later `start_frame == 0` gossip packets decode without staging new inputs.
 fn running_protocol_with_frame_zero() -> UdpProtocol<TestConfig> {

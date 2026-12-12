@@ -67,6 +67,14 @@ impl<T: Config> P2PSession<T> {
     /// ([`poll_hot_join_host`](Self::poll_hot_join_host) Phase 3) deliberately does
     /// **not** clear `pending_output` (the joiner needs those frames `>= F`).
     ///
+    /// The endpoint keeps deferring `Input` after the abort (#953). The joiner
+    /// may already have applied the snapshot and be running, because it applies
+    /// before the host sees its ack. A joiner that never applied sends no input,
+    /// so any input that arrives while the slot stays reserved proves a split:
+    /// [`fail_closed_on_abandoned_joiners`](Self::fail_closed_on_abandoned_joiners)
+    /// then disconnects that endpoint instead of letting the joiner simulate its
+    /// own input while the host simulates the frozen one.
+    ///
     /// Returns `true` if a serve was actually open for `handle`.
     #[cfg(feature = "hot-join")]
     pub(super) fn abort_hot_join_serve(&mut self, handle: PlayerHandle) -> bool {
@@ -74,10 +82,51 @@ impl<T: Config> P2PSession<T> {
             return false;
         };
         if let Some(endpoint) = self.player_reg.remotes.get_mut(&serve.addr) {
-            endpoint.set_defer_input_processing(false);
+            endpoint.set_defer_input_processing(true);
             endpoint.clear_pending_output();
         }
         true
+    }
+
+    /// Disconnects the endpoint of every reserved slot, with no serve open,
+    /// whose joiner sent input (#953).
+    ///
+    /// Only a joiner that applied a snapshot sends input, and only 2-peer
+    /// serves defer a reserved slot's input, so such input means the host
+    /// aborted a serve whose snapshot the joiner applied anyway: the joiner
+    /// runs on the host's grid with its real input while the host keeps the
+    /// slot frozen. Neither side can reconcile that, so the host fails closed.
+    /// `UdpProtocol::disconnect` sends the joiner a Goodbye and drops the
+    /// endpoint, and the dead-endpoint path re-arms the reserved slot for a
+    /// fresh session.
+    #[cfg(feature = "hot-join")]
+    fn fail_closed_on_abandoned_joiners(&mut self) {
+        let mut abandoned: Vec<(PlayerHandle, T::Address, Frame)> = Vec::new();
+        for &handle in &self.hot_join.reserved_slots {
+            if self.hot_join.joining.contains_key(&handle) {
+                continue;
+            }
+            let Some(PlayerType::Remote(addr)) = self.player_reg.handles.get(&handle) else {
+                continue;
+            };
+            if let Some(endpoint) = self.player_reg.remotes.get_mut(addr) {
+                if let Some(start) = endpoint.take_deferred_input_start() {
+                    abandoned.push((handle, addr.clone(), start));
+                }
+            }
+        }
+        for (handle, addr, start) in abandoned {
+            report_violation!(
+                ViolationSeverity::Error,
+                ViolationKind::NetworkProtocol,
+                "Hot-join slot {} sent input from frame {} after its serve was aborted; disconnecting it",
+                handle,
+                start
+            );
+            if let Some(endpoint) = self.player_reg.remotes.get_mut(&addr) {
+                endpoint.disconnect();
+            }
+        }
     }
 
     /// Host side of hot-join: an **ack-gated, pause-based** join transaction.
@@ -303,11 +352,20 @@ impl<T: Config> P2PSession<T> {
         // Phase 3: ack-gated reactivation. Collect (handle, acked_frame) for every
         // serving endpoint that produced a snapshot ack this poll. Draining the
         // ack releases the endpoint borrow before we mutate the sync layer.
+        //
+        // A joiner input whose stream starts at the activation frame is the
+        // same evidence as the ack (#953): the joiner sends input only once it
+        // has applied, and its unacked stream begins at `F`. Input travels the
+        // same link as the ack and is sent every frame, so a join whose acks
+        // are lost still commits instead of timing out after the joiner runs.
         let mut acks: Vec<(PlayerHandle, Frame)> = Vec::new();
         for (&handle, serve) in &self.hot_join.joining {
             if let Some(endpoint) = self.player_reg.remotes.get_mut(&serve.addr) {
+                let input_start = endpoint.take_deferred_input_start();
                 if let Some(acked) = endpoint.take_received_snapshot_ack() {
                     acks.push((handle, acked));
+                } else if input_start == Some(serve.frame) {
+                    acks.push((handle, serve.frame));
                 }
             }
         }
@@ -464,6 +522,7 @@ impl<T: Config> P2PSession<T> {
             // endpoint's stale pending_output. See `abort_hot_join_serve`.
             self.abort_hot_join_serve(handle);
         }
+        self.fail_closed_on_abandoned_joiners();
 
         // N-peer serve + post-serve lifecycle (chunk N2). No-ops unless an
         // N-peer serve (or its post-serve announcer) is live, so the 2-peer

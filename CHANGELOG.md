@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pre-existing:** 2-peer hot-join: a join whose snapshot acks are lost now commits on the joiner's input instead of timing out after the joiner runs. A joiner that applied an aborted serve is disconnected, not left live while the host keeps its slot frozen (#953).
 - **Pre-existing:** a `ContinueWithout` drop now commits when one survivor received none of the dropped peer's inputs and its real frame 0 is not the default. That survivor reports an empty receipt and installs the real input from another survivor instead of failing closed (#947).
 - **Pre-existing:** a `ContinueWithout` drop no longer splits survivors' histories when one survivor received none of the dropped peer's inputs. Its default stand-in for frame 0 is now checked against a survivor's real input, and the drop fails closed if they differ (#945).
 - **Pre-existing:** a `SyncTestSession` rollback whose re-simulation fails now leaves the session at its starting frame, as P2P sessions do (#900). Before, it was left partly rewound, out of step with the application (#918).
