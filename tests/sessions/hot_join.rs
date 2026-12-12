@@ -2476,6 +2476,106 @@ fn two_peer_late_join_request_after_apply_fails_closed_at_once() -> Result<(), F
 // growing without bound (no `Disconnected`-overflow spam)
 // ============================================================================
 
+/// Advances `session` one frame if it can, tolerating the prediction cap and
+/// a session that is not yet synchronized.
+fn try_advance(
+    session: &mut P2PSession<StubConfig>,
+    stub: &mut GameStub,
+    handle: PlayerHandle,
+    value: u32,
+) -> Result<(), FortressError> {
+    match session.add_local_input(handle, StubInput { inp: value }) {
+        Ok(()) => {},
+        Err(FortressError::PredictionThreshold | FortressError::NotSynchronized) => return Ok(()),
+        Err(other) => return Err(other),
+    }
+    match session.advance_frame() {
+        Ok(requests) => stub.handle_requests(requests),
+        Err(FortressError::PredictionThreshold | FortressError::NotSynchronized) => {},
+        Err(other) => return Err(other),
+    }
+    Ok(())
+}
+
+/// #953, 2-peer host: a host with input delay `d` has already recorded its
+/// inputs for `[F, F + d]` when the join commits, and it must hand the joiner
+/// all of them. With a `pending_output_limit` below `d + 1` the backfill
+/// cannot be queued. The host used to commit anyway: the joiner could never
+/// confirm past `F - 1`, and both peers sat `Running` with no event while
+/// their traffic kept the link alive. The host must end the join instead, as
+/// it does a split join: no `PeerJoined`, the joiner reports `Disconnected`,
+/// and the host runs on with the slot reserved.
+#[test]
+fn two_peer_host_window_beyond_the_output_limit_ends_the_join() -> Result<(), FortressError> {
+    let clock = TestClock::new();
+    let (host_socket, joiner_socket, host_addr, joiner_addr) = crate::common::create_channel_pair();
+    let observer = Arc::new(CollectingObserver::new());
+    let mut host = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(ProtocolConfig {
+            pending_output_limit: 4,
+            ..protocol_config(&clock)
+        })
+        .with_num_players(2)?
+        .with_input_delay(4)?
+        .with_hot_join(true)
+        .with_violation_observer(observer.clone())
+        .add_player(PlayerType::Local, PlayerHandle::new(0))?
+        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .start_p2p_session(host_socket)?;
+    host.poll_remote_clients();
+    let mut joiner = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_num_players(2)?
+        .add_player(PlayerType::Remote(host_addr), PlayerHandle::new(0))?
+        .add_player(PlayerType::Local, PlayerHandle::new(1))?
+        .start_hot_join_session(joiner_socket, host_addr)?;
+
+    let mut host_stub = GameStub::new();
+    let mut joiner_stub = GameStub::new();
+    let mut join_requested = false;
+    let mut peer_joined = false;
+    let mut joiner_disconnected = false;
+    for _ in 0..600 {
+        host.poll_remote_clients();
+        for event in drain_events(&mut host) {
+            match event {
+                FortressEvent::JoinRequested { .. } => join_requested = true,
+                FortressEvent::PeerJoined { .. } => peer_joined = true,
+                _ => {},
+            }
+        }
+        if host.current_state() == SessionState::Running {
+            try_advance(&mut host, &mut host_stub, PlayerHandle::new(0), 7)?;
+        }
+        joiner.poll_remote_clients();
+        joiner_disconnected |= drain_events(&mut joiner)
+            .iter()
+            .any(|event| matches!(event, FortressEvent::Disconnected { .. }));
+        if joiner.current_state() == SessionState::Running {
+            try_advance(&mut joiner, &mut joiner_stub, PlayerHandle::new(1), 3)?;
+        }
+        clock.advance(POLL_INTERVAL_DETERMINISTIC);
+    }
+    assert!(join_requested, "staging: the joiner asked to join");
+    assert!(
+        !peer_joined,
+        "the host cannot queue its 5-frame window (limit 4), so the join must not commit"
+    );
+    assert!(joiner_disconnected, "the joiner learns the join ended");
+    assert!(
+        observer.violations().iter().any(|violation| violation
+            .message
+            .starts_with("Cannot backfill 5 activation-window input frame(s)")),
+        "the capacity refusal is what ended the join"
+    );
+    assert!(
+        host.confirmed_frame().as_i32() > 200,
+        "the host runs on solo (confirmed {:?})",
+        host.confirmed_frame()
+    );
+    Ok(())
+}
+
 /// With the joiner endpoint alive but the snapshot dropped forever, the host
 /// enters a re-serve/timeout loop. On each Phase-4 abort the host clears the
 /// joiner endpoint's `pending_output` (the abandoned joiner never needs those
