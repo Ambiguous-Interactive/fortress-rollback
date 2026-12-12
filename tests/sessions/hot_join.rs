@@ -501,6 +501,73 @@ fn hot_join_joiner_advance_before_snapshot_errs() -> Result<(), FortressError> {
     Ok(())
 }
 
+/// A joiner applies the snapshot with input delay 0, as the builder requires.
+/// A delay raised while it is still `HotJoining` used to be accepted, and the
+/// join then broke: the 2-peer joiner's first advance after the load failed,
+/// and an N-peer joiner failed its apply after the commit (#963, #965). The
+/// setter now rejects it until the joiner runs; delay 0 stays a no-op, and
+/// once the joiner runs an increase is accepted again.
+#[test]
+fn hot_join_joiner_rejects_a_raised_input_delay_until_it_runs() -> Result<(), FortressError> {
+    let clock = TestClock::new();
+    let (host_socket, joiner_socket, host_addr, joiner_addr) = crate::common::create_channel_pair();
+    let mut host = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_num_players(2)?
+        .with_hot_join(true)
+        .add_player(PlayerType::Local, PlayerHandle::new(0))?
+        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .start_p2p_session(host_socket)?;
+    let mut joiner = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_num_players(2)?
+        .add_player(PlayerType::Remote(host_addr), PlayerHandle::new(0))?
+        .add_player(PlayerType::Local, PlayerHandle::new(1))?
+        .start_hot_join_session(joiner_socket, host_addr)?;
+    assert_eq!(joiner.current_state(), SessionState::HotJoining);
+
+    assert!(
+        matches!(
+            joiner.set_input_delay(PlayerHandle::new(1), 2),
+            Err(FortressError::InvalidRequestStructured {
+                kind: fortress_rollback::InvalidRequestKind::NotSupported { .. }
+            })
+        ),
+        "a raised input delay must be rejected while the joiner is HotJoining"
+    );
+    joiner.set_input_delay(PlayerHandle::new(1), 0)?;
+
+    let mut host_stub = GameStub::new();
+    let mut joiner_stub = GameStub::new();
+    let mut joiner_frames = 0;
+    for _ in 0..400 {
+        host.poll_remote_clients();
+        if host.current_state() == SessionState::Running {
+            advance_session(&mut host, &mut host_stub, PlayerHandle::new(0), 7)?;
+        }
+        joiner.poll_remote_clients();
+        if joiner.current_state() == SessionState::Running {
+            if joiner_frames == 0 {
+                // Running, before the first input: an increase takes the
+                // ordinary gap-fill path again.
+                joiner.set_input_delay(PlayerHandle::new(1), 2)?;
+            }
+            advance_session(&mut joiner, &mut joiner_stub, PlayerHandle::new(1), 3)?;
+            joiner_frames += 1;
+        }
+        clock.advance(POLL_INTERVAL_DETERMINISTIC);
+        if joiner_frames >= 20 {
+            break;
+        }
+    }
+    assert!(
+        joiner_frames >= 20,
+        "the join must complete and the joiner keep advancing (state {:?})",
+        joiner.current_state()
+    );
+    Ok(())
+}
+
 // ============================================================================
 // MINOR-3: lockstep (max_prediction == 0) hot-join is rejected at build time
 // ============================================================================

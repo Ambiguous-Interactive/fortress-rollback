@@ -2307,6 +2307,106 @@ fn hot_join_joiner_pending_snapshot_exclusions() -> (P2PSession<TestConfig>, Soc
     (joiner, host)
 }
 
+/// Once the coordinator commits, the mesh treats the joining slot as live and
+/// waits for its input from `F`. If the joiner's buffered apply then fails, a
+/// joiner that stays `HotJoining` and keeps polling holds every link open, so
+/// no survivor ever times the slot out and the whole mesh stalls at its
+/// prediction cap (#953 finding 2). The apply failure must instead tear the
+/// joiner down: endpoints disconnected, so the survivors' timeouts drop the
+/// slot, and the coordinator `Disconnected` cue raised for the app.
+///
+/// The public trigger, an input delay raised while `HotJoining`, is rejected
+/// by `set_input_delay`, so this test raises the delay on the sync layer
+/// directly: the seed then lands at `S + 2` instead of `S` and the apply fails.
+#[test]
+#[cfg(feature = "hot-join")]
+fn npeer_apply_failure_after_commit_tears_the_joiner_down() {
+    use crate::network::messages::{ChecksumBasis, ConnectionStatus, JoinCommitted, StateSnapshot};
+
+    let observer = Arc::new(crate::telemetry::CollectingObserver::new());
+    let _scope = crate::telemetry::push_violation_observer(
+        Arc::clone(&observer) as Arc<dyn ViolationObserver>
+    );
+    let (mut joiner, host) = hot_join_joiner_pending_snapshot_exclusions();
+    let snapshot_frame = Frame::new(5);
+    let mut bridge_inputs = Vec::new();
+    for value in [1_u8, 2, 3, 4] {
+        bridge_inputs.extend(crate::network::codec::encode(&value).expect("input encodes"));
+    }
+    let live = ConnectionStatus {
+        disconnected: false,
+        last_frame: snapshot_frame,
+        epoch: 0,
+    };
+    let joining_slot_frozen = ConnectionStatus {
+        disconnected: true,
+        last_frame: Frame::new(2),
+        epoch: 0,
+    };
+    joiner
+        .player_reg
+        .remotes
+        .get_mut(&host)
+        .expect("host endpoint")
+        .set_received_snapshot_for_test(StateSnapshot {
+            frame: snapshot_frame,
+            num_players: 4,
+            state_bytes: crate::network::codec::encode(&7_u8).expect("state encodes"),
+            bridge_inputs,
+            bridge_statuses: vec![live, live, live, joining_slot_frozen],
+            checksum: None,
+            certified_dropped: Vec::new(),
+            checksum_basis: ChecksumBasis::none(),
+        });
+    joiner.poll_remote_clients();
+    assert!(
+        joiner
+            .hot_join
+            .joiner
+            .as_ref()
+            .is_some_and(|joiner| joiner.buffered.is_some()),
+        "the N-peer snapshot must buffer before the commit"
+    );
+    let _ = joiner.events().count();
+
+    joiner
+        .sync_layer
+        .set_frame_delay(PlayerHandle::new(3), 2)
+        .expect("a fresh joiner layer accepts a frame delay");
+    joiner.handle_npeer_joiner_committed(&JoinCommitted {
+        handle: 3,
+        frame: Frame::new(6),
+    });
+
+    assert!(
+        observer.violations().iter().any(|violation| violation
+            .message
+            .contains("Failed to apply the buffered N-peer hot-join snapshot")),
+        "the failed apply must be reported"
+    );
+    assert_ne!(joiner.current_state(), SessionState::Running);
+    assert!(
+        joiner
+            .hot_join
+            .joiner
+            .as_ref()
+            .is_some_and(|joiner| joiner.torn_down),
+        "a post-commit apply failure must latch the terminal teardown"
+    );
+    for (addr, endpoint) in &joiner.player_reg.remotes {
+        assert!(
+            endpoint.is_disconnected(),
+            "endpoint {addr:?} must stop keeping the committed slot alive"
+        );
+    }
+    assert!(
+        joiner
+            .events()
+            .any(|event| matches!(event, FortressEvent::Disconnected { addr } if addr == host)),
+        "the app must get the coordinator Disconnected cue to rebuild"
+    );
+}
+
 /// A hot-join joiner derives its coordinated-drop epoch from the configured
 /// roster until the initial snapshot imports the survivors'
 /// `certified_dropped` set. An explicit removal requested before that import

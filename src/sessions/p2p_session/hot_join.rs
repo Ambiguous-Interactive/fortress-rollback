@@ -3806,9 +3806,10 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Terminal teardown of this N-peer joiner session (chunk N5 fix
-    /// round 1) — the conclusion shared by the buffered-attempt timeout and
-    /// the committed joiner's baseline-violation fail-closed (see
-    /// [`JoinerState::torn_down`] for the full contract):
+    /// round 1) — the conclusion shared by the buffered-attempt timeout, the
+    /// committed joiner's baseline-violation fail-closed, and a failed apply
+    /// on the matching commit (#965; see [`JoinerState::torn_down`] for the
+    /// full contract):
     ///
     /// 1. latch [`JoinerState::torn_down`] (durable — the joiner poll arm
     ///    goes inert and [`check_initial_sync`](Self::check_initial_sync)
@@ -3848,9 +3849,10 @@ impl<T: Config> P2PSession<T> {
             endpoint.disconnect_remote();
         }
         // Double-emission note (fix round 2): the latch above means the
-        // TEARDOWN emits at most once — both callers (buffered-attempt
-        // timeout, baseline-violation fail-closed) route through this
-        // function and the latch is checked before this push. The app can
+        // TEARDOWN emits at most once — every caller (buffered-attempt
+        // timeout, baseline-violation fail-closed, post-commit apply
+        // failure) routes through this function and the latch is checked
+        // before this push. The app can
         // still observe TWO coordinator `Disconnected` events in exactly one
         // ordering: an ORGANIC coordinator-endpoint death surfaces its own
         // event through the ordinary endpoint-death machinery (which never
@@ -4093,12 +4095,16 @@ impl<T: Config> P2PSession<T> {
         ) {
             Ok(pair) => pair,
             Err(e) => {
-                // Should-never-happen: the snapshot was validated at buffer
-                // time and the layer is fresh (the joiner never applied
-                // anything). Fail closed: stay HotJoining so the app observes
-                // the stall and tears down; the committed mesh drops this
-                // joiner through its normal timeout machinery and the slot
-                // re-freezes, re-joinable later.
+                // The snapshot was validated at buffer time, so this is a
+                // layer the apply cannot reset or seed: a seed that missed
+                // `S` (a delay raised while HotJoining did this before the
+                // setter rejected it), or a layer that is no longer fresh.
+                // Either way the coordinator has committed, so the mesh
+                // waits for this slot's input. Staying HotJoining and polling
+                // kept every link alive, and the mesh stalled past any
+                // disconnect timeout (#953). Tear down instead: the endpoints
+                // go quiet, the survivors time the slot out, and the app gets
+                // its `Disconnected` cue to rebuild.
                 report_violation!(
                     ViolationSeverity::Error,
                     ViolationKind::InternalError,
@@ -4106,6 +4112,7 @@ impl<T: Config> P2PSession<T> {
                     snapshot_frame,
                     e
                 );
+                self.teardown_npeer_joiner_terminal();
                 return;
             },
         };
@@ -4120,6 +4127,7 @@ impl<T: Config> P2PSession<T> {
                 "N-peer hot-join snapshot at frame {} carries a non-canonical checksum basis; rejecting it fail-closed",
                 buffered.snapshot.frame
             );
+            self.teardown_npeer_joiner_terminal();
             return;
         }
         if !basis.slots_are_valid_for(self.num_players) {
@@ -4130,6 +4138,7 @@ impl<T: Config> P2PSession<T> {
                 buffered.snapshot.frame,
                 self.num_players
             );
+            self.teardown_npeer_joiner_terminal();
             return;
         }
         self.checksum_basis.adopt(&basis);

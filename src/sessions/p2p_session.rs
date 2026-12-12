@@ -1017,9 +1017,10 @@ where
     /// matching `JoinCommitted{handle, F}` arrives. Discarded on a matching
     /// `JoinAborted` (retry from scratch; nothing user-visible was loaded),
     /// on coordinator-endpoint death (teardown; the app observes the
-    /// endpoint's `Disconnected` event), or on the bounded buffered-attempt
+    /// endpoint's `Disconnected` event), on the bounded buffered-attempt
     /// timeout (terminal teardown, same `Disconnected` surface — see
-    /// [`BufferedNPeerSnapshot::polls_buffered`]). A snapshot at a strictly
+    /// [`BufferedNPeerSnapshot::polls_buffered`]), or when the apply on the
+    /// matching commit fails (terminal teardown, #965). A snapshot at a strictly
     /// NEWER frame than the buffered one supersedes it (R3 monotonicity
     /// proves it is a newer attempt — S34 fix round 1, CRITICAL-1(b)).
     /// Always `None` in the 2-peer role.
@@ -1052,9 +1053,13 @@ where
     /// [`P2PSession::teardown_npeer_joiner_terminal`] when this joiner
     /// concludes its session is unrecoverable: the buffered-attempt timeout
     /// fired with no lifecycle close (the attempt's outcome is unknowable —
-    /// a lost-commit world has no in-session recovery at all), or the
+    /// a lost-commit world has no in-session recovery at all), the
     /// committed joiner detected a disconnect fold it structurally cannot
-    /// comply with (a converged freeze below its snapshot baseline).
+    /// comply with (a converged freeze below its snapshot baseline), or the
+    /// apply on the matching `JoinCommitted` failed after the coordinator
+    /// committed the slot (#965). In that last case the session is still
+    /// `HotJoining` and its sync layer may be partly reset to `S`;
+    /// `advance_frame` keeps returning `NotSynchronized`, so it is never read.
     ///
     /// Durable by design (the MAJOR-2 lesson: `is_synchronized()` latches
     /// true for `Running | Disconnected | Shutdown` endpoints, so a bare
@@ -3715,22 +3720,20 @@ impl<T: Config> P2PSession<T> {
     ///   delay 0, and a mid-session increase cannot be decreased back (see
     ///   above). 2-machine serving hosts are unaffected.
     /// - On a session built with `start_hot_join_session` (either joiner
-    ///   role), raising the delay after the build but before the joining
-    ///   slot's first input defeats the builder's zero-delay requirement:
-    ///   the joiner's first inputs are stamped above its activation frame,
-    ///   the other peers reject them as out-of-sequence at Error severity,
-    ///   and the mesh stalls on the slot until the regular disconnect/kick
-    ///   machinery removes it — loud and recoverable, but never what you
-    ///   want. On an N-peer joiner that raises the delay before its snapshot
-    ///   is applied, the snapshot seed lands above the snapshot frame, so the
-    ///   apply fails and the joiner stays `HotJoining` until it is torn down
-    ///   (#935). (Once the slot's real inputs flow, later increases take the
-    ///   ordinary gap-fill path above like any other session.) Do not raise
-    ///   the delay on a session whose join is still in flight.
+    ///   role), a non-zero delay is rejected while the session is
+    ///   `HotJoining`, matching the builder's zero-delay requirement. The
+    ///   snapshot apply positions every input queue for delay 0; a raised
+    ///   delay broke the 2-peer joiner's first advance after the load, and
+    ///   failed an N-peer joiner's apply after the coordinator had already
+    ///   committed the slot (#953, #963). Delay 0 stays a no-op. Once the
+    ///   joiner is `Running`, increases take the ordinary gap-fill path
+    ///   above like any other session.
     ///
     /// # Errors
     /// - Returns [`FortressError`] if `player_handle` is not a registered
     ///   local player.
+    /// - Returns [`FortressError`] (`NotSupported`) if `delay` is non-zero
+    ///   while the session is `HotJoining` (`hot-join` feature).
     /// - Returns [`FortressError`] (`FrameDelayTooLarge`) if `delay` exceeds
     ///   `queue_length - 1`.
     /// - Returns [`FortressError`] (`InputDelayDecreaseUnsupported`) if
@@ -3828,6 +3831,15 @@ impl<T: Config> P2PSession<T> {
         if !self.player_reg.is_local_player(player_handle) {
             return Err(InvalidRequestKind::NotLocalPlayer {
                 handle: player_handle,
+            }
+            .into());
+        }
+        // The snapshot apply positions every queue for delay 0, as the
+        // builder requires; a delay raised before it breaks the join (#953).
+        #[cfg(feature = "hot-join")]
+        if self.state == SessionState::HotJoining && delay != 0 {
+            return Err(InvalidRequestKind::NotSupported {
+                operation: "set_input_delay with a non-zero delay while HotJoining (hot-join requires input delay 0 until the joiner runs)",
             }
             .into());
         }
