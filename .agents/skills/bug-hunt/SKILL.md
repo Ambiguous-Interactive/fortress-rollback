@@ -203,7 +203,8 @@ never a required check.
     Issues closed as "not planned" are marked rejected; digests are not tracking issues.
   - A second request tries to refute each candidate against its cited code. Only survivors whose
     cited lines are all packed production lines are reported, and every one is `suspected`. A
-    candidate with no verdict is listed under "Not checked", not counted as refuted.
+    candidate whose verdict is missing, or is neither `survives` nor `refuted`, is listed under
+    "Not checked", not counted as refuted.
   - Model tools are off and `store` is false. With no key, it writes a skipped result and the run
     stays green. A failed finder call turns the run red and still uploads its usage and cost. A
     failed or over-cap verifier call keeps the run green and reports no findings: its candidates are
@@ -213,7 +214,8 @@ never a required check.
   `path` and `kind`. Model text is quoted and defanged: no mentions, HTML, comments, links, or
   forged `Fingerprint:` lines. The regression watch lists the lens's open tracking issues for the
   next session to re-check; unlike a manual digest, it is not a reproduction check. A re-run of a
-  publish job whose digest already landed files nothing: each digest records its Actions run id.
+  publish job whose digest already landed files nothing: each digest records its Actions run id,
+  and the lookup pages through every digest.
 - **Repository variables:** `OPENAI_HUNT_MODEL` (default `gpt-6.1-sol`), `OPENAI_HUNT_EFFORT`
   (default `high`), `HUNT_MAX_USD` (a positive spend cap per run, default 2.00, priced from the
   pinned review-tools `prices.toml`; an unpriced model fails closed), `HUNT_MAX_PACK_CHARS`

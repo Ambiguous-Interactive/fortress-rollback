@@ -17,6 +17,5 @@ Production queue, approved by the operator on 2026-12-08: correctness and speed 
 impact, ranked by the `bug-hunt` rubric, mirrored in #903. One PR each. Suspected items go red-first;
 perf items land with their benchmark.
 
-- [ ] #908 P3 (operator approved 2026-12-10): on a re-run the bug-hunt runner pages through every
-  digest, and it reports a missing or invalid verdict as not checked. Exit: the issue's two
-  acceptance tests.
+_None._ Every #903 item is done. New items come from `bug-hunt` digests: a P0/P1 finding with a red
+test or benchmark is auto-approved; anything else waits for the operator.
