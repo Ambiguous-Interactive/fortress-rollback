@@ -945,6 +945,27 @@ where
     /// Whether the slot has been reopened (and the ack sent). Set once the
     /// joiner endpoint reaches `Running`.
     reopened: bool,
+    /// Whether this survivor refused the attempt because it cannot backfill
+    /// the activation window toward the joiner (#953). A refused attempt is
+    /// never reopened or acknowledged: the slot stays frozen and reserved,
+    /// and the coordinator's serve, which needs this survivor's ack to
+    /// commit, aborts on its own timeout. The latch keeps the refusal from
+    /// re-running on every poll until then.
+    backfill_refused: bool,
+}
+
+/// An activation-window backfill toward a joiner, gathered before anything
+/// is mutated (#953). See [`P2PSession::plan_joiner_backfill`].
+#[cfg(feature = "hot-join")]
+enum JoinerBackfill<I: Copy + Clone + PartialEq + Eq + Default> {
+    /// Nothing to queue: the window is empty or the organic stream covers it.
+    Covered,
+    /// Queue `window`, one map of the local players' inputs per frame from
+    /// `F`, clearing the endpoint's pending output first when `clear`.
+    Queue {
+        clear: bool,
+        window: Vec<BTreeMap<PlayerHandle, PlayerInput<I>>>,
+    },
 }
 
 /// Whether a reactivated-slot gossip re-seed also arms the per-slot merge
@@ -1047,7 +1068,8 @@ where
     /// `[F, last_added]` onto the endpoint's reliable queue
     /// ([`P2PSession::backfill_joiner_pending_inputs`] — the same primitive
     /// the survivor reopen uses in the opposite direction) and removes it
-    /// from this set. Always empty in the 2-peer role and before the apply.
+    /// from this set. If the window cannot be queued, the joiner tears down
+    /// instead (#953). Always empty in the 2-peer role and before the apply.
     pending_backfill: std::collections::BTreeSet<T::Address>,
     /// Terminal-teardown latch (chunk N5 fix round 1). Set by
     /// [`P2PSession::teardown_npeer_joiner_terminal`] when this joiner
@@ -1057,9 +1079,11 @@ where
     /// committed joiner detected a disconnect fold it structurally cannot
     /// comply with (a converged freeze below its snapshot baseline), or the
     /// apply on the matching `JoinCommitted` failed after the coordinator
-    /// committed the slot (#965). In that last case the session is still
-    /// `HotJoining` and its sync layer may be partly reset to `S`;
-    /// `advance_frame` keeps returning `NotSynchronized`, so it is never read.
+    /// committed the slot (#965), or the running joiner cannot backfill its
+    /// activation window to a survivor whose handshake finished late
+    /// (#953). After a failed apply the session is still `HotJoining` and
+    /// its sync layer may be partly reset to `S`; `advance_frame` keeps
+    /// returning `NotSynchronized`, so it is never read.
     ///
     /// Durable by design (the MAJOR-2 lesson: `is_synchronized()` latches
     /// true for `Running | Disconnected | Shutdown` endpoints, so a bare

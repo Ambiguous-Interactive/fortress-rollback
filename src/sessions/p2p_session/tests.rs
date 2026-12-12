@@ -1900,7 +1900,10 @@ fn joiner_backfill_reports_guard_failures() {
 
     // The reserved endpoint is still Synchronizing: the backfill would be
     // a silent no-op, so it must skip loudly instead.
-    host.backfill_joiner_pending_inputs(&addr, Frame::new(0));
+    assert!(
+        !host.backfill_joiner_pending_inputs(&addr, Frame::new(0)),
+        "a Synchronizing endpoint cannot receive the window"
+    );
 
     // Replace the endpoint with a Running one whose pending-output queue
     // can hold only one frame: the two-frame window cannot fit.
@@ -1929,7 +1932,10 @@ fn joiner_backfill_reports_guard_failures() {
     .expect("narrow endpoint constructs");
     narrow.force_running_for_tests();
     host.player_reg.remotes.insert(addr, narrow);
-    host.backfill_joiner_pending_inputs(&addr, Frame::new(0));
+    assert!(
+        !host.backfill_joiner_pending_inputs(&addr, Frame::new(0)),
+        "a two-frame window cannot fit a one-frame queue"
+    );
 
     // Restore the default capacity, then request an activation frame whose
     // ring slot does not hold that frame: there is no retained local input
@@ -1952,12 +1958,18 @@ fn joiner_backfill_reports_guard_failures() {
     .expect("restored endpoint constructs");
     restored.force_running_for_tests();
     host.player_reg.remotes.insert(addr, restored);
-    host.backfill_joiner_pending_inputs(&addr, Frame::new(-2));
+    assert!(
+        !host.backfill_joiner_pending_inputs(&addr, Frame::new(-2)),
+        "an unretained local input cannot be replayed"
+    );
 
     // A queue registry that no longer matches the local player list must
     // fail the lookup loudly instead of skipping the window silently.
     host.sync_layer.truncate_input_queues_for_test(0);
-    host.backfill_joiner_pending_inputs(&addr, Frame::new(0));
+    assert!(
+        !host.backfill_joiner_pending_inputs(&addr, Frame::new(0)),
+        "a failed local-queue lookup reports failure"
+    );
 
     let messages: Vec<String> = observer
         .violations()
@@ -2069,6 +2081,7 @@ fn staged_survivor_reactivation_reports_pending_and_reopen_guards() {
         },
         pre_freeze_input: Some(1u8),
         reopened,
+        backfill_refused: false,
     };
 
     // A reopened attempt rejects a conflicting directive from its own
@@ -2084,8 +2097,9 @@ fn staged_survivor_reactivation_reports_pending_and_reopen_guards() {
     );
     session.hot_join.pending_reactivation = None;
 
-    // A reopen whose input ring vanished reports the failed reactivation
-    // and cancels the attempt.
+    // A reopen whose slot ring vanished (the local ring, and so the
+    // backfill plan, survives) reports the failed reactivation and cancels
+    // the attempt.
     session.hot_join.pending_reactivation =
         Some(pending(PlayerHandle::new(1), Frame::new(5), false));
     session
@@ -2094,8 +2108,29 @@ fn staged_survivor_reactivation_reports_pending_and_reopen_guards() {
         .get_mut(&joiner)
         .expect("joiner endpoint")
         .force_running_for_tests();
+    session.sync_layer.truncate_input_queues_for_test(1);
+    session.progress_pending_reactivation();
+    assert!(
+        session.hot_join.pending_reactivation.is_none(),
+        "the failed reactivation cancels the attempt"
+    );
+
+    // A reopen whose activation-window backfill cannot be planned (here the
+    // local ring vanished too) refuses before mutating anything: no reopen,
+    // no ack, and the refusal is latched so later polls do not retry it
+    // (#953).
+    session.hot_join.pending_reactivation =
+        Some(pending(PlayerHandle::new(1), Frame::new(5), false));
     session.sync_layer.truncate_input_queues_for_test(0);
     session.progress_pending_reactivation();
+    assert!(
+        session
+            .hot_join
+            .pending_reactivation
+            .as_ref()
+            .is_some_and(|p| p.backfill_refused && !p.reopened),
+        "the refused attempt stays pending, latched, and never reopened"
+    );
     session.hot_join.pending_reactivation = None;
 
     // A reopen with no status row must report the missing slot rather than
@@ -2153,6 +2188,7 @@ fn staged_survivor_reactivation_reports_pending_and_reopen_guards() {
     for expected in [
         "reopened attempt for slot PlayerHandle(1) frame 5 from 127.0.0.1:9122 is still pending",
         "Failed to reactivate N-peer slot PlayerHandle(1) at frame 5 on survivor",
+        "Not acknowledging the N-peer reactivation of slot PlayerHandle(1) at frame 5",
         "has no connection status entry at survivor reopen",
         "Failed to defensively reactivate N-peer slot PlayerHandle(1)",
         "has no connection status entry at defensive reopen",
@@ -3183,6 +3219,7 @@ fn every_hot_join_orchestration_field_invalidates_the_poll_fold() {
             pre_freeze_status: ConnectionStatus::default(),
             pre_freeze_input: None,
             reopened: false,
+            backfill_refused: false,
         });
     });
     assert_detected("closed attempt high-water", |hot_join| {
@@ -11420,6 +11457,7 @@ fn d17_new_drop_fence_outlives_delayed_prior_join_commit() {
         },
         pre_freeze_input: Some(0),
         reopened: true,
+        backfill_refused: false,
     });
 
     let targets = [DropTarget {
@@ -11498,6 +11536,7 @@ fn drop_commit_closes_a_not_yet_reopened_reactivation() {
         },
         pre_freeze_input: Some(0),
         reopened: false,
+        backfill_refused: false,
     });
     session.close_reactivation_for_drop_targets(&[DropTarget {
         handle: 1,
@@ -11601,6 +11640,7 @@ fn disconnected_target_commit_closes_reactivation_and_installs_the_fence() {
         },
         pre_freeze_input: Some(0),
         reopened: false,
+        backfill_refused: false,
     });
 
     assert_eq!(
@@ -15024,6 +15064,7 @@ fn diagnostic_hostile_gossip_clamps_a_reopened_reactivation_for_its_target_only(
         pre_freeze_status: ConnectionStatus::default(),
         pre_freeze_input: None,
         reopened: true,
+        backfill_refused: false,
     });
 
     assert_eq!(
@@ -30164,10 +30205,37 @@ mod npeer_mesh {
             serve_timeout_polls: usize,
             desync_detection: DesyncDetection,
         ) -> Self {
+            Self::with_protocol_config(
+                bus,
+                serve_timeout_polls,
+                desync_detection,
+                clock.protocol_config(),
+            )
+        }
+
+        /// [`RealJoiner::new`] with the joiner's own
+        /// `ProtocolConfig::pending_output_limit` lowered.
+        fn with_pending_output_limit(bus: &MeshBus, clock: &MeshClock, limit: usize) -> Self {
+            let mut config = clock.protocol_config();
+            config.pending_output_limit = limit;
+            Self::with_protocol_config(
+                bus,
+                DEFAULT_HOT_JOIN_SERVE_TIMEOUT_POLLS,
+                DesyncDetection::On { interval: 60 },
+                config,
+            )
+        }
+
+        fn with_protocol_config(
+            bus: &MeshBus,
+            serve_timeout_polls: usize,
+            desync_detection: DesyncDetection,
+            protocol_config: ProtocolConfig,
+        ) -> Self {
             let session = SessionBuilder::<TestConfig>::new()
                     .with_num_players(3)
                     .expect("num players")
-                    .with_protocol_config(clock.protocol_config())
+                    .with_protocol_config(protocol_config)
                     .with_hot_join_serve_timeout_polls(serve_timeout_polls)
                     .expect("joiner poll budget")
                     .with_desync_detection_mode(desync_detection)
@@ -33376,6 +33444,336 @@ mod npeer_mesh {
                 .is_some_and(|joiner| joiner.applied_frame.is_none()),
             "nothing was applied"
         );
+    }
+
+    /// Stages a 3-peer reactivation in which survivor B advances under the
+    /// pause cap while its handshake with the joiner is held, so B owes the
+    /// joiner an activation window `[F, last_added]` of `window` frames.
+    /// Returns the mesh, the joiner, the attempt's activation frame, and the
+    /// window size. `pending_output_limit` applies to A, B, and C's old
+    /// session.
+    fn stage_survivor_backfill_window(
+        pending_output_limit: usize,
+    ) -> (Duo, RealJoiner, Frame, i32) {
+        let (mut duo, _) = mesh_with_dropped_slot_opts(
+            120,
+            6,
+            false,
+            false,
+            DropStaging {
+                pending_output_limit: Some(pending_output_limit),
+                ..DropStaging::default()
+            },
+        );
+        // The joiner's sync replies to B are lost: B's endpoint toward the
+        // joiner stays Synchronizing, so B cannot reopen yet and keeps
+        // advancing under the pause cap.
+        duo.bus.block(addr_c(), addr_b(), "SyncReply");
+        let mut c2 = RealJoiner::new(&duo.bus.clone(), &duo.clock.clone());
+        // Hold until a serve is open and B has advanced to its cap under it
+        // (a serve that times out meanwhile is retried at a later `F`).
+        let mut serve_f = None;
+        for i in 0..600_u32 {
+            poll_round_real(&mut duo, &mut c2);
+            if i % 3 == 2 {
+                #[allow(clippy::cast_possible_truncation)] // test: bounded loop counter.
+                let k = (i % 8) as u8;
+                try_advance_capped(&mut duo.a, 0, 40 + k, &mut duo.a_shadow, apply_requests);
+                try_advance_capped(&mut duo.b, 1, 41 + k, &mut duo.b_shadow, apply_requests);
+            }
+            serve_f = duo
+                .a
+                .hot_join
+                .npeer
+                .as_ref()
+                .map(|open| open.activation_frame);
+            if serve_f.is_some_and(|f| duo.b.current_frame().as_i32() - f.as_i32() >= 8) {
+                break;
+            }
+        }
+        let serve_f = serve_f.expect("staging: a serve is open");
+        assert!(
+            duo.b
+                .player_reg
+                .remotes
+                .get(&addr_c())
+                .is_some_and(|endpoint| !endpoint.is_running()),
+            "staging: B's joiner endpoint is still synchronizing"
+        );
+        assert_eq!(c2.session.current_state(), SessionState::HotJoining);
+        // With delay 0, B last recorded `current - 1`.
+        let window = duo.b.current_frame().as_i32() - serve_f.as_i32();
+        duo.bus.unblock(addr_c(), addr_b(), "SyncReply");
+        (duo, c2, serve_f, window)
+    }
+
+    /// Bug-hunt #953 finding 3: a survivor acknowledged a reactivation even
+    /// when it could not backfill the activation window toward the joiner.
+    /// The ack let the coordinator commit, the joiner never received the
+    /// survivor's inputs from `F`, and the whole mesh stopped confirming for
+    /// good while ordinary traffic kept every link alive. Here B owes a
+    /// window larger than its `pending_output_limit` (a valid limit below
+    /// the prediction cap). B must refuse: never reopen, never ack, so the
+    /// attempt (and every retry, which hits the same wall) aborts instead of
+    /// committing. Once the joiner gives up, the mesh runs on.
+    #[test]
+    fn npeer_backfill_capacity_failure_must_not_ack() {
+        let limit = 6;
+        let (mut duo, mut c2, serve_f, window) = stage_survivor_backfill_window(limit);
+        assert!(
+            usize::try_from(window).is_ok_and(|window| window > limit),
+            "staging: B's window ({window} frames from {serve_f:?}) must exceed the limit {limit}"
+        );
+
+        let mut refused_seen = false;
+        for i in 0..600_u32 {
+            poll_round_real(&mut duo, &mut c2);
+            if i % 3 == 2 {
+                #[allow(clippy::cast_possible_truncation)] // test: bounded loop counter.
+                let k = (i % 8) as u8;
+                try_advance_capped(&mut duo.a, 0, 50 + k, &mut duo.a_shadow, apply_requests);
+                try_advance_capped(&mut duo.b, 1, 51 + k, &mut duo.b_shadow, apply_requests);
+            }
+            if let Some(pending) = duo.b.hot_join.pending_reactivation.as_ref() {
+                assert!(
+                    !pending.reopened,
+                    "round {i}: B reopened (and acked) an attempt at {:?} whose window it cannot queue",
+                    pending.frame
+                );
+                refused_seen |= pending.backfill_refused;
+            }
+            assert_ne!(
+                c2.session.current_state(),
+                SessionState::Running,
+                "round {i}: the joiner runs on a commit B never could serve"
+            );
+        }
+        assert!(refused_seen, "B latched its refusal");
+        duo.a_events.extend(duo.a.events());
+        duo.b_events.extend(duo.b.events());
+        assert!(
+            !duo.a_events
+                .iter()
+                .any(|event| matches!(event, FortressEvent::PeerJoined { .. })),
+            "no attempt commits"
+        );
+
+        // The joiner gives up. The open serve aborts on its timeout and the
+        // two survivors run on, confirming well past F.
+        drop(c2);
+        let (a_before, b_before) = (duo.a.confirmed_frame(), duo.b.confirmed_frame());
+        for i in 0..600_u32 {
+            duo.poll_round(None);
+            if i % 3 == 2 {
+                #[allow(clippy::cast_possible_truncation)] // test: bounded loop counter.
+                let k = (i % 8) as u8;
+                try_advance_capped(&mut duo.a, 0, 60 + k, &mut duo.a_shadow, apply_requests);
+                try_advance_capped(&mut duo.b, 1, 61 + k, &mut duo.b_shadow, apply_requests);
+            }
+        }
+        for (name, session, before) in [("A", &duo.a, a_before), ("B", &duo.b, b_before)] {
+            assert_eq!(session.current_state(), SessionState::Running, "{name}");
+            assert!(
+                session.confirmed_frame().as_i32() > serve_f.as_i32() + 60,
+                "{name} confirms well past F {serve_f:?} once the joiner leaves \
+                 (before {before:?}, now {:?})",
+                session.confirmed_frame()
+            );
+        }
+        assert!(
+            !duo.a_events
+                .iter()
+                .chain(&duo.b_events)
+                .any(|event| matches!(event, FortressEvent::DesyncDetected { .. })),
+            "no desync"
+        );
+    }
+
+    /// The positive control for `npeer_backfill_capacity_failure_must_not_ack`:
+    /// the same staging with room for the window. B queues it, acks, the
+    /// join commits, and all three confirm past `F` with byte-identical
+    /// states.
+    #[test]
+    fn npeer_backfill_within_capacity_acks_and_the_join_confirms() {
+        let limit = 32;
+        let (mut duo, mut c2, serve_f, window) = stage_survivor_backfill_window(limit);
+        assert!(
+            window > 1,
+            "staging: B owes a multi-frame window ({window})"
+        );
+        for i in 0..900_u32 {
+            poll_round_real(&mut duo, &mut c2);
+            if let Some(pending) = duo.b.hot_join.pending_reactivation.as_ref() {
+                assert!(
+                    !pending.backfill_refused,
+                    "round {i}: B refused a window it can queue"
+                );
+            }
+            if i % 3 == 2 {
+                #[allow(clippy::cast_possible_truncation)] // test: bounded loop counter.
+                let k = (i % 8) as u8;
+                try_advance_capped(&mut duo.a, 0, 50 + k, &mut duo.a_shadow, apply_requests);
+                try_advance_capped(&mut duo.b, 1, 51 + k, &mut duo.b_shadow, apply_requests);
+                if c2.session.current_state() == SessionState::Running {
+                    try_advance_capped(&mut c2.session, 2, 70 + k, &mut c2.shadow, apply_requests);
+                }
+            }
+        }
+        assert_eq!(c2.session.current_state(), SessionState::Running);
+        assert!(
+            !duo.b.local_connect_status[2].disconnected,
+            "B reopened the slot and the join committed"
+        );
+        let target = serve_f.as_i32() + 20;
+        for (name, confirmed) in [
+            ("A", duo.a.confirmed_frame()),
+            ("B", duo.b.confirmed_frame()),
+            ("joiner", c2.session.confirmed_frame()),
+        ] {
+            assert!(
+                confirmed.as_i32() > target,
+                "{name} confirms past F + 20 (F {serve_f:?}, confirmed {confirmed:?})"
+            );
+        }
+        for frame in serve_f.as_i32()..=target {
+            let a = duo.a_shadow.states.get(&frame);
+            assert!(a.is_some(), "A saved frame {frame}");
+            assert_eq!(
+                a,
+                duo.b_shadow.states.get(&frame),
+                "A and B agree at {frame}"
+            );
+            assert_eq!(
+                a,
+                c2.shadow.states.get(&frame),
+                "A and the joiner agree at {frame}"
+            );
+        }
+    }
+
+    /// The joiner-side mirror of `npeer_backfill_capacity_failure_must_not_ack`
+    /// (#953): the commit lands while the joiner's endpoint to B is still
+    /// synchronizing, the joiner advances 8 frames from `F`, and its own
+    /// `pending_output_limit` (6) cannot hold the window it then owes B.
+    /// Before, the joiner skipped the backfill, marked B done, and the whole
+    /// mesh stopped confirming at `F - 1` for good. The joiner must leave
+    /// instead: it tears down, and both survivors certify its drop, run on,
+    /// and agree byte for byte.
+    #[test]
+    fn npeer_joiner_late_backfill_capacity_failure_tears_down_and_the_mesh_drops_it() {
+        let mut duo = mesh_with_dropped_slot(600, 6);
+        // B's replies to the joiner's sync requests are lost: B goes live
+        // toward the joiner, but the joiner's endpoint to B stays
+        // synchronizing through the commit.
+        duo.bus.block(addr_b(), addr_c(), "SyncReply");
+        let mut c2 = RealJoiner::with_pending_output_limit(&duo.bus.clone(), &duo.clock.clone(), 6);
+        let mut serve_f = None;
+        for i in 0..600_u32 {
+            poll_round_real(&mut duo, &mut c2);
+            if i % 3 == 2 && duo.b.current_frame().as_i32() - duo.b.confirmed_frame().as_i32() < 6 {
+                #[allow(clippy::cast_possible_truncation)] // test: bounded loop counter.
+                duo.advance_both(40 + (i % 8) as u8, 41 + (i % 8) as u8);
+            }
+            if serve_f.is_none() {
+                serve_f = duo
+                    .a
+                    .hot_join
+                    .npeer
+                    .as_ref()
+                    .map(|open| open.activation_frame);
+            }
+            if c2.session.current_state() == SessionState::Running {
+                break;
+            }
+        }
+        let serve_f = serve_f.expect("the serve opened");
+        assert_eq!(
+            c2.session.current_state(),
+            SessionState::Running,
+            "the join commits"
+        );
+        for k in 0..12_u8 {
+            for _ in 0..3 {
+                poll_round_real(&mut duo, &mut c2);
+            }
+            try_advance_capped(&mut duo.a, 0, 90 + k, &mut duo.a_shadow, apply_requests);
+            try_advance_capped(&mut duo.b, 1, 91 + k, &mut duo.b_shadow, apply_requests);
+            try_advance_capped(&mut c2.session, 2, 70 + k, &mut c2.shadow, apply_requests);
+        }
+        assert!(
+            c2.session
+                .player_reg
+                .remotes
+                .get(&addr_b())
+                .is_some_and(|endpoint| !endpoint.is_running()),
+            "staging: the joiner's B endpoint is still synchronizing"
+        );
+        assert!(
+            c2.session.current_frame().as_i32() - serve_f.as_i32() > 6,
+            "staging: the joiner owes B more than 6 frames from {serve_f:?} (at {:?})",
+            c2.session.current_frame()
+        );
+
+        duo.bus.unblock(addr_b(), addr_c(), "SyncReply");
+        let a_events_before = duo.a_events.len();
+        let b_events_before = duo.b_events.len();
+        for i in 0..900_u32 {
+            poll_round_real(&mut duo, &mut c2);
+            if i % 3 == 2 {
+                #[allow(clippy::cast_possible_truncation)] // test: bounded loop counter.
+                let k = (i % 8) as u8;
+                try_advance_capped(&mut duo.a, 0, 60 + k, &mut duo.a_shadow, apply_requests);
+                try_advance_capped(&mut duo.b, 1, 61 + k, &mut duo.b_shadow, apply_requests);
+            }
+        }
+        assert!(
+            c2.session
+                .hot_join
+                .joiner
+                .as_ref()
+                .is_some_and(|joiner| joiner.torn_down),
+            "the joiner that cannot backfill B tears down"
+        );
+        assert!(
+            c2.events.iter().any(
+                |event| matches!(event, FortressEvent::Disconnected { addr } if *addr == addr_a())
+            ),
+            "the app sees the teardown cue"
+        );
+        for (name, session, events) in [
+            ("A", &duo.a, &duo.a_events[a_events_before..]),
+            ("B", &duo.b, &duo.b_events[b_events_before..]),
+        ] {
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    FortressEvent::PeerDropped { handle, .. } if *handle == PlayerHandle::new(2)
+                )),
+                "survivor {name} drops the joiner"
+            );
+            assert_eq!(
+                session.current_state(),
+                SessionState::Running,
+                "survivor {name}"
+            );
+            assert!(
+                session.confirmed_frame().as_i32() > serve_f.as_i32() + 20,
+                "survivor {name} confirms well past F {serve_f:?} (now {:?})",
+                session.confirmed_frame()
+            );
+        }
+        assert!(
+            !duo.a_events
+                .iter()
+                .chain(&duo.b_events)
+                .any(|event| matches!(event, FortressEvent::DesyncDetected { .. })),
+            "no desync"
+        );
+        for (frame, state) in &duo.a_shadow.states {
+            if let Some(other) = duo.b_shadow.states.get(frame) {
+                assert_eq!(state, other, "A and B agree at frame {frame}");
+            }
+        }
     }
 
     /// S34 fix round 1, discovered finding F2 (the joiner-side mirror of

@@ -497,8 +497,12 @@ impl<T: Config> P2PSession<T> {
             // input at F. Reuse the N-peer activation-window backfill to make
             // the reliable stream begin at F in both the empty-queue and
             // persisted-gap cases. Without this, the joiner consumes F+1
-            // first and rejects the entire stream as out of sequence.
-            self.backfill_joiner_pending_inputs(&addr, activation_frame);
+            // first and rejects the entire stream as out of sequence. The
+            // host is paused through the serve and hot-join runs at input
+            // delay 0, so the window holds at most the frame `F`, which any
+            // valid `pending_output_limit` fits: only an internal error,
+            // which the helper reports, can fail it.
+            let _window_covered = self.backfill_joiner_pending_inputs(&addr, activation_frame);
             if let Some(endpoint) = self.player_reg.remotes.get_mut(&addr) {
                 endpoint.set_defer_input_processing(false);
             }
@@ -1584,10 +1588,12 @@ impl<T: Config> P2PSession<T> {
     ///   acked none of them.
     ///
     /// Bounded: the pause cap holds this survivor's `current <=
-    /// S + max_prediction`, so the window is at most `max_prediction` frames;
-    /// the capacity is still pre-checked fail-closed (on overflow the
-    /// backfill is skipped with a violation — the join then stalls into the
-    /// coordinator's Phase-4 abort and retries, honest and never wrong).
+    /// S + max_prediction`, so the window is at most `max_prediction` frames.
+    /// A `pending_output_limit` below the window is valid, though, so the
+    /// capacity is pre-checked fail-closed: on overflow nothing is queued and
+    /// the result is `false`. A survivor then refuses the attempt (no reopen,
+    /// no ack, so the serve aborts instead of committing), and a committed
+    /// joiner tears down so the mesh drops it (#953).
     ///
     /// **Requires a `Running` joiner endpoint** (S34 fix round 1, MINOR-1):
     /// `enqueue_replicated_input` silently no-ops per entry on a non-Running
@@ -1598,15 +1604,38 @@ impl<T: Config> P2PSession<T> {
     /// commit-after-prune divergence corner; the mesh's timeout machinery
     /// re-freezes the slot). The N-peer joiner's late-sync backfill caller
     /// only invokes this at an endpoint's first observed Running.
+    ///
+    /// Returns `true` when the window is covered: queued now, already covered
+    /// by the organic stream, or empty. `false` means nothing was queued and
+    /// the joiner can never receive this session's inputs from `F` on this
+    /// link; the caller decides what that means for the join (#953).
     #[cfg(feature = "hot-join")]
+    #[must_use = "a false result means the joiner cannot receive this session's inputs from F"]
     pub(super) fn backfill_joiner_pending_inputs(
         &mut self,
         joiner_addr: &T::Address,
         activation_frame: Frame,
-    ) {
+    ) -> bool {
+        match self.plan_joiner_backfill(joiner_addr, activation_frame) {
+            Some(plan) => self.apply_joiner_backfill(joiner_addr, plan),
+            None => false,
+        }
+    }
+
+    /// The read-only half of [`Self::backfill_joiner_pending_inputs`]: checks
+    /// the endpoint and capacity and gathers the window's inputs without
+    /// touching anything, so a survivor can refuse a reactivation before it
+    /// mutates the slot. `None` means the window cannot be delivered; the
+    /// reason is already reported as a violation.
+    #[cfg(feature = "hot-join")]
+    pub(super) fn plan_joiner_backfill(
+        &self,
+        joiner_addr: &T::Address,
+        activation_frame: Frame,
+    ) -> Option<JoinerBackfill<T::Input>> {
         let locals: Vec<PlayerHandle> = self.player_reg.local_player_handles_iter().collect(); // alloc-bound: at most num_players local handles.
         if locals.is_empty() {
-            return;
+            return Some(JoinerBackfill::Covered);
         }
         // The backfill ceiling: the most recent frame EVERY local queue has
         // recorded (they advance in lockstep on one session; min is defensive).
@@ -1622,7 +1651,7 @@ impl<T: Config> P2PSession<T> {
                 },
                 // A NULL last-added frame: nothing recorded yet, nothing to
                 // backfill (the organic stream will start at F or earlier).
-                Ok(_) => return,
+                Ok(_) => return Some(JoinerBackfill::Covered),
                 Err(e) => {
                     // Should-never-happen: `locals` is registry-derived, so a
                     // failed lookup is an internal-invariant violation. Fail
@@ -1637,49 +1666,46 @@ impl<T: Config> P2PSession<T> {
                         local,
                         e
                     );
-                    return;
+                    return None;
                 },
             }
         }
         if last_added.is_null() || last_added < activation_frame {
             // This survivor has not simulated past F yet: its organic stream
             // starts at or before F and covers the window on its own.
-            return;
+            return Some(JoinerBackfill::Covered);
         }
 
-        let (oldest_pending, capacity) = match self.player_reg.remotes.get(joiner_addr) {
-            Some(endpoint) => {
-                // S34 fix round 1, MINOR-1: `enqueue_replicated_input` is a
-                // silent per-entry no-op on a non-Running endpoint (and
-                // `pending_output_capacity_remaining` returns usize::MAX
-                // there), so a backfill attempted pre-Running would LOOK
-                // successful while delivering nothing — the window would be
-                // silently lost and the joiner would stall below F. Skip
-                // explicitly and loudly instead; the only caller that can
-                // reach this state is the defensive commit-without-our-ack
-                // reopen, whose join is already in its documented divergence
-                // corner.
-                if !endpoint.is_running() {
-                    report_violation!(
-                        ViolationSeverity::Warning,
-                        ViolationKind::NetworkProtocol,
-                        "Cannot backfill the activation window [{}, {}] toward the joiner at {:?}: its endpoint is not Running (replicated-input enqueue would silently no-op); the joiner will stall below F until the mesh's timeout machinery re-freezes the slot",
-                        activation_frame,
-                        last_added,
-                        joiner_addr
-                    );
-                    return;
-                }
-                (
-                    endpoint.oldest_pending_input_frame(),
-                    endpoint.pending_output_capacity_remaining(),
-                )
-            },
-            None => return,
-        };
+        // A vanished endpoint can receive nothing.
+        let endpoint = self.player_reg.remotes.get(joiner_addr)?;
+        // S34 fix round 1, MINOR-1: `enqueue_replicated_input` is a
+        // silent per-entry no-op on a non-Running endpoint (and
+        // `pending_output_capacity_remaining` returns usize::MAX
+        // there), so a backfill attempted pre-Running would LOOK
+        // successful while delivering nothing — the window would be
+        // silently lost and the joiner would stall below F. Skip
+        // explicitly and loudly instead; the only caller that can
+        // reach this state is the defensive commit-without-our-ack
+        // reopen, whose join is already in its documented divergence
+        // corner.
+        if !endpoint.is_running() {
+            report_violation!(
+                ViolationSeverity::Warning,
+                ViolationKind::NetworkProtocol,
+                "Cannot backfill the activation window [{}, {}] toward the joiner at {:?}: its endpoint is not Running (replicated-input enqueue would silently no-op); the joiner will stall below F until the mesh's timeout machinery re-freezes the slot",
+                activation_frame,
+                last_added,
+                joiner_addr
+            );
+            return None;
+        }
+        let (oldest_pending, capacity) = (
+            endpoint.oldest_pending_input_frame(),
+            endpoint.pending_output_capacity_remaining(),
+        );
         if !oldest_pending.is_null() && oldest_pending <= activation_frame {
             // The organic stream already covers [F, ..] contiguously.
-            return;
+            return Some(JoinerBackfill::Covered);
         }
         let needed = usize::try_from(
             last_added
@@ -1698,14 +1724,14 @@ impl<T: Config> P2PSession<T> {
             report_violation!(
                 ViolationSeverity::Warning,
                 ViolationKind::NetworkProtocol,
-                "Cannot backfill {} activation-window input frame(s) [{}, {}] toward the joiner at {:?} (capacity {}); the joiner will stall below F on this link — an open serve resolves through its abort/retry, a post-commit late-sync caller through the link's disconnect timeout (one backfill attempt per address)",
+                "Cannot backfill {} activation-window input frame(s) [{}, {}] toward the joiner at {:?} (capacity {}); the peer could never confirm past F on this link, so a survivor refuses the attempt and a joiner tears down",
                 needed,
                 activation_frame,
                 last_added,
                 joiner_addr,
                 capacity
             );
-            return;
+            return None;
         }
 
         // Gather the window's inputs (all local players per frame) BEFORE
@@ -1729,18 +1755,41 @@ impl<T: Config> P2PSession<T> {
                             frame,
                             e
                         );
-                        return;
+                        return None;
                     },
                 }
             }
             window.push(inputs);
-            frame = safe_frame_add!(frame, 1, "P2PSession::backfill_joiner_pending_inputs");
+            frame = safe_frame_add!(frame, 1, "P2PSession::plan_joiner_backfill");
         }
+        Some(JoinerBackfill::Queue {
+            clear: !oldest_pending.is_null(),
+            window,
+        })
+    }
 
-        let Some(endpoint) = self.player_reg.remotes.get_mut(joiner_addr) else {
-            return;
+    /// Queues a planned activation-window backfill onto the joiner's endpoint
+    /// and flushes it. Returns `false` only if the endpoint vanished since the
+    /// plan, which nothing between a plan and its apply can cause.
+    #[cfg(feature = "hot-join")]
+    pub(super) fn apply_joiner_backfill(
+        &mut self,
+        joiner_addr: &T::Address,
+        plan: JoinerBackfill<T::Input>,
+    ) -> bool {
+        let JoinerBackfill::Queue { clear, window } = plan else {
+            return true;
         };
-        if !oldest_pending.is_null() {
+        let Some(endpoint) = self.player_reg.remotes.get_mut(joiner_addr) else {
+            report_violation!(
+                ViolationSeverity::Error,
+                ViolationKind::InternalError,
+                "Cannot queue the planned activation-window backfill toward the joiner at {:?}: its endpoint is gone",
+                joiner_addr
+            );
+            return false;
+        };
+        if clear {
             // Persisted-endpoint gap case: replace the (joiner-unacked,
             // locally-still-held) organic entries with the full window so the
             // queue stays frame-monotonic from F.
@@ -1750,6 +1799,7 @@ impl<T: Config> P2PSession<T> {
             endpoint.enqueue_replicated_input(inputs);
         }
         endpoint.flush_pending_output(&self.local_connect_status);
+        true
     }
 
     /// Records that an N-peer reactivation attempt `(handle, frame)` was
@@ -2587,6 +2637,7 @@ impl<T: Config> P2PSession<T> {
             pre_freeze_status: status,
             pre_freeze_input: self.sync_layer.player_last_confirmed_input(handle),
             reopened: false,
+            backfill_refused: false,
         });
     }
 
@@ -2599,7 +2650,7 @@ impl<T: Config> P2PSession<T> {
         let Some(pending) = &self.hot_join.pending_reactivation else {
             return;
         };
-        if pending.reopened {
+        if pending.reopened || pending.backfill_refused {
             return;
         }
         let joiner_running = self
@@ -2659,6 +2710,33 @@ impl<T: Config> P2PSession<T> {
             self.hot_join.pending_reactivation = None;
             return;
         }
+
+        // The ack certifies that the joiner will receive this survivor's
+        // inputs from `F`: the coordinator commits once every survivor acked,
+        // and a joiner missing this survivor's window can never confirm past
+        // `F`, which pins the whole mesh while ordinary traffic keeps every
+        // link alive (#953). Plan the backfill before mutating anything, and
+        // refuse the attempt if the window cannot be queued (a
+        // `pending_output_limit` below the window this survivor advanced
+        // under the pause cap). The slot stays frozen and reserved, exactly
+        // as before the reopen; without this survivor's ack the serve
+        // aborts on its own timeout and the joiner may retry. The plan is
+        // queued after the reopen, below, so the flush carries the reopened
+        // slot's status.
+        let Some(backfill) = self.plan_joiner_backfill(&joiner_addr, frame) else {
+            report_violation!(
+                ViolationSeverity::Warning,
+                ViolationKind::NetworkProtocol,
+                "Not acknowledging the N-peer reactivation of slot {} at frame {}: the activation-window backfill toward the joiner at {:?} cannot be queued; the slot stays frozen and reserved until the coordinator's serve concludes",
+                handle,
+                frame,
+                joiner_addr
+            );
+            if let Some(p) = self.hot_join.pending_reactivation.as_mut() {
+                p.backfill_refused = true;
+            }
+            return;
+        };
 
         if let Err(e) = self.sync_layer.reactivate_player_at_frame(handle, frame) {
             // Should-never-happen (validated at directive time): fail closed by
@@ -2749,7 +2827,24 @@ impl<T: Config> P2PSession<T> {
         // and the joiner could never confirm past F without them. Must happen
         // before (or with) the ack: the ack is what lets the coordinator
         // commit the joiner into needing this stream.
-        self.backfill_joiner_pending_inputs(&joiner_addr, frame);
+        if !self.apply_joiner_backfill(&joiner_addr, backfill) {
+            // Should-never-happen: nothing since the plan removes the
+            // endpoint. Never ack an undeliverable window: undo the reopen
+            // and refuse, as if the plan had failed.
+            let restore = self.hot_join.pending_reactivation.as_mut().map(|p| {
+                p.backfill_refused = true;
+                (p.pre_freeze_status, p.pre_freeze_input)
+            });
+            if let Some((pre_freeze_status, pre_freeze_input)) = restore {
+                self.restore_pre_reopen_frozen_state(
+                    handle,
+                    frame,
+                    pre_freeze_status,
+                    pre_freeze_input,
+                );
+            }
+            return;
+        }
 
         if let Some(p) = self.hot_join.pending_reactivation.as_mut() {
             p.reopened = true;
@@ -2927,8 +3022,12 @@ impl<T: Config> P2PSession<T> {
             };
             // Chunk N4: same activation-window backfill as the normal reopen —
             // a defensively-reopened survivor also owes the joiner its inputs
-            // from F (see `backfill_joiner_pending_inputs`).
-            self.backfill_joiner_pending_inputs(&pending_joiner_addr, frame);
+            // from F (see `backfill_joiner_pending_inputs`). A commit that
+            // reaches a never-acked survivor is the commit-after-prune
+            // corner, where this survivor's history has already diverged; a
+            // failed backfill is reported by the helper, and refusing the
+            // commit now would only add a second divergence.
+            let _window_covered = self.backfill_joiner_pending_inputs(&pending_joiner_addr, frame);
         }
         // Re-seed the cached views at the commit: between this survivor's
         // reopen and the commit, a not-yet-reopened survivor's disconnected
@@ -3372,8 +3471,8 @@ impl<T: Config> P2PSession<T> {
         let Some(joiner) = self.hot_join.joiner.as_ref() else {
             return;
         };
-        // Torn down (buffered-attempt timeout or baseline-violation
-        // fail-closed): the session is terminal — nothing is drained,
+        // Torn down (see `teardown_npeer_joiner_terminal` for its callers):
+        // the session is terminal — nothing is drained,
         // buffered, acked, or requested ever again (a late snapshot or
         // lifecycle straggler must not half-resurrect a session whose
         // teardown the app has already observed). See
@@ -3807,9 +3906,9 @@ impl<T: Config> P2PSession<T> {
 
     /// Terminal teardown of this N-peer joiner session (chunk N5 fix
     /// round 1) — the conclusion shared by the buffered-attempt timeout, the
-    /// committed joiner's baseline-violation fail-closed, and a failed apply
-    /// on the matching commit (#965; see [`JoinerState::torn_down`] for the
-    /// full contract):
+    /// committed joiner's baseline-violation fail-closed, a failed apply on
+    /// the matching commit (#965), and a failed late activation-window
+    /// backfill (#953; see [`JoinerState::torn_down`] for the full contract):
     ///
     /// 1. latch [`JoinerState::torn_down`] (durable — the joiner poll arm
     ///    goes inert and [`check_initial_sync`](Self::check_initial_sync)
@@ -3851,7 +3950,7 @@ impl<T: Config> P2PSession<T> {
         // Double-emission note (fix round 2): the latch above means the
         // TEARDOWN emits at most once — every caller (buffered-attempt
         // timeout, baseline-violation fail-closed, post-commit apply
-        // failure) routes through this function and the latch is checked
+        // failure, late-backfill failure) routes through this function and the latch is checked
         // before this push. The app can
         // still observe TWO coordinator `Disconnected` events in exactly one
         // ordering: an ORGANIC coordinator-endpoint death surfaces its own
@@ -3915,7 +4014,24 @@ impl<T: Config> P2PSession<T> {
             match state {
                 LateSync::StillSynchronizing => {},
                 LateSync::Running => {
-                    self.backfill_joiner_pending_inputs(&addr, activation_frame);
+                    if !self.backfill_joiner_pending_inputs(&addr, activation_frame) {
+                        // This survivor can never receive the joiner's
+                        // inputs from `F`, so it can never confirm past `F`,
+                        // and the whole mesh stops confirming while ordinary
+                        // traffic keeps every link alive (#953). The join
+                        // cannot be completed on this link: leave the mesh.
+                        // Going dark lets every survivor time this joiner out
+                        // and certify the slot's drop.
+                        report_violation!(
+                            ViolationSeverity::Warning,
+                            ViolationKind::NetworkProtocol,
+                            "N-peer joiner cannot backfill its activation window from frame {} to the survivor at {:?}; tearing down so the mesh drops this joiner",
+                            activation_frame,
+                            addr
+                        );
+                        self.teardown_npeer_joiner_terminal();
+                        return;
+                    }
                     if let Some(joiner) = self.hot_join.joiner.as_mut() {
                         joiner.pending_backfill.remove(&addr);
                     }
