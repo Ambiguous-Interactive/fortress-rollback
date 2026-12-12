@@ -689,6 +689,13 @@ where
     /// needs after loading. Cleared once the snapshot is applied.
     #[cfg(feature = "hot-join")]
     defer_input_processing: bool,
+    /// The `start_frame` of the newest non-empty `Input` that arrived while
+    /// [`defer_input_processing`](Self::defer_input_processing) was set. A 2-peer
+    /// host reads it as proof that its joiner has applied a snapshot: a
+    /// joiner sends inputs only once it runs, and its unacked stream starts
+    /// at its activation frame (#953).
+    #[cfg(feature = "hot-join")]
+    deferred_input_start: Option<Frame>,
 }
 
 impl<T: Config> PartialEq for UdpProtocol<T> {
@@ -1179,6 +1186,8 @@ impl<T: Config> UdpProtocol<T> {
             reactivation_floor: vec![Frame::NULL; num_players],
             #[cfg(feature = "hot-join")]
             defer_input_processing: false,
+            #[cfg(feature = "hot-join")]
+            deferred_input_start: None,
         })
     }
 
@@ -2187,6 +2196,9 @@ impl<T: Config> UdpProtocol<T> {
         // host trim pending_output below the activation frame.
         #[cfg(feature = "hot-join")]
         if self.defer_input_processing {
+            if !body.bytes.is_empty() && body.start_frame.is_valid() {
+                self.deferred_input_start = Some(body.start_frame);
+            }
             return;
         }
 
@@ -3072,6 +3084,14 @@ impl<T: Config> UdpProtocol<T> {
     #[allow(dead_code)]
     pub(crate) fn set_defer_input_processing(&mut self, defer: bool) {
         self.defer_input_processing = defer;
+        self.deferred_input_start = None;
+    }
+
+    /// Drains the `start_frame` of the newest non-empty `Input` that arrived
+    /// while input processing was deferred. See `deferred_input_start`.
+    #[cfg(feature = "hot-join")]
+    pub(crate) fn take_deferred_input_start(&mut self) -> Option<Frame> {
+        self.deferred_input_start.take()
     }
 
     /// Re-seeds this endpoint's cached view of `handle`'s connection status to

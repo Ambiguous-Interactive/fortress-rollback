@@ -1637,14 +1637,19 @@ fn staged_legacy_serve_reports_stale_ack_invalid_handle_and_missing_status() {
         });
     };
 
-    // Mismatched ack: the cached serve stays open and the stale frame is
-    // reported instead of reactivating the slot at the wrong frame.
+    // Mismatched ack: the joiner applied another serve's snapshot, and a
+    // joiner applies only once, so this serve cannot commit. It aborts and
+    // fails closed instead of reactivating the slot at the wrong frame (#953).
     host.hot_join
         .joining
         .insert(PlayerHandle::new(1), serve(Frame::new(5)));
     stage_ack(&mut host, Frame::new(99));
     host.poll_hot_join_host();
-    host.hot_join.joining.remove(&PlayerHandle::new(1));
+    assert!(
+        !host.hot_join.joining.contains_key(&PlayerHandle::new(1)),
+        "a serve whose joiner applied another frame must abort"
+    );
+    assert!(host.hot_join.reserved_slots.contains(&PlayerHandle::new(1)));
 
     // Matching ack for an unknown slot: reactivation fails and the attempt
     // is reported instead of half-committing.
@@ -1672,7 +1677,9 @@ fn staged_legacy_serve_reports_stale_ack_invalid_handle_and_missing_status() {
     assert!(
         messages
             .iter()
-            .any(|message| message.contains("Ignoring hot-join ack for frame")),
+            .any(|message| message.contains(
+                "Hot-join slot PlayerHandle(1) runs on a snapshot from frame 99 that its serve never committed"
+            )),
         "{messages:?}"
     );
     assert!(
