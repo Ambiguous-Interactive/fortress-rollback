@@ -17,11 +17,6 @@ Production queue, approved by the operator on 2026-12-08: correctness and speed 
 impact, ranked by the `bug-hunt` rubric, mirrored in #903. One PR each. Suspected items go red-first;
 perf items land with their benchmark.
 
-- [ ] #947 P2 liveness (operator approved 2026-12-10; extends the unreleased protocol v4): a
-  coordinated-drop survivor with no target history sends an empty receipt and installs the donor's
-  real frame 0. Exit: the fail-closed test flips to a commit on both survivors, mixed-version peers
-  still fail closed, and `CoordinatedPeerDrop.tla` models the empty receipt or its scope says why
-  not.
 - [ ] #901 P3 bundle. For #871 crate size, the operator decided on 2026-12-10 to exclude test and
   proof modules from the package. Exit: each line is fixed or closed with a reason.
 - [ ] #908 P3 (operator approved 2026-12-10): on a re-run the bug-hunt runner pages through every
