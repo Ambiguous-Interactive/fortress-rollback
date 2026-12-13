@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797203289720,
+  "lastUpdate": 1797204676989,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "6505c2b1858bd4703aa7d564234df113089f4a2f",
-          "message": "test(simulation): N=16 lossy coordinated removal with a per-poll journal bound (#813) (#921)\n\n## Description\n\n**#813: an end-to-end N=16 lossy coordinated removal, with the per-poll\ndrop-control journal bound asserted and proven to bite.** Test-only.\nEvery other lossy removal row runs at N≤5, while the relay budget at\nN=16 is `128 / 15 = 8` journal entries per poll.\n\n**The row** (`n16_lossy_partitioned_removal_commits_on_every_survivor`,\nfirst commit 6ca6b251):\n- N=16 graceful removal of peer 15 under Rough and Swarm background\nloss.\n- The target's packets to peers 1–8 are cut from step 500, and the\nremoval is started by peer 1, which has only relayed history. Heal at\nstep 750.\n- It asserts that:\n  - the loss and the cut are live, and the target was in steady state;\n- the oracle passes, and every survivor commits the drop, keeps Running,\nand confirms past the target;\n  - the trace reproduces.\n- **New:** a redundant spectator on peer 0 (still hears the target) and\npeer 2 (cut from it). The oracle checks the spectator's display against\nthe survivors' confirmed history. The row also asserts that it keeps\nboth hosts and displays past the target: 497 and 653 frames, against the\ntarget's 142 and 276.\n\n**The journal-bound assertion (7c7878df, sharpened in 64fb8ac3):**\n- `RunOptions::drop_journal_poll_probe`, opt-in and observational, reads\n`peer_metrics` before and after each `poll_remote_clients`. It records,\nper directed edge, a histogram of the `DropReport` + `DropBackfill`\nmessages one poll queued to that endpoint. The row's probe-off rerun\nreproduces the exact trace.\n- A steady poll in `drive_coordinated_drop`'s bounded branch queues to\neach endpoint at most **3 local reports + one 8-entry relay slice =\n11**. The 3 are Inventory and Ready, plus Committed once committed; a\nBackfill-phase coordinator's cut announcement takes the Committed slot.\nOther traffic rides on top:\n- once per entry: the first relay of each newly learned report or chunk,\n`mark_ready`, and the committed report;\n- every poll while it lasts: the donor's chunks, and the re-relay of a\ndirectly received cut or donor announcement.\n- So the row bounds **each edge's total above 11 per poll by 64**. That\ncovers about 3 × 14 first-sight entries plus 3 transitions, with room\nfor this row's one backfill chunk and the announcements, however many\npolls the attempt takes. The literals are independent of\n`COORDINATED_DROP_RELAY_BUDGET`, as in the unit census\n`n16_removal_bounds_relayed_drop_control_journal_per_poll`.\n\n| Relay budget | Per-edge excess over 11 (worst to best edge) | Per-poll\nmax | Row |\n| --- | --- | --- | --- |\n| 128 (current) | 24–25 to 12–14 | 16–17 | ✅ green |\n| 256 (a slice of 17) | 185–201 to 146–165 | 23–25 | ❌ red: \"peer 0\nqueued 201 journal messages to peer 1 above the steady 11 per poll, more\nthan the 64 one-off allowance\" |\n| `usize::MAX` (whole journal) | 487–522 to 406–444 | 34–36 | ❌ red:\n\"... queued 458 ...\" on the first edge reached |\n\nThe whole-journal mutation still commits the removal at N=16 under this\nloss, so without the new assertion the row stayed green. Both mutations\nwere local and uncommitted. #813's acceptance accepts \"changes or fails\nthe row\"; this row now fails.\n\n**Rejected statistics, measured first:**\n- The per-poll **maximum** is not a sound bound: one poll can carry\nfirst-sight relays of up to 14 newly learned entries.\n- **Sends minus inbound** showed an excess of at most 3 both ways,\nbecause under the mutation every peer re-broadcasts, so inbound grows\ntoo.\n- **Quiet polls** sent at most 1 both ways.\n- A **majority of pairs within 11** (62–64% against 12%) worked, but the\nreview showed it is fragile in the false-red direction: an attempt that\ncommits in fewer polls lowers the share.\n\nNo production change. No mapped verification impact: a committed\nmutation hook in `coordinated_drop.rs` would have tripped the whole-file\nmapping (#821), so the mutation proof is recorded here instead.\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none`: test-only; `model-impact.py affected --base origin/main`\nreports no mapped verification impact.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (test code; failures are\nassertions)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Red-first:** see the table above. Both mutations fail on the per-edge\nexcess assertion, while the removal itself still commits. On the current\ncode the row passes in 20–23 s, with and without `hot-join`.\n\n**Manual testing performed:**\n- On 64fb8ac3 (rebased onto 4a8c478a):\n- `cargo nextest run --workspace`: 3889 passed with `tokio,json`, and\n3890 with `hot-join,tokio,json,sync-send,paranoid`.\n- `cargo clippy --workspace --all-targets -- -D warnings` with the\nmerge-queue set\n`hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census`:\nclean.\n  - `cargo test --doc` passes 168, and `cargo fmt --check` is clean.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: all checks\npassed. `check-plan-hygiene.py` passes, and `model-impact.py affected\n--base origin/main` reports no mapped impact.\n- The row with and without `hot-join`, plus the two local mutations of\n`COORDINATED_DROP_RELAY_BUDGET` (256 and `usize::MAX`), each reverted\nafterwards.\n\n**Fresh-context review** (a subagent, asked to check the 3 + 8 reading\nagainst `drive_coordinated_drop`, whether the probe is observational,\nthe harness edge cases, and the spectator): no blocker.\n- It counted the local artifacts per phase and confirmed that 11 is the\ntrue steady maximum, reached only in Committed.\n- It confirmed that `peer_metrics` is `&self` with no RNG use, that the\nserde attributes keep old artifacts loading, that the harness has a\nsingle `poll_remote_clients` site, and that spectator endpoints never\nreceive drop-control traffic.\n\nAddressed in 64fb8ac3:\n- **Should fix:** the doc called the per-poll re-sends \"one-off\". Also,\nthe majority statistic was fragile; it is replaced by the per-edge\nexcess bound above.\n- **Nits:**\n  - The `after < before` comment now names the hot-join rearm.\n- The spectator assertion uses a 100-frame margin. The suggested\n`HEAL_AT` is a step, not a frame.\n- The comments say the spectator links are clean, and the measured\nnumbers are reconciled.\n\n## Related Issues\n\nFixes #813. Part of #903. Relates to #543, #812.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-08T13:24:58Z",
-          "tree_id": "abff1a11bcca5128bc76e7e8cc25988f351df3a8",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/6505c2b1858bd4703aa7d564234df113089f4a2f"
-        },
-        "date": 1796737100016,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39796,
-            "range": "± 906",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 25643,
-            "range": "± 422",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1244,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2984,
-            "range": "± 320",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2764,
             "range": "± 188",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "1d843a638b1e6179fd53d3449d7592e031b4f71a",
+          "message": "fix(verification): state compile-time assertions as statements so Kani 0.68 compiles (#992) (#1029)\n\nCloses #992.\n\n## Summary\n\nUnder Kani 0.68, every proof harness failed to compile. Kani overrides\n`assert!`, and the override's single-argument arm expands with a\ntrailing semicolon. Under Kani 0.68 the compiler reports that expansion\nin expression position (`const _X: () = assert!(..);`) as\n`semicolon_in_expressions_from_non_local_macros`, and the crate's\n`#![deny(warnings)]` turns it into a hard error. CI pins Kani 0.67, so\nthe break would have surfaced at the next bump.\n\n- **Fix:** all seven compile-time assertions now use the statement form,\n`const _: () = { assert!(..); };`. The compile-time guarantee is kept,\nbecause a false condition is still a const-evaluation error. The sites:\n  - `src/sync_layer/mod.rs`: the one in Kani's library build;\n- the `SEND_BUFFER_SIZE` checks in `src/network/udp_socket.rs` and\n`src/network/tokio_socket.rs`;\n  - four in `src/sessions/p2p_session/tests.rs`.\n  \nThe issue suggests `const _: () = { assert!(..) };`. I checked that form\non stable with a cross-crate macro of the same shape, and it still\nfails, on `unused_braces` as well as the semicolon lint (see the #992\ncomment). The statement form passes.\n- **Guard:** `scripts/tests/test_const_assert_form.py` scans `src/` for\n`const`/`static` items initialised with `assert!` in expression\nposition. It runs in the Script Tests job, because CI's Kani is older\nand would not catch this. It reuses `test_wire_endianness`'s string- and\nblock-comment-aware stripper. The docstring names its known gaps:\nclosure bodies and match arms.\n- **PLAN:** #992 is removed from the P3 follow-ups.\n\n## Verification\n\n- **Kani 0.68.0, local:** `verify-kani.sh --harness\nproof_removal_certificate_quorum_is_pre_removal_epoch_majority` fails\nbefore the change, with the issue's error at\n`src/sync_layer/mod.rs:1245`. After it, \"All Kani proofs passed\".\n- **Red first:** the guard (bb0f4913) fails on origin/main at all 7\nsites and passes after the fix.\n- **Tier:**\n  - `cargo fmt --check` and clippy (all features, `-D warnings`) pass.\n  - `cargo tfull`: 4019/4019. The hot-join suite: 4020/4020.\n- `agent-preflight --full` passes. `model-impact affected`: none mapped.\n\n## Review\n\nA fresh-context reviewer found no Critical or Major issues. It confirmed\nthat the statement form keeps const evaluation and that placing the\nguard in `scripts/tests` follows the `test_wire_endianness` precedent.\nIt raised these Minors, all fixed:\n- The `//` stripper ignored strings and block comments; the guard now\nreuses the existing Rust-aware stripper.\n- `static` items were not matched; they are now.\n- The multi-line form had no fixture; it has one now.\n- The docstring wording was imprecise; it now says the semicolon comes\nfrom the single-argument arm and the lint fires under Kani 0.68.\n\nNo CHANGELOG entry: this changes no runtime behaviour.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-13T23:17:35Z",
+          "tree_id": "e28a4e8d5108a7aacd61499deb274dfbd1a1a19e",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/1d843a638b1e6179fd53d3449d7592e031b4f71a"
+        },
+        "date": 1797204675259,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 63249,
+            "range": "± 8576",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 33180,
+            "range": "± 1425",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1862,
+            "range": "± 113",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1580,
+            "range": "± 99",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2896,
+            "range": "± 225",
             "unit": "ns/iter"
           }
         ]
