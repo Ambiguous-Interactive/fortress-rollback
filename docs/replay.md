@@ -240,7 +240,7 @@ should use `without_byte_limit()`.
 
 | Method | Description |
 |--------|-------------|
-| `with_recording(bool)` | Enable input recording on a P2P session |
+| `with_recording(bool)` | Enable input recording on a P2P session. A hot-join joiner cannot record: `start_hot_join_session` rejects it with `NotSupported`, since a replay plays from frame 0 and the joiner has no history from frame 0 |
 | `start_replay_session(replay)` | Create a standard playback session |
 | `start_replay_session_with_validation(replay)` | Create a validating playback session |
 

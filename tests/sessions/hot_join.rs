@@ -5074,3 +5074,118 @@ fn hot_join_host_with_spectator_constructs_ok() -> Result<(), FortressError> {
 
     Ok(())
 }
+
+/// #981: a joiner holds no inputs below its activation frame, and a `Replay`
+/// plays from frame 0, so recording on a joiner used to fill every earlier
+/// frame with placeholder inputs (`skipped_frames` equal to the activation
+/// frame, one violation each). Both joiner roles now refuse recording at build
+/// time.
+#[test]
+fn recording_hot_join_joiner_is_rejected_at_build_time() -> Result<(), FortressError> {
+    let clock = TestClock::new();
+
+    // 2-peer joiner.
+    let (_host_socket, joiner_socket, host_addr, _joiner_addr) =
+        crate::common::create_channel_pair();
+    let two_peer = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_num_players(2)?
+        .with_recording(true)
+        .add_player(PlayerType::Remote(host_addr), PlayerHandle::new(0))?
+        .add_player(PlayerType::Local, PlayerHandle::new(1))?
+        .start_hot_join_session(joiner_socket, host_addr);
+    let operation = expect_not_supported(two_peer, "a recording 2-peer joiner");
+    assert!(
+        operation.contains("replay recording"),
+        "rejection must come from the recording guard; got {operation:?}"
+    );
+
+    // N-peer joiner (two distinct remote machines).
+    let (_s1, joiner_socket, _s3, host_addr, _joiner_addr, other_survivor_addr) =
+        crate::common::create_channel_triple();
+    let npeer = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_num_players(3)?
+        .with_recording(true)
+        .add_player(PlayerType::Remote(host_addr), PlayerHandle::new(0))?
+        .add_player(
+            PlayerType::Remote(other_survivor_addr),
+            PlayerHandle::new(1),
+        )?
+        .add_player(PlayerType::Local, PlayerHandle::new(2))?
+        .start_hot_join_session(joiner_socket, host_addr);
+    let operation = expect_not_supported(npeer, "a recording N-peer joiner");
+    assert!(
+        operation.contains("replay recording"),
+        "rejection must come from the recording guard; got {operation:?}"
+    );
+
+    Ok(())
+}
+
+/// #981 companion: the peer that records a hot-joined session is one that ran
+/// from frame 0. A recording 2-peer host that serves a join keeps a gap-free
+/// replay across the pause and the joiner's activation.
+#[test]
+fn recording_host_keeps_every_frame_across_a_hot_join() -> Result<(), FortressError> {
+    let clock = TestClock::new();
+    let (host_socket, joiner_socket, host_addr, joiner_addr) = crate::common::create_channel_pair();
+    let mut host = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_num_players(2)?
+        .with_recording(true)
+        .add_player(PlayerType::Local, PlayerHandle::new(0))?
+        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .start_p2p_session(host_socket)?;
+    let mut host_stub = GameStub::new();
+    for _ in 0..40 {
+        host.poll_remote_clients();
+        advance_session(&mut host, &mut host_stub, PlayerHandle::new(0), 7)?;
+    }
+
+    let mut joiner = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_num_players(2)?
+        .add_player(PlayerType::Remote(host_addr), PlayerHandle::new(0))?
+        .add_player(PlayerType::Local, PlayerHandle::new(1))?
+        .start_hot_join_session(joiner_socket, host_addr)?;
+    let mut joiner_stub = GameStub::new();
+    let mut joiner_frames = 0;
+    for _ in 0..400 {
+        host.poll_remote_clients();
+        // The host pauses (`NotSynchronized`) while it serves the snapshot.
+        match advance_session(&mut host, &mut host_stub, PlayerHandle::new(0), 7) {
+            Ok(()) | Err(FortressError::NotSynchronized | FortressError::PredictionThreshold) => {},
+            Err(e) => return Err(e),
+        }
+        joiner.poll_remote_clients();
+        clock.advance(POLL_INTERVAL_DETERMINISTIC);
+        if joiner.current_state() == SessionState::Running {
+            match advance_session(&mut joiner, &mut joiner_stub, PlayerHandle::new(1), 3) {
+                Ok(()) => joiner_frames += 1,
+                Err(FortressError::PredictionThreshold) => {},
+                Err(e) => return Err(e),
+            }
+            if joiner_frames >= 10 {
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        joiner_frames, 10,
+        "the joiner must run 10 frames after joining"
+    );
+
+    let replay = host.take_replay()?;
+    assert!(
+        replay.metadata.total_frames > 40,
+        "the host's replay must reach past the join: {:?}",
+        replay.metadata
+    );
+    assert_eq!(
+        replay.metadata.skipped_frames, 0,
+        "a host that ran from frame 0 records every frame across the join: {:?}",
+        replay.metadata
+    );
+    Ok(())
+}
