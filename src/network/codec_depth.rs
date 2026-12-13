@@ -1673,6 +1673,13 @@ mod tests {
         UNIT_DECODES.with(std::cell::Cell::get)
     }
 
+    /// A sequence length claim far past any budget: 2^40 entries, capped at
+    /// `usize::MAX` so a 32-bit target reaches the budget instead of
+    /// rejecting the length itself.
+    fn hostile_entry_claim() -> u64 {
+        (1_u64 << 40).min(u64::try_from(usize::MAX).unwrap_or(u64::MAX))
+    }
+
     /// #1000: a sequence of empty-encoded elements costs no input bytes per
     /// element, so a length prefix alone used to drive one decode per
     /// declared entry: 2^40 of them from 8 bytes. The production decode
@@ -1685,7 +1692,7 @@ mod tests {
     fn empty_encoded_sequence_declared_past_the_input_is_rejected_promptly() {
         use crate::network::codec;
 
-        let hostile = encode(&(1_u64 << 40));
+        let hostile = encode(&hostile_entry_claim());
         assert_eq!(hostile.len(), 8);
 
         reset_unit_decodes();
@@ -1725,7 +1732,7 @@ mod tests {
     fn bounded_state_decode_rejects_an_empty_encoded_sequence_promptly() {
         use crate::network::codec;
 
-        let hostile = encode(&(1_u64 << 40));
+        let hostile = encode(&hostile_entry_claim());
         reset_unit_decodes();
         let error = codec::decode_bounded::<Vec<CountedUnit>>(&hostile)
             .expect_err("a 2^40-entry claim in 8 bytes must fail");
