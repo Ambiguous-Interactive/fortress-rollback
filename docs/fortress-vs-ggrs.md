@@ -271,7 +271,7 @@ let range_value: u32 = rng.gen_range(1..100);
 
 **Why not use `rand`?**
 
-- **Fewer dependencies** - `rand` pulls in `getrandom` and platform-specific crates
+- **Fewer dependencies** - `rand` pulls in a tree of crates; Fortress uses `getrandom` directly, only to seed protocol IDs
 - **Less browser feature wiring** - GGRS 0.11 browser consumers enable `ggrs = { version = "0.11", features = ["wasm-bindgen"] }`; that feature is browser-only, while GGRS's direct `js-sys` target selection still applies across `wasm32` and does not make it Emscripten-compatible
 - **Explicit deterministic seeds** - Fortress's PCG supplies protocol nonces and ChaosSocket simulation; game simulation should use it only with a fixed seed shared by every peer
 
@@ -500,7 +500,7 @@ ChaosConfig::intercontinental() // High-latency stable connection
 | `bitfield-rle` | Required              | Internal RLE implementation |
 | `varinteger`   | Required              | Internal implementation     |
 | `rand`         | Required              | Internal PCG32 RNG          |
-| `getrandom`    | Required (transitive) | Not used by Fortress core   |
+| `getrandom`    | Required (transitive) | Seeds protocol IDs only     |
 | Time handling  | `instant::Instant`     | `web_time::Instant`         |
 
 ---

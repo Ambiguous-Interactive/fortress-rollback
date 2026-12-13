@@ -1,7 +1,8 @@
 //! Internal random number generator implementation based on PCG32.
 //!
 //! This module provides a minimal, high-quality PRNG that replaces the `rand` crate
-//! dependency, removing 6 transitive dependencies while maintaining equivalent functionality.
+//! dependency. Only seeding reaches outside it: `SeedableRng::from_entropy` reads OS
+//! randomness through `getrandom`.
 //!
 //! # PCG32 Algorithm
 //!
@@ -112,6 +113,11 @@ pub trait SeedableRng: Sized {
     /// thread identity, and timing. It is sufficient for game PRNGs but NOT
     /// cryptographically secure: the 64-bit seed and the PCG32 stream are not
     /// designed to resist an observer.
+    ///
+    /// On Linux the OS read can block once, very early after boot, until the
+    /// kernel's entropy pool is initialized. If OS randomness is unavailable the
+    /// seed falls back to the clock and process identity, and a warning is
+    /// logged once.
     #[must_use]
     fn from_entropy() -> Self;
 }
@@ -489,6 +495,31 @@ fn timing_entropy_seed() -> u64 {
 /// Counts seed draws in this process; its address is also a seed source.
 static ENTROPY_DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Set once the first OS-randomness failure has been logged.
+static OS_ENTROPY_FAILURE_LOGGED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 64 bits of OS randomness, or `None` when the platform cannot supply them
+/// (for example a JavaScript host without `crypto.getRandomValues`). The seed
+/// then falls back to the clock and process identity, so peers started
+/// together may draw the same seed; the first failure is logged once.
+fn os_entropy() -> Option<u64> {
+    match getrandom::u64() {
+        Ok(value) => Some(value),
+        Err(error) => {
+            if !OS_ENTROPY_FAILURE_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!(
+                    %error,
+                    "OS randomness is unavailable; protocol RNG seeds fall back to the clock \
+                     and process identity, so peers started together may share a seed. Set \
+                     `ProtocolConfig::protocol_rng_seed` to choose seeds explicitly."
+                );
+            }
+            None
+        },
+    }
+}
+
 /// The clock-derived inputs of one seed draw. Two browser pages started in
 /// the same millisecond read the same sample (#911).
 #[derive(Clone, Copy)]
@@ -516,7 +547,7 @@ fn seed_from_clock(clock: ClockSample) -> u64 {
     #[cfg(target_family = "wasm")]
     let process_id = None;
     EntropySources {
-        os_entropy: getrandom::u64().ok(),
+        os_entropy: os_entropy(),
         wall_nanos: clock.wall_nanos,
         draw: clock.draw,
         counter_addr: std::ptr::addr_of!(ENTROPY_DRAWS).addr(),
