@@ -39145,6 +39145,31 @@ fn a_stopped_endpoint_settles_only_when_its_slot_is_committed_and_disconnected()
     }
 }
 
+/// #995 mutation follow-up: a reserved hot-join endpoint (a slot awaiting its
+/// joiner) is neither a prune nor a relay, so a stopped reserved endpoint does
+/// not hold the gate the way a stopped unreserved one does.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_stopped_reserved_endpoint_leaves_the_drops_settled() {
+    let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
+    settle_committed_drop_for_tests(&mut session, 1, 5);
+    session
+        .player_reg
+        .remotes
+        .get_mut(&majority_session_addr(2))
+        .expect("endpoint 2")
+        .force_synchronizing_for_tests();
+    assert!(
+        session.pessimistic_floor_relay_topology(),
+        "unreserved, the stopped endpoint holds the gate"
+    );
+    session.hot_join.reserved_slots.insert(PlayerHandle::new(2));
+    assert!(
+        !session.pessimistic_floor_relay_topology(),
+        "reserved, the stopped endpoint is outside the gate"
+    );
+}
+
 /// #995 mutation follow-up: each hot-join field that can reopen, restore, or
 /// reseed a slot holds the relay gate on its own, a hot-joined session's
 /// joiner included.
