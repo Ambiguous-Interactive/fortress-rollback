@@ -687,12 +687,33 @@ def test_version_sync_preserves_check_name_and_runs_full_lock_checker() -> None:
     assert "name: Version Sync Check" in text
     assert '"**/Cargo.lock"' in text
     assert '"scripts/release/**"' in text
-    assert (
-        "dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8"
-        in text
-    )
     assert "scripts/release/workspace_locks.py check" in text
     assert "--no-deps" not in text
+
+    # The lock checker runs cargo, so the job installs stable Rust from a
+    # full-SHA action pin first. Check that shape, not one SHA: Dependabot
+    # bumps the pin in every workflow but cannot edit a literal here.
+    (steps,) = [
+        job["steps"]
+        for job in _load_workflow(text)["jobs"].values()
+        if any(
+            "workspace_locks.py check" in str(step.get("run", ""))
+            for step in job.get("steps", [])
+        )
+    ]
+    lock_check = next(
+        index
+        for index, step in enumerate(steps)
+        if "workspace_locks.py check" in str(step.get("run", ""))
+    )
+    toolchain = [
+        step
+        for step in steps[:lock_check]
+        if str(step.get("uses", "")).startswith("dtolnay/rust-toolchain@")
+    ]
+    assert len(toolchain) == 1, "install Rust once, before the lock check"
+    assert re.fullmatch(r"dtolnay/rust-toolchain@[0-9a-f]{40}", toolchain[0]["uses"])
+    assert toolchain[0].get("with", {}).get("toolchain") == "stable"
 
 
 def test_loom_ci_enforces_locked_release_test() -> None:
