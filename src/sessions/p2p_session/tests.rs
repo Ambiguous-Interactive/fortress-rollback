@@ -9115,6 +9115,9 @@ fn unseen_commit_ignores_a_certified_dropped_source() {
         SessionState::Running,
         "a certified-dropped endpoint alone must not halt the target"
     );
+    // A non-member's copy is not journaled either, so it cannot evict a
+    // member's evidence from the `num_players`-bounded journal (#1008).
+    assert!(session.coordinated_drop.unseen_commits.is_empty());
 }
 
 /// #985 review round 2: a source recorded before it was certified dropped no
@@ -9189,6 +9192,10 @@ fn unseen_commit_ignores_a_reserved_joiner_source() {
         session.current_state(),
         SessionState::Running,
         "the reserved joiner alone must not halt the target"
+    );
+    assert!(
+        session.coordinated_drop.unseen_commits.is_empty(),
+        "a reserved joiner's copy must not occupy the evidence journal"
     );
     // The epoch's one other member still removes it on its own.
     assert_eq!(
