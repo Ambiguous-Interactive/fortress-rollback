@@ -369,6 +369,127 @@ fn failed_input_assembly_after_a_completed_rollback_fails_closed() {
     assert_failed_closed(&mut session);
 }
 
+/// #933: the advance records confirmed frames after its rollback, so their
+/// checksums are refreshed only once the application has executed the
+/// rollback's saves. When the advance fails closed after a completed rollback,
+/// those saves never run, and the export must not pair the corrected inputs
+/// with the mispredicted states' checksums.
+#[test]
+fn halted_rollback_does_not_export_speculative_replay_checksums() {
+    let local = PlayerHandle::new(1);
+    let mut session =
+        session_with_simulated_frames(SaveMode::EveryFrame, 8, &[0, 1, 2, 3], [0, 0, 7, 7]);
+    session.recording = Some(crate::replay::ReplayRecorder::new(2));
+    // Every frame up to 3 is confirmed: both slots hold inputs for 0..=3 (the
+    // fixture adds them to the sync layer directly, bypassing the status rows).
+    for status in &mut session.local_connect_status {
+        status.last_frame = Frame::new(3);
+    }
+    session
+        .sync_layer
+        .fail_synchronized_inputs_after_for_test(2);
+    session
+        .add_local_input(local, 1u8)
+        .expect("stage the local input");
+
+    let result = session.advance_frame();
+
+    assert!(result.is_err(), "{result:?}");
+    assert_failed_closed(&mut session);
+    let replay = session.take_replay().expect("the recording exports");
+    assert_eq!(replay.frames.len(), 4, "frames 0..=3 were recorded");
+    assert_eq!(
+        &replay.checksums[..2],
+        &[Some(0), Some(0)],
+        "frames before the rollback keep their real checksums"
+    );
+    assert_eq!(
+        &replay.checksums[2..],
+        &[None, None],
+        "frames the dropped rollback corrected must not carry mispredicted checksums"
+    );
+}
+
+/// #933 (CodeRabbit on #1014): a stalled advance saved the speculative state
+/// of the current frame, which the halted rollback would have corrected. The
+/// export appends that confirmed frame after the halt, so it must carry no
+/// checksum either, not only the rows recorded before the halt.
+#[test]
+fn halted_rollback_does_not_export_a_speculative_checksum_appended_later() {
+    let local = PlayerHandle::new(1);
+    let remote = PlayerHandle::new(0);
+    let mut session =
+        session_with_simulated_frames(SaveMode::EveryFrame, 8, &[0, 1, 2, 3], [0, 0, 7, 7]);
+    session.recording = Some(crate::replay::ReplayRecorder::new(2));
+    // A stalled advance at frame 4 saved its speculative state.
+    if let FortressRequest::SaveGameState { cell, frame } = session.sync_layer.save_current_state()
+    {
+        cell.save(frame, Some(0), Some(0));
+    }
+    // Frame 4 is confirmed too, so the export can append it.
+    assert!(session
+        .sync_layer
+        .add_remote_input(remote, PlayerInput::new(Frame::new(4), 7)));
+    for status in &mut session.local_connect_status {
+        status.last_frame = Frame::new(4);
+    }
+    session
+        .sync_layer
+        .fail_synchronized_inputs_after_for_test(2);
+    session
+        .add_local_input(local, 1u8)
+        .expect("stage the local input");
+
+    let result = session.advance_frame();
+
+    assert!(result.is_err(), "{result:?}");
+    assert_failed_closed(&mut session);
+    let replay = session.take_replay().expect("the recording exports");
+    assert_eq!(replay.frames.len(), 5, "frames 0..=4 were recorded");
+    assert_eq!(
+        replay.checksums,
+        vec![Some(0), Some(0), None, None, None],
+        "no row from the dropped rollback's window may carry a speculative checksum"
+    );
+}
+
+/// #933: both the refresh and the discard start at the re-simulation window,
+/// so a pending frame gossiped below it never touches the checksums of frames
+/// no rollback could have re-simulated.
+#[test]
+fn replay_checksum_settling_stops_at_the_resimulation_window() {
+    for discard in [false, true] {
+        // Current frame 4 with a prediction window of 2: frames 2 and 3 can
+        // have been re-simulated, frames 0 and 1 cannot.
+        let mut session =
+            session_with_simulated_frames(SaveMode::EveryFrame, 2, &[0, 1, 2, 3], [0, 0, 0, 0]);
+        let mut recorder = crate::replay::ReplayRecorder::new(2);
+        for checksum in 100..104_u128 {
+            recorder.record_frame(vec![1, 1], Some(checksum));
+        }
+        session.recording = Some(recorder);
+        session.last_recorded_frame = Frame::new(3);
+        session.pending_replay_checksum_refresh = Some(Frame::new(0));
+
+        if discard {
+            session.discard_pending_replay_checksums();
+        } else {
+            session.finalize_pending_replay_checksums();
+        }
+
+        assert_eq!(session.pending_replay_checksum_refresh, None);
+        let replay = session.take_replay().expect("the recording exports");
+        assert_eq!(
+            &replay.checksums[..2],
+            &[Some(100), Some(101)],
+            "frames below the window keep their checksums (discard: {discard})"
+        );
+        if discard {
+            assert_eq!(&replay.checksums[2..4], &[None, None]);
+        }
+    }
+}
+
 /// #918: under `SaveMode::Sparse`, `check_last_saved_state` can start a second
 /// rollback after the first one completed. If that second rollback fails, the
 /// `Err` drops the first rollback's requests, so the session must fail closed.
@@ -401,6 +522,85 @@ fn failed_sparse_save_rollback_after_a_completed_rollback_fails_closed() {
         "{result:?}"
     );
     assert_failed_closed(&mut session);
+}
+
+/// #933: under `SaveMode::Sparse`, an advance whose current frame is
+/// confirmed and due for a save pushes `save_current_state`, which moves
+/// `last_saved_frame` to this frame. If the frame's final input assembly then
+/// fails with no rollback, the `Err` drops that save request. The retry must
+/// request the save again; otherwise a later rollback to `last_saved_frame`
+/// loads a cell the application never wrote.
+#[test]
+fn failed_input_assembly_after_a_sparse_save_requests_the_save_again() {
+    const MAX_PREDICTION: usize = 4;
+    let local = PlayerHandle::new(0);
+    let mut session: P2PSession<TestConfig> = SessionBuilder::new()
+        .with_num_players(1)
+        .expect("num_players")
+        .with_max_prediction_window(MAX_PREDICTION)
+        .with_save_mode(SaveMode::Sparse)
+        // With an input delay the local slot has already added the current
+        // frame's input when the save check runs, so the frame is confirmed
+        // and the save is pushed without a rollback.
+        .with_input_delay(1)
+        .expect("input delay")
+        .add_player(PlayerType::Local, local)
+        .expect("local player")
+        .start_p2p_session(DummySocket)
+        .expect("session");
+    let save_all = |requests: RequestVec<TestConfig>| -> Vec<Frame> {
+        let mut saved = Vec::new();
+        for request in requests {
+            if let FortressRequest::SaveGameState { cell, frame } = request {
+                cell.save(frame, Some(0), Some(0));
+                saved.push(frame);
+            }
+        }
+        saved
+    };
+    // Advance until the next advance is due a Sparse save.
+    let mut guard = 0;
+    while session.current_frame() - session.sync_layer.last_saved_frame() < MAX_PREDICTION as i32 {
+        session.add_local_input(local, 1u8).expect("stage input");
+        save_all(session.advance_frame().expect("advance"));
+        guard += 1;
+        assert!(guard < 32, "never became due for a Sparse save");
+    }
+    let due = session.current_frame();
+    let saved_before = session.sync_layer.last_saved_frame();
+
+    session
+        .sync_layer
+        .fail_synchronized_inputs_after_for_test(0);
+    session.add_local_input(local, 1u8).expect("stage input");
+    let failed = session.advance_frame();
+    assert!(
+        matches!(
+            failed,
+            Err(FortressError::InternalErrorStructured {
+                kind: InternalErrorKind::SynchronizedInputsFailed { frame }
+            }) if frame == due
+        ),
+        "{failed:?}"
+    );
+    assert_eq!(session.current_state(), SessionState::Running);
+    assert_eq!(
+        session.sync_layer.last_saved_frame(),
+        saved_before,
+        "the dropped save must not count as saved"
+    );
+
+    // The assembly failure was transient: lift the fault and retry.
+    session
+        .sync_layer
+        .fail_synchronized_inputs_after_for_test(usize::MAX);
+    let retried = session.advance_frame().expect("the retry advances");
+    assert_eq!(
+        save_all(retried),
+        vec![due],
+        "the retry must request the dropped save again"
+    );
+    assert_eq!(session.sync_layer.last_saved_frame(), due);
 }
 
 /// #918: a missing status row for a local player is an `Err` the frame's input

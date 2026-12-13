@@ -175,6 +175,8 @@ impl<T: Config> SyncTestSession<T> {
 
     /// Registers local input for a player for the current frame. This should be successfully called for every local player before calling [`advance_frame()`](Self::advance_frame).
     /// If this is called multiple times for the same player before advancing the frame, older given inputs will be overwritten.
+    /// After [`advance_frame()`](Self::advance_frame) fails on the frame's final input assembly, the staged inputs are kept for the
+    /// retry, but the frame simulates the inputs already queued for it: a different value staged before the retry is ignored (#933).
     /// In a sync test, all players are considered to be local, so you need to add input for all of them.
     ///
     /// # Errors
@@ -229,6 +231,9 @@ impl<T: Config> SyncTestSession<T> {
         // SmallVec inline capacity of 4 covers the typical case (save + advance)
         // without heap allocation. During rollback testing, it spills to the heap as needed.
         let mut requests = RequestVec::<T>::new();
+        // An `Err` below drops every request built here, saves included, so a
+        // failed final assembly restores this before returning (#933).
+        let last_saved_at_entry = self.sync_layer.last_saved_frame();
 
         // if we advanced far enough into the game do comparisons and rollbacks
         let current_frame = self.sync_layer.current_frame();
@@ -285,9 +290,6 @@ impl<T: Config> SyncTestSession<T> {
             self.sync_layer
                 .add_local_input(PlayerHandle::new(player), input);
         }
-        // Clear values while retaining the constructor-owned player slots.
-        self.local_inputs.fill(None);
-
         // save the current frame in the synchronization layer
         // we can skip all the saving if the check_distance is 0
         if self.check_distance > 0 {
@@ -307,6 +309,11 @@ impl<T: Config> SyncTestSession<T> {
                     "Failed to get synchronized inputs for frame {}",
                     self.sync_layer.current_frame()
                 );
+                // The frame did not advance and its save never reaches the
+                // application. The staged inputs stay, so a retry re-adds
+                // them; the queues keep the values already added for this
+                // frame, as a P2P retry does after sending them (#933).
+                self.sync_layer.forget_dropped_saves(last_saved_at_entry);
                 return Err(FortressError::InternalErrorStructured {
                     kind: InternalErrorKind::SynchronizedInputsFailed {
                         frame: self.sync_layer.current_frame(),
@@ -314,6 +321,8 @@ impl<T: Config> SyncTestSession<T> {
                 });
             },
         };
+        // Clear values while retaining the constructor-owned player slots.
+        self.local_inputs.fill(None);
 
         // advance the frame
         requests.push(FortressRequest::AdvanceFrame { inputs });
@@ -1801,5 +1810,71 @@ mod tests {
             queues_before,
             "a failed replay must restore every queue's prediction state"
         );
+    }
+
+    /// #933: the frame's inputs are queued and its save is pushed before the
+    /// final input assembly. When that assembly fails, the `Err` drops the
+    /// save and the frame does not advance, so the session must restore
+    /// `last_saved_frame` and keep the staged inputs: a retry then simulates
+    /// the inputs already queued for the frame, as a P2P retry does.
+    #[test]
+    fn failed_tail_input_assembly_keeps_the_frame_retryable() {
+        const CHECK_DISTANCE: usize = 2;
+        let mut session: SyncTestSession<TestConfig> =
+            SyncTestSession::new(2, 8, CHECK_DISTANCE, 0, None);
+        run_session_with_checksums(&mut session, 6, |frame| Some(frame.as_i32() as u128));
+        let last_saved_before = session.sync_layer.last_saved_frame();
+
+        // The rollback's replay succeeds; the frame's own assembly fails.
+        session
+            .sync_layer
+            .fail_synchronized_inputs_after_for_test(CHECK_DISTANCE);
+        for player in 0..2 {
+            session
+                .add_local_input(PlayerHandle::new(player), 6)
+                .expect("valid handle");
+        }
+        let result = session.advance_frame();
+        assert!(
+            matches!(
+                result,
+                Err(FortressError::InternalErrorStructured {
+                    kind: InternalErrorKind::SynchronizedInputsFailed { frame }
+                }) if frame == Frame::new(6)
+            ),
+            "{result:?}"
+        );
+        assert_eq!(session.current_frame(), Frame::new(6));
+        assert_eq!(
+            session.sync_layer.last_saved_frame(),
+            last_saved_before,
+            "the dropped save must not count as saved"
+        );
+
+        // The failure was transient: lift the fault and retry without
+        // staging the inputs again.
+        session
+            .sync_layer
+            .fail_synchronized_inputs_after_for_test(usize::MAX);
+        let requests = session.advance_frame().expect("the retry advances");
+        let saved: Vec<Frame> = requests
+            .iter()
+            .filter_map(|request| match request {
+                FortressRequest::SaveGameState { frame, .. } => Some(*frame),
+                _ => None,
+            })
+            .collect();
+        assert!(saved.contains(&Frame::new(6)), "{saved:?}");
+        let advanced: Vec<Vec<u32>> = requests
+            .iter()
+            .filter_map(|request| match request {
+                FortressRequest::AdvanceFrame { inputs } => {
+                    Some(inputs.iter().map(|(input, _)| *input).collect())
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(advanced.last(), Some(&vec![6, 6]), "{advanced:?}");
+        assert_eq!(session.current_frame(), Frame::new(7));
     }
 }

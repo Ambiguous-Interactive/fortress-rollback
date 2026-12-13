@@ -484,6 +484,12 @@ where
     /// affected range is re-read on the next call (and before the replay is
     /// exported) to keep recordings truthful.
     pending_replay_checksum_refresh: Option<Frame>,
+    /// First frame whose replay row records no checksum, set when an advance
+    /// fails closed after a completed rollback (#933): from there on, saved
+    /// cells may hold states the dropped rollback would have corrected, both
+    /// for rows already recorded and for rows the export appends later. The
+    /// halt is terminal, so this is never cleared.
+    replay_checksums_void_from: Option<Frame>,
     /// Controls how the session reacts when a peer disconnects.
     /// See [`DisconnectBehavior`] for options.
     disconnect_behavior: DisconnectBehavior,
@@ -1510,6 +1516,7 @@ impl<T: Config> P2PSession<T> {
             last_recorded_frame: Frame::NULL,
             replay_confirmed_bound: Frame::NULL,
             pending_replay_checksum_refresh: None,
+            replay_checksums_void_from: None,
             disconnect_behavior,
             halt_confirmed_ceiling: None,
             exposed_confirmed_high_water: AtomicI32::new(Frame::NULL.as_i32()),
@@ -1809,6 +1816,11 @@ impl<T: Config> P2PSession<T> {
         // This list of requests will be returned to the user.
         // SmallVec inline capacity of 4 covers the typical case (save + advance)
         // without heap allocation. During rollback, it spills to the heap as needed.
+        // An `Err` below drops every request built here, saves included, so
+        // each one routed through `fail_closed_if_rollback_dropped` without a
+        // rollback restores this (#933). The spectator flush's `?` can drop
+        // only the frame-0 save, which every advance at frame 0 pushes again.
+        let last_saved_at_entry = self.sync_layer.last_saved_frame();
         let mut requests = RequestVec::<T>::new();
 
         /*
@@ -1875,6 +1887,7 @@ impl<T: Config> P2PSession<T> {
                     return Err(self.fail_closed_if_rollback_dropped(
                         &requests,
                         confirmed_frame,
+                        last_saved_at_entry,
                         error,
                     ));
                 }
@@ -1968,6 +1981,7 @@ impl<T: Config> P2PSession<T> {
                 return Err(self.fail_closed_if_rollback_dropped(
                     &requests,
                     confirmed_frame,
+                    last_saved_at_entry,
                     error,
                 ));
             }
@@ -2075,6 +2089,7 @@ impl<T: Config> P2PSession<T> {
                     return Err(self.fail_closed_if_rollback_dropped(
                         &requests,
                         confirmed_frame,
+                        last_saved_at_entry,
                         error,
                     ));
                 },
@@ -2127,12 +2142,19 @@ impl<T: Config> P2PSession<T> {
     /// application never loads the corrected state, so a retry would continue
     /// from a state the application never reached. Halting is the explicit
     /// fail-closed outcome; rebuilding the session is the recovery boundary.
-    /// An `Err` with no completed rollback is returned unchanged, as before
-    /// #918, and the next advance retries.
+    /// The recording drops the checksums from the rollback's load target
+    /// onward, whose cells may still hold mispredicted states (#933).
+    /// An `Err` with no completed rollback leaves the session running, as
+    /// before #918, and the next advance retries. The `Err` still drops any
+    /// `SaveGameState` this advance pushed, so `last_saved_frame` is restored
+    /// to `last_saved_at_entry`: otherwise a Sparse retry would never request
+    /// the dropped save again, and a later rollback to it would load a cell
+    /// the application never wrote (#933).
     fn fail_closed_if_rollback_dropped(
         &mut self,
         requests: &RequestVec<T>,
         confirmed_frame: Frame,
+        last_saved_at_entry: Frame,
         error: FortressError,
     ) -> FortressError {
         let rolled_back = requests
@@ -2146,7 +2168,10 @@ impl<T: Config> P2PSession<T> {
                  cannot reach the application, so the session fails closed",
                 error
             );
+            self.discard_pending_replay_checksums();
             self.enter_fail_closed_disconnect_state_at(confirmed_frame);
+        } else {
+            self.sync_layer.forget_dropped_saves(last_saved_at_entry);
         }
         error
     }
@@ -3583,6 +3608,54 @@ impl<T: Config> P2PSession<T> {
             })
     }
 
+    /// The lowest frame a rollback can have re-simulated: only cells still
+    /// buffered by the saved-state ring can hold a correction.
+    fn replay_refresh_window_floor(&self) -> Frame {
+        Frame::new(
+            self.sync_layer
+                .current_frame()
+                .as_i32()
+                .saturating_sub(i32::try_from(self.max_prediction).unwrap_or(i32::MAX))
+                .max(0),
+        )
+    }
+
+    /// Clears the recorded checksums from a dropped rollback's load target
+    /// onward, and voids those of rows recorded later (#933).
+    ///
+    /// When an advance fails closed after completing a rollback, the
+    /// rollback's saves never reach the application, so the cells of the
+    /// frames it re-simulated still hold the speculative states. Re-reading
+    /// them could pair the corrected inputs with mispredicted checksums, so
+    /// the recording keeps no checksum for them instead; playback does not
+    /// validate a frame without one. This covers the same range the refresh
+    /// would re-read, so it is conservative: the load target's own cell, and
+    /// any frame before the first misprediction, were genuine. Frames below
+    /// the window were not re-simulated and keep theirs.
+    fn discard_pending_replay_checksums(&mut self) {
+        let Some(lowest_dirty_frame) = self.pending_replay_checksum_refresh.take() else {
+            return;
+        };
+        let mut frame = lowest_dirty_frame.max(self.replay_refresh_window_floor());
+        // Rows the export appends later read the same cells, so they record no
+        // checksum from here on either.
+        self.replay_checksums_void_from = Some(frame);
+        let end = self.last_recorded_frame;
+        let Some(recorder) = self.recording.as_mut() else {
+            return;
+        };
+        while frame <= end {
+            if let Ok(index) = frame.try_as_usize() {
+                recorder.set_checksum(index, None);
+            }
+            let next = frame.saturating_next();
+            if next == frame {
+                break;
+            }
+            frame = next;
+        }
+    }
+
     /// Re-reads the saved-state checksums of frames recorded before a rollback
     /// correction executed.
     ///
@@ -3606,14 +3679,7 @@ impl<T: Config> P2PSession<T> {
         // frames below the current frame; an export may also record confirmed
         // frames this peer has not simulated yet, which have no saved cell and
         // stay `None`.
-        let window_floor = Frame::new(
-            self.sync_layer
-                .current_frame()
-                .as_i32()
-                .saturating_sub(i32::try_from(self.max_prediction).unwrap_or(i32::MAX))
-                .max(0),
-        );
-        let mut frame = lowest_dirty_frame.max(window_floor);
+        let mut frame = lowest_dirty_frame.max(self.replay_refresh_window_floor());
         let end = self.last_recorded_frame;
         while frame <= end {
             let checksum = self
@@ -3692,10 +3758,16 @@ impl<T: Config> P2PSession<T> {
                 .confirmed_inputs(frame, &self.local_connect_status)
             {
                 Ok(inputs) => {
-                    let checksum = self
-                        .sync_layer
-                        .saved_state_by_frame(frame)
-                        .and_then(|cell| cell.checksum());
+                    let voided = self
+                        .replay_checksums_void_from
+                        .is_some_and(|void_from| frame >= void_from);
+                    let checksum = if voided {
+                        None
+                    } else {
+                        self.sync_layer
+                            .saved_state_by_frame(frame)
+                            .and_then(|cell| cell.checksum())
+                    };
                     recorder.record_frame(
                         inputs.into_iter().map(|input| input.input).collect(),
                         checksum,
