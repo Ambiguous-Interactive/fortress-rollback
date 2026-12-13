@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -66,7 +67,10 @@ class PullRequest:
 
 
 def _run(
-    args: list[str], *, input_text: str | None = None
+    args: list[str],
+    *,
+    input_text: str | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
@@ -75,20 +79,27 @@ def _run(
             capture_output=True,
             text=True,
             check=False,
+            env=env,
         )
     except OSError as error:
         raise DeliveryError(f"could not start {args[0]}: {error}") from error
 
 
 def _api(
-    path: str, *, method: str = "GET", payload: dict[str, object] | None = None
+    path: str,
+    *,
+    method: str = "GET",
+    payload: dict[str, object] | None = None,
+    token: str | None = None,
 ) -> object:
+    """Call `gh api`; `token` replaces `GH_TOKEN` for this one call only."""
     args = ["gh", "api", "--method", method, path]
     input_text = None
     if payload is not None:
         args.extend(["--input", "-"])
         input_text = json.dumps(payload)
-    result = _run(args, input_text=input_text)
+    env = None if token is None else {**os.environ, "GH_TOKEN": token}
+    result = _run(args, input_text=input_text, env=env)
     if result.returncode != 0:
         raise DeliveryError(
             f"gh api {method} {path} failed: {(result.stderr or result.stdout).strip()}"
@@ -477,8 +488,15 @@ def merge_pr(
     repo_root: Path,
     default_branch: str,
     timeout_minutes: int,
+    enqueue_token: str | None = None,
 ) -> str:
-    """Enqueue the exact PR, wait for merge, and prove the merged tree matches."""
+    """Enqueue the exact PR, wait for merge, and prove the merged tree matches.
+
+    `enqueue_token` authenticates only the `enqueuePullRequest` mutation. The
+    workflow passes a GitHub App token: an entry that GITHUB_TOKEN creates
+    starts no `merge_group` runs, so it never validates and never merges.
+    Every read uses the caller's own credentials.
+    """
     pr = read_pr(repository, number)
     verify_pr(
         pr,
@@ -534,6 +552,7 @@ def merge_pr(
             ),
             "variables": {"pr": pr.node_id, "head": head},
         },
+        token=enqueue_token,
     )
     if isinstance(mutation, dict) and mutation.get("errors"):
         raise DeliveryError(f"merge queue rejected PR #{number}: {mutation['errors']}")
@@ -680,6 +699,7 @@ def main() -> int:
                 repo_root=args.repo_root,
                 default_branch=args.default_branch,
                 timeout_minutes=args.timeout_minutes,
+                enqueue_token=os.environ.get("ENQUEUE_GH_TOKEN") or None,
             )
             if args.github_output is not None:
                 _write_output(args.github_output, {"source_sha": source})

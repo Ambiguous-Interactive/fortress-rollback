@@ -227,10 +227,53 @@ jobs:
         with:
           python-version: "3.13.5"
 
+      # GitHub does not let GITHUB_TOKEN add a pull request to a merge queue
+      # in a way that starts merge_group CI: v0.14.0's entry sat unvalidated
+      # until it was enqueued again by hand. The enqueue goes out with the
+      # release App's token; every read keeps GITHUB_TOKEN.
+      - name: Select release App credentials
+        id: app-credentials
+        env:
+          AUTO_COMMIT_APP_ID: ${{ secrets.AUTO_COMMIT_APP_ID }}
+          AUTO_COMMIT_APP_PRIVATE_KEY: ${{ secrets.AUTO_COMMIT_APP_PRIVATE_KEY }}
+          RELEASE_APP_ID: ${{ secrets.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "${AUTO_COMMIT_APP_ID:-}" ] && [ -n "${AUTO_COMMIT_APP_PRIVATE_KEY:-}" ]; then
+            app_id="${AUTO_COMMIT_APP_ID}"
+            private_key="${AUTO_COMMIT_APP_PRIVATE_KEY}"
+          elif [ -n "${RELEASE_APP_ID:-}" ] && [ -n "${RELEASE_APP_PRIVATE_KEY:-}" ]; then
+            app_id="${RELEASE_APP_ID}"
+            private_key="${RELEASE_APP_PRIVATE_KEY}"
+          else
+            echo "::error::A complete AUTO_COMMIT_APP_* or RELEASE_APP_* credential pair is required to enqueue the release PR."
+            exit 1
+          fi
+          {
+            echo "app_id=${app_id}"
+            echo "private_key<<FORTRESS_APP_KEY"
+            printf '%s\n' "${private_key}"
+            echo "FORTRESS_APP_KEY"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Generate release App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.0.0
+        with:
+          app-id: ${{ steps.app-credentials.outputs.app_id }}
+          private-key: ${{ steps.app-credentials.outputs.private_key }}
+          # Explicit, though an empty owner/repositories already scopes the
+          # token to this repository.
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Merge through the queue
         id: merge
         env:
           GH_TOKEN: ${{ github.token }}
+          ENQUEUE_GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
           PR_HEAD: ${{ needs.prepare.outputs.head_sha }}
           PR_BASE: ${{ needs.prepare.outputs.base_sha }}

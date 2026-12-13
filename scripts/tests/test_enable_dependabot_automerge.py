@@ -30,6 +30,7 @@ set -euo pipefail
 
 cmd="$1"
 subcmd="${2:-}"
+printf '%s %s %s\\n' "$cmd" "$subcmd" "${GH_TOKEN:-}" >> "${GH_STATE_DIR:?GH_STATE_DIR is required}/call-tokens"
 shift
 shift || true
 
@@ -123,6 +124,7 @@ fi
 
 if [[ "$cmd" == "pr" && "$subcmd" == "merge" ]]; then
     printf '%s\\n' "pr merge $*" >> "${GH_LOG_PATH:?GH_LOG_PATH is required}"
+    printf '%s\\n' "${GH_TOKEN:-}" >> "${GH_STATE_DIR:?GH_STATE_DIR is required}/merge-tokens"
     success_flag="${GH_MERGE_SUCCESS_FLAG:-__none__}"
     error_message="${GH_MERGE_ERROR_MESSAGE:-}"
     if [[ -n "$error_message" ]]; then
@@ -251,6 +253,79 @@ def test_uses_squash_strategy_only(tmp_path: Path) -> None:
     assert "--squash" in log_lines[2]
     assert "--rebase" not in log_lines[2]
     assert "--merge" not in log_lines[2]
+
+
+def test_merge_call_uses_the_app_token_when_present(tmp_path: Path) -> None:
+    """GITHUB_TOKEN cannot add a PR to a merge queue, so the one call that
+    enables auto-merge goes out with the App token. Check reads keep the
+    workflow token."""
+    result = _run_script(
+        tmp_path,
+        {
+            "GH_MERGE_SUCCESS_FLAG": "--squash",
+            "GH_ALLOW_REBASE": "false",
+            "AUTOMERGE_GH_TOKEN": "app-token",
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    tokens = (tmp_path / "merge-tokens").read_text(encoding="utf-8").splitlines()
+    assert tokens == ["app-token"]
+    assert "::warning::" not in result.stdout + result.stderr
+    calls = (tmp_path / "call-tokens").read_text(encoding="utf-8").splitlines()
+    reads = [call for call in calls if not call.startswith("pr merge ")]
+    assert reads, "the script reads PR and check state before merging"
+    assert all(call.endswith(" fake-token") for call in reads), reads
+
+
+def test_merge_call_warns_and_keeps_the_workflow_token_without_an_app_token(
+    tmp_path: Path,
+) -> None:
+    result = _run_script(
+        tmp_path,
+        {"GH_MERGE_SUCCESS_FLAG": "--squash", "GH_ALLOW_REBASE": "false"},
+    )
+    assert result.returncode == 0, result.stderr
+    tokens = (tmp_path / "merge-tokens").read_text(encoding="utf-8").splitlines()
+    assert tokens == ["fake-token"]
+    assert "::warning::" in result.stdout + result.stderr
+    assert "merge queue" in result.stdout + result.stderr
+
+
+def test_workflow_enables_auto_merge_with_the_automation_app_token() -> None:
+    workflow = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
+    steps = list(_iter_workflow_steps(workflow))
+    names = [step.get("name") for step in steps]
+
+    credentials = steps[names.index("Select automation App credentials")]
+    token = steps[names.index("Generate automation App token")]
+    enable = steps[names.index("Enable auto-merge")]
+    assert names.index("Generate automation App token") < names.index(
+        "Enable auto-merge"
+    )
+
+    credential_env = credentials.get("env") or {}
+    assert credential_env["AUTO_COMMIT_APP_ID"] == "${{ secrets.AUTO_COMMIT_APP_ID }}"
+    assert credential_env["RELEASE_APP_ID"] == "${{ secrets.RELEASE_APP_ID }}"
+    run = credentials["run"]
+    assert run.index("AUTO_COMMIT_APP_ID") < run.index("RELEASE_APP_ID")
+
+    assert str(token["uses"]).startswith(
+        "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc"
+    )
+    assert token["if"] == "${{ steps.app-credentials.outputs.available == 'true' }}"
+    permissions = {
+        key: value for key, value in token["with"].items() if key.startswith("permission-")
+    }
+    assert permissions == {
+        "permission-contents": "write",
+        "permission-pull-requests": "write",
+    }
+    assert token["with"]["repositories"] == "${{ github.event.repository.name }}"
+    assert "owner" not in token["with"]
+
+    enable_env = enable.get("env") or {}
+    assert enable_env["AUTOMERGE_GH_TOKEN"] == "${{ steps.app-token.outputs.token }}"
+    assert enable_env["GH_TOKEN"] == "${{ secrets.GITHUB_TOKEN }}"
 
 
 def test_one_shot_env_var_has_no_effect(tmp_path: Path) -> None:

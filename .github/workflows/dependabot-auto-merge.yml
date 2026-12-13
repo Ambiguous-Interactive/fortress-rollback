@@ -37,9 +37,55 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       - name: Checkout trusted base ref
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      # main merges through a merge queue, and GitHub does not let
+      # GITHUB_TOKEN add a pull request to one: auto-merge it enables never
+      # queues. The same App the release conductor uses enables auto-merge
+      # instead (bot-auto-commit, else the release App). Without either
+      # pair, the script warns and keeps GITHUB_TOKEN.
+      - name: Select automation App credentials
+        id: app-credentials
+        env:
+          AUTO_COMMIT_APP_ID: ${{ secrets.AUTO_COMMIT_APP_ID }}
+          AUTO_COMMIT_APP_PRIVATE_KEY: ${{ secrets.AUTO_COMMIT_APP_PRIVATE_KEY }}
+          RELEASE_APP_ID: ${{ secrets.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "${AUTO_COMMIT_APP_ID:-}" ] && [ -n "${AUTO_COMMIT_APP_PRIVATE_KEY:-}" ]; then
+            app_id="${AUTO_COMMIT_APP_ID}"
+            private_key="${AUTO_COMMIT_APP_PRIVATE_KEY}"
+          elif [ -n "${RELEASE_APP_ID:-}" ] && [ -n "${RELEASE_APP_PRIVATE_KEY:-}" ]; then
+            app_id="${RELEASE_APP_ID}"
+            private_key="${RELEASE_APP_PRIVATE_KEY}"
+          else
+            echo "available=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          {
+            echo "available=true"
+            echo "app_id=${app_id}"
+            echo "private_key<<FORTRESS_APP_KEY"
+            printf '%s\n' "${private_key}"
+            echo "FORTRESS_APP_KEY"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Generate automation App token
+        id: app-token
+        if: ${{ steps.app-credentials.outputs.available == 'true' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.0.0
+        with:
+          app-id: ${{ steps.app-credentials.outputs.app_id }}
+          private-key: ${{ steps.app-credentials.outputs.private_key }}
+          # Explicit, though an empty owner/repositories already scopes the
+          # token to this repository.
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Enable auto-merge
         run: |
           set +e
@@ -57,3 +103,4 @@ jobs:
           PR_URL: ${{ github.event.pull_request.html_url }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AUTOMERGE_GH_TOKEN: ${{ steps.app-token.outputs.token }}
