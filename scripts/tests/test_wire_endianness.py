@@ -55,6 +55,22 @@ def _line_number(text: str, offset: int) -> int:
     return text.count("\n", 0, offset) + 1
 
 
+def _raw_string_hashes(text: str, quote: int) -> int | None:
+    """The `#` count of a raw string opening at `quote`, or None if not raw."""
+    start = quote
+    while start > 0 and text[start - 1] == "#":
+        start -= 1
+    hashes = quote - start
+    if start == 0 or text[start - 1] != "r":
+        return None
+    prefix = start - 1
+    if prefix > 0 and text[prefix - 1] in "bc":
+        prefix -= 1
+    if prefix > 0 and (text[prefix - 1].isalnum() or text[prefix - 1] == "_"):
+        return None
+    return hashes
+
+
 def _strip_rust_comments(text: str) -> str:
     """Blank Rust comments while preserving byte offsets for diagnostics."""
     chars = list(text)
@@ -87,20 +103,24 @@ def _strip_rust_comments(text: str) -> str:
             continue
 
         if in_string:
-            escaped = current == "\\" and not escaped
-            if current == '"' and not escaped:
-                in_string = False
-            elif current != "\\":
+            # An escaped character never closes the literal (#1030).
+            if escaped:
                 escaped = False
+            elif current == "\\":
+                escaped = True
+            elif current == '"':
+                in_string = False
             index += 1
             continue
 
         if in_char:
-            escaped = current == "\\" and not escaped
-            if current == "'" and not escaped:
-                in_char = False
-            elif current != "\\":
+            # An escaped character never closes the literal (#1030).
+            if escaped:
                 escaped = False
+            elif current == "\\":
+                escaped = True
+            elif current == "'":
+                in_char = False
             index += 1
             continue
 
@@ -121,9 +141,19 @@ def _strip_rust_comments(text: str) -> str:
             continue
 
         if current == '"':
+            hashes = _raw_string_hashes(text, index)
+            if hashes is not None:
+                # A raw string has no escapes: it ends at `"` plus its hashes.
+                closing = text.find('"' + "#" * hashes, index + 1)
+                index = len(chars) if closing == -1 else closing + 1 + hashes
+                continue
             in_string = True
             escaped = False
-        elif current == "'":
+        elif current == "'" and (
+            next_char == "\\" or (index + 2 < len(chars) and chars[index + 2] == "'")
+        ):
+            # A char literal is `'x'` or an escape; any other quote starts a
+            # lifetime or a label, which has no closing quote (#1030).
             in_char = True
             escaped = False
         index += 1
@@ -186,3 +216,37 @@ def test_bincode_standard_config_detector_covers_direct_and_chained_forms(
     match = BINC_CONFIG_CALL.search(source)
     assert match is not None
     assert match.group("chain") == expected_chain
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "fn f(_: &'_ str) {}\n// x.to_ne_bytes()\n",
+        "fn g(_: &'static [u8]) {}\n/* u32::from_ne_bytes([0; 4]) */\n",
+        "'outer: loop {}\n// NativeEndian\n",
+        'let s = "a\\"b"; // x.to_ne_bytes()\n',
+        "let c = '\\''; let d = 'e'; // x.to_ne_bytes()\n",
+        'let s = r"\\"; // x.to_ne_bytes()\n',
+        'let s = br#"a"b"#; // x.to_ne_bytes()\n',
+        'let s = cr"\\"; // x.to_ne_bytes()\n',
+    ],
+)
+def test_comment_stripper_blanks_comments_after_lifetimes_and_literals(source: str) -> None:
+    """Lifetimes, labels, escapes and raw strings do not hide later comments (#1030)."""
+    stripped = _strip_rust_comments(source)
+    for _, pattern in FORBIDDEN_NATIVE_ENDIAN_PATTERNS:
+        assert not pattern.search(stripped), stripped
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "let c = 'x'; x.to_ne_bytes()",
+        "let c = '\\''; x.to_ne_bytes()",
+        "let c = '\\u{1F600}'; x.to_ne_bytes()",
+        "fn f(_: &'_ str) { x.to_ne_bytes() }",
+    ],
+)
+def test_comment_stripper_keeps_code_after_char_literals_and_lifetimes(source: str) -> None:
+    """Code after a char literal or a lifetime is kept for the endian scan."""
+    assert FORBIDDEN_NATIVE_ENDIAN_PATTERNS[0][1].search(_strip_rust_comments(source))
