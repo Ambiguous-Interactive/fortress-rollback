@@ -14606,10 +14606,12 @@ fn assert_coordinator_loss_released_the_removal(survivor: &P2PSession<TestConfig
 /// #1022: the survivor's wait is bounded by its coordinator. Once H's
 /// endpoint is gone, `JoinCommitted` can no longer arrive and a committed
 /// joiner stays alive, so the reopened attempt closes by the commit-evidence
-/// read and the removal proceeds on the resulting epoch; here nothing shows a
-/// commit, so the attempt closes as aborted and S starts removing H alone. A
-/// pre-reopen pending is never held: until S reopens, H cannot have
-/// committed without first pruning S as dead.
+/// read and the removal proceeds on the resulting epoch. With nothing showing
+/// a commit, the attempt closes as aborted and S starts removing H alone; with
+/// commit evidence it closes as committed, R is back in the epoch, and the
+/// participant set is re-derived to include R. A pre-reopen pending is never
+/// held: until S reopens, H cannot have committed without first pruning S as
+/// dead.
 #[cfg(feature = "hot-join")]
 #[test]
 fn two_member_view_releases_the_removal_when_the_rejoin_coordinator_is_gone() {
@@ -14648,6 +14650,55 @@ fn two_member_view_releases_the_removal_when_the_rejoin_coordinator_is_gone() {
         assert_coordinator_loss_released_the_removal(&survivor, label);
     }
 
+    // With commit evidence, a peer has seen R live at or past F before R
+    // went silent, so the attempt closes as committed. R is back in the
+    // epoch, and the removal must re-derive its participants rather than
+    // certify with the stale one-member set.
+    let mut survivor = rejoining_two_member_survivor(true);
+    survivor
+        .player_reg
+        .remotes
+        .get_mut(&majority_session_addr(2))
+        .expect("joiner endpoint")
+        .set_peer_connect_status_for_tests(
+            PlayerHandle::new(2),
+            ConnectionStatus {
+                disconnected: true,
+                last_frame: Frame::new(12),
+                epoch: 0,
+            },
+        );
+    survivor
+        .player_reg
+        .remotes
+        .get_mut(&majority_session_addr(0))
+        .expect("coordinator endpoint")
+        .disconnect();
+    survivor
+        .begin_coordinated_drop(PlayerHandle::new(0))
+        .expect("the removal starts");
+    assert!(
+        survivor.hot_join.pending_reactivation.is_none(),
+        "commit evidence: the coordinator's loss closes the reopened attempt"
+    );
+    assert!(
+        !survivor
+            .coordinated_drop
+            .certified_dropped
+            .contains(&PlayerHandle::new(2)),
+        "commit evidence: the attempt closes as committed"
+    );
+    assert_eq!(
+        survivor
+            .coordinated_drop
+            .active
+            .as_ref()
+            .map(|active| active.participants.clone()),
+        Some(vec![1, 2]),
+        "commit evidence: R counts, so removing H needs R's vote"
+    );
+    assert!(survivor.coordinated_drop.queued.is_empty());
+
     let mut survivor = rejoining_two_member_survivor(false);
     survivor
         .begin_coordinated_drop(PlayerHandle::new(0))
@@ -14663,6 +14714,87 @@ fn two_member_view_releases_the_removal_when_the_rejoin_coordinator_is_gone() {
         survivor.hot_join.pending_reactivation.is_some(),
         "a removal of H does not close a pre-reopen pending for R"
     );
+}
+
+/// #1022 mutation follow-up: only a one-member participant set waits for an
+/// in-flight rejoin or a reserved slot's first join. With three or more
+/// members in the view, the two sides of the window differ by one slot, and a
+/// strict majority on each side intersects the other; a peer also discards a
+/// prepare whose participant set differs from its own. So the removal starts
+/// at once even while a survivor's reopened attempt or a coordinator's serve
+/// is open.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_multi_member_removal_does_not_wait_for_an_in_flight_rejoin() {
+    // Survivor S (slot 1) of {H, S, X, R}: R (slot 3) is rejoining, so S's
+    // view is {H, S, X} and removing H has participants [S, X].
+    let mut survivor = n_player_majority_session(PlayerHandle::new(1), 4);
+    survivor
+        .coordinated_drop
+        .certified_dropped
+        .insert(PlayerHandle::new(3));
+    survivor.hot_join.pending_reactivation = Some(PendingReactivation {
+        handle: PlayerHandle::new(3),
+        frame: Frame::new(12),
+        coordinator_addr: majority_session_addr(0),
+        joiner_addr: majority_session_addr(3),
+        pre_freeze_status: ConnectionStatus {
+            disconnected: true,
+            last_frame: Frame::new(10),
+            epoch: 0,
+        },
+        pre_freeze_input: Some(0),
+        reopened: true,
+        backfill_refused: false,
+    });
+    survivor
+        .begin_coordinated_drop(PlayerHandle::new(0))
+        .expect("the removal starts");
+    assert_eq!(
+        survivor
+            .coordinated_drop
+            .active
+            .as_ref()
+            .map(|active| active.participants.clone()),
+        Some(vec![1, 2]),
+        "a survivor's removal with two participants starts at once"
+    );
+    assert!(survivor.coordinated_drop.queued.is_empty());
+
+    // Coordinator H (slot 0) of {H, S, X, R} with R's serve open: removing S
+    // has participants [H, X].
+    let mut coordinator = n_player_majority_session(PlayerHandle::new(0), 4);
+    coordinator
+        .hot_join
+        .reserved_slots
+        .insert(PlayerHandle::new(3));
+    coordinator.hot_join.npeer = Some(NPeerServe {
+        handle: PlayerHandle::new(3),
+        joiner_addr: majority_session_addr(3),
+        snapshot_frame: Frame::new(4),
+        activation_frame: Frame::new(5),
+        snapshot: None,
+        joiner_acked: false,
+        survivors: std::collections::BTreeSet::from([
+            majority_session_addr(1),
+            majority_session_addr(2),
+        ]),
+        pending_acks: std::collections::BTreeSet::new(),
+        polls_since_serve: 0,
+    });
+    coordinator
+        .begin_coordinated_drop(PlayerHandle::new(1))
+        .expect("the removal starts");
+    assert_eq!(
+        coordinator
+            .coordinated_drop
+            .active
+            .as_ref()
+            .map(|active| active.participants.clone()),
+        Some(vec![0, 2]),
+        "a coordinator's removal with two participants starts at once"
+    );
+    assert!(coordinator.coordinated_drop.queued.is_empty());
 }
 
 /// #1022, coordinator side: a slot reserved at build time is omitted from the
