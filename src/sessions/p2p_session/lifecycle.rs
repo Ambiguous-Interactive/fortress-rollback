@@ -8,6 +8,10 @@
 
 use super::*;
 
+/// Settled drop slots the relay gate's settle check (#995) keeps on the stack;
+/// a mesh with more committed, disconnected slots walks the commit map instead.
+const SETTLED_SLOTS_INLINE: usize = 4;
+
 impl<T: Config> P2PSession<T> {
     /// Returns `true` if a remote endpoint counts toward mesh-wide verification.
     ///
@@ -1559,84 +1563,99 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// `true` when no drop this session knows of can still need the floor
-    /// round (#995): every pruned endpoint's slots are settled, and no running
-    /// relay reports a disconnect that is not settled here.
+    /// round (#995).
     ///
-    /// A slot is **settled** when this session applied a quorum-certified
-    /// commit for it (`coordinated_drop.committed`), the slot is locally
-    /// disconnected, and every running, non-reserved relay reports it
-    /// disconnected (mesh agreement). A certificate freezes the slot at the
-    /// cut, the maximum receipt of a strict-majority quorum, so the hazard the
-    /// round guards against (a queue-min freeze below what a pruned observer
-    /// confirmed) needs an uncertified freeze. One can still exist on the
-    /// hot-join paths, and a relay that adopted one reports the slot
-    /// disconnected before it is settled here; that report keeps the round
-    /// engaged. A later prune leaves an endpoint with no commit, which
-    /// re-engages the gate, and [`Self::reset_floor_round_on_prune`] resets
-    /// every relay's freshness for it.
+    /// Let `S` be the slots this session committed under a quorum
+    /// certificate (`coordinated_drop.committed`) that are locally
+    /// disconnected. The drops are settled when every pruned endpoint's slots
+    /// are in `S` and every running, non-reserved relay reports exactly `S`
+    /// disconnected: each pruned slot is then committed and mesh-agreed, and
+    /// no relay reports a disconnect that is not settled here.
     ///
-    /// `specs/tla/RelayDisengage.tla` checks this rule with certificates, and
+    /// A certificate freezes a slot at the cut, the maximum receipt of a
+    /// strict-majority quorum, so the hazard the round guards against (a
+    /// queue-min freeze below what a pruned observer confirmed) needs an
+    /// uncertified freeze. One can still exist on the hot-join paths, and a
+    /// relay that adopted one reports the slot disconnected before it is in
+    /// `S`; that report keeps the round engaged. A later prune leaves an
+    /// endpoint with no commit, which re-engages the gate, and
+    /// [`Self::reset_floor_round_on_prune`] resets every relay's freshness
+    /// for it.
+    ///
+    /// `specs/tla/RelayDisengage.tla` checks the rule with certificates, and
     /// `DoubleFailureRelay.tla`'s `AsyncAckSoundRoundSeqDisengage` with
     /// uncertified freezes; dropping the commit or the propagation clause
-    /// diverges there (`..._MeshAgreedOnly`, `..._Uncommitted`).
+    /// diverges there (`..._MeshAgreedOnly`, `..._Uncommitted`). This check
+    /// is slightly stricter than the modeled rule: a committed slot whose
+    /// endpoint is not pruned (a reserved hot-join slot) must be mesh-agreed
+    /// too, which only keeps the round on longer.
     ///
-    /// Only reached after a prune with at least two running relays. The cost
-    /// is `O(R * N)` status reads for `R` remote endpoints and `N` slots, with
-    /// an `O(R)` settle check per reported disconnect. Allocation-free.
+    /// Only reached after a prune with at least two running relays. A relay
+    /// reports at least `S` when it reports every member, so it reports
+    /// exactly `S` when its disconnected count
+    /// ([`UdpProtocol::peer_disconnected_count`]) is `|S|`. One walk over the
+    /// endpoints, `O(R * C)` for `R` remote endpoints and `C` committed
+    /// slots, plus one map lookup per pruned slot. Allocation-free: up to
+    /// [`SETTLED_SLOTS_INLINE`] settled slots are copied to the stack once.
     fn every_drop_settled(&self) -> bool {
-        let mut pruned = self
-            .player_reg
-            .remotes
-            .values()
-            .filter(|endpoint| self.endpoint_in_relay_gate(endpoint));
-        let pruned_settled = pruned.all(|endpoint| {
-            endpoint.is_running()
-                || endpoint
-                    .handle_slice()
-                    .iter()
-                    .all(|&handle| self.slot_drop_settled(handle))
-        });
-        if !pruned_settled {
+        let committed = &self.coordinated_drop.committed;
+        if committed.is_empty() {
             return false;
         }
-        self.player_reg.remotes.values().all(|relay| {
-            !self.endpoint_in_relay_gate(relay)
-                || !relay.is_running()
-                || !relay.peer_connect_status_has_disconnect()
-                || (0..self.num_players).all(|index| {
-                    let handle = PlayerHandle::new(index);
-                    !relay.peer_connect_status(handle).disconnected
-                        || self.slot_drop_settled(handle)
-                })
+        let locally_disconnected = |handle: PlayerHandle| {
+            self.local_connect_status
+                .get(handle.as_usize())
+                .is_some_and(|status| status.disconnected)
+        };
+        // `S` on the stack, so each relay reads it without walking the map;
+        // a larger `S` falls back to the map walk.
+        let mut settled_inline = [PlayerHandle::new(0); SETTLED_SLOTS_INLINE];
+        let mut settled_count = 0_usize;
+        for &handle in committed.keys() {
+            if locally_disconnected(handle) {
+                if let Some(slot) = settled_inline.get_mut(settled_count) {
+                    *slot = handle;
+                }
+                settled_count += 1;
+            }
+        }
+        let settled_slots = settled_inline.get(..settled_count);
+        self.player_reg.remotes.values().all(|endpoint| {
+            if !self.endpoint_in_relay_gate(endpoint) {
+                return true;
+            }
+            if endpoint.is_running() {
+                endpoint.peer_disconnected_count() == settled_count
+                    && match settled_slots {
+                        Some(slots) => slots
+                            .iter()
+                            .all(|&handle| endpoint.peer_connect_status(handle).disconnected),
+                        None => committed.keys().all(|&handle| {
+                            !locally_disconnected(handle)
+                                || endpoint.peer_connect_status(handle).disconnected
+                        }),
+                    }
+            } else {
+                endpoint
+                    .handle_slice()
+                    .iter()
+                    .all(|&handle| committed.contains_key(&handle) && locally_disconnected(handle))
+            }
         })
     }
 
     /// Whether the relay gate considers `endpoint` at all: reserved hot-join
     /// endpoints (a slot awaiting its joiner) are neither a prune nor a relay.
+    #[cfg(feature = "hot-join")]
     fn endpoint_in_relay_gate(&self, endpoint: &UdpProtocol<T>) -> bool {
-        #[cfg(feature = "hot-join")]
-        if self.hot_join.endpoint_is_reserved(endpoint) {
-            return false;
-        }
-        #[cfg(not(feature = "hot-join"))]
-        let _ = endpoint;
-        true
+        !self.hot_join.endpoint_is_reserved(endpoint)
     }
 
-    /// Whether `handle`'s drop is settled here: committed under a certificate,
-    /// locally disconnected, and reported disconnected by every running,
-    /// non-reserved relay. See [`Self::every_drop_settled`].
-    fn slot_drop_settled(&self, handle: PlayerHandle) -> bool {
-        self.coordinated_drop.committed.contains_key(&handle)
-            && self
-                .local_connect_status
-                .get(handle.as_usize())
-                .is_some_and(|status| status.disconnected)
-            && self.player_reg.remotes.values().all(|relay| {
-                !self.endpoint_in_relay_gate(relay)
-                    || !relay.is_running()
-                    || relay.peer_connect_status(handle).disconnected
-            })
+    /// Without hot-join no endpoint is reserved.
+    #[cfg(not(feature = "hot-join"))]
+    #[allow(clippy::unused_self)]
+    fn endpoint_in_relay_gate(&self, _endpoint: &UdpProtocol<T>) -> bool {
+        true
     }
 
     /// Detects running→pruned endpoint transitions and, when any occurred,
@@ -1797,6 +1816,7 @@ impl<T: Config> P2PSession<T> {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn remote_slot_confirmed_bound(
         &self,
         handle: PlayerHandle,
@@ -2219,9 +2239,19 @@ impl<T: Config> P2PSession<T> {
                     let handle = PlayerHandle::new(idx);
                     // Local players can never be disconnected; the guard keeps the
                     // helper's contract honest if that ever changes.
+                    // Only `is_some()` is read, and the relay gate changes
+                    // the folded value, never whether the slot folds, so the
+                    // gate is not evaluated here.
                     status.disconnected
                         && !self.player_reg.is_local_player(handle)
-                        && self.remote_slot_confirmed_bound(handle, status).is_some()
+                        && self
+                            .remote_slot_confirmed_bound_with_topology(
+                                handle,
+                                status,
+                                false,
+                                self.fold_endpoints(),
+                            )
+                            .is_some()
                 });
         if drop_awaiting_agreement {
             return true;

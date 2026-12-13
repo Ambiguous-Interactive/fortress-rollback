@@ -5050,11 +5050,14 @@ fn peer_connect_status_returns_correct_status() {
         create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
 
     // Modify status for player 1
-    protocol.peer_connect_status[1] = ConnectionStatus {
-        disconnected: true,
-        last_frame: Frame::new(100),
-        epoch: 0,
-    };
+    protocol.set_peer_connect_status_for_tests(
+        PlayerHandle::new(1),
+        ConnectionStatus {
+            disconnected: true,
+            last_frame: Frame::new(100),
+            epoch: 0,
+        },
+    );
 
     let status = protocol.peer_connect_status(PlayerHandle::new(1));
     assert!(status.disconnected);
@@ -8037,4 +8040,66 @@ fn handle_message_stores_join_aborted() {
     assert_eq!(protocol.take_received_join_aborted(), Some(body));
     // Draining is one-shot.
     assert_eq!(protocol.take_received_join_aborted(), None);
+}
+
+/// #995: the session's relay gate compares this count with its settled drops,
+/// so it must stay exact through the merge, the sticky stale-connected case,
+/// and every overwrite path.
+#[test]
+fn peer_disconnected_count_tracks_every_write() {
+    let mut protocol: UdpProtocol<TestConfig> =
+        create_protocol(vec![PlayerHandle::new(0)], 3, 1, 8);
+    let status = |disconnected: bool, frame: i32| ConnectionStatus {
+        disconnected,
+        last_frame: Frame::new(frame),
+        epoch: 0,
+    };
+    let input = |peer_connect_status: Vec<ConnectionStatus>| Input {
+        peer_connect_status,
+        start_frame: Frame::new(0),
+        ack_frame: Frame::new(0),
+        bytes: vec![],
+    };
+    assert_eq!(protocol.peer_disconnected_count(), 0);
+
+    protocol.merge_peer_connect_status(&input(vec![
+        status(false, 3),
+        status(true, 2),
+        status(false, 4),
+    ]));
+    assert_eq!(protocol.peer_disconnected_count(), 1);
+
+    // A stale connected claim cannot clear slot 1; slot 2 newly disconnects.
+    protocol.merge_peer_connect_status(&input(vec![
+        status(false, 3),
+        status(false, 9),
+        status(true, 1),
+    ]));
+    assert_eq!(protocol.peer_disconnected_count(), 2);
+
+    // A repeated report counts once.
+    protocol.merge_peer_connect_status(&input(vec![
+        status(false, 3),
+        status(true, 1),
+        status(true, 1),
+    ]));
+    assert_eq!(protocol.peer_disconnected_count(), 2);
+
+    protocol.set_peer_connect_status_for_tests(PlayerHandle::new(1), status(false, 5));
+    assert_eq!(protocol.peer_disconnected_count(), 1);
+    protocol.set_peer_connect_status_for_tests(PlayerHandle::new(9), status(true, 5));
+    assert_eq!(
+        protocol.peer_disconnected_count(),
+        1,
+        "out of range is ignored"
+    );
+
+    #[cfg(feature = "hot-join")]
+    {
+        protocol.seed_peer_connect_status_for_reactivation(PlayerHandle::new(2), Frame::new(7));
+        assert_eq!(protocol.peer_disconnected_count(), 0);
+        protocol
+            .seed_peer_connect_status_for_joiner_bootstrap(PlayerHandle::new(0), status(true, 4));
+        assert_eq!(protocol.peer_disconnected_count(), 1);
+    }
 }
