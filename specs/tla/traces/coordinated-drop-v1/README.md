@@ -72,7 +72,7 @@ starts and never allocates while the session runs. The projection is:
 | Attempt phase | `state.phase` | `Inventory`, `Backfill`, `Ready`, and `Committed` are mapped directly; the fast `Inventory -> Ready` path for a two-survivor barrier is preserved |
 | Local participant | `state.localParticipant` | Handle whose projection this row records |
 | Effective authority | `state.authority` | Coordinator, or the acting fallback once adopted |
-| Ready quorum | `state.quorum` | Strict majority of the pre-removal epoch (participants plus the target, #980), fixed at admission |
+| Ready quorum | `state.quorum` | Strict majority of the pre-removal epoch (participants plus the target, #980), so 1 for a two-member epoch; fixed at admission |
 | Participant count | `state.participantCount` | Size of the operation's participant set |
 | Target count | `state.targetCount` | Multi-handle target endpoints collapse to one canonical target |
 | Selected cut | `state.cut`, `action.cut` | Exact frame selected by the barrier; `CutSelected` carries the same value |

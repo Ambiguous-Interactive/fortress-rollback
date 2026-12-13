@@ -86,7 +86,7 @@ covered the first six sources; the remaining sources were checked for a specific
 
 | Concept | Decision | Rationale |
 | --- | --- | --- |
-| Strict-majority quorum over an agreed membership epoch | **Keep** | Two certificates cannot both complete; the denominator cannot shrink in a split view. This is the CAP safety core. |
+| Strict-majority quorum over an agreed membership epoch | **Keep** | From three members up, two certificates cannot both complete; the denominator cannot shrink in a split view. This is the CAP safety core. |
 | Deterministic coordinator and deterministic fallback | **Keep** | Reproducible traces, no election RNG, no reachability-dependent leader. |
 | Monotone terminal epoch (ballot-like fence) | **Keep** | Closes the bounded-history replay hole from #516 after exact history is evicted. It is already modeled as an admission guard. |
 | Sequence + target/participant digests + coordinator generation | **Keep** | Binds an operation to one target set and one agreed era; survives hot-join reactivation. |
@@ -110,13 +110,13 @@ covered the first six sources; the remaining sources were checked for a specific
   prepare cannot reopen an old operation.
 - **Raft membership-change safety**: one change at a time and a strict majority of the
   agreed set. Raft's single-server-change overlap suffices because one elected leader
-  serializes every change. Here each operation has its own deterministic coordinator, so
-  two removals over one epoch can race. The certificate quorum is therefore a strict majority of the pre-removal
-  epoch, target included: any two certificates over one epoch share a witness, and a
-  witness's Ready is durable. A survivor-only majority let the two halves of a 2|2 split
-  each certify the other dropped (#980; `MembershipEpochChain.tla`). The participant-set
-  digest is also bound into the operation, so a split view cannot derive two different
-  denominators.
+  serializes every change. Here each operation has its own deterministic coordinator,
+  so two removals over one epoch can race. The certificate quorum is therefore a
+  strict majority of the pre-removal epoch, target included: any two certificates over
+  one epoch of three or more members share a witness, and a witness's Ready is
+  durable. A survivor-only majority let the two halves of a 2|2 split each certify the
+  other dropped (#980; `MembershipEpochChain.tla`). The participant-set digest is also
+  bound into the operation, so a split view cannot derive two different denominators.
 - **VR view change**: a fallback must collect quorum evidence before it chooses, and a
   conflicting cut cannot be applied. The fallback is a bounded, deterministic view
   change, not an election.
@@ -135,8 +135,14 @@ Membership is **CP** by design:
 - **Consistency**: a certificate requires a strict majority of the pre-removal epoch,
   target included, so from three players up neither half of an even split can certify
   (#980) and a minority cannot fork the confirmed history. A two-player session is the
-  documented exception: its lone survivor certifies, so each side of a two-player
-  partition continues alone. A split-view heal that finds two incompatible cuts fails closed.
+  documented exception: its lone survivor certifies an explicit `remove_player` or the
+  peer's goodbye. A partition does not end that way on its own. The disconnect timeout
+  fails closed, because the automatic path needs a strict majority of the epoch to be
+  reachable and one of two members never is, and a halted session refuses a later
+  `remove_player`. A survivor continues alone only if the application removes the peer
+  before the timeout fires. If both sides do, each certifies alone and the histories
+  split, so the application must let at most one side make that call. A split-view heal
+  that finds two incompatible cuts fails closed.
 - **Availability**: a reachable strict majority can certify a removal only when a
   permitted authority is also reachable: the deterministic coordinator, or the
   second-lowest fallback after the bounded coordinator grace. At four players the

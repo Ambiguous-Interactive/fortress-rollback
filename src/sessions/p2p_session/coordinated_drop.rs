@@ -1614,8 +1614,9 @@ impl<T: Config> P2PSession<T> {
     /// participants let both halves of an even split certify the other half
     /// dropped (2 of 3 survivors is 2 of 4 voters), because the fallback and
     /// unresponsive-participant excuses then waived the missing third.
-    /// Counting the target keeps every pair of certificates over one epoch
-    /// intersecting, so at most one side of any split can remove the other.
+    /// Counting the target keeps every pair of certificates over one epoch of
+    /// three or more members intersecting, so at most one side of any split
+    /// can remove the other. A two-member epoch's quorum is its one survivor.
     pub(super) fn coordinated_drop_quorum(participants_len: usize) -> usize {
         removal_certificate_quorum(participants_len)
     }
