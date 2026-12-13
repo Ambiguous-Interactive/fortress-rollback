@@ -2399,10 +2399,16 @@ impl<T: Config> P2PSession<T> {
     /// majority of the pre-removal membership, target included (three of
     /// four, four of six; #980), so neither half of an even split can remove
     /// the other. A two-player session keeps its one-survivor certificate.
-    /// Participant loss, missing/conflicting history, resource refusal, or a
-    /// two-second operation timeout fails closed by returning the session to
-    /// [`SessionState::Synchronizing`] without emitting a drop event. Call
-    /// [`Self::poll_remote_clients`] regularly to drive the operation.
+    /// Participant loss, missing/conflicting history, resource refusal, or the
+    /// operation timeout fails closed by returning the session to
+    /// [`SessionState::Synchronizing`] without emitting a drop event. The
+    /// timeout is two seconds. While the participants still heard from form
+    /// the quorum and include the coordinator or its fallback, a participant
+    /// that has gone silent extends it to that participant's
+    /// `disconnect_timeout` verdict plus one second (never past
+    /// `disconnect_timeout` plus one second after the operation started), and
+    /// the verdict excuses it (#984). Call [`Self::poll_remote_clients`]
+    /// regularly to drive the operation.
     ///
     /// At commit, the input queue is atomically frozen at the certified cut for
     /// **every** non-spectator player handle owned by the dropped endpoint — not
@@ -2502,8 +2508,9 @@ impl<T: Config> P2PSession<T> {
     /// rebuild the session instead of waiting indefinitely. A removal accepted
     /// while the session is still in initial synchronization has no `Running`
     /// baseline for that transition. Bound its wait from acceptance: allow up
-    /// to two seconds for each earlier operation queued ahead of it, plus its
-    /// own two-second operation deadline, plus one poll interval; then report
+    /// to the operation timeout for each earlier operation queued ahead of it,
+    /// plus its own, plus one poll interval, where each timeout is at most the
+    /// larger of two seconds and `disconnect_timeout` plus one second; then report
     /// or rebuild the session if neither the drop events nor
     /// [`SessionState::Running`] arrive.
     ///

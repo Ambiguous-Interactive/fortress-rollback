@@ -1527,9 +1527,11 @@ impl<T: Config> P2PSession<T> {
     /// The deadline extends only when waiting can still produce a certificate:
     /// the participants that can still answer (this session, those whose Ready
     /// already counts, and those heard within
-    /// [`COORDINATED_DROP_FALLBACK_GRACE`]) must reach the quorum on their own.
-    /// An attempt without such a majority, such as either half of an even
-    /// split, keeps the two-second deadline and fails closed as before.
+    /// [`COORDINATED_DROP_FALLBACK_GRACE`]) must reach the quorum on their own
+    /// and include the coordinator or its fallback, which picks the cut. An
+    /// attempt without both, such as either half of an even split or one whose
+    /// coordinator and fallback are both silent, keeps the two-second deadline
+    /// and fails closed as before.
     ///
     /// With that majority, each remote participant that is still running but
     /// has been silent for the grace extends the deadline to its verdict plus
@@ -1560,21 +1562,28 @@ impl<T: Config> P2PSession<T> {
                 .filter(|endpoint| endpoint.is_running()),
             _ => None,
         };
+        let can_answer = |participant: u16| {
+            participant == active.local_participant
+                || active.ready.is_counted(participant)
+                || running_endpoint(participant).is_some_and(|endpoint| {
+                    !endpoint.has_reported_disconnect()
+                        && endpoint
+                            .silence_verdict_due(now, COORDINATED_DROP_FALLBACK_GRACE)
+                            .is_none()
+                })
+        };
         let answering = active
             .participants
             .iter()
-            .filter(|participant| {
-                **participant == active.local_participant
-                    || active.ready.is_counted(**participant)
-                    || running_endpoint(**participant).is_some_and(|endpoint| {
-                        !endpoint.has_reported_disconnect()
-                            && endpoint
-                                .silence_verdict_due(now, COORDINATED_DROP_FALLBACK_GRACE)
-                                .is_none()
-                    })
-            })
+            .filter(|participant| can_answer(**participant))
             .count();
-        if answering < active.quorum {
+        // Someone must still be able to pick the cut: the deterministic
+        // coordinator, or the fallback that takes over from a silent one.
+        let driver_answers = Self::coordinated_drop_coordinator(&active.participants)
+            .into_iter()
+            .chain(fallback_coordinator(&active.participants))
+            .any(can_answer);
+        if answering < active.quorum || !driver_answers {
             return deadline;
         }
         for participant in &active.participants {
@@ -3490,7 +3499,7 @@ impl<T: Config> P2PSession<T> {
                     // The fallback admission must not restart the operation
                     // deadline: the prepare has been in flight since the first
                     // copy arrived, so the bounded attempt still ends at the
-                    // original two-second mark.
+                    // original deadline.
                     if let Some(active) = self.coordinated_drop.active.as_mut() {
                         active.started_at = std::cmp::min(active.started_at, first_seen_at);
                     }

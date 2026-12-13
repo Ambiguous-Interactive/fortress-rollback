@@ -14937,25 +14937,31 @@ fn ready_commit_attempt_for_relay_tests(
 /// two seconds of wall-clock time, so a loaded runner must not be able to
 /// turn a fixture into a timeout between construction and the drive call
 /// (issue #781).
-/// A five-player coordinator session (local handle 0) removing handle 4, with
-/// a five-second `disconnect_timeout` on every endpoint. Returns the session
-/// and the instant the attempt is treated as started.
-fn silent_participant_drop_session(
+/// A coordinated-drop session of `num_players` with local handle `local`
+/// removing `target`, every endpoint on a five-second `disconnect_timeout` and
+/// audible now. Returns the session and the instant the attempt is treated as
+/// started.
+fn silent_participant_drop_session_with(
+    num_players: usize,
+    local: usize,
+    target: usize,
     started_ago: web_time::Duration,
 ) -> (P2PSession<TestConfig>, web_time::Instant) {
     let mut builder = SessionBuilder::<TestConfig>::new()
-        .with_num_players(5)
+        .with_num_players(num_players)
         .expect("player count")
         .with_disconnect_timeout(web_time::Duration::from_secs(5))
-        .add_player(PlayerType::Local, PlayerHandle::new(0))
+        .add_player(PlayerType::Local, PlayerHandle::new(local))
         .expect("local player");
-    for handle in 1..5_u16 {
-        builder = builder
-            .add_player(
-                PlayerType::Remote(test_addr(9400 + handle)),
-                PlayerHandle::new(usize::from(handle)),
-            )
-            .expect("remote player");
+    for handle in 0..num_players {
+        if handle != local {
+            builder = builder
+                .add_player(
+                    PlayerType::Remote(test_addr(9400 + u16::try_from(handle).unwrap_or(0))),
+                    PlayerHandle::new(handle),
+                )
+                .expect("remote player");
+        }
     }
     let mut session = builder.start_p2p_session(DummySocket).expect("session");
     for endpoint in session.player_reg.remotes.values_mut() {
@@ -14970,7 +14976,7 @@ fn silent_participant_drop_session(
     }
     session.state = SessionState::Running;
     session
-        .begin_coordinated_drop(PlayerHandle::new(4))
+        .begin_coordinated_drop(PlayerHandle::new(target))
         .expect("begin drop");
     let now = session.coordinated_drop_now();
     let started_at = now.checked_sub(started_ago).expect("started_at");
@@ -14984,6 +14990,14 @@ fn silent_participant_drop_session(
         .expect("active attempt")
         .started_at = started_at;
     (session, started_at)
+}
+
+/// The five-player coordinator case: local handle 0 removes handle 4, so the
+/// participants are 0..=3 and the quorum is three.
+fn silent_participant_drop_session(
+    started_ago: web_time::Duration,
+) -> (P2PSession<TestConfig>, web_time::Instant) {
+    silent_participant_drop_session_with(5, 0, 4, started_ago)
 }
 
 /// Makes participant `handle` look silent since `at`.
@@ -15069,6 +15083,32 @@ fn coordinated_drop_deadline_does_not_extend_without_an_answering_quorum() {
         session.current_state(),
         SessionState::Synchronizing,
         "two silent participants leave no quorum, so the attempt fails closed at two seconds"
+    );
+}
+
+/// #984: when the coordinator and its fallback are both silent, nobody can
+/// pick the cut, so waiting for their verdicts cannot help even though the
+/// rest still form the quorum.
+#[test]
+fn coordinated_drop_deadline_does_not_extend_without_a_driver() {
+    // Seven players, local handle 3 removes 6: participants 0..=5, quorum
+    // four, coordinator 0 and fallback 1.
+    let (mut session, started_at) =
+        silent_participant_drop_session_with(7, 3, 6, web_time::Duration::from_millis(500));
+    let silent_since = started_at
+        .checked_sub(web_time::Duration::from_secs(1))
+        .expect("silent_since");
+    silence_participant(&mut session, 1, silent_since);
+    assert_eq!(
+        active_drop_deadline(&session),
+        web_time::Duration::from_secs(5),
+        "a silent fallback alone is waited for: the coordinator still drives"
+    );
+    silence_participant(&mut session, 0, silent_since);
+    assert_eq!(
+        active_drop_deadline(&session),
+        COORDINATED_DROP_OPERATION_DEADLINE,
+        "with both drivers silent the attempt keeps the two-second deadline"
     );
 }
 
