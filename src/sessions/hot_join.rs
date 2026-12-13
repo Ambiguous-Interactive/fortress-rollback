@@ -24,9 +24,10 @@
 //! not present, and the decode yields at most one sequence or map entry per
 //! input byte plus a fixed allowance for empty-encoded entries, so a prefix
 //! over unit-like elements cannot drive unbounded work either (#1000). A
-//! `Config::State` holding more empty-encoded entries than that allowance
-//! fails to decode. A hand-written `Deserialize` implementation remains
-//! responsible for allocations it performs directly.
+//! `Config::State` holding up to 4,096 empty-encoded entries always decodes;
+//! one whose entries exceed its bytes plus that allowance fails. A hand-written
+//! `Deserialize` implementation remains responsible for allocations it
+//! performs directly, and for any input-derived `deserialize_tuple` length.
 //!
 //! The byte cap alone bounds *allocation* but not *recursion depth*: bincode
 //! decodes a recursive type by recursing, and a pathologically deeply-nested

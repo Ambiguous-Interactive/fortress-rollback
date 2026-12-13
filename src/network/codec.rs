@@ -2000,8 +2000,11 @@ pub(crate) fn decode_bounded<T: DeserializeOwned>(bytes: &[u8]) -> CodecResult<T
         super::codec_depth::MAX_DECODE_DEPTH,
         super::codec_depth::entry_budget_for(bytes.len()),
     );
-    let (value, consumed) = bincode::serde::seed_decode_from_slice(seed, bytes, config)
-        .map_err(|e| CodecError::decode(e.to_string(), CodecOperation::Decode))?;
+    // The budget came from `bytes.len()`, and the check below makes that the
+    // consumed length, so the entries drawn need no second check.
+    let ((value, _drawn), consumed) =
+        bincode::serde::seed_decode_from_slice(seed, bytes, config)
+            .map_err(|e| CodecError::decode(e.to_string(), CodecOperation::Decode))?;
     if consumed != bytes.len() {
         return Err(CodecError::decode(
             format!(
@@ -2059,6 +2062,14 @@ pub(crate) fn decode_bounded_with_consumed<T: DeserializeOwned>(
 /// This is required by replay files, which concatenate many individually
 /// bounded inputs and intentionally allow a caller-controlled total file-size
 /// policy larger than the per-value cap.
+///
+/// The value's sequence and map entries are charged against one per byte of
+/// the remaining stream (capped at [`MAX_BOUNDED_DECODE_LEN`]) plus
+/// [`EMPTY_ENTRY_ALLOWANCE`](super::codec_depth::EMPTY_ENTRY_ALLOWANCE) while it
+/// decodes, and afterwards against one per byte it consumed plus the same
+/// allowance (#1000). The second check keeps a stream of many short values
+/// from drawing the whole stream's budget once per value, which would make
+/// decoding it quadratic.
 pub(crate) fn decode_bounded_prefix_with_consumed<T: DeserializeOwned>(
     bytes: &[u8],
 ) -> CodecResult<(T, usize)> {
@@ -2069,8 +2080,19 @@ pub(crate) fn decode_bounded_prefix_with_consumed<T: DeserializeOwned>(
         super::codec_depth::MAX_DECODE_DEPTH,
         super::codec_depth::entry_budget_for(bytes.len().min(MAX_BOUNDED_DECODE_LEN)),
     );
-    bincode::serde::seed_decode_from_slice(seed, bytes, config)
-        .map_err(|e| CodecError::decode(e.to_string(), CodecOperation::Decode))
+    let ((value, drawn), consumed) = bincode::serde::seed_decode_from_slice(seed, bytes, config)
+        .map_err(|e| CodecError::decode(e.to_string(), CodecOperation::Decode))?;
+    let budget = super::codec_depth::entry_budget_for(consumed);
+    if drawn > budget {
+        return Err(CodecError::decode(
+            format!(
+                "bounded value drew {drawn} sequence and map entries from {consumed} byte(s), \
+                 above its entry budget of {budget}"
+            ),
+            CodecOperation::Decode,
+        ));
+    }
+    Ok((value, consumed))
 }
 
 /// Rejects an input slice longer than [`MAX_BOUNDED_DECODE_LEN`] before any

@@ -33,7 +33,9 @@ spoofing or on-path attackers are in scope.
   for input-sized sequences and maps, so they grow only as elements decode
   (#1002). Every decode of peer data also caps its sequence and map entries at
   one per input byte plus 4,096, so a length prefix over elements with an
-  empty encoding cannot drive unbounded decode work (#1000).
+  empty encoding cannot drive unbounded decode work (#1000). A hand-written
+  `Deserialize` that passes an input-derived length to `deserialize_tuple` is
+  outside that cap.
 - Built-in sockets cap each poll at 256 raw receive attempts and 256 decoded
   messages. They also publish cumulative adapter counters through
   `SessionMetrics::socket`: receive polls, raw datagrams/bytes, decoded

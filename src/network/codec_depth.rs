@@ -65,8 +65,12 @@
 //!   draws from one budget for the whole decode: one entry per input byte,
 //!   which every entry with a non-empty encoding owns, plus
 //!   [`EMPTY_ENTRY_ALLOWANCE`](crate::network::codec_depth::EMPTY_ENTRY_ALLOWANCE).
-//!   A value holding more empty-encoded entries than the allowance fails with
-//!   an error that names the budget.
+//!   A value with at most that many empty-encoded entries always decodes; one
+//!   whose entries exceed its bytes plus the allowance fails with an error
+//!   that names the budget. Tuple lengths come from the type, so a
+//!   hand-written `Deserialize` that passes an input-derived length to
+//!   `deserialize_tuple` is not charged; like any allocation such an
+//!   implementation makes itself, bounding that is its own responsibility.
 //!
 //! # Why inputs are guarded too
 //!
@@ -98,33 +102,38 @@ pub(crate) const MAX_DECODE_DEPTH: usize = 128;
 /// How many sequence and map entries one bounded decode may yield beyond one
 /// per input byte (#1000).
 ///
-/// Only entries whose encoding is empty can exceed one per byte, so this is
-/// how many of them a valid value may hold. A peer's claim costs at most this
-/// many extra element decodes, a fixed amount of work.
+/// Only entries whose encoding is empty can exceed one per byte, so a value
+/// holding at most this many of them always decodes; one holding more fails
+/// only if its entries also exceed its bytes plus this allowance. A peer's
+/// claim costs at most this many extra element decodes, a fixed amount of
+/// work.
 pub(crate) const EMPTY_ENTRY_ALLOWANCE: usize = 4096;
 
 /// Deserializes `T` from `deserializer`, rejecting any value whose container
-/// nesting exceeds `limit` with a recoverable error rather than overflowing the
-/// stack. Produces the same value as a plain decode for any value nested at
-/// most `limit` levels deep.
+/// nesting exceeds `limit`, or whose input-sized sequences and maps yield more
+/// than `entry_limit` entries, with a recoverable error rather than
+/// overflowing the stack or spinning. Produces the same value as a plain
+/// decode for any value within both limits, along with the number of entries
+/// it drew.
 pub(crate) fn deserialize_depth_limited<'de, T, D>(
     deserializer: D,
     limit: usize,
     entry_limit: usize,
-) -> Result<T, D::Error>
+) -> Result<(T, usize), D::Error>
 where
     T: serde::Deserialize<'de>,
     D: Deserializer<'de>,
 {
     let entries = EntryBudget::new(entry_limit);
-    T::deserialize(DepthDeserializer {
+    let value = T::deserialize(DepthDeserializer {
         inner: deserializer,
         depth: 0,
         limits: Limits {
             depth: limit,
             entries: &entries,
         },
-    })
+    })?;
+    Ok((value, entries.drawn()))
 }
 
 /// A serde seed that applies [`deserialize_depth_limited`] while allowing the
@@ -133,7 +142,9 @@ where
 /// The codec uses this with bincode's `seed_decode_from_slice`: the seed keeps
 /// the existing recursion-depth guard, while bincode reports how much of the
 /// supplied slice the guarded decode consumed so embedded trailing bytes can be
-/// rejected without a second decode or a re-encode comparison.
+/// rejected without a second decode or a re-encode comparison. The value comes
+/// with the number of entries the decode drew, so a caller whose budget came
+/// from a longer stream can check it against the bytes actually consumed.
 pub(crate) struct DepthLimitedSeed<T> {
     limit: usize,
     entry_limit: usize,
@@ -156,7 +167,7 @@ impl<'de, T> DeserializeSeed<'de> for DepthLimitedSeed<T>
 where
     T: serde::Deserialize<'de>,
 {
-    type Value = T;
+    type Value = (T, usize);
 
     fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
     where
@@ -208,6 +219,11 @@ impl EntryBudget {
             remaining: Cell::new(limit),
             limit,
         }
+    }
+
+    /// How many entries the decode has drawn so far.
+    fn drawn(&self) -> usize {
+        self.limit.saturating_sub(self.remaining.get())
     }
 
     /// Draws one entry, or fails once the budget is spent.
@@ -980,6 +996,7 @@ mod tests {
             limit,
             entry_budget_for(bytes.len()),
         )
+        .map(|(value, _drawn)| value)
     }
 
     /// Decode WITHOUT the wrapper — the control for non-vacuity (proves a
@@ -1692,11 +1709,13 @@ mod tests {
 
         // A map of empty-encoded keys and values is charged the same way.
         reset_unit_decodes();
+        let error =
+            codec::decode_bounded_prefix_with_consumed::<BTreeMap<(), CountedUnit>>(&hostile)
+                .expect_err("a 2^40-entry map claim in 8 bytes must fail");
+        assert!(error.to_string().contains("entry budget"), "{error}");
         assert!(
-            codec::decode_bounded_prefix_with_consumed::<BTreeMap<u8, CountedUnit>>(&encode(
-                &(1_u64 << 40)
-            ))
-            .is_err()
+            unit_decodes() > EMPTY_ENTRY_ALLOWANCE,
+            "the map entries decoded"
         );
         assert!(unit_decodes() <= hostile.len() + EMPTY_ENTRY_ALLOWANCE + 1);
     }
@@ -1733,6 +1752,7 @@ mod tests {
         let mut decoder =
             bincode::serde::BorrowedSerdeDecoder::from_slice(bytes, bincode_config(), ());
         deserialize_depth_limited::<T, _>(decoder.as_deserializer(), MAX_DECODE_DEPTH, entry_limit)
+            .map(|(value, _drawn)| value)
     }
 
     /// The budget admits exactly `limit` entries: sequence elements and map
@@ -1841,5 +1861,30 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    /// A prefix decode budgets from the remaining stream while it runs, then
+    /// checks the entries drawn against the bytes the value consumed, so a
+    /// stream of short values cannot draw the whole stream's budget once per
+    /// value (quadratic work over a replay file).
+    #[test]
+    fn prefix_decode_checks_entries_against_the_bytes_consumed() {
+        use crate::network::codec;
+
+        let mut stream = encode(&vec![(); EMPTY_ENTRY_ALLOWANCE + 100]);
+        let value_len = stream.len();
+        stream.resize(value_len + 50_000, 0);
+        let error = codec::decode_bounded_prefix_with_consumed::<Vec<()>>(&stream)
+            .expect_err("entries above the consumed bytes plus the allowance");
+        assert!(error.to_string().contains("entry budget"), "{error}");
+
+        // Within the allowance, the same stream shape decodes.
+        let mut stream = encode(&vec![(); EMPTY_ENTRY_ALLOWANCE]);
+        let value_len = stream.len();
+        stream.resize(value_len + 50_000, 0);
+        let (value, consumed) = codec::decode_bounded_prefix_with_consumed::<Vec<()>>(&stream)
+            .expect("within the allowance");
+        assert_eq!(value.len(), EMPTY_ENTRY_ALLOWANCE);
+        assert_eq!(consumed, value_len);
     }
 }
