@@ -484,6 +484,12 @@ where
     /// affected range is re-read on the next call (and before the replay is
     /// exported) to keep recordings truthful.
     pending_replay_checksum_refresh: Option<Frame>,
+    /// First frame whose replay row records no checksum, set when an advance
+    /// fails closed after a completed rollback (#933): from there on, saved
+    /// cells may hold states the dropped rollback would have corrected, both
+    /// for rows already recorded and for rows the export appends later. The
+    /// halt is terminal, so this is never cleared.
+    replay_checksums_void_from: Option<Frame>,
     /// Controls how the session reacts when a peer disconnects.
     /// See [`DisconnectBehavior`] for options.
     disconnect_behavior: DisconnectBehavior,
@@ -1510,6 +1516,7 @@ impl<T: Config> P2PSession<T> {
             last_recorded_frame: Frame::NULL,
             replay_confirmed_bound: Frame::NULL,
             pending_replay_checksum_refresh: None,
+            replay_checksums_void_from: None,
             disconnect_behavior,
             halt_confirmed_ceiling: None,
             exposed_confirmed_high_water: AtomicI32::new(Frame::NULL.as_i32()),
@@ -3614,7 +3621,7 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Clears the recorded checksums from a dropped rollback's load target
-    /// onward (#933).
+    /// onward, and voids those of rows recorded later (#933).
     ///
     /// When an advance fails closed after completing a rollback, the
     /// rollback's saves never reach the application, so the cells of the
@@ -3630,6 +3637,9 @@ impl<T: Config> P2PSession<T> {
             return;
         };
         let mut frame = lowest_dirty_frame.max(self.replay_refresh_window_floor());
+        // Rows the export appends later read the same cells, so they record no
+        // checksum from here on either.
+        self.replay_checksums_void_from = Some(frame);
         let end = self.last_recorded_frame;
         let Some(recorder) = self.recording.as_mut() else {
             return;
@@ -3748,10 +3758,16 @@ impl<T: Config> P2PSession<T> {
                 .confirmed_inputs(frame, &self.local_connect_status)
             {
                 Ok(inputs) => {
-                    let checksum = self
-                        .sync_layer
-                        .saved_state_by_frame(frame)
-                        .and_then(|cell| cell.checksum());
+                    let voided = self
+                        .replay_checksums_void_from
+                        .is_some_and(|void_from| frame >= void_from);
+                    let checksum = if voided {
+                        None
+                    } else {
+                        self.sync_layer
+                            .saved_state_by_frame(frame)
+                            .and_then(|cell| cell.checksum())
+                    };
                     recorder.record_frame(
                         inputs.into_iter().map(|input| input.input).collect(),
                         checksum,
