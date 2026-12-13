@@ -417,6 +417,10 @@ where
     /// early-out.
     #[cfg(test)]
     disconnect_fold_runs: std::sync::atomic::AtomicU64,
+    /// Test-only count of `slot_round_incomplete` endpoint walks that passed
+    /// the relay-topology gate (#986).
+    #[cfg(test)]
+    slot_round_walks: std::sync::atomic::AtomicU64,
     /// Contains all local inputs not yet sent into the system, indexed by player handle.
     /// This should have inputs for every local player before calling `advance_frame`.
     local_inputs: Vec<Option<PlayerInput<T::Input>>>,
@@ -1489,6 +1493,8 @@ impl<T: Config> P2PSession<T> {
             confirmed_frame_inline_folds: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             disconnect_fold_runs: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            slot_round_walks: std::sync::atomic::AtomicU64::new(0),
             local_inputs,
             shared_input_bytes: Vec::new(),
             desync_detection,
@@ -3231,15 +3237,26 @@ impl<T: Config> P2PSession<T> {
         // collects them once instead of every slot re-walking the endpoint map
         // (#896). Past the inline capacity, slots walk the map instead, so the
         // list never spills to the heap.
+        //
+        // The same walk also notes whether any fold endpoint's floor round is
+        // still unfresh. `slot_round_incomplete` asks, per slot, whether some
+        // fold endpoint is unfresh AND reports the slot connected, so with
+        // every fold endpoint fresh it is false for every slot. After a drop
+        // the relay topology stays engaged for the rest of the session and
+        // every round is fresh between prunes, so skipping the per-slot walk
+        // there removes an O(N * R) pass from each fold (#986).
         let mut collected: SmallVec<[&UdpProtocol<T>; FOLD_ENDPOINTS_INLINE]> = SmallVec::new();
         let mut collected_all = true;
+        let mut any_round_unfresh = false;
         let relay_topology = self.relay_topology_visiting_fold_endpoints(|endpoint| {
+            any_round_unfresh |= !endpoint.floor_round_is_fresh();
             if collected.len() < FOLD_ENDPOINTS_INLINE {
                 collected.push(endpoint);
             } else {
                 collected_all = false;
             }
         });
+        let round_hold_possible = relay_topology && any_round_unfresh;
         #[cfg(test)]
         let collected_all = collected_all
             && !self
@@ -3294,7 +3311,17 @@ impl<T: Config> P2PSession<T> {
                 // the held frame. Zero cost outside the relay topology —
                 // `slot_round_incomplete` cannot fire there (its rustdoc explains
                 // why).
-                let capped = if self.slot_round_incomplete(handle, relay_topology) {
+                let round_incomplete = self.slot_round_incomplete(handle, round_hold_possible);
+                #[cfg(any(debug_assertions, feature = "paranoid"))]
+                if round_incomplete != (relay_topology && self.slot_round_walk(handle)) {
+                    report_violation!(
+                        ViolationSeverity::Critical,
+                        ViolationKind::Invariant,
+                        "floor-round hold shortcut disagrees with the full walk for slot {}",
+                        handle
+                    );
+                }
+                let capped = if round_incomplete {
                     std::cmp::min(bound, self.sync_layer.last_confirmed_frame())
                 } else {
                     bound
