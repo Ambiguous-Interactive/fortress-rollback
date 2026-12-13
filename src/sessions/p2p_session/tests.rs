@@ -14473,47 +14473,100 @@ fn removal_during_a_half_applied_reactivation_never_splits_the_quorum() {
 /// the coordinator H counts R once it commits, while survivor S keeps the
 /// two-member epoch {H, S} until `JoinCommitted` arrives. A one-survivor
 /// certificate needs no receiver check, so S must not remove H alone while
-/// that reactivation is still in flight on S.
+/// that reopened reactivation is in flight on S. The removal waits in the
+/// intent queue and is released by either close of the attempt: an aborted
+/// rejoin leaves the two-member epoch, so S removes H alone; a committed one
+/// counts R, so removing H needs R's vote.
 #[cfg(feature = "hot-join")]
 #[test]
 fn two_member_view_does_not_remove_alone_while_a_rejoin_is_in_flight() {
-    let mut survivor = n_player_majority_session(PlayerHandle::new(1), 3);
-    survivor
-        .coordinated_drop
-        .certified_dropped
-        .insert(PlayerHandle::new(2));
-    survivor.hot_join.pending_reactivation = Some(PendingReactivation {
-        handle: PlayerHandle::new(2),
-        frame: Frame::new(12),
-        coordinator_addr: majority_session_addr(0),
-        joiner_addr: majority_session_addr(2),
-        pre_freeze_status: ConnectionStatus {
-            disconnected: true,
-            last_frame: Frame::new(10),
-            epoch: 0,
-        },
-        pre_freeze_input: Some(0),
-        reopened: true,
-        backfill_refused: false,
-    });
-    assert_eq!(
-        survivor.coordinated_drop_participants(&[DropTarget {
+    for committed in [false, true] {
+        let label = if committed {
+            "committed rejoin"
+        } else {
+            "aborted rejoin"
+        };
+        let mut survivor = n_player_majority_session(PlayerHandle::new(1), 3);
+        survivor
+            .coordinated_drop
+            .certified_dropped
+            .insert(PlayerHandle::new(2));
+        survivor.hot_join.pending_reactivation = Some(PendingReactivation {
+            handle: PlayerHandle::new(2),
+            frame: Frame::new(12),
+            coordinator_addr: majority_session_addr(0),
+            joiner_addr: majority_session_addr(2),
+            pre_freeze_status: ConnectionStatus {
+                disconnected: true,
+                last_frame: Frame::new(10),
+                epoch: 0,
+            },
+            pre_freeze_input: Some(0),
+            reopened: true,
+            backfill_refused: false,
+        });
+        let target = [DropTarget {
             handle: 0,
             generation: 0,
-        }]),
-        vec![1],
-        "the survivor's view is the two-member epoch"
-    );
+        }];
+        assert_eq!(
+            survivor.coordinated_drop_participants(&target),
+            vec![1],
+            "{label}: the survivor's view is the two-member epoch"
+        );
 
-    let _ = survivor.begin_coordinated_drop(PlayerHandle::new(0));
+        survivor
+            .begin_coordinated_drop(PlayerHandle::new(0))
+            .expect("the removal is queued, not refused");
+        survivor.drive_coordinated_drop();
 
-    assert!(
-        !survivor
-            .coordinated_drop
-            .committed
-            .contains_key(&PlayerHandle::new(0)),
-        "a one-survivor certificate must wait for the in-flight rejoin"
-    );
+        assert!(
+            !survivor
+                .coordinated_drop
+                .committed
+                .contains_key(&PlayerHandle::new(0)),
+            "{label}: a one-survivor certificate must wait for the in-flight rejoin"
+        );
+        assert!(survivor.coordinated_drop.active.is_none(), "{label}");
+        assert!(
+            survivor
+                .coordinated_drop
+                .queued
+                .contains(&PlayerHandle::new(0)),
+            "{label}: the removal waits in the intent queue"
+        );
+        assert_eq!(survivor.current_state(), SessionState::Running, "{label}");
+
+        survivor.close_unheard_reopened_attempt(committed);
+        survivor.drive_coordinated_drop();
+
+        if committed {
+            assert_eq!(
+                survivor.coordinated_drop_participants(&target),
+                vec![1, 2],
+                "{label}: the committed rejoin widens the epoch"
+            );
+            assert!(
+                !survivor
+                    .coordinated_drop
+                    .committed
+                    .contains_key(&PlayerHandle::new(0)),
+                "{label}: removing H now needs R's vote"
+            );
+            assert!(
+                survivor.coordinated_drop.active.is_some(),
+                "{label}: the queued removal starts as a two-survivor attempt"
+            );
+        } else {
+            assert!(
+                survivor
+                    .coordinated_drop
+                    .committed
+                    .contains_key(&PlayerHandle::new(0)),
+                "{label}: the two-member epoch removes H once the rejoin aborts"
+            );
+        }
+    }
 }
 
 #[test]

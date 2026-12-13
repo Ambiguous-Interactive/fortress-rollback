@@ -1760,6 +1760,22 @@ impl<T: Config> P2PSession<T> {
                 ),
             })?;
         let participants = self.coordinated_drop_participants(&targets);
+        // A survivor that reopened a rejoining slot but has not heard
+        // `JoinCommitted` still derives the pre-rejoin epoch, while the
+        // coordinator may already count the slot (issue #1022). A one-member
+        // participant set is a certificate no other peer checks, so it waits
+        // for the attempt to close: `JoinCommitted` widens the epoch, and the
+        // joiner-endpoint-death close bounds the wait if it never arrives.
+        #[cfg(feature = "hot-join")]
+        if participants.len() == 1
+            && self
+                .hot_join
+                .pending_reactivation
+                .as_ref()
+                .is_some_and(|pending| pending.reopened)
+        {
+            return self.queue_coordinated_drop_intent(player_handle, automatic);
+        }
 
         let coordinator =
             participants
