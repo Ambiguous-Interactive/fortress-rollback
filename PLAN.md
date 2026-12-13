@@ -26,7 +26,6 @@ working this list in order; a P0/P1 fix still needs its red test or benchmark fi
    walks every slot and relay each advance, and each caller re-walks the remote map for the relay gate.
    Exit: `post_drop_mesh/N=16` within 5% of `survivor_mesh/N=15` in Ir.
 2. P3 follow-ups: #993 (scope the removal-quorum docs to three or more members), #990 (PCT row
-   vacuity), #992 (Kani 0.68 const assert), #987 (preflight changelog budget), #1000
-   (empty-encoded sequence elements decode once per declared entry), #1004 (a fallback's Timeout
-   abort is authoritative at the coordinator), #1006 (reserved-slot epoch timing during
-   reactivation).
+   vacuity), #992 (Kani 0.68 const assert), #987 (preflight changelog budget), #1004 (a
+   fallback's Timeout abort is authoritative at the coordinator), #1006 (reserved-slot epoch
+   timing during reactivation), #1016 (restage the live floor-round simulation rows).

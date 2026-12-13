@@ -21,9 +21,13 @@
 //! before anything is allocated (#983), and offers no size hint for a sequence
 //! or map whose length comes from the input (#1002). A hostile length prefix
 //! therefore cannot make serde's visitors reserve memory for elements that are
-//! not present (a sequence of empty-encoded elements still decodes once per
-//! declared entry, #1000). A hand-written `Deserialize` implementation remains
-//! responsible for allocations it performs directly.
+//! not present, and the decode yields at most one sequence or map entry per
+//! input byte plus a fixed allowance for empty-encoded entries, so a prefix
+//! over unit-like elements cannot drive unbounded work either (#1000). A
+//! `Config::State` holding up to 4,096 empty-encoded entries always decodes;
+//! one whose entries exceed its bytes plus that allowance fails. A hand-written
+//! `Deserialize` implementation remains responsible for allocations it
+//! performs directly, and for any input-derived `deserialize_tuple` length.
 //!
 //! The byte cap alone bounds *allocation* but not *recursion depth*: bincode
 //! decodes a recursive type by recursing, and a pathologically deeply-nested

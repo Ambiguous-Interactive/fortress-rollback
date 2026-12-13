@@ -31,9 +31,11 @@ spoofing or on-path attackers are in scope.
 - A hot-join snapshot's `Config::State` decode checks a string or byte-buffer
   length against the bytes present before allocation, and offers no size hint
   for input-sized sequences and maps, so they grow only as elements decode
-  (#1002). A sequence of
-  elements with an empty encoding still decodes once per declared entry
-  (#1000).
+  (#1002). Every decode of peer data also caps its sequence and map entries at
+  one per input byte plus 4,096, so a length prefix over elements with an
+  empty encoding cannot drive unbounded decode work (#1000). A hand-written
+  `Deserialize` that passes an input-derived length to `deserialize_tuple` is
+  outside that cap.
 - Built-in sockets cap each poll at 256 raw receive attempts and 256 decoded
   messages. They also publish cumulative adapter counters through
   `SessionMetrics::socket`: receive polls, raw datagrams/bytes, decoded
