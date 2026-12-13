@@ -197,6 +197,7 @@ site_id	kind	message_json
 a16c31e10578f3b3	NetworkProtocol	"\"N-peer joiner cannot backfill its activation window from frame {} to the survivor at {:?}; tearing down so the mesh drops this joiner\""
 a402abdef1b02b5b	NetworkProtocol	"\"Ignoring ReactivateSlot for non-remote slot {} from {:?}\""
 a5086ef34a1038bc	NetworkProtocol	"\"Cannot encode pending inputs: reference bytes {}, pending output limit {}, pending len {}\""
+a5dcf5dadb7058b9	NetworkProtocol	"\"Failing closed: a peer's gossip reports player {} disconnected with no \\\n                         committed drop certificate\""
 a74452ab277b46e6	Synchronization	"\"Sync duration exceeded threshold: {}ms (threshold: {}ms). Network latency may be high.\""
 a945a7a0272b1dbb	InputQueue	"\"set_frozen_value_at called with out-of-range handle {} (num_players={}); skipping re-roll\""
 aa24b1c2e19792df	FrameSync	"\"rollback target {} is below the oldest servable input frame {} \\\n                     (current {}, max_prediction {}); re-simulating from {}. Frames below {} \\\n                     cannot be corrected.\""
