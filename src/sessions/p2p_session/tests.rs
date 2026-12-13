@@ -403,6 +403,85 @@ fn failed_sparse_save_rollback_after_a_completed_rollback_fails_closed() {
     assert_failed_closed(&mut session);
 }
 
+/// #933: under `SaveMode::Sparse`, an advance whose current frame is
+/// confirmed and due for a save pushes `save_current_state`, which moves
+/// `last_saved_frame` to this frame. If the frame's final input assembly then
+/// fails with no rollback, the `Err` drops that save request. The retry must
+/// request the save again; otherwise a later rollback to `last_saved_frame`
+/// loads a cell the application never wrote.
+#[test]
+fn failed_input_assembly_after_a_sparse_save_requests_the_save_again() {
+    const MAX_PREDICTION: usize = 4;
+    let local = PlayerHandle::new(0);
+    let mut session: P2PSession<TestConfig> = SessionBuilder::new()
+        .with_num_players(1)
+        .expect("num_players")
+        .with_max_prediction_window(MAX_PREDICTION)
+        .with_save_mode(SaveMode::Sparse)
+        // With an input delay the local slot has already added the current
+        // frame's input when the save check runs, so the frame is confirmed
+        // and the save is pushed without a rollback.
+        .with_input_delay(1)
+        .expect("input delay")
+        .add_player(PlayerType::Local, local)
+        .expect("local player")
+        .start_p2p_session(DummySocket)
+        .expect("session");
+    let save_all = |requests: RequestVec<TestConfig>| -> Vec<Frame> {
+        let mut saved = Vec::new();
+        for request in requests {
+            if let FortressRequest::SaveGameState { cell, frame } = request {
+                cell.save(frame, Some(0), Some(0));
+                saved.push(frame);
+            }
+        }
+        saved
+    };
+    // Advance until the next advance is due a Sparse save.
+    let mut guard = 0;
+    while session.current_frame() - session.sync_layer.last_saved_frame() < MAX_PREDICTION as i32 {
+        session.add_local_input(local, 1u8).expect("stage input");
+        save_all(session.advance_frame().expect("advance"));
+        guard += 1;
+        assert!(guard < 32, "never became due for a Sparse save");
+    }
+    let due = session.current_frame();
+    let saved_before = session.sync_layer.last_saved_frame();
+
+    session
+        .sync_layer
+        .fail_synchronized_inputs_after_for_test(0);
+    session.add_local_input(local, 1u8).expect("stage input");
+    let failed = session.advance_frame();
+    assert!(
+        matches!(
+            failed,
+            Err(FortressError::InternalErrorStructured {
+                kind: InternalErrorKind::SynchronizedInputsFailed { frame }
+            }) if frame == due
+        ),
+        "{failed:?}"
+    );
+    assert_eq!(session.current_state(), SessionState::Running);
+    assert_eq!(
+        session.sync_layer.last_saved_frame(),
+        saved_before,
+        "the dropped save must not count as saved"
+    );
+
+    // The assembly failure was transient: lift the fault and retry.
+    session
+        .sync_layer
+        .fail_synchronized_inputs_after_for_test(usize::MAX);
+    let retried = session.advance_frame().expect("the retry advances");
+    assert_eq!(
+        save_all(retried),
+        vec![due],
+        "the retry must request the dropped save again"
+    );
+    assert_eq!(session.sync_layer.last_saved_frame(), due);
+}
+
 /// #918: a missing status row for a local player is an `Err` the frame's input
 /// step would hit after the rollback. It is checked before any mutation, so
 /// the advance fails with the session as it found it: the misprediction is
