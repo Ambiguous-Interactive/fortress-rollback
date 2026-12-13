@@ -29,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Pre-existing:** after a peer drops from a session of four or more, survivors no longer stall each keepalive interval. Floor rounds re-issue as soon as the last is answered, so a 60 Hz session keeps full speed instead of about 62% (#979).
+- **Pre-existing:** after a peer drops from a session of four or more, survivors no longer slow down: floor rounds go out every frame instead of every keepalive interval. Survivors had run at about 62% speed on LAN and 49% at 70 ms RTT (#979).
 - **Pre-existing:** 2-peer hot-join: a join whose snapshot acks are lost now commits on the joiner's input instead of timing out after the joiner runs. A joiner that applied an aborted serve is disconnected, not left live while the host keeps its slot frozen (#953).
 - **Pre-existing:** a `ContinueWithout` drop no longer splits survivors' histories when one survivor received none of the dropped peer's inputs. That survivor reports an empty receipt and installs the peer's real frame 0 from another survivor, not a default (#945, #947).
 - **Pre-existing:** a `SyncTestSession` rollback whose re-simulation fails now leaves the session at its starting frame, as P2P sessions do (#900). Before, it was left partly rewound, out of step with the application (#918).

@@ -4272,87 +4272,102 @@ fn queued_floor_request_seqs(protocol: &UdpProtocol<TestConfig>) -> Vec<u32> {
         .collect()
 }
 
-/// One frame at the test protocol's fps, rounded up to whole milliseconds.
-fn one_test_frame(protocol: &UdpProtocol<TestConfig>) -> Duration {
-    Duration::from_millis(protocol.frame_interval().as_millis() as u64 + 1)
-}
-
-/// Issues the first FloorRequest (seq 1) and clears the queue, leaving that
-/// request outstanding.
+/// Issues the first FloorRequest (seq 1) and clears the queue.
 fn issue_first_floor_request(
     protocol: &mut UdpProtocol<TestConfig>,
     clock: &Arc<Mutex<Instant>>,
     connect_status: &[ConnectionStatus],
 ) {
     protocol.set_floor_request_needed(true);
-    advance_test_clock(clock, one_test_frame(protocol));
+    advance_test_clock(clock, protocol.floor_request_interval());
     let _ = protocol.poll(connect_status).count();
     assert_eq!(queued_floor_request_seqs(protocol), vec![1]);
     protocol.send_queue.clear();
 }
 
 #[test]
-fn poll_floor_request_reissues_a_lost_request_strictly_after_interval() {
+fn floor_request_interval_is_three_quarters_of_a_frame_with_a_floor() {
+    let (protocol, _clock) = running_nudge_protocol();
+    // The test protocol runs at the default 60 fps: 16.666 ms frames.
+    assert_eq!(protocol.fps, 60);
+    assert_eq!(
+        protocol.floor_request_interval(),
+        Duration::from_nanos(12_499_999)
+    );
+    let mut fast = protocol;
+    fast.fps = 1_000_000;
+    assert_eq!(
+        fast.floor_request_interval(),
+        MIN_FLOOR_REQUEST_INTERVAL,
+        "an extreme fps must not remove the rate cap"
+    );
+    fast.fps = 0;
+    assert_eq!(fast.floor_request_interval(), MIN_FLOOR_REQUEST_INTERVAL);
+}
+
+#[test]
+fn poll_floor_request_fires_at_the_spacing_boundary_not_before() {
     let (mut protocol, clock) = running_nudge_protocol();
     let connect_status = vec![ConnectionStatus::default(); 2];
+    let interval = protocol.floor_request_interval();
     issue_first_floor_request(&mut protocol, &clock, &connect_status);
 
-    advance_test_clock(&clock, Duration::from_millis(200));
+    advance_test_clock(&clock, interval - Duration::from_nanos(1));
     let _ = protocol.poll(&connect_status).count();
     assert!(
         !queue_has_floor_request(&protocol),
-        "an unanswered FloorRequest must not be re-issued exactly at the interval boundary"
+        "a FloorRequest must not fire before the spacing has elapsed"
     );
 
-    advance_test_clock(&clock, Duration::from_millis(1));
+    advance_test_clock(&clock, Duration::from_nanos(1));
     let _ = protocol.poll(&connect_status).count();
     assert_eq!(
         queued_floor_request_seqs(&protocol),
         vec![2],
-        "an unanswered FloorRequest is re-issued once the interval has elapsed"
+        "a FloorRequest fires once the spacing has elapsed"
     );
 }
 
-/// #979: once a round is answered the next request goes out after one frame,
-/// not after a keepalive interval, and never sooner than one frame however
-/// often the application polls.
+/// #979: requests go out about once per frame whether or not earlier ones
+/// were answered, so the cached floor trails by about one round trip; busy
+/// polling inside the spacing issues nothing.
 #[test]
-fn poll_floor_request_pipelines_the_next_round_one_frame_after_a_reply() {
+fn poll_floor_request_issues_one_round_per_frame_while_replies_are_in_flight() {
     let (mut protocol, clock) = running_nudge_protocol();
     let connect_status = vec![ConnectionStatus::default(); 2];
-    let frame = one_test_frame(&protocol);
+    let interval = protocol.floor_request_interval();
     issue_first_floor_request(&mut protocol, &clock, &connect_status);
 
-    protocol.on_floor_reply(&FloorReply {
-        round_seq: 1,
-        floors: vec![Frame::new(5), Frame::new(5)],
-    });
-    // Busy polling inside one frame of the last request issues nothing.
     for _ in 0..4 {
-        advance_test_clock(&clock, frame / 8);
+        advance_test_clock(&clock, interval / 8);
         let _ = protocol.poll(&connect_status).count();
     }
     assert!(
         !queue_has_floor_request(&protocol),
-        "an answered round must not restart within one frame of the last request"
+        "busy polling inside the spacing must not issue another request"
     );
 
-    advance_test_clock(&clock, frame / 2);
+    advance_test_clock(&clock, interval);
+    let _ = protocol.poll(&connect_status).count();
+    advance_test_clock(&clock, interval);
     let _ = protocol.poll(&connect_status).count();
     assert_eq!(
         queued_floor_request_seqs(&protocol),
-        vec![2],
-        "an answered round restarts one frame after the last request"
+        vec![2, 3],
+        "requests keep going out each spacing while seq 1 is unanswered"
     );
-    protocol.send_queue.clear();
 
-    // The new request is outstanding, so more frames alone do not re-issue it.
-    advance_test_clock(&clock, frame * 2);
-    let _ = protocol.poll(&connect_status).count();
-    assert!(
-        !queue_has_floor_request(&protocol),
-        "only one FloorRequest is outstanding at a time"
-    );
+    // Replies land in serial order; a late reply to an older request is
+    // rejected once a newer one has been accepted.
+    protocol.on_floor_reply(&FloorReply {
+        round_seq: 2,
+        floors: vec![Frame::new(7), Frame::new(7)],
+    });
+    protocol.on_floor_reply(&FloorReply {
+        round_seq: 1,
+        floors: vec![Frame::new(3), Frame::new(3)],
+    });
+    assert_eq!(protocol.round_floor(PlayerHandle::new(1)), Frame::new(7));
 }
 
 #[test]

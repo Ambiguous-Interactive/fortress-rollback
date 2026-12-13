@@ -8800,8 +8800,9 @@ fn advance_paced(
 /// the relays' floor-round replies. Those rounds used to re-issue only once per
 /// `keepalive_interval` (200 ms), so confirmation trailed by more than the
 /// default 8-frame prediction window at 60 Hz and every survivor stalled each
-/// round: 370 of 600 ticks advanced, with 461 stalls. A three-peer mesh never
-/// enters that topology and keeps every tick after its drop.
+/// round: 370 of 600 measured ticks advanced, with 230 prediction stalls.
+/// Rounds now go out every frame. A three-peer mesh never enters that topology
+/// and keeps every tick after its drop.
 ///
 /// Staging: four peers at 60 Hz (16 ms ticks, default `max_prediction` and
 /// keepalive), every link open and delivered on the next poll. Each tick polls
@@ -8885,7 +8886,7 @@ fn four_peer_survivors_keep_full_rate_after_a_drop() -> Result<(), FortressError
         );
         let stalls = session.metrics().stall_count - stalls_at_settle[slot];
         // 95% of ticks: the in-process links deliver on the next poll, so a
-        // pipelined round lags about two frames, well inside the window.
+        // per-frame round lags two or three frames, well inside the window.
         assert!(
             advanced_after_settle[slot] * 100 >= MEASURED_TICKS * 95,
             "survivor {slot} advanced {} of {MEASURED_TICKS} ticks after the drop settled \
@@ -8893,5 +8894,112 @@ fn four_peer_survivors_keep_full_rate_after_a_drop() -> Result<(), FortressError
             advanced_after_settle[slot]
         );
     }
+    Ok(())
+}
+
+/// Runs `n_players` sessions over a [`SimNet`] with a fixed one-way delay at
+/// 60 Hz (16 ms ticks, default prediction window and keepalive): 300 ticks
+/// with every peer, then the survivors gracefully remove the highest handle
+/// and that peer stops polling. Returns how many of the last 600 of 1200
+/// post-removal ticks each survivor advanced.
+fn survivor_rate_after_a_drop_over_sim_net(
+    n_players: usize,
+    one_way: Duration,
+) -> Result<Vec<u32>, FortressError> {
+    use crate::common::sim_net::{LinkPolicy, SimNet};
+    use fortress_rollback::Message;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    const TICK: Duration = Duration::from_millis(16);
+    let clock = TestClock::new();
+    let net: SimNet<Message> = SimNet::new(7, clock.as_protocol_clock());
+    net.set_default_policy(LinkPolicy {
+        base_delay: one_way,
+        ..LinkPolicy::clean()
+    });
+    let addrs: Vec<SocketAddr> = (0..n_players)
+        .map(|index| {
+            let octet = u8::try_from(index + 1).expect("player count fits u8");
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 9, octet)), 32_000)
+        })
+        .collect();
+    let mut sessions = Vec::with_capacity(n_players);
+    for local in 0..n_players {
+        let mut builder = SessionBuilder::<StubConfig>::new()
+            .with_num_players(n_players)?
+            .with_protocol_config(ProtocolConfig {
+                clock: Some(clock.as_protocol_clock()),
+                protocol_rng_seed: Some(100 + local as u64),
+                ..ProtocolConfig::default()
+            })
+            .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
+            .with_disconnect_timeout(Duration::from_secs(5));
+        for (slot, &addr) in addrs.iter().enumerate() {
+            let player = if slot == local {
+                PlayerType::Local
+            } else {
+                PlayerType::Remote(addr)
+            };
+            builder = builder.add_player(player, PlayerHandle::new(slot))?;
+        }
+        sessions.push(builder.start_p2p_session(net.attach(addrs[local]))?);
+    }
+    for _ in 0..2000 {
+        clock.advance(Duration::from_millis(1));
+        for session in &mut sessions {
+            session.poll_remote_clients();
+        }
+        if sessions
+            .iter()
+            .all(|session| session.current_state() == SessionState::Running)
+        {
+            break;
+        }
+    }
+    let mut stubs: Vec<GameStub> = (0..n_players).map(|_| GameStub::new()).collect();
+    let mut advanced = vec![0_u32; n_players - 1];
+    for tick in 0..1500_u32 {
+        let live = if tick < 300 { n_players } else { n_players - 1 };
+        if tick == 300 {
+            for session in sessions.iter_mut().take(live) {
+                session.remove_player(PlayerHandle::new(n_players - 1))?;
+            }
+        }
+        clock.advance(TICK);
+        for session in sessions.iter_mut().take(live) {
+            session.poll_remote_clients();
+        }
+        for (slot, session) in sessions.iter_mut().enumerate().take(live) {
+            let value = tick + 1000 * u32::try_from(slot).expect("slot fits u32");
+            let moved = advance_paced(session, &mut stubs[slot], PlayerHandle::new(slot), value)?;
+            if moved && tick >= 900 {
+                advanced[slot] += 1;
+            }
+        }
+    }
+    for session in sessions.iter().take(n_players - 1) {
+        assert_eq!(session.current_state(), SessionState::Running);
+    }
+    Ok(advanced)
+}
+
+/// #979 at a realistic latency: with a 70 ms round trip, a mesh of four that
+/// loses a peer keeps the same rate as the three-player mesh it becomes. When
+/// floor rounds waited for each reply, confirmation trailed by about two round
+/// trips and survivors advanced 400 of 600 ticks (293 when rounds re-issued
+/// only per keepalive interval).
+#[test]
+fn four_peer_survivors_keep_full_rate_after_a_drop_at_70ms_rtt() -> Result<(), FortressError> {
+    let one_way = Duration::from_millis(35);
+    let control = survivor_rate_after_a_drop_over_sim_net(3, one_way)?;
+    assert!(
+        control.iter().all(|&ticks| ticks == 600),
+        "control: a 3-peer mesh never enters the relay topology: {control:?}"
+    );
+    let survivors = survivor_rate_after_a_drop_over_sim_net(4, one_way)?;
+    assert!(
+        survivors.iter().all(|&ticks| ticks * 100 >= 600 * 95),
+        "4-peer survivors at 70 ms RTT advanced {survivors:?} of 600 ticks after the drop"
+    );
     Ok(())
 }

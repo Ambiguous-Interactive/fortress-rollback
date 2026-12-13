@@ -1605,8 +1605,8 @@ impl<T: Config> P2PSession<T> {
     ///    floor). Drained AFTER the prune handling so the reply is freshest.
     /// 3. **Push the request-needed flag.** Each folded (running, non-reserved)
     ///    relay in the relay topology is flagged so its `poll` keeps issuing
-    ///    `FloorRequest`s, the next one frame after the previous is answered
-    ///    (#979) —
+    ///    `FloorRequest`s, about one per frame without waiting for earlier
+    ///    replies (#979) —
     ///    issued CONTINUOUSLY (not stopped once a reply lands) so the cached
     ///    floor tracks the relay's advancing pessimistic floor for live slots.
     pub(super) fn drive_floor_round(&mut self) {

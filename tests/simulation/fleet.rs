@@ -1344,7 +1344,7 @@ fn smoke_traces_match_checked_in_cross_architecture_digests() {
 #[cfg(feature = "hot-join")]
 #[test]
 fn hot_join_trace_matches_checked_in_cross_architecture_digest() {
-    const EXPECTED_HASH: u64 = 0x80ae_2d52_f54c_1533;
+    const EXPECTED_HASH: u64 = 0x4deb_c9e3_6415_1793;
     const EXPECTED_CONFIRMED: [i32; 4] = [861, 862, 862, 862];
 
     let schedule = super::census::clean_npeer_hot_join_schedule(4);
@@ -5660,12 +5660,18 @@ fn nightly_rare_state_coverage_cell_is_present_and_exercises_ring_and_prediction
 }
 
 /// Permanent regression for the PCT-exposed freeze-frame oracle false
-/// positive. A one-change PCT interleaving with seed 9 leaves two survivors a
-/// frame behind the third while peer 0 advances ahead under the strict-majority
-/// certificate. The oracle used to read a lagging survivor's unobserved `None`
-/// as a disagreement. It must ignore a survivor whose confirmed prefix ends
-/// before the earliest observed freeze, while still failing a survivor that
-/// reached that freeze and never observed a stable `Disconnected` run.
+/// positive. A one-change PCT interleaving with seed 9 once left two survivors
+/// a frame behind the third while peer 0 advanced ahead under the
+/// strict-majority certificate, and the oracle read a lagging survivor's
+/// unobserved `None` as a disagreement. It must ignore a survivor whose
+/// confirmed prefix ends before the earliest observed freeze, while still
+/// failing a survivor that reached that freeze and never observed a stable
+/// `Disconnected` run.
+///
+/// Later protocol changes moved this interleaving so it no longer reaches that
+/// oracle arm (making the arm fail unconditionally leaves this row green); it
+/// now only detects schedule changes. The arm itself is pinned by
+/// `oracle_ignores_lagging_survivor_before_the_freeze_frame`.
 #[test]
 fn pct_lagging_survivor_does_not_fake_a_freeze_divergence() {
     let mut schedule: Schedule = serde_json::from_str(include_str!(
@@ -5688,12 +5694,10 @@ fn pct_lagging_survivor_does_not_fake_a_freeze_divergence() {
     let report = run(&schedule, &options);
     assert_eq!(
         report.final_confirmed,
-        vec![429, 427, 428, 429, 325],
-        "the regression depends on the lagging-survivor interleaving (the failover relay, \
-         commit-adoption, and provisional-Ready paths shifted the PCT schedule by a few frames, \
-         and #979's pipelined floor rounds moved the survivors further: four survivors within \
-         two frames and the removed target frozen below them). The oracle arm itself is pinned \
-         by `oracle_ignores_lagging_survivor_before_the_freeze_frame`"
+        vec![431, 430, 430, 431, 319],
+        "the PCT seed-9 schedule changed (the failover relay, commit-adoption, and \
+         provisional-Ready paths, then #979's per-frame floor rounds, each shifted it; today four \
+         survivors finish within one frame with the removed target frozen below them)"
     );
     assert!(
         !report

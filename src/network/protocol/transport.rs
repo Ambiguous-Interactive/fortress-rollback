@@ -98,23 +98,25 @@ impl<T: Config> UdpProtocol<T> {
                 // slots — freezing it at the first post-prune reply would pin
                 // live-slot confirmation at the stale value in a capped mesh.
                 //
-                // Rounds are pipelined (#979): the next request goes out once the
-                // previous one is answered and a frame has passed, so a live
+                // Rounds are pipelined (#979): a request goes out every frame,
+                // whether or not earlier ones have been answered, so a live
                 // slot's floor trails by about one round trip plus a frame.
-                // Waiting a full keepalive interval between rounds let
-                // confirmation fall further behind than the prediction window,
-                // stalling every survivor after a drop at N >= 4. The one-frame
-                // spacing caps the rate at `fps` rounds per second per relay
-                // however often the application polls. One request is
-                // outstanding at a time; the keepalive timer re-issues a lost
-                // one. A dedicated timer keeps quality reports / keepalives from
+                // Waiting a keepalive interval between rounds (or even for each
+                // reply) let confirmation fall further behind than the
+                // prediction window, stalling every survivor after a drop at
+                // N >= 4. Overlapping requests are safe: replies are accepted
+                // in serial order only (`on_floor_reply`), and a relay answers
+                // only its newest pending request (`on_floor_request`), so an
+                // older floor never replaces a newer one. Overlap was already
+                // reachable whenever a re-issue overtook a slow reply. The
+                // spacing (`floor_request_interval`) caps the rate near `fps`
+                // rounds per second per relay however often the application
+                // polls, and re-covers a lost request or reply within a frame.
+                // A dedicated timer keeps quality reports / keepalives from
                 // starving it.
-                let since_floor_request =
-                    now.saturating_duration_since(self.last_floor_request_time);
                 if self.floor_request_needed
-                    && ((self.floor_round_answered()
-                        && since_floor_request >= self.frame_interval())
-                        || since_floor_request > self.sync_config.keepalive_interval)
+                    && now.saturating_duration_since(self.last_floor_request_time)
+                        >= self.floor_request_interval()
                 {
                     self.send_floor_request();
                     self.last_floor_request_time = now;

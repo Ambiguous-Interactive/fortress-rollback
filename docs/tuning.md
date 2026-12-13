@@ -69,19 +69,19 @@ rollback work that a wider window exposes.
 | 2 / mobile | 8 | 1 | 8 | 5,011 | 4.33 | 947 |
 | 2 / mobile | 12 | 1 | 2 | 4,970 | 4.35 | 950 |
 | 2 / mobile | 16 | 1 | 0 | 4,993 | 4.36 | 951 |
-| 4 / severe | 8 | 1 | 2,202 | 3,815 | 6.69 | 309 |
-| 4 / severe | 12 | 1 | 1,436 | 10,077 | 10.38 | 501 |
-| 4 / severe | 16 | 1 | 664 | 18,028 | 14.12 | 690 |
-| 4 / severe | 24 | 1 | 102 | 24,776 | 16.98 | 828 |
-| 4 / severe | 8 | 3 | 1,755 | 2,647 | 6.65 | 423 |
-| 4 / lossless 200 ms RTT | 8 | 1 | 1,948 | 5,318 | 6.90 | 430 |
-| 4 / 10 ms RTT, 15% loss | 8 | 1 | 138 | 4,448 | 4.54 | 891 |
-| 4 / 10 ms RTT, lossless | 8 | 1 | 0 | 3,721 | 3.77 | 980 |
+| 4 / severe | 8 | 1 | 2,190 | 3,872 | 6.79 | 316 |
+| 4 / severe | 12 | 1 | 1,520 | 9,735 | 10.23 | 484 |
+| 4 / severe | 16 | 1 | 636 | 18,414 | 14.14 | 705 |
+| 4 / severe | 24 | 1 | 124 | 26,062 | 17.53 | 829 |
+| 4 / severe | 8 | 3 | 1,754 | 2,805 | 6.79 | 425 |
+| 4 / lossless 200 ms RTT | 8 | 1 | 1,941 | 5,389 | 6.92 | 430 |
+| 4 / 10 ms RTT, 15% loss | 8 | 1 | 149 | 4,497 | 4.52 | 907 |
+| 4 / 10 ms RTT, lossless | 8 | 1 | 0 | 4,861 | 4.07 | 979 |
 
 The dominant mechanism is confirmation headroom: the confirmed prefix trails by roughly the
 slowest one-way path (plus loss and jitter recovery), and no controller can confirm a frame whose
-inputs have not arrived. The isolation rows separate the terms: 15% loss on a 10 ms path cost 138
-stalls, while a **lossless** 200 ms path cost 1,948, nearly the severe row's 2,202. Loss adds
+inputs have not arrived. The isolation rows separate the terms: 15% loss on a 10 ms path cost 149
+stalls, while a **lossless** 200 ms path cost 1,941, nearly the severe row's 2,190. Loss adds
 recovery time on top of the one-way path but cannot explain the severe cliff.
 
 On the mobile row, the default window is marginal but the rollback work is already at its plateau,
@@ -91,14 +91,14 @@ reduction; that row is a capacity boundary, not a default to raise blindly.
 
 `WaitRecommendation` does not substitute for window sizing under uniform high RTT. An application
 that obeys every recommendation (`AppModel::Obey`) still saw zero recommendations on the severe row
-and the same 2,202 advance stalls; on the mobile row two recommendations produced three obeyed
+and the same 2,190 advance stalls; on the mobile row two recommendations produced three obeyed
 frames and reduced stalls only from 8 to 7. The symmetric `RTT/2` frame-age estimate removes most
 of the transport offset from the *frame-advantage* signal, so the advisory stays near zero even
 while confirmation is a one-way trip behind. Continue polling and draining while obeying it, but
 size the prediction window from the measured path.
 
 Raising input delay is a separate lever. At a fixed eight-frame window, delay 3 cut severe stalls
-by 20% and resimulation by 31% while adding 33 ms of local input latency; it does not remove the
+by 20% and resimulation by 28% while adding 33 ms of local input latency; it does not remove the
 window boundary. This ablation retains no session-controller change: transport headroom explains
 the measured effects, and the input-latency and simulation-cost tradeoffs stay with the
 application.

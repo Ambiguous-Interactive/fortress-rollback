@@ -608,18 +608,23 @@ fn partition_lands_during_open_floor_round_and_hot_join_then_recovers() {
         let overlap_sent = probe_wire(&control, 1, to).sent_by_kind(MessageKind::FloorRequest);
         let overlap_received =
             probe_wire(&control, 1, to).received_by_kind(MessageKind::FloorReply);
-        assert_eq!(
-            before_sent, before_received,
-            "peer1->{to} must have no older floor request outstanding"
+        // Floor rounds go out about once per frame without waiting for
+        // replies (#979), so earlier requests may still be in flight. The
+        // staging needs a request opened just before the partition that is
+        // still unanswered when the partition lands.
+        assert!(
+            overlap_sent > before_sent,
+            "a new peer1->{to} floor request must open before the partition \
+             (sent {before_sent} -> {overlap_sent})"
         );
-        assert_eq!(
-            overlap_sent,
-            before_sent + 1,
-            "exactly one new peer1->{to} floor request must open before the partition"
+        assert!(
+            overlap_received < overlap_sent,
+            "the newest peer1->{to} floor request must still await its reply \
+             (sent {overlap_sent}, replies {overlap_received})"
         );
-        assert_eq!(
-            overlap_received, before_received,
-            "the newly opened peer1->{to} floor request must still await its reply"
+        assert!(
+            before_received <= overlap_received,
+            "peer1->{to} replies are counted monotonically"
         );
     }
     for survivor in [1, 2] {
