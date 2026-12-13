@@ -1486,9 +1486,9 @@ impl FrameDecoder {
                     self.max_frame_len
                 ));
             }
-            if let Err(_err) = self.payload.try_reserve_exact(declared) {
-                return self.poison(format!("failed to reserve {declared} frame payload bytes"));
-            }
+            // No payload capacity is reserved yet: a peer that declares a
+            // large frame and then stalls must not hold memory it never sent
+            // (#982). `reserve_payload` grows the buffer as bytes arrive.
             self.expected_payload_len = Some(declared);
         }
 
@@ -1504,8 +1504,13 @@ impl FrameDecoder {
         let Some(source) = input.get(consumed..input_end) else {
             return self.poison("frame payload slice out of bounds");
         };
-        // alloc-bound: the full peer-declared payload length was bounded by
-        // `max_frame_len` and reserved fallibly before any payload byte is copied.
+        if let Err(_err) = self.reserve_payload(take, expected) {
+            return self.poison(format!(
+                "failed to reserve {take} more of {expected} frame payload bytes"
+            ));
+        }
+        // alloc-bound: `reserve_payload` already made room for `take` bytes
+        // that arrived in `input`, so this copy never grows the buffer.
         self.payload.extend_from_slice(source);
         consumed = input_end;
 
@@ -1528,6 +1533,32 @@ impl FrameDecoder {
                 Err(error)
             },
         }
+    }
+
+    /// Makes room for `additional` more payload bytes that have already
+    /// arrived: to double the capacity, or to exactly what is needed when one
+    /// chunk is larger, and never past `expected`.
+    ///
+    /// Within one frame, capacity therefore stays within twice the buffered
+    /// payload and within the declared length, which `push` bounded by
+    /// `max_frame_len`. Doubling
+    /// keeps a frame fed in small pieces to amortized linear copying, and a
+    /// frame that arrives whole is reserved once at its exact size.
+    fn reserve_payload(
+        &mut self,
+        additional: usize,
+        expected: usize,
+    ) -> Result<(), std::collections::TryReserveError> {
+        let needed = self.payload.len().saturating_add(additional);
+        let capacity = self.payload.capacity();
+        if needed <= capacity {
+            return Ok(());
+        }
+        let target = capacity.saturating_mul(2).min(expected).max(needed);
+        // alloc-bound: `target` is at most `max(expected, needed)`; `needed`
+        // counts only delivered bytes and `expected <= max_frame_len`.
+        self.payload
+            .try_reserve_exact(target.saturating_sub(self.payload.len()))
     }
 
     /// Verifies that the stream ended exactly between frames.

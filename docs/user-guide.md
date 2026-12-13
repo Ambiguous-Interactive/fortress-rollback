@@ -2427,8 +2427,9 @@ WebSockets already preserve message boundaries, so the adapter above should use 
 `codec::encode_framed(message)` and feed each received chunk to a per-connection
 `codec::FrameDecoder`; honor the returned consumed-byte count and immediately feed any suffix
 back to the decoder. `FrameDecoder` uses a four-byte little-endian payload length, rejects zero or
-over-limit frames before allocating, and becomes poisoned after a malformed frame. Discard that
-connection before calling `reset`; an arbitrary byte offset is not a trustworthy frame boundary.
+over-limit frames before allocating, reserves payload memory only as bytes arrive, and becomes
+poisoned after a malformed frame. Discard that connection before calling `reset`; an arbitrary
+byte offset is not a trustworthy frame boundary.
 
 Set `TCP_NODELAY` on every rollback TCP connection. At 60 Hz, waiting roughly 40 ms for Nagle and
 delayed-ACK interaction costs about 2.4 frames before network jitter is considered. TCP also has

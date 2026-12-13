@@ -39,7 +39,9 @@ spoofing or on-path attackers are in scope.
   have explicit caps. The transient protocol send queue relies on bounded
   ingress and poll behavior rather than an independent queue limit.
 - Raw byte-stream adapters can use `codec::FrameDecoder`, which rejects zero or
-  over-64-MiB length declarations before payload allocation, buffers at most one
+  over-64-MiB length declarations before payload allocation, grows its buffer
+  only as a frame's payload bytes arrive (keeping the largest earlier frame's
+  capacity), buffers at most one
   incomplete frame, and remains poisoned after malformed input until the
   connection is replaced.
 - Protocol endpoints count messages at or above a conservative 1,200-byte

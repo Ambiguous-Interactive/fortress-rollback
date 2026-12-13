@@ -128,6 +128,92 @@ fn frame_decoder_empty_input_is_inert() {
     assert_eq!(decoder.finish(), Ok(()));
 }
 
+/// #982: a length prefix alone must not reserve the declared payload. A peer
+/// that sends four bytes and stalls used to hold a 64 MiB reservation.
+#[test]
+fn frame_decoder_prefix_alone_reserves_no_payload() {
+    let mut decoder = FrameDecoder::new();
+    assert_eq!(
+        decoder.push(&0x0400_0000_u32.to_le_bytes()).unwrap(),
+        (None, 4)
+    );
+    assert!(
+        decoder.payload.capacity() <= 4_096,
+        "a 64 MiB declaration reserved {} bytes before any payload arrived",
+        decoder.payload.capacity()
+    );
+}
+
+/// #982: payload capacity grows with delivered bytes, at most twice what is
+/// buffered and never past the declared length, and a 1 MiB frame fed in
+/// 1 KiB pieces still decodes exactly.
+#[test]
+fn frame_decoder_grows_payload_with_delivered_bytes() {
+    let message = Message {
+        header: MessageHeader::new(7),
+        body: MessageBody::Input(Input {
+            peer_connect_status: vec![ConnectionStatus::default(); 2],
+            start_frame: Frame::new(3),
+            ack_frame: Frame::new(2),
+            bytes: vec![0x5A; 1_048_576],
+        }),
+    };
+    let framed = encode_framed(&message).unwrap();
+    let declared = framed.len() - 4;
+    let mut decoder = FrameDecoder::new();
+    let mut decoded = None;
+    let mut growths = 0;
+    let mut last_capacity = 0;
+    for chunk in framed.chunks(1_024) {
+        let (output, consumed) = decoder.push(chunk).unwrap();
+        assert_eq!(consumed, chunk.len());
+        if decoder.payload.capacity() != last_capacity {
+            growths += 1;
+            last_capacity = decoder.payload.capacity();
+        }
+        if output.is_some() {
+            decoded = output;
+            continue;
+        }
+        let buffered = decoder.payload.len();
+        let capacity = decoder.payload.capacity();
+        assert!(
+            capacity <= declared,
+            "capacity {capacity} past declared {declared}"
+        );
+        assert!(
+            capacity <= 2 * buffered.max(1),
+            "capacity {capacity} more than twice the {buffered} buffered bytes"
+        );
+    }
+    // Doubling from the first 1 KiB chunk reaches 1 MiB in about 11 steps;
+    // growing to exactly what each chunk needs would take about 1,000 and
+    // copy quadratically.
+    assert!(growths <= 16, "payload grew {growths} times");
+    assert_eq!(decoded, Some(message));
+    assert_eq!(decoder.finish(), Ok(()));
+}
+
+/// A frame that arrives whole is reserved once at its exact size.
+#[test]
+fn frame_decoder_reserves_a_whole_frame_exactly() {
+    let message = Message {
+        header: MessageHeader::new(9),
+        body: MessageBody::Input(Input {
+            peer_connect_status: vec![ConnectionStatus::default(); 2],
+            start_frame: Frame::new(3),
+            ack_frame: Frame::new(2),
+            bytes: vec![0xA5; 10_000],
+        }),
+    };
+    let framed = encode_framed(&message).unwrap();
+    let mut decoder = FrameDecoder::new();
+    let (output, consumed) = decoder.push(&framed).unwrap();
+    assert_eq!((output, consumed), (Some(message), framed.len()));
+    // The buffer keeps its capacity for the next frame after it is cleared.
+    assert_eq!(decoder.payload.capacity(), framed.len() - 4);
+}
+
 #[test]
 fn frame_decoder_limit_validation_is_fail_closed() {
     assert!(FrameDecoder::try_with_max_frame_len(0).is_err());

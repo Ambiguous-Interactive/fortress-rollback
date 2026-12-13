@@ -1108,6 +1108,14 @@ fn warmed_hot_paths_obey_allocation_contracts() {
     assert_eq!(encoded_len.expect("encode into fixed buffer"), 4);
     assert_zero_allocations("codec::encode_into", encode_stats);
 
+    // #982: a length prefix alone reserves nothing. A peer that declares a
+    // 64 MiB frame and stalls must not hold memory it never sent.
+    let mut frame_decoder = codec::FrameDecoder::new();
+    let prefix = 0x0400_0000_u32.to_le_bytes();
+    let (pushed, prefix_stats) = measure(|| frame_decoder.push(black_box(&prefix)));
+    assert_eq!(pushed.expect("prefix-only push"), (None, 4));
+    assert_zero_allocations("codec::FrameDecoder prefix-only push", prefix_stats);
+
     // Handle iterators publicly document zero allocation. The collecting
     // convenience API is allowed one bounded spill above HandleVec's inline
     // capacity of eight.
