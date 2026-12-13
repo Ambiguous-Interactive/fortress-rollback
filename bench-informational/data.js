@@ -1,374 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797119810944,
+  "lastUpdate": 1797122898787,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Informational Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "6217864e1fb99cc045f0b1f7496430f7215b171a",
-          "message": "refactor(sync-layer): extract seek and snapshot transfer (#593) (#849)\n\n## Description\n\nEighteenth bounded slice of #593 / #830 — another real production-block\nextraction.\n\nThe contiguous seek/snapshot block in `src/sync_layer/mod.rs`\n(`seek_to_frame` through `inject_snapshot_state`, 207 lines) now lives\nin\n`src/sync_layer/snapshot.rs`. The moved text is identical to the\noriginal apart\nfrom a trailing blank line; no visibility changes were needed.\n\n`src/sync_layer/mod.rs` drops from 1,432 to 1,231 lines.\n\nNo public API or behavior change. `sync_layer` is not a mapped\nverification\npath, so `model-impact.py affected` reports no mapped impact. Remaining\n#593\nslices are tracked in #830.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`python3 scripts/verification/model-impact.py affected --base\norigin/main`)\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production logic\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (existing sync_layer suite is the characterization oracle)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (module docs added)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(none)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Characterization evidence:**\n\n- Source block: 207 lines; moved block identical except the trailing\nblank line.\n- Targeted `sync_layer::` filter with hot-join → 132/132 pass.\n- `cargo tf` → 3,040 passed / 515 skipped, identical to baseline.\n- Full hot-join suite → 3,855 passed / 78 skipped, identical to\nbaseline.\n- Public API census → 2,940 symbols, unchanged.\n- `model-impact.py affected` → no mapped impact.\n\n**Validation on the final head:**\n\n- `cargo fmt --all -- --check` → clean.\n- `cargo test --doc --features hot-join,tokio,json` → 169 passed, 56\nignored.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items` → pass.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` → all checks\npassed.\n\n## Goal\n\nReduce `src/sync_layer/mod.rs` by extracting the seek/snapshot\nresponsibility\ninto a child module without changing behavior or API, as the next\nbounded\nproduction-library slice of #593.\n\n## Evidence\n\n- File-size and text-equivalence evidence above.\n- Unchanged public API and no mapped verification impact.\n- Full suite, doctests, rustdoc, and preflight green.\n\n## Risks\n\n- Visibility/import mistakes are the main risk; the targeted suite, full\nsuite,\n  public API census, and preflight are the controls.\n- No production behavior or wire change.\n\n## Rollback\n\nRevert the single move commit. No state, wire, or public API migration\nis\ninvolved.\n\n## Related Issues\n\nRelates to #593. Follow-up modularization slices: #830.\n\n---\n\nSession: `ses_db85f0b8affeRG6sX4dDUMhVMj`",
-          "timestamp": "2026-12-06T04:08:54Z",
-          "tree_id": "012fe60a8ea5423ccd2ea281986e87bfde45652e",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/6217864e1fb99cc045f0b1f7496430f7215b171a"
-        },
-        "date": 1796530881502,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Frame/new",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame/is_null",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame/is_valid",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/1",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/10",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/100",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/1000",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/4",
-            "value": 24,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/8",
-            "value": 24,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/16",
-            "value": 23,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/64",
-            "value": 32,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/256",
-            "value": 85,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/4",
-            "value": 22,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/8",
-            "value": 22,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/16",
-            "value": 25,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/64",
-            "value": 40,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/256",
-            "value": 112,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/4",
-            "value": 21,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/8",
-            "value": 21,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/16",
-            "value": 21,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/64",
-            "value": 21,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/256",
-            "value": 24,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_4b/8",
-            "value": 55,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_4b/8",
-            "value": 74,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_4b/8",
-            "value": 98,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_4b/16",
-            "value": 87,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_4b/16",
-            "value": 131,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_4b/16",
-            "value": 196,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_4b/32",
-            "value": 155,
-            "range": "± 10",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_4b/32",
-            "value": 232,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_4b/32",
-            "value": 348,
-            "range": "± 14",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_8b/8",
-            "value": 83,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_8b/8",
-            "value": 104,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_8b/8",
-            "value": 126,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_8b/16",
-            "value": 145,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_8b/16",
-            "value": 191,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_8b/16",
-            "value": 253,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_8b/32",
-            "value": 267,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_8b/32",
-            "value": 361,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_8b/32",
-            "value": 499,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/idle",
-            "value": 249,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/active",
-            "value": 333,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/fighting",
-            "value": 476,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/analog",
-            "value": 615,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_no_rollback/2",
-            "value": 83,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_no_rollback/4",
-            "value": 109,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_with_rollback/2",
-            "value": 349,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_with_rollback/4",
-            "value": 565,
-            "range": "± 8",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_with_rollback/7",
-            "value": 796,
-            "range": "± 16",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "P2PSession/metrics",
-            "value": 32,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message/encoded_len",
-            "value": 1,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=2",
-            "value": 15,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=4",
-            "value": 52,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=8",
-            "value": 205,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=16",
-            "value": 817,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P advance_frame/warmed_mesh/N=8",
-            "value": 37064,
-            "range": "± 240",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P advance_frame/warmed_mesh/N=16",
-            "value": 182986,
-            "range": "± 1116",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -18635,6 +18269,384 @@ window.BENCHMARK_DATA = {
             "name": "H-16P advance_frame/warmed_mesh/N=16",
             "value": 130862,
             "range": "± 1417",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "49699333+dependabot[bot]@users.noreply.github.com",
+            "name": "dependabot[bot]",
+            "username": "dependabot[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "4b5524bac3fba3ade5992536e493962e29dc6ef5",
+          "message": "chore(ci): bump the github-actions-all group across 1 directory with 4 updates (#952)\n\nBumps the github-actions-all group with 4 updates in the / directory:\n[actions/setup-python](https://github.com/actions/setup-python),\n[dtolnay/rust-toolchain](https://github.com/dtolnay/rust-toolchain),\n[obi1kenobi/cargo-semver-checks-action](https://github.com/obi1kenobi/cargo-semver-checks-action)\nand [taiki-e/install-action](https://github.com/taiki-e/install-action).\n\nUpdates `actions/setup-python` from 7.0.0 to 7.1.0\n<details>\n<summary>Release notes</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/actions/setup-python/releases\">actions/setup-python's\nreleases</a>.</em></p>\n<blockquote>\n<h2>v7.1.0</h2>\n<h2>What's Changed</h2>\n<h3>Enhancements</h3>\n<ul>\n<li>Add <code>mirror</code> and <code>mirror-token</code> inputs for\ncustom Python distribution sources by <a\nhref=\"https://github.com/luhenry\"><code>@​luhenry</code></a> in <a\nhref=\"https://redirect.github.com/actions/setup-python/pull/1302\">actions/setup-python#1302</a></li>\n<li>Improve error message clarity by <a\nhref=\"https://github.com/v-lmvysakh\"><code>@​v-lmvysakh</code></a> in <a\nhref=\"https://redirect.github.com/actions/setup-python/pull/1351\">actions/setup-python#1351</a></li>\n</ul>\n<h3>Dependency Upgrade</h3>\n<ul>\n<li>Upgrade browserslist from 4.28.2 to 4.28.9 by <a\nhref=\"https://github.com/dependabot\"><code>@​dependabot</code></a> in <a\nhref=\"https://redirect.github.com/actions/setup-python/pull/1353\">actions/setup-python#1353</a></li>\n<li>Upgrade <code>@​typescript-eslint/parser</code> from 8.62.0 to\n8.70.0 by <a\nhref=\"https://github.com/dependabot\"><code>@​dependabot</code></a> in <a\nhref=\"https://redirect.github.com/actions/setup-python/pull/1343\">actions/setup-python#1343</a></li>\n<li>Upgrade eslint-plugin-jest from 29.15.2 to 29.16.6 by <a\nhref=\"https://github.com/dependabot\"><code>@​dependabot</code></a> in <a\nhref=\"https://redirect.github.com/actions/setup-python/pull/1342\">actions/setup-python#1342</a></li>\n<li>Upgrade <code>@​vercel/ncc</code> from 0.44.0 to 0.45.0 by <a\nhref=\"https://github.com/dependabot\"><code>@​dependabot</code></a> in <a\nhref=\"https://redirect.github.com/actions/setup-python/pull/1357\">actions/setup-python#1357</a></li>\n<li>Upgrade <code>@​types/semver</code> from 7.7.1 to 7.8.0 by <a\nhref=\"https://github.com/dependabot\"><code>@​dependabot</code></a> in <a\nhref=\"https://redirect.github.com/actions/setup-python/pull/1359\">actions/setup-python#1359</a></li>\n<li>Upgrade undici from 6.28.0 to 6.29.0 by <a\nhref=\"https://github.com/dependabot\"><code>@​dependabot</code></a> in <a\nhref=\"https://redirect.github.com/actions/setup-python/pull/1364\">actions/setup-python#1364</a></li>\n<li>Upgrade ts-jest from 29.4.11 to 29.4.14 by <a\nhref=\"https://github.com/dependabot\"><code>@​dependabot</code></a> in <a\nhref=\"https://redirect.github.com/actions/setup-python/pull/1361\">actions/setup-python#1361</a></li>\n<li>Upgrade brace-expansion from 5.0.9 to 5.0.12 by <a\nhref=\"https://github.com/dependabot\"><code>@​dependabot</code></a> in <a\nhref=\"https://redirect.github.com/actions/setup-python/pull/1365\">actions/setup-python#1365</a></li>\n<li>Upgrade prettier from 3.8.4 to 3.9.9 and package.json from 7.0.0 to\n7.1.0 by <a\nhref=\"https://github.com/dependabot\"><code>@​dependabot</code></a> in <a\nhref=\"https://redirect.github.com/actions/setup-python/pull/1363\">actions/setup-python#1363</a></li>\n<li>Upgrade <code>@​typescript-eslint/eslint-plugin</code> from 8.62.0\nto 8.71.1 by <a\nhref=\"https://github.com/dependabot\"><code>@​dependabot</code></a> in <a\nhref=\"https://redirect.github.com/actions/setup-python/pull/1369\">actions/setup-python#1369</a></li>\n<li>Upgrade actions/checkout from 7.0.0 to 7.0.1 by <a\nhref=\"https://github.com/dependabot\"><code>@​dependabot</code></a> in <a\nhref=\"https://redirect.github.com/actions/setup-python/pull/1345\">actions/setup-python#1345</a></li>\n<li>Upgrade cache to 6.3.0 by <a\nhref=\"https://github.com/v-HarithaVattikuti\"><code>@​v-HarithaVattikuti</code></a>\nin <a\nhref=\"https://redirect.github.com/actions/setup-python/pull/1370\">actions/setup-python#1370</a></li>\n<li>Resolve Basic Validation audit failures by <a\nhref=\"https://github.com/v-HarithaVattikuti\"><code>@​v-HarithaVattikuti</code></a>\nin <a\nhref=\"https://redirect.github.com/actions/setup-python/pull/1347\">actions/setup-python#1347</a></li>\n<li>Resolve npm audit failures by <a\nhref=\"https://github.com/v-HarithaVattikuti\"><code>@​v-HarithaVattikuti</code></a>\nin <a\nhref=\"https://redirect.github.com/actions/setup-python/pull/1350\">actions/setup-python#1350</a></li>\n</ul>\n<h2>New Contributors</h2>\n<ul>\n<li><a href=\"https://github.com/luhenry\"><code>@​luhenry</code></a> made\ntheir first contribution in <a\nhref=\"https://redirect.github.com/actions/setup-python/pull/1302\">actions/setup-python#1302</a></li>\n</ul>\n<p><strong>Full Changelog</strong>: <a\nhref=\"https://github.com/actions/setup-python/compare/v7.0.0...v7.1.0\">https://github.com/actions/setup-python/compare/v7.0.0...v7.1.0</a></p>\n</blockquote>\n</details>\n<details>\n<summary>Commits</summary>\n<ul>\n<li>See full diff in <a\nhref=\"https://github.com/actions/setup-python/compare/v7...v7.1.0\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\nUpdates `dtolnay/rust-toolchain` from\n683b588c487a69d01f6c6ddf40f036ff682cc2c8 to\nd915a31d3cb64096b97269d1c7dd6373c82e7d31\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/dtolnay/rust-toolchain/commit/d915a31d3cb64096b97269d1c7dd6373c82e7d31\"><code>d915a31</code></a>\nAdd 1.100.1 patch release</li>\n<li><a\nhref=\"https://github.com/dtolnay/rust-toolchain/commit/df2a88e9fe4098bad09cb42c3dec7187f15861fc\"><code>df2a88e</code></a>\nMerge pull request <a\nhref=\"https://redirect.github.com/dtolnay/rust-toolchain/issues/190\">#190</a>\nfrom dtolnay/nonhost</li>\n<li><a\nhref=\"https://github.com/dtolnay/rust-toolchain/commit/245fd7ab067fa10d00f4c3c5fb238e6ec0874e77\"><code>245fd7a</code></a>\nDelete test of non-host toolchain on Windows</li>\n<li>See full diff in <a\nhref=\"https://github.com/dtolnay/rust-toolchain/compare/683b588c487a69d01f6c6ddf40f036ff682cc2c8...d915a31d3cb64096b97269d1c7dd6373c82e7d31\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\nUpdates `obi1kenobi/cargo-semver-checks-action` from 2.9 to 2.10\n<details>\n<summary>Release notes</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/obi1kenobi/cargo-semver-checks-action/releases\">obi1kenobi/cargo-semver-checks-action's\nreleases</a>.</em></p>\n<blockquote>\n<h2>v2.10</h2>\n<h2>What's Changed</h2>\n<ul>\n<li>Fix flaky cache-based test. Remove nightly from test matrix. by <a\nhref=\"https://github.com/obi1kenobi\"><code>@​obi1kenobi</code></a> in <a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/pull/130\">obi1kenobi/cargo-semver-checks-action#130</a></li>\n<li>Create a GitHub release entry as part of publishing new versions. by\n<a href=\"https://github.com/obi1kenobi\"><code>@​obi1kenobi</code></a> in\n<a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/pull/129\">obi1kenobi/cargo-semver-checks-action#129</a></li>\n<li>Bump actions/cache from 5 to 6 by <a\nhref=\"https://github.com/dependabot\"><code>@​dependabot</code></a>[bot]\nin <a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/pull/127\">obi1kenobi/cargo-semver-checks-action#127</a></li>\n<li>Bump actions/checkout from 6 to 7 by <a\nhref=\"https://github.com/dependabot\"><code>@​dependabot</code></a>[bot]\nin <a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/pull/126\">obi1kenobi/cargo-semver-checks-action#126</a></li>\n<li>Bump actions/setup-node from 6 to 7 by <a\nhref=\"https://github.com/dependabot\"><code>@​dependabot</code></a>[bot]\nin <a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/pull/133\">obi1kenobi/cargo-semver-checks-action#133</a></li>\n<li>Indicate that <code>features</code> is comma-separated by <a\nhref=\"https://github.com/djmitche\"><code>@​djmitche</code></a> in <a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/pull/135\">obi1kenobi/cargo-semver-checks-action#135</a></li>\n<li>Remove settings.yml to reduce security blast radius. by <a\nhref=\"https://github.com/obi1kenobi\"><code>@​obi1kenobi</code></a> in <a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/pull/134\">obi1kenobi/cargo-semver-checks-action#134</a></li>\n<li>Add semver-checks' version input by <a\nhref=\"https://github.com/titouanj\"><code>@​titouanj</code></a> in <a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/pull/137\">obi1kenobi/cargo-semver-checks-action#137</a></li>\n<li>Use native <code>cargo-semver-checks</code> binaries on ARM64\nrunners. by <a\nhref=\"https://github.com/obi1kenobi\"><code>@​obi1kenobi</code></a> in <a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/pull/138\">obi1kenobi/cargo-semver-checks-action#138</a></li>\n<li>Bump version to 2.10.0. by <a\nhref=\"https://github.com/obi1kenobi\"><code>@​obi1kenobi</code></a> in <a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/pull/139\">obi1kenobi/cargo-semver-checks-action#139</a></li>\n</ul>\n<h2>New Contributors</h2>\n<ul>\n<li><a href=\"https://github.com/djmitche\"><code>@​djmitche</code></a>\nmade their first contribution in <a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/pull/135\">obi1kenobi/cargo-semver-checks-action#135</a></li>\n<li><a href=\"https://github.com/titouanj\"><code>@​titouanj</code></a>\nmade their first contribution in <a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/pull/137\">obi1kenobi/cargo-semver-checks-action#137</a></li>\n</ul>\n<p><strong>Full Changelog</strong>: <a\nhref=\"https://github.com/obi1kenobi/cargo-semver-checks-action/compare/v2.9...v2.10\">https://github.com/obi1kenobi/cargo-semver-checks-action/compare/v2.9...v2.10</a></p>\n</blockquote>\n</details>\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/obi1kenobi/cargo-semver-checks-action/commit/ca1782ea2c032f531b2c3fc696c447fa4962536d\"><code>ca1782e</code></a>\nBump version to 2.10.0. (<a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/issues/139\">#139</a>)</li>\n<li><a\nhref=\"https://github.com/obi1kenobi/cargo-semver-checks-action/commit/31fed9bf8b0ea1538d92bd4ba8c9b0679e3929d2\"><code>31fed9b</code></a>\nUse native <code>cargo-semver-checks</code> binaries on ARM64 runners.\n(<a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/issues/138\">#138</a>)</li>\n<li><a\nhref=\"https://github.com/obi1kenobi/cargo-semver-checks-action/commit/1d489daf1b1fb58adf120d6fc1a2e3111a75bb79\"><code>1d489da</code></a>\nAdd semver-checks' version input (<a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/issues/137\">#137</a>)</li>\n<li><a\nhref=\"https://github.com/obi1kenobi/cargo-semver-checks-action/commit/996e23c102e6c7d5b64fe6cd50ad605e50eae408\"><code>996e23c</code></a>\nRemove settings.yml to reduce security blast radius. (<a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/issues/134\">#134</a>)</li>\n<li><a\nhref=\"https://github.com/obi1kenobi/cargo-semver-checks-action/commit/d0d2ead47af8cdbff29c1391d1037e8535d994a4\"><code>d0d2ead</code></a>\nIndicate that <code>features</code> is comma-separated (<a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/issues/135\">#135</a>)</li>\n<li><a\nhref=\"https://github.com/obi1kenobi/cargo-semver-checks-action/commit/eac29787462b0f1957d618a21f458305db73b36c\"><code>eac2978</code></a>\nBump actions/setup-node from 6 to 7 (<a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/issues/133\">#133</a>)</li>\n<li><a\nhref=\"https://github.com/obi1kenobi/cargo-semver-checks-action/commit/73a21aa32de62e23edb8ef5c9767884d6fd511a6\"><code>73a21aa</code></a>\nBump actions/checkout from 6 to 7 (<a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/issues/126\">#126</a>)</li>\n<li><a\nhref=\"https://github.com/obi1kenobi/cargo-semver-checks-action/commit/d86ef43dc5c0a4bdb803f0e3091a974c38e68274\"><code>d86ef43</code></a>\nBump actions/cache from 5 to 6 (<a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/issues/127\">#127</a>)</li>\n<li><a\nhref=\"https://github.com/obi1kenobi/cargo-semver-checks-action/commit/8630fa9be643ea4edba97e6d5d3c1b797a2379b8\"><code>8630fa9</code></a>\nCreate a GitHub release entry as part of publishing new versions. (<a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/issues/129\">#129</a>)</li>\n<li><a\nhref=\"https://github.com/obi1kenobi/cargo-semver-checks-action/commit/032b89f1e3e8e713a41fbb99a3090a04ea91d1d9\"><code>032b89f</code></a>\nFix flaky cache-based test. Remove nightly from test matrix. (<a\nhref=\"https://redirect.github.com/obi1kenobi/cargo-semver-checks-action/issues/130\">#130</a>)</li>\n<li>See full diff in <a\nhref=\"https://github.com/obi1kenobi/cargo-semver-checks-action/compare/6b69fcf40e9b5fb17adeb57e4b6ecd020649a239...ca1782ea2c032f531b2c3fc696c447fa4962536d\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\nUpdates `taiki-e/install-action` from 2.90.11 to 2.90.18\n<details>\n<summary>Release notes</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/taiki-e/install-action/releases\">taiki-e/install-action's\nreleases</a>.</em></p>\n<blockquote>\n<h2>2.90.18</h2>\n<ul>\n<li>\n<p>Update <code>kingfisher@latest</code> to 2.22.0.</p>\n</li>\n<li>\n<p>Update <code>dprint@latest</code> to 0.66.3.</p>\n</li>\n</ul>\n<h2>2.90.17</h2>\n<ul>\n<li>\n<p>Update <code>prek@latest</code> to 0.6.1.</p>\n</li>\n<li>\n<p>Update <code>mise@latest</code> to 2026.12.5.</p>\n</li>\n<li>\n<p>Update <code>martin@latest</code> to 2.1.0.</p>\n</li>\n<li>\n<p>Update <code>kingfisher@latest</code> to 2.21.0.</p>\n</li>\n<li>\n<p>Update <code>kache@latest</code> to 2.5.1.</p>\n</li>\n<li>\n<p>Update <code>dprint@latest</code> to 0.66.2.</p>\n</li>\n<li>\n<p>Update <code>cargo-vet@latest</code> to 0.10.4.</p>\n</li>\n<li>\n<p>Update <code>cargo-tarpaulin@latest</code> to 0.38.1.</p>\n</li>\n<li>\n<p>Update <code>cargo-llvm-cov@latest</code> to 0.9.4.</p>\n</li>\n</ul>\n<h2>2.90.16</h2>\n<ul>\n<li>Update <code>cargo-crap@latest</code> to 0.11.0.</li>\n</ul>\n<h2>2.90.15</h2>\n<ul>\n<li>\n<p>Update <code>uv@latest</code> to 0.13.13.</p>\n</li>\n<li>\n<p>Update <code>sccache@latest</code> to 0.21.0.</p>\n</li>\n<li>\n<p>Update <code>mise@latest</code> to 2026.12.3.</p>\n</li>\n<li>\n<p>Update <code>iai-callgrind-runner@latest</code> to 0.16.2.</p>\n</li>\n<li>\n<p>Update <code>wasmtime@latest</code> to 51.0.1.</p>\n</li>\n</ul>\n<h2>2.90.14</h2>\n<ul>\n<li>\n<p>Update <code>tombi@latest</code> to 1.11.4.</p>\n</li>\n<li>\n<p>Update <code>shellcheck@latest</code> to 0.12.0.</p>\n</li>\n<li>\n<p>Update <code>release-plz@latest</code> to 0.5.0.</p>\n</li>\n<li>\n<p>Update <code>mise@latest</code> to 2026.12.2.</p>\n</li>\n<li>\n<p>Update <code>kache@latest</code> to 2.5.0.</p>\n</li>\n<li>\n<p>Update <code>cargo-minimal-versions@latest</code> to 0.1.40.</p>\n</li>\n</ul>\n<!-- raw HTML omitted -->\n</blockquote>\n<p>... (truncated)</p>\n</details>\n<details>\n<summary>Changelog</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/taiki-e/install-action/blob/main/CHANGELOG.md\">taiki-e/install-action's\nchangelog</a>.</em></p>\n<blockquote>\n<h1>Changelog</h1>\n<p>All notable changes to this project will be documented in this\nfile.</p>\n<p>This project adheres to <a href=\"https://semver.org\">Semantic\nVersioning</a>.</p>\n<!-- raw HTML omitted -->\n<h2>[Unreleased]</h2>\n<h2>[2.91.1] - 2026-12-12</h2>\n<ul>\n<li>\n<p>Update <code>uv@latest</code> to 0.13.14.</p>\n</li>\n<li>\n<p>Update <code>mdbook-d2@latest</code> to 0.3.11.</p>\n</li>\n</ul>\n<h2>[2.91.0] - 2026-12-11</h2>\n<ul>\n<li>\n<p>Fix an issue where the <code>oxfmt</code> version was referenced with\nthe <code>oxlint</code> version instead of the <code>oxfmt</code>\nversion. (<a\nhref=\"https://redirect.github.com/taiki-e/install-action/pull/2081\">#2081</a>,\nthanks <a\nhref=\"https://github.com/rami3l\"><code>@​rami3l</code></a>)</p>\n</li>\n<li>\n<p>Update <code>oxfmt@latest</code> to 0.82.0.</p>\n</li>\n<li>\n<p>Update <code>tombi@latest</code> to 1.12.0.</p>\n</li>\n<li>\n<p>Update <code>rclone@latest</code> to 1.76.1.</p>\n</li>\n<li>\n<p>Update <code>protoc@latest</code> to 3.37.0.</p>\n</li>\n<li>\n<p>Update <code>d2@latest</code> to 0.11.0.</p>\n</li>\n<li>\n<p>Update <code>cargo-hack@latest</code> to 0.6.48.</p>\n</li>\n</ul>\n<h2>[2.90.19] - 2026-12-10</h2>\n<ul>\n<li>\n<p>Work around <a\nhref=\"https://redirect.github.com/actions/runner-images/issues/15504\">GitHub\nActions runner issue that <code>unzip</code> command sometimes\nunavailable</a> by using <code>7z</code>. (<a\nhref=\"https://redirect.github.com/taiki-e/install-action/pull/2080\">#2080</a>)</p>\n</li>\n<li>\n<p>Update <code>mise@latest</code> to 2026.12.6.</p>\n</li>\n</ul>\n<h2>[2.90.18] - 2026-12-09</h2>\n<ul>\n<li>\n<p>Update <code>kingfisher@latest</code> to 2.22.0.</p>\n</li>\n<li>\n<p>Update <code>dprint@latest</code> to 0.66.3.</p>\n</li>\n</ul>\n<h2>[2.90.17] - 2026-12-08</h2>\n<ul>\n<li>Update <code>prek@latest</code> to 0.6.1.</li>\n</ul>\n<!-- raw HTML omitted -->\n</blockquote>\n<p>... (truncated)</p>\n</details>\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/taiki-e/install-action/commit/ddbdb3c12fbe943b2930a6348dda5ca57d70454f\"><code>ddbdb3c</code></a>\nRelease 2.90.18</li>\n<li><a\nhref=\"https://github.com/taiki-e/install-action/commit/e76abbddd7a807fe1236a4548abc1d6073accb98\"><code>e76abbd</code></a>\nUpdate tombi manifest</li>\n<li><a\nhref=\"https://github.com/taiki-e/install-action/commit/fb34edb2c0f9e536054a929db6c27416be2c65d1\"><code>fb34edb</code></a>\nUpdate protoc manifest</li>\n<li><a\nhref=\"https://github.com/taiki-e/install-action/commit/85e28cc2fae0eacf8afc5369b280f1e8c37ab9ce\"><code>85e28cc</code></a>\nUpdate mise manifest</li>\n<li><a\nhref=\"https://github.com/taiki-e/install-action/commit/f38daf70dff3d7c15e41dad80265055abc637145\"><code>f38daf7</code></a>\nUpdate <code>kingfisher@latest</code> to 2.22.0</li>\n<li><a\nhref=\"https://github.com/taiki-e/install-action/commit/2b83c4fff5700b7ac217ce93f2a89bd9581cfac0\"><code>2b83c4f</code></a>\nUpdate <code>dprint@latest</code> to 0.66.3</li>\n<li><a\nhref=\"https://github.com/taiki-e/install-action/commit/3f623b1272fed247d4dd5a07c2f9c32ecfc51014\"><code>3f623b1</code></a>\nUpdate d2 manifest</li>\n<li><a\nhref=\"https://github.com/taiki-e/install-action/commit/b854c61811ac7264c57d0da2e12ae62dd81cefcf\"><code>b854c61</code></a>\nUpdate cargo-hack manifest</li>\n<li><a\nhref=\"https://github.com/taiki-e/install-action/commit/9f78f439ff4ba5688fff80825994fe9316579347\"><code>9f78f43</code></a>\nRelease 2.90.17</li>\n<li><a\nhref=\"https://github.com/taiki-e/install-action/commit/f87d0bf164f2f3ed1ed979c1bf0306ed541e1891\"><code>f87d0bf</code></a>\nUpdate <code>prek@latest</code> to 0.6.1</li>\n<li>Additional commits viewable in <a\nhref=\"https://github.com/taiki-e/install-action/compare/073e1fd0bc889c9aee68dbaaa927cde1b5653a83...ddbdb3c12fbe943b2930a6348dda5ca57d70454f\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\nSigned-off-by: dependabot[bot] <support@github.com>\nCo-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-13T00:35:23Z",
+          "tree_id": "70e9ebd1fb64a03195a8be65a715a3aa54f908f1",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/4b5524bac3fba3ade5992536e493962e29dc6ef5"
+        },
+        "date": 1797122898671,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Frame/new",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame/is_null",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame/is_valid",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/1",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/10",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/100",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/1000",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/4",
+            "value": 24,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/8",
+            "value": 24,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/16",
+            "value": 23,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/64",
+            "value": 33,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/256",
+            "value": 86,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/4",
+            "value": 22,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/8",
+            "value": 22,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/16",
+            "value": 28,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/64",
+            "value": 55,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/256",
+            "value": 163,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/4",
+            "value": 21,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/8",
+            "value": 27,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/16",
+            "value": 21,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/64",
+            "value": 22,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/256",
+            "value": 24,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_4b/8",
+            "value": 55,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_4b/8",
+            "value": 74,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_4b/8",
+            "value": 99,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_4b/16",
+            "value": 87,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_4b/16",
+            "value": 133,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_4b/16",
+            "value": 195,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_4b/32",
+            "value": 166,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_4b/32",
+            "value": 242,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_4b/32",
+            "value": 383,
+            "range": "± 9",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_8b/8",
+            "value": 85,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_8b/8",
+            "value": 101,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_8b/8",
+            "value": 129,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_8b/16",
+            "value": 146,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_8b/16",
+            "value": 203,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_8b/16",
+            "value": 272,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_8b/32",
+            "value": 266,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_8b/32",
+            "value": 350,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_8b/32",
+            "value": 504,
+            "range": "± 10",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/idle",
+            "value": 244,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/active",
+            "value": 321,
+            "range": "± 10",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/fighting",
+            "value": 481,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/analog",
+            "value": 601,
+            "range": "± 12",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_no_rollback/2",
+            "value": 88,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_no_rollback/4",
+            "value": 118,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_with_rollback/2",
+            "value": 381,
+            "range": "± 9",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_with_rollback/4",
+            "value": 592,
+            "range": "± 11",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_with_rollback/7",
+            "value": 850,
+            "range": "± 14",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "P2PSession/metrics",
+            "value": 32,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message/encoded_len",
+            "value": 1,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "P2PSession/receive_input_with_stale_frames/0",
+            "value": 687,
+            "range": "± 21",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "P2PSession/receive_input_with_stale_frames/5",
+            "value": 658,
+            "range": "± 11",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=2",
+            "value": 13,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=4",
+            "value": 31,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=8",
+            "value": 90,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=16",
+            "value": 294,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P advance_frame/warmed_mesh/N=8",
+            "value": 31130,
+            "range": "± 102",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P advance_frame/warmed_mesh/N=16",
+            "value": 144788,
+            "range": "± 506",
             "unit": "ns/iter"
           }
         ]
