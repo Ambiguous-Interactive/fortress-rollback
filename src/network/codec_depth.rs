@@ -292,7 +292,7 @@ macro_rules! forward_composite_deserialize {
     )*};
 }
 
-impl<'de, 'b, D> Deserializer<'de> for DepthDeserializer<'b, D>
+impl<'de, D> Deserializer<'de> for DepthDeserializer<'_, D>
 where
     D: Deserializer<'de>,
 {
@@ -482,7 +482,7 @@ where
 /// asked for through `deserialize_string`.
 struct OwnedString<V>(V);
 
-impl<'de, 'b, V> Visitor<'de> for OwnedString<V>
+impl<'de, V> Visitor<'de> for OwnedString<V>
 where
     V: Visitor<'de>,
 {
@@ -516,7 +516,7 @@ where
 /// visitor asked for through `deserialize_byte_buf`.
 struct OwnedBytes<V>(V);
 
-impl<'de, 'b, V> Visitor<'de> for OwnedBytes<V>
+impl<'de, V> Visitor<'de> for OwnedBytes<V>
 where
     V: Visitor<'de>,
 {
@@ -575,7 +575,7 @@ macro_rules! forward_scalar_visit {
     )*};
 }
 
-impl<'de, 'b, V> Visitor<'de> for DepthVisitor<'b, V>
+impl<'de, V> Visitor<'de> for DepthVisitor<'_, V>
 where
     V: Visitor<'de>,
 {
@@ -731,7 +731,7 @@ struct DepthSeqAccess<'b, A> {
     sized_by_input: bool,
 }
 
-impl<'de, 'b, A> SeqAccess<'de> for DepthSeqAccess<'b, A>
+impl<'de, A> SeqAccess<'de> for DepthSeqAccess<'_, A>
 where
     A: SeqAccess<'de>,
 {
@@ -771,7 +771,7 @@ struct DepthMapAccess<'b, A> {
     sized_by_input: bool,
 }
 
-impl<'de, 'b, A> MapAccess<'de> for DepthMapAccess<'b, A>
+impl<'de, A> MapAccess<'de> for DepthMapAccess<'_, A>
 where
     A: MapAccess<'de>,
 {
@@ -854,7 +854,7 @@ struct DepthVariantAccess<'b, A> {
     limits: Limits<'b>,
 }
 
-impl<'de, 'b, A> VariantAccess<'de> for DepthVariantAccess<'b, A>
+impl<'de, A> VariantAccess<'de> for DepthVariantAccess<'_, A>
 where
     A: VariantAccess<'de>,
 {
@@ -926,7 +926,7 @@ struct DepthSeed<'b, S> {
     limits: Limits<'b>,
 }
 
-impl<'de, 'b, S> DeserializeSeed<'de> for DepthSeed<'b, S>
+impl<'de, S> DeserializeSeed<'de> for DepthSeed<'_, S>
 where
     S: DeserializeSeed<'de>,
 {
@@ -1661,6 +1661,10 @@ mod tests {
     /// declared entry: 2^40 of them from 8 bytes. The production decode
     /// paths now charge every input-sized entry against the input length.
     #[test]
+    #[allow(
+        clippy::zero_sized_map_values,
+        reason = "the map case needs entries whose encoding is empty"
+    )]
     fn empty_encoded_sequence_declared_past_the_input_is_rejected_promptly() {
         use crate::network::codec;
 
@@ -1734,6 +1738,10 @@ mod tests {
     /// The budget admits exactly `limit` entries: sequence elements and map
     /// keys each draw one, and the call that ends a container draws none.
     #[test]
+    #[allow(
+        clippy::zero_sized_map_values,
+        reason = "the map case needs entries whose encoding is empty"
+    )]
     fn entry_budget_admits_exactly_its_limit() {
         let units = encode(&vec![(); 3]);
         assert_eq!(
@@ -1767,7 +1775,7 @@ mod tests {
         );
         assert!(decode_with_entry_limit::<Vec<Vec<()>>>(&bytes, 4).is_err());
 
-        let in_map: BTreeMap<u8, Vec<()>> = [(7, vec![(); 3])].into_iter().collect();
+        let in_map: BTreeMap<u8, Vec<()>> = std::iter::once((7, vec![(); 3])).collect();
         let bytes = encode(&in_map);
         assert_eq!(
             decode_with_entry_limit::<BTreeMap<u8, Vec<()>>>(&bytes, 4).unwrap(),
