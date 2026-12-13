@@ -84,6 +84,11 @@ use std::marker::PhantomData;
 /// rejected blob can never have come close to a crash.
 pub(crate) const MAX_DECODE_DEPTH: usize = 128;
 
+/// How many sequence and map entries one bounded decode may yield beyond
+/// one per input byte (#1000).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const EMPTY_ENTRY_ALLOWANCE: usize = 4096;
+
 /// Deserializes `T` from `deserializer`, rejecting any value whose container
 /// nesting exceeds `limit` with a recoverable error rather than overflowing the
 /// stack. Produces the same value as a plain decode for any value nested at
@@ -1513,6 +1518,108 @@ mod tests {
             decode_plain::<DiscardingRecursiveInput>(&too_deep).unwrap(),
             DiscardingRecursiveInput,
             "control: the rejected bytes are well-formed"
+        );
+    }
+
+    thread_local! {
+        static UNIT_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Stops a runaway decode well before it would hang the test: an
+    /// unbounded sequence reaches this cap, a bounded one never does.
+    const UNIT_DECODE_CAP: usize = 1 << 20;
+
+    /// An empty-encoded element that counts its own decodes.
+    #[derive(Debug, PartialEq)]
+    struct CountedUnit;
+
+    impl<'de> Deserialize<'de> for CountedUnit {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            <()>::deserialize(deserializer)?;
+            let decodes = UNIT_DECODES.with(|count| {
+                count.set(count.get() + 1);
+                count.get()
+            });
+            if decodes > UNIT_DECODE_CAP {
+                return Err(de::Error::custom("test cap: the decode did not stop"));
+            }
+            Ok(Self)
+        }
+    }
+
+    fn reset_unit_decodes() {
+        UNIT_DECODES.with(|count| count.set(0));
+    }
+
+    fn unit_decodes() -> usize {
+        UNIT_DECODES.with(std::cell::Cell::get)
+    }
+
+    /// #1000: a sequence of empty-encoded elements costs no input bytes per
+    /// element, so a length prefix alone used to drive one decode per
+    /// declared entry: 2^40 of them from 8 bytes. The production decode
+    /// paths now charge every input-sized entry against the input length.
+    #[test]
+    fn empty_encoded_sequence_declared_past_the_input_is_rejected_promptly() {
+        use crate::network::codec;
+
+        let hostile = encode(&(1_u64 << 40));
+        assert_eq!(hostile.len(), 8);
+
+        reset_unit_decodes();
+        let error = codec::decode_bounded_prefix_with_consumed::<Vec<CountedUnit>>(&hostile)
+            .expect_err("a 2^40-entry claim in 8 bytes must fail");
+        assert!(
+            unit_decodes() <= hostile.len() + EMPTY_ENTRY_ALLOWANCE + 1,
+            "the decode ran {} element decodes before failing: {error}",
+            unit_decodes()
+        );
+        assert!(error.to_string().contains("entry budget"), "{error}");
+
+        reset_unit_decodes();
+        let error = codec::decode_bounded_with_consumed::<Vec<CountedUnit>>(&hostile)
+            .expect_err("a 2^40-entry claim in 8 bytes must fail");
+        assert!(
+            unit_decodes() <= hostile.len() + EMPTY_ENTRY_ALLOWANCE + 1,
+            "the decode ran {} element decodes before failing: {error}",
+            unit_decodes()
+        );
+
+        // A map of empty-encoded keys and values is charged the same way.
+        reset_unit_decodes();
+        assert!(
+            codec::decode_bounded_prefix_with_consumed::<BTreeMap<u8, CountedUnit>>(&encode(
+                &(1_u64 << 40)
+            ))
+            .is_err()
+        );
+        assert!(unit_decodes() <= hostile.len() + EMPTY_ENTRY_ALLOWANCE + 1);
+    }
+
+    #[test]
+    #[cfg(feature = "hot-join")]
+    fn bounded_state_decode_rejects_an_empty_encoded_sequence_promptly() {
+        use crate::network::codec;
+
+        let hostile = encode(&(1_u64 << 40));
+        reset_unit_decodes();
+        let error = codec::decode_bounded::<Vec<CountedUnit>>(&hostile)
+            .expect_err("a 2^40-entry claim in 8 bytes must fail");
+        assert!(
+            unit_decodes() <= hostile.len() + EMPTY_ENTRY_ALLOWANCE + 1,
+            "the decode ran {} element decodes before failing: {error}",
+            unit_decodes()
+        );
+
+        // Control: a legitimate run of empty-encoded elements inside the
+        // allowance still decodes.
+        let fine = vec![(); EMPTY_ENTRY_ALLOWANCE];
+        assert_eq!(
+            codec::decode_bounded::<Vec<()>>(&encode(&fine)).expect("within the allowance"),
+            fine
         );
     }
 }
