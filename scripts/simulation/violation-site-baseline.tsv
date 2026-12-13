@@ -14,6 +14,7 @@ site_id	kind	message_json
 08262c91e5314789	InternalError	"\"Invalid player index {} when checking connection status - skipping\""
 08416cefb7d58e86	NetworkProtocol	"\"Failed to deserialize hot-join snapshot state ({} byte(s)): {}\""
 11b5de0c88e48fc6	NetworkProtocol	"\"ignoring decoded message from unknown source address {:?}; this may indicate stale traffic, spoofing, or a peer NAT rebind. Further warnings are suppressed for this session; see SessionMetrics::unknown_source_packets for the running count\""
+123160ca75f65882	NetworkProtocol	"\"Coordinator endpoint at {:?} is gone while the reopened reactivation for slot {} frame {} was pending; closing the attempt locally as {}\""
 13a2b82b64c16b8d	InputQueue	"\"Prediction frame is null when it should be set\""
 14612c8973d17cff	InternalError	"\"Failed to reserve {} hot-join bridge inputs\""
 1499143700b131d5	InternalError	"\"Invalid player handle {} when handling input event - ignoring\""
