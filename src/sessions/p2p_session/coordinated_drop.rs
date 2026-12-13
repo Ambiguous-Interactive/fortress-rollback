@@ -3124,6 +3124,15 @@ impl<T: Config> P2PSession<T> {
     /// deterministic fallback becomes authoritative only after this endpoint has
     /// promoted it or observed the full failover silence window, matching the
     /// prepare admission rules.
+    ///
+    /// Never at the deterministic coordinator itself (#1004): it never records
+    /// hearing itself, so its `coordinator_heard_at` reads as silent, but it
+    /// knows it is not. Its attempt may be waiting on an extended deadline
+    /// (#984) that the fallback's own view does not share, so no fallback
+    /// abort ends it, whatever its reason. Its own deadline, its own
+    /// supersede decision on a competing prepare, its own fail-closed checks
+    /// (such as a lost participant), or a certificate do. Like the adoption
+    /// rule, a coordinator never yields its attempt to the fallback.
     pub(super) fn coordinated_drop_abort_source_is_authority(&self, source: Option<u16>) -> bool {
         let Some(source) = source else {
             return false;
@@ -3135,7 +3144,10 @@ impl<T: Config> P2PSession<T> {
             return true;
         }
         let fallback = fallback_coordinator(&active.participants);
-        if active.participants.len() < 3 || fallback != Some(source) {
+        if active.participants.len() < 3
+            || fallback != Some(source)
+            || active.participants.first() == Some(&active.local_participant)
+        {
             return false;
         }
         let now = self.coordinated_drop_now();
