@@ -1751,6 +1751,12 @@ impl<T: Config> P2PSession<T> {
 
         // 3. Flag each folded relay so it keeps re-issuing FloorRequests.
         let relay_topology = self.pessimistic_floor_relay_topology();
+        // #995: when the gate turns off, no round runs until it re-engages,
+        // so a reply cached now must not count as fresh then. Resetting
+        // freshness once here suffices: no request is sent while the gate is
+        // off, so no later reply can be serial-newer than the reset.
+        let retire_round = !relay_topology && self.floor_round_gate_engaged;
+        self.floor_round_gate_engaged = relay_topology;
         for endpoint in self.player_reg.remotes.values_mut() {
             #[cfg(feature = "hot-join")]
             let reserved = self.hot_join.endpoint_is_reserved(endpoint);
@@ -1758,11 +1764,7 @@ impl<T: Config> P2PSession<T> {
             let reserved = false;
             let request_needed = relay_topology && endpoint.is_running() && !reserved;
             endpoint.set_floor_request_needed(request_needed);
-            // #995: with the gate off no round runs, so a reply cached from an
-            // earlier engaged window must not count as fresh if the gate
-            // re-engages without a prune. Re-engaging then holds until a new
-            // round completes, as after a prune.
-            if !relay_topology {
+            if retire_round {
                 endpoint.reset_floor_freshness();
             }
         }

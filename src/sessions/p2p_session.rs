@@ -401,6 +401,11 @@ where
     /// nudge. Endpoint events and disconnect propagation invalidate this cache,
     /// so a reused value is exactly the fold the advance would recompute.
     confirmed_frame_cache: Option<Frame>,
+    /// Whether the last [`drive_floor_round`](Self::drive_floor_round) found
+    /// the relay gate engaged. When it next finds the gate off, it resets
+    /// every relay's floor freshness once, so a later re-engage without a
+    /// prune waits for a fresh round (#995).
+    floor_round_gate_engaged: bool,
     /// Test-only count of actual `confirmed_frame` mesh folds.
     #[cfg(test)]
     confirmed_frame_folds: std::sync::atomic::AtomicU64,
@@ -1504,6 +1509,7 @@ impl<T: Config> P2PSession<T> {
             event_queue,
             pending_events: VecDeque::new(),
             confirmed_frame_cache: None,
+            floor_round_gate_engaged: false,
             #[cfg(test)]
             confirmed_frame_folds: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]

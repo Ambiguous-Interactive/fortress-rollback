@@ -39003,11 +39003,21 @@ fn relay_topology_settle_check_handles_more_drops_than_the_inline_buffer() {
 fn relay_gate_reengaging_without_a_prune_requires_a_fresh_round() {
     let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
     assert!(!session.reset_floor_round_on_prune());
-    settle_committed_drop_for_tests(&mut session, 1, 5);
-    assert!(session.reset_floor_round_on_prune());
-    // Replies from the window before the drop settled.
+    // The prune engages the round before the drop commits.
+    session
+        .player_reg
+        .remotes
+        .get_mut(&majority_session_addr(1))
+        .expect("dropped endpoint")
+        .disconnect_remote();
+    session.drive_floor_round();
+    assert!(session.pessimistic_floor_relay_topology());
+    // Replies arrive, then the drop settles and the round turns off.
     seed_floor_round_fresh(&mut session);
+    settle_committed_drop_for_tests(&mut session, 1, 5);
     assert!(!session.pessimistic_floor_relay_topology());
+    session.drive_floor_round();
+    // Staying off resets nothing more.
     session.drive_floor_round();
 
     report_disconnected_for_tests(&mut session, 2, 3, 7);
