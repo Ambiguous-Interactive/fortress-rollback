@@ -30,4 +30,5 @@ working this list in order; a P0/P1 fix still needs its red test or benchmark fi
    design and review because the gate guards `NoConfirmedDivergence`. Exit: within 5% in Ir, or a
    re-scoped bound recorded on #986.
 2. P3 follow-ups: #990 (PCT row vacuity), #992 (Kani 0.68 const assert), #987 (preflight
-   changelog budget), #1016 (restage the live floor-round simulation rows).
+   changelog budget), #1016 (restage the live floor-round simulation rows). Exit: each issue is
+   closed by a merged PR whose test or check fails before the fix.

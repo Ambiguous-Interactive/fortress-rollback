@@ -140,8 +140,9 @@ Membership is **CP** by design:
   fails closed, because the automatic path needs a strict majority of the epoch to be
   reachable and one of two members never is, and a halted session refuses a later
   `remove_player`. A survivor continues alone only if the application removes the peer
-  before the timeout fires. A split-view heal that finds two incompatible cuts fails
-  closed.
+  before the timeout fires. If both sides do, each certifies alone and the histories
+  split, so the application must let at most one side make that call. A split-view heal
+  that finds two incompatible cuts fails closed.
 - **Availability**: a reachable strict majority can certify a removal only when a
   permitted authority is also reachable: the deterministic coordinator, or the
   second-lowest fallback after the bounded coordinator grace. At four players the
