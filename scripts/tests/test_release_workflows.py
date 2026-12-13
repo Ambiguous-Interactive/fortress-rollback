@@ -707,13 +707,15 @@ def test_version_sync_preserves_check_name_and_runs_full_lock_checker() -> None:
         if "workspace_locks.py check" in str(step.get("run", ""))
     )
     toolchain = [
-        step
-        for step in steps[:lock_check]
+        index
+        for index, step in enumerate(steps)
         if str(step.get("uses", "")).startswith("dtolnay/rust-toolchain@")
     ]
-    assert len(toolchain) == 1, "install Rust once, before the lock check"
-    assert re.fullmatch(r"dtolnay/rust-toolchain@[0-9a-f]{40}", toolchain[0]["uses"])
-    assert toolchain[0].get("with", {}).get("toolchain") == "stable"
+    assert len(toolchain) == 1, "the job installs Rust exactly once"
+    assert toolchain[0] < lock_check, "Rust is installed before the lock check"
+    install = steps[toolchain[0]]
+    assert re.fullmatch(r"dtolnay/rust-toolchain@[0-9a-f]{40}", install["uses"])
+    assert install.get("with", {}).get("toolchain") == "stable"
 
 
 def test_loom_ci_enforces_locked_release_test() -> None:
