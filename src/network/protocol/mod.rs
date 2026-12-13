@@ -1342,7 +1342,7 @@ impl<T: Config> UdpProtocol<T> {
     }
 
     /// The player handles this endpoint carries, borrowed, for per-poll walks
-    /// that should not touch the shared count.
+    /// that should not clone the `Arc`.
     pub(crate) fn handle_slice(&self) -> &[PlayerHandle] {
         &self.handles
     }
@@ -1570,15 +1570,29 @@ impl<T: Config> UdpProtocol<T> {
     }
 
     /// How many slots this endpoint's cached view reports disconnected.
+    ///
+    /// Checked builds recount the view, report any drift, and return the
+    /// recount, so a drift can never let the relay gate disengage on a
+    /// wrong count there.
     pub(crate) fn peer_disconnected_count(&self) -> usize {
-        debug_assert_eq!(
-            self.peer_disconnected_count,
-            self.peer_connect_status
+        #[cfg(any(debug_assertions, feature = "paranoid"))]
+        {
+            let recount = self
+                .peer_connect_status
                 .iter()
                 .filter(|status| status.disconnected)
-                .count(),
-            "the disconnected count must match the cached view"
-        );
+                .count();
+            if recount != self.peer_disconnected_count {
+                report_violation!(
+                    ViolationSeverity::Critical,
+                    ViolationKind::Invariant,
+                    "peer disconnected count {} disagrees with the cached view's {}",
+                    self.peer_disconnected_count,
+                    recount
+                );
+                return recount;
+            }
+        }
         self.peer_disconnected_count
     }
 

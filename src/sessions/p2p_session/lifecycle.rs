@@ -1575,20 +1575,25 @@ impl<T: Config> P2PSession<T> {
     /// A certificate freezes a slot at the cut, the maximum receipt of a
     /// strict-majority quorum, so the hazard the round guards against (a
     /// queue-min freeze below what a pruned observer confirmed) needs an
-    /// uncertified freeze. One can still exist on the hot-join paths, and a
-    /// relay that adopted one reports the slot disconnected before it is in
-    /// `S`; that report keeps the round engaged. A later prune leaves an
-    /// endpoint with no commit, which re-engages the gate, and
-    /// [`Self::reset_floor_round_on_prune`] resets every relay's freshness
-    /// for it.
+    /// uncertified freeze. A relay that holds one for a slot outside `S` (a
+    /// reserved slot, an aborted reopen, a `Suppress` lowering of an unfenced
+    /// freeze) reports a set other than `S`, which keeps the round engaged.
+    /// The hot-join paths that reopen, restore, or reseed a slot are in
+    /// neither model, so the round also stays engaged while a reactivation or
+    /// serve is in flight ([`HotJoinState::reactivation_in_flight`]). A later
+    /// prune leaves an endpoint with no commit, which re-engages the gate, and
+    /// [`Self::reset_floor_round_on_prune`] resets every relay's freshness for
+    /// it; [`Self::drive_floor_round`] also resets it while the gate is off,
+    /// so re-engaging without a prune waits for a fresh round too.
     ///
-    /// `specs/tla/RelayDisengage.tla` checks the rule with certificates, and
-    /// `DoubleFailureRelay.tla`'s `AsyncAckSoundRoundSeqDisengage` with
-    /// uncertified freezes; dropping the commit or the propagation clause
-    /// diverges there (`..._MeshAgreedOnly`, `..._Uncommitted`). This check
-    /// is slightly stricter than the modeled rule: a committed slot whose
-    /// endpoint is not pruned (a reserved hot-join slot) must be mesh-agreed
-    /// too, which only keeps the round on longer.
+    /// `specs/tla/RelayDisengage.tla` checks the rule with certified freezes:
+    /// every gate there, `Off` included, keeps `NoConfirmedDivergence`.
+    /// `DoubleFailureRelay.tla` has no commits, so its `..._Disengage` rule
+    /// never disengages; there the two weakened rules (`..._MeshAgreedOnly`,
+    /// `..._Uncommitted`) diverge, which is why both conjuncts are kept. This
+    /// check is slightly stricter than the modeled rule: a committed slot
+    /// whose endpoint is not pruned (a reserved hot-join slot) must be
+    /// mesh-agreed too, which only keeps the round on longer.
     ///
     /// Only reached after a prune with at least two running relays. A relay
     /// reports at least `S` when it reports every member, so it reports
@@ -1600,6 +1605,10 @@ impl<T: Config> P2PSession<T> {
     fn every_drop_settled(&self) -> bool {
         let committed = &self.coordinated_drop.committed;
         if committed.is_empty() {
+            return false;
+        }
+        #[cfg(feature = "hot-join")]
+        if self.hot_join.reactivation_in_flight() {
             return false;
         }
         let locally_disconnected = |handle: PlayerHandle| {
@@ -1749,6 +1758,13 @@ impl<T: Config> P2PSession<T> {
             let reserved = false;
             let request_needed = relay_topology && endpoint.is_running() && !reserved;
             endpoint.set_floor_request_needed(request_needed);
+            // #995: with the gate off no round runs, so a reply cached from an
+            // earlier engaged window must not count as fresh if the gate
+            // re-engages without a prune. Re-engaging then holds until a new
+            // round completes, as after a prune.
+            if !relay_topology {
+                endpoint.reset_floor_freshness();
+            }
         }
     }
 
@@ -1816,6 +1832,10 @@ impl<T: Config> P2PSession<T> {
         })
     }
 
+    /// Returns the [`Self::confirmed_frame`] contribution for remote slot
+    /// `handle`, or `None` once its disconnect is mesh-agreed (the GGPO
+    /// `PollNPlayers` fold; the rules are in the rustdoc of
+    /// [`Self::pessimistic_floor_relay_topology`]).
     ///
     /// The slot-independent relay-topology gate is supplied by the caller:
     /// [`Self::confirmed_frame`] folds every slot and already computes the
@@ -2687,7 +2707,7 @@ impl<T: Config> P2PSession<T> {
             // check all player connection status for every remote player
             //
             // Fold alignment (N-peer hot-join): like
-            // `remote_slot_confirmed_bound`, this fold skips reserved hot-join
+            // `remote_slot_confirmed_bound_with_topology`, this fold skips reserved hot-join
             // endpoints. A reserved (or N-peer rearmed) endpoint that reaches
             // `Running` before its joiner activates holds a freshly reset
             // `{connected, NULL}` status cache for EVERY slot; folding it would

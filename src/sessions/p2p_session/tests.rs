@@ -38995,3 +38995,59 @@ fn relay_topology_settle_check_handles_more_drops_than_the_inline_buffer() {
     report_disconnected_for_tests(&mut session, 7, 6, 10);
     assert!(session.pessimistic_floor_relay_topology());
 }
+
+/// #995: while the gate is off no round runs, so a reply cached from the
+/// last engaged window must not count as fresh when an unsettled report
+/// re-engages the gate without a prune: the slot holds until a new round.
+#[test]
+fn relay_gate_reengaging_without_a_prune_requires_a_fresh_round() {
+    let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
+    assert!(!session.reset_floor_round_on_prune());
+    settle_committed_drop_for_tests(&mut session, 1, 5);
+    assert!(session.reset_floor_round_on_prune());
+    // Replies from the window before the drop settled.
+    seed_floor_round_fresh(&mut session);
+    assert!(!session.pessimistic_floor_relay_topology());
+    session.drive_floor_round();
+
+    report_disconnected_for_tests(&mut session, 2, 3, 7);
+    assert!(session.pessimistic_floor_relay_topology());
+    assert!(
+        session
+            .player_reg
+            .remotes
+            .values()
+            .filter(|endpoint| endpoint.is_running())
+            .all(|endpoint| !endpoint.floor_round_is_fresh()),
+        "re-engaging must not trust a round from before the gate went off"
+    );
+    assert!(session.slot_round_incomplete(PlayerHandle::new(4), true));
+}
+
+/// #995: the hot-join paths that reopen, restore, or reseed a slot are in
+/// neither relay-disengage model, so a settled mesh keeps the round engaged
+/// while a reactivation is in flight.
+#[cfg(feature = "hot-join")]
+#[test]
+fn relay_topology_stays_engaged_while_a_reactivation_is_in_flight() {
+    let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
+    settle_committed_drop_for_tests(&mut session, 1, 5);
+    assert!(!session.pessimistic_floor_relay_topology());
+    session.hot_join.pending_reactivation = Some(PendingReactivation {
+        handle: PlayerHandle::new(1),
+        frame: Frame::new(12),
+        coordinator_addr: majority_session_addr(2),
+        joiner_addr: majority_session_addr(1),
+        pre_freeze_status: ConnectionStatus {
+            disconnected: true,
+            last_frame: Frame::new(10),
+            epoch: 0,
+        },
+        pre_freeze_input: Some(0),
+        reopened: false,
+        backfill_refused: false,
+    });
+    assert!(session.pessimistic_floor_relay_topology());
+    session.hot_join.pending_reactivation = None;
+    assert!(!session.pessimistic_floor_relay_topology());
+}

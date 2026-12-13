@@ -449,7 +449,7 @@ impl<T: Config> P2PSession<T> {
             // the joiner's first input lands: the freeze barrier folds the
             // rebuilt endpoint's default `{connected, NULL}` status cache into
             // the reactivated slot's bound (min(F-1, NULL) = NULL) — strictly
-            // conservative, see `remote_slot_confirmed_bound`'s N==2 transient
+            // conservative, see `remote_slot_confirmed_bound_with_topology`'s N==2 transient
             // windows. The next advance predicts handle h = RepeatLastConfirmed
             // (== the frozen default == same result as before), and the existing
             // misprediction -> rollback path corrects when the joiner's real
