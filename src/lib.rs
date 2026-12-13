@@ -436,6 +436,26 @@ pub mod __internal {
     // Session internals
     pub use crate::sessions::player_registry::PlayerRegistry;
 
+    /// Decodes `bytes` into `T` exactly as a hot-join joiner decodes a peer's
+    /// [`Config::State`](crate::Config::State) snapshot: through the
+    /// allocation- and depth-bounded decode.
+    ///
+    /// This unstable hook exists solely for allocation-contract tests of
+    /// hostile snapshots; applications must not treat it as a versioned API
+    /// contract.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same [`CodecError`](crate::network::codec::CodecError) a
+    /// joiner's snapshot decode returns for malformed bytes.
+    #[cfg(feature = "hot-join")]
+    #[doc(hidden)]
+    pub fn decode_bounded_state<T: serde::de::DeserializeOwned>(
+        bytes: &[u8],
+    ) -> crate::network::codec::CodecResult<T> {
+        crate::network::codec::decode_bounded(bytes)
+    }
+
     /// Returns the exact encoded byte length and stable kind of one protocol
     /// message.
     ///

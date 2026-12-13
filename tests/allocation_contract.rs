@@ -224,6 +224,67 @@ fn assert_injected_clock_read(label: &str, clock_reads: usize) {
     );
 }
 
+/// A recursive state type whose every level is a sequence: the shape that
+/// lets a hostile snapshot nest one preallocation per level.
+#[cfg(feature = "hot-join")]
+#[derive(serde::Deserialize)]
+#[allow(dead_code)]
+enum HostileNest {
+    Leaf,
+    Node(Vec<Self>),
+}
+
+/// #983: a hot-join snapshot decodes through the bounded state decode, which
+/// must allocate in proportion to the bytes it was given, not to the lengths
+/// those bytes declare.
+#[cfg(feature = "hot-join")]
+fn hostile_snapshot_decodes_allocate_in_proportion_to_their_bytes() {
+    use fortress_rollback::__internal::decode_bounded_state;
+
+    // An 8-byte `String` length prefix with no bytes after it, declaring the
+    // largest length the 64 MiB limit admits after the prefix's own 8 bytes.
+    let string_prefix = (0x0400_0000_u64 - 8).to_le_bytes();
+    let (decoded, string_stats) =
+        measure(|| decode_bounded_state::<String>(black_box(&string_prefix)));
+    assert!(
+        decoded.is_err(),
+        "a truncated 64 MiB string must not decode"
+    );
+    drop(decoded);
+    // Only the error message allocates (1 allocation and 2 reallocations, 91
+    // bytes measured); main allocated the declared 64 MiB first.
+    assert_allocation_ceiling(
+        "hot_join_snapshot_string_prefix_allocation_ceiling",
+        string_stats,
+        4,
+        512,
+    );
+
+    // 60 nested `Node`s (120 of the 128 permitted nesting levels), each
+    // declaring 2^40 elements and holding only the next level, then the end
+    // of the input. Every level's vector is live when the decode fails.
+    let mut nested = Vec::new();
+    for _ in 0..60 {
+        nested.extend_from_slice(&1_u32.to_le_bytes());
+        nested.extend_from_slice(&(1_u64 << 40).to_le_bytes());
+    }
+    let (decoded, nested_stats) =
+        measure(|| decode_bounded_state::<HostileNest>(black_box(&nested)));
+    assert!(decoded.is_err(), "a truncated nest must not decode");
+    drop(decoded);
+    // Size hints across the whole decode are granted from one budget of the
+    // input's length, so preallocation is at most one element per input byte
+    // (2 allocations and 2 reallocations, 17,371 bytes measured with the
+    // error message); main preallocated about 1 MiB per level, 62,913,691
+    // bytes in all.
+    assert_allocation_ceiling(
+        "hot_join_snapshot_nested_sequence_allocation_ceiling",
+        nested_stats,
+        6,
+        nested.len() * std::mem::size_of::<HostileNest>() + 512,
+    );
+}
+
 #[track_caller]
 fn assert_zero_allocations(label: &str, stats: Stats) {
     assert_eq!(stats.allocations, 0, "{label} allocation stats: {stats:?}");
@@ -1115,6 +1176,9 @@ fn warmed_hot_paths_obey_allocation_contracts() {
     let (pushed, prefix_stats) = measure(|| frame_decoder.push(black_box(&prefix)));
     assert_eq!(pushed.expect("prefix-only push"), (None, 4));
     assert_zero_allocations("codec::FrameDecoder prefix-only push", prefix_stats);
+
+    #[cfg(feature = "hot-join")]
+    hostile_snapshot_decodes_allocate_in_proportion_to_their_bytes();
 
     // Handle iterators publicly document zero allocation. The collecting
     // convenience API is allowed one bounded spill above HandleVec's inline

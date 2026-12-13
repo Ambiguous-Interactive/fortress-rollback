@@ -17,10 +17,13 @@
 //! user `Config::State` whose `Deserialize` impl may contain length-prefixed
 //! containers; a corrupt snapshot could claim an enormous embedded length.
 //! `deserialize_state` therefore decodes through `codec::decode_bounded`, which
-//! caps every Serde-managed container claim at `MAX_BOUNDED_DECODE_LEN` so a
-//! hostile length prefix cannot drive an oversized allocation through the
-//! deserializer. A hand-written `Deserialize` implementation remains
-//! responsible for allocations it performs directly.
+//! checks a string or byte-buffer length prefix against the bytes present
+//! before anything is allocated, and grants sequence and map size hints from a
+//! budget of the input's length (#983). A hostile length prefix cannot drive an
+//! oversized string, buffer or preallocation through the deserializer (a
+//! sequence of empty-encoded elements is the one gap, #1000). A hand-written
+//! `Deserialize` implementation remains responsible for allocations it performs
+//! directly.
 //!
 //! The byte cap alone bounds *allocation* but not *recursion depth*: bincode
 //! decodes a recursive type by recursing, and a pathologically deeply-nested
@@ -234,11 +237,12 @@ fn validate_snapshot_wire_size(
 /// Deserializes a `Config::State` from peer-controlled snapshot bytes.
 ///
 /// Decodes through `codec::decode_bounded` so a corrupt or malicious snapshot
-/// cannot trigger an oversized allocation through the deserializer: every
-/// Serde-managed length-prefixed container the state declares is bounded to
-/// `MAX_BOUNDED_DECODE_LEN` (64 MiB) before allocating, and `bytes` longer than
-/// that cap is rejected outright. Hand-written `Deserialize` implementations
-/// remain responsible for allocations they perform directly. See
+/// cannot trigger an oversized allocation through the deserializer: a string or
+/// byte buffer is allocated only for bytes that are present, sequence and map
+/// preallocation is granted from a budget of `bytes.len()` elements, and `bytes`
+/// longer than `MAX_BOUNDED_DECODE_LEN` (64 MiB) is rejected outright.
+/// Hand-written `Deserialize` implementations remain responsible for
+/// allocations they perform directly. See
 /// `codec::decode_bounded` for the full bincode allocation-bound analysis. The
 /// incoming `bytes` slice is itself already bounded to the packet by chunk-2's
 /// [`decode_message`](crate::network::codec::decode_message).
@@ -258,16 +262,18 @@ fn validate_snapshot_wire_size(
 ///
 /// Returns [`FortressError::SerializationErrorStructured`] if `bytes` are
 /// truncated, malformed, contain trailing bytes, exceed the bounded-decode cap,
-/// declare a container length larger than the cap, or are nested past the
-/// recursion-depth limit. These malformed Serde structures yield `Err` rather
-/// than an oversized deserializer allocation or stack-overflow abort.
+/// declare a string or byte-buffer length past the bytes present, or are
+/// nested past the recursion-depth limit. These malformed Serde structures
+/// yield `Err` rather than an oversized deserializer allocation or
+/// stack-overflow abort.
 // dead_code: consumed by chunk 5's joiner snapshot orchestration.
 #[cfg(feature = "hot-join")]
 #[allow(dead_code)]
 pub(crate) fn deserialize_state<T: Config>(bytes: &[u8]) -> Result<T::State, FortressError> {
-    // alloc-bound: delegated to codec::decode_bounded, which caps every decoded
-    // container at MAX_BOUNDED_DECODE_LEN (64 MiB) and pre-rejects an over-cap
-    // input length. A malicious huge-length prefix yields Err here, never an OOM.
+    // alloc-bound: delegated to codec::decode_bounded, which allocates strings
+    // and byte buffers only for bytes present, grants size hints from an
+    // input-length budget, and pre-rejects an over-cap input length. A
+    // malicious huge-length prefix yields Err here, never an OOM (#983).
     codec::decode_bounded::<T::State>(bytes).map_err(|err| {
         // Not a should-never-happen path: peer bytes are untrusted, so a decode
         // failure is an ordinary rejected-input outcome, reported at Warning.
@@ -662,10 +668,12 @@ pub(crate) fn encode_bridge_inputs<T: Config>(
 ///
 /// Returns [`FortressError::SerializationErrorStructured`] if the blob is
 /// truncated, malformed, has trailing bytes, or any element fails the bounded
-/// decode. `codec::decode_bounded_with_consumed` caps recursion and
-/// Serde-managed container claims, so a hostile length prefix passed through
-/// the deserializer yields `Err`; a hand-written `Deserialize` implementation
-/// remains responsible for allocations it performs directly.
+/// decode. `codec::decode_bounded_with_consumed` caps recursion, allocates
+/// strings and byte buffers only for bytes present, and grants preallocation
+/// from the blob's length, so a hostile length prefix passed through the
+/// deserializer yields `Err`; a hand-written
+/// `Deserialize` implementation remains responsible for allocations it
+/// performs directly.
 #[cfg(feature = "hot-join")]
 pub(crate) fn decode_bridge_inputs<T: Config>(
     bytes: &[u8],
