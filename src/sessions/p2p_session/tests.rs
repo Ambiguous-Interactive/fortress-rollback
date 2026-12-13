@@ -39312,6 +39312,74 @@ fn disconnect_fold_skips_the_slot_walk_once_every_drop_is_settled() {
     );
 }
 
+/// #986 mutation follow-up: the settled fast path is taken only with no drop
+/// attempt in flight. An active, deferred, queued, or halted attempt shields
+/// its target from the fold, so the full fold keeps running meanwhile even on
+/// an otherwise settled mesh.
+#[test]
+fn an_in_flight_drop_attempt_keeps_the_full_disconnect_fold() {
+    type Setup = fn(&mut P2PSession<TestConfig>);
+    let cases: [(&str, Setup, u64); 5] = [
+        ("nothing in flight", |_| {}, 0),
+        (
+            "active",
+            |session| {
+                session
+                    .begin_coordinated_drop(PlayerHandle::new(4))
+                    .expect("begin drop");
+            },
+            1,
+        ),
+        (
+            "deferred",
+            |session| {
+                session
+                    .coordinated_drop
+                    .deferred_prepares
+                    .push_back(DeferredDropPrepare {
+                        prepare: fallback_prepare(4),
+                        source: Some(1),
+                    });
+            },
+            1,
+        ),
+        (
+            "queued",
+            |session| {
+                session.coordinated_drop.queued.insert(PlayerHandle::new(4));
+            },
+            1,
+        ),
+        (
+            "halted",
+            |session| {
+                session
+                    .coordinated_drop
+                    .halted_targets
+                    .insert(PlayerHandle::new(4));
+            },
+            1,
+        ),
+    ];
+    for (name, setup, full_folds) in cases {
+        let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
+        settle_committed_drop_for_tests(&mut session, 1, 5);
+        setup(&mut session);
+        assert!(
+            !session.pessimistic_floor_relay_topology(),
+            "{name}: every drop is still settled, so only the shield can decide"
+        );
+        let _ = session.update_player_disconnects();
+        assert_eq!(
+            session
+                .disconnect_fold_runs
+                .load(std::sync::atomic::Ordering::Relaxed),
+            full_folds,
+            "{name}"
+        );
+    }
+}
+
 /// #986: the settled fast path must leave exactly the state the full fold
 /// leaves. Twin sessions, one forced through the full fold, must agree on the
 /// return value, every local status, and the session state.
