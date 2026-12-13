@@ -1809,6 +1809,9 @@ impl<T: Config> P2PSession<T> {
         // This list of requests will be returned to the user.
         // SmallVec inline capacity of 4 covers the typical case (save + advance)
         // without heap allocation. During rollback, it spills to the heap as needed.
+        // An `Err` below drops every request built here, saves included, so a
+        // failure without a rollback restores this before returning (#933).
+        let last_saved_at_entry = self.sync_layer.last_saved_frame();
         let mut requests = RequestVec::<T>::new();
 
         /*
@@ -1875,6 +1878,7 @@ impl<T: Config> P2PSession<T> {
                     return Err(self.fail_closed_if_rollback_dropped(
                         &requests,
                         confirmed_frame,
+                        last_saved_at_entry,
                         error,
                     ));
                 }
@@ -1968,6 +1972,7 @@ impl<T: Config> P2PSession<T> {
                 return Err(self.fail_closed_if_rollback_dropped(
                     &requests,
                     confirmed_frame,
+                    last_saved_at_entry,
                     error,
                 ));
             }
@@ -2075,6 +2080,7 @@ impl<T: Config> P2PSession<T> {
                     return Err(self.fail_closed_if_rollback_dropped(
                         &requests,
                         confirmed_frame,
+                        last_saved_at_entry,
                         error,
                     ));
                 },
@@ -2127,12 +2133,17 @@ impl<T: Config> P2PSession<T> {
     /// application never loads the corrected state, so a retry would continue
     /// from a state the application never reached. Halting is the explicit
     /// fail-closed outcome; rebuilding the session is the recovery boundary.
-    /// An `Err` with no completed rollback is returned unchanged, as before
-    /// #918, and the next advance retries.
+    /// An `Err` with no completed rollback leaves the session running, as
+    /// before #918, and the next advance retries. The `Err` still drops any
+    /// `SaveGameState` this advance pushed, so `last_saved_frame` is restored
+    /// to `last_saved_at_entry`: otherwise a Sparse retry would never request
+    /// the dropped save again, and a later rollback to it would load a cell
+    /// the application never wrote (#933).
     fn fail_closed_if_rollback_dropped(
         &mut self,
         requests: &RequestVec<T>,
         confirmed_frame: Frame,
+        last_saved_at_entry: Frame,
         error: FortressError,
     ) -> FortressError {
         let rolled_back = requests
@@ -2147,6 +2158,8 @@ impl<T: Config> P2PSession<T> {
                 error
             );
             self.enter_fail_closed_disconnect_state_at(confirmed_frame);
+        } else {
+            self.sync_layer.forget_dropped_saves(last_saved_at_entry);
         }
         error
     }

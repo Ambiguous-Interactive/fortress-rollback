@@ -641,6 +641,16 @@ impl<T: Config> SyncLayer<T> {
         }
     }
 
+    /// Restores `last_saved_frame` after an advance returned `Err` without a
+    /// rollback. That `Err` drops the advance's `SaveGameState` requests, so
+    /// the application never saved the frames `save_current_state` recorded;
+    /// the retry must see the last save it did perform (#933).
+    pub(crate) fn forget_dropped_saves(&mut self, last_saved_frame: Frame) {
+        // The advance did not move `current_frame`, so the entry value still
+        // satisfies INV-8 (`last_saved_frame <= current_frame`).
+        self.last_saved_frame = last_saved_frame;
+    }
+
     /// Sets the frame delay for a player.
     ///
     /// # Errors
