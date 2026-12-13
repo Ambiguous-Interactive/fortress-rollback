@@ -803,16 +803,9 @@ impl<T: Config> HotJoinState<T> {
         self.serve_retry.remove(&handle);
     }
 
-    /// Returns `true` when this session carries any hot-join orchestration
-    /// state that can open/commit/abort a serve or mutate connect status
-    /// outside the ordinary event pass.
-    ///
-    /// Such a mutation can invalidate the poll-time confirmed-frame fold, so
-    /// [`poll_hot_join`](P2PSession::poll_hot_join) must drop the cache. A
-    /// plain P2P session built with the feature compiled in has none of these
-    /// fields populated and keeps the single-fold reuse.
-    /// Returns `true` while a reactivation or serve is in flight: a joiner,
-    /// a 2-peer or N-peer serve, or a pending reactivation (reopened or not).
+    /// Returns `true` while a reactivation or serve is in flight: a joiner
+    /// (set for a hot-joined session's whole lifetime), a 2-peer or N-peer
+    /// serve, or a pending reactivation (reopened or not).
     ///
     /// Those paths can lower, restore, or reseed a slot's freeze without a
     /// coordinated-drop certificate, and neither relay-disengage model covers
@@ -824,6 +817,14 @@ impl<T: Config> HotJoinState<T> {
             || self.pending_reactivation.is_some()
     }
 
+    /// Returns `true` when this session carries any hot-join orchestration
+    /// state that can open/commit/abort a serve or mutate connect status
+    /// outside the ordinary event pass.
+    ///
+    /// Such a mutation can invalidate the poll-time confirmed-frame fold, so
+    /// [`poll_hot_join`](P2PSession::poll_hot_join) must drop the cache. A
+    /// plain P2P session built with the feature compiled in has none of these
+    /// fields populated and keeps the single-fold reuse.
     fn carries_orchestration_state(&self) -> bool {
         !self.reserved_slots.is_empty()
             || self.accept_hot_join
