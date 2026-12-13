@@ -1559,7 +1559,14 @@ impl<T: Config> P2PSession<T> {
                 observer_pruned_a_peer = true;
             }
         }
-        observer_pruned_a_peer && running_remote_count >= 2 && !self.every_drop_settled()
+        let engaged =
+            observer_pruned_a_peer && running_remote_count >= 2 && !self.every_drop_settled();
+        #[cfg(test)]
+        self.last_relay_topology.store(
+            if engaged { 2 } else { 1 },
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        engaged
     }
 
     /// `true` when no drop this session knows of can still need the floor

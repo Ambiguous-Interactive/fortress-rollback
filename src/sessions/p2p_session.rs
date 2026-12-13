@@ -409,6 +409,10 @@ where
     /// Test-only count of actual `confirmed_frame` mesh folds.
     #[cfg(test)]
     confirmed_frame_folds: std::sync::atomic::AtomicU64,
+    /// Test-only record of the last relay-gate evaluation: 0 for none, 1 off,
+    /// 2 on.
+    #[cfg(test)]
+    last_relay_topology: std::sync::atomic::AtomicU8,
     /// Test-only switch that makes `confirmed_frame` walk the endpoint map
     /// per slot instead of using its collected endpoint list, so a
     /// differential test can compare the two paths.
@@ -648,6 +652,10 @@ where
     /// rollback-while-paused semantics (see
     /// [`advance_frame`](P2PSession::advance_frame)).
     npeer: Option<NPeerServe<T>>,
+    /// Whether [`poll_npeer_host_serve`](P2PSession::poll_npeer_host_serve)
+    /// is running. The serve is out of [`Self::npeer`] for that poll, so this
+    /// keeps it visible to [`Self::reactivation_in_flight`] (#995).
+    serve_polling: bool,
     /// Post-serve `JoinCommitted`/`JoinAborted` announcer + commit responder.
     /// Lives past the serve so lifecycle delivery tolerates loss; replaced when
     /// the next N-peer serve concludes, cleared when one opens.
@@ -699,6 +707,7 @@ impl<T: Config> Default for HotJoinState<T> {
             max_snapshot_wire_bytes: DEFAULT_HOT_JOIN_MAX_SNAPSHOT_WIRE_BYTES,
             ack_resends: DEFAULT_HOT_JOIN_ACK_RESENDS,
             npeer: None,
+            serve_polling: false,
             npeer_post: None,
             npeer_next_serve_min_frame: Frame::NULL,
             pending_reactivation: None,
@@ -814,6 +823,7 @@ impl<T: Config> HotJoinState<T> {
         self.joiner.is_some()
             || !self.joining.is_empty()
             || self.npeer.is_some()
+            || self.serve_polling
             || self.pending_reactivation.is_some()
     }
 
@@ -1514,6 +1524,8 @@ impl<T: Config> P2PSession<T> {
             #[cfg(test)]
             confirmed_frame_folds: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
+            last_relay_topology: std::sync::atomic::AtomicU8::new(0),
+            #[cfg(test)]
             confirmed_frame_map_walk: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             confirmed_frame_inline_folds: std::sync::atomic::AtomicU64::new(0),
@@ -1571,6 +1583,7 @@ impl<T: Config> P2PSession<T> {
                 max_snapshot_wire_bytes: hot_join.max_snapshot_wire_bytes,
                 ack_resends: hot_join.ack_resends,
                 npeer: None,
+                serve_polling: false,
                 npeer_post: None,
                 npeer_next_serve_min_frame: Frame::NULL,
                 pending_reactivation: None,
@@ -3299,10 +3312,10 @@ impl<T: Config> P2PSession<T> {
         // The same walk also notes whether any fold endpoint's floor round is
         // still unfresh. `slot_round_incomplete` asks, per slot, whether some
         // fold endpoint is unfresh AND reports the slot connected, so with
-        // every fold endpoint fresh it is false for every slot. After a drop
-        // the relay topology stays engaged for the rest of the session and
-        // every round is fresh between prunes, so skipping the per-slot walk
-        // there removes an O(N * R) pass from each fold (#986).
+        // every fold endpoint fresh it is false for every slot. While a drop
+        // is unsettled the relay topology stays engaged and every round is
+        // fresh between prunes, so skipping the per-slot walk there removes
+        // an O(N * R) pass from each fold (#986).
         let mut collected: SmallVec<[&UdpProtocol<T>; FOLD_ENDPOINTS_INLINE]> = SmallVec::new();
         let mut collected_all = true;
         let mut any_round_unfresh = false;

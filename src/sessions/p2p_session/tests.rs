@@ -39061,3 +39061,41 @@ fn relay_topology_stays_engaged_while_a_reactivation_is_in_flight() {
     session.hot_join.pending_reactivation = None;
     assert!(!session.pessimistic_floor_relay_topology());
 }
+
+/// #995: an N-peer serve is out of `npeer` while it polls, and its capture
+/// gate folds `confirmed_frame` in that window. The fold's relay gate must
+/// still see the serve in flight and stay engaged.
+#[cfg(feature = "hot-join")]
+#[test]
+fn npeer_serve_capture_fold_keeps_the_relay_gate_engaged() {
+    let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
+    settle_committed_drop_for_tests(&mut session, 1, 5);
+    assert!(!session.pessimistic_floor_relay_topology());
+    session.hot_join.npeer = Some(NPeerServe {
+        handle: PlayerHandle::new(1),
+        joiner_addr: majority_session_addr(1),
+        snapshot_frame: Frame::new(0),
+        activation_frame: Frame::new(1),
+        snapshot: None,
+        joiner_acked: false,
+        survivors: std::collections::BTreeSet::new(),
+        pending_acks: std::collections::BTreeSet::new(),
+        polls_since_serve: 0,
+    });
+    assert!(session.pessimistic_floor_relay_topology());
+    session.confirmed_frame_cache = None;
+    session
+        .last_relay_topology
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+
+    session.poll_npeer_host_serve();
+
+    assert_eq!(
+        session
+            .last_relay_topology
+            .load(std::sync::atomic::Ordering::Relaxed),
+        2,
+        "the capture gate's fold must run with the relay gate engaged"
+    );
+    assert!(!session.hot_join.serve_polling);
+}

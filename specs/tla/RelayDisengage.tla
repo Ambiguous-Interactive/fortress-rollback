@@ -590,9 +590,10 @@ SafetyInvariant ==
 (* Non-vacuity witnesses: each is expected to be VIOLATED, which shows the   *)
 (* named situation is reachable.                                            *)
 
-\* A running survivor confirmed while its gate was off, and a later prune has
-\* re-engaged the gate (D1 is final from Init, so only a prune or a reported
-\* freeze turns it back on).
+\* A running survivor confirmed while its gate was off, and the gate is on
+\* again: either a later prune or a relay's report of an unsettled freeze
+\* re-engaged it (D1 is final from Init, so nothing else can). The witness
+\* accepts either cause.
 WitnessGateReengages ==
     ~\E s \in SURVIVORS :
         /\ Running(s)
@@ -601,6 +602,9 @@ WitnessGateReengages ==
 
 \* Both drops final at a survivor whose gate is off again and which confirmed
 \* every frame, while another running survivor confirmed frozen frames too.
+\* The gate may be off because the drops settled or because fewer than two
+\* remotes still run; with three survivors a pruned ORIGIN leaves one, so the
+\* witness accepts either cause.
 WitnessBothDropsFinalGateOff ==
     ~\E s, t \in SURVIVORS :
         /\ s # t

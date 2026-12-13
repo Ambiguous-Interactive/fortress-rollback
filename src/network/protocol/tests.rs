@@ -8060,14 +8060,22 @@ fn peer_disconnected_count_tracks_every_write() {
         ack_frame: Frame::new(0),
         bytes: vec![],
     };
-    assert_eq!(protocol.peer_disconnected_count(), 0);
+    // Checked builds fall back to a recount when the stored count drifts, so
+    // check the stored count itself too: release builds read it directly.
+    macro_rules! assert_disconnected {
+        ($protocol:expr, $count:expr) => {{
+            assert_eq!($protocol.peer_disconnected_count, $count, "stored count");
+            assert_eq!($protocol.peer_disconnected_count(), $count, "accessor");
+        }};
+    }
+    assert_disconnected!(protocol, 0);
 
     protocol.merge_peer_connect_status(&input(vec![
         status(false, 3),
         status(true, 2),
         status(false, 4),
     ]));
-    assert_eq!(protocol.peer_disconnected_count(), 1);
+    assert_disconnected!(protocol, 1);
 
     // A stale connected claim cannot clear slot 1; slot 2 newly disconnects.
     protocol.merge_peer_connect_status(&input(vec![
@@ -8075,7 +8083,7 @@ fn peer_disconnected_count_tracks_every_write() {
         status(false, 9),
         status(true, 1),
     ]));
-    assert_eq!(protocol.peer_disconnected_count(), 2);
+    assert_disconnected!(protocol, 2);
 
     // A repeated report counts once.
     protocol.merge_peer_connect_status(&input(vec![
@@ -8083,23 +8091,20 @@ fn peer_disconnected_count_tracks_every_write() {
         status(true, 1),
         status(true, 1),
     ]));
-    assert_eq!(protocol.peer_disconnected_count(), 2);
+    assert_disconnected!(protocol, 2);
 
     protocol.set_peer_connect_status_for_tests(PlayerHandle::new(1), status(false, 5));
-    assert_eq!(protocol.peer_disconnected_count(), 1);
+    assert_disconnected!(protocol, 1);
     protocol.set_peer_connect_status_for_tests(PlayerHandle::new(9), status(true, 5));
-    assert_eq!(
-        protocol.peer_disconnected_count(),
-        1,
-        "out of range is ignored"
-    );
+    // Out of range is ignored.
+    assert_disconnected!(protocol, 1);
 
     #[cfg(feature = "hot-join")]
     {
         protocol.seed_peer_connect_status_for_reactivation(PlayerHandle::new(2), Frame::new(7));
-        assert_eq!(protocol.peer_disconnected_count(), 0);
+        assert_disconnected!(protocol, 0);
         protocol
             .seed_peer_connect_status_for_joiner_bootstrap(PlayerHandle::new(0), status(true, 4));
-        assert_eq!(protocol.peer_disconnected_count(), 1);
+        assert_disconnected!(protocol, 1);
     }
 }

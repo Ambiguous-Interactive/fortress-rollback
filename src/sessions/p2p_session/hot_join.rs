@@ -922,6 +922,18 @@ impl<T: Config> P2PSession<T> {
     /// commit barrier, and the Phase-4 timeout.
     #[cfg(feature = "hot-join")]
     pub(super) fn poll_npeer_host_serve(&mut self) {
+        // #995: the serve is out of `npeer` for the whole poll, and the
+        // capture gate folds `confirmed_frame` meanwhile. Keep the relay
+        // gate's in-flight hold visible until the poll returns, whether the
+        // serve is put back or concluded.
+        self.hot_join.serve_polling = true;
+        self.drive_npeer_host_serve();
+        self.hot_join.serve_polling = false;
+    }
+
+    /// The body of [`Self::poll_npeer_host_serve`].
+    #[cfg(feature = "hot-join")]
+    fn drive_npeer_host_serve(&mut self) {
         // Take the serve out so `self` stays borrowable; put it back unless the
         // serve concluded this poll.
         let Some(mut serve) = self.hot_join.npeer.take() else {
