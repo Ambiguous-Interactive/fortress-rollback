@@ -1527,10 +1527,9 @@ impl<T: Config> P2PSession<T> {
     /// **Caveat (#1003):** that model freezes locally, with no certificate, and
     /// with this gate added it violates `NoConfirmedDivergence` at N=4.
     /// Production reached the same divergence through uncertified gossip
-    /// adoption, which now fails closed, so a running session no longer
-    /// freezes a slot from gossip alone. The model does not describe that
-    /// certificate-only regime yet; a certificate-aware model is tracked with
-    /// #995.
+    /// adoption, which now fails closed, so a running session no longer newly
+    /// freezes a live slot from gossip alone. The model does not describe that
+    /// regime yet; a certificate-aware model is tracked with #995.
     pub(super) fn pessimistic_floor_relay_topology(&self) -> bool {
         self.relay_topology_visiting_fold_endpoints(|_| {})
     }
@@ -2707,7 +2706,16 @@ impl<T: Config> P2PSession<T> {
             // freeze this session already holds (`Suppress`) keeps the
             // configured behavior.
             let behavior = match event_policy {
-                DisconnectEventPolicy::Emit => DisconnectBehavior::Halt,
+                DisconnectEventPolicy::Emit => {
+                    report_violation!(
+                        ViolationSeverity::Warning,
+                        ViolationKind::NetworkProtocol,
+                        "Failing closed: a peer's gossip reports player {} disconnected with no \
+                         committed drop certificate",
+                        representative.as_usize()
+                    );
+                    DisconnectBehavior::Halt
+                },
                 DisconnectEventPolicy::Suppress => self.disconnect_behavior,
             };
             if let Err(e) = self.disconnect_player_with_policy(

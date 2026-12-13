@@ -9539,7 +9539,8 @@ fn drain_peer_dropped(session: &mut P2PSession<StubConfig>, into: &mut Vec<Playe
 #[test]
 fn p2p_uncertified_gossip_adoption_fails_closed_instead_of_diverging() -> Result<(), FortressError>
 {
-    let (y_view, z_view, z_state, z_dropped_y) = run_uncertified_gossip_adoption_n3(true)?;
+    let (y_view, z_view, z_state, z_dropped) = run_uncertified_gossip_adoption_n3(true)?;
+    let z_dropped_y = z_dropped.contains(&PlayerHandle::new(1));
     let diverged = confirmed_divergence(&y_view, &z_view);
     assert!(
         diverged.is_empty(),
@@ -9558,20 +9559,39 @@ fn p2p_uncertified_gossip_adoption_fails_closed_instead_of_diverging() -> Result
 }
 
 /// Control: when X's Goodbye reaches Y, Y starts a certified removal of X,
-/// which pre-empts the uncertified adoption, so nothing diverges.
+/// which reaches Z before X's gossip is folded, so Z continues with X dropped
+/// and nothing diverges. (If Y's prepare reached Z only after X's gossip, Z
+/// would fail closed instead: a legacy kick may halt the whole mesh.)
 #[test]
 fn p2p_uncertified_gossip_adoption_control_with_goodbye_delivered() -> Result<(), FortressError> {
-    let (y_view, z_view, _, _) = run_uncertified_gossip_adoption_n3(false)?;
+    let (y_view, z_view, z_state, z_dropped) = run_uncertified_gossip_adoption_n3(false)?;
     let diverged = confirmed_divergence(&y_view, &z_view);
     assert!(diverged.is_empty(), "(frame, Y, Z): {diverged:?}");
+    assert_eq!(
+        z_state,
+        SessionState::Running,
+        "the certified removal keeps Z running"
+    );
+    assert_eq!(
+        z_dropped,
+        vec![PlayerHandle::new(0)],
+        "Z drops X through the certificate"
+    );
     Ok(())
 }
 
-/// Returns Y's and Z's confirmed views of slot Y, Z's final state, and whether
-/// Z reported `PeerDropped(Y)`.
+/// Y's and Z's confirmed views of slot Y, Z's final state, and the handles Z
+/// reported as `PeerDropped`.
+type GossipAdoptionOutcome = (
+    BTreeMap<i32, u32>,
+    BTreeMap<i32, u32>,
+    SessionState,
+    Vec<PlayerHandle>,
+);
+
 fn run_uncertified_gossip_adoption_n3(
     suppress_goodbye: bool,
-) -> Result<(BTreeMap<i32, u32>, BTreeMap<i32, u32>, SessionState, bool), FortressError> {
+) -> Result<GossipAdoptionOutcome, FortressError> {
     let long = Duration::from_secs(20);
     let (mut sess_x, mut sess_y, mut sess_z, blocked, x_addr, y_addr, _z_addr, clock) =
         build_filtered_three_player_sessions_with_timeouts_and_prediction([long; 3], 8)?;
@@ -9632,7 +9652,7 @@ fn run_uncertified_gossip_adoption_n3(
         confirmed_slot_inputs(&sess_y, 1, 0, hi),
         confirmed_slot_inputs(&sess_z, 1, 0, hi),
         sess_z.current_state(),
-        z_dropped.contains(&h_y),
+        z_dropped,
     ))
 }
 
@@ -9777,5 +9797,12 @@ fn p2p_n4_uncertified_relay_adoption_does_not_diverge_survivors() -> Result<(), 
         diverged.is_empty(),
         "survivors B and C confirmed different inputs for slot D (frame, B, C): {diverged:?}"
     );
+    for (name, session) in [("B", &sess_b), ("C", &sess_c)] {
+        assert_ne!(
+            session.current_state(),
+            SessionState::Running,
+            "{name} must fail closed on uncertified disconnect gossip"
+        );
+    }
     Ok(())
 }

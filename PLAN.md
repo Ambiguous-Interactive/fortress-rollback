@@ -22,7 +22,7 @@ Refreshed 2026-12-13 from a four-lens pass (#903 comment 7667080449); #911, #979
 working this list in order; a P0/P1 fix still needs its red test or benchmark first.
 
 1. #995 P1 (measured, speed): the relay topology never disengages after a final drop (+76% Ir per
-   frame at N=16 after #996). #1003 stopped running sessions freezing a slot from gossip alone; the
+   frame at N=16 after #996). #1003 stopped running sessions newly freezing a live slot from gossip; the
    design still needs a certificate-aware `DoubleFailureRelay` model. Exit: `post_drop_mesh/N=16` within 5% of
    `survivor_mesh/N=15` in Ir; closes #986.
 2. #933 P3: three advance error paths. Exit: the three named red tests pass.

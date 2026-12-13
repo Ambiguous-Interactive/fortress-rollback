@@ -2169,8 +2169,9 @@ impl<T: Config> UdpProtocol<T> {
             // soundness argument and the one ambiguous equality corner.
             // Without this, a single pre-attempt packet reordered past the
             // final reactivation seed re-sticks the cache (the merge is
-            // deliberately sticky-disconnected) and permanently re-drops the
-            // live slot.
+            // deliberately sticky-disconnected) and makes this survivor fail
+            // closed on uncertified gossip (#1003); before #1003 it
+            // permanently re-dropped the live slot.
             #[cfg(feature = "hot-join")]
             if remote.disconnected
                 && floors
