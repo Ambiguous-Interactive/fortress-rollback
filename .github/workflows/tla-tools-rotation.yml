@@ -184,20 +184,14 @@ jobs:
           git config --local credential.https://github.com.username "x-access-token"
 
           title="fix(verification): rotate the TLA+ tools digest to upstream's rebuilt v${VERSION} jar"
-          if git ls-remote --exit-code --heads origin "${BRANCH}" >/dev/null; then
-            # A branch left by a failed run or a closed PR: reuse it only if
-            # it pins exactly this digest.
-            git fetch --depth=1 origin "${BRANCH}"
-            if [ "$(git show FETCH_HEAD:.tla-tools-digest | tr -d '[:space:]')" != "${UPSTREAM}" ]; then
-              echo "::error::Branch ${BRANCH} exists but does not pin ${UPSTREAM}; delete it and rerun."
-              exit 1
-            fi
-          else
-            git switch -c "${BRANCH}"
-            git add .tla-tools-digest
-            git commit -m "${title}"
-            git push origin "${BRANCH}"
-          fi
+          git switch -c "${BRANCH}"
+          git add .tla-tools-digest
+          git commit -m "${title}"
+          # The branch is always this one commit on the default branch. The
+          # verify job found no open PR for it, so a branch left behind by a
+          # failed run or a closed PR is replaced, never reused: reuse could
+          # propose changes the verify job never ran.
+          git push --force origin "HEAD:refs/heads/${BRANCH}"
 
           body="${RUNNER_TEMP}/rotation-pr.md"
           {

@@ -141,6 +141,12 @@ def test_rotation_pr_commits_only_the_digest_and_keeps_the_token_out_of_urls() -
     _, open_pr = _step(_job("propose")["steps"], "Open the rotation PR")
     run = open_pr["run"]
     assert "git add .tla-tools-digest\n" in run
+    # One fresh commit on the default branch, every time: a leftover branch
+    # is replaced, never reused.
+    assert run.count("git commit") == 1
+    assert 'git push --force origin "HEAD:refs/heads/${BRANCH}"' in run
+    for reuse in ("git fetch", "FETCH_HEAD", "ls-remote", "git merge", "git rebase", "git pull"):
+        assert reuse not in run, reuse
     assert re.search(r"git (add|commit)\s+(-A|-a|--all|\.\s)", run) is None
     assert "credential.helper" in run
     assert "x-access-token:" not in run and "https://x-access-token" not in run
