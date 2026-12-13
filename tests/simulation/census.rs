@@ -2326,13 +2326,17 @@ fn sparse_save_mode_survives_graceful_drop_rollback() {
     );
 }
 
-/// Two simultaneous drops whose survivor certificates cross incompatible
-/// asymmetric cuts cannot be serialized safely. The observers must hold their
-/// exposed prefixes and fail closed without emitting either uncertified drop.
+/// Two simultaneous drops at four players, where each remover can hear only
+/// one of the other two peers (blocked links 2->1 and 3->0). Peers 0 and 1
+/// are half of the four-member epoch. A removal needs a strict majority of
+/// the pre-removal epoch, target included (#980), so they cannot certify
+/// removing 2 or 3: two of four is exactly what let both halves of a 2|2
+/// split remove each other. The removers fail closed without emitting either
+/// uncertified drop, and no peer confirms a forked history.
 #[test]
-fn same_step_multi_drop_after_asymmetric_block_commits_majority() {
-    const SURVIVORS: [usize; 2] = [0, 1];
-    const DROPPED: [usize; 2] = [2, 3];
+fn same_step_multi_drop_after_asymmetric_block_fails_closed_without_an_epoch_majority() {
+    const REMOVERS: [usize; 2] = [0, 1];
+    const TARGETS: [usize; 2] = [2, 3];
 
     let schedule = same_step_multi_drop_schedule();
 
@@ -2344,46 +2348,44 @@ fn same_step_multi_drop_after_asymmetric_block_commits_majority() {
             report.blocked_drops_by_link
         );
     }
-    assert_eq!(
-        report.recovered_within_b,
-        Some(true),
-        "the strict-majority survivors must continue after the heal"
-    );
-    for observer in SURVIVORS {
-        for dropped in DROPPED {
-            assert!(
-                peer_event_payload_count(&report, observer, peer_dropped_key(dropped)) > 0,
-                "observer {observer} must emit the certified drop for {dropped}: {:?}",
+    for observer in 0..4 {
+        for target in TARGETS {
+            assert_eq!(
+                peer_event_payload_count(&report, observer, peer_dropped_key(target)),
+                0,
+                "observer {observer} must not emit an uncertified drop for {target}: {:?}",
                 report.peer_event_payload_counts_by_peer
             );
         }
     }
-    assert!(
-        !report.verdict.failures.iter().any(|failure| matches!(
-            failure,
-            OracleFailure::ConfirmedInputDivergence { .. }
-                | OracleFailure::StateDivergence { .. }
-                | OracleFailure::InbandDesyncDetected { .. }
-                | OracleFailure::ChecksumMismatchMetric { .. }
-        )),
-        "the majority certificate must remain divergence-free: {:?}",
-        report.verdict.failures
-    );
     let final_snapshot = report.trace_tail.last().expect("non-empty trace");
-    for observer in SURVIVORS {
+    for remover in REMOVERS {
         assert_eq!(
-            final_snapshot.session_states.get(observer),
-            Some(&TraceSessionState::Running),
-            "survivor {observer} must keep Running: {:?}",
+            final_snapshot.session_states.get(remover),
+            Some(&TraceSessionState::Synchronizing),
+            "remover {remover} must fail closed without a pre-removal epoch majority: {:?}",
             final_snapshot.session_states
         );
     }
-    for dropped in DROPPED {
+    assert!(
+        report.verdict.failures.iter().all(|failure| matches!(
+            failure,
+            OracleFailure::EndProgress { .. } | OracleFailure::PostHealLiveness { .. }
+        )),
+        "failing closed may cost liveness only, never safety: {:?}",
+        report.verdict.failures
+    );
+    // The targets keep Running but never confirm past the removers: with
+    // their inputs gone, no frame beyond the shared prefix is confirmed.
+    let removers_high = REMOVERS
+        .iter()
+        .map(|remover| report.final_confirmed[*remover])
+        .max()
+        .unwrap_or(i32::MIN);
+    for target in TARGETS {
         assert!(
-            report.final_confirmed[..2]
-                .iter()
-                .all(|survivor| { *survivor > report.final_confirmed[dropped] }),
-            "survivors must confirm past the dropped peer {dropped}: {:?}",
+            report.final_confirmed[target] <= removers_high + 1,
+            "target {target} must not confirm past the removers: {:?}",
             report.final_confirmed
         );
     }

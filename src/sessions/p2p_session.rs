@@ -21,8 +21,8 @@ use crate::sessions::checksum_basis::ChecksumBasisTracker;
 use crate::sessions::config::ClockFn;
 use crate::sessions::config::{DisconnectBehavior, ProtocolConfig, SaveMode};
 use crate::sessions::coordinated_drop::{
-    backfill_plan, fallback_coordinator, reset_backfill_grid, BackfillGridSource,
-    CoordinatedDropAttempt, CoordinatedDropBackfillPlan, CoordinatedDropFence,
+    backfill_plan, fallback_coordinator, removal_certificate_quorum, reset_backfill_grid,
+    BackfillGridSource, CoordinatedDropAttempt, CoordinatedDropBackfillPlan, CoordinatedDropFence,
     CoordinatedDropPhase, CoordinatedDropState, DeferredDropPrepare, DonorAnnouncement,
     FallbackDropPrepare, PendingTargetCommit, RejectedDropOperation, TerminalTargetWatermark,
     UnseenCommitEvidence, COORDINATED_DROP_COMMIT_RETRY_WINDOW, COORDINATED_DROP_FALLBACK_GRACE,
@@ -2389,7 +2389,10 @@ impl<T: Config> P2PSession<T> {
     /// quorum until the operation authority or the receiver's independently
     /// verified local history locks the digest, after which only matching
     /// transcripts count.
-    /// Only the resulting all-survivor certificate commits the operation.
+    /// The operation commits only on matching Ready transcripts from a strict
+    /// majority of the pre-removal membership, target included (three of
+    /// four, four of six; #980), so neither half of an even split can remove
+    /// the other. A two-player session keeps its one-survivor certificate.
     /// Participant loss, missing/conflicting history, resource refusal, or a
     /// two-second operation timeout fails closed by returning the session to
     /// [`SessionState::Synchronizing`] without emitting a drop event. Call

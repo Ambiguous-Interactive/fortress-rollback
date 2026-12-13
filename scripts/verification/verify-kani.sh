@@ -425,6 +425,7 @@ TIER1_PROOFS=(
     # Coordinated-drop state kernels (src/sessions/coordinated_drop.rs)
     "proof_coordinated_drop_fallback_is_not_the_coordinator"
     "proof_coordinated_drop_effective_coordinator_precedence"
+    "proof_removal_certificate_quorum_is_pre_removal_epoch_majority"
     "proof_coordinated_drop_backfill_plan_covers_every_frame"
     # Core frame/handle proofs (src/lib.rs)
     "proof_frame_new_valid"

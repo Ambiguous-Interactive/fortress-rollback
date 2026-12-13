@@ -7895,14 +7895,14 @@ fn half_certified_other_half(
     })
 }
 
-/// A symmetric-then-staggered N=4 `{A,B} | {C,D}` partition must not let BOTH
-/// halves certify the other half dropped and keep running (split brain).
+/// A symmetric-then-staggered N=4 `{A,B} | {C,D}` partition must not let
+/// either half certify the other half dropped (#980).
 ///
 /// Peers A<B<C<D are handles 0..3 under `ContinueWithout`. Each half holds
-/// exactly 2 of the 4-member epoch, so at most one half may certify. The
-/// automatic-timeout path gates on a whole-epoch strict majority, but an
-/// explicit `remove_player` certificate needs only `participants / 2 + 1` = 2
-/// of the 3 survivors, and two excuses waive the missing third:
+/// exactly 2 of the 4-member epoch, which is never a strict majority. Before
+/// #980 an explicit `remove_player` certificate needed only
+/// `participants / 2 + 1` = 2 of the 3 survivors, and two excuses waived the
+/// missing third, so both halves certified and kept running (split brain):
 /// - C/D removing A: participants {B,C,D}; deterministic coordinator B is
 ///   unreachable, so C takes over as acting fallback after the grace and the
 ///   fallback excuse waives B (`coordinated_drop_missing_witnesses_excused`).
@@ -7912,14 +7912,17 @@ fn half_certified_other_half(
 ///   excuse (`coordinated_drop_missing_reports_are_unresponsive`). The stagger
 ///   lets A/B certify C before C's own timeout would fail them closed.
 ///
+/// A removal now needs a strict majority of the pre-removal epoch, target
+/// included: three of four. Neither half has three, so both fail closed.
+///
 /// Schedules: (1) the staggered schedule with C/D removing B explicitly,
 /// (1b) the same with B removed by timeout, (2) long timeouts so only explicit
 /// removals can certify, (3) a perfectly simultaneous partition. Each schedule
 /// asserts its `remove_player` calls were accepted and no peer dropped its own
 /// half-mate, so the run cannot silently degenerate into a clean path.
 #[test]
-fn p2p_four_player_staggered_two_two_partition_cannot_certify_both_halves(
-) -> Result<(), FortressError> {
+fn p2p_four_player_staggered_two_two_partition_certifies_neither_half() -> Result<(), FortressError>
+{
     // Arrange
     let staggered = &[(500, 3, 0), (800, 0, 2), (800, 0, 3), (1_800, 3, 1)];
     let schedules = [
@@ -7979,9 +7982,11 @@ fn p2p_four_player_staggered_two_two_partition_cannot_certify_both_halves(
     }
 
     // Assert: at most one half certified the other half and kept running.
+    // Two of four is half the pre-removal epoch, never a strict majority
+    // (#980), so neither half may certify the other dropped, let alone both.
     assert!(
-        report.iter().all(|(_, ab, cd, _)| !(*ab && *cd)),
-        "split brain: both halves certified the other half dropped and kept running \
+        report.iter().all(|(_, ab, cd, _)| !*ab && !*cd),
+        "a 2|2 half certified the other half dropped and kept running \
          (label, A/B certified C+D, C/D certified A+B, per-peer outcomes A..D): {report:#?}"
     );
     Ok(())

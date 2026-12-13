@@ -88,6 +88,7 @@ SPECS=(
     "FreezeConvergence"
     "FrameAdvantageAggregation"
     "DoubleFailureRelay"
+    "MembershipEpochChain"
 )
 
 # Mutation checks intentionally expect a specific TLC property counterexample.
@@ -98,6 +99,7 @@ EXPECTED_FAILURE_CHECKS=(
     "CoordinatedPeerDropImmediateMin"
     "CoordinatedReadyDigestProvisionalCounts"
     "ChecksumBasisBlind"
+    "MembershipEpochChainParticipantQuorum"
 )
 
 # Positive companion configurations that share a base module but carry
@@ -588,6 +590,61 @@ verify_checksum_basis_blind() {
     return 1
 }
 
+verify_membership_epoch_chain_participant_quorum() {
+    local verbose="${1:-false}"
+    local label="MembershipEpochChainParticipantQuorum"
+    local output_file
+    output_file=$(mktemp)
+
+    local -a tlc_cmd=(
+        java
+        "-Xmx$TLA_MEMORY"
+        -XX:+UseParallelGC
+        -jar "$TLA_TOOLS_JAR"
+        -deadlock
+        -workers "$TLA_WORKERS"
+        -config "$TLA_DIR/MembershipEpochChain_ParticipantQuorum.cfg"
+        "$TLA_DIR/MembershipEpochChain.tla"
+    )
+    local -a run_cmd
+    if [[ -n "$TLA_SPEC_TIMEOUT" ]] && command -v timeout &> /dev/null; then
+        run_cmd=(timeout "$TLA_SPEC_TIMEOUT" "${tlc_cmd[@]}")
+    else
+        run_cmd=("${tlc_cmd[@]}")
+    fi
+
+    echo -e "${BLUE}Verifying $label expected counterexample...${NC}"
+    local exit_code=0
+    if [[ "$verbose" == "true" ]]; then
+        (cd "$TLA_DIR" && "${run_cmd[@]}") 2>&1 | tee "$output_file" || exit_code=$?
+    else
+        (cd "$TLA_DIR" && "${run_cmd[@]}") > "$output_file" 2>&1 || exit_code=$?
+    fi
+
+    # The pre-#980 survivor-only quorum must let two disjoint halves of a
+    # four-member epoch certify different removals (#980).
+    local expected_property='Error: Invariant NoForkedEpoch is violated.'
+    if [[ $exit_code -eq 12 ]] \
+        && grep -Fq "$expected_property" "$output_file" \
+        && grep -Fq 'Error: The behavior up to this point is:' "$output_file" \
+        && grep -qE '^[1-9][0-9,]* states generated,.* distinct states found' "$output_file" \
+        && ! grep -Eq 'Parsing or semantic analysis failed|Unable to access jarfile|Exception in thread|TLC threw' "$output_file"; then
+        echo -e "${GREEN}✓ $label produced the expected NoForkedEpoch counterexample${NC}"
+        RESULTS[$label]="PASS"
+        ((PASSED++))
+        rm -f "$output_file"
+        return 0
+    fi
+
+    echo -e "${RED}✗ $label did not produce the required NoForkedEpoch counterexample${NC}"
+    echo "TLC output (last 20 lines):"
+    tail -20 "$output_file"
+    RESULTS[$label]="FAIL"
+    ((FAILED++))
+    rm -f "$output_file"
+    return 1
+}
+
 verify_coordinated_peer_drop_companion() {
     local label="$1"
     local cfg_file="$2"
@@ -839,6 +896,16 @@ main() {
         :
     elif [[ -z "$target_spec" || "$target_spec" == "ChecksumBasis" ]]; then
         if ! verify_checksum_basis_blind "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+    fi
+
+    # The survivor-only quorum regression is part of the membership-chain gate.
+    if [[ "$any_failed" == "true" && "$fail_fast" == "true" ]]; then
+        :
+    elif [[ -z "$target_spec" || "$target_spec" == "MembershipEpochChain" ]]; then
+        if ! verify_membership_epoch_chain_participant_quorum "$verbose"; then
             any_failed=true
         fi
         echo ""

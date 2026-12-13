@@ -31,9 +31,10 @@ The removal path solves a **single-decree** problem:
 - Removals and reactivations are rare, operator- or timeout-driven, and serialized.
 - The participant set is derived from the agreed membership epoch, never from local
   reachability.
-- A commit requires a strict majority of the survivor participant set (the agreed epoch
-  minus the target handles), and a target is frozen at the certified cut before the
-  certificate is applied.
+- A commit requires Ready witnesses from a strict majority of the pre-removal epoch (the
+  agreed epoch, target included; #980), and a target is frozen at the certified cut
+  before the certificate is applied. A two-member epoch is the one exception: its lone
+  survivor certifies, because a majority of two would need the departing peer.
 - The protocol must be deterministic and replayable: the same bytes and schedule must
   produce the same trace on native, ARM, 32-bit, and WASM targets.
 - There is no replicated log, no throughput target, no disk, and no trusted clock.
@@ -104,9 +105,13 @@ covered the first six sources; the remaining sources were checked for a specific
   coordinator generation is the term-like era. A rejoin starts a fresh era, so a stale
   prepare cannot reopen an old operation.
 - **Raft membership-change safety**: one change at a time and a strict majority of the
-  agreed set. The certificate quorum is a strict majority of the survivors (targets
-  excluded), so the next era's quorum intersects it; the project additionally binds the
-  participant-set digest into the operation so a split view cannot derive two different
+  agreed set. Raft gets its overlap from one elected leader proposing every change. Here
+  each operation has its own deterministic coordinator, so two removals over one epoch
+  can race. The certificate quorum is therefore a strict majority of the pre-removal
+  epoch, target included: any two certificates over one epoch share a witness, and a
+  witness's Ready is durable. A survivor-only majority let the two halves of a 2|2 split
+  each certify the other dropped (#980; `MembershipEpochChain.tla`). The participant-set
+  digest is also bound into the operation, so a split view cannot derive two different
   denominators.
 - **VR view change**: a fallback must collect quorum evidence before it chooses, and a
   conflicting cut cannot be applied. The fallback is a bounded, deterministic view
@@ -122,9 +127,9 @@ covered the first six sources; the remaining sources were checked for a specific
 
 Membership is **CP** by design:
 
-- **Consistency**: a certificate requires a strict majority of the survivor participant
-  set (the agreed epoch minus the target handles), so a minority cannot fork the
-  confirmed history. A split-view heal that finds two incompatible cuts fails closed.
+- **Consistency**: a certificate requires a strict majority of the pre-removal epoch,
+  target included, so neither half of an even split can certify (#980) and a minority
+  cannot fork the confirmed history. A split-view heal that finds two incompatible cuts fails closed.
 - **Availability**: a reachable strict majority can certify a removal only when a
   permitted authority is also reachable: the deterministic coordinator, or the
   second-lowest fallback after the bounded coordinator grace. A minority, a majority
@@ -157,7 +162,10 @@ and then time out; that residual case is documented and remains fail-closed.
 
 - The models remain authoritative for the cut/quorum argument:
   `specs/tla/CoordinatorFailover.tla`, `CoordinatorFailoverCompeting.tla`,
-  `CoordinatorSplitView.tla`, and `CoordinatedPeerDrop.tla`.
+  `CoordinatorSplitView.tla`, `CoordinatedPeerDrop.tla`, and
+  `MembershipEpochChain.tla` (pre-removal-epoch quorum and the epoch chain, #980;
+  the arithmetic is Kani-proved by
+  `proof_removal_certificate_quorum_is_pre_removal_epoch_majority`).
 - Runtime evidence for the epoch guard lives in the focused session tests
   (`evicted_terminal_prepare_is_rejected_by_the_terminal_epoch`,
   `stale_terminal_epoch_prepare_is_rejected_at_a_participant`,
