@@ -104,14 +104,20 @@ attempt_automerge() {
     # main merges through a merge queue, and GitHub does not let GITHUB_TOKEN
     # add a pull request to one. Only this call uses AUTOMERGE_GH_TOKEN, an
     # App installation token; every check read above keeps GH_TOKEN.
-    local merge_env=()
+    args+=("$PR_URL")
+    local merged=1
     if [[ -n "${AUTOMERGE_GH_TOKEN:-}" ]]; then
-        merge_env=("GH_TOKEN=$AUTOMERGE_GH_TOKEN")
+        # An assignment prefix, not `env GH_TOKEN=...`: the token stays out of argv.
+        if output="$(GH_TOKEN="$AUTOMERGE_GH_TOKEN" gh "${args[@]}" 2>&1)"; then
+            merged=0
+        fi
     else
         echo "::warning::No automation App token is available to this run; enabling auto-merge with GITHUB_TOKEN, which cannot add the pull request to the merge queue. Enqueue it manually once it is green."
+        if output="$(gh "${args[@]}" 2>&1)"; then
+            merged=0
+        fi
     fi
-    args+=("$PR_URL")
-    if output="$(env "${merge_env[@]}" gh "${args[@]}" 2>&1)"; then
+    if [[ "$merged" -eq 0 ]]; then
         return 0
     fi
     echo "Auto-merge attempt failed for squash strategy: $output" >&2

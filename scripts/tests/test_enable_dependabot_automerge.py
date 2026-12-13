@@ -30,6 +30,7 @@ set -euo pipefail
 
 cmd="$1"
 subcmd="${2:-}"
+printf '%s %s %s\\n' "$cmd" "$subcmd" "${GH_TOKEN:-}" >> "${GH_STATE_DIR:?GH_STATE_DIR is required}/call-tokens"
 shift
 shift || true
 
@@ -270,6 +271,10 @@ def test_merge_call_uses_the_app_token_when_present(tmp_path: Path) -> None:
     tokens = (tmp_path / "merge-tokens").read_text(encoding="utf-8").splitlines()
     assert tokens == ["app-token"]
     assert "::warning::" not in result.stdout + result.stderr
+    calls = (tmp_path / "call-tokens").read_text(encoding="utf-8").splitlines()
+    reads = [call for call in calls if not call.startswith("pr merge ")]
+    assert reads, "the script reads PR and check state before merging"
+    assert all(call.endswith(" fake-token") for call in reads), reads
 
 
 def test_merge_call_warns_and_keeps_the_workflow_token_without_an_app_token(
