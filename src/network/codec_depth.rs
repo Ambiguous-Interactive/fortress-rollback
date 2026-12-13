@@ -51,7 +51,9 @@
 //!   visitor reserves `count * size_of::<T>()` bytes, so one granted element of
 //!   a large type already reserves its full size before any of it arrives.
 //!   Without a hint, visitors grow as elements actually decode, with amortized
-//!   linear copying, so every reservation is backed by bytes that were present.
+//!   linear copying, so every reservation is backed by elements that decoded
+//!   (up to about twice their count while doubling). An element's in-memory
+//!   size still comes from its type, whatever its encoded size.
 //!   Tuple and struct field counts come from the type, not the input, and pass
 //!   through unchanged. A hint is advisory, so this changes only
 //!   preallocation, not how many elements a sequence decodes (#1000).

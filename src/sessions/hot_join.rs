@@ -238,9 +238,10 @@ fn validate_snapshot_wire_size(
 ///
 /// Decodes through `codec::decode_bounded` so a corrupt or malicious snapshot
 /// cannot trigger an oversized allocation through the deserializer: a string or
-/// byte buffer is allocated only for bytes that are present, sequence and map
-/// preallocation is granted from a budget of `bytes.len()` elements, and `bytes`
-/// longer than `MAX_BOUNDED_DECODE_LEN` (64 MiB) is rejected outright.
+/// byte buffer is allocated only for bytes that are present, input-sized
+/// sequences and maps offer no size hint (so visitors reserve only for elements
+/// that actually decoded), and `bytes` longer than `MAX_BOUNDED_DECODE_LEN`
+/// (64 MiB) is rejected outright.
 /// Hand-written `Deserialize` implementations remain responsible for
 /// allocations they perform directly. See
 /// `codec::decode_bounded` for the full bincode allocation-bound analysis. The
@@ -669,8 +670,8 @@ pub(crate) fn encode_bridge_inputs<T: Config>(
 /// Returns [`FortressError::SerializationErrorStructured`] if the blob is
 /// truncated, malformed, has trailing bytes, or any element fails the bounded
 /// decode. `codec::decode_bounded_with_consumed` caps recursion, allocates
-/// strings and byte buffers only for bytes present, and grants preallocation
-/// from the blob's length, so a hostile length prefix passed through the
+/// strings and byte buffers only for bytes present, and offers no size hint
+/// for input-sized sequences and maps, so a hostile length prefix passed through the
 /// deserializer yields `Err`; a hand-written
 /// `Deserialize` implementation remains responsible for allocations it
 /// performs directly.
