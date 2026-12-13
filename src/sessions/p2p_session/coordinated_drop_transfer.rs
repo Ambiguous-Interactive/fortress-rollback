@@ -803,7 +803,15 @@ impl<T: Config> P2PSession<T> {
         // The source set is bounded by the endpoint handles the transport can
         // attribute; the evidence journal itself is bounded by `num_players`.
         evidence.sources.insert(source);
-        let corroborated = evidence.sources.len() >= needed;
+        // Re-check recorded sources against the current epoch: a source that
+        // has since been certified dropped no longer corroborates (#985
+        // review round 2). O(sources × epoch), both at most `num_players`.
+        let corroborating = evidence
+            .sources
+            .iter()
+            .filter(|recorded| Some(**recorded) != local_participant && epoch.contains(recorded))
+            .count();
+        let corroborated = corroborating >= needed;
         if corroborated {
             self.coordinated_drop
                 .unseen_commits

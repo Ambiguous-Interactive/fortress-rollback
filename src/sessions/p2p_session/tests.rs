@@ -9117,6 +9117,40 @@ fn unseen_commit_ignores_a_certified_dropped_source() {
     );
 }
 
+/// #985 review round 2: a source recorded before it was certified dropped no
+/// longer corroborates, so one current member's copy is still not enough.
+#[test]
+fn unseen_commit_drops_a_source_that_left_the_epoch() {
+    let mut session = n_player_majority_session(PlayerHandle::new(1), 4);
+    let commit = unseen_removal_commit(1);
+    assert_eq!(
+        session.coordinated_drop_accept_commit(commit, Some(0)),
+        Ok(())
+    );
+    assert_eq!(session.current_state(), SessionState::Running);
+
+    // Source 0 leaves the epoch, which still has two other members.
+    session
+        .coordinated_drop
+        .certified_dropped
+        .insert(PlayerHandle::new(0));
+    assert_eq!(session.coordinated_drop_membership_epoch(), vec![1, 2, 3]);
+    assert_eq!(
+        session.coordinated_drop_accept_commit(commit, Some(2)),
+        Ok(())
+    );
+    assert_eq!(
+        session.current_state(),
+        SessionState::Running,
+        "a departed source plus one current member must not corroborate"
+    );
+    assert_eq!(
+        session.coordinated_drop_accept_commit(commit, Some(3)),
+        Ok(())
+    );
+    assert_eq!(session.current_state(), SessionState::Synchronizing);
+}
+
 /// #985 review: a reserved hot-join slot is not a voter, so a joiner whose
 /// link is already running cannot halt a member with a forged commit.
 #[cfg(feature = "hot-join")]
