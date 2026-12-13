@@ -261,12 +261,13 @@ fn hostile_snapshot_decodes_allocate_in_proportion_to_their_bytes() {
     );
 
     // 60 nested `Node`s (120 of the 128 permitted nesting levels), each
-    // declaring 2^40 elements and holding only the next level, then the end
-    // of the input. Every level's vector is live when the decode fails.
+    // declaring 2^32 - 1 elements (a valid length on 32-bit targets too) and
+    // holding only the next level, then the end of the input. Every level's
+    // vector is live when the decode fails.
     let mut nested = Vec::new();
     for _ in 0..60 {
         nested.extend_from_slice(&1_u32.to_le_bytes());
-        nested.extend_from_slice(&(1_u64 << 40).to_le_bytes());
+        nested.extend_from_slice(&u64::from(u32::MAX).to_le_bytes());
     }
     let (decoded, nested_stats) =
         measure(|| decode_bounded_state::<HostileNest>(black_box(&nested)));

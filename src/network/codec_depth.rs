@@ -1222,14 +1222,15 @@ mod tests {
         }
     }
 
-    /// #983: a sequence that declares 2^40 elements in an 8-byte blob is
+    /// #983: a sequence that declares 2^32 - 1 elements in an 8-byte blob is
     /// offered at most the blob's length as its size hint, so no visitor can
-    /// preallocate from the declared count.
+    /// preallocate from the declared count. The count fits a 32-bit `usize`,
+    /// so the hint is reached on every target (#1008).
     #[test]
     fn size_hint_never_exceeds_the_input_length() {
         use crate::network::codec;
 
-        let declared = (1_u64 << 40).to_le_bytes();
+        let declared = u64::from(u32::MAX).to_le_bytes();
         let (probe, consumed) = codec::decode_bounded_prefix_with_consumed::<HintProbe>(&declared)
             .expect("the probe reads only the length");
         assert_eq!(consumed, 8);
@@ -1243,8 +1244,8 @@ mod tests {
         use crate::network::codec;
 
         let mut blob = 2_u64.to_le_bytes().to_vec();
-        blob.extend_from_slice(&(1_u64 << 40).to_le_bytes());
-        blob.extend_from_slice(&(1_u64 << 40).to_le_bytes());
+        blob.extend_from_slice(&u64::from(u32::MAX).to_le_bytes());
+        blob.extend_from_slice(&u64::from(u32::MAX).to_le_bytes());
         let (probes, consumed) =
             codec::decode_bounded_prefix_with_consumed::<Vec<HintProbe>>(&blob)
                 .expect("each probe reads only its length");
@@ -1343,7 +1344,7 @@ mod tests {
     fn type_sized_hints_pass_through_an_exhausted_budget() {
         use crate::network::codec;
 
-        let mut blob = (1_u64 << 40).to_le_bytes().to_vec();
+        let mut blob = u64::from(u32::MAX).to_le_bytes().to_vec();
         blob.extend_from_slice(&[1, 2, 3]);
         let ((probe, tuple), consumed) =
             codec::decode_bounded_prefix_with_consumed::<(HintProbe, TupleHint)>(&blob).unwrap();
