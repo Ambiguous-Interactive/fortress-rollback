@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797186677877,
+  "lastUpdate": 1797187457714,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "99f0dd26fb86667f6acba854fd632042c88f4d82",
-          "message": "fix(sessions): keep desync detection comparing under Sparse saving (#892) (#906)\n\n## Description\n\nFixes a P0 in desync detection. Under `SaveMode::Sparse` with\n`DesyncDetection::On`, one peer's checksum cursor could stall for the\nrest of the session. That peer never sent another checksum, so\n**neither** peer compared, and a real divergence was never reported.\n`sync_health` also kept reporting `InSync`.\n\n**Root cause.** Sparse saving keeps only its rollback anchor, the\nminimum confirmed frame. `check_checksum_send_interval` needs the saved\ncell for the exact scheduled frame, and Sparse almost never saved those\nframes. Once the ring slot was reused, the cell was gone for good, and\nthe cursor waited on it forever. A temporary trace showed one peer at\n`send=1 confirmed=98 saved=98` for the entire run.\n\n**Fix:**\n- **A separate checksum ring for Sparse + desync.** These sessions keep\n`sparse_checksum_cells`, indexed per scheduled frame. It holds\n`max_prediction / interval + 2` cells: 2 at the default interval of 60,\nnot 61 full states.\n- The forward advance saves a scheduled frame the first time it reaches\nit, and each re-simulated step of a rollback saves it again. So each\ncell holds the latest simulation of its frame, the same guarantee\n`EveryFrame` cells give.\n- A cell that already holds its frame is not re-saved on stalled or\nnon-advancing calls.\n- Rollback never loads these cells. A state saved while still predicted\ncan never become a Sparse anchor, and `newest_saved_frame_in_range`, the\nwindow-floor scan, and `load_frame` only see the sync layer's ring.\n- **A cursor never waits on a lost cell, in any save mode.** When the\ncell for the scheduled frame is gone, the cursor resumes at the oldest\nscheduled frame the ring can still hold (`checksum_skip_resume_frame`,\nsaturating arithmetic). Peers may skip different early frames, but they\nshare every later scheduled frame.\n- **User-visible change.** Sparse + desync sessions, including the\ndefault `DesyncDetection::On { interval: 60 }`, now issue an extra\n`SaveGameState` per scheduled frame per simulation pass. These saves are\nused only for their checksum, and applications must restore from the\ncell a `LoadGameState` names.\n- Documented in the changelog (Changed and Fixed), on\n`SaveMode::Sparse`, and in the user guide, `api-contracts.md`, and\n`architecture.md`.\n\nAlso included:\n- The production `report_violation!` site baseline is regenerated: one\nrenamed message and one new site.\n- bug-hunt lens 4 records #892 as known clean, and a new checklist item\npoints to #905.\n- PLAN.md drops the finished item.\n- The P2 speed band becomes \"5% to under 20%\". I promised this on the\n#904 review thread.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] 🧪 Test (adding or updating tests)\n- [x] 📚 Documentation (changes to documentation only)\n\n## Verification Impact\n\n- [x] `updated:\np2p_session_modules_keep_mapped_entry_points_test_visible` — the model,\nproof, or mapped test is updated in this PR\n\n`model-impact.py affected` flags six components. Five coordinated-drop\nones (provisional-ready, terminal-epoch, coordinated-barrier,\ncoordinator-failover, participant-split-view) map all of\n`src/sessions/p2p_session.rs` as a path, with no symbol list. The sixth\nis double-failure-relay, which also maps `lifecycle.rs`.\n- This change touches none of their symbols. It changes the checksum\nsend and Sparse save paths only. The checksum-basis and checksum-latch\ncomponents, which map `p2p_session.rs` by symbol, are not hit.\n- The mapped entry-points test now also pins the new child-module method\n`push_sparse_checksum_save` and the reworked\n`check_checksum_send_interval`, which tests call directly.\n- All six components' mapped nextest tests ran in the full tier and\npassed.\n- Their Kani and TLA artifacts cover `ready_transcripts.rs`,\n`terminal_epoch.rs`, and coordinated-drop code. This diff leaves those\nuntouched, so they were not rerun.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no\n`unwrap`/`expect`/indexing in production code; all frame math saturates\nor uses `checked_rem`)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `tests/sessions/p2p.rs::sparse_save_mode_still_detects_desync`\n- Setup: two Sparse peers, intervals 1 and 10, inputs changing every\nframe (constant rollbacks), and `CorruptibleGameStub` corrupting\nchecksums from frame 100.\n- Red on main @ 96ea6f43: `compared [0, 0]`, 191 \"Cell not found\"\nmisses. Green with the fix.\n-\n`tests/sessions/p2p.rs::sparse_save_mode_compares_checksums_without_false_desync`:\nsame setup with no corruption. Both peers must compare\n(`checksums_compared > 0`) with 0 `DesyncDetected`. Red on main (`[0,\n0]`), green with the fix.\n- `src/sessions/p2p_session/tests.rs`:\n- `checksum_skip_resume_frame_lands_on_the_grid_inside_the_ring` (table,\nincluding saturation).\n  - `checksum_schedule_frames_are_positive_multiples_of_the_interval`.\n- `checksum_cursor_resumes_after_its_cell_is_overwritten` (EveryFrame).\n- `sparse_checksum_ring_is_sized_per_scheduled_frame`,\n`sparse_checksum_slot_is_the_grid_position`, and\n`sparse_checksum_save_is_skipped_when_the_cell_already_holds_the_frame`.\n- The steady-state test also asserts zero \"Cell not found\" misses, so a\nregression in the forward save cannot hide behind the skip path.\n- `checksum_harvest_sparse_exact_match_miss_skips_no_stale_read` pinned\nthe stall (\"cursor must not advance\"). It now asserts the resume. The\nstale wrapped cell is also planted in the new ring. A probe confirmed\nnon-vacuity: dropping the ring's exact-frame filter turns the test red.\n\n**Manual testing performed:**\n\n- `cargo nextest run --workspace --features tokio,json --no-fail-fast`:\n3868 passed, 78 skipped.\n- `cargo test --doc --features tokio,json` (168 passed);\n`RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps`; `cargo c`.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: all checks\npassed.\n- Cross-platform gate (\"Sessions\" row):\n- Ran: `cargo check --lib` for `wasm32-unknown-unknown`,\n`wasm32-unknown-emscripten`, and `wasm32-unknown-unknown --features\nhot-join`. All pass.\n- **Not run locally:** the wasm browser smoke and the Godot native and\nEmscripten lanes. This container has no Godot, `emcc`, or `wasm-pack`.\nThose lanes run in `ci-rust.yml` on `main`. The change has no\ntarget-specific code.\n- Fresh-context review, two local rounds:\n  - **Round 1:** no blocking findings.\n- M1: the ring kept up to `max_prediction + 1` stale full states. Fixed\nby per-scheduled-frame indexing.\n    - M2: no zero-miss assertion. Fixed.\n- M3: stale docs and an unflagged request-stream change. Fixed with the\nchangelog Changed entry, `api-contracts.md`, and `architecture.md`.\n- N1: the loaded frame was re-saved. Fixed, now skipped like\n`EveryFrame`.\n    - N2: duplicate saves on stalled calls. Fixed, see below.\n    - N3: \"checksum-only\" was misleading. Reworded.\n    - N4: lockstep never compares. Pre-existing, filed as #905.\n- **Round 2:** confirmed the M1 ring bound (a resumed frame is always\nstill held), and M2, M3, N1, and N3. It found that the first N2 fix\n(gating on `advancing`) missed stalled `advance_frame` calls and opened\na one-comparison skip window. Replaced by \"re-save only after a\nre-simulation or when the cell does not hold the frame\", pinned by a\nunit test.\n- CI rounds:\n- **Round 1** (52d40589): 48 passed. `Changelog Reminder` failed: one\n`[Unreleased]` entry was 518 characters, over the 280-character budget.\n- **Round 2** (f5a66af4): both #892 entries shortened (230 and 257\ncharacters). The `interval: 1` advice moved to the user guide.\n`check-changelog-release-ready.py` passes locally.\n  - The OpenAI review found 0 findings, and there are no review threads.\n\n## Related Issues\n\nFixes #892. Relates to #903 (production queue) and #905 (lockstep never\ncompares, found while fixing this).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-08T06:07:32Z",
-          "tree_id": "b406df3a696d7cf641f1df58d929d6823630c95a",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/99f0dd26fb86667f6acba854fd632042c88f4d82"
-        },
-        "date": 1796710861957,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 45032,
-            "range": "± 3618",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 27347,
-            "range": "± 265",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 802,
-            "range": "± 100",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1011,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 7867,
-            "range": "± 118",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3144,
             "range": "± 199",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "db9d0654e4dbda6456cea7a33deb2fd6566762c7",
+          "message": "fix(codec): charge every input-sized entry against one decode-wide budget (#1000) (#1018)\n\n## Summary\n\nCloses #1000. bincode yields as many sequence elements and map entries\nas a length prefix declares, and charges only their bytes against its\n`Limit`. Elements with an empty encoding (`()`, unit structs,\n`PhantomData`, structs whose fields are all skipped) cost no input, so\nan 8-byte prefix could drive up to 2^64 element decodes from a peer's\n`Config::State` snapshot (CPU) or, for non-zero-sized types, grow memory\nwithout bound.\n\n## Fix\n\n- `codec_depth` gives each decode one entry budget (`EntryBudget`, a\n`Cell` on the decode's stack; no allocation). Every element of an\ninput-sized sequence and every key of an input-sized map draws one\nentry. Tuples and structs take their field count from the type, so they\ndraw nothing.\n- Budget: one entry per input byte plus `EMPTY_ENTRY_ALLOWANCE` (4,096).\nEach entry with a non-empty encoding owns at least one input byte that\nno other entry owns (its tag, length prefix or scalar bytes), so only\nempty-encoded entries can exceed one per byte. A value holding up to\n4,096 of them always decodes. The error names the budget.\n- `decode_bounded_prefix_with_consumed` (replay files, bridge inputs)\nbudgets from the remaining stream while it decodes. It then checks the\nentries drawn against the bytes the value actually consumed. Without\nthat check, a replay of many short values could draw the whole stream's\nbudget once per value, which is quadratic.\n- Out of scope, as with allocation: a hand-written `Deserialize` that\npasses an input-derived length to `deserialize_tuple` is not charged.\nThe module docs and `docs/threat-model.md` say so.\n\n## Tests\n\n- Red first (42c1220b): `Vec<CountedUnit>` declaring 2^40 elements in 8\nbytes reached the test's 2^20-decode cap on every production path\n(`decode_bounded_prefix_with_consumed`, `decode_bounded_with_consumed`,\nhot-join `decode_bounded`).\n- Now each path fails after at most `len + 4096 + 1` element decodes,\nwith an entry-budget error. That covers the map case (`BTreeMap<(),\nCountedUnit>`).\n- Boundary and mutant tests:\n  - exactly `limit` entries decode and `limit + 1` fail;\n  - nested containers share one budget;\n  - type-sized containers draw nothing;\n  - dense values always fit;\n- the prefix post-check is pinned at its exact boundary (verified: it\nfails with the check removed or with `>` mutated to `>=`).\n- Existing transparency tests now decode through the production budget.\n\n## Cost\n\nFixed-width `Config::Input` decodes (the per-packet hot path) never open\nan input-sized container, so they draw nothing. The only added cost is\none `Cell` on the stack and a 16-byte `Limits` copy.\n\n## Validation\n\n- Local runs:\n  - fmt;\n  - clippy (CI command, all features);\n  - `cargo tfull`: 4007/4007;\n  - doctest;\n  - doc with `-D warnings`;\n  - `agent-preflight --full`;\n  - hot-join workspace suite: 4008/4008.\n- i686 (`--target i686-unknown-linux-gnu`): the codec tests pass, 115 of\n115. The hostile claim is capped at `usize::MAX`, so a 32-bit target\nreaches the budget instead of rejecting the length.\n- Fresh-context review: no Critical or Major findings. Its Minor\nfindings (quadratic replay work, a vacuous map assertion, doc precision,\nthe boundary mutant) are fixed in 7d0ce8b5 and ab956bd6, and a re-review\nconfirmed them.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-13T18:32:19Z",
+          "tree_id": "8498f5b44995af062a7b65a21c19720ea649c00a",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/db9d0654e4dbda6456cea7a33deb2fd6566762c7"
+        },
+        "date": 1797187456051,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39804,
+            "range": "± 737",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 25133,
+            "range": "± 140",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1244,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2787,
+            "range": "± 202",
             "unit": "ns/iter"
           }
         ]
