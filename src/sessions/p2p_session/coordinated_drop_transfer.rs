@@ -736,8 +736,16 @@ impl<T: Config> P2PSession<T> {
     /// uninvolved receiver cannot fully verify it. Agreement from a second
     /// endpoint is the available certificate evidence: the real certificate is
     /// broadcast by every survivor, while one peer (or one faulty relay) must
-    /// not be able to halt the session alone. A two-player session has no
-    /// second endpoint, so its sole peer is enough.
+    /// not be able to halt the session alone.
+    ///
+    /// The threshold counts the other members of the current membership epoch,
+    /// not configured roster slots (#985). An epoch with only one other member
+    /// has no second endpoint to corroborate: a two-player session, a
+    /// three-slot roster after a certified drop, or one with a reserved
+    /// hot-join slot. There the sole other member is enough. Otherwise this
+    /// would ignore every copy of a certificate that removed this session, and
+    /// a still-running target would keep playing on a history that already
+    /// dropped it until its own `disconnect_timeout`.
     pub(super) fn coordinated_drop_unseen_commit_corroborated(
         &mut self,
         commit: DropCommit,
@@ -747,7 +755,17 @@ impl<T: Config> P2PSession<T> {
             // Internal/test copies come from this session's own validated path.
             return true;
         };
-        let needed = if self.num_players <= 2 { 1 } else { 2 };
+        let local_participant = self
+            .player_reg
+            .local_player_handles_iter()
+            .filter_map(|handle| u16::try_from(handle.as_usize()).ok())
+            .min();
+        let other_members = self
+            .coordinated_drop_membership_epoch()
+            .into_iter()
+            .filter(|member| Some(*member) != local_participant)
+            .count();
+        let needed = if other_members <= 1 { 1 } else { 2 };
         if !self
             .coordinated_drop
             .unseen_commits
