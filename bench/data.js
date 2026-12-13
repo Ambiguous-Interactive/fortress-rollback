@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797192098456,
+  "lastUpdate": 1797193664125,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "a391e8c1768f79a51f5c20221bbadbbff6277bd1",
-          "message": "fix(rng): mix restart-varying entropy into the protocol RNG seed (#897) (#915)\n\n## Description\n\nWithout `protocol_rng_seed`, connection IDs and handshake nonces come\nfrom the thread-local `Pcg32` that `random()` uses. Its seed,\n`timing_entropy_seed`, mixed only the thread ID with\n`Instant::now().elapsed()`, which is about 0 and coarse on WASM. 1000\ndraws produced about 38 distinct seeds, so a restarted peer could reuse\nits previous `conn_id` and nonce sequence. That weakens the era fence.\n#897\n\n**Change:**\n- `timing_entropy_seed` now hashes these sources into one seed through a\npure `EntropySources::seed`:\n  - wall-clock time since the Unix epoch;\n  - a process-global draw counter;\n- that counter's address, which ASLR varies per process on most native\ntargets;\n- the process ID, on native targets only, since `std::process::id`\npanics on wasm;\n  - the thread ID;\n  - the elapsed time between two clock reads.\n- Docs on `from_entropy`, `timing_entropy_seed`, and `EntropySources`\nsay which sources differ across restarts. In browsers only the\nmillisecond wall clock does, so two pages started in the same\nmillisecond can still draw the same seed. That case is filed as #911\n(`getrandom` with `wasm_js` is an operator trade-off).\n- `protocol_rng_seed` stays deterministic.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none`: `model-impact.py affected --base origin/main` reports no\nmapped verification impact.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**. A clock before the Unix\nepoch is skipped (`None`), and `std::process::id` is compiled out on\nwasm.\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added:**\n- `entropy_seeds_are_distinct_across_draws`: 1000 draws must give at\nleast 999 distinct seeds.\n- `entropy_seed_changes_with_each_restart_source`: a restarted process's\nfirst draw has the same counter and thread, and in a browser no pid.\nWall-clock time 1 ms apart, the pid, and the counter address must each\nchange the seed on their own.\n\n**Red-first:** b48ccb6d adds only the distinctness test. On `main` it\ngives 38 distinct seeds per 1000 draws. A mutation probe that drops\n`wall_nanos` from the hash turns the restart test red (\"wall-clock time\nalone must change the seed\").\n\n**Manual testing performed:**\n- `cargo nextest run --workspace --features tokio,json`: 3878 passed.\n- `cargo test --doc --features tokio,json`: 168 passed.\n- `cargo clippy --workspace --all-targets -- -D warnings` with the\nmerge-queue set\n`hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census`:\nclean.\n- `scripts/docs/check-rustdoc-links.py`: exit 0.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: all checks\npassed.\n- **Cross-platform:** `cargo check --lib` is clean on\nwasm32-unknown-unknown, wasm32-unknown-emscripten, and wasm32-wasip1.\nThe s390x and wasm runtime lanes run in the merge queue.\n\n**Fresh-context review** (a subagent, given the diff and not my\nconclusions): no blockers, 2 should-fix, and 5 nits, all addressed in\n39dfb2ca.\n- **Should fix:** the distinctness test alone passed from the draw\ncounter even with the restart sources removed. The pure mixing step and\nthe restart test fix that. The browser limit is now documented, and #911\ntracks it.\n- **Nits:** stale `from_entropy` and seed docs, the ASLR wording (\"most\nnative targets\"), a constant that added no entropy (removed), and the\nCHANGELOG wording.\n\n## Related Issues\n\nFixes #897. Part of #903. Follow-up: #911.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-08T10:53:31Z",
-          "tree_id": "8048c4a5eb57855b306ff6ba14d3af1159785de7",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/a391e8c1768f79a51f5c20221bbadbbff6277bd1"
-        },
-        "date": 1796727944500,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60714,
-            "range": "± 574",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 31861,
-            "range": "± 135",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1863,
-            "range": "± 106",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1556,
-            "range": "± 100",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2841,
-            "range": "± 218",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2787,
             "range": "± 178",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "5f24d0cf5595683b9ed0aba37bb459a71afc44e0",
+          "message": "fix(sessions): the fallback is never an abort authority at the drop's coordinator (#1004) (#1021)\n\n## Summary\n\nFixes #1004.\n\nA coordinated drop's deterministic coordinator never records hearing\nitself, so on its own attempt `coordinator_heard_at` stays `None` and\nreads as silent. After `COORDINATED_DROP_FALLBACK_GRACE`,\n`coordinated_drop_abort_source_is_authority` therefore accepted a\nrelayed abort from the deterministic fallback, which ended the\ncoordinator's attempt.\n\nSince #984 each node extends its uncommitted deadline on its own view.\nSo the fallback can lose the coordinator, for example over a lossy\ncoordinator-to-fallback link, and give up at two seconds, while the\ncoordinator still hears a committing majority and is waiting on a\nlatched extension. The fallback's abort then failed the coordinator\nclosed and threw that extension away.\n\nThe fallback is now never an abort authority at the deterministic\ncoordinator, for any abort reason. This matches the existing rule that\nthe coordinator never adopts the fallback\n(`deterministic_coordinator_never_adopts_fallback`). Only the\ncoordinator's own deadline, its own supersede decision on a competing\nprepare, or a certificate ends its attempt.\n\n## Safety and liveness (CAP: membership is CP)\n\n- **No new certificate.** Ignoring an abort creates nothing; a commit\nstill needs `quorum` Ready reports at one locked cut. Participants that\nhonor the fallback's abort halt, or close the attempt before sending\nReady, so the coordinator can only commit with a majority that never\naccepted the abort.\n- **Bounded.** The coordinator's own latched deadline still ends the\nattempt, at most `max(2 s, disconnect_timeout + grace)` after it\nstarted. The test drives it past that deadline.\n- **No acting-coordinator bypass.** `acting_coordinator` is never `Some`\nat the deterministic coordinator; every path that sets it excludes the\ncoordinator.\n- **Epoch fences.** A Timeout abort's fence is an epoch the coordinator\nalready consumed when it admitted the operation. A losing-prepare\nSuperseded fence costs only liveness (a stale proposal times out); the\ncoordinator makes its own supersede decision on the competing prepare.\n- **Path without a local attempt.** The `!active_matches` fallback path\nalready never treated the fallback as an authority at the coordinator,\nsince it never records hearing itself. The two paths now agree.\n\n## Tests\n\n- Red first:\n`deterministic_coordinator_ignores_a_fallback_abort_for_its_own_attempt`.\n  - A silent participant latches the #984 extension.\n- At 2.5 s the fallback's abort lands, as both `Timeout` and\n`Superseded`. The coordinator stays `Running` with the same operation\nstill active, not a re-queued retry.\n- Past the latched deadline the coordinator still fails closed on its\nown.\n  - Without the fix each reason is red on its own:\n    - Timeout ends the attempt;\n    - Superseded re-queues the target and opens a fresh attempt.\n- A control run without the silent participant fails closed at 2.5 s,\nwhich shows the latch is load-bearing.\n- The existing fallback-authority tests still pass for non-coordinator\nparticipants: `fallback_abort_requires_silence_and_the_full_grace` and\n`three_participant_fallback_abort_is_authoritative_after_grace`.\n\n## Validation\n\n- Local runs on ba62f3ab:\n  - fmt;\n  - clippy (CI command);\n  - `cargo tfull`: 4014/4014;\n  - doctest;\n  - doc with `-D warnings`;\n  - `agent-preflight --full`;\n  - hot-join workspace suite: 4015/4015.\nThe final review commit (a test assertion, doc and CHANGELOG wording)\nwas re-checked with fmt, clippy, doc, and 121 coordinated-drop tests\nwith hot-join.\n- `model-impact affected --base origin/main`: no mapped component\nchanged.\n- The CHANGELOG fix is folded into the unreleased #984 entry, per the\nunreleased-code rule. PLAN item 2 drops #1004.\n- Fresh-context review: no Critical or Major findings, and it confirmed\nthe safety, liveness and coordinator-identity arguments above. Its Minor\nfindings are addressed: the CHANGELOG fold, the doc naming every abort\nreason, and the test driving past the latched deadline. Its re-review\nfound one Major: the Superseded half passed without the fix. That is\nfixed by the same-operation assertion.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-13T20:13:48Z",
+          "tree_id": "48b0b1669423ec6875ee68cb3db137c2e038f9d2",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/5f24d0cf5595683b9ed0aba37bb459a71afc44e0"
+        },
+        "date": 1797193662452,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 31276,
+            "range": "± 339",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 16834,
+            "range": "± 152",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 576,
+            "range": "± 7",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 703,
+            "range": "± 7",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 6519,
+            "range": "± 246",
             "unit": "ns/iter"
           }
         ]
