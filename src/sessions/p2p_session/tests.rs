@@ -12206,8 +12206,12 @@ fn disconnected_target_commit_closes_reactivation_and_installs_the_fence() {
 fn min_recommendation_is_reasonable() {
     // At least 2 frames to avoid micro-stuttering, but not more than 10
     // Use const_assert pattern to satisfy clippy about const assertions
-    const _: () = assert!(MIN_RECOMMENDATION >= 2);
-    const _: () = assert!(MIN_RECOMMENDATION <= 10);
+    const _: () = {
+        assert!(MIN_RECOMMENDATION >= 2);
+    };
+    const _: () = {
+        assert!(MIN_RECOMMENDATION <= 10);
+    };
     // Verify at runtime the constant is what we expect
     assert_eq!(MIN_RECOMMENDATION, 3);
 }
@@ -12216,8 +12220,12 @@ fn min_recommendation_is_reasonable() {
 fn default_max_event_queue_size_is_reasonable() {
     // Should be large enough to buffer network events (at least 50)
     // but not so large as to consume excessive memory (at most 1000)
-    const _: () = assert!(DEFAULT_MAX_EVENT_QUEUE_SIZE >= 50);
-    const _: () = assert!(DEFAULT_MAX_EVENT_QUEUE_SIZE <= 1000);
+    const _: () = {
+        assert!(DEFAULT_MAX_EVENT_QUEUE_SIZE >= 50);
+    };
+    const _: () = {
+        assert!(DEFAULT_MAX_EVENT_QUEUE_SIZE <= 1000);
+    };
     // Verify at runtime the constant is what we expect
     assert_eq!(DEFAULT_MAX_EVENT_QUEUE_SIZE, 100);
 }

@@ -1242,7 +1242,9 @@ impl<T: Config> SyncLayer<T> {
 /// not only `#[cfg(test)]` — so the compiler refuses any future
 /// regression that violates it (e.g., a new feature gate that
 /// accidentally reduces `INPUT_QUEUE_LENGTH` below 2).
-const _INPUT_QUEUE_LENGTH_IS_VALID: () = assert!(crate::input_queue::INPUT_QUEUE_LENGTH >= 2);
+const _INPUT_QUEUE_LENGTH_IS_VALID: () = {
+    assert!(crate::input_queue::INPUT_QUEUE_LENGTH >= 2);
+};
 
 impl<T: Config> InvariantChecker for SyncLayer<T> {
     /// Checks the invariants of the SyncLayer.

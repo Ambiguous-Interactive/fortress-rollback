@@ -464,7 +464,9 @@ mod tests {
         // This should be larger than IDEAL_MAX_UDP_PACKET_SIZE to handle edge cases
         assert_eq!(SEND_BUFFER_SIZE, 1024);
         // Compile-time assertion that send buffer is larger than ideal packet size
-        const _: () = assert!(SEND_BUFFER_SIZE > IDEAL_MAX_UDP_PACKET_SIZE);
+        const _: () = {
+            assert!(SEND_BUFFER_SIZE > IDEAL_MAX_UDP_PACKET_SIZE);
+        };
     }
 
     // ==========================================
