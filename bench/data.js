@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797195447784,
+  "lastUpdate": 1797198737309,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "7ae08d5ff17ac63441ad0ad3a594f38ce49575c2",
-          "message": "perf(protocol): build input connect-status snapshots only for spectators (#899) (#917)\n\n## Description\n\nEach `Event::Input` carried an `Arc<[ConnectionStatus]>` snapshot of the\npacket's connect-status gossip. `UdpProtocol::on_input` reused the\nprevious snapshot only when the gossip was byte-identical. On a live\nlink, `last_frame` advances every frame, so every received input packet\nallocated a fresh snapshot of N statuses. Only the spectator session\nreads it. `P2PSession` matches `Event::Input { input, player, .. }` and\nreads connect status from the endpoint, which\n`merge_peer_connect_status` keeps updating on every packet. #899\n\n**Change:**\n- `Event::Input.peer_connect_status` is now\n`Option<Arc<[ConnectionStatus]>>`. It is built only after\n`UdpProtocol::enable_input_connect_status_snapshots()`.\n- `SessionBuilder` opts in on every spectator host endpoint, and that is\nthe only place spectator hosts are created.\n- P2P endpoints emit `None` and never build a snapshot.\n- `rearm_for_rejoin` carries the opt-in across the rebuild.\n- If a spectator ever saw `None`, it drops that host with one\n`InternalError` and a `Disconnected` event. Silently skipping inputs it\nhas already acked would stall the stream.\n- The fuzz helper opts in, so the snapshot cache stays fuzzed.\n- No wire change. Nothing P2P-side read the event's snapshot.\n\n**Result:** the warmed networked P2P receive poll costs 4 allocations\nand 992 bytes at N = 2, 4, and 16, where it was 5/1024 at N=2. Its cost\nno longer grows with the player count. This removes allocator traffic on\nevery received input packet in every P2P session. It is an\nallocator-pressure gain, like #898, and has no separate latency\nbenchmark.\n\nPLAN.md drops the finished #899 item. The violation-site baseline\nregisters the one new `InternalError` site, regenerated with\n`violation_sites.py --write`.\n\n## Type of Change\n\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed.\n`model-impact.py affected --base origin/main` reports none: `on_input`,\nthe event, and the builder are not mapped, and the spectator change is\nin `handle_event`, not the mapped `merge_connection_status`.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Allocation contract** (`tests/allocation_contract.rs`): the warmed\nnetworked P2P receive tightens from a 6/1280 ceiling to exactly 4/992,\nand N=4 and N=16 must equal N=2.\n\n**Red-first:** applied to the #898 head, the tightened ceiling fails:\n\"warmed 2-player networked P2P receive used 5 allocation operations\n(ceiling 4)\".\n\n**Tests added:**\n- `on_input_without_opt_in_builds_no_status_snapshot`: a P2P endpoint\nemits `None` and its cache stays empty while the gossip changes.\n- `spectator_drops_a_host_whose_input_carries_no_status_snapshot`: one\nError, `Some(host_index)`, and a `Disconnected` event.\n- Tests that check snapshot sharing now opt in explicitly: the reuse\nunit test and the property test. Both still assert event counts, so a\nmissing snapshot fails them rather than being filtered out.\n\n**Probes:**\n- An empty `enable_input_connect_status_snapshots` fails 12 of 46\nspectator tests.\n- Deleting the builder's call fails to compile, because the setter\nbecomes dead code.\n\n**Manual testing performed:**\n- On 7c4f379b; the rebase onto ad4ba6ed left the tree byte-identical:\n- `cargo nextest run --workspace`: 3885 passed with `tokio,json`, and\n3886 with `hot-join,tokio,json,sync-send,paranoid`.\n- `cargo clippy --workspace --all-targets -- -D warnings` with the\nmerge-queue set\n`hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census`:\nclean.\n- `cargo test --doc` passes 168. `RUSTDOCFLAGS=\"-D warnings\" cargo doc\n--document-private-items` and `cargo fmt --check` are clean.\n- On 76be3346 (adds only the baseline TSV and PLAN.md):\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: all checks\npassed.\n- The violation-site baseline gains exactly one line, for the new\n`InternalError` site.\n  - `check-plan-hygiene.py` passes.\n- **Cross-platform:** no wire, float, or width change; `Option<Arc<_>>`\nis the same on every target. The s390x and wasm lanes run in the merge\nqueue.\n\n**Fresh-context review** (a subagent, asked to find spectator paths\nwithout the opt-in and P2P readers of the snapshot): found neither, and\nno blocker. 1 should-fix and 5 nits, all addressed in 7c4f379b.\n- **Should fix:** a misplaced rustdoc.\n- **Nits:**\n  - `rearm_for_rejoin` now carries the flag.\n  - The `None` arm drops the host visibly, and a test pins it.\n  - Stale snapshot comments are reworded.\n  - The contract asserts equality across N.\n  - The fuzz helper opts in.\n\n## Related Issues\n\nFixes #899. Part of #903.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-08T11:33:58Z",
-          "tree_id": "185204e569048c966c9580a883221209ae274090",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/7ae08d5ff17ac63441ad0ad3a594f38ce49575c2"
-        },
-        "date": 1796730439606,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 42465,
-            "range": "± 899",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 26667,
-            "range": "± 423",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 682,
-            "range": "± 71",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 869,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 6871,
-            "range": "± 219",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2766,
             "range": "± 163",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "17b6b500fa122d407ad2cee924da7f54f4c155c9",
+          "message": "fix(sessions): no lone removal certificate while a rejoin can widen either side's epoch (#1022) (#1025)\n\nCloses #1022.\n\n## The bug\n\nDuring an N-peer reactivation, peers change their membership epoch at\ndifferent moments (see the #1006 doc on\n`coordinated_drop_membership_epoch`):\n\n- The coordinator H counts the rejoining slot R once it commits.\n- A survivor S counts R once `JoinCommitted` arrives.\n\nA two-member epoch is the one place the removal quorum is not a\nmajority: its lone survivor certifies alone, and no receiver checks the\ncertificate. So in the roster {H, S, R}, with R certified-dropped and\nrejoining, S can still be on {H, S} while H already counts {H, S, R}. S\ncould then remove H alone, for example on the user's request, on H's\ngoodbye, or by re-queueing after a mismatched prepare. Meanwhile R,\nwhich S has already reopened, belongs to H's world. The red test\nreproduced step 3 of the issue.\n\nThe reverse direction also exists. A slot reserved at build time is left\nout of the coordinator's epoch until its serve commits, but a survivor\nlifts the reservation when it reopens. During that window the\ncoordinator is the side that can certify alone.\n\n## The fix\n\n`coordinated_drop_hold_lone_certificate`, called from\n`begin_coordinated_drop_with_origin`, holds a one-member participant set\nin the intent queue while a rejoin this peer takes part in can still\nwiden its epoch (`coordinated_drop_rejoin_may_widen_epoch`). That is the\ncase when:\n\n- a survivor has reopened the slot but has not applied the commit, or\n- a coordinator's serve is still open.\n\nEvery wait is bounded:\n\n- **Survivor:** the reopened attempt closes on `JoinCommitted`,\n`JoinAborted`, a newer directive, or the joiner endpoint's death. It\nalso closes once the coordinator's endpoint is gone, through the new\n`close_reopened_pending_after_coordinator_loss`. That close uses the\ncommit-evidence read the joiner-death close uses. Without it, a\ncoordinator that committed and then left, after S missed every\n`JoinCommitted` resend, would hold S's removal forever (review round 1).\n- **Coordinator:** the serve commits, or it reaches\n`serve_timeout_polls` and aborts. A dead survivor is pruned from the\nacks the serve waits for.\n\nWhat the gate leaves alone:\n\n- **Pre-reopen pending.** The coordinator commits only after every\nsurvivor it still counts as live has reopened and acked. Before S\nreopens, H can commit only after pruning S as dead, which is the\nordinary two-member partition. Waiting here would also wedge, because\nnothing closes such a pending.\n- **Automatic timeouts.** On a two-member view these already fail closed\nbefore `begin`: `automatic_drop_survivor_quorum_met` needs a strict\nmajority, and one reachable member of two never is one. The gate\ntherefore matters for explicit removals, goodbyes, and the\ndeferred-prepare re-queue.\n\nOn the evidence corner: a survivor whose coordinator is gone, and that\nfinds no commit evidence, closes the attempt as aborted. It restores R\nas frozen and removes H alone, so R is not part of its world. This is\nthe residual `close_unheard_reopened_attempt` already documented. The\nfix does not widen it.\n\n## Tests\n\n- `two_member_view_does_not_remove_alone_while_a_rejoin_is_in_flight`\n(red first). The removal is queued while the attempt is in flight. When\nthe attempt closes as aborted, S removes H alone. When it closes as\ncommitted, S counts R and starts a two-survivor attempt.\n- `coordinator_does_not_remove_alone_while_its_serve_is_open`. Covers\nthe reverse direction for both serve outcomes.\n-\n`two_member_view_releases_the_removal_when_the_rejoin_coordinator_is_gone`.\nWith H's endpoint gone, the attempt closes by evidence and the removal\nproceeds. A pre-reopen pending is not held.\n- Each test fails without the arm it covers. Two mutants were checked by\nhand and both are caught: `reopened` weakened to `is_some()`, and\ncoordinator reachability forced to false.\n- Validation:\n  - `cargo tfull`: 4018/4018. Hot-join suite: 4019/4019.\n- Clippy (CI feature set), doctest, the two CI doc builds, and\n`agent-preflight --full` all pass.\n  - The violation-site baseline now includes the new close's warning.\n  - `model-impact affected`: none mapped.\n\n## Review\n\nA fresh-context reviewer found no safety bug, in either direction or for\neither exclusion mechanism.\n\n- **Round 1** raised one Major, the coordinator-loss wedge, which is\nfixed. Its Minors are also handled: the doc now lists every closer and\nnames the re-queue path; the pre-reopen exclusion is tested; and the\ncoordinator test explains why it closes the serve by hand.\n- **Round 2** found no Critical or Major issues, and confirmed the wedge\nis closed:\n  - the Goodbye and deferred-prepare paths both go through the hold;\n  - a silent coordinator already fails S closed on a two-member timeout;\n- a kick of a live coordinator only defers, because S re-acks every poll\nand H's post-serve announcer answers;\n  - `NetworkInterrupted` cannot fire the close early.\n\nTwo Minors from round 2 are fixed. Goodbye leaves the endpoint running,\nso the test now also delivers a Goodbye, which catches a mutant that\ndrops the `has_reported_disconnect()` arm. The doc now names the\nabort-arm residual: a coordinator that committed and left before S\nconfirmed frame F sacrifices R, which fails closed, rather than\nsplitting membership.\n\nOne known cost remains: while a removal is held, each poll drops the\nconfirmed-frame cache. This is speed only and confined to the held\nwindow.\n\nThe CHANGELOG has a **Pre-existing** Fixed entry, because N-peer\nreactivation shipped in 0.14.0. The two specs and the PLAN are updated.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-13T21:38:19Z",
+          "tree_id": "05e45b2842cbf5ac3d24168704719e6fcd355072",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/17b6b500fa122d407ad2cee924da7f54f4c155c9"
+        },
+        "date": 1797198735634,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 62097,
+            "range": "± 845",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 30867,
+            "range": "± 650",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1862,
+            "range": "± 114",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1555,
+            "range": "± 76",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3017,
+            "range": "± 199",
             "unit": "ns/iter"
           }
         ]
