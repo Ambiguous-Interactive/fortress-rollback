@@ -1667,16 +1667,19 @@ impl<T: Config> P2PSession<T> {
 
     /// Whether the relay gate considers `endpoint` at all: reserved hot-join
     /// endpoints (a slot awaiting its joiner) are neither a prune nor a relay.
-    #[cfg(feature = "hot-join")]
+    /// Without hot-join no endpoint is reserved. One function serves both
+    /// builds so the mutation lane, which builds with hot-join, has no
+    /// compiled-out variant whose mutants could only survive.
+    #[cfg_attr(not(feature = "hot-join"), allow(clippy::unused_self))]
     fn endpoint_in_relay_gate(&self, endpoint: &UdpProtocol<T>) -> bool {
-        !self.hot_join.endpoint_is_reserved(endpoint)
-    }
-
-    /// Without hot-join no endpoint is reserved.
-    #[cfg(not(feature = "hot-join"))]
-    #[allow(clippy::unused_self)]
-    fn endpoint_in_relay_gate(&self, _endpoint: &UdpProtocol<T>) -> bool {
-        true
+        #[cfg(feature = "hot-join")]
+        let reserved = self.hot_join.endpoint_is_reserved(endpoint);
+        #[cfg(not(feature = "hot-join"))]
+        let reserved = {
+            let _ = endpoint;
+            false
+        };
+        !reserved
     }
 
     /// Detects running→pruned endpoint transitions and, when any occurred,
