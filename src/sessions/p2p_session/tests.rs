@@ -5990,8 +5990,15 @@ fn deterministic_coordinator_ignores_a_fallback_abort_for_its_own_attempt() {
         );
         session.drive_coordinated_drop();
         assert_eq!(session.current_state(), SessionState::Running, "{reason:?}");
-        assert!(
-            session.coordinated_drop.active.is_some(),
+        // The same attempt, not a re-queued retry: a Superseded abort the
+        // coordinator accepted would requeue the target and open a new one.
+        assert_eq!(
+            session
+                .coordinated_drop
+                .active
+                .as_ref()
+                .map(|active| active.operation),
+            Some(operation),
             "{reason:?}: the fallback is not an authority over the coordinator's attempt"
         );
 
