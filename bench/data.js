@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797156073815,
+  "lastUpdate": 1797157839177,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "069b5b0f4065f711ae0c757123a5abe4d3015413",
-          "message": "test(sessions): pin relay content and the budget boundary (#816) (#863)\n\n## Goal\n\nClose #816 by pinning the two relay-test gaps found by the #814\nfresh-context review:\n\n1. the N=16 relay-journal comment arithmetic (39 vs 38 entries),\n2. relay content beyond the remote Ready entries, and\n3. the `full_journal_count == relay_budget` canonical-branch boundary.\n\nNo production behavior changes.\n\n## Description\n\n- Fix the N=16 comment: the relay journal is 38 entries (14 remote\ninventory + 14 remote Ready +\n  10 backfill), not 39.\n- Add `bounded_relay_slice_pins_inventory_ready_and_backfill_content`: a\n9-entry full journal\n(3 remote inventory + 3 remote Ready + 2 relayed backfill + local Ready)\nis above the N=16\nbudget of 8, so the rotating slice runs. Seeded cursor 2 crosses all\nthree artifact classes:\nlocal Ready, `inv3, ready4, ready5, ready6, backfill0, backfill1, inv1,\ninv2`; the exact\nper-endpoint `DropReport`/`DropBackfill` sequence is asserted and the\ncursor returns to 2.\n- Add `full_journal_at_the_relay_budget_keeps_canonical_order`: 3 remote\ninventory + 4 locked\nReady + 1 backfill = 8 == budget. The canonical branch emits inventory,\nReady, backfill and\n  resets the seeded cursor (3) to 0.\n- Both fixtures keep the quorum above the report count and pin the\nattempt start, so the drive\n  call cannot commit or time out during the measured poll.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (test-only change; no\nproduction code modified)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`src/sessions/p2p_session/tests.rs::bounded_relay_slice_pins_inventory_ready_and_backfill_content`\n-\n`src/sessions/p2p_session/tests.rs::full_journal_at_the_relay_budget_keeps_canonical_order`\n- Comment-only correction in\n`n16_removal_bounds_relayed_drop_control_journal_per_poll`.\n\n**Red controls (temporary, reverted):**\n\n- `full_journal_count <= relay_budget` → `<`: boundary test fails with\n  `endpoint batch 0 diverged from the canonical full-journal order`.\n- Removing the remote-inventory `relay_journal.extend` block:\nmixed-content test fails with\n`the bounded slice must relay every journal entry exactly once per\nendpoint` (`left: 84`,\n  `right: 126`).\n\n**Commands and results:**\n\n```text\ncargo nextest run --lib --features hot-join,tokio,json -E '<four relay tests>'  4 passed / 2,425 skipped\ncargo fmt --all -- --check && cargo c && cargo tf                              3,044 passed / 515 skipped\ncargo tfull (first run)                                                        FAILED on the pre-existing #826 4-player sync-test allocation row\ncargo tfull (rerun)                                                            3,859 passed / 78 skipped\ncargo test --doc                                                               160 passed / 52 ignored\nRUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features hot-join,tokio,json,sync-send --document-private-items  clean\npython3 scripts/ci/agent-preflight.py --full --auto-fix                        all checks passed\n```\n\nThe first `cargo tfull` failure is the open #826 load-sensitive row\n(`tests/allocation_contract.rs:871`, `warmed 4-player sync-test frame\nrepetition 1`, 4 allocations /\n900 bytes), the same shape PR #825 hit; the rerun passed. This PR does\nnot touch allocation\nproduction code or that fixture.\n\n## Related Issues\n\nCloses #816. Relates to #814, #815, #543, #826.\n\n## Risks and Rollback\n\n- Risk: the mixed-content fixture pins the current canonical order of\nthe three\n`relay_journal.extend` blocks. An intentional production reorder must\nupdate this oracle; that\n  is the intended signal.\n- Risk: the known #826 allocation flake can fail a full-suite run\nindependently of this PR; the\n  PR's own tests are deterministic and single-poll.\n- Rollback: revert this test-only commit; no production behavior, wire\nformat, or public API is\n  affected.",
-          "timestamp": "2026-12-06T19:25:48Z",
-          "tree_id": "c8916bcfd746a178a0f55caaed7190671acd69fe",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/069b5b0f4065f711ae0c757123a5abe4d3015413"
-        },
-        "date": 1796585817632,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 40036,
-            "range": "± 541",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 23500,
-            "range": "± 488",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1243,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2787,
-            "range": "± 202",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5346,
             "range": "± 216",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ad86e0edefb7f976b8c4a3b1fb7c01aeb19a6826",
+          "message": "fix(codec): bound bounded-decode allocation by the bytes present (#983) (#1001)\n\n## Description\n\nFixes #983. `codec::decode_bounded*` relied on bincode's 64 MiB `Limit`\nto bound allocation from peer bytes, but two allocations escape it.\nThese are the decodes behind a hot-join `Config::State` snapshot, and\nevery bounded peer input and replay decode.\n\n**Reproduced on `main`, through the bounded decode a joiner uses for a\nsnapshot:**\n- **Owned strings and byte buffers.** Through serde, bincode decodes an\nowned `String` or byte buffer by claiming the declared length and\nrunning `vec![0u8; len]`, and only then reading. An 8-byte `String`\nprefix declaring 64 MiB − 8 (the most the limit admits after the prefix\nitself) allocated **67,108,947 bytes** before failing with\n`UnexpectedEnd`.\n- **Sequence and map size hints.** bincode never charges these lengths\nagainst the limit and reports them as size hints, which serde's visitors\npreallocate from (up to 1 MiB per container). A hand-written visitor may\npreallocate with no cap at all. A 720-byte `enum HostileNest { Leaf,\nNode(Vec<HostileNest>) }` blob, 60 levels each declaring 2^40 elements,\nallocated **62,913,691 bytes**.\n\nThe issue's own 8-byte example (`0x0400_0000`) is rejected by the limit,\nbecause the prefix's own 8 bytes push it over. The red test uses the\nlargest admitted length.\n\n**Fix, all in the depth-limiting serde wrapper\n(`src/network/codec_depth.rs`):**\n- **Strings and byte buffers.**\n- `deserialize_string` and `deserialize_byte_buf` now ask bincode for\nthe borrowed form (`deserialize_str`/`deserialize_bytes`). That form\nclaims the same length against the limit, then checks it against the\nbytes present without allocating.\n- Small adapters answer the visitor with the owned call it asked for:\n`visit_string(v.to_owned())` and `visit_byte_buf(v.to_vec())`. That is\nexactly the call bincode made before, so values, errors\n(`UnexpectedEnd`, UTF-8) and limit accounting are unchanged.\n- A deserializer that cannot borrow answers `deserialize_str` with\n`visit_string`, which passes through. Both callers decode from a slice.\n- **Size hints.**\n- One per-decode budget, the input's length capped at the limit, is\nshared by every sequence and map whose length comes from the input\n(`deserialize_seq`/`deserialize_map`).\n- The first `size_hint` call on such a container grants `min(declared,\nremaining)` and spends it. Later calls return bincode's live count of\nthe elements left, capped by that grant.\n- Tuple and struct field counts come from the type and pass through\nunbudgeted.\n- Every element with a non-empty encoding costs at least one input byte,\nso a valid value's hints are exact. A hint is advisory, so a smaller one\nchanges only preallocation.\n\n**Measured after the fix:**\n- The string prefix allocates 91 bytes (the error message).\n- The nested blob allocates 17,371 bytes: 720 granted elements of 24\nbytes, plus the error.\n\n**Hot path.** `decode_bounded_with_consumed` runs on every received\ninput. A release probe that warms an 8-peer mesh, driving the receive\ndecode of a serde-derived newtype input, links to a **byte-identical\nbinary** on `main` and on this branch, while the library rlibs differ.\nFor inputs that hold no sequence, string or byte buffer, the budget is a\ndead store and compiles away.\n\n**Docs.** Comments in `codec.rs` and `hot_join.rs` claimed every\ncontainer is charged `len * size_of` against the limit before\nallocating. They are corrected, along with the new\n`docs/threat-model.md` bullet and the CHANGELOG entry.\n\n**Not fixed here, filed as #1000 (pre-existing).** A sequence of\nempty-encoded elements still decodes once per declared entry. Examples\nare `()`, unit structs, and structs whose fields are all skipped. That\nis unbounded work from 8 bytes, but only for a `Config::State` holding\nsuch a sequence. The docs name the gap.\n\n**PLAN.md:** #983 is removed and the later items renumbered; #1000 is\nadded to the P3 follow-ups.\n\n## Red evidence\n\nEach of these fails on `main` and passes here:\n- `tests/allocation_contract.rs`,\n`hostile_snapshot_decodes_allocate_in_proportion_to_their_bytes`. It\nruns through the new `#[doc(hidden)] __internal::decode_bounded_state`,\nwhich forwards to the joiner's snapshot decode.\n- `hot_join_snapshot_string_prefix_allocation_ceiling`: on `main`,\n67,108,947 bytes against a ceiling of 512.\n- `hot_join_snapshot_nested_sequence_allocation_ceiling`: on `main`,\n62,913,691 bytes against `len × size_of + 512`.\n-\n`network::codec_depth::tests::size_hint_never_exceeds_the_input_length`:\non `main` a visitor saw `Some(1099511627776)` from 8 bytes; now\n`Some(8)`.\n-\n`network::codec_depth::tests::size_hints_share_one_budget_across_a_decode`:\non `main` both nested probes saw 2^40; now 22 and 0 of a 24-byte budget.\n\nRegression pins, which also pass on `main` and each catch a mutant of\nthis fix:\n- `repeated_size_hints_count_down_as_elements_are_read`: a visitor that\nasks again sees `[3, 2, 1, 0]`. It fails if the first grant is frozen\n(`[3, 3, 3, 3]`).\n- `type_sized_hints_pass_through_an_exhausted_budget`: a 3-field tuple's\nhint stays `Some(3)` after a sequence spent the budget. It fails if\ntuples are budgeted.\n- `owned_strings_and_byte_buffers_decode_exactly`:\n- visitors that implement only `visit_string`/`visit_byte_buf` still\nwork;\n  - invalid UTF-8 errors;\n  - a prefix past the input fails with `UnexpectedEnd`.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] 📚 Documentation update\n- [x] 🧪 Test (adding or updating tests)\n\nThe bounded snapshot decode has shipped with hot-join, so this gets its\nown `**Pre-existing:**` entry under `### Fixed`. Wire bytes are\nunchanged, and no golden fixture moves.\n\n## Verification Impact\n\n- [x] `none`. `model-impact.py affected --base origin/main` reports \"No\nmapped verification impact\": the codec is unmapped.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no new panics;\nmalformed input stays a recoverable `Err`)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes (a\n`**Pre-existing:**` Fixed entry)\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n- `cargo tfull` (3968/3968), doctests, rustdoc with `-D warnings`,\nclippy, `agent-preflight.py --full --auto-fix`, and the allocation\ncontract with `--features hot-join`.\n- **Fresh-context review: 1 Major, fixed.** The first version froze the\nfirst size hint for the life of each container, while bincode's hint\ncounts down as elements are read. A visitor that asks again would have\nseen a stale count. The fix:\n  - type-sized tuples and structs are exempt;\n  - later calls return the live count capped by the grant;\n  - both behaviours are pinned by mutant-checked tests.\n- **Its Minors, also addressed:**\n- the truncated-prefix test now exercises the bytes-present check (not\nthe limit);\n  - the docs and changelog no longer overclaim, and they name #1000;\n  - the budget is capped at the limit for long replay slices;\n  - the comments record operation counts.\n- The reviewer verified that `String`, `Box<str>`, `Cow<str>`,\n`PathBuf`, `CString`, `serde_bytes::ByteBuf` and `bytes::Bytes` make\nidentical visitor calls. It also verified that the `&Cell` borrow is\nsound.\n\n## Related Issues\n\nFixes #983\nRelates to #903, #1000\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-13T10:16:00Z",
+          "tree_id": "40721c5138a36e58d02cee861457a1a228ee143e",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/ad86e0edefb7f976b8c4a3b1fb7c01aeb19a6826"
+        },
+        "date": 1797157837441,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 61008,
+            "range": "± 1161",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 30013,
+            "range": "± 123",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1862,
+            "range": "± 111",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1556,
+            "range": "± 112",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3152,
+            "range": "± 274",
             "unit": "ns/iter"
           }
         ]
