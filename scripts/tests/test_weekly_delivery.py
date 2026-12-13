@@ -417,7 +417,6 @@ def test_only_the_enqueue_mutation_uses_the_enqueue_token(
     monkeypatch.setattr(
         weekly_delivery, "required_workflows_passed", lambda *_a, **_k: (True, [])
     )
-    monkeypatch.setattr(weekly_delivery, "queue_is_empty", lambda *_a, **_k: True)
     monkeypatch.setattr(weekly_delivery, "_tree", lambda *_a, **_k: "tree")
     monkeypatch.setattr(
         weekly_delivery, "merge_queue_entry_state", lambda *_a, **_k: "QUEUED"
@@ -432,7 +431,10 @@ def test_only_the_enqueue_mutation_uses_the_enqueue_token(
         payload = kwargs.get("payload")
         query = str(payload.get("query", "")) if isinstance(payload, dict) else ""
         calls.append((query or path, kwargs.get("token")))  # type: ignore[arg-type]
-        return {"data": {"enqueuePullRequest": {"mergeQueueEntry": {}}}}
+        if "enqueuePullRequest" in query:
+            return {"data": {"enqueuePullRequest": {"mergeQueueEntry": {}}}}
+        # queue_is_empty runs for real: an empty queue.
+        return {"data": {"repository": {"mergeQueue": None}}}
 
     monkeypatch.setattr(weekly_delivery, "_api", fake_api)
 
@@ -449,10 +451,10 @@ def test_only_the_enqueue_mutation_uses_the_enqueue_token(
     )
 
     enqueues = [token for call, token in calls if "enqueuePullRequest" in call]
+    reads = [token for call, token in calls if "enqueuePullRequest" not in call]
     assert enqueues == ["app-token"]
-    assert all(
-        token is None for call, token in calls if "enqueuePullRequest" not in call
-    )
+    assert reads, "the merge-queue read must go through _api for this test to mean anything"
+    assert all(token is None for token in reads), reads
 
 
 def test_api_sends_an_explicit_token_only_to_its_own_call(
