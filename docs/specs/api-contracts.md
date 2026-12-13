@@ -703,7 +703,7 @@ remote-frame aging assumes symmetric one-way delay (`RTT/2`), so asymmetric path
 - One `FortressEvent::PeerDropped { handle, addr }` per non-spectator handle at the dropped address is queued, **followed by** exactly one `FortressEvent::Disconnected { addr }` in the same batch.
 - `confirmed_frame()` can continue to advance for remaining peers.
 
-**Protocol failure post:** Participant loss, unavailable/conflicting retained history, resource refusal, or a two-second timeout returns the session to `Synchronizing`, preserves the held confirmed prefix, and emits no `PeerDropped`.
+**Protocol failure post:** Participant loss, unavailable/conflicting retained history, resource refusal, or the operation timeout (two seconds, extended up to `disconnect_timeout` plus one second while a quorum that can still commit waits for a silent participant's verdict, #984) returns the session to `Synchronizing`, preserves the held confirmed prefix, and emits no `PeerDropped`.
 
 **Errors:**
 

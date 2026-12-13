@@ -158,11 +158,26 @@ pub(crate) struct PendingTargetCommit<A> {
 pub(crate) const COORDINATED_DROP_COMMIT_RETRY_WINDOW: web_time::Duration =
     web_time::Duration::from_secs(1);
 
+/// How long a coordinated-drop operation may stay uncommitted before it fails
+/// closed, and how long a committed operation keeps its attempt object to
+/// rebroadcast its commit.
+///
+/// A participant that has gone silent but has not yet reached its
+/// silence-timeout verdict extends this deadline up to that verdict, at most
+/// `disconnect_timeout` plus [`COORDINATED_DROP_FALLBACK_GRACE`] (see
+/// `P2PSession::coordinated_drop_deadline`, #984). The extension is latched per
+/// operation and also keeps a late commit's attempt object alive until it
+/// expires. A timeout never creates a certificate or lowers the quorum; it
+/// only decides when to stop waiting.
+pub(crate) const COORDINATED_DROP_OPERATION_DEADLINE: web_time::Duration =
+    web_time::Duration::from_secs(2);
+
 /// How long a non-coordinator waits after the most recent deterministic
 /// coordinator message before the lowest remaining survivor may act as
 /// coordinator.
 ///
-/// The operation deadline is two seconds, so this leaves one second for the
+/// The operation deadline is two seconds
+/// ([`COORDINATED_DROP_OPERATION_DEADLINE`]), so this leaves one second for the
 /// fallback prepare/report/cut/ready/commit exchange. A reachable coordinator's
 /// prepare or report normally arrives within one RTT and refreshes the window;
 /// the grace only releases a coordinator that has been silent for a full
@@ -340,6 +355,11 @@ pub(crate) struct CoordinatedDropState<A> {
     /// from other participants are relayed in bounded slices so one poll
     /// cannot amplify the whole journal to every endpoint (issue #543).
     pub(crate) journal_cursor: usize,
+    /// The latest silent-participant extension granted to the active
+    /// operation, as an absolute instant (see [`Self::latch_deadline`]). Keyed
+    /// by operation so a later attempt starts from its own computation. One
+    /// entry, so O(1).
+    pub(crate) deadline_latch: Option<(DropOperationId, web_time::Instant)>,
 }
 
 impl<A> Default for CoordinatedDropState<A> {
@@ -364,6 +384,48 @@ impl<A> Default for CoordinatedDropState<A> {
             closed_commit_cuts: VecDeque::new(),
             closed_commits: VecDeque::new(),
             journal_cursor: 0,
+            deadline_latch: None,
+        }
+    }
+}
+
+impl<A> CoordinatedDropState<A> {
+    /// Returns `operation`'s deadline, measured from `started_at`: `computed`,
+    /// raised to the latest silent-participant extension already granted.
+    ///
+    /// The extension (#984) is recomputed every poll and shrinks when the
+    /// participant is heard again, reaches its verdict, or another quorum
+    /// member hiccups. Without the latch the deadline could fall below the
+    /// elapsed time mid-wait and fail the majority closed at once.
+    ///
+    /// Only an extension beyond [`COORDINATED_DROP_OPERATION_DEADLINE`] is
+    /// latched, and as an absolute instant. A fallback admission that moves
+    /// `started_at` earlier therefore still pulls the base two-second deadline
+    /// back to the first copy of the prepare, as before, but cannot shorten an
+    /// extension that was already granted. The latched instant is bounded by
+    /// the extension's cap from the start it was computed against.
+    pub(crate) fn latch_deadline(
+        &mut self,
+        operation: DropOperationId,
+        started_at: web_time::Instant,
+        computed: web_time::Duration,
+    ) -> web_time::Duration {
+        if computed > COORDINATED_DROP_OPERATION_DEADLINE {
+            if let Some(granted) = started_at.checked_add(computed) {
+                let latest = match self.deadline_latch {
+                    Some((latched_operation, latched)) if latched_operation == operation => {
+                        latched.max(granted)
+                    },
+                    _ => granted,
+                };
+                self.deadline_latch = Some((operation, latest));
+            }
+        }
+        match self.deadline_latch {
+            Some((latched_operation, latched)) if latched_operation == operation => {
+                computed.max(latched.saturating_duration_since(started_at))
+            },
+            _ => computed,
         }
     }
 }

@@ -123,8 +123,9 @@ covered the first six sources; the remaining sources were checked for a specific
   explicit epoch, bounds every journal, validates every decoder field, and treats
   failure artifacts as peer-scoped unless an authority produced them.
 - **Partial synchrony**: safety never depends on a timeout. The two-second operation
-  deadline and one-second grace only decide when to stop waiting; a timeout cannot
-  create a second certificate.
+  deadline, its extension while a quorum still able to commit waits for a silent
+  participant's disconnect verdict (#984), and the one-second grace only decide when to
+  stop waiting; a timeout cannot create a second certificate.
 
 ## CAP posture
 

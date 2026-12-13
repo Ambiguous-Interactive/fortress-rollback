@@ -9244,3 +9244,145 @@ fn four_peer_survivors_keep_full_rate_after_a_drop_at_70ms_rtt() -> Result<(), F
     );
     Ok(())
 }
+
+/// #984 (non-coordinator sibling of #497): N=5, `disconnect_timeout` 5 s.
+/// D goes silent at 0 s and E at 3 s. When D times out at about 5 s, E is
+/// still "running" on A, B and C (its own timeout is at about 8 s), so it
+/// sends no drop report. The reachable majority {A, B, C} must still
+/// certify D, and then E, instead of letting the fixed operation deadline
+/// abort and fail every survivor closed.
+#[test]
+fn p2p_second_silent_participant_within_disconnect_timeout_does_not_halt_majority(
+) -> Result<(), FortressError> {
+    let timeout = Duration::from_secs(5);
+    let (
+        mut sess_a,
+        mut sess_b,
+        mut sess_c,
+        mut sess_d,
+        mut sess_e,
+        blocked,
+        a_addr,
+        b_addr,
+        c_addr,
+        d_addr,
+        e_addr,
+        clock,
+    ) = build_filtered_five_player_sessions_with_timeouts_and_prediction([timeout; 5], 8)?;
+    let (h_a, h_b, h_c, h_d, h_e) = (
+        PlayerHandle::new(0),
+        PlayerHandle::new(1),
+        PlayerHandle::new(2),
+        PlayerHandle::new(3),
+        PlayerHandle::new(4),
+    );
+    let mut stubs: Vec<GameStub> = (0..5).map(|_| GameStub::new()).collect();
+    let mut sinks: Vec<BTreeMap<i32, StateStub>> = (0..5).map(|_| BTreeMap::new()).collect();
+
+    // Warm up with every link open.
+    for i in 0..6_u32 {
+        poll_five(
+            &mut sess_a,
+            &mut sess_b,
+            &mut sess_c,
+            &mut sess_d,
+            &mut sess_e,
+            &clock,
+            3,
+        );
+        try_advance_recording(&mut sess_a, &mut stubs[0], h_a, i, &mut sinks[0])?;
+        try_advance_recording(&mut sess_b, &mut stubs[1], h_b, i, &mut sinks[1])?;
+        try_advance_recording(&mut sess_c, &mut stubs[2], h_c, i, &mut sinks[2])?;
+        try_advance_recording(&mut sess_d, &mut stubs[3], h_d, i, &mut sinks[3])?;
+        try_advance_recording(&mut sess_e, &mut stubs[4], h_e, i, &mut sinks[4])?;
+    }
+
+    let isolate = |victim: SocketAddr| {
+        for other in [a_addr, b_addr, c_addr, d_addr, e_addr] {
+            if other != victim {
+                blocked.block(victim, other);
+                blocked.block(other, victim);
+            }
+        }
+    };
+    isolate(d_addr);
+
+    let step = POLL_INTERVAL_DETERMINISTIC;
+    let mut elapsed = Duration::ZERO;
+    let mut e_isolated = false;
+    let mut dropped: [[Option<Duration>; 5]; 3] = [[None; 5]; 3];
+    let mut frames_after_drop = [0_u32; 3];
+    let mut value = 100_u32;
+    while elapsed < Duration::from_secs(14) {
+        if !e_isolated && elapsed >= Duration::from_secs(3) {
+            isolate(e_addr);
+            e_isolated = true;
+        }
+        // D and E keep running: only their links go dark, so E stays
+        // audible until it is isolated at 3 s.
+        poll_five(
+            &mut sess_a,
+            &mut sess_b,
+            &mut sess_c,
+            &mut sess_d,
+            &mut sess_e,
+            &clock,
+            1,
+        );
+        elapsed += step;
+        value += 1;
+        try_advance_recording(&mut sess_d, &mut stubs[3], h_d, value, &mut sinks[3])?;
+        try_advance_recording(&mut sess_e, &mut stubs[4], h_e, value, &mut sinks[4])?;
+        let advanced = [
+            try_advance_recording(&mut sess_a, &mut stubs[0], h_a, value, &mut sinks[0])?,
+            try_advance_recording(&mut sess_b, &mut stubs[1], h_b, value, &mut sinks[1])?,
+            try_advance_recording(&mut sess_c, &mut stubs[2], h_c, value, &mut sinks[2])?,
+        ];
+        for (index, session) in [&mut sess_a, &mut sess_b, &mut sess_c]
+            .into_iter()
+            .enumerate()
+        {
+            for event in session.events() {
+                if let FortressEvent::PeerDropped { handle, .. } = event {
+                    dropped[index][handle.as_usize()].get_or_insert(elapsed);
+                }
+            }
+            if dropped[index][3].is_some() && dropped[index][4].is_some() && advanced[index] {
+                frames_after_drop[index] += 1;
+            }
+        }
+    }
+
+    let states = [
+        sess_a.current_state(),
+        sess_b.current_state(),
+        sess_c.current_state(),
+    ];
+    assert!(
+        dropped
+            .iter()
+            .all(|seen| seen[3].is_some() && seen[4].is_some()),
+        "the reachable majority must certify both D and E: dropped={dropped:?}, states={states:?}"
+    );
+    // D times out at about 5 s while E is still only silent; its removal can
+    // commit only once E's verdict (about 8 s) excuses it, past the old fixed
+    // two-second deadline, and E's removal follows.
+    for seen in &dropped {
+        let (Some(d_at), Some(e_at)) = (seen[3], seen[4]) else {
+            continue;
+        };
+        assert!(
+            d_at >= Duration::from_secs(7) && d_at <= e_at,
+            "D must be certified after waiting for E's verdict, then E: dropped={dropped:?}"
+        );
+    }
+    assert!(
+        states.iter().all(|state| *state == SessionState::Running),
+        "the majority must keep running: states={states:?}, dropped={dropped:?}"
+    );
+    assert!(
+        frames_after_drop.iter().all(|frames| *frames > 10),
+        "the majority must keep advancing after both drops: {frames_after_drop:?}"
+    );
+    Ok(())
+}

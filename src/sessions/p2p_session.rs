@@ -26,7 +26,7 @@ use crate::sessions::coordinated_drop::{
     CoordinatedDropPhase, CoordinatedDropState, DeferredDropPrepare, DonorAnnouncement,
     FallbackDropPrepare, PendingTargetCommit, RejectedDropOperation, TerminalTargetWatermark,
     UnseenCommitEvidence, COORDINATED_DROP_COMMIT_RETRY_WINDOW, COORDINATED_DROP_FALLBACK_GRACE,
-    COORDINATED_DROP_RELAY_BUDGET,
+    COORDINATED_DROP_OPERATION_DEADLINE, COORDINATED_DROP_RELAY_BUDGET,
 };
 #[cfg(feature = "trace-validation")]
 use crate::sessions::coordinated_drop_trace::{
@@ -2387,8 +2387,8 @@ impl<T: Config> P2PSession<T> {
     /// that range, require one agreed chunk grid for the operation, and reject
     /// conflicting announcements or chunks without mixing donors. Announcements
     /// and chunks are retransmitted every poll, and a no-donor attempt waits
-    /// until the two-second operation deadline for a late announcement before
-    /// failing closed. Every
+    /// until the operation timeout for a late announcement before failing
+    /// closed. Every
     /// installed value is still verified against the certified cut digest
     /// before any participant reports ready. A Ready report observed before
     /// that digest is established is provisional: it does not count toward the
@@ -2399,10 +2399,16 @@ impl<T: Config> P2PSession<T> {
     /// majority of the pre-removal membership, target included (three of
     /// four, four of six; #980), so neither half of an even split can remove
     /// the other. A two-player session keeps its one-survivor certificate.
-    /// Participant loss, missing/conflicting history, resource refusal, or a
-    /// two-second operation timeout fails closed by returning the session to
-    /// [`SessionState::Synchronizing`] without emitting a drop event. Call
-    /// [`Self::poll_remote_clients`] regularly to drive the operation.
+    /// Participant loss, missing/conflicting history, resource refusal, or the
+    /// operation timeout fails closed by returning the session to
+    /// [`SessionState::Synchronizing`] without emitting a drop event. The
+    /// timeout is two seconds. While the participants still heard from form
+    /// the quorum and include the coordinator or its fallback, a participant
+    /// that has gone silent extends it to that participant's
+    /// `disconnect_timeout` verdict plus one second (never past
+    /// `disconnect_timeout` plus one second after the operation started), and
+    /// the verdict excuses it (#984). Call [`Self::poll_remote_clients`]
+    /// regularly to drive the operation.
     ///
     /// At commit, the input queue is atomically frozen at the certified cut for
     /// **every** non-spectator player handle owned by the dropped endpoint — not
@@ -2502,8 +2508,9 @@ impl<T: Config> P2PSession<T> {
     /// rebuild the session instead of waiting indefinitely. A removal accepted
     /// while the session is still in initial synchronization has no `Running`
     /// baseline for that transition. Bound its wait from acceptance: allow up
-    /// to two seconds for each earlier operation queued ahead of it, plus its
-    /// own two-second operation deadline, plus one poll interval; then report
+    /// to the operation timeout for each earlier operation queued ahead of it,
+    /// plus its own, plus one poll interval, where each timeout is at most the
+    /// larger of two seconds and `disconnect_timeout` plus one second; then report
     /// or rebuild the session if neither the drop events nor
     /// [`SessionState::Running`] arrive.
     ///

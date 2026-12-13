@@ -18,18 +18,20 @@ impact, ranked by the `bug-hunt` rubric, mirrored in #903. One PR each. Suspecte
 perf items land with their benchmark.
 
 Refreshed 2026-12-13 from a four-lens pass (#903 comment 7667080449); #911, #979, #980, #981, #982,
-#983 and #989 landed that day (#903 comment 7668763974). The operator's prompt that day approves
+#983, #984 and #989 landed that day (#903 comment 7668763974). The operator's prompt that day approves
 working this list in order; a P0/P1 fix still needs its red test or benchmark first.
 
-1. #995 P1 (measured, speed): the relay topology never disengages after a final drop, so survivors
-   run floor rounds forever (+76% Ir per frame at N=16 after #996). Model first: a multi-failure
-   TLA+ check that the gate may disengage. Exit: `post_drop_mesh/N=16` within 5% of
-   `survivor_mesh/N=15` in Ir; closes #986 (its per-slot fold walk landed in #996).
-2. #984 P2: a silent non-coordinator halts the majority. Re-check against #991 first: the removal
-   quorum and participant-loss rules changed. Exit: the N=5 red test certifies D, then E.
+1. #1003 (suspected P0 if reachable): the relay-topology gate's `running >= 2` condition fails
+   `DoubleFailureRelay.tla` at N=4 on the legacy freeze path. Exit: an N=4 in-process repro decides
+   reachability, then fix the gate or correct its soundness argument.
+2. #995 P1 (measured, speed): the relay topology never disengages after a final drop (+76% Ir per
+   frame at N=16 after #996). Blocked on #1003; the model must include the coordinated-drop
+   certificate. Exit: `post_drop_mesh/N=16` within 5% of `survivor_mesh/N=15` in Ir; closes #986.
 3. #985 P2: certificate corroboration counts roster slots. Exit: the removed target fails closed and
    acks within 1 s.
 4. #933 P3: three advance error paths. Exit: the three named red tests pass.
-5. P3 follow-ups: #993 (scope the removal-quorum docs to three or more members), #990 (PCT row
+5. #1002 P3: input-sized size hints bound element count, not bytes. Exit: no hint for input-sized
+   containers, and the nested large-element blob allocates a few KiB.
+6. P3 follow-ups: #993 (scope the removal-quorum docs to three or more members), #990 (PCT row
    vacuity), #992 (Kani 0.68 const assert), #987 (preflight changelog budget), #1000
    (empty-encoded sequence elements decode once per declared entry).
