@@ -5956,6 +5956,48 @@ fn fallback_abort_requires_silence_and_the_full_grace() {
     }
 }
 
+/// #1004: the deterministic coordinator never hears itself, so its
+/// `coordinator_heard_at` stays `None` and reads as silent. A fallback that
+/// timed out on its own view must still not end the coordinator's attempt:
+/// the coordinator knows it is not silent, and with an extended (#984)
+/// deadline latched it is still waiting for a certificate.
+#[test]
+fn deterministic_coordinator_ignores_a_fallback_abort_for_its_own_attempt() {
+    for reason in [DropAbortReason::Timeout, DropAbortReason::Superseded] {
+        let mut session = five_player_majority_session(PlayerHandle::new(0));
+        session
+            .begin_coordinated_drop(PlayerHandle::new(4))
+            .expect("begin drop");
+        let now = session.coordinated_drop_now();
+        let (operation, targets, started_at) = {
+            let active = session.coordinated_drop.active.as_mut().expect("active");
+            assert_eq!(active.participants.first(), Some(&active.local_participant));
+            assert!(active.coordinator_heard_at.is_none());
+            active.started_at = now - web_time::Duration::from_millis(2_500);
+            (active.operation, active.targets.clone(), active.started_at)
+        };
+        let _ = session.coordinated_drop.latch_deadline(
+            operation,
+            started_at,
+            COORDINATED_DROP_OPERATION_DEADLINE * 3,
+        );
+        session.coordinated_drop_accept_abort(
+            DropAbort {
+                operation,
+                reason,
+                terminal_epoch: 1,
+                targets,
+            },
+            Some(1),
+        );
+        assert!(
+            session.coordinated_drop.active.is_some(),
+            "{reason:?}: the fallback is not an authority over the coordinator's attempt"
+        );
+        assert_eq!(session.current_state(), SessionState::Running, "{reason:?}");
+    }
+}
+
 #[test]
 fn record_epoch_is_monotone_for_one_authority() {
     let mut session = five_player_majority_session(PlayerHandle::new(0));
