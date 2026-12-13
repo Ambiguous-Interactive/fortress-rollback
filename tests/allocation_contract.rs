@@ -286,20 +286,22 @@ fn hostile_snapshot_decodes_allocate_in_proportion_to_their_bytes() {
         measure(|| decode_bounded_state::<HostileNest>(black_box(&nested)));
     assert!(decoded.is_err(), "a truncated nest must not decode");
     drop(decoded);
-    // Size hints across the whole decode are granted from one budget of the
-    // input's length, so preallocation is at most one element per input byte
-    // (2 allocations and 2 reallocations, 17,371 bytes measured with the
-    // error message); main preallocated about 1 MiB per level, 62,913,691
-    // bytes in all.
+    // Input-sized sequences offer no size hint (#1002), so nothing is
+    // preallocated before an element arrives: only the error message allocates
+    // (1 allocation and 2 reallocations, 91 bytes measured). #983's element
+    // budget preallocated 17,371 bytes here, and main before it about 1 MiB
+    // per level, 62,913,691 bytes in all.
     assert_allocation_ceiling(
         "hot_join_snapshot_nested_sequence_allocation_ceiling",
         nested_stats,
-        6,
-        nested.len() * std::mem::size_of::<HostileNest>() + 512,
+        4,
+        512,
     );
     // #1002: four `Node`s of 32 KiB elements, each declaring 32 elements and
     // holding only the next level, then the end of the input. No element is
-    // ever present, so nothing beyond the error message should be reserved.
+    // ever present, so only the error message allocates (91 bytes measured).
+    // #983's element budget let one granted element reserve its whole 32 KiB:
+    // 1,540,563 bytes in all.
     let mut wide = Vec::new();
     for _ in 0..4 {
         wide.extend_from_slice(&1_u32.to_le_bytes());
@@ -312,8 +314,8 @@ fn hostile_snapshot_decodes_allocate_in_proportion_to_their_bytes() {
     assert_allocation_ceiling(
         "hot_join_snapshot_wide_element_allocation_ceiling",
         wide_stats,
-        6,
-        4096,
+        4,
+        512,
     );
 }
 

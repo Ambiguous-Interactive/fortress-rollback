@@ -18,12 +18,12 @@
 //! containers; a corrupt snapshot could claim an enormous embedded length.
 //! `deserialize_state` therefore decodes through `codec::decode_bounded`, which
 //! checks a string or byte-buffer length prefix against the bytes present
-//! before anything is allocated, and grants sequence and map size hints from a
-//! budget of the input's length (#983). A hostile length prefix cannot drive an
-//! oversized string, buffer or preallocation through the deserializer (a
-//! sequence of empty-encoded elements is the one gap, #1000). A hand-written
-//! `Deserialize` implementation remains responsible for allocations it performs
-//! directly.
+//! before anything is allocated (#983), and offers no size hint for a sequence
+//! or map whose length comes from the input (#1002). A hostile length prefix
+//! therefore cannot make serde's visitors reserve memory for elements that are
+//! not present (a sequence of empty-encoded elements still decodes once per
+//! declared entry, #1000). A hand-written `Deserialize` implementation remains
+//! responsible for allocations it performs directly.
 //!
 //! The byte cap alone bounds *allocation* but not *recursion depth*: bincode
 //! decodes a recursive type by recursing, and a pathologically deeply-nested
@@ -271,8 +271,8 @@ fn validate_snapshot_wire_size(
 #[allow(dead_code)]
 pub(crate) fn deserialize_state<T: Config>(bytes: &[u8]) -> Result<T::State, FortressError> {
     // alloc-bound: delegated to codec::decode_bounded, which allocates strings
-    // and byte buffers only for bytes present, grants size hints from an
-    // input-length budget, and pre-rejects an over-cap input length. A
+    // and byte buffers only for bytes present, offers no input-sized size
+    // hints, and pre-rejects an over-cap input length. A
     // malicious huge-length prefix yields Err here, never an OOM (#983).
     codec::decode_bounded::<T::State>(bytes).map_err(|err| {
         // Not a should-never-happen path: peer bytes are untrusted, so a decode

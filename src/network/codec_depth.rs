@@ -46,16 +46,15 @@
 //!   length from the input as its size hint without claiming it against the
 //!   limit, and serde visitors preallocate from the hint (serde's own visitors
 //!   up to 1 MiB per container, a hand-written one possibly without any cap).
-//!   The wrapper grants those hints from one budget per decode, the input's
-//!   length: every element with a non-empty encoding costs at least one input
-//!   byte, so a valid value's sequences and maps fit within it. The first call
-//!   on a container spends its grant; later calls return bincode's live count
-//!   of the elements left, capped by that grant. Tuple and struct field counts
-//!   come from the type, not the input, and pass through unbudgeted. A hint is
-//!   advisory, so a smaller one changes only preallocation: only a sequence of
-//!   elements with an empty encoding (unit values, structs whose fields are all
-//!   skipped) can be offered less than its length. This bounds preallocation,
-//!   not how many elements a sequence decodes (#1000).
+//!   The wrapper offers no hint for a sequence or map whose length comes from
+//!   the input (#1002). Capping the hint's element count is not enough: a
+//!   visitor reserves `count * size_of::<T>()` bytes, so one granted element of
+//!   a large type already reserves its full size before any of it arrives.
+//!   Without a hint, visitors grow as elements actually decode, with amortized
+//!   linear copying, so every reservation is backed by bytes that were present.
+//!   Tuple and struct field counts come from the type, not the input, and pass
+//!   through unchanged. A hint is advisory, so this changes only
+//!   preallocation, not how many elements a sequence decodes (#1000).
 //!
 //! # Why inputs are guarded too
 //!
@@ -69,7 +68,6 @@
 use serde::de::{
     self, DeserializeSeed, Deserializer, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor,
 };
-use std::cell::Cell;
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -88,26 +86,18 @@ pub(crate) const MAX_DECODE_DEPTH: usize = 128;
 /// nesting exceeds `limit` with a recoverable error rather than overflowing the
 /// stack. Produces the same value as a plain decode for any value nested at
 /// most `limit` levels deep.
-///
-/// `hint_budget` caps the container size hints granted across the whole decode
-/// (see the module docs); pass the length of the input being decoded.
 pub(crate) fn deserialize_depth_limited<'de, T, D>(
     deserializer: D,
     limit: usize,
-    hint_budget: usize,
 ) -> Result<T, D::Error>
 where
     T: serde::Deserialize<'de>,
     D: Deserializer<'de>,
 {
-    let hints = Cell::new(hint_budget);
     T::deserialize(DepthDeserializer {
         inner: deserializer,
         depth: 0,
-        limits: Limits {
-            depth: limit,
-            hints: &hints,
-        },
+        limits: Limits { depth: limit },
     })
 }
 
@@ -120,18 +110,14 @@ where
 /// rejected without a second decode or a re-encode comparison.
 pub(crate) struct DepthLimitedSeed<T> {
     limit: usize,
-    hint_budget: usize,
     marker: PhantomData<fn() -> T>,
 }
 
 impl<T> DepthLimitedSeed<T> {
-    /// Creates a seed that rejects nesting deeper than `limit` and grants at
-    /// most `hint_budget` container size-hint elements in total: pass the
-    /// length of the input being decoded.
-    pub(crate) const fn new(limit: usize, hint_budget: usize) -> Self {
+    /// Creates a seed that rejects nesting deeper than `limit`.
+    pub(crate) const fn new(limit: usize) -> Self {
         Self {
             limit,
-            hint_budget,
             marker: PhantomData,
         }
     }
@@ -147,7 +133,7 @@ where
     where
         D: Deserializer<'de>,
     {
-        deserialize_depth_limited(deserializer, self.limit, self.hint_budget)
+        deserialize_depth_limited(deserializer, self.limit)
     }
 }
 
@@ -159,47 +145,26 @@ fn too_deep<E: de::Error>(limit: usize) -> E {
     ))
 }
 
-/// The bounds every wrapper carries through one decode: the nesting limit and
-/// the size-hint budget all of the decode's containers share.
+/// The bounds every wrapper carries through one decode: the nesting limit.
 #[derive(Clone, Copy)]
-struct Limits<'b> {
+struct Limits {
     depth: usize,
-    hints: &'b Cell<usize>,
 }
 
-impl Limits<'_> {
-    /// Answers a container's `size_hint` call given the inner `live` hint.
-    ///
-    /// A container sized by the type passes `live` through. One sized by the
-    /// input is granted, on its first call, `live` capped at what is left of
-    /// the budget, which that call spends; later calls return `live` (bincode's
-    /// count of the elements left) capped by that grant, spending nothing.
-    fn hint(self, memo: &Cell<Hint>, live: Option<usize>, sized_by_input: bool) -> Option<usize> {
-        if !sized_by_input {
-            return live;
-        }
-        match memo.get() {
-            Hint::Granted(granted) => granted.and_then(|cap| live.map(|left| left.min(cap))),
-            Hint::Unasked => {
-                let remaining = self.hints.get();
-                let granted = live.map(|declared| declared.min(remaining));
-                if let Some(granted) = granted {
-                    self.hints.set(remaining - granted);
-                }
-                memo.set(Hint::Granted(granted));
-                granted
-            },
-        }
+/// Answers a container's `size_hint` call given the inner `live` hint.
+///
+/// A container sized by the type (a tuple or struct) passes `live` through. One
+/// sized by the input offers no hint (#1002): bincode's hint is the length the
+/// peer declared, and a budget of element counts still lets a visitor reserve
+/// `count * size_of::<T>()` bytes before a single element arrives. Without a
+/// hint, visitors grow as elements actually decode, so every reservation is
+/// backed by bytes that were present.
+fn container_size_hint(live: Option<usize>, sized_by_input: bool) -> Option<usize> {
+    if sized_by_input {
+        None
+    } else {
+        live
     }
-}
-
-/// The budget grant of one input-sized sequence or map, made at most once.
-#[derive(Clone, Copy)]
-enum Hint {
-    /// Not asked for yet, so nothing is spent.
-    Unasked,
-    /// Granted on the first call; it caps every later answer.
-    Granted(Option<usize>),
 }
 
 // ---------------------------------------------------------------------------
@@ -209,10 +174,10 @@ enum Hint {
 /// Wraps a deserializer at nesting level `depth`. Scalars forward unchanged;
 /// each composite forwards through a [`DepthVisitor`] that performs the depth
 /// check and re-wraps children at `depth + 1`.
-struct DepthDeserializer<'b, D> {
+struct DepthDeserializer<D> {
     inner: D,
     depth: usize,
-    limits: Limits<'b>,
+    limits: Limits,
 }
 
 /// Forwards a scalar `deserialize_*` directly: scalar visits never recurse, so
@@ -239,7 +204,7 @@ macro_rules! forward_composite_deserialize {
     )*};
 }
 
-impl<'de, D> Deserializer<'de> for DepthDeserializer<'_, D>
+impl<'de, D> Deserializer<'de> for DepthDeserializer<D>
 where
     D: Deserializer<'de>,
 {
@@ -501,13 +466,13 @@ where
 /// unchanged; recursive visits (`some`/`newtype`/`seq`/`map`/`enum`) reject when
 /// `depth >= limit` and otherwise re-wrap the child deserializer/accessor at
 /// `depth + 1`.
-struct DepthVisitor<'b, V> {
+struct DepthVisitor<V> {
     inner: V,
     depth: usize,
-    limits: Limits<'b>,
+    limits: Limits,
     /// Whether a sequence or map this visits takes its length from the input
-    /// (`deserialize_seq`/`deserialize_map`) rather than from the type, so its
-    /// size hint must be granted from the budget.
+    /// (`deserialize_seq`/`deserialize_map`) rather than from the type, so it
+    /// offers no size hint.
     sized_by_input: bool,
 }
 
@@ -522,7 +487,7 @@ macro_rules! forward_scalar_visit {
     )*};
 }
 
-impl<'de, V> Visitor<'de> for DepthVisitor<'_, V>
+impl<'de, V> Visitor<'de> for DepthVisitor<V>
 where
     V: Visitor<'de>,
 {
@@ -629,7 +594,6 @@ where
             depth: self.depth + 1,
             limits: self.limits,
             sized_by_input: self.sized_by_input,
-            hint: Cell::new(Hint::Unasked),
         })
     }
 
@@ -646,7 +610,6 @@ where
             depth: self.depth + 1,
             limits: self.limits,
             sized_by_input: self.sized_by_input,
-            hint: Cell::new(Hint::Unasked),
         })
     }
 
@@ -671,19 +634,16 @@ where
 // ---------------------------------------------------------------------------
 
 /// Wraps a `SeqAccess`; every element deserializes at the child `depth`.
-struct DepthSeqAccess<'b, A> {
+struct DepthSeqAccess<A> {
     inner: A,
     depth: usize,
-    limits: Limits<'b>,
+    limits: Limits,
     /// See [`DepthVisitor::sized_by_input`]; when false the inner hint passes
-    /// through unbudgeted.
+    /// through.
     sized_by_input: bool,
-    /// The grant from the first `size_hint` call, which caps later calls
-    /// without spending the budget again.
-    hint: Cell<Hint>,
 }
 
-impl<'de, A> SeqAccess<'de> for DepthSeqAccess<'_, A>
+impl<'de, A> SeqAccess<'de> for DepthSeqAccess<A>
 where
     A: SeqAccess<'de>,
 {
@@ -703,23 +663,20 @@ where
 
     #[inline]
     fn size_hint(&self) -> Option<usize> {
-        self.limits
-            .hint(&self.hint, self.inner.size_hint(), self.sized_by_input)
+        container_size_hint(self.inner.size_hint(), self.sized_by_input)
     }
 }
 
 /// Wraps a `MapAccess`; every key and value deserializes at the child `depth`.
-struct DepthMapAccess<'b, A> {
+struct DepthMapAccess<A> {
     inner: A,
     depth: usize,
-    limits: Limits<'b>,
+    limits: Limits,
     /// See [`DepthVisitor::sized_by_input`].
     sized_by_input: bool,
-    /// See [`DepthSeqAccess::hint`].
-    hint: Cell<Hint>,
 }
 
-impl<'de, A> MapAccess<'de> for DepthMapAccess<'_, A>
+impl<'de, A> MapAccess<'de> for DepthMapAccess<A>
 where
     A: MapAccess<'de>,
 {
@@ -751,26 +708,25 @@ where
 
     #[inline]
     fn size_hint(&self) -> Option<usize> {
-        self.limits
-            .hint(&self.hint, self.inner.size_hint(), self.sized_by_input)
+        container_size_hint(self.inner.size_hint(), self.sized_by_input)
     }
 }
 
 /// Wraps an `EnumAccess`. The variant *selector* is an identifier (a scalar that
 /// cannot recurse) and is deserialized directly; only the variant *payload*
 /// (via [`DepthVariantAccess`]) is depth-tracked.
-struct DepthEnumAccess<'b, A> {
+struct DepthEnumAccess<A> {
     inner: A,
     depth: usize,
-    limits: Limits<'b>,
+    limits: Limits,
 }
 
-impl<'de, 'b, A> EnumAccess<'de> for DepthEnumAccess<'b, A>
+impl<'de, A> EnumAccess<'de> for DepthEnumAccess<A>
 where
     A: EnumAccess<'de>,
 {
     type Error = A::Error;
-    type Variant = DepthVariantAccess<'b, A::Variant>;
+    type Variant = DepthVariantAccess<A::Variant>;
 
     #[inline]
     fn variant_seed<V>(self, seed: V) -> Result<(V::Value, Self::Variant), Self::Error>
@@ -791,13 +747,13 @@ where
 
 /// Wraps a `VariantAccess`; the variant payload deserializes at the child
 /// `depth`.
-struct DepthVariantAccess<'b, A> {
+struct DepthVariantAccess<A> {
     inner: A,
     depth: usize,
-    limits: Limits<'b>,
+    limits: Limits,
 }
 
-impl<'de, A> VariantAccess<'de> for DepthVariantAccess<'_, A>
+impl<'de, A> VariantAccess<'de> for DepthVariantAccess<A>
 where
     A: VariantAccess<'de>,
 {
@@ -863,13 +819,13 @@ where
 
 /// Wraps a `DeserializeSeed` so the child value is deserialized through a
 /// [`DepthDeserializer`] at `depth`.
-struct DepthSeed<'b, S> {
+struct DepthSeed<S> {
     inner: S,
     depth: usize,
-    limits: Limits<'b>,
+    limits: Limits,
 }
 
-impl<'de, S> DeserializeSeed<'de> for DepthSeed<'_, S>
+impl<'de, S> DeserializeSeed<'de> for DepthSeed<S>
 where
     S: DeserializeSeed<'de>,
 {
@@ -918,7 +874,7 @@ mod tests {
     ) -> Result<T, bincode::error::DecodeError> {
         let mut decoder =
             bincode::serde::BorrowedSerdeDecoder::from_slice(bytes, bincode_config(), ());
-        deserialize_depth_limited::<T, _>(decoder.as_deserializer(), limit, bytes.len())
+        deserialize_depth_limited::<T, _>(decoder.as_deserializer(), limit)
     }
 
     /// Decode WITHOUT the wrapper — the control for non-vacuity (proves a
@@ -1304,26 +1260,21 @@ mod tests {
         }
     }
 
-    /// #983: a sequence that declares 2^32 - 1 elements in an 8-byte blob is
-    /// offered at most the blob's length as its size hint, so no visitor can
-    /// preallocate from the declared count. The count fits a 32-bit `usize`,
-    /// so the hint is reached on every target (#1008).
+    /// #1002: a sequence whose length comes from the input offers no size
+    /// hint, so no visitor can preallocate from a declared count, whether the
+    /// container stands alone or nests. (#983 capped the hint's element count
+    /// by the input length, which still let `count * size_of::<T>()` bytes be
+    /// reserved before an element arrived.) The count fits a 32-bit `usize`,
+    /// so the hint is asked for on every target (#1008).
     #[test]
-    fn size_hint_never_exceeds_the_input_length() {
+    fn input_sized_sequences_offer_no_size_hint() {
         use crate::network::codec;
 
         let declared = u64::from(u32::MAX).to_le_bytes();
         let (probe, consumed) = codec::decode_bounded_prefix_with_consumed::<HintProbe>(&declared)
             .expect("the probe reads only the length");
         assert_eq!(consumed, 8);
-        assert_eq!(probe, HintProbe(Some(8)));
-    }
-
-    /// #983: the hint budget is shared by every container in one decode, so
-    /// nested sequences cannot each claim the input length again.
-    #[test]
-    fn size_hints_share_one_budget_across_a_decode() {
-        use crate::network::codec;
+        assert_eq!(probe, HintProbe(None));
 
         let mut blob = 2_u64.to_le_bytes().to_vec();
         blob.extend_from_slice(&u64::from(u32::MAX).to_le_bytes());
@@ -1332,9 +1283,7 @@ mod tests {
             codec::decode_bounded_prefix_with_consumed::<Vec<HintProbe>>(&blob)
                 .expect("each probe reads only its length");
         assert_eq!(consumed, blob.len());
-        // The outer vector is granted its 2 of the 24-byte budget, the first
-        // probe the remaining 22, and the second nothing.
-        assert_eq!(probes, vec![HintProbe(Some(22)), HintProbe(Some(0))]);
+        assert_eq!(probes, vec![HintProbe(None), HintProbe(None)]);
     }
 
     /// Records the size hint before reading each `u8` element, as a visitor
@@ -1372,10 +1321,10 @@ mod tests {
         }
     }
 
-    /// A visitor that asks for the hint again sees bincode's live count of
-    /// the elements left, exactly as without the budget.
+    /// A visitor that asks for the hint again is never offered one for an
+    /// input-sized sequence, and still reads every element.
     #[test]
-    fn repeated_size_hints_count_down_as_elements_are_read() {
+    fn repeated_size_hints_stay_absent_for_input_sized_sequences() {
         use crate::network::codec;
 
         let encoded = encode(&vec![7_u8, 8, 9]);
@@ -1384,7 +1333,7 @@ mod tests {
         assert_eq!(consumed, encoded.len());
         assert_eq!(
             trace,
-            HintTrace(vec![Some(3), Some(2), Some(1), Some(0)], vec![7, 8, 9])
+            HintTrace(vec![None, None, None, None], vec![7, 8, 9])
         );
     }
 
@@ -1420,10 +1369,10 @@ mod tests {
         }
     }
 
-    /// Tuple and struct field counts come from the type, so they are not
-    /// charged to the budget and stay exact even once it is spent.
+    /// Tuple and struct field counts come from the type, not the input, so
+    /// their hints pass through exactly beside an input-sized sequence.
     #[test]
-    fn type_sized_hints_pass_through_an_exhausted_budget() {
+    fn type_sized_hints_pass_through() {
         use crate::network::codec;
 
         let mut blob = u64::from(u32::MAX).to_le_bytes().to_vec();
@@ -1431,8 +1380,7 @@ mod tests {
         let ((probe, tuple), consumed) =
             codec::decode_bounded_prefix_with_consumed::<(HintProbe, TupleHint)>(&blob).unwrap();
         assert_eq!(consumed, blob.len());
-        // The probe's sequence takes the whole 11-byte budget.
-        assert_eq!(probe, HintProbe(Some(11)));
+        assert_eq!(probe, HintProbe(None));
         assert_eq!(tuple, TupleHint(Some(3)));
     }
 
