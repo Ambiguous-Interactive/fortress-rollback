@@ -288,9 +288,10 @@ jobs:
   # Platform strategy:
   # - Linux: 4 jobs with 2 seeds for race detection, full coverage
   #   (input_queue + sync_layer split into separate job for balanced load)
-  # - Windows: 2 jobs with 1 seed, platform-specific UB detection
-  #   (input_queue grouped with misc for fewer total jobs)
-  # - macOS: 2 jobs with 1 seed, platform-specific UB detection
+  # - Windows: 5 jobs with 1 seed, platform-specific UB detection
+  #   (sessions; network + sync_layer; misc split three ways)
+  # - macOS: 3 jobs with 1 seed, platform-specific UB detection
+  #   (sessions; network + sync_layer; misc)
   #
   # Big-endian wire-format coverage runs in the dedicated narrow
   # `big-endian-runtime` lane below (s390x QEMU), alongside the host-native
@@ -302,7 +303,7 @@ jobs:
   # Performance notes:
   # - Property tests are 50-300x slower under Miri (skipped, use proptest directly)
   # - Concurrent tests are extremely slow under Miri (skipped, use loom instead)
-  # - Total: 9 jobs; normally under the 30-minute cap for hosted-runner variance
+  # - Total: 12 jobs; each normally well under the 30-minute cap for hosted-runner variance
   miri:
     name: Miri (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
@@ -393,14 +394,23 @@ jobs:
           # macOS jobs (1 seed each, 2 jobs total)
           # ============================================================
 
-          # macOS Job 1: Core modules (~574 tests)
-          - name: macOS - core
+          # macOS Job 1: Sessions module. One shard for sessions, network
+          # and sync_layer ran 19 to 30 minutes against the 30-minute cap
+          # and timed out on main, so it is split like Windows.
+          - name: macOS - sessions
             os: macos-latest
             seeds: "0..1"
-            test_filter: "sessions:: network:: sync_layer::"
+            test_filter: "sessions::"
             skip_filter: "--skip property_tests --skip concurrent"
 
-          # macOS Job 2: Everything else (~377 tests)
+          # macOS Job 2: Network + sync layer modules
+          - name: macOS - network
+            os: macos-latest
+            seeds: "0..1"
+            test_filter: "network:: sync_layer::"
+            skip_filter: "--skip property_tests --skip concurrent"
+
+          # macOS Job 3: Everything else (~377 tests)
           - name: macOS - misc
             os: macos-latest
             seeds: "0..1"
