@@ -1871,20 +1871,26 @@ mod tests {
     fn prefix_decode_checks_entries_against_the_bytes_consumed() {
         use crate::network::codec;
 
-        let mut stream = encode(&vec![(); EMPTY_ENTRY_ALLOWANCE + 100]);
-        let value_len = stream.len();
-        stream.resize(value_len + 50_000, 0);
+        // A `Vec<()>` consumes only its length prefix, so its post-decode
+        // budget is the prefix length plus the allowance.
+        let boundary = encode(&Vec::<()>::new()).len() + EMPTY_ENTRY_ALLOWANCE;
+        let padded = |entries: usize| {
+            let mut stream = encode(&vec![(); entries]);
+            let value_len = stream.len();
+            stream.resize(value_len + 50_000, 0);
+            (stream, value_len)
+        };
+
+        let (stream, _) = padded(boundary + 1);
         let error = codec::decode_bounded_prefix_with_consumed::<Vec<()>>(&stream)
-            .expect_err("entries above the consumed bytes plus the allowance");
+            .expect_err("one entry above the consumed bytes plus the allowance");
         assert!(error.to_string().contains("entry budget"), "{error}");
 
-        // Within the allowance, the same stream shape decodes.
-        let mut stream = encode(&vec![(); EMPTY_ENTRY_ALLOWANCE]);
-        let value_len = stream.len();
-        stream.resize(value_len + 50_000, 0);
+        // Exactly at the budget, the same stream shape decodes.
+        let (stream, value_len) = padded(boundary);
         let (value, consumed) = codec::decode_bounded_prefix_with_consumed::<Vec<()>>(&stream)
-            .expect("within the allowance");
-        assert_eq!(value.len(), EMPTY_ENTRY_ALLOWANCE);
+            .expect("exactly at the budget");
+        assert_eq!(value.len(), boundary);
         assert_eq!(consumed, value_len);
     }
 }
