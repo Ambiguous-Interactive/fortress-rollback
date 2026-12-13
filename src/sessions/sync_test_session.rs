@@ -175,6 +175,8 @@ impl<T: Config> SyncTestSession<T> {
 
     /// Registers local input for a player for the current frame. This should be successfully called for every local player before calling [`advance_frame()`](Self::advance_frame).
     /// If this is called multiple times for the same player before advancing the frame, older given inputs will be overwritten.
+    /// After [`advance_frame()`](Self::advance_frame) fails on the frame's final input assembly, the staged inputs are kept for the
+    /// retry, but the frame simulates the inputs already queued for it: a different value staged before the retry is ignored (#933).
     /// In a sync test, all players are considered to be local, so you need to add input for all of them.
     ///
     /// # Errors

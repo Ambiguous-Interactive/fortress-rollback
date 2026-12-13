@@ -18,7 +18,7 @@ impact, ranked by the `bug-hunt` rubric, mirrored in #903. One PR each. Suspecte
 perf items land with their benchmark.
 
 Refreshed 2026-12-13 from a four-lens pass (#903 comment 7667080449); #911, #979, #980, #981, #982,
-#983, #984, #985, #989, #1002, #1003 and #933 landed that day (#903 comment 7668763974). The operator's prompt that day approves
+#983, #984, #985, #989, #1002 and #1003 landed that day (#903 comment 7668763974). The operator's prompt that day approves
 working this list in order; a P0/P1 fix still needs its red test or benchmark first.
 
 1. #995 P1 (measured, speed): the relay topology never disengages after a final drop (+76% Ir per

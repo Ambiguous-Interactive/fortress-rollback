@@ -647,7 +647,14 @@ impl<T: Config> SyncLayer<T> {
     /// the retry must see the last save it did perform (#933).
     pub(crate) fn forget_dropped_saves(&mut self, last_saved_frame: Frame) {
         // The advance did not move `current_frame`, so the entry value still
-        // satisfies INV-8 (`last_saved_frame <= current_frame`).
+        // satisfies INV-8 (`last_saved_frame <= current_frame`). In Sparse
+        // mode the failed advance may already have confirmed, and discarded
+        // inputs, up to the dropped save, so `last_confirmed_frame` can sit
+        // above the restored frame until the retry. Those frames are
+        // confirmed, so the retry saves the current frame again before
+        // confirming further. A retry whose confirmed frame was gossiped
+        // lower in the meantime is handled as before this fix: its rollback
+        // target is raised to the oldest input still kept.
         self.last_saved_frame = last_saved_frame;
     }
 

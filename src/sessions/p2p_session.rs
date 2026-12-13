@@ -1809,8 +1809,10 @@ impl<T: Config> P2PSession<T> {
         // This list of requests will be returned to the user.
         // SmallVec inline capacity of 4 covers the typical case (save + advance)
         // without heap allocation. During rollback, it spills to the heap as needed.
-        // An `Err` below drops every request built here, saves included, so a
-        // failure without a rollback restores this before returning (#933).
+        // An `Err` below drops every request built here, saves included, so
+        // each one routed through `fail_closed_if_rollback_dropped` without a
+        // rollback restores this (#933). The spectator flush's `?` can drop
+        // only the frame-0 save, which every advance at frame 0 pushes again.
         let last_saved_at_entry = self.sync_layer.last_saved_frame();
         let mut requests = RequestVec::<T>::new();
 
@@ -2133,8 +2135,8 @@ impl<T: Config> P2PSession<T> {
     /// application never loads the corrected state, so a retry would continue
     /// from a state the application never reached. Halting is the explicit
     /// fail-closed outcome; rebuilding the session is the recovery boundary.
-    /// The recording drops the checksums of the frames the rollback corrected,
-    /// whose cells still hold the mispredicted states (#933).
+    /// The recording drops the checksums from the rollback's load target
+    /// onward, whose cells may still hold mispredicted states (#933).
     /// An `Err` with no completed rollback leaves the session running, as
     /// before #918, and the next advance retries. The `Err` still drops any
     /// `SaveGameState` this advance pushed, so `last_saved_frame` is restored
@@ -3611,16 +3613,18 @@ impl<T: Config> P2PSession<T> {
         )
     }
 
-    /// Clears the recorded checksums of frames a dropped rollback corrected
-    /// (#933).
+    /// Clears the recorded checksums from a dropped rollback's load target
+    /// onward (#933).
     ///
     /// When an advance fails closed after completing a rollback, the
     /// rollback's saves never reach the application, so the cells of the
-    /// frames it corrected still hold the mispredicted states. Re-reading them
-    /// would pair the corrected inputs with those states' checksums, so the
-    /// recording keeps no checksum for them instead; playback does not
-    /// validate a frame without one. Frames below the window were not
-    /// re-simulated and keep theirs.
+    /// frames it re-simulated still hold the speculative states. Re-reading
+    /// them could pair the corrected inputs with mispredicted checksums, so
+    /// the recording keeps no checksum for them instead; playback does not
+    /// validate a frame without one. This covers the same range the refresh
+    /// would re-read, so it is conservative: the load target's own cell, and
+    /// any frame before the first misprediction, were genuine. Frames below
+    /// the window were not re-simulated and keep theirs.
     fn discard_pending_replay_checksums(&mut self) {
         let Some(lowest_dirty_frame) = self.pending_replay_checksum_refresh.take() else {
             return;
