@@ -369,6 +369,47 @@ fn failed_input_assembly_after_a_completed_rollback_fails_closed() {
     assert_failed_closed(&mut session);
 }
 
+/// #933: the advance records confirmed frames after its rollback, so their
+/// checksums are refreshed only once the application has executed the
+/// rollback's saves. When the advance fails closed after a completed rollback,
+/// those saves never run, and the export must not pair the corrected inputs
+/// with the mispredicted states' checksums.
+#[test]
+fn halted_rollback_does_not_export_speculative_replay_checksums() {
+    let local = PlayerHandle::new(1);
+    let mut session =
+        session_with_simulated_frames(SaveMode::EveryFrame, 8, &[0, 1, 2, 3], [0, 0, 7, 7]);
+    session.recording = Some(crate::replay::ReplayRecorder::new(2));
+    // Every frame up to 3 is confirmed: both slots hold inputs for 0..=3 (the
+    // fixture adds them to the sync layer directly, bypassing the status rows).
+    for status in &mut session.local_connect_status {
+        status.last_frame = Frame::new(3);
+    }
+    session
+        .sync_layer
+        .fail_synchronized_inputs_after_for_test(2);
+    session
+        .add_local_input(local, 1u8)
+        .expect("stage the local input");
+
+    let result = session.advance_frame();
+
+    assert!(result.is_err(), "{result:?}");
+    assert_failed_closed(&mut session);
+    let replay = session.take_replay().expect("the recording exports");
+    assert_eq!(replay.frames.len(), 4, "frames 0..=3 were recorded");
+    assert_eq!(
+        &replay.checksums[..2],
+        &[Some(0), Some(0)],
+        "frames before the rollback keep their real checksums"
+    );
+    assert_eq!(
+        &replay.checksums[2..],
+        &[None, None],
+        "frames the dropped rollback corrected must not carry mispredicted checksums"
+    );
+}
+
 /// #918: under `SaveMode::Sparse`, `check_last_saved_state` can start a second
 /// rollback after the first one completed. If that second rollback fails, the
 /// `Err` drops the first rollback's requests, so the session must fail closed.
