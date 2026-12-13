@@ -2830,6 +2830,77 @@ fn floor_round_serial_wrap_accepts_post_wrap_reply_and_rejects_stale_pre_wrap_re
     );
 }
 
+/// #989: once a post-prune reply is accepted, the round stays fresh until the
+/// next prune however many rounds follow. Rounds go out about once per frame,
+/// so a relay that keeps answering passes half the u32 serial space after the
+/// prune (about 414 days at 60 fps). Comparing every later poll against the
+/// fixed prune serial then read the prune as newer than the latest reply: the
+/// round flipped stale, the slot held, and the debug invariant checker
+/// reported a Critical "prune seq exceeds request seq" on a healthy endpoint.
+#[test]
+fn floor_round_stays_fresh_past_half_the_serial_space_after_a_prune() {
+    use crate::telemetry::{push_violation_observer, CollectingObserver, ViolationObserver};
+
+    let observer = Arc::new(CollectingObserver::new());
+    let _guard = push_violation_observer(Arc::clone(&observer) as Arc<dyn ViolationObserver>);
+    let mut protocol = running_protocol_three_slots();
+    let slot2 = PlayerHandle::new(2);
+    protocol.send_floor_request();
+    protocol.reset_floor_freshness();
+    protocol.send_floor_request();
+    let fresh_seq = protocol.floor_request_seq;
+    protocol.on_floor_reply(&FloorReply {
+        round_seq: fresh_seq,
+        floors: vec![Frame::new(0), Frame::new(0), Frame::new(5)],
+    });
+    assert!(
+        protocol.floor_round_is_fresh(),
+        "the first post-prune reply"
+    );
+
+    // Model a relay that keeps answering for three quarters of the serial
+    // space: each step stands for 2^30 issued and answered rounds, well inside
+    // the half range, so every reply is accepted in serial order.
+    let mut floor = 5;
+    for _ in 0..3 {
+        let mut next = protocol.floor_request_seq.wrapping_add(1 << 30);
+        if next == 0 {
+            next = 1;
+        }
+        protocol.floor_request_seq = next;
+        floor += 1;
+        protocol.on_floor_reply(&FloorReply {
+            round_seq: next,
+            floors: vec![Frame::new(0), Frame::new(0), Frame::new(floor)],
+        });
+        assert_eq!(protocol.floor_reply_seq, next, "the reply is accepted");
+        assert_eq!(protocol.round_floor(slot2), Frame::new(floor));
+        assert!(
+            protocol.floor_round_is_fresh(),
+            "an answering relay must stay fresh {} rounds after the prune",
+            next.wrapping_sub(fresh_seq)
+        );
+    }
+    assert!(
+        observer.violations().is_empty(),
+        "a healthy long-running endpoint must not report invariant drift: {:?}",
+        observer.violations()
+    );
+
+    // The next prune still resets freshness, and only a reply to a request
+    // issued after it restores it.
+    let before_prune = protocol.floor_request_seq;
+    protocol.reset_floor_freshness();
+    assert!(!protocol.floor_round_is_fresh());
+    protocol.send_floor_request();
+    protocol.on_floor_reply(&FloorReply {
+        round_seq: protocol.floor_request_seq,
+        floors: vec![Frame::new(0), Frame::new(0), Frame::new(floor)],
+    });
+    assert!(protocol.floor_round_is_fresh());
+    assert_ne!(protocol.floor_reply_seq, before_prune);
+}
+
 #[test]
 fn pending_floor_request_uses_serial_order_across_wrap() {
     let mut protocol = running_protocol_three_slots();
