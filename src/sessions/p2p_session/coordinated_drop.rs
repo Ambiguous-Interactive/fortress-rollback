@@ -189,6 +189,113 @@ impl<T: Config> P2PSession<T> {
             && !self.coordinated_drop_epoch_is_imported()
     }
 
+    /// Whether an N-peer reactivation this peer takes part in can still
+    /// widen its membership epoch: a survivor that reopened the slot but has
+    /// not applied the commit, or a coordinator whose serve has not committed.
+    ///
+    /// Either peer may derive a smaller epoch than the other side for the
+    /// window ([`Self::coordinated_drop_membership_epoch`]). A one-member
+    /// participant set derived during it must not certify alone: the other
+    /// side may count three members. Each wait is bounded. A survivor's
+    /// reopened attempt closes on `JoinCommitted`, `JoinAborted`, a newer
+    /// directive, the joiner endpoint's death, or, once the coordinator's
+    /// endpoint is gone, the evidence read in
+    /// [`Self::close_reopened_pending_after_coordinator_loss`]. A serve
+    /// commits, or reaches `serve_timeout_polls` and aborts.
+    ///
+    /// The gate matters for an explicit removal, a peer's goodbye, and the
+    /// re-queue after a deferred prepare whose participant set did not match.
+    /// An automatic timeout on a two-member view already fails closed before
+    /// it starts: [`Self::automatic_drop_survivor_quorum_met`] needs a strict
+    /// majority, which one reachable member of two never is.
+    ///
+    /// A pre-reopen pending is excluded. The coordinator commits only after
+    /// every survivor it still counts as live reopened and acked, so before
+    /// this survivor reopens the coordinator can commit only after pruning it
+    /// as dead. That is the ordinary two-member partition, and no stream to
+    /// the joiner is open here yet. Waiting would also wedge: nothing closes
+    /// a pre-reopen pending whose coordinator is gone.
+    #[cfg(feature = "hot-join")]
+    pub(super) fn coordinated_drop_rejoin_may_widen_epoch(&self) -> bool {
+        self.hot_join.npeer.is_some()
+            || self
+                .hot_join
+                .pending_reactivation
+                .as_ref()
+                .is_some_and(|pending| pending.reopened)
+    }
+
+    /// Closes a reopened pending attempt whose coordinator endpoint has
+    /// stopped running or reported a disconnect, by the same evidence read as
+    /// the joiner-endpoint-death close
+    /// ([`Self::npeer_attempt_commit_evidence`]).
+    ///
+    /// A survivor's lone removal of the coordinator waits for the attempt's
+    /// outcome ([`Self::coordinated_drop_rejoin_may_widen_epoch`]). With the
+    /// coordinator gone, `JoinCommitted` can no longer arrive, and a joiner
+    /// that committed stays alive, so without this close the removal would
+    /// wait forever while the gone coordinator's slot stalls the session. A
+    /// commit counts the joiner, so the removal then needs its vote; an abort
+    /// restores the pre-reopen epoch and the joiner's frozen slot, so the
+    /// joiner is outside this peer's world when it certifies alone.
+    ///
+    /// No evidence does not prove an abort here, unlike after the joiner's
+    /// death. The coordinator may have committed and then left before this
+    /// survivor confirmed frame `F`. The joiner then counts three members,
+    /// ignores this lone certificate (it needs two sources), and fails closed
+    /// when its own removal of the coordinator finds no matching participant
+    /// set. That sacrifices the joiner rather than splitting membership; it is
+    /// the documented abort-arm residual of
+    /// [`Self::npeer_attempt_commit_evidence`].
+    #[cfg(feature = "hot-join")]
+    pub(super) fn close_reopened_pending_after_coordinator_loss(&mut self) {
+        let Some(pending) = &self.hot_join.pending_reactivation else {
+            return;
+        };
+        if !pending.reopened {
+            return;
+        }
+        let coordinator_reachable = self
+            .player_reg
+            .remotes
+            .get(&pending.coordinator_addr)
+            .is_some_and(|endpoint| endpoint.is_running() && !endpoint.has_reported_disconnect());
+        if coordinator_reachable {
+            return;
+        }
+        let committed = self.npeer_attempt_commit_evidence(pending.handle, pending.frame);
+        report_violation!(
+            ViolationSeverity::Warning,
+            ViolationKind::NetworkProtocol,
+            "Coordinator endpoint at {:?} is gone while the reopened reactivation for slot {} frame {} was pending; closing the attempt locally as {}",
+            pending.coordinator_addr,
+            pending.handle,
+            pending.frame,
+            if committed { "committed" } else { "aborted" }
+        );
+        self.close_unheard_reopened_attempt(committed);
+    }
+
+    /// Holds a one-member participant set while a rejoin can still widen this
+    /// peer's epoch (issue #1022), after first closing a reopened attempt
+    /// whose coordinator is gone. Returns the participant set to certify
+    /// with, or `None` when the removal must wait in the intent queue.
+    #[cfg(feature = "hot-join")]
+    fn coordinated_drop_hold_lone_certificate(
+        &mut self,
+        participants: Vec<u16>,
+        targets: &[DropTarget],
+    ) -> Option<Vec<u16>> {
+        if participants.len() != 1 || !self.coordinated_drop_rejoin_may_widen_epoch() {
+            return Some(participants);
+        }
+        self.close_reopened_pending_after_coordinator_loss();
+        if self.coordinated_drop_rejoin_may_widen_epoch() {
+            return None;
+        }
+        Some(self.coordinated_drop_participants(targets))
+    }
+
     /// The agreed membership epoch for coordinated drops.
     ///
     /// The epoch is the configured roster reduced to one canonical voter per
@@ -222,10 +329,12 @@ impl<T: Config> P2PSession<T> {
     /// strict majority of its pre-removal epoch
     /// ([`removal_certificate_quorum`]), and strict majorities of two epochs
     /// that differ by one slot always share a member. A two-member epoch is
-    /// different: its one-survivor certificate is not a majority, so that
-    /// survivor removes the other member alone, with no receiver check, as in
-    /// any two-member epoch. During the window it can remove a peer that the
-    /// other side already counts among three (#1022). The thresholds a prepare does not carry,
+    /// different: its one-survivor certificate is not a majority and no
+    /// receiver checks it. So a peer that may be in the window, a survivor
+    /// that reopened the slot or a coordinator whose serve is open, does not
+    /// certify alone until the attempt closes
+    /// (`coordinated_drop_rejoin_may_widen_epoch`, #1022). The
+    /// thresholds a prepare does not carry,
     /// [`Self::coordinated_drop_unseen_commit_corroborated`] and
     /// [`Self::automatic_drop_survivor_quorum_met`], can differ for the
     /// window too.
@@ -1760,6 +1869,16 @@ impl<T: Config> P2PSession<T> {
                 ),
             })?;
         let participants = self.coordinated_drop_participants(&targets);
+        // A one-member participant set is a certificate no other peer checks.
+        // While a rejoin this peer takes part in can still widen its epoch,
+        // another peer may already count the rejoining slot (issue #1022), so
+        // the removal waits in the intent queue until the attempt closes.
+        #[cfg(feature = "hot-join")]
+        let Some(participants) =
+            self.coordinated_drop_hold_lone_certificate(participants, &targets)
+        else {
+            return self.queue_coordinated_drop_intent(player_handle, automatic);
+        };
 
         let coordinator =
             participants
