@@ -87,6 +87,24 @@ mod tests {
         );
     }
 
+    /// #911: two pages that start in the same millisecond read the same clock
+    /// sample and have no other identity source (no process ID, thread 1, the
+    /// same static address), so the protocol RNG seed must draw on OS
+    /// randomness. Needs the `test-probes` hook, which `hot-join` enables.
+    #[cfg(feature = "hot-join")]
+    #[wasm_bindgen_test]
+    fn pinned_clock_seeds_differ_in_browser() {
+        let seeds: std::collections::BTreeSet<u64> = (0..16)
+            .map(|_| fortress_rollback::rng::diagnostic_seed_from_pinned_clock())
+            .collect();
+        assert_eq!(
+            seeds.len(),
+            16,
+            "16 browser seeds from one clock sample gave {} distinct values",
+            seeds.len()
+        );
+    }
+
     fn virtual_clock() -> (fortress_rollback::ClockFn, Arc<AtomicU64>) {
         let base = Instant::now();
         let offset_ms = Arc::new(AtomicU64::new(0));

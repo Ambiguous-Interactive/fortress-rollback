@@ -2,8 +2,8 @@
 # rustdoc-toolchain=nightly-2026-08-26
 # all-features-excludes=z3-verification,z3-verification-bundled (test/build-only)
 # generated-by=scripts/api/public_api_census.py
-# symbols=2951
-# textual-paths=2945
+# symbols=2952
+# textual-paths=2946
 path	kind	availability	documented	owner	usage-evidence	risk	disposition	alias-of	source
 fortress_rollback	module	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/lib.rs
 fortress_rollback::BlankPrediction	struct	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/input_queue/prediction.rs
@@ -2370,6 +2370,7 @@ fortress_rollback::rng::SeedableRng	trait	no-default+all-features	yes	core	imple
 fortress_rollback::rng::SeedableRng::from_entropy	function	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/rng.rs
 fortress_rollback::rng::SeedableRng::seed_from_u64	function	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/rng.rs
 fortress_rollback::rng::ThreadRng	struct	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/rng.rs
+fortress_rollback::rng::diagnostic_seed_from_pinned_clock	function	all-features	no	core	rustdoc-contract	hidden-semver-surface	keep-compatibility	-	src/rng.rs
 fortress_rollback::rng::random	function	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/rng.rs
 fortress_rollback::rng::thread_rng	function	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/rng.rs
 fortress_rollback::safe_frame_add	macro	no-default+all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/telemetry.rs
