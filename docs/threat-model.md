@@ -28,6 +28,11 @@ spoofing or on-path attackers are in scope.
 - Decoding checks lengths against remaining bytes before allocation and applies
   a 64 MiB decoded-byte ceiling, configured frame/depth limits, and fallible
   allocation.
+- A hot-join snapshot's `Config::State` decode checks a string or byte-buffer
+  length against the bytes present before allocation, and grants sequence and
+  map preallocation from one budget of the snapshot's length. A sequence of
+  elements with an empty encoding still decodes once per declared entry
+  (#1000).
 - Built-in sockets cap each poll at 256 raw receive attempts and 256 decoded
   messages. They also publish cumulative adapter counters through
   `SessionMetrics::socket`: receive polls, raw datagrams/bytes, decoded

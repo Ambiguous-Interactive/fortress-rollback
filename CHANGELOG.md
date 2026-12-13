@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Pre-existing:** `FrameDecoder` no longer reserves a frame's declared payload (up to 64 MiB) on its 4-byte length prefix. It grows the buffer only as payload bytes arrive, so a peer that sends a prefix and stalls holds no memory it never sent (#982).
+- **Pre-existing:** bounded peer decodes, such as a hot-join `Config::State` snapshot, check a string or byte buffer's length against the bytes present before allocating, and budget sequence preallocation by input length. An 8-byte prefix allocated up to 64 MiB (#983).
 
 ## [0.15.0] - 2026-12-13
 
