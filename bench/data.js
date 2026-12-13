@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797153830424,
+  "lastUpdate": 1797154349297,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "d5e7f3f81614010ba4366f5ec9f3cf36eb0e793d",
-          "message": "test(sessions): pin the remaining coordinated-drop drive fixtures (#829) (#857)\n\n## Description\n\nCloses #829. Two coordinated-drop fixtures constructed a wall-clock\nattempt and then drove it\nthrough the shared path without pinning the attempt clock:\n\n-\n`bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries`\npopulated\n  `started_at: now`, then called `drive_one_poll_and_capture_journal`.\n- `ready_rejects_a_cut_below_the_admitted_hold` staged the attempt, then\ncalled\n  `drive_coordinated_drop` after the local hold-gate refusal.\n\nThe drive path fails closed with a relayed `Timeout` after two\nwall-clock seconds (`#781`). A loaded\nrunner pausing between fixture setup and the drive could therefore add a\n`Timeout` abort to the\ncaptured journal / session state and break the exact-journal or no-relay\nassertions for a reason\nunrelated to the behavior under test.\n\nThe fix reuses `pin_active_drop_attempt_start` immediately before each\ndrive, matching the fixtures\nhardened by #827. No production behavior, no timeout change, no\nassertion weakening.\n\n## Red/green control\n\nTemporarily backdated both fixtures' `started_at` by 3 seconds and\nremoved the new pins:\n\n```text\nFAIL sessions::p2p_session::tests::ready_rejects_a_cut_below_the_admitted_hold\n  assertion `left == right` failed: a hold-gate refusal is participant-local and must not relay an authoritative abort\nFAIL sessions::p2p_session::tests::bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries\n  assertion `left == right` failed: the bounded slice must relay every journal entry exactly once per endpoint\nSummary [0.126s] 2 tests run: 0 passed, 2 failed\n```\n\nWith the same 3-second backdate and the pins restored:\n\n```text\nPASS both tests\nSummary [0.012s] 2 tests run: 2 passed, 2429 skipped\n```\n\nThe committed diff contains only the pins (the backdate was a local\ncontrol and is not committed).\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n<!-- Run `python3 scripts/verification/model-impact.py affected --base\norigin/main` and check one. -->\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**:\n  - No `unwrap()` in production code\n  - No `expect()` in production code\n  - No `panic!()` or `todo!()`\n  - All fallible operations return `Result`\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`sessions::p2p_session::tests::bounded_relay_slice_rotates_from_the_cursor_and_excludes_local_entries`\n-\n`sessions::p2p_session::tests::ready_rejects_a_cut_below_the_admitted_hold`\n\n**Manual testing performed:**\n\n- Red/green backdate control above (3 seconds, two configurations).\n- `cargo fmt --all -- --check && cargo c` — pass.\n- `cargo tfull` — 3857 passed, 78 skipped.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` — all checks\npassed.\n\n## Related Issues\n\nFixes #829. Relates to #781, #827, #779.",
-          "timestamp": "2026-12-06T07:11:56Z",
-          "tree_id": "8418c72641f8c2650639d0ff17aa7c7a28c65a4a",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/d5e7f3f81614010ba4366f5ec9f3cf36eb0e793d"
-        },
-        "date": 1796541912672,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39894,
-            "range": "± 587",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 25643,
-            "range": "± 472",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 18",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1243,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2777,
-            "range": "± 210",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2994,
             "range": "± 182",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "0e51e3c3f696905af0bab0cac3bc1587adda8f0c",
+          "message": "fix(hot-join): refuse replay recording on a joiner (#981) (#997)\n\n## Description\n\nFixes #981: a hot-join joiner built with `with_recording(true)` recorded\na replay whose pre-join frames were all placeholders.\n\n**Reproduced on `main`.** A 2-peer joiner with recording on joined a\nhost at about frame 43 and advanced 5 frames. `take_replay()` then\nreturned `total_frames = 48`, `skipped_frames = 44`.\n- The joiner's input queues start at its activation frame `F`, but\n`last_recorded_frame` stays `NULL`.\n- So its first recording pass walks from frame 0. Every frame below `F`\nfails `confirmed_inputs` and is recorded as default inputs, with one\nWarning violation and one `record_skipped_frame` each.\n- Playback of such a replay diverges at once, and the first advance does\n`F` violation reports in one call.\n\n**Fix.** Both joiner roles refuse recording at build time with\n`InvalidRequestKind::NotSupported`, which is the issue's \"smallest\"\noption.\n- The guard lives in `finish_hot_join_session`, the shared tail that\n`start_hot_join_session` and the test-only bypass both run. It covers\nthe 2-peer and N-peer joiners, as the N-peer `SaveMode::EveryFrame`\nguard does.\n- The issue's \"fuller\" option, rebasing the recorder at activation, does\nnot give a usable replay. A `Replay` plays from frame 0 state, which a\njoiner never had, so it would also need a snapshot start frame in the\nreplay format. Nothing in the queue asks for that.\n- Hosts and survivors ran from frame 0 and still record. The error text\ntells the user to record on such a peer.\n\n**Docs:** the `start_hot_join_session` `# Errors` list (in check order),\n`with_recording` rustdoc, the `docs/replay.md` builder table, and the\nrejoin step in `docs/reconnect-playbook.md` (leave recording off; record\non a survivor).\n\n**PLAN.md:** #981 is removed. #986's per-slot fold walk landed in #996\n(merged before this PR opened), and its remainder is #995, now item 1.\n\n## Red evidence\n\n\n`sessions::hot_join::recording_hot_join_joiner_is_rejected_at_build_time`:\n- It builds a recording 2-peer joiner and a recording N-peer joiner (two\ndistinct remote machines) and expects `NotSupported` from the recording\nguard for each.\n- With the builder change reverted it fails: `a recording 2-peer joiner\nmust be rejected with NotSupported; got Ok(session)`.\n\n\n`sessions::hot_join::recording_host_keeps_every_frame_across_a_hot_join`\nis a companion pin, green on `main` too:\n- A recording 2-peer host runs 40 frames, then serves a join and keeps\nrunning while the joiner runs 10 frames.\n- Its replay reaches past the join with `skipped_frames == 0`. Until now\nno test recorded on a host through a real join.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] 💥 Breaking change (a joiner built with `with_recording(true)` now\nfails to build)\n- [x] 📚 Documentation update\n- [x] 🧪 Test (adding or updating tests)\n\nThis configuration now errors where it used to build. That shipped in\n0.14.0, and an app that shares one builder config between its first\nsession and its rejoins must now build the joiner without recording. So\nthe changelog gets its own **Breaking:** entry with that migration,\nfollowing the #905 lockstep precedent. A minor bump is already pending\nfor `IncompatibleSessionReason::QueueLength`. To stay within the\n24-entry budget, the two documentation-tooling entries (Pages-only\npublishing; `rumdl`/`lychee`/`cargo-spellcheck`) are folded into one.\n\n## Verification Impact\n\n- [x] `none`. `model-impact.py affected --base origin/main` reports \"No\nmapped verification impact\": the builder guard is unmapped.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (a new structured error\non an already-fallible builder)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n(its own `**Breaking:**` entry with the migration; two tooling entries\nfolded to stay within the 24-entry budget)\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n- `cargo tfull` (3960/3960 on the rebased branch), doctests, rustdoc\nwith `-D warnings`, clippy, and `agent-preflight.py --full --auto-fix`.\n- Fresh-context review: 0 Critical/Major. Its Minors are addressed: the\nBreaking classification with migration and playbook line, a real\nhost-recording test replacing a vacuous check, and the PLAN.md ordering\n(this PR opens only after #996 merged). The N-peer wording nit is fixed:\n\"no history from frame 0\".\n\n## Related Issues\n\nFixes #981\nRelates to #903, #986, #995\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-13T09:21:30Z",
+          "tree_id": "579f641f93a878bb023567bd24486c41986dd833",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/0e51e3c3f696905af0bab0cac3bc1587adda8f0c"
+        },
+        "date": 1797154347821,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 26025,
+            "range": "± 1318",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 13786,
+            "range": "± 341",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 485,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 594,
+            "range": "± 12",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5331,
+            "range": "± 236",
             "unit": "ns/iter"
           }
         ]
