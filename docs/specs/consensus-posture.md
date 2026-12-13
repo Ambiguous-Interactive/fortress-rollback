@@ -37,7 +37,8 @@ The removal path solves a **single-decree** problem:
 - A commit requires Ready witnesses from a strict majority of the pre-removal epoch (the
   agreed epoch, target included; #980), and a target is frozen at the certified cut
   before the certificate is applied. A two-member epoch is the one exception: its lone
-  survivor certifies, because a majority of two would need the departing peer.
+  survivor certifies, because a majority of two would need the departing peer. It does not
+  certify alone while an N-peer rejoin it takes part in can still widen its epoch (#1022).
 - The protocol must be deterministic and replayable: the same bytes and schedule must
   produce the same trace on native, ARM, 32-bit, and WASM targets.
 - There is no replicated log, no throughput target, no disk, and no trusted clock.

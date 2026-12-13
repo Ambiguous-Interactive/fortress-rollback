@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Pre-existing:** a coordinated drop no longer fails a committing majority closed when a peer fell silent just before it began. It waits up to the larger of 2 s and the peer's `disconnect_timeout` + 1 s; a fallback giving up sooner cannot end the coordinator's wait (#984, #1004).
 - **Pre-existing:** a removed peer that is still running now learns its removal when only one survivor can tell it, such as after an earlier certified drop. It needed two sources whenever the roster had three or more slots; only epoch members count as sources (#985).
 - **Pre-existing:** under `ContinueWithout`, a peer no longer freezes a slot and keeps running on another peer's uncertified disconnect gossip, such as after that peer's `disconnect_player`; it now fails closed, as two running peers could confirm different inputs (#1003).
+- **Pre-existing:** a peer on a two-member epoch no longer removes the other member alone while an N-peer rejoin it takes part in may already count a third. A survivor that reopened the slot, or a coordinator whose serve is open, waits until the rejoin commits or aborts (#1022).
 
 ## [0.15.0] - 2026-12-13
 

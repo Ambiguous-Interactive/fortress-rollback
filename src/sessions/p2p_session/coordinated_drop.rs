@@ -189,6 +189,38 @@ impl<T: Config> P2PSession<T> {
             && !self.coordinated_drop_epoch_is_imported()
     }
 
+    /// Whether an N-peer reactivation this peer takes part in can still
+    /// widen its membership epoch: a survivor that reopened the slot but has
+    /// not applied the commit, or a coordinator whose serve has not committed.
+    ///
+    /// Either peer may derive a smaller epoch than the other side for the
+    /// window ([`Self::coordinated_drop_membership_epoch`]). A one-member
+    /// participant set derived during it must not certify alone: the other
+    /// side may count three members. Each wait is bounded. `JoinCommitted` or
+    /// the joiner endpoint's death closes a survivor's reopened attempt, and
+    /// a serve commits or reaches `serve_timeout_polls` and aborts.
+    ///
+    /// The gate matters for an explicit removal and for a peer's goodbye. An
+    /// automatic timeout on a two-member view already fails closed before it
+    /// starts: [`Self::automatic_drop_survivor_quorum_met`] needs a strict
+    /// majority, which one reachable member of two never is.
+    ///
+    /// A pre-reopen pending is excluded. The coordinator commits only after
+    /// every survivor it still counts as live reopened and acked, so before
+    /// this survivor reopens the coordinator can commit only after pruning it
+    /// as dead. That is the ordinary two-member partition, and no stream to
+    /// the joiner is open here yet. Waiting would also wedge: nothing closes
+    /// a pre-reopen pending whose coordinator is gone.
+    #[cfg(feature = "hot-join")]
+    pub(super) fn coordinated_drop_rejoin_may_widen_epoch(&self) -> bool {
+        self.hot_join.npeer.is_some()
+            || self
+                .hot_join
+                .pending_reactivation
+                .as_ref()
+                .is_some_and(|pending| pending.reopened)
+    }
+
     /// The agreed membership epoch for coordinated drops.
     ///
     /// The epoch is the configured roster reduced to one canonical voter per
@@ -222,10 +254,12 @@ impl<T: Config> P2PSession<T> {
     /// strict majority of its pre-removal epoch
     /// ([`removal_certificate_quorum`]), and strict majorities of two epochs
     /// that differ by one slot always share a member. A two-member epoch is
-    /// different: its one-survivor certificate is not a majority, so that
-    /// survivor removes the other member alone, with no receiver check, as in
-    /// any two-member epoch. During the window it can remove a peer that the
-    /// other side already counts among three (#1022). The thresholds a prepare does not carry,
+    /// different: its one-survivor certificate is not a majority and no
+    /// receiver checks it. So a peer that may be in the window, a survivor
+    /// that reopened the slot or a coordinator whose serve is open, does not
+    /// certify alone until the attempt closes
+    /// ([`Self::coordinated_drop_rejoin_may_widen_epoch`], #1022). The
+    /// thresholds a prepare does not carry,
     /// [`Self::coordinated_drop_unseen_commit_corroborated`] and
     /// [`Self::automatic_drop_survivor_quorum_met`], can differ for the
     /// window too.
@@ -1760,20 +1794,12 @@ impl<T: Config> P2PSession<T> {
                 ),
             })?;
         let participants = self.coordinated_drop_participants(&targets);
-        // A survivor that reopened a rejoining slot but has not heard
-        // `JoinCommitted` still derives the pre-rejoin epoch, while the
-        // coordinator may already count the slot (issue #1022). A one-member
-        // participant set is a certificate no other peer checks, so it waits
-        // for the attempt to close: `JoinCommitted` widens the epoch, and the
-        // joiner-endpoint-death close bounds the wait if it never arrives.
+        // A one-member participant set is a certificate no other peer checks.
+        // While a rejoin this peer takes part in can still widen its epoch,
+        // another peer may already count the rejoining slot (issue #1022), so
+        // the removal waits in the intent queue until the attempt closes.
         #[cfg(feature = "hot-join")]
-        if participants.len() == 1
-            && self
-                .hot_join
-                .pending_reactivation
-                .as_ref()
-                .is_some_and(|pending| pending.reopened)
-        {
+        if participants.len() == 1 && self.coordinated_drop_rejoin_may_widen_epoch() {
             return self.queue_coordinated_drop_intent(player_handle, automatic);
         }
 

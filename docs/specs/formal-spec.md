@@ -1063,6 +1063,8 @@ epoch any peer holds lies on one chain:
 The quorum never exceeds `|E| − 1`, so a removal with every survivor reachable
 can always complete. A two-member epoch is the documented exception: its lone
 survivor certifies, because a majority of two would need the departing peer.
+It does not certify alone while an N-peer rejoin it takes part in can still
+widen its epoch, since the other side may already count three (#1022).
 
 **Implementation:** `removal_certificate_quorum` in
 `src/sessions/coordinated_drop.rs`, used by `coordinated_drop_quorum` for both
