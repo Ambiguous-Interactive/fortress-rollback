@@ -101,8 +101,17 @@ attempt_automerge() {
     local args=(pr merge --auto --squash --match-head-commit "$PR_HEAD_SHA")
     local output
     local output_lowercase
+    # main merges through a merge queue, and GitHub does not let GITHUB_TOKEN
+    # add a pull request to one. Only this call uses AUTOMERGE_GH_TOKEN, an
+    # App installation token; every check read above keeps GH_TOKEN.
+    local merge_env=()
+    if [[ -n "${AUTOMERGE_GH_TOKEN:-}" ]]; then
+        merge_env=("GH_TOKEN=$AUTOMERGE_GH_TOKEN")
+    else
+        echo "::warning::No automation App token is available to this run; enabling auto-merge with GITHUB_TOKEN, which cannot add the pull request to the merge queue. Enqueue it manually once it is green."
+    fi
     args+=("$PR_URL")
-    if output="$(gh "${args[@]}" 2>&1)"; then
+    if output="$(env "${merge_env[@]}" gh "${args[@]}" 2>&1)"; then
         return 0
     fi
     echo "Auto-merge attempt failed for squash strategy: $output" >&2

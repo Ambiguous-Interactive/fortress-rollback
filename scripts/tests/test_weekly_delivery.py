@@ -402,6 +402,115 @@ def test_base_movement_fails_before_enqueue() -> None:
         weekly_delivery._api = original
 
 
+def test_only_the_enqueue_mutation_uses_the_enqueue_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GITHUB_TOKEN can create a queue entry, but its events start no
+    `merge_group` runs, so the entry never validates. The enqueue goes out
+    with the App token; every read keeps the workflow's own credentials."""
+    merged_sha = "c" * 40
+    reads = iter([_pr(), _pr(merged=True, merge_commit=merged_sha)])
+    monkeypatch.setattr(weekly_delivery, "read_pr", lambda *_a, **_k: next(reads))
+    monkeypatch.setattr(
+        weekly_delivery, "verify_base_unchanged", lambda *_a, **_k: None
+    )
+    monkeypatch.setattr(
+        weekly_delivery, "required_workflows_passed", lambda *_a, **_k: (True, [])
+    )
+    monkeypatch.setattr(weekly_delivery, "queue_is_empty", lambda *_a, **_k: True)
+    monkeypatch.setattr(weekly_delivery, "_tree", lambda *_a, **_k: "tree")
+    monkeypatch.setattr(
+        weekly_delivery, "merge_queue_entry_state", lambda *_a, **_k: "QUEUED"
+    )
+    monkeypatch.setattr(
+        weekly_delivery, "_verify_merged_source", lambda *_a, **_k: merged_sha
+    )
+    monkeypatch.setattr(weekly_delivery.time, "sleep", lambda _seconds: None)
+    calls: list[tuple[str, str | None]] = []
+
+    def fake_api(path: str, **kwargs: object) -> object:
+        payload = kwargs.get("payload")
+        query = str(payload.get("query", "")) if isinstance(payload, dict) else ""
+        calls.append((query or path, kwargs.get("token")))  # type: ignore[arg-type]
+        return {"data": {"enqueuePullRequest": {"mergeQueueEntry": {}}}}
+
+    monkeypatch.setattr(weekly_delivery, "_api", fake_api)
+
+    weekly_delivery.merge_pr(
+        "owner/repo",
+        number=42,
+        head=HEAD,
+        base=BASE,
+        author=APP,
+        repo_root=Path("."),
+        default_branch="main",
+        timeout_minutes=1,
+        enqueue_token="app-token",
+    )
+
+    enqueues = [token for call, token in calls if "enqueuePullRequest" in call]
+    assert enqueues == ["app-token"]
+    assert all(
+        token is None for call, token in calls if "enqueuePullRequest" not in call
+    )
+
+
+def test_api_sends_an_explicit_token_only_to_its_own_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str | None] = []
+
+    def fake_run(
+        args: list[str],
+        *,
+        input_text: str | None = None,
+        env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        seen.append(None if env is None else env.get("GH_TOKEN"))
+        return subprocess.CompletedProcess(args, 0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(weekly_delivery, "_run", fake_run)
+    monkeypatch.setenv("GH_TOKEN", "workflow-token")
+
+    weekly_delivery._api("graphql", method="POST", payload={}, token="app-token")
+    weekly_delivery._api("repos/owner/repo")
+
+    assert seen == ["app-token", None]
+
+
+def test_merge_command_reads_the_enqueue_token_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    received: dict[str, object] = {}
+
+    def fake_merge_pr(*_args: object, **kwargs: object) -> str:
+        received.update(kwargs)
+        return "d" * 40
+
+    monkeypatch.setattr(weekly_delivery, "merge_pr", fake_merge_pr)
+    monkeypatch.setenv("ENQUEUE_GH_TOKEN", "app-token")
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "weekly_delivery.py",
+            "merge",
+            "--repository",
+            "owner/repo",
+            "--pr",
+            "42",
+            "--head",
+            HEAD,
+            "--base",
+            BASE,
+        ],
+    )
+
+    assert weekly_delivery.main() == 0
+    assert received["enqueue_token"] == "app-token"
+
+
 def test_merge_queue_ejection_is_reported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

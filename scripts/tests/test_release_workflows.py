@@ -1084,6 +1084,39 @@ def test_weekly_prepare_permission_contract_rejects_caller_subset_drift() -> Non
     ) in violations, violations
 
 
+def test_weekly_conductor_enqueues_the_release_pr_with_the_release_app() -> None:
+    """GITHUB_TOKEN can create a merge-queue entry but starts no merge_group
+    CI, so v0.14.0's entry sat unvalidated until a person enqueued it again.
+    Only the enqueue uses a freshly minted App token; reads keep GITHUB_TOKEN."""
+    steps = _load_workflow(WEEKLY.read_text(encoding="utf-8"))["jobs"]["merge"][
+        "steps"
+    ]
+    names = [step.get("name") for step in steps]
+    credentials = steps[names.index("Select release App credentials")]
+    token = steps[names.index("Generate release App token")]
+    merge = steps[names.index("Merge through the queue")]
+    assert names.index("Generate release App token") < names.index(
+        "Merge through the queue"
+    )
+
+    run = credentials["run"]
+    assert run.index("AUTO_COMMIT_APP_ID") < run.index("RELEASE_APP_ID")
+    assert "exit 1" in run, "a missing App fails the merge instead of stalling it"
+    assert str(token["uses"]).startswith(
+        "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc"
+    )
+    permissions = {
+        key: value for key, value in token["with"].items() if key.startswith("permission-")
+    }
+    assert permissions == {
+        "permission-contents": "write",
+        "permission-pull-requests": "write",
+    }
+    env = merge["env"]
+    assert env["ENQUEUE_GH_TOKEN"] == "${{ steps.app-token.outputs.token }}"  # noqa: S105
+    assert env["GH_TOKEN"] == "${{ github.token }}"  # noqa: S105
+
+
 def test_weekly_conductor_dispatches_publication_after_verified_merge() -> None:
     text = WEEKLY.read_text(encoding="utf-8")
 
