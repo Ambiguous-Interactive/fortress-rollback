@@ -1802,4 +1802,70 @@ mod tests {
             "a failed replay must restore every queue's prediction state"
         );
     }
+
+    /// #933: the frame's inputs are queued and its save is pushed before the
+    /// final input assembly. When that assembly fails, the `Err` drops the
+    /// save and the frame does not advance, so the session must restore
+    /// `last_saved_frame` and keep the staged inputs: a retry then simulates
+    /// the inputs already queued for the frame, as a P2P retry does.
+    #[test]
+    fn failed_tail_input_assembly_keeps_the_frame_retryable() {
+        const CHECK_DISTANCE: usize = 2;
+        let mut session: SyncTestSession<TestConfig> =
+            SyncTestSession::new(2, 8, CHECK_DISTANCE, 0, None);
+        run_session_with_checksums(&mut session, 6, |frame| Some(frame.as_i32() as u128));
+        let last_saved_before = session.sync_layer.last_saved_frame();
+
+        // The rollback's replay succeeds; the frame's own assembly fails.
+        session
+            .sync_layer
+            .fail_synchronized_inputs_after_for_test(CHECK_DISTANCE);
+        for player in 0..2 {
+            session
+                .add_local_input(PlayerHandle::new(player), 6)
+                .expect("valid handle");
+        }
+        let result = session.advance_frame();
+        assert!(
+            matches!(
+                result,
+                Err(FortressError::InternalErrorStructured {
+                    kind: InternalErrorKind::SynchronizedInputsFailed { frame }
+                }) if frame == Frame::new(6)
+            ),
+            "{result:?}"
+        );
+        assert_eq!(session.current_frame(), Frame::new(6));
+        assert_eq!(
+            session.sync_layer.last_saved_frame(),
+            last_saved_before,
+            "the dropped save must not count as saved"
+        );
+
+        // The failure was transient: lift the fault and retry without
+        // staging the inputs again.
+        session
+            .sync_layer
+            .fail_synchronized_inputs_after_for_test(usize::MAX);
+        let requests = session.advance_frame().expect("the retry advances");
+        let saved: Vec<Frame> = requests
+            .iter()
+            .filter_map(|request| match request {
+                FortressRequest::SaveGameState { frame, .. } => Some(*frame),
+                _ => None,
+            })
+            .collect();
+        assert!(saved.contains(&Frame::new(6)), "{saved:?}");
+        let advanced: Vec<Vec<u32>> = requests
+            .iter()
+            .filter_map(|request| match request {
+                FortressRequest::AdvanceFrame { inputs } => {
+                    Some(inputs.iter().map(|(input, _)| *input).collect())
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(advanced.last(), Some(&vec![6, 6]), "{advanced:?}");
+        assert_eq!(session.current_frame(), Frame::new(7));
+    }
 }
