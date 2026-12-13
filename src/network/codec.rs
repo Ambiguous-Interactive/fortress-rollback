@@ -1979,8 +1979,11 @@ pub(crate) const MAX_BOUNDED_DECODE_LEN: usize = crate::rle::DEFAULT_MAX_DECODED
 /// Returns [`CodecError::DecodeError`] when `bytes` exceeds the byte cap, when a
 /// declared string or byte-buffer length exceeds the cap or the bytes present,
 /// when container nesting exceeds
-/// [`MAX_DECODE_DEPTH`](super::codec_depth::MAX_DECODE_DEPTH), or when bincode
-/// otherwise fails to decode, including truncated input or trailing bytes.
+/// [`MAX_DECODE_DEPTH`](super::codec_depth::MAX_DECODE_DEPTH), when the value
+/// yields more sequence and map entries than one per input byte plus
+/// [`EMPTY_ENTRY_ALLOWANCE`](super::codec_depth::EMPTY_ENTRY_ALLOWANCE), or when
+/// bincode otherwise fails to decode, including truncated input or trailing
+/// bytes.
 #[cfg(feature = "hot-join")]
 pub(crate) fn decode_bounded<T: DeserializeOwned>(bytes: &[u8]) -> CodecResult<T> {
     // alloc-bound: the same bounds as `decode_bounded_with_consumed`: the
@@ -1993,7 +1996,10 @@ pub(crate) fn decode_bounded<T: DeserializeOwned>(bytes: &[u8]) -> CodecResult<T
     // allowing bincode to report exact consumption from its borrowed slice
     // reader. This rejects bytes hidden inside `StateSnapshot::state_bytes`;
     // exact outer-message consumption alone cannot see that nested padding.
-    let seed = super::codec_depth::DepthLimitedSeed::<T>::new(super::codec_depth::MAX_DECODE_DEPTH);
+    let seed = super::codec_depth::DepthLimitedSeed::<T>::new(
+        super::codec_depth::MAX_DECODE_DEPTH,
+        super::codec_depth::entry_budget_for(bytes.len()),
+    );
     let (value, consumed) = bincode::serde::seed_decode_from_slice(seed, bytes, config)
         .map_err(|e| CodecError::decode(e.to_string(), CodecOperation::Decode))?;
     if consumed != bytes.len() {
@@ -2029,8 +2035,11 @@ pub(crate) fn decode_bounded_with_consumed<T: DeserializeOwned>(
     // a valid one copies only bytes that are present. (3) Input-sized sequences
     // and maps, whose declared counts bincode does not charge against its
     // `Limit`, offer no size hint, so visitors reserve only for elements that
-    // actually decoded (#1002). Elements whose encoding is empty are still
-    // decoded once per declared entry (#1000). A custom `Deserialize`
+    // actually decoded (#1002). (4) The depth wrapper charges every
+    // input-sized sequence element and map entry against a budget of one per
+    // input byte plus `EMPTY_ENTRY_ALLOWANCE`, so elements whose encoding is
+    // empty cannot make a length prefix drive unbounded work (#1000). A
+    // custom `Deserialize`
     // implementation remains responsible for any allocation it performs
     // without going through the deserializer.
     reject_over_cap(bytes.len())?;
@@ -2054,7 +2063,12 @@ pub(crate) fn decode_bounded_prefix_with_consumed<T: DeserializeOwned>(
     bytes: &[u8],
 ) -> CodecResult<(T, usize)> {
     let config = bounded_decode_config();
-    let seed = super::codec_depth::DepthLimitedSeed::<T>::new(super::codec_depth::MAX_DECODE_DEPTH);
+    // The `Limit` caps the bytes this one value consumes, so the entry budget
+    // comes from at most that many bytes of the remaining stream.
+    let seed = super::codec_depth::DepthLimitedSeed::<T>::new(
+        super::codec_depth::MAX_DECODE_DEPTH,
+        super::codec_depth::entry_budget_for(bytes.len().min(MAX_BOUNDED_DECODE_LEN)),
+    );
     bincode::serde::seed_decode_from_slice(seed, bytes, config)
         .map_err(|e| CodecError::decode(e.to_string(), CodecOperation::Decode))
 }
