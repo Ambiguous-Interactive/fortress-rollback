@@ -39099,3 +39099,121 @@ fn npeer_serve_capture_fold_keeps_the_relay_gate_engaged() {
     );
     assert!(!session.hot_join.serve_polling);
 }
+
+/// #986: once every drop is settled, the disconnect fold has nothing left to
+/// fold but the committed cuts, so a survivor must not walk every slot and
+/// relay on each advance. An unsettled report brings the full fold back, and
+/// it still fails closed on that uncertified gossip (#1003).
+#[test]
+fn disconnect_fold_skips_the_slot_walk_once_every_drop_is_settled() {
+    let full_folds = |session: &P2PSession<TestConfig>| {
+        session
+            .disconnect_fold_runs
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
+    settle_committed_drop_for_tests(&mut session, 1, 5);
+    let cut = session.coordinated_drop.committed[&PlayerHandle::new(1)].cut;
+    // A relay gossiping the dropped slot below the cut: the committed cut
+    // still wins.
+    report_disconnected_for_tests(&mut session, 2, 1, cut.as_i32() - 4);
+    // A local status that has not reached the committed cut yet: the fold
+    // must still apply it.
+    session.local_connect_status[1].last_frame = Frame::new(cut.as_i32() + 3);
+
+    assert!(
+        session.update_player_disconnects(),
+        "the committed cut is applied"
+    );
+    assert_eq!(session.local_connect_status[1].last_frame, cut);
+    assert!(!session.update_player_disconnects(), "nothing left to fold");
+    assert_eq!(
+        full_folds(&session),
+        0,
+        "a settled mesh must not run the slot walk"
+    );
+
+    report_disconnected_for_tests(&mut session, 2, 3, 7);
+    assert!(session.halt_confirmed_ceiling.is_none());
+    let _ = session.update_player_disconnects();
+    assert_eq!(
+        full_folds(&session),
+        1,
+        "an unsettled report needs the full fold"
+    );
+    assert!(
+        session.halt_confirmed_ceiling.is_some(),
+        "uncertified gossip still fails closed"
+    );
+
+    // A truncated status table runs the full fold so its guards report it.
+    let mut truncated = n_player_majority_session(PlayerHandle::new(0), 5);
+    settle_committed_drop_for_tests(&mut truncated, 1, 5);
+    truncated.local_connect_status.truncate(3);
+    let _ = truncated.update_player_disconnects();
+    assert_eq!(
+        full_folds(&truncated),
+        1,
+        "a truncated table takes the full fold"
+    );
+}
+
+/// #986: the settled fast path must leave exactly the state the full fold
+/// leaves. Twin sessions, one forced through the full fold, must agree on the
+/// return value, every local status, and the session state.
+#[test]
+fn settled_disconnect_fold_matches_the_full_fold() {
+    type Setup = fn(&mut P2PSession<TestConfig>);
+    let cases: [(&str, Setup); 5] = [
+        ("settled at the cut", |_| {}),
+        ("local status above the cut", |session| {
+            let cut = session.coordinated_drop.committed[&PlayerHandle::new(1)].cut;
+            session.local_connect_status[1].last_frame = Frame::new(cut.as_i32() + 3);
+        }),
+        ("gossip below the cut", |session| {
+            let cut = session.coordinated_drop.committed[&PlayerHandle::new(1)].cut;
+            report_disconnected_for_tests(session, 2, 1, cut.as_i32() - 4);
+            report_disconnected_for_tests(session, 3, 1, cut.as_i32() - 2);
+        }),
+        ("second drop settled", |session| {
+            settle_committed_drop_for_tests(session, 4, 5);
+        }),
+        ("committed slot still connected locally", |session| {
+            insert_committed_fence_for_tests(session, 4, 5);
+        }),
+    ];
+    for (name, setup) in cases {
+        let mut fast = n_player_majority_session(PlayerHandle::new(0), 5);
+        let mut full = n_player_majority_session(PlayerHandle::new(0), 5);
+        full.force_full_disconnect_fold = true;
+        for session in [&mut fast, &mut full] {
+            settle_committed_drop_for_tests(session, 1, 5);
+            setup(session);
+        }
+        for round in 0..2 {
+            assert_eq!(
+                fast.update_player_disconnects(),
+                full.update_player_disconnects(),
+                "{name}, round {round}: return value"
+            );
+            assert_eq!(
+                fast.local_connect_status, full.local_connect_status,
+                "{name}, round {round}: local statuses"
+            );
+            assert_eq!(
+                fast.state, full.state,
+                "{name}, round {round}: session state"
+            );
+            assert_eq!(
+                fast.halt_confirmed_ceiling, full.halt_confirmed_ceiling,
+                "{name}, round {round}: fail-closed ceiling"
+            );
+        }
+        assert_eq!(
+            fast.disconnect_fold_runs
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "{name}: the fast path must have been taken"
+        );
+    }
+}

@@ -1602,10 +1602,15 @@ impl<T: Config> P2PSession<T> {
     /// whose endpoint is not pruned (a reserved hot-join slot) must be
     /// mesh-agreed too, which only keeps the round on longer.
     ///
-    /// Only reached after a prune with at least two running relays. A relay
-    /// reports at least `S` when it reports every member, so it reports
-    /// exactly `S` when its disconnected count
-    /// ([`UdpProtocol::peer_disconnected_count`]) is `|S|`. One walk over the
+    /// The relay gate reaches this only after a prune with at least two
+    /// running relays; [`Self::apply_settled_drop_cuts`] also runs it on every
+    /// advance while a drop is committed (#986). A relay reports at least `S`
+    /// when it reports every member, so it reports exactly `S` when its
+    /// disconnected count ([`UdpProtocol::peer_disconnected_count`]) is `|S|`.
+    /// Both callers therefore rely on that count being exact in release
+    /// builds: the disconnect fold's fail-closed handling of uncertified
+    /// gossip (#1003) runs only when this check fails, for example when a
+    /// relay reports a slot outside `S`. One walk over the
     /// endpoints, `O(R * C)` for `R` remote endpoints and `C` committed
     /// slots, plus one map lookup per pruned slot. Allocation-free: up to
     /// [`SETTLED_SLOTS_INLINE`] settled slots are copied to the stack once.
@@ -2531,6 +2536,49 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
+    /// The disconnect fold once every drop is settled (#986), or `None` when
+    /// the full fold must run.
+    ///
+    /// The full fold acts on a slot only in three ways: it moves a committed,
+    /// locally disconnected slot's status to the certificate's cut, and when
+    /// any running, non-reserved relay reports the slot disconnected
+    /// (`!queue_connected`) it either converges a reserved slot's freeze
+    /// (`converge_reserved_slot_freeze`) or applies the propagated
+    /// disconnect, failing closed on uncertified gossip. When
+    /// [`Self::every_drop_settled`] holds, every such relay reports exactly
+    /// the committed, locally disconnected slots `S`, so no relay reports a
+    /// slot outside `S`, and inside `S` the committed branch runs first and
+    /// ends the slot's fold. With no attempt active, deferred, queued, or
+    /// halted (each of which shields a slot from the fold), the fold is
+    /// therefore just the cut sync over `S`: `O(R * |S|)` for the settle
+    /// check instead of `O(N * R)` for the slot walk on every advance.
+    fn apply_settled_drop_cuts(&mut self) -> Option<bool> {
+        #[cfg(test)]
+        if self.force_full_disconnect_fold {
+            return None;
+        }
+        let drop_state = &self.coordinated_drop;
+        if drop_state.active.is_some()
+            || !drop_state.deferred_prepares.is_empty()
+            || !drop_state.queued.is_empty()
+            || !drop_state.halted_targets.is_empty()
+            || self.local_connect_status.len() != self.num_players
+            || !self.every_drop_settled()
+        {
+            return None;
+        }
+        let mut changed = false;
+        for (handle, fence) in &self.coordinated_drop.committed {
+            if let Some(status) = self.local_connect_status.get_mut(handle.as_usize()) {
+                if status.disconnected && status.last_frame != fence.cut {
+                    status.last_frame = fence.cut;
+                    changed = true;
+                }
+            }
+        }
+        Some(changed)
+    }
+
     /// Check if players are registered as disconnected for earlier frames on other remote players in comparison to our local assumption.
     /// Disconnect players that are disconnected for other players and update the frame they disconnected
     /// Applies mesh-propagated disconnect knowledge.
@@ -2586,6 +2634,9 @@ impl<T: Config> P2PSession<T> {
             && self.coordinated_drop.halted_targets.is_empty()
         {
             return false;
+        }
+        if let Some(changed) = self.apply_settled_drop_cuts() {
+            return changed;
         }
         #[cfg(test)]
         {

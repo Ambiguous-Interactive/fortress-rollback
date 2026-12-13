@@ -426,6 +426,10 @@ where
     /// early-out.
     #[cfg(test)]
     disconnect_fold_runs: std::sync::atomic::AtomicU64,
+    /// Test-only switch that makes the disconnect fold skip its settled fast
+    /// path, so a differential test can compare the two (#986).
+    #[cfg(test)]
+    force_full_disconnect_fold: bool,
     /// Test-only count of `slot_round_incomplete` endpoint walks that passed
     /// the relay-topology gate (#986).
     #[cfg(test)]
@@ -1531,6 +1535,8 @@ impl<T: Config> P2PSession<T> {
             confirmed_frame_inline_folds: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             disconnect_fold_runs: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            force_full_disconnect_fold: false,
             #[cfg(test)]
             slot_round_walks: std::sync::atomic::AtomicU64::new(0),
             local_inputs,
