@@ -92,16 +92,29 @@ impl<T: Config> UdpProtocol<T> {
                 // Floor-round request (double-failure-relay connected-relay
                 // reorder fix): while the session marks this endpoint a folded
                 // relay (`floor_request_needed`, set by `set_floor_request_needed`),
-                // re-issue a sequence-numbered `FloorRequest` on the keepalive
-                // cadence. Issued CONTINUOUSLY (not stopped once a reply lands) so
-                // the cached floor tracks the relay's advancing pessimistic floor
-                // for live slots — freezing it at the first post-prune reply would
-                // pin live-slot confirmation at the stale value in a capped mesh.
-                // A dedicated timer keeps quality reports / keepalives from
+                // keep issuing sequence-numbered `FloorRequest`s. Issued
+                // CONTINUOUSLY (not stopped once a reply lands) so the cached
+                // floor tracks the relay's advancing pessimistic floor for live
+                // slots — freezing it at the first post-prune reply would pin
+                // live-slot confirmation at the stale value in a capped mesh.
+                //
+                // Rounds are pipelined (#979): the next request goes out once the
+                // previous one is answered and a frame has passed, so a live
+                // slot's floor trails by about one round trip plus a frame.
+                // Waiting a full keepalive interval between rounds let
+                // confirmation fall further behind than the prediction window,
+                // stalling every survivor after a drop at N >= 4. The one-frame
+                // spacing caps the rate at `fps` rounds per second per relay
+                // however often the application polls. One request is
+                // outstanding at a time; the keepalive timer re-issues a lost
+                // one. A dedicated timer keeps quality reports / keepalives from
                 // starving it.
+                let since_floor_request =
+                    now.saturating_duration_since(self.last_floor_request_time);
                 if self.floor_request_needed
-                    && now.saturating_duration_since(self.last_floor_request_time)
-                        > self.sync_config.keepalive_interval
+                    && ((self.floor_round_answered()
+                        && since_floor_request >= self.frame_interval())
+                        || since_floor_request > self.sync_config.keepalive_interval)
                 {
                     self.send_floor_request();
                     self.last_floor_request_time = now;

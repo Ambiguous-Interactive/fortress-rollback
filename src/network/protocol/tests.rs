@@ -4261,24 +4261,109 @@ fn poll_keepalive_waits_until_strictly_after_interval() {
     );
 }
 
+fn queued_floor_request_seqs(protocol: &UdpProtocol<TestConfig>) -> Vec<u32> {
+    protocol
+        .send_queue
+        .iter()
+        .filter_map(|message| match &message.body {
+            MessageBody::FloorRequest(body) => Some(body.round_seq),
+            _ => None,
+        })
+        .collect()
+}
+
+/// One frame at the test protocol's fps, rounded up to whole milliseconds.
+fn one_test_frame(protocol: &UdpProtocol<TestConfig>) -> Duration {
+    Duration::from_millis(protocol.frame_interval().as_millis() as u64 + 1)
+}
+
+/// Issues the first FloorRequest (seq 1) and clears the queue, leaving that
+/// request outstanding.
+fn issue_first_floor_request(
+    protocol: &mut UdpProtocol<TestConfig>,
+    clock: &Arc<Mutex<Instant>>,
+    connect_status: &[ConnectionStatus],
+) {
+    protocol.set_floor_request_needed(true);
+    advance_test_clock(clock, one_test_frame(protocol));
+    let _ = protocol.poll(connect_status).count();
+    assert_eq!(queued_floor_request_seqs(protocol), vec![1]);
+    protocol.send_queue.clear();
+}
+
 #[test]
-fn poll_floor_request_waits_until_strictly_after_interval() {
+fn poll_floor_request_reissues_a_lost_request_strictly_after_interval() {
     let (mut protocol, clock) = running_nudge_protocol();
     let connect_status = vec![ConnectionStatus::default(); 2];
-    protocol.set_floor_request_needed(true);
+    issue_first_floor_request(&mut protocol, &clock, &connect_status);
 
     advance_test_clock(&clock, Duration::from_millis(200));
     let _ = protocol.poll(&connect_status).count();
     assert!(
         !queue_has_floor_request(&protocol),
-        "FloorRequest must not fire exactly at the interval boundary"
+        "an unanswered FloorRequest must not be re-issued exactly at the interval boundary"
     );
 
     advance_test_clock(&clock, Duration::from_millis(1));
     let _ = protocol.poll(&connect_status).count();
+    assert_eq!(
+        queued_floor_request_seqs(&protocol),
+        vec![2],
+        "an unanswered FloorRequest is re-issued once the interval has elapsed"
+    );
+}
+
+/// #979: once a round is answered the next request goes out after one frame,
+/// not after a keepalive interval, and never sooner than one frame however
+/// often the application polls.
+#[test]
+fn poll_floor_request_pipelines_the_next_round_one_frame_after_a_reply() {
+    let (mut protocol, clock) = running_nudge_protocol();
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    let frame = one_test_frame(&protocol);
+    issue_first_floor_request(&mut protocol, &clock, &connect_status);
+
+    protocol.on_floor_reply(&FloorReply {
+        round_seq: 1,
+        floors: vec![Frame::new(5), Frame::new(5)],
+    });
+    // Busy polling inside one frame of the last request issues nothing.
+    for _ in 0..4 {
+        advance_test_clock(&clock, frame / 8);
+        let _ = protocol.poll(&connect_status).count();
+    }
     assert!(
-        queue_has_floor_request(&protocol),
-        "FloorRequest must fire once the interval has elapsed"
+        !queue_has_floor_request(&protocol),
+        "an answered round must not restart within one frame of the last request"
+    );
+
+    advance_test_clock(&clock, frame / 2);
+    let _ = protocol.poll(&connect_status).count();
+    assert_eq!(
+        queued_floor_request_seqs(&protocol),
+        vec![2],
+        "an answered round restarts one frame after the last request"
+    );
+    protocol.send_queue.clear();
+
+    // The new request is outstanding, so more frames alone do not re-issue it.
+    advance_test_clock(&clock, frame * 2);
+    let _ = protocol.poll(&connect_status).count();
+    assert!(
+        !queue_has_floor_request(&protocol),
+        "only one FloorRequest is outstanding at a time"
+    );
+}
+
+#[test]
+fn poll_floor_request_idle_outside_the_relay_topology() {
+    let (mut protocol, clock) = running_nudge_protocol();
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    advance_test_clock(&clock, Duration::from_secs(1));
+    let _ = protocol.poll(&connect_status).count();
+    assert!(
+        !queue_has_floor_request(&protocol),
+        "no FloorRequest without the request-needed flag"
     );
 }
 

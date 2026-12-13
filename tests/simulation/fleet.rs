@@ -1344,8 +1344,8 @@ fn smoke_traces_match_checked_in_cross_architecture_digests() {
 #[cfg(feature = "hot-join")]
 #[test]
 fn hot_join_trace_matches_checked_in_cross_architecture_digest() {
-    const EXPECTED_HASH: u64 = 0x5032_9e65_34ec_cab7;
-    const EXPECTED_CONFIRMED: [i32; 4] = [859, 860, 860, 860];
+    const EXPECTED_HASH: u64 = 0x80ae_2d52_f54c_1533;
+    const EXPECTED_CONFIRMED: [i32; 4] = [861, 862, 862, 862];
 
     let schedule = super::census::clean_npeer_hot_join_schedule(4);
     let report = run(&schedule, &RunOptions::default());
@@ -5688,11 +5688,12 @@ fn pct_lagging_survivor_does_not_fake_a_freeze_divergence() {
     let report = run(&schedule, &options);
     assert_eq!(
         report.final_confirmed,
-        vec![386, 379, 379, 379, 316],
+        vec![429, 427, 428, 429, 325],
         "the regression depends on the lagging-survivor interleaving (the failover relay, \
-         commit-adoption, and provisional-Ready paths shifted the PCT schedule by a few frames \
-         while preserving the lagging-survivor shape: three survivors within one frame and the \
-         removed target frozen below them)"
+         commit-adoption, and provisional-Ready paths shifted the PCT schedule by a few frames, \
+         and #979's pipelined floor rounds moved the survivors further: four survivors within \
+         two frames and the removed target frozen below them). The oracle arm itself is pinned \
+         by `oracle_ignores_lagging_survivor_before_the_freeze_frame`"
     );
     assert!(
         !report

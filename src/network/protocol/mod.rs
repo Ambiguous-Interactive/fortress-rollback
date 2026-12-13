@@ -452,15 +452,17 @@ where
     floor_prune_seq: u32,
     /// Set every poll by [`Self::set_floor_request_needed`]: `true` when the
     /// session is in the relay topology and this endpoint is a folded relay. While set,
-    /// `poll` (re)issues a [`FloorRequest`] on the keepalive cadence — issued
+    /// `poll` issues the next [`FloorRequest`] one frame after the previous one
+    /// once it is answered, or after a keepalive interval if it was lost
+    /// (#979) — issued
     /// CONTINUOUSLY (not stopped once fresh) so the cached floor tracks the
     /// relay's advancing pessimistic floor for live slots rather than freezing at
     /// the first post-prune reply (which would pin live-slot confirmation in a
     /// capped mesh).
     floor_request_needed: bool,
-    /// Last time a [`FloorRequest`] was sent; gates re-issue on the keepalive
-    /// cadence (a dedicated timer so quality reports / keepalives do not starve
-    /// it).
+    /// Last time a [`FloorRequest`] was sent; re-issues an unanswered request
+    /// after a keepalive interval (a dedicated timer so quality reports /
+    /// keepalives do not starve it).
     last_floor_request_time: Instant,
     /// A received [`FloorRequest`]'s `round_seq`, recorded by
     /// [`Self::on_floor_request`] and drained by the session (which computes
@@ -2471,7 +2473,7 @@ impl<T: Config> UdpProtocol<T> {
 
     /// Pushed by the session every poll: `request_needed` is `true` when this
     /// endpoint is a folded relay in the relay topology (so `poll` keeps
-    /// re-issuing `FloorRequest`s on the keepalive cadence). Allocation-free.
+    /// issuing `FloorRequest`s, at most one round per frame). Allocation-free.
     pub(crate) fn set_floor_request_needed(&mut self, request_needed: bool) {
         self.floor_request_needed = request_needed;
     }
@@ -2488,6 +2490,22 @@ impl<T: Config> UdpProtocol<T> {
         let pruned = self.floor_round_was_running && !running;
         self.floor_round_was_running = running;
         pruned
+    }
+
+    /// Whether the latest issued [`FloorRequest`] has been answered (also true
+    /// before the first request), so `poll` may start the next round without
+    /// waiting out the keepalive timer (#979).
+    fn floor_round_answered(&self) -> bool {
+        self.floor_reply_seq == self.floor_request_seq
+    }
+
+    /// One simulation frame at the session's validated `fps` (non-zero by
+    /// construction; a zero would give `Duration::ZERO`, never a panic).
+    fn frame_interval(&self) -> Duration {
+        u32::try_from(self.fps)
+            .ok()
+            .and_then(|fps| Duration::from_secs(1).checked_div(fps))
+            .unwrap_or(Duration::ZERO)
     }
 
     /// Bumps the monotonic per-request sequence number and queues a
