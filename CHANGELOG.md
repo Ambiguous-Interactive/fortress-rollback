@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Pre-existing:** `FrameDecoder` no longer reserves a frame's declared payload (up to 64 MiB) on its 4-byte length prefix. It grows the buffer only as payload bytes arrive, so a peer that sends a prefix and stalls holds no memory it never sent (#982).
+
 ## [0.15.0] - 2026-12-13
 
 ### Changed
