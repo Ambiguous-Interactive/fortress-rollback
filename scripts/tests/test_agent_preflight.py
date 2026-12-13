@@ -63,6 +63,8 @@ CHECK_TRIGGER_CASES: list[tuple[str, str]] = [
     ("agent-skills-quality", ".agents/skills/dev-pipeline/SKILL.md"),
     ("actionlint", ".github/workflows/ci.yml"),
     ("changelog-unreleased-rule", "CHANGELOG.md"),
+    ("changelog-release-ready", "CHANGELOG.md"),
+    ("changelog-release-ready", "scripts/hooks/check-changelog-release-ready.py"),
     ("wire-golden-immutable", "src/network/wire_golden_v1.rs"),
     ("wire-golden-immutable", "tests/network/wire_golden_legacy_0_9.rs"),
     ("wire-golden-immutable", "src/serialization_golden_bincode_2_0_1.rs"),
@@ -840,6 +842,46 @@ def test_plan_checks_runs_changelog_rule_when_changelog_changed() -> None:
     assert rule_check.fix_command is None
     assert rule_check.fix_hint is not None
     assert "Breaking" in rule_check.fix_hint
+
+
+def test_plan_checks_runs_changelog_release_ready_budget_when_changelog_changed() -> None:
+    # #987: a CHANGELOG.md-only diff must run the same 280-character entry
+    # budget CI's Changelog Reminder enforces, not only the Unreleased rule.
+    checks = plan_checks({"CHANGELOG.md"})
+    budget = next(c for c in checks if c.check_id == "changelog-release-ready")
+    assert budget.command == [
+        PYTHON_EXECUTABLE,
+        "scripts/hooks/check-changelog-release-ready.py",
+    ]
+    assert budget.fix_command is None
+    assert set(agent_preflight.CHECK_INPUT_PREFIXES["changelog-release-ready"]) >= {
+        "CHANGELOG.md",
+        "Cargo.toml",
+        "scripts/hooks/check-changelog-release-ready.py",
+    }
+
+
+def test_changelog_release_ready_budget_rejects_an_over_long_entry(tmp_path: Path) -> None:
+    # The acceptance case from #987: a 300-character [Unreleased] entry fails
+    # the command preflight plans for a CHANGELOG.md-only diff.
+    entry = "- **Pre-existing:** " + "x" * 300
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(
+        "# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n" + entry + "\n",
+        encoding="utf-8",
+    )
+    budget = next(
+        c for c in plan_checks({"CHANGELOG.md"}) if c.check_id == "changelog-release-ready"
+    )
+    result = subprocess.run(
+        [*budget.command, "--changelog", str(changelog), "--current-version", "0.15.0"],
+        cwd=scripts_dir.parent,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "280-character budget" in result.stderr
 
 
 def test_plan_checks_wire_golden_rule_checks_worktree_and_index() -> None:
