@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797167650043,
+  "lastUpdate": 1797170127899,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "aeaf4ad16637c650ea0dca4a6bd20e2e07470a45",
-          "message": "test(sessions): cover extracted handle accessors; fix serde_json advisories (#830) (#880)\n\n## Description\n\nThe #878 `p2p_session::handles` extraction turned every moved\nplayer-handle accessor into a mutation target. The post-merge **CI -\nMutation Testing** push run\n[47765554615](https://github.com/Ambiguous-Interactive/fortress-rollback/actions/runs/47765554615)\nfailed `Mutation Testing Summary`: shard 0/1 tested 36 mutants and\nreported **15 missed**, all in `src/sessions/p2p_session/handles.rs`.\n\nThe existing tests only referenced most accessors at compile time\n(`p2p_session_modules_keep_mapped_entry_points_test_visible`) or\nasserted emptiness/one-player states where `empty()`, `None`, `0`, `1`,\nand `Default::default()` mutants were indistinguishable.\n\nThis PR adds exact mixed-session assertions for every missed surface:\n\n- `local_player_handles_iter` / `local_player_handles` /\n`local_player_handle` / `num_local_players`\n- `remote_player_handles_iter` / `remote_player_handles` /\n`remote_player_handle` / `num_remote_players`\n- `all_player_handles_iter` / `all_player_handles`\n- `spectator_handles_iter` / `spectator_handles`\n\nIt also pins the empty remote/spectator surfaces on a local-only\nsession.\n\n### Merge prerequisite: serde_json advisories\n\nThe PR head also carries a one-line lockfile bump from `serde_json`\n1.0.154 to 1.0.157. Two advisories published 2026-12-06\n(RUSTSEC-2026-0649 and RUSTSEC-2026-0650) turned the required-quality\n`Supply Chain Security (root)` check red on every Rust PR, including\nthis one, and the merge helper refuses a non-`CLEAN` head. `cargo audit\n--file Cargo.lock` reports 0 vulnerabilities after the bump and the\nexisting allowed yanked-dependency warning only.\n\nThe `skip-changelog` label records that neither the test-only change nor\nthe patch-level dependency update carries user-facing release notes. No\nproduction code changes.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n\n`python3 scripts/verification/model-impact.py affected --base\norigin/main` reports no mapped impact.\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(`skip-changelog`: test-only plus patch-level dependency update)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `p2p_session_handle_accessors_report_exact_mixed_participant_sets`\n- `p2p_session_handle_accessors_report_empty_remote_and_spectator_sets`\n\n**Mutation evidence:**\n\n```text\ncargo mutants -f src/sessions/p2p_session/handles.rs \\\n  -F 'local_player_handles_iter|remote_player_handles_iter|remote_player_handle|num_local_players|num_remote_players|all_player_handles_iter|all_player_handles|spectator_handles_iter' \\\n  -j 4 -o /tmp/opencode/mutants-local\nFound 17 mutants to test\nok       Unmutated baseline in 110s build + 102s test\n17 mutants tested in 20m: 17 caught\n```\n\n`caught.txt` has 17 entries and `missed.txt` is empty. The 17 include\nall 15\nmutants run 47765554615 reported as missed.\n\n**Security evidence:**\n\n```text\ncargo audit --file Cargo.lock\nScanning Cargo.lock for vulnerabilities (154 crate dependencies)\n1 allowed warning found (pin-project-lite yanked)\nexit=0\n```\n\n**Fast/full tier:**\n\n```text\ncargo fmt --all -- --check                      -> FMT_OK\ncargo clippy --workspace --all-targets --features tokio,json -> OK\ncargo tfull                                     -> 3861 passed (1 slow), 78 skipped\ncargo test --doc                                -> 160 passed, 0 failed\nRUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features hot-join,tokio,json,sync-send --document-private-items -> OK\ncargo nextest run --lib -E 'test(p2p_session_handle_accessors)'\n                                                -> 2 passed, 2132 skipped\npython3 scripts/release/workspace_locks.py check -> exit=0\npython3 scripts/ci/agent-preflight.py --full --auto-fix -> all checks passed\n```\n\n## Related Issues\n\nRelates to #830 (the #593 modularization tracker) and #856 (post-merge\nmutation\nsignal). This PR does not close #830 or #856.",
-          "timestamp": "2026-12-07T18:50:12Z",
-          "tree_id": "d88845c8b3ce7101dd3ed0bacee1773134739490",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/aeaf4ad16637c650ea0dca4a6bd20e2e07470a45"
-        },
-        "date": 1796670167220,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39540,
-            "range": "± 230",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 23564,
-            "range": "± 1088",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1245,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2778,
-            "range": "± 193",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5356,
             "range": "± 192",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "8b47d363abf98925aaea218f871e6763373399aa",
+          "message": "fix(codec): offer no size hint for input-sized sequences and maps (#1002) (#1012)\n\nFixes #1002.\n\n## Problem\n\n#983 capped each input-sized sequence or map's `size_hint()` at a\nper-decode budget of `bytes.len()` *elements*. A serde visitor reserves\n`count * size_of::<T>()` bytes, so one granted element of a large type\nreserves its whole in-memory size before any of it arrives.\n\nThe new red row `hot_join_snapshot_wide_element_allocation_ceiling`\ndecodes a 48-byte snapshot: four nested `Vec`s whose elements are 32\nKiB. On main it reserves **1,540,563 bytes**.\n\n## Fix\n\n- **No hint for input-sized containers.** `deserialize_seq` and\n`deserialize_map`, whose length comes from the input, now offer **no**\nsize hint. Visitors grow as elements actually decode, with amortized\nlinear copying.\n- **Type-sized hints unchanged.** Tuple, tuple-struct, struct and\nenum-variant field counts come from the type and pass through exactly as\nbefore.\n- **Budget removed.** The per-decode budget and its plumbing are gone:\n`Limits.hints`, the `Hint` memo, the `hint_budget` parameter and the\nwrapper lifetime.\n\n| Row | main (#983) | this PR |\n| --- | ---: | ---: |\n| nested sequences (60 levels) | 17,371 B | 91 B (the error message) |\n| wide 32 KiB elements (4 levels) | 1,540,563 B | 91 B |\n\nBoth ceilings are tightened to 4 ops / 512 bytes.\n\n## Performance\n\n- **Timing.** An 8.7 MB snapshot (a 1M-element `Vec<u64>`, a 64 KiB\n`Vec<u8>` and 50k tuples) decodes in **1.03 ms vs 0.95 ms** on main\n(best of 15, release).\n- **Why it is small.** serde already capped preallocation at 1 MiB per\ncontainer, so large containers were doubling on main as well. Only\ncontainers under 1 MiB lose their exact preallocation.\n- **Memory.** Those containers can now keep up to about 2× their length\nin capacity in the decoded state, plus a short regrowth peak.\n- **Scope.** This is a one-time hot-join decode. No hot path is\naffected: per-frame input, replay and hot-join input decodes all decode\n`Config::Input`, which is `Copy` and so holds no heap containers.\n\n## Scope and residuals\n\n- **#1000 still applies.** A sequence of empty-encoded elements decodes\nonce per declared entry.\n- **Element size comes from the type.** A decoded element's in-memory\nsize comes from its type, whatever its encoded size. A `Vec<Option<[u8;\n65536]>>` of `None`s still costs 64 KiB per input byte. That is the\nuser's type choice, not a hint.\n- **Hand-written visitors.** A hand-written `Deserialize` that allocates\nfrom its own reading of the bytes is out of scope, as the docs already\nsaid.\n\n## Validation\n\n- **Full tier:** fmt, clippy, `cargo tfull` (3987 passed), doctest, doc,\n`agent-preflight --full`.\n- **hot-join workspace:** 3988 passed.\n- **i686:** the `codec_depth` tests pass.\n- **Mutants:** an \"always `None`\" mutant and an \"always pass-through\"\nmutant of `container_size_hint` are killed.\n- **No mapped model impact.**\n- **Fresh-context review (round 1):** 0 Critical, 0 Major.\n- It checked `sized_by_input` on every deserializer path, including\ntuple-in-seq and seq-in-tuple.\n- It confirmed serde's no-hint growth is geometric for `Vec`,\n`VecDeque`, `HashMap` and `BTreeMap`.\n- It instrumented both rows at 91 bytes, and confirmed that any\nnon-`None` hint breaks them.\n- Its doc Minors (stale #983 budget wording, and an overclaim about\nreservations being backed by bytes) are fixed in 31e22fe1.\n  - Not changed: `Limits` now wraps only `depth` (nit).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-13T13:41:27Z",
+          "tree_id": "80e234a633c99ee8f4d5122da8383fede7b9c0cf",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/8b47d363abf98925aaea218f871e6763373399aa"
+        },
+        "date": 1797170125707,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 43756,
+            "range": "± 188",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 25355,
+            "range": "± 232",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 675,
+            "range": "± 90",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 869,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 6829,
+            "range": "± 153",
             "unit": "ns/iter"
           }
         ]
