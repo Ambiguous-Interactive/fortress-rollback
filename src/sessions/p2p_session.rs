@@ -2133,6 +2133,8 @@ impl<T: Config> P2PSession<T> {
     /// application never loads the corrected state, so a retry would continue
     /// from a state the application never reached. Halting is the explicit
     /// fail-closed outcome; rebuilding the session is the recovery boundary.
+    /// The recording drops the checksums of the frames the rollback corrected,
+    /// whose cells still hold the mispredicted states (#933).
     /// An `Err` with no completed rollback leaves the session running, as
     /// before #918, and the next advance retries. The `Err` still drops any
     /// `SaveGameState` this advance pushed, so `last_saved_frame` is restored
@@ -2157,6 +2159,7 @@ impl<T: Config> P2PSession<T> {
                  cannot reach the application, so the session fails closed",
                 error
             );
+            self.discard_pending_replay_checksums();
             self.enter_fail_closed_disconnect_state_at(confirmed_frame);
         } else {
             self.sync_layer.forget_dropped_saves(last_saved_at_entry);
@@ -3596,6 +3599,49 @@ impl<T: Config> P2PSession<T> {
             })
     }
 
+    /// The lowest frame a rollback can have re-simulated: only cells still
+    /// buffered by the saved-state ring can hold a correction.
+    fn replay_refresh_window_floor(&self) -> Frame {
+        Frame::new(
+            self.sync_layer
+                .current_frame()
+                .as_i32()
+                .saturating_sub(i32::try_from(self.max_prediction).unwrap_or(i32::MAX))
+                .max(0),
+        )
+    }
+
+    /// Clears the recorded checksums of frames a dropped rollback corrected
+    /// (#933).
+    ///
+    /// When an advance fails closed after completing a rollback, the
+    /// rollback's saves never reach the application, so the cells of the
+    /// frames it corrected still hold the mispredicted states. Re-reading them
+    /// would pair the corrected inputs with those states' checksums, so the
+    /// recording keeps no checksum for them instead; playback does not
+    /// validate a frame without one. Frames below the window were not
+    /// re-simulated and keep theirs.
+    fn discard_pending_replay_checksums(&mut self) {
+        let Some(lowest_dirty_frame) = self.pending_replay_checksum_refresh.take() else {
+            return;
+        };
+        let mut frame = lowest_dirty_frame.max(self.replay_refresh_window_floor());
+        let end = self.last_recorded_frame;
+        let Some(recorder) = self.recording.as_mut() else {
+            return;
+        };
+        while frame <= end {
+            if let Ok(index) = frame.try_as_usize() {
+                recorder.set_checksum(index, None);
+            }
+            let next = frame.saturating_next();
+            if next == frame {
+                break;
+            }
+            frame = next;
+        }
+    }
+
     /// Re-reads the saved-state checksums of frames recorded before a rollback
     /// correction executed.
     ///
@@ -3619,14 +3665,7 @@ impl<T: Config> P2PSession<T> {
         // frames below the current frame; an export may also record confirmed
         // frames this peer has not simulated yet, which have no saved cell and
         // stay `None`.
-        let window_floor = Frame::new(
-            self.sync_layer
-                .current_frame()
-                .as_i32()
-                .saturating_sub(i32::try_from(self.max_prediction).unwrap_or(i32::MAX))
-                .max(0),
-        );
-        let mut frame = lowest_dirty_frame.max(window_floor);
+        let mut frame = lowest_dirty_frame.max(self.replay_refresh_window_floor());
         let end = self.last_recorded_frame;
         while frame <= end {
             let checksum = self
