@@ -14606,10 +14606,12 @@ fn assert_coordinator_loss_released_the_removal(survivor: &P2PSession<TestConfig
 /// #1022: the survivor's wait is bounded by its coordinator. Once H's
 /// endpoint is gone, `JoinCommitted` can no longer arrive and a committed
 /// joiner stays alive, so the reopened attempt closes by the commit-evidence
-/// read and the removal proceeds on the resulting epoch; here nothing shows a
-/// commit, so the attempt closes as aborted and S starts removing H alone. A
-/// pre-reopen pending is never held: until S reopens, H cannot have
-/// committed without first pruning S as dead.
+/// read and the removal proceeds on the resulting epoch. With nothing showing
+/// a commit, the attempt closes as aborted and S starts removing H alone; with
+/// commit evidence it closes as committed, R is back in the epoch, and the
+/// participant set is re-derived to include R. A pre-reopen pending is never
+/// held: until S reopens, H cannot have committed without first pruning S as
+/// dead.
 #[cfg(feature = "hot-join")]
 #[test]
 fn two_member_view_releases_the_removal_when_the_rejoin_coordinator_is_gone() {
@@ -14648,6 +14650,55 @@ fn two_member_view_releases_the_removal_when_the_rejoin_coordinator_is_gone() {
         assert_coordinator_loss_released_the_removal(&survivor, label);
     }
 
+    // With commit evidence, a peer has seen R live at or past F before R
+    // went silent, so the attempt closes as committed. R is back in the
+    // epoch, and the removal must re-derive its participants rather than
+    // certify with the stale one-member set.
+    let mut survivor = rejoining_two_member_survivor(true);
+    survivor
+        .player_reg
+        .remotes
+        .get_mut(&majority_session_addr(2))
+        .expect("joiner endpoint")
+        .set_peer_connect_status_for_tests(
+            PlayerHandle::new(2),
+            ConnectionStatus {
+                disconnected: true,
+                last_frame: Frame::new(12),
+                epoch: 0,
+            },
+        );
+    survivor
+        .player_reg
+        .remotes
+        .get_mut(&majority_session_addr(0))
+        .expect("coordinator endpoint")
+        .disconnect();
+    survivor
+        .begin_coordinated_drop(PlayerHandle::new(0))
+        .expect("the removal starts");
+    assert!(
+        survivor.hot_join.pending_reactivation.is_none(),
+        "commit evidence: the coordinator's loss closes the reopened attempt"
+    );
+    assert!(
+        !survivor
+            .coordinated_drop
+            .certified_dropped
+            .contains(&PlayerHandle::new(2)),
+        "commit evidence: the attempt closes as committed"
+    );
+    assert_eq!(
+        survivor
+            .coordinated_drop
+            .active
+            .as_ref()
+            .map(|active| active.participants.clone()),
+        Some(vec![1, 2]),
+        "commit evidence: R counts, so removing H needs R's vote"
+    );
+    assert!(survivor.coordinated_drop.queued.is_empty());
+
     let mut survivor = rejoining_two_member_survivor(false);
     survivor
         .begin_coordinated_drop(PlayerHandle::new(0))
@@ -14666,10 +14717,12 @@ fn two_member_view_releases_the_removal_when_the_rejoin_coordinator_is_gone() {
 }
 
 /// #1022 mutation follow-up: only a one-member participant set waits for an
-/// in-flight rejoin. With three or more members in the view, the removal's
-/// certificate needs a strict majority, which intersects any certificate on
-/// the other side of the window, so it starts at once even while a survivor's
-/// reopened attempt or a coordinator's serve is open.
+/// in-flight rejoin or a reserved slot's first join. With three or more
+/// members in the view, the two sides of the window differ by one slot, and a
+/// strict majority on each side intersects the other; a peer also discards a
+/// prepare whose participant set differs from its own. So the removal starts
+/// at once even while a survivor's reopened attempt or a coordinator's serve
+/// is open.
 #[cfg(feature = "hot-join")]
 #[test]
 fn a_multi_member_removal_does_not_wait_for_an_in_flight_rejoin() {
