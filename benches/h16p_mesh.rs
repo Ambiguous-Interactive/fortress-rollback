@@ -413,6 +413,14 @@ fn bench_advance_frame(c: &mut Criterion) {
     group.finish();
 }
 
+/// A fixture timed by `bench_post_drop_advance_frame`: the advancing
+/// sessions, their clock, and the removed peer's inbox to discard (if any).
+type PostDropFixture = (
+    std::cell::RefCell<Vec<P2PSession<BenchConfig>>>,
+    ManualClock,
+    Option<(Fabric, SocketAddr)>,
+);
+
 /// Times one warmed `advance_frame` pass over the survivors of a mesh that
 /// lost one player (#986), next to a healthy mesh of the same survivor count.
 ///
@@ -420,31 +428,35 @@ fn bench_advance_frame(c: &mut Criterion) {
 /// advancing); `survivor_mesh/N=15` is a healthy 15-player session. The
 /// measured routine matches `warmed_mesh`: polls and input staging run in the
 /// unmeasured setup. Informational: no budget is enforced. The group name is
-/// deliberately not `H-16P advance_frame`, which the CI budget job selects, so
-/// the post-drop setups stay out of that gated run.
+/// deliberately not `H-16P advance_frame`, which the CI budget job selects,
+/// and each fixture is built on the routine's first call, which Criterion
+/// makes only for a selected id, so the gated run builds none of them.
 fn bench_post_drop_advance_frame(c: &mut Criterion) {
     let mut group = c.benchmark_group("H-16P post-drop advance_frame");
     for num_players in [8, 16] {
         let survivors = num_players - 1;
-        let (sessions, clock, fabric, dead) = post_drop_mesh(num_players);
-        let (healthy, healthy_clock) = synchronized_mesh(survivors);
-        for (id, sessions, clock, dead) in [
-            (
-                BenchmarkId::new("post_drop_mesh", format!("N={num_players}")),
-                sessions,
-                clock,
-                Some((fabric, dead)),
-            ),
-            (
-                BenchmarkId::new("survivor_mesh", format!("N={survivors}")),
-                healthy,
-                healthy_clock,
-                None,
-            ),
-        ] {
-            let sessions = std::cell::RefCell::new(sessions);
+        for post_drop in [true, false] {
+            let id = if post_drop {
+                BenchmarkId::new("post_drop_mesh", format!("N={num_players}"))
+            } else {
+                BenchmarkId::new("survivor_mesh", format!("N={survivors}"))
+            };
+            let mut fixture: Option<PostDropFixture> = None;
             let mut input = 0_u8;
             group.bench_function(id, |b| {
+                let (sessions, clock, dead) = fixture.get_or_insert_with(|| {
+                    if post_drop {
+                        let (sessions, clock, fabric, dead) = post_drop_mesh(num_players);
+                        (
+                            std::cell::RefCell::new(sessions),
+                            clock,
+                            Some((fabric, dead)),
+                        )
+                    } else {
+                        let (sessions, clock) = synchronized_mesh(survivors);
+                        (std::cell::RefCell::new(sessions), clock, None)
+                    }
+                });
                 b.iter_batched(
                     || {
                         let mut sessions = sessions.borrow_mut();
@@ -455,8 +467,8 @@ fn bench_post_drop_advance_frame(c: &mut Criterion) {
                         }
                         input = input.wrapping_add(1);
                         for _ in 0..2 {
-                            poll_mesh(&mut sessions, &clock);
-                            if let Some((fabric, dead)) = &dead {
+                            poll_mesh(&mut sessions, clock);
+                            if let Some((fabric, dead)) = dead.as_ref() {
                                 drain_inbox(fabric, *dead);
                             }
                         }
