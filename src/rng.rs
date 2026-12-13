@@ -1,7 +1,8 @@
 //! Internal random number generator implementation based on PCG32.
 //!
 //! This module provides a minimal, high-quality PRNG that replaces the `rand` crate
-//! dependency, removing 6 transitive dependencies while maintaining equivalent functionality.
+//! dependency. Only seeding reaches outside it: `SeedableRng::from_entropy` reads OS
+//! randomness through `getrandom`.
 //!
 //! # PCG32 Algorithm
 //!
@@ -105,11 +106,18 @@ pub trait SeedableRng: Sized {
     #[must_use]
     fn seed_from_u64(seed: u64) -> Self;
 
-    /// Creates a new RNG with a random seed derived from the clock and process
-    /// identity.
+    /// Creates a new RNG with a random seed derived from operating-system
+    /// randomness, the clock, and process identity.
     ///
-    /// This hashes wall-clock time, process and thread identity, and timing,
-    /// which is sufficient for game PRNGs but NOT cryptographically secure.
+    /// This hashes 64 bits of OS randomness with wall-clock time, process and
+    /// thread identity, and timing. It is sufficient for game PRNGs but NOT
+    /// cryptographically secure: the 64-bit seed and the PCG32 stream are not
+    /// designed to resist an observer.
+    ///
+    /// On Linux the OS read can block once, very early after boot, until the
+    /// kernel's entropy pool is initialized. If OS randomness is unavailable the
+    /// seed falls back to the clock and process identity, and a warning is
+    /// logged once.
     #[must_use]
     fn from_entropy() -> Self;
 }
@@ -451,13 +459,13 @@ impl Rng for ThreadRng {
     }
 }
 
-/// Gets a non-deterministic seed for RNG initialization from the clock and
-/// process identity; see [`EntropySources`] for what it hashes.
+/// Gets a non-deterministic seed for RNG initialization from OS randomness,
+/// the clock, and process identity; see [`EntropySources`] for what it hashes.
 ///
 /// # Non-Determinism Warning
 ///
-/// This function is intentionally non-deterministic. It uses timing information
-/// that varies between runs. This is appropriate for:
+/// This function is intentionally non-deterministic. It uses OS randomness and
+/// timing information that vary between runs. This is appropriate for:
 /// - Casual random number generation via `random()`
 /// - Non-critical randomness in tests
 /// - Network protocol identifiers where uniqueness matters more than reproducibility
@@ -469,40 +477,109 @@ impl Rng for ThreadRng {
 /// entropy for game PRNGs where unpredictability isn't critical.
 ///
 fn timing_entropy_seed() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::Ordering;
     use web_time::{Instant, SystemTime, UNIX_EPOCH};
-
-    static DRAWS: AtomicU64 = AtomicU64::new(0);
 
     let now = Instant::now();
     let wall_nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
         .map(|since_epoch| since_epoch.as_nanos());
+    seed_from_clock(ClockSample {
+        wall_nanos,
+        draw: ENTROPY_DRAWS.fetch_add(1, Ordering::Relaxed),
+        elapsed_nanos: now.elapsed().as_nanos(),
+    })
+}
+
+/// Counts seed draws in this process; its address is also a seed source.
+static ENTROPY_DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Set once the first OS-randomness failure has been logged.
+static OS_ENTROPY_FAILURE_LOGGED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 64 bits of OS randomness, or `None` when the platform cannot supply them
+/// (for example a JavaScript host without `crypto.getRandomValues`). The seed
+/// then falls back to the clock and process identity, so peers started
+/// together may draw the same seed; the first failure is logged once.
+fn os_entropy() -> Option<u64> {
+    match getrandom::u64() {
+        Ok(value) => Some(value),
+        Err(error) => {
+            if !OS_ENTROPY_FAILURE_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!(
+                    %error,
+                    "OS randomness is unavailable; protocol RNG seeds fall back to the clock \
+                     and process identity, so peers started together may share a seed. Set \
+                     `ProtocolConfig::protocol_rng_seed` to choose seeds explicitly."
+                );
+            }
+            None
+        },
+    }
+}
+
+/// The clock-derived inputs of one seed draw. Two browser pages started in
+/// the same millisecond read the same sample (#911).
+#[derive(Clone, Copy)]
+struct ClockSample {
+    wall_nanos: Option<u128>,
+    draw: u64,
+    elapsed_nanos: u128,
+}
+
+impl ClockSample {
+    /// A fixed sample: what two pages that start together both read.
+    #[cfg(any(test, feature = "test-probes"))]
+    const PINNED: Self = Self {
+        wall_nanos: Some(1_765_000_000_000_000_000),
+        draw: 0,
+        elapsed_nanos: 0,
+    };
+}
+
+/// Hashes `clock` with this process's identity sources into one seed.
+fn seed_from_clock(clock: ClockSample) -> u64 {
     // `std::process::id` panics on targets without processes.
     #[cfg(not(target_family = "wasm"))]
     let process_id = Some(std::process::id());
     #[cfg(target_family = "wasm")]
     let process_id = None;
     EntropySources {
-        wall_nanos,
-        draw: DRAWS.fetch_add(1, Ordering::Relaxed),
-        counter_addr: std::ptr::addr_of!(DRAWS).addr(),
+        os_entropy: os_entropy(),
+        wall_nanos: clock.wall_nanos,
+        draw: clock.draw,
+        counter_addr: std::ptr::addr_of!(ENTROPY_DRAWS).addr(),
         process_id,
         thread: std::thread::current().id(),
-        elapsed_nanos: now.elapsed().as_nanos(),
+        elapsed_nanos: clock.elapsed_nanos,
     }
     .seed()
 }
 
-/// The values [`timing_entropy_seed`] hashes into one seed (#897).
+/// Diagnostics/testing surface (hidden; **not** part of the stable public
+/// API): draws a seed from one fixed clock sample, as two browser pages that
+/// start in the same millisecond would. Runtime probes call it twice and
+/// require different seeds (#911).
+#[cfg(any(test, feature = "test-probes"))]
+#[doc(hidden)]
+#[must_use]
+pub fn diagnostic_seed_from_pinned_clock() -> u64 {
+    seed_from_clock(ClockSample::PINNED)
+}
+
+/// The values [`timing_entropy_seed`] hashes into one seed (#897, #911).
 ///
 /// The thread-local RNG draws its seed once per thread, so the first draw of
 /// every process sees the same counter and, for the main thread, the same
 /// thread ID. A restarted process must differ in something else:
-/// - `wall_nanos`: time since the Unix epoch. In browsers this is the only
-///   source that differs between restarts, at millisecond resolution, so two
-///   pages started in the same millisecond can still draw the same seed.
+/// - `os_entropy`: 64 bits from the operating system (`crypto.getRandomValues`
+///   in browsers). It is the only source that separates two browser pages
+///   started in the same millisecond (#911). `None` if the OS source fails;
+///   the seed then rests on the sources below.
+/// - `wall_nanos`: time since the Unix epoch, at millisecond resolution in
+///   browsers.
 /// - `process_id`: native targets only; `std::process::id` panics on wasm.
 /// - `counter_addr`: varies per process on most native targets under ASLR.
 ///
@@ -510,6 +587,7 @@ fn timing_entropy_seed() -> u64 {
 /// `elapsed_nanos` is the time between two clock reads and adds a little
 /// jitter on native targets.
 struct EntropySources {
+    os_entropy: Option<u64>,
     wall_nanos: Option<u128>,
     draw: u64,
     counter_addr: usize,
@@ -524,6 +602,7 @@ impl EntropySources {
         use std::hash::{Hash, Hasher};
 
         let mut hasher = DeterministicHasher::new();
+        self.os_entropy.hash(&mut hasher);
         self.wall_nanos.hash(&mut hasher);
         self.draw.hash(&mut hasher);
         self.counter_addr.hash(&mut hasher);
@@ -838,6 +917,7 @@ mod tests {
     #[test]
     fn entropy_seed_changes_with_each_restart_source() {
         let first_draw = EntropySources {
+            os_entropy: None,
             wall_nanos: Some(1_765_000_000_000_000_000),
             draw: 0,
             counter_addr: 0x1000,
@@ -872,6 +952,33 @@ mod tests {
             other_addr.seed(),
             base,
             "the counter address alone must change the seed"
+        );
+        let other_os_entropy = EntropySources {
+            os_entropy: Some(1),
+            ..first_draw
+        };
+        assert_ne!(
+            other_os_entropy.seed(),
+            base,
+            "OS randomness alone must change the seed"
+        );
+    }
+
+    /// #911: two browser pages started in the same millisecond read the same
+    /// clock sample, and their identity sources match too: no process ID,
+    /// thread 1, and the same static address on every load. Within one
+    /// process the identity sources match by construction, so repeated draws
+    /// from one pinned sample model that pair. They must still differ.
+    #[test]
+    fn identical_clock_samples_draw_distinct_seeds() {
+        let seeds: std::collections::BTreeSet<u64> = (0..64)
+            .map(|_| seed_from_clock(ClockSample::PINNED))
+            .collect();
+        assert_eq!(
+            seeds.len(),
+            64,
+            "64 draws from one clock sample gave {} distinct seeds",
+            seeds.len()
         );
     }
 

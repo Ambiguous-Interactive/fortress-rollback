@@ -24295,8 +24295,8 @@ mod npeer_mesh {
         /// fixed order, so seed assignment is reproducible). Seeding
         /// removes the harness's last entropy-fed input: without it,
         /// protocol connection ID numbers and sync-request randoms come from the
-        /// thread-local RNG, which seeds itself from wall-clock timing
-        /// entropy — every other input here is already virtualized by the
+        /// thread-local RNG, which seeds itself from OS randomness and
+        /// wall-clock timing — every other input here is already virtualized by the
         /// injected clock and the in-memory bus (session-33 round-6 test
         /// hermeticity).
         fn protocol_config(&self) -> ProtocolConfig {
