@@ -9386,3 +9386,95 @@ fn p2p_second_silent_participant_within_disconnect_timeout_does_not_halt_majorit
     );
     Ok(())
 }
+
+/// #985: a removed target that is still running must learn its removal even
+/// when only one survivor remains to tell it.
+///
+/// After C's certified removal, the epoch is {A, B}, so A alone certifies B's
+/// removal and is the only endpoint that sends B the commit. B never saw the
+/// operation (prepares and reports skip targets), so it handles the commit as
+/// an unseen certificate. That needed two corroborating sources whenever the
+/// configured roster had three or more slots, so B ignored every copy and kept
+/// running on a history that had already dropped it, until its own
+/// `disconnect_timeout`.
+#[test]
+fn p2p_removed_target_learns_its_removal_when_one_survivor_remains() -> Result<(), FortressError> {
+    // A long timeout keeps every exit here on the explicit-removal path.
+    let (mut sess_a, mut sess_b, mut sess_c, _blocked, _a_addr, _b_addr, _c_addr, clock) =
+        build_filtered_three_player_sessions(Duration::from_secs(10))?;
+    let (h_a, h_b, h_c) = (
+        PlayerHandle::new(0),
+        PlayerHandle::new(1),
+        PlayerHandle::new(2),
+    );
+    let mut stubs: Vec<GameStub> = (0..3).map(|_| GameStub::new()).collect();
+    let mut sinks: Vec<BTreeMap<i32, StateStub>> = (0..3).map(|_| BTreeMap::new()).collect();
+    for i in 0..6_u32 {
+        poll_three(&mut sess_a, &mut sess_b, &mut sess_c, &clock, 3);
+        try_advance_recording(&mut sess_a, &mut stubs[0], h_a, i, &mut sinks[0])?;
+        try_advance_recording(&mut sess_b, &mut stubs[1], h_b, i + 1000, &mut sinks[1])?;
+        try_advance_recording(&mut sess_c, &mut stubs[2], h_c, i + 2000, &mut sinks[2])?;
+    }
+
+    // Phase 1: A and B, a strict majority of three, certify C's removal.
+    sess_a.remove_player(h_c)?;
+    let mut c_dropped = [false; 2];
+    let mut value = 100_u32;
+    for _ in 0..200 {
+        poll_three(&mut sess_a, &mut sess_b, &mut sess_c, &clock, 1);
+        value += 1;
+        try_advance_recording(&mut sess_a, &mut stubs[0], h_a, value, &mut sinks[0])?;
+        try_advance_recording(&mut sess_b, &mut stubs[1], h_b, value, &mut sinks[1])?;
+        try_advance_recording(&mut sess_c, &mut stubs[2], h_c, value, &mut sinks[2])?;
+        for (index, session) in [&mut sess_a, &mut sess_b].into_iter().enumerate() {
+            for event in session.events() {
+                if matches!(event, FortressEvent::PeerDropped { handle, .. } if handle == h_c) {
+                    c_dropped[index] = true;
+                }
+            }
+        }
+        if c_dropped.iter().all(|seen| *seen) {
+            break;
+        }
+    }
+    assert!(
+        c_dropped.iter().all(|seen| *seen),
+        "A and B must certify C's removal first: {c_dropped:?}"
+    );
+    assert_eq!(sess_b.current_state(), SessionState::Running);
+
+    // Phase 2: A, now one of two members, removes B on its own certificate.
+    sess_a.remove_player(h_b)?;
+    let step = POLL_INTERVAL_DETERMINISTIC;
+    let mut elapsed = Duration::ZERO;
+    let mut a_dropped_b_at: Option<Duration> = None;
+    let mut b_stopped_at: Option<Duration> = None;
+    while elapsed < Duration::from_secs(3) {
+        poll_three(&mut sess_a, &mut sess_b, &mut sess_c, &clock, 1);
+        elapsed += step;
+        value += 1;
+        try_advance_recording(&mut sess_a, &mut stubs[0], h_a, value, &mut sinks[0])?;
+        try_advance_recording(&mut sess_b, &mut stubs[1], h_b, value, &mut sinks[1])?;
+        for event in sess_a.events() {
+            if matches!(event, FortressEvent::PeerDropped { handle, .. } if handle == h_b) {
+                a_dropped_b_at.get_or_insert(elapsed);
+            }
+        }
+        for _event in sess_b.events() {}
+        if sess_b.current_state() != SessionState::Running {
+            b_stopped_at.get_or_insert(elapsed);
+        }
+    }
+    let a_dropped_b_at = a_dropped_b_at.expect("A must certify B's removal on its own");
+    let b_stopped_at = b_stopped_at.unwrap_or_else(|| {
+        panic!(
+            "the removed target B must fail closed once A's certificate reaches it, \
+             not keep running until its own timeout (A dropped B at {a_dropped_b_at:?})"
+        )
+    });
+    assert!(
+        b_stopped_at <= a_dropped_b_at + Duration::from_secs(1),
+        "B must learn its removal within 1 s of A's commit: A at {a_dropped_b_at:?}, B at {b_stopped_at:?}"
+    );
+    Ok(())
+}

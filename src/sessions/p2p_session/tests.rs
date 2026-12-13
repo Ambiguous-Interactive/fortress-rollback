@@ -9033,6 +9033,87 @@ fn unseen_commit_from_the_coordinator_requires_corroboration() {
     );
 }
 
+/// A commit removing `target`, for an operation the receiver never observed.
+fn unseen_removal_commit(target: u16) -> DropCommit {
+    let targets = vec![DropTarget {
+        handle: target,
+        generation: 0,
+    }];
+    DropCommit {
+        operation: DropOperationId {
+            coordinator: 0,
+            coordinator_generation: 0,
+            sequence: 1,
+            target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(&targets),
+            participant_set_digest: 0,
+            terminal_epoch: 0,
+        },
+        cut: Frame::new(10),
+        cut_digest: 7,
+    }
+}
+
+/// #985: once an earlier certified drop leaves this target one other epoch
+/// member, that member's certificate alone removes it, and the target acks.
+#[test]
+fn unseen_commit_needs_one_source_when_one_other_member_remains() {
+    let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut session = n_player_majority_session_with_socket(
+        PlayerHandle::new(1),
+        3,
+        RecordingSocket {
+            sent: Arc::clone(&sent),
+        },
+    );
+    session
+        .coordinated_drop
+        .certified_dropped
+        .insert(PlayerHandle::new(2));
+    flush_session_sends(&mut session);
+    sent.lock().expect("recording socket lock").clear();
+
+    let commit = unseen_removal_commit(1);
+    assert_eq!(
+        session.coordinated_drop_accept_commit(commit, Some(0)),
+        Ok(())
+    );
+    assert_eq!(
+        session.current_state(),
+        SessionState::Synchronizing,
+        "the sole other epoch member's certificate removes this target"
+    );
+    flush_session_sends(&mut session);
+    let captured = sent.lock().expect("recording socket lock");
+    assert!(
+        captured.iter().any(|message| matches!(
+            &message.body,
+            MessageBody::DropReport(report)
+                if report.stage == DropReportStage::TargetAck
+                    && report.operation == commit.operation
+                    && report.participant == 1
+        )),
+        "the removed target must acknowledge the certificate"
+    );
+}
+
+/// #985 control: with two other live members on the same three-slot roster,
+/// one source is still not certificate evidence.
+#[test]
+fn unseen_commit_still_needs_two_sources_with_two_other_members() {
+    let mut session = n_player_majority_session(PlayerHandle::new(1), 3);
+    let commit = unseen_removal_commit(1);
+    assert_eq!(
+        session.coordinated_drop_accept_commit(commit, Some(0)),
+        Ok(())
+    );
+    assert_eq!(session.current_state(), SessionState::Running);
+    assert_eq!(
+        session.coordinated_drop_accept_commit(commit, Some(2)),
+        Ok(())
+    );
+    assert_eq!(session.current_state(), SessionState::Synchronizing);
+}
+
 #[test]
 fn delayed_duplicate_commit_after_journal_eviction_is_stale() {
     let mut session = five_player_majority_session(PlayerHandle::new(0));
