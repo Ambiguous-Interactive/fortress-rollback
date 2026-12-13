@@ -9,16 +9,22 @@ post-merge TLA+ lane (issue #665). This helper closes that gap by comparing the
 pin with the release asset's published `sha256:` digest.
 
 The TLA+ project rebuilds the rolling `tla2tools.jar` for an existing release
-tag, so the upstream digest can change without a commit here. Run this helper
-when rotating the pin, and let the scheduled `CI - Verification` lane detect
-drift. Every failure is one `error:` line naming the version, the pinned
-digest, and the upstream digest.
+tag, so the upstream digest can change without a commit here. Every failure is
+one `error:` line naming the version, the pinned digest, and the upstream
+digest. Two modes handle that drift. `--warn-on-drift` reports it as one
+`::warning::` line and exits 0; the scheduled `CI - Verification` lane uses it.
+`--rotate` rewrites `--digest-file` to the published digest and exits 0; the
+`TLA+ Tools Rotation` workflow uses it before re-running every spec. Neither mode
+relaxes any other check, so a missing asset or digest still fails.
 
 Usage:
     python3 scripts/verification/check-tla-tools-digest.py
     python3 scripts/verification/check-tla-tools-digest.py --fixture release.json
 
 Options:
+    --rotate             On drift, rewrite the digest file and exit 0
+    --warn-on-drift      On drift, print one ::warning:: line and exit 0
+    --github-output PATH Append rotated=, version=, pinned=, upstream= step outputs
     --version-file PATH  Pinned TLA+ release (default: <project>/.tla-tools-version)
     --digest-file PATH   Pinned jar digest (default: <project>/.tla-tools-digest)
     --repository OWNER/NAME  Source repository (default: tlaplus/tlaplus)
@@ -31,8 +37,9 @@ or `GITHUB_TOKEN`; the token is only ever sent to the validated API URL and is
 never printed. Redirects are refused so a bearer token cannot be forwarded to a
 different origin.
 
-Exit codes: 0 when the pin matches the published asset; 1 for every mismatch,
-missing metadata, unreadable pin, or transport failure.
+Exit codes: 0 when the pin matches the published asset, or on a digest mismatch
+under `--rotate` or `--warn-on-drift`; 1 for any other mismatch, missing
+metadata, unreadable pin, or transport failure; 2 for a usage error.
 """
 
 from __future__ import annotations
@@ -319,7 +326,39 @@ def build_parser() -> argparse.ArgumentParser:
         default=HTTP_TIMEOUT_SECONDS,
         help=f"HTTP timeout in seconds (default: {HTTP_TIMEOUT_SECONDS})",
     )
+    drift = parser.add_mutually_exclusive_group()
+    drift.add_argument(
+        "--rotate",
+        action="store_true",
+        help=(
+            "On drift, rewrite --digest-file with the published digest and "
+            "exit 0 (the TLA+ Tools Rotation workflow)"
+        ),
+    )
+    drift.add_argument(
+        "--warn-on-drift",
+        action="store_true",
+        help=(
+            "Report drift as one ::warning:: line and exit 0 (the scheduled "
+            "TLA+ lane; the rotation workflow resolves the drift)"
+        ),
+    )
+    parser.add_argument(
+        "--github-output",
+        type=Path,
+        help="Append rotated=, version=, pinned= and upstream= to this file",
+    )
     return parser
+
+
+def write_github_output(path: Path, values: Mapping[str, str]) -> None:
+    """Append `key=value` lines for a GitHub Actions step output."""
+    try:
+        with path.open("a", encoding="utf-8") as handle:
+            for key, value in values.items():
+                handle.write(f"{key}={value}\n")
+    except OSError as error:
+        raise PinError(f"cannot write step outputs to {path}: {error}") from error
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -341,14 +380,48 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.timeout,
                 token_from_environment(),
             )
-        upstream = reconcile(pin, payload, repository)
+        if args.rotate or args.warn_on_drift:
+            upstream = asset_digest(payload, pin)
+        else:
+            upstream = reconcile(pin, payload, repository)
+        rotated = upstream != pin.digest and args.rotate
+        if rotated:
+            try:
+                args.digest_file.write_text(f"{upstream}\n", encoding="utf-8")
+            except OSError as error:
+                raise PinError(
+                    f"cannot rewrite the TLA+ tools digest file at "
+                    f"{args.digest_file}: {error}"
+                ) from error
+        if args.github_output is not None:
+            write_github_output(
+                args.github_output,
+                {
+                    "rotated": "true" if rotated else "false",
+                    "version": pin.version,
+                    "pinned": pin.digest,
+                    "upstream": upstream,
+                },
+            )
     except PinError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    print(
-        f"TLA+ tools pin v{pin.version} verified: sha256 {upstream} matches "
-        f"{repository} release asset {ASSET_NAME}"
-    )
+    if rotated:
+        print(
+            f"TLA+ tools pin v{pin.version} rotated: sha256 {pin.digest} -> "
+            f"{upstream} ({repository} release asset {ASSET_NAME})"
+        )
+    elif upstream != pin.digest:
+        print(
+            f"::warning::TLA+ tools digest drift for v{pin.version}: pinned "
+            f"{pin.digest}, upstream {upstream} ({repository} release asset "
+            f"{ASSET_NAME}); the TLA+ Tools Rotation workflow proposes the new pin"
+        )
+    else:
+        print(
+            f"TLA+ tools pin v{pin.version} verified: sha256 {upstream} matches "
+            f"{repository} release asset {ASSET_NAME}"
+        )
     return 0
 
 
