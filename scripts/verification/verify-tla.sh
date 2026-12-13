@@ -89,6 +89,7 @@ SPECS=(
     "FrameAdvantageAggregation"
     "DoubleFailureRelay"
     "MembershipEpochChain"
+    "RelayDisengage"
 )
 
 # Mutation checks intentionally expect a specific TLC property counterexample.
@@ -101,6 +102,11 @@ EXPECTED_FAILURE_CHECKS=(
     "ChecksumBasisBlind"
     "MembershipEpochChainParticipantQuorum"
     "MembershipEpochChainWitness"
+    "RelayDisengageWitness"
+    "RelayDisengageWitnessReengage"
+    "RelayDisengageUncertifiedFreeze"
+    "DoubleFailureRelayDisengageMeshAgreedOnly"
+    "DoubleFailureRelayDisengageUncommitted"
 )
 
 # Positive companion configurations that share a base module but carry
@@ -108,6 +114,8 @@ EXPECTED_FAILURE_CHECKS=(
 ADDITIONAL_CHECKS=(
     "CoordinatedPeerDropFair"
     "CoordinatedPeerDropFaults"
+    "RelayDisengageOff"
+    "RelayDisengageMeshAgreedOnly"
 )
 
 # Hand-authored NDJSON traces constrained through real SyncHandshakeV1 actions.
@@ -591,11 +599,13 @@ verify_checksum_basis_blind() {
     return 1
 }
 
-verify_membership_epoch_chain_expected_violation() {
+# Runs a config of any module that must stop on one named invariant with a trace.
+verify_expected_violation() {
     local label="$1"
-    local cfg_file="$2"
-    local expected_invariant="$3"
-    local verbose="${4:-false}"
+    local module="$2"
+    local cfg_file="$3"
+    local expected_invariant="$4"
+    local verbose="${5:-false}"
     local output_file
     output_file=$(mktemp)
 
@@ -607,7 +617,7 @@ verify_membership_epoch_chain_expected_violation() {
         -deadlock
         -workers "$TLA_WORKERS"
         -config "$TLA_DIR/$cfg_file"
-        "$TLA_DIR/MembershipEpochChain.tla"
+        "$TLA_DIR/$module.tla"
     )
     local -a run_cmd
     if [[ -n "$TLA_SPEC_TIMEOUT" ]] && command -v timeout &> /dev/null; then
@@ -646,10 +656,12 @@ verify_membership_epoch_chain_expected_violation() {
     return 1
 }
 
-verify_coordinated_peer_drop_companion() {
+# Runs a positive companion config of any module that must pass completely.
+verify_companion() {
     local label="$1"
-    local cfg_file="$2"
-    local verbose="${3:-false}"
+    local module="$2"
+    local cfg_file="$3"
+    local verbose="${4:-false}"
     local output_file
     output_file=$(mktemp)
 
@@ -662,7 +674,7 @@ verify_coordinated_peer_drop_companion() {
         -workers "$TLA_WORKERS"
         -lncheck final
         -config "$TLA_DIR/$cfg_file"
-        "$TLA_DIR/CoordinatedPeerDrop.tla"
+        "$TLA_DIR/$module.tla"
     )
     local -a run_cmd
     if [[ -n "$TLA_SPEC_TIMEOUT" ]] && command -v timeout &> /dev/null; then
@@ -869,14 +881,14 @@ main() {
         fi
         echo ""
 
-        if ! verify_coordinated_peer_drop_companion \
-            "CoordinatedPeerDropFair" "CoordinatedPeerDrop_Fair.cfg" "$verbose"; then
+        if ! verify_companion "CoordinatedPeerDropFair" \
+            "CoordinatedPeerDrop" "CoordinatedPeerDrop_Fair.cfg" "$verbose"; then
             any_failed=true
         fi
         echo ""
 
-        if ! verify_coordinated_peer_drop_companion \
-            "CoordinatedPeerDropFaults" "CoordinatedPeerDrop_Faults.cfg" "$verbose"; then
+        if ! verify_companion "CoordinatedPeerDropFaults" \
+            "CoordinatedPeerDrop" "CoordinatedPeerDrop_Faults.cfg" "$verbose"; then
             any_failed=true
         fi
         echo ""
@@ -909,16 +921,76 @@ main() {
     if [[ "$any_failed" == "true" && "$fail_fast" == "true" ]]; then
         :
     elif [[ -z "$target_spec" || "$target_spec" == "MembershipEpochChain" ]]; then
-        if ! verify_membership_epoch_chain_expected_violation \
-            "MembershipEpochChainParticipantQuorum" \
-            "MembershipEpochChain_ParticipantQuorum.cfg" "NoForkedEpoch" "$verbose"; then
+        if ! verify_expected_violation "MembershipEpochChainParticipantQuorum" \
+            "MembershipEpochChain" "MembershipEpochChain_ParticipantQuorum.cfg" \
+            "NoForkedEpoch" "$verbose"; then
             any_failed=true
         fi
         echo ""
 
-        if ! verify_membership_epoch_chain_expected_violation \
-            "MembershipEpochChainWitness" \
-            "MembershipEpochChain_Witness.cfg" "NeverReachesMinEpoch" "$verbose"; then
+        if ! verify_expected_violation "MembershipEpochChainWitness" \
+            "MembershipEpochChain" "MembershipEpochChain_Witness.cfg" \
+            "NeverReachesMinEpoch" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+    fi
+
+    # The #995 relay-disengage gate. Certified regime: the rule and the
+    # round-free bound pass, the mesh-agreed-only mutation cannot fail, both
+    # disengage situations are reachable, and restoring uncertified adoption
+    # diverges. Uncertified regime (DoubleFailureRelay): both weakened rules
+    # fail; the rule's own positive config is large and runs manually.
+    if [[ "$any_failed" == "true" && "$fail_fast" == "true" ]]; then
+        :
+    elif [[ -z "$target_spec" || "$target_spec" == "RelayDisengage" ]]; then
+        if ! verify_companion "RelayDisengageOff" \
+            "RelayDisengage" "RelayDisengage_Off.cfg" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_companion "RelayDisengageMeshAgreedOnly" \
+            "RelayDisengage" "RelayDisengage_MeshAgreedOnly.cfg" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "RelayDisengageWitness" \
+            "RelayDisengage" "RelayDisengage_Witness.cfg" \
+            "WitnessBothDropsFinalGateOff" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "RelayDisengageWitnessReengage" \
+            "RelayDisengage" "RelayDisengage_WitnessReengage.cfg" \
+            "WitnessGateReengages" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "RelayDisengageUncertifiedFreeze" \
+            "RelayDisengage" "RelayDisengage_UncertifiedFreeze.cfg" \
+            "NoConfirmedDivergence" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+    fi
+
+    if [[ "$any_failed" == "true" && "$fail_fast" == "true" ]]; then
+        :
+    elif [[ -z "$target_spec" || "$target_spec" == "DoubleFailureRelay" ]]; then
+        if ! verify_expected_violation "DoubleFailureRelayDisengageMeshAgreedOnly" \
+            "DoubleFailureRelay" "DoubleFailureRelay_AsyncAckSoundRoundSeqMeshAgreedOnly.cfg" \
+            "NoConfirmedDivergence" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "DoubleFailureRelayDisengageUncommitted" \
+            "DoubleFailureRelay" "DoubleFailureRelay_AsyncAckSoundRoundSeqUncommitted.cfg" \
+            "NoConfirmedDivergence" "$verbose"; then
             any_failed=true
         fi
         echo ""

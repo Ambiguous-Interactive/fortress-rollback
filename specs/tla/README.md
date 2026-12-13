@@ -54,6 +54,7 @@ This directory contains TLA+ specifications for formally verifying the correctne
 | `SpectatorFailover.tla` | `SpectatorFailover.cfg` | ✓ CI | Multi-host spectator connect-status merge — converge-down to live global-min freeze + provenance-gated reactivation under host failover (companion to `SpectatorSession.tla`; audit F4 / critic-#1 / critic-#2) |
 | `SpectatorReactivationEpoch.tla` | `SpectatorReactivationEpoch.cfg` (+ `_EpochProvOnly.cfg` mode-isolation PASS, `_EpochBlind.cfg` demo-FAIL — both manual, not auto-run) | ✓ CI | Host→spectator reactivation-EPOCH gate (Session 46), the reordering-aware **multi-cycle** companion to `SpectatorFailover.tla`: drops the single-cycle + in-order-staging scope so the WITHIN-CYCLE reordered-pre-drop-snapshot fail-open becomes reachable, and machine-checks the per-slot `ConnectionStatus.epoch` provenance clause closes it (EpochBlind → `NoFalseResurrection` violated; Epoch PASS). FIX_MODE ladder mirrors `DoubleFailureRelay.tla`. Host failover + the cross-cycle high-water gate are honestly scoped out (need a frame buffer; see the spec SCOPE header) |
 | `DoubleFailureRelay.tla` | `DoubleFailureRelay.cfg` (+ `_Baseline.cfg`, `_Tombstone.cfg`, `_InheritedFloor.cfg` demos, the S47 `_AsyncAckStale.cfg`, `_AsyncAckGossip.cfg`, `_AsyncAckTwoPhase.cfg` demos, and the S48 `_AsyncAckSound.cfg` PASS + `_AsyncAckSound_Witness.cfg` non-vacuity demo, and the S49 cold-cache demos `_AsyncAckSound_Cold.cfg` FAIL + `_AsyncAckSoundFresh_Cold.cfg` PASS / `_AsyncAckSoundFresh_Cold_Witness.cfg` non-vacuity / `_AsyncAckSoundFresh_Live.cfg` liveness, and the S52 mid-game-drop-reorder demos `_AsyncAckSoundFresh_Reorder.cfg` FAIL + `_AsyncAckSoundEpoch_Reorder.cfg` FAIL (passive-epoch insufficient) + `_AsyncAckSoundRound_Reorder.cfg` PASS / `_AsyncAckSoundRound_Reorder_Witness.cfg` non-vacuity / `_AsyncAckSoundRound_Reorder_Live.cfg` liveness, and the S54 concrete-seq round demos `_AsyncAckSoundRoundSeq_Reorder.cfg` PASS / `_AsyncAckSoundRoundSeq_Reorder_Witness.cfg` non-vacuity / `_AsyncAckSoundRoundSeq_Reorder_Live.cfg` liveness) | ✓ CI | N≥4 "double-failure relay" freeze-barrier residual arbitration. POLICY (original 4): residual is real (Baseline → safety violated), dead-survivor tombstone regresses liveness (Tombstone → liveness violated), cache-only no-wire shortcut unsound via corroborate-then-drop (InheritedFloor → safety violated), mesh-acked-floor *policy* sound (MeshAgree → safety+liveness PASS). S47 IMPLEMENTABILITY (3 new): discharging MeshAgree's instantaneous-fresh-ack + synchronized-death idealizations (in-flight ack round + per-observer death) breaks safety for the naive (AsyncAckStale), the passive-gossip-epoch = landed S46 wire epoch (AsyncAckGossip), and the active two-phase (AsyncAckTwoPhase) mechanisms — so the S46 passive drop-epoch is necessary but NOT sufficient on the player side. S48 SOUND (AsyncAckSound → safety+liveness PASS): the AsyncAckStale machinery with the single delta of a **pessimistic queue-min report** is the certified-sound implementable mode — the decisive fold change (no epoch gate needed in the warm-GlobalMin scope; safety also rests on the warmup pessimistic-ack seed + the FreezeNeverBelowGlobalMin floor). The audit's last open potential-desync item (S41 REAL/deferred) |
+| `RelayDisengage.tla` | `RelayDisengage.cfg` (+ `_Off.cfg` and `_MeshAgreedOnly.cfg` positive companions; `_Witness.cfg`, `_WitnessReengage.cfg` and `_UncertifiedFreeze.cfg` enforced expected violations; `_N5.cfg` manual) | ✓ CI | Certificate-aware check of the #995 relay-gate disengage: after a final drop, a pruned endpoint stops counting toward `relay_topology_visiting_fold_endpoints` once its slot is committed and mesh-agreed. With every running freeze certified (#1010) the floor round is not needed for safety at all (`_Off.cfg` passes, and `GateOnlyLowersTarget` shows every gate is a restriction of it); restoring uncertified adoption diverges under any gate |
 
 `CoordinatedPeerDrop.tla` has two `FIX_MODE` values. `Barrier` is the CI-green
 protocol: it holds exposed confirmation and selects the maximum reported
@@ -595,6 +596,43 @@ residual, and the audit's literal *passive* epoch gate (`AsyncAckSoundEpoch`, FA
 stale-first race) is insufficient; the **fresh-ack ROUND** that holds until a current-generation
 pessimistic ack is received (`AsyncAckSoundRound`, PASS) is the sound consumer.
 
+**#995 adds three disengage modes** (`AsyncAckSoundRoundSeqDisengage`,
+`AsyncAckSoundRoundSeqMeshAgreedOnly`, `AsyncAckSoundRoundSeqUncommitted`). Each runs the S54
+round but consumes it only while a disengage gate holds, and otherwise confirms on the one-hop
+fold. No freeze here is certified, so the #995 rule (a pruned endpoint stops counting only once
+its slot is committed and mesh-agreed) keeps the gate on from the first prune; its positive
+config is as large as the S54 one and runs manually. The two weakened rules, mesh agreement
+alone and mesh agreement plus the no-propagating-freeze clause, are enforced expected
+violations of `NoConfirmedDivergence` (about 90 s each): an observer agrees the dead origin's
+slot while a relay holds an uncertified low freeze, and confirms on that relay's stale
+"connected" cache. The certified regime is `RelayDisengage.tla`.
+
+### RelayDisengage.tla
+
+Certificate-aware model of the #995 question: after a first drop is final, may a survivor
+stop running the double-failure floor round? It models one contested slot whose owner has
+crashed with final per-survivor receipts, a second survivor (`ORIGIN`) that crashes or is
+partitioned at any time, coordinated drops of both with strict-majority certificates over the
+pre-removal epoch and a cut at the quorum's maximum receipt, the `held_at` cap and refusal, the
+timeout survivor-quorum check, unseen-commit and #1010 fail-closed halts, the confirmation fold
+with the target's own endpoint, and the floor round (kept as the minimum reply, taken at one
+instant). `GATE` selects the relay-topology predicate: `AlwaysOn`, `Production` (main),
+`Disengage` (the #995 rule), `MeshAgreedOnly` (the mutation), or `Off`.
+
+`NoConfirmedDivergence` compares every survivor, halted and crashed ones included.
+`GateOnlyLowersTarget` checks in every state that a gate only lowers the confirmation target
+below the `Off` target; since nothing else reads the gate, `RelayDisengage_Off.cfg` passing
+covers every gate. The reason is the certificate: the cut is the maximum receipt of a strict
+majority, a running survivor's fold always meets that majority, and a prune caps the pruner
+until its drop commits, so no survivor confirms real input above the cut and every running
+freeze is the cut. The floor round protected against a freeze below a pruned observer's
+confirmation, which only an uncertified queue-min freeze makes. `MUTATION = "UncertifiedFreeze"`
+restores the pre-#1010 adoption, and `RelayDisengage_UncertifiedFreeze.cfg` diverges under the
+#995 gate with the round consumed. With four members every target quorum holds every survivor,
+so the cases with a survivor outside the quorum need five (`_UncertifiedFreeze.cfg`, `_N5.cfg`).
+Out of scope: target inputs that arrive after a drop starts (a live target), the hot-join
+uncertified freezes, and target attempts that abort into a newer epoch.
+
 ### PeerDrop.tla
 
 **Safety:**
@@ -1014,6 +1052,7 @@ These specifications model the key algorithms from:
 | `SpectatorFailover` | `src/sessions/p2p_spectator_session.rs` (`merge_connection_status`, `converged_drop_status`, `converge_latched_drop_status`, `reactivation_provenance`, `witness_host_drop_reports`, `consume_drop_witnesses`, `witness_adopted_drop`, `commit_canonical_snapshot`, `host_drop_witness`, `host_connect_status`) |
 | `SpectatorReactivationEpoch` | `src/sessions/p2p_spectator_session.rs` (`witness_host_status_reports`, `reactivation_provenance` epoch clause, `host_status_epoch`, `DropWitness{freeze,epoch}`, `consume_drop_witnesses`, `witness_adopted_drop`), `src/network/messages.rs` (`ConnectionStatus.epoch`), `src/sessions/p2p_session.rs` (`arm_status_epoch`) |
 | `DoubleFailureRelay` | `src/sessions/p2p_session.rs` (`remote_slot_confirmed_bound`, `update_player_disconnects`, `confirmed_frame`, `pessimistic_floors`, `slot_round_incomplete`, `pessimistic_floor_relay_topology`), `src/network/protocol/mod.rs` (`merge_peer_connect_status`, `is_running`, `round_floor`, `send_floor_reply`), `src/network/messages.rs` (`FloorRequest`, `FloorReply`); arbitrates and models the N≥4 double-failure-relay residual. **Landed fix (S55):** the pessimistic queue-min floor is delivered over the sequence-numbered `FloorRequest`/`FloorReply` round (cached reorder-immunely in `UdpProtocol::round_floor`) and consumed only when the fold-membership-asymmetry gate is engaged and a post-prune round is fresh; while the round is incomplete, `slot_round_incomplete` holds confirmation at the current bound. Hold/release guards: `confirmed_frame_post_prune_unreplied_relay_holds_at_last_confirmed`, `confirmed_frame_post_prune_holds_when_no_relay_has_replied`, `remote_slot_confirmed_bound_consumes_relay_floor_round_after_prune`; end-to-end partitioned-certificate guards: `p2p_n4_double_failure_certificate_partition_fails_closed`, `p2p_n5_double_failure_certificate_partition_fails_closed`. The model arbitration explains why this wire round is required: `Baseline` violates safety; a dead-survivor `Tombstone` fold violates liveness; the no-wire `InheritedFloor` shortcut is unsound via the corroborate-then-drop race; `AsyncAckSound` is the certified-sound pessimistic-report design, and its S49/S52 refinements establish the observer-side fresh-ack round now implemented as the seq-validated round. Remaining model scope: the non-hot-join relay topology and monotone-healing partitions; hot-join fold arms are outside the proof. |
+| `RelayDisengage` | `src/sessions/p2p_session/lifecycle.rs` (`relay_topology_visiting_fold_endpoints`, `remote_slot_confirmed_bound_observation_over`, `pessimistic_floors`, `slot_round_incomplete`, `reset_floor_round_on_prune`, `update_player_disconnects`), `src/sessions/p2p_session/coordinated_drop.rs` (`coordinated_drop_apply_commit`, `coordinated_drop_mark_ready`, `automatic_drop_survivor_quorum_met`, `coordinated_drop.committed`), `src/sessions/coordinated_drop.rs` (`removal_certificate_quorum`), `src/sessions/p2p_session.rs` (`confirmed_frame` `held_at` cap) |
 
 ## Extending the Specifications
 
