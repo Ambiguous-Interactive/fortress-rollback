@@ -229,6 +229,9 @@ impl<T: Config> SyncTestSession<T> {
         // SmallVec inline capacity of 4 covers the typical case (save + advance)
         // without heap allocation. During rollback testing, it spills to the heap as needed.
         let mut requests = RequestVec::<T>::new();
+        // An `Err` below drops every request built here, saves included, so a
+        // failed final assembly restores this before returning (#933).
+        let last_saved_at_entry = self.sync_layer.last_saved_frame();
 
         // if we advanced far enough into the game do comparisons and rollbacks
         let current_frame = self.sync_layer.current_frame();
@@ -285,9 +288,6 @@ impl<T: Config> SyncTestSession<T> {
             self.sync_layer
                 .add_local_input(PlayerHandle::new(player), input);
         }
-        // Clear values while retaining the constructor-owned player slots.
-        self.local_inputs.fill(None);
-
         // save the current frame in the synchronization layer
         // we can skip all the saving if the check_distance is 0
         if self.check_distance > 0 {
@@ -307,6 +307,11 @@ impl<T: Config> SyncTestSession<T> {
                     "Failed to get synchronized inputs for frame {}",
                     self.sync_layer.current_frame()
                 );
+                // The frame did not advance and its save never reaches the
+                // application. The staged inputs stay, so a retry re-adds
+                // them; the queues keep the values already added for this
+                // frame, as a P2P retry does after sending them (#933).
+                self.sync_layer.forget_dropped_saves(last_saved_at_entry);
                 return Err(FortressError::InternalErrorStructured {
                     kind: InternalErrorKind::SynchronizedInputsFailed {
                         frame: self.sync_layer.current_frame(),
@@ -314,6 +319,8 @@ impl<T: Config> SyncTestSession<T> {
                 });
             },
         };
+        // Clear values while retaining the constructor-owned player slots.
+        self.local_inputs.fill(None);
 
         // advance the frame
         requests.push(FortressRequest::AdvanceFrame { inputs });
