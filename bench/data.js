@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797188746773,
+  "lastUpdate": 1797192098456,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "3ab0c54b9495e9c861eb27c715af3bf90235cbba",
-          "message": "test(mutation): kill or justify the four checksum mutants missed on main (#913) (#914)\n\n## Description\n\n`main`'s Mutation Testing lane has been red since #906 and #909, the two\ndesync-detection checksum fixes. Their diff-scoped runs missed four\nmutants (runs 48000306651 and 48012266197). This PR kills the three that\na test can observe and excludes the one equivalent mutant, with the\nproof in the config. No production code changes. #913\n\n**Killed:**\n- **`lifecycle.rs:1028:22`, `i > 0` → `i >= 0` in `adjust_gamestate`\n(Sparse branch).** The mutant also re-saves the loaded frame's checksum\ncell. `sparse_rollback_does_not_resave_the_loaded_frame` counts\n`SaveGameState` requests between a Sparse rollback's `LoadGameState` and\nits first `AdvanceFrame`. The count is 0 on `main` and 197 over 198\nrollbacks under the mutant.\n- **`lifecycle.rs:2685:53`, `||` → `&&` in `push_checksum_cell_save`.**\nThe existing Sparse tests could not see this, because Sparse re-anchors\nby rolling back about every `max_prediction` frames, and each\nre-simulation refreshes every checksum cell.\n`sparse_save_mode_without_rollbacks_saves_over_stale_checksum_cells`\nruns both peers at input delay 4, so neither predicts and nothing rolls\nback. After the checksum ring wraps, the forward advance must save over\na cell that still holds an older frame's data. Under the mutant the\npeers compare 10 checksums instead of 190 and report 362 cell misses.\n\n- **`p2p_session.rs:4807:35`, lockstep `frame_to_send < current_frame` →\n`<=` in `check_checksum_send_interval`.** In steady play,\n`set_last_confirmed_frame` clamps to `current_frame`, so `frame_to_send\n<= last_confirmed_frame < current_frame` already holds.\n`recover_confirmed_inputs`, though, confirms the current frame without\nadvancing. The mutant then reports that frame's checksum before the\nsession has advanced past it.\n`lockstep_checksum_report_waits_until_the_frame_is_behind_the_session`\n(`src/sessions/p2p_session/tests.rs`) builds that state: frame 5 is\nconfirmed and its cell is saved. It asserts that no report goes out\nuntil the session advances, and that the report then carries frame 5's\nown checksum.\n\n**Excluded as equivalent** (`.cargo/mutants.toml`, matching exactly one\nmutant name):\n- **`p2p_session.rs:128:21`, `interval_frames > 0` → `>= 0` in\n`is_checksum_schedule_frame`.** With an interval of 0, `checked_rem(0)`\nis `None`, so the result is already false. A negative interval is false\neither way, and the only caller's interval is never negative. The\nbuilder also rejects interval 0. The guard stays in the code, because\nremoving it would edit `p2p_session.rs` and trip the #821 path mapping.\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none`: `model-impact.py affected --base origin/main` reports no\nmapped verification impact.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (test code only)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(not user-facing)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Mutation evidence** (CI configuration: nextest `--all-targets`,\nfeatures `tokio,json,hot-join,violation-census`):\n- `cargo mutants --file src/sessions/p2p_session/lifecycle.rs --re\n'lifecycle\\.rs:(1028:22|2685:53): '`: \"4 mutants tested in 6m: 4\ncaught\". That covers both target mutants, plus `>` → `==` and `>` → `<`\nat 1028.\n- `cargo mutants --file src/sessions/p2p_session.rs --re\n'p2p_session\\.rs:4807:35: '`: \"3 mutants tested in 5m: 3 caught\" (`<` →\n`<=`, `==`, and `>`).\n- `cargo mutants --list` with the new config excludes only the\n`is_checksum_schedule_frame` name.\n\n**Red-first:** each new test passes on `main`'s code and fails with its\nmutant applied by hand (counts above).\n\n**Manual testing performed:**\n- `cargo nextest run --workspace` on f0a12739: 3879 passed with\n`tokio,json`, and 3880 with `hot-join,tokio,json,sync-send,paranoid`.\n- `cargo clippy --workspace --all-targets -- -D warnings` with the\nmerge-queue set\n`hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census`:\nclean.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix` on f0a12739:\nall checks passed.\n- `python3 -m pytest scripts/tests/test_ci_mutation_workflow.py`: 13\npassed.\n- **Cross-platform:** test-only and mutation-config change; no wire,\nfloat, or session behavior changes.\n\n**Fresh-context review** (a subagent, given the diff and asked to break\nthe equivalence claims): 1 should-fix and 3 nits, all addressed.\n- **Should fix:** the lockstep mutant is not equivalent, because a\nlockstep `recover_confirmed_inputs` path reaches it. Round 1\nre-justified the exclusion as benign timing. CodeRabbit then pointed out\nthat #913 asks for a boundary test when the site is reachable, and so\ndoes the mutation-testing skill for an observable `<` vs `<=`. Round 2\nreplaces the exclusion with the test above.\n- **Nits:** a stale function name, the comment on the legitimate anchor\nsave after a load, and which peer the rollback count covers.\n- **Confirmed:** the interval guard's equivalence; that each regex\nmatches exactly one mutant name; and that both tests are deterministic\nand assert real behaviour.\n\n## Related Issues\n\nFixes #913. Follows #906 and #909 (#892, #905).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-08T10:31:16Z",
-          "tree_id": "27db908f2b9ed762bb9699f99201996951497fd3",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/3ab0c54b9495e9c861eb27c715af3bf90235cbba"
-        },
-        "date": 1796726545324,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 25365,
-            "range": "± 396",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 15702,
-            "range": "± 476",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 471,
-            "range": "± 17",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 588,
-            "range": "± 19",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5297,
-            "range": "± 212",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5484,
             "range": "± 298",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ba62f3ab71666198c13c17b90a26c789e19ff77d",
+          "message": "test(sessions): kill the settle-predicate mutants that survived #1017's lane (#1020)\n\n## Summary\n\nFollow-up to #995 and #986: kills the mutants that survived the\nmerge-group mutation runs of #1017 (run 49146031682) and #1019 (run\n49149713436). All of them are in the settle predicate, which the relay\ngate (#995) and the settled disconnect fold (#986) depend on, or in that\nfold's fast path.\n\n| Surviving mutant | Why it survived | Change |\n| --- | --- | --- |\n| `every_drop_settled`: `&&` → `\\|\\|` in the stopped-endpoint branch |\nNo test had a stopped endpoint whose slot was only committed, or only\nlocally disconnected |\n`a_stopped_endpoint_settles_only_when_its_slot_is_committed_and_disconnected`\npins each half alone as unsettled, through the relay gate and the\ndisconnect fold |\n| `reactivation_in_flight`: first `\\|\\|` → `&&` | No test held the gate\nwith a joiner alone (a hot-joined session) |\n`reactivation_in_flight_detects_each_field_alone` checks each of the\nfive fields on its own |\n| `apply_settled_drop_cuts` (#1019): `\\|\\|` → `&&` before the deferred,\nqueued and halted shields | On a settled mesh these shields do not\nchange the fold's result, because no relay reports an in-flight target.\nThey are the designed boundary of the fast path, though, and nothing\npinned them | `an_in_flight_drop_attempt_keeps_the_full_disconnect_fold`\nchecks each shield, and the active one, through the full-fold counter,\nand asserts that the mesh is still settled |\n| `endpoint_in_relay_gate` (non-hot-join variant) → `false` | The\nmutation lane builds with `hot-join`, so that variant was compiled out\nand could not be tested there | The two cfg variants become one function\nwith a cfg'd `let`; behavior is unchanged in both builds. Its body\nreplacements are now unviable under `#![deny(warnings)]` (the parameter\ngoes unused), and its `delete !` mutant is caught by the new\n`a_stopped_reserved_endpoint_leaves_the_drops_settled` |\n\nTest-only apart from that refactor, so no CHANGELOG entry. The three\nsettle-predicate tests are added to the `double-failure-relay` component\nin `docs/specs/verification-manifest.toml`.\n\n## Validation\n\n- Each new test fails under its mutants, applied by hand (all six\nsurvivors).\n- `cargo mutants --re\n'every_drop_settled|endpoint_in_relay_gate|reactivation_in_flight'`,\nwith the lane's `.cargo/mutants.toml` and all targets: 26 mutants, 20\ncaught, **0 missed**, 6 unviable (whole-body replacements that leave\ncode unused under `#![deny(warnings)]`, and two struct-field deletions).\n- Local runs:\n  - fmt;\n  - clippy (CI command);\n  - `cargo tfull`: 4011/4011;\n  - doctest;\n  - doc with `-D warnings`;\n  - `agent-preflight --full`;\n  - hot-join workspace suite: 4012/4012.\n- Fresh-context review: no Critical or Major findings, and it confirmed\nthat the refactor is behavior-identical and the tests are not vacuous.\nIts suggestion, a reserved-endpoint case, is added.\n- `model-impact affected --base origin/main`: `double-failure-relay`\n(the refactored `endpoint_in_relay_gate`) has its verification update,\nbecause the new tests are now mapped to that component. `check`: OK, and\nthe divergences table is re-rendered.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-13T19:48:09Z",
+          "tree_id": "0bea10418384430b5713f10aa7394d5a7ed68380",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/ba62f3ab71666198c13c17b90a26c789e19ff77d"
+        },
+        "date": 1797192096686,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 38930,
+            "range": "± 191",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 21847,
+            "range": "± 142",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1242,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2787,
+            "range": "± 178",
             "unit": "ns/iter"
           }
         ]
