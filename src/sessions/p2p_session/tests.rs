@@ -14399,6 +14399,61 @@ fn fallback_admission_discards_invalid_acting_identity() {
         .expect("the valid fallback identity admits");
 }
 
+/// #1006: N-peer reactivation lifts (or, on abort, re-adds) a slot's
+/// reservation on each peer when that peer applies the commit or abort, so
+/// for a few round trips two peers can derive different membership epochs.
+/// A removal begun in that window must not form a certificate on two
+/// quorums: a peer on the other side of the window derives a different
+/// participant set, discards the prepare, and keeps running.
+#[cfg(feature = "hot-join")]
+#[test]
+fn removal_during_a_half_applied_reactivation_never_splits_the_quorum() {
+    // (proposer has lifted slot 4's reservation, receiver has lifted it)
+    for (proposer_lifted, receiver_lifted) in [(true, false), (false, true)] {
+        let mut proposer = n_player_majority_session(PlayerHandle::new(0), 5);
+        let mut receiver = n_player_majority_session(PlayerHandle::new(1), 5);
+        if !proposer_lifted {
+            proposer
+                .hot_join
+                .reserved_slots
+                .insert(PlayerHandle::new(4));
+        }
+        if !receiver_lifted {
+            receiver
+                .hot_join
+                .reserved_slots
+                .insert(PlayerHandle::new(4));
+        }
+        let label = format!("proposer lifted={proposer_lifted}, receiver lifted={receiver_lifted}");
+
+        proposer
+            .begin_coordinated_drop(PlayerHandle::new(3))
+            .expect("begin drop");
+        let prepare = {
+            let active = proposer.coordinated_drop.active.as_ref().expect("active");
+            DropPrepare {
+                operation: active.operation,
+                targets: active.targets.clone(),
+                participants: active.participants.clone(),
+            }
+        };
+        assert_ne!(
+            receiver.coordinated_drop_participants(&prepare.targets),
+            prepare.participants,
+            "{label}: the two views derive different participant sets"
+        );
+
+        receiver
+            .coordinated_drop_accept_prepare(prepare, Some(0))
+            .expect("a mismatched prepare is a peer-scoped artifact");
+        assert!(
+            receiver.coordinated_drop.active.is_none(),
+            "{label}: the receiver must not join an attempt on a different quorum"
+        );
+        assert_eq!(receiver.current_state(), SessionState::Running, "{label}");
+    }
+}
+
 #[test]
 fn deterministic_coordinator_never_adopts_fallback() {
     let mut session = five_player_majority_session(PlayerHandle::new(0));
