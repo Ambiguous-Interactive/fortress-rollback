@@ -263,7 +263,8 @@ ASSUME RECEIPTS \subseteq (0..MAX_FRAME) /\ RECEIPTS # {}
 ASSUME FIX_MODE \in {"Baseline", "Tombstone", "MeshAgree", "InheritedFloor",
                      "AsyncAckStale", "AsyncAckGossip", "AsyncAckTwoPhase", "AsyncAckSound",
                      "AsyncAckSoundFresh", "AsyncAckSoundEpoch", "AsyncAckSoundRound",
-                     "AsyncAckSoundRoundSeq"}
+                     "AsyncAckSoundRoundSeq", "AsyncAckSoundRoundSeqDisengage",
+                     "AsyncAckSoundRoundSeqMeshAgreedOnly", "AsyncAckSoundRoundSeqUncommitted"}
 ASSUME EPOCH_MAX \in Nat
 ASSUME COLD_CACHE \in BOOLEAN
 ASSUME REORDER \in BOOLEAN
@@ -331,7 +332,8 @@ ASSUME REORDER \in BOOLEAN
 \* async variables stay pinned at Init forever).
 AsyncMode == FIX_MODE \in {"AsyncAckStale", "AsyncAckGossip", "AsyncAckTwoPhase", "AsyncAckSound",
                            "AsyncAckSoundFresh", "AsyncAckSoundEpoch", "AsyncAckSoundRound",
-                           "AsyncAckSoundRoundSeq"}
+                           "AsyncAckSoundRoundSeq", "AsyncAckSoundRoundSeqDisengage",
+                           "AsyncAckSoundRoundSeqMeshAgreedOnly", "AsyncAckSoundRoundSeqUncommitted"}
 
 \* The certified-sound implementable mode (S48). Gates the AsyncSoundTarget confirmation rule
 \* (pessimistic acked floor, NO passive epoch gate, NO two-phase commitment). It reuses the
@@ -421,7 +423,36 @@ SoundRoundMode == FIX_MODE = "AsyncAckSoundRound"
 \* SECOND Prune that resets `ackFresh` and forces a re-round. PASSES safety + liveness under
 \* REORDER; the RED control is AsyncAckSoundFresh (trust any received ack) and the disproven
 \* passive gate is AsyncAckSoundEpoch.
-SoundRoundSeqMode == FIX_MODE = "AsyncAckSoundRoundSeq"
+SoundRoundSeqMode == FIX_MODE \in {"AsyncAckSoundRoundSeq", "AsyncAckSoundRoundSeqDisengage",
+                                   "AsyncAckSoundRoundSeqMeshAgreedOnly",
+                                   "AsyncAckSoundRoundSeqUncommitted"}
+
+\* #995 — disengaging the relay-topology gate after a final drop, in this UNCERTIFIED regime (every
+\* freeze is a local queue-min, as the pre-#1010 propagated adoption was and the hot-join `Suppress`
+\* / `converge_reserved_slot_freeze` residuals still are). These modes run the AsyncAckSoundRoundSeq
+\* round but consume it (AsyncSoundRoundSeqTarget) only while `DisengageGate` holds, and otherwise
+\* confirm on the one-hop fold (BaselineTarget). The gate is production's `observer_pruned_a_peer`
+\* without its ">= 2 running remotes" conjunct (with it this model already fails at N=4, #1003). An
+\* earlier drop D1 is final (committed and mesh-agreed) from Init, so D1's pruned endpoint never
+\* counts, and the gate counts:
+\*   - each pruned survivor o, unless (by rule) its slot is mesh-agreed at s: s pruned o and every
+\*     survivor s still folds has pruned o too (`OriginSlotAgreed`, the earliest the reports can
+\*     say so). Nothing in this model is ever COMMITTED;
+\*   - the dropped slot D, whose endpoint is disconnected exactly when s disconnects the slot
+\*     locally (`disconnect_player_at_frames`), as the #1003 gated mode assumed.
+\* "AsyncAckSoundRoundSeqDisengage" is the #995 rule: a pruned endpoint stops counting only once its
+\* slot is committed AND mesh-agreed, and every endpoint counts while a running relay reports D
+\* disconnected though D is not mesh-agreed here. With no commits the gate stays on from the first
+\* prune, and before it the full fold bounds confirmation. EXPECTED TO PASS.
+\* "AsyncAckSoundRoundSeqMeshAgreedOnly" is the mutation: mesh agreement alone. EXPECTED TO FAIL:
+\* the observer agrees the dead origin's slot while a relay still folds the origin's low freeze,
+\* and with the gate off confirms on the relay's stale "connected" cache.
+\* "AsyncAckSoundRoundSeqUncommitted" is the #995 rule without "committed" (mesh agreement plus the
+\* no-propagating-freeze clause). EXPECTED TO FAIL the same way: the clause reads the observer's
+\* stale cache, which still says "connected" for the relay that froze. The rule's soundness comes
+\* from requiring a commit, not from the clause. `RelayDisengage.tla` checks the certified regime.
+DisengageMode == FIX_MODE \in {"AsyncAckSoundRoundSeqDisengage", "AsyncAckSoundRoundSeqMeshAgreedOnly",
+                               "AsyncAckSoundRoundSeqUncommitted"}
 
 \* The modes whose acks carry the FLOOR-epoch (bumped on a floor-lowering) rather than the
 \* drop-epoch: the two S52 reorder modes. Used by SendAck/Gossip to stamp/track the floorEpoch.
@@ -435,7 +466,10 @@ FreshHoldMode == FIX_MODE \in {"AsyncAckSoundFresh", "AsyncAckSoundEpoch", "Asyn
 \* the source's own floor AND every folded source's cache (surfacing a departed origin's low
 \* immediately), rather than the source's own floor. The decisive fold delta.
 PessimisticReport == FIX_MODE \in {"AsyncAckSound", "AsyncAckSoundFresh", "AsyncAckSoundEpoch",
-                                   "AsyncAckSoundRound", "AsyncAckSoundRoundSeq"}
+                                   "AsyncAckSoundRound", "AsyncAckSoundRoundSeq",
+                                   "AsyncAckSoundRoundSeqDisengage",
+                                   "AsyncAckSoundRoundSeqMeshAgreedOnly",
+                                   "AsyncAckSoundRoundSeqUncommitted"}
 
 \* The two-phase announce/HOLD-commit mechanism (the `announced` variable + the AnnounceLower
 \* action + the LowerSafe gate on the lowering actions). AsyncAckTwoPhase (own-floor report)
@@ -898,6 +932,33 @@ AsyncSoundRoundSeqTarget(s) ==
     \* Otherwise cap by the round-reply acked floor (all now post-prune-fresh), as AsyncSoundTarget.
     ELSE Min2(BaselineTarget(s), AsyncSoundRoundSeqAckedFloor(s))
 
+\* #995 (DisengageMode; see DisengageMode for the rules).
+\* o's own slot is mesh-agreed at s: s pruned o, and so did every survivor s still folds.
+OriginSlotAgreed(s, o) ==
+    /\ pruned[s][o]
+    /\ \A p \in SURVIVORS \ {s, o} : ~pruned[s][p] => pruned[p][o]
+
+\* A running relay s folds reports D disconnected while D is not mesh-agreed at s.
+DisengagePropagating(s) ==
+    \E o \in SURVIVORS \ {s} : ~pruned[s][o] /\ cacheDisc[s][o] /\ ~SlotMeshAgreed(s)
+
+\* `observer_pruned_a_peer` under each rule (D1 never counts: it is final from Init).
+DisengageGate(s) ==
+    CASE FIX_MODE = "AsyncAckSoundRoundSeqDisengage" ->
+            \/ \E o \in SURVIVORS \ {s} : pruned[s][o]   \* never committed here
+            \/ localDisc[s]                             \* nor is D
+            \/ DisengagePropagating(s)
+      [] FIX_MODE = "AsyncAckSoundRoundSeqMeshAgreedOnly" ->
+            \/ \E o \in SURVIVORS \ {s} : pruned[s][o] /\ ~OriginSlotAgreed(s, o)
+            \/ localDisc[s] /\ ~SlotMeshAgreed(s)
+      [] OTHER ->   \* AsyncAckSoundRoundSeqUncommitted
+            \/ \E o \in SURVIVORS \ {s} : pruned[s][o] /\ ~OriginSlotAgreed(s, o)
+            \/ localDisc[s] /\ ~SlotMeshAgreed(s)
+            \/ DisengagePropagating(s)
+
+DisengageTarget(s) ==
+    IF DisengageGate(s) THEN AsyncSoundRoundSeqTarget(s) ELSE BaselineTarget(s)
+
 (***************************************************************************)
 (* S49 — the COLD-CACHE-SOUND target (AsyncAckSoundFresh). Identical to AsyncSoundTarget  *)
 (* EXCEPT for one decisive added gate: an UNRECEIVED-ACK HOLD. The cold residual is that   *)
@@ -984,6 +1045,7 @@ BoundTarget(s) ==
       [] SoundMode                   -> AsyncSoundTarget(s)   \* S48 — checked before AsyncMode
       \* S54 concrete-seq round — dedicated reorder-immune reply channel + post-prune freshness.
       \* Checked before FreshHoldMode/AsyncMode (it reads roundFloor, not ackFloor).
+      [] DisengageMode               -> DisengageTarget(s)   \* #995; before SoundRoundSeqMode
       [] SoundRoundSeqMode           -> AsyncSoundRoundSeqTarget(s)
       \* S49 cold-sound AND S52 reorder-sound share the unreceived-ack HOLD target; the S52 delta
       \* is purely the floor-epoch gate on the ack OVERWRITE (SendAck/StaleAck), not the target.
