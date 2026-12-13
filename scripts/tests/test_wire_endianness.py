@@ -186,3 +186,32 @@ def test_bincode_standard_config_detector_covers_direct_and_chained_forms(
     match = BINC_CONFIG_CALL.search(source)
     assert match is not None
     assert match.group("chain") == expected_chain
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "fn f(_: &'_ str) {}\n// x.to_ne_bytes()\n",
+        "fn g(_: &'static [u8]) {}\n/* u32::from_ne_bytes([0; 4]) */\n",
+        "'outer: loop {}\n// NativeEndian\n",
+    ],
+)
+def test_comment_stripper_blanks_comments_after_a_lifetime_or_label(source: str) -> None:
+    """A lifetime or label is not a char literal, so later comments still go (#1030)."""
+    stripped = _strip_rust_comments(source)
+    for _, pattern in FORBIDDEN_NATIVE_ENDIAN_PATTERNS:
+        assert not pattern.search(stripped), stripped
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "let c = 'x'; x.to_ne_bytes()",
+        "let c = '\\''; x.to_ne_bytes()",
+        "let c = '\\u{1F600}'; x.to_ne_bytes()",
+        "fn f(_: &'_ str) { x.to_ne_bytes() }",
+    ],
+)
+def test_comment_stripper_keeps_code_after_char_literals_and_lifetimes(source: str) -> None:
+    """Code after a char literal or a lifetime is kept for the endian scan."""
+    assert FORBIDDEN_NATIVE_ENDIAN_PATTERNS[0][1].search(_strip_rust_comments(source))
