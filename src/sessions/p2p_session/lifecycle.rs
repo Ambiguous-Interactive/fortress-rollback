@@ -1609,7 +1609,8 @@ impl<T: Config> P2PSession<T> {
     /// disconnected count ([`UdpProtocol::peer_disconnected_count`]) is `|S|`.
     /// Both callers therefore rely on that count being exact in release
     /// builds: the disconnect fold's fail-closed handling of uncertified
-    /// gossip (#1003) runs only when a relay's count differs from `|S|`. One walk over the
+    /// gossip (#1003) runs only when this check fails, for example when a
+    /// relay reports a slot outside `S`. One walk over the
     /// endpoints, `O(R * C)` for `R` remote endpoints and `C` committed
     /// slots, plus one map lookup per pruned slot. Allocation-free: up to
     /// [`SETTLED_SLOTS_INLINE`] settled slots are copied to the stack once.
@@ -2543,13 +2544,14 @@ impl<T: Config> P2PSession<T> {
     /// any running, non-reserved relay reports the slot disconnected
     /// (`!queue_connected`) it either converges a reserved slot's freeze
     /// (`converge_reserved_slot_freeze`) or applies the propagated
-    /// disconnect, failing closed on uncertified gossip. When [`Self::every_drop_settled`] holds, every
-    /// such relay reports exactly the committed, locally disconnected slots
-    /// `S`, so no relay reports a slot outside `S`, and inside `S` the
-    /// committed branch runs first and ends the slot's fold. With no attempt active, deferred,
-    /// queued, or halted (each of which shields a slot from the fold), the
-    /// fold is therefore just the cut sync over `S`: `O(R * |S|)` for the
-    /// settle check instead of `O(N * R)` for the slot walk on every advance.
+    /// disconnect, failing closed on uncertified gossip. When
+    /// [`Self::every_drop_settled`] holds, every such relay reports exactly
+    /// the committed, locally disconnected slots `S`, so no relay reports a
+    /// slot outside `S`, and inside `S` the committed branch runs first and
+    /// ends the slot's fold. With no attempt active, deferred, queued, or
+    /// halted (each of which shields a slot from the fold), the fold is
+    /// therefore just the cut sync over `S`: `O(R * |S|)` for the settle
+    /// check instead of `O(N * R)` for the slot walk on every advance.
     fn apply_settled_drop_cuts(&mut self) -> Option<bool> {
         #[cfg(test)]
         if self.force_full_disconnect_fold {
