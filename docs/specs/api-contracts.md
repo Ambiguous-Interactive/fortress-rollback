@@ -1081,9 +1081,10 @@ called before bytes from a new stream are supplied.
 
 **Post:** Consumes no more than `input.len()`, buffers only one incomplete bounded frame, and yields
 at most one exactly decoded `Message`. A suffix after that frame remains unconsumed for the caller.
-Within one frame, payload capacity grows only as bytes arrive: at most twice the buffered payload and
-never above the declared length. A length prefix alone reserves nothing. The buffer keeps its
-capacity across frames, so it may hold up to the largest frame decoded since the last `reset()`.
+A length prefix alone reserves nothing. When arriving payload bytes need more room, the decoder grows
+the buffer to at most twice the payload buffered after the copy, and never past the declared length.
+The buffer keeps its capacity across frames, so before any growth it may already hold more than the
+current frame needs: up to the largest frame decoded since the last `reset()`.
 
 **Errors:** Rejects zero-length or over-limit declarations before payload allocation, failed
 fallible reservation, malformed/trailing message bytes, poisoned state, and incomplete state at
