@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797155219744,
+  "lastUpdate": 1797156073815,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "8c5cf9e58879f0f5be8d2a3ed7d24b51857b9d01",
-          "message": "test(alloc): contract the periodic keepalive path (#811) (#862)\n\n## Goal\n\nClose #811 by putting the periodic **keepalive** path under the same\nallocation contract as the\nquality-report path. #674/PR #810 deliberately suppressed keepalives so\nthe report reply was the\nonly valid send witness; that left a keepalive-only allocation\nregression unwatched.\n\n## Description\n\n- Extend the single test in `tests/periodic_allocation_contract.rs` with\na keepalive phase:\nrebuild the pair with `ProtocolConfig::quality_report_interval =\nDuration::MAX` and the default\n`SyncConfig::keepalive_interval`, advance only the peer clock, and\nmeasure the receiving\n  session's poll.\n- Witness non-vacuity with `MessageKind::KeepAlive` receives\n(`peer_metrics` →\n`messages_received_by_kind`), not a plain send count. Also assert the\nreceiver sends nothing\nduring the measured poll, so the region contains the peer's keepalive\ndelivery only.\n- Assert the same 1 operation / 1,024 byte ceiling (current tree: 1\nallocation / 960 bytes) and\nno growth across two measured cycles, then queue three keepalives into\none receiving poll at\n  the same bound.\n- Parameterize the pair builder by protocol config, sync config, and\ndisconnect timeout. The\nquality-report phase keeps its previous 2-second (builder-default)\ntimeout and report-only sync\nconfig; the keepalive phase uses 30 seconds because keepalives have no\nreply and the batch\nintentionally queues three without a receiver poll. No production code\nchanges.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (test-only change; no\nproduction code modified)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`tests/periodic_allocation_contract.rs::periodic_report_and_keepalive_allocations_are_bounded_and_do_not_accumulate`\n  (renamed from the report-only test; still one test in the binary).\n\n**Red / non-vacuity controls (both temporary and reverted):**\n\n- Production allocation mutation in `MessageBody::KeepAlive => ()`\n(temporary `vec![0_u8; 64]`):\ntargeted run failed with `cycle 0 keepalive used 2 allocation operations\n(ceiling 1):\n  Stats { allocations: 2, ..., bytes_allocated: 1024 }`.\n- Keepalive suppression (`keepalive_interval: Duration::MAX`): targeted\nrun failed at the\nwarm-up witness with `the keepalive warm-up peer sent nothing, so the\nphase never crossed the\n  keepalive interval`.\n\n**Commands and results:**\n\n```text\ncargo nextest run --test periodic_allocation_contract          1 passed (20/20 repeated)\ncargo test --test periodic_allocation_contract                 1 passed (10/10 repeated)\ncargo nextest run --release --test periodic_allocation_contract 1 passed\ncargo fmt --all -- --check && cargo c && cargo tf              3,042 passed / 515 skipped\ncargo tfull                                                    3,857 passed / 78 skipped\ncargo test --doc                                               160 passed / 52 ignored\nRUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features hot-join,tokio,json,sync-send --document-private-items  clean\npython3 scripts/ci/agent-preflight.py --full --auto-fix        all checks passed\n```\n\n**Environment:** Linux x86_64 devcontainer, Rust stable, nextest default\nprofile; the release run\nuses the same fixture.\n\n## Related Issues\n\nCloses #811. Relates to #674, #527, #666, #676, #823, #826.\n\n## Risks and Rollback\n\n- Risk: the keepalive phase measures the *receiving* poll, matching the\nissue. A sender-only\nkeepalive allocation regression remains outside this contract, as it is\nfor the quality-report\n  sender.\n- Risk: process-global `stats_alloc` remains load-sensitive for other\nfixtures (#823/#826); this\nbinary stayed single-test and passed 31 repeated local runs plus a\nrelease run.\n- Rollback: revert this test-only commit; no production behavior, wire\nformat, or public API is\n  affected.",
-          "timestamp": "2026-12-06T19:03:46Z",
-          "tree_id": "4614c09a30865f6a4d176a3d49e49b6024e04ba3",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/8c5cf9e58879f0f5be8d2a3ed7d24b51857b9d01"
-        },
-        "date": 1796584617430,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39891,
-            "range": "± 3899",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 24112,
-            "range": "± 1308",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1090,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1242,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2774,
-            "range": "± 175",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3139,
             "range": "± 184",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4b4143f9febe84112dbd077d817d77f06c275297",
+          "message": "fix(codec): grow FrameDecoder payload with delivered bytes (#982) (#999)\n\n## Description\n\nFixes #982: `FrameDecoder::push` reserved a frame's full declared\npayload as soon as the 4-byte length prefix completed.\n\n**Reproduced on `main`.** A peer that sends 4 bytes declaring 64 MiB and\nthen stalls makes the decoder reserve 67,108,864 bytes per connection,\nbefore a single payload byte arrives. Each TCP connection an adapter\naccepts can therefore be made to hold up to `max_frame_len` (64 MiB by\ndefault) for free.\n\n**Fix.** The prefix no longer reserves anything. Before each copy, the\nnew `reserve_payload(take, expected)` makes room only for the `take`\nbytes that actually arrived in this `push`. When it must grow, it\nreserves to `max(min(2 * capacity, expected), len + take)`, through\n`try_reserve_exact`:\n- **Bounded by delivered bytes.** Since `take <= expected - len`,\ncapacity never exceeds the declared length, and within one frame it\nstays at most twice the buffered payload. A stalled peer holds at most\nabout twice what it sent.\n- **Linear copying.** Doubling keeps a frame fed in small pieces to\namortized linear copying. A frame that arrives in one `push` is reserved\nonce, at its exact size.\n- **Fail-closed.** A failed reservation poisons the decoder as before,\nand every other error path is unchanged.\n- **Unchanged across frames.** The buffer still keeps its capacity after\na frame (`clear()`), up to the largest frame decoded since `reset()`.\n\n**Docs:** `docs/threat-model.md`, `docs/user-guide.md` and the\n`FrameDecoder::push` contract in `docs/specs/api-contracts.md` now\ndescribe growth with delivered bytes and the capacity kept across\nframes.\n\n**PLAN.md:** #982 is removed and the items after it are renumbered. #983\nis next.\n\n## Red evidence\n\nEach of these fails on `main` and passes here:\n-\n`network::codec::tests::frame_decoder_prefix_alone_reserves_no_payload`:\non `main`, \"a 64 MiB declaration reserved 67108864 bytes before any\npayload arrived\".\n-\n`network::codec::tests::frame_decoder_grows_payload_with_delivered_bytes`:\na 1 MiB `Input` message is fed in 1 KiB pieces. At every step, capacity\nis at most the declared length and at most twice the buffered bytes, and\nthe message decodes exactly. On `main`: \"capacity 1048626 more than\ntwice the 1020 buffered bytes\".\n- It also bounds the number of growths at 16. The mutant that grows to\nexactly what each chunk needs fails it with \"payload grew 1025 times\",\nwhich is quadratic copying.\n- `tests/allocation_contract.rs`,\n`warmed_hot_paths_obey_allocation_contracts`: a prefix-only push must\nmake zero allocations. On `main` it makes 1 allocation of 67,108,864\nbytes.\n\n`frame_decoder_reserves_a_whole_frame_exactly` pins the one-shot path:\none reservation of exactly the payload length, which is kept for the\nnext frame.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] 📚 Documentation update\n- [x] 🧪 Test (adding or updating tests)\n\n`FrameDecoder` has shipped since 0.10.0, so the fix gets its own\n`**Pre-existing:**` entry under `### Fixed`. It is the first entry under\n`[Unreleased]` after the v0.15.0 release (#998), which this branch is\nrebased onto.\n\n## Verification Impact\n\n- [x] `none`. `model-impact.py affected --base origin/main` reports \"No\nmapped verification impact\": the stream codec is unmapped.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (fallible reservation;\nfailure poisons the decoder)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes (a\n`**Pre-existing:**` Fixed entry)\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n- `cargo tfull` (3963/3963), doctests, rustdoc with `-D warnings`,\nclippy, and `agent-preflight.py --full --auto-fix`.\n- Fresh-context review: 0 Critical or Major. It verified the capacity\narithmetic: no saturating operation can saturate, and\n`extend_from_slice` never reallocates. It also confirmed that every\nerror path still poisons and that the tests are not vacuous. Its Minors\nand Nits are addressed:\n- the docs scope the 2× bound to one frame and mention the capacity kept\nacross frames;\n  - the doc comment covers growing straight to a larger chunk;\n  - the doubling is now pinned by the growth-count bound;\n  - the release version is corrected (0.10.0).\n\n## Related Issues\n\nFixes #982\nRelates to #903, #983\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-13T09:49:49Z",
+          "tree_id": "ce1c4280fabc793f12ba6eac6d04b4859fa189bd",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/4b4143f9febe84112dbd077d817d77f06c275297"
+        },
+        "date": 1797156072386,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 25356,
+            "range": "± 242",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 13639,
+            "range": "± 941",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 474,
+            "range": "± 13",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 586,
+            "range": "± 8",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5346,
+            "range": "± 216",
             "unit": "ns/iter"
           }
         ]
