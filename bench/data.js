@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797170127899,
+  "lastUpdate": 1797170739097,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "74ddcf289bc24b48b1d1874e1c37848adeb505d0",
-          "message": "test(alloc): contract the sender-side periodic keepalive send (#865) (#882)\n\n## Description\n\nThe periodic allocation contract measured only the **receiving**\nsession's poll: the sender was polled outside the `stats_alloc` region,\nso a regression that allocates while encoding or queueing a keepalive\nwould not be caught (#865).\n\nThis PR adds a sender-side `MessageKind::KeepAlive` phase to\n`tests/periodic_allocation_contract.rs`:\n\n- A fresh pair keeps the receiver phases' queued traffic out of the\nregion.\n- One warm-up send is discarded for the same #527 first-use scratch\nshape.\n- Two measured sends advance only the sender's injected clock and assert\na `MessageKind::KeepAlive` **send** delta equal to the total send delta,\nso another periodic message cannot satisfy the witness.\n- Non-growth across both measured sends and an exact `0`\nallocation-operation / `0` byte ceiling after warm-up.\n- The peer is not polled during the measured region, so the region can\nonly contain the local encode, queue, and socket send.\n- Every existing receiver-side assertion is unchanged; no production\nbehavior change.\n\n**Mutation proof:** temporarily adding `std::hint::black_box(vec![0_u8;\n64]);` to `send_keep_alive` makes the new phase fail with:\n\n```text\ncycle 0 keepalive send used 1 allocation operations (ceiling 0):\nStats { allocations: 1, deallocations: 1, reallocations: 0,\n        bytes_allocated: 64, bytes_deallocated: 64, bytes_reallocated: 0 }\n```\n\nThe production mutation was reverted; the phase passes again.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n\n`python3 scripts/verification/model-impact.py affected --base\norigin/main` reports no mapped impact.\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(`skip-changelog`: test-only)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n```text\ncargo nextest run --test periodic_allocation_contract\n  -> 1 passed\nmutation: add black_box(vec![0_u8; 64]) to send_keep_alive\n  -> FAILED, 1 allocation operation / 64 bytes\nrevert mutation\n  -> 1 passed\ncargo fmt --all -- --check                      -> FMT_OK\ncargo clippy --workspace --all-targets --features tokio,json -> OK\ncargo tfull                                     -> 3861 passed, 78 skipped\ncargo test --doc                                -> 160 passed, 0 failed\nRUSTDOCFLAGS=\"-D warnings\" cargo doc ... --document-private-items -> OK\npython3 scripts/ci/agent-preflight.py --full --auto-fix -> all checks passed\n```\n\n## Related Issues\n\nCloses #865. Relates to #811, #674, #810, #862.",
-          "timestamp": "2026-12-07T19:55:25Z",
-          "tree_id": "dd844067e130057805490b77f1e727a9800a8dcf",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/74ddcf289bc24b48b1d1874e1c37848adeb505d0"
-        },
-        "date": 1796674057737,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39592,
-            "range": "± 511",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 23066,
-            "range": "± 542",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1244,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2771,
-            "range": "± 168",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 6829,
             "range": "± 153",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "286903337d181667904282bb6a5a4289c9100aab",
+          "message": "test(codec): size the frame-decoder growth test for Miri (#1011) (#1013)\n\nFixes #1011.\n\n## Problem\n\nSince #999, every `CI - Rust` run on main, and every merge-group run,\nends `cancelled`.\n- **Which shards:** `Miri (Linux - network)` and `Miri (Windows -\nnetwork)` hit their 30-minute job timeout.\n- **Which test:** `frame_decoder_grows_payload_with_delivered_bytes`\nfeeds a 1 MiB frame in 1 KiB chunks.\n- **Why:** under Miri its cost grows faster than linearly, while the\nnative run is linear (58 ms at 1 MiB).\n\n| payload | Miri time per seed |\n| ---: | ---: |\n| 1 KiB | 1.4 s |\n| 4 KiB | 4.5 s |\n| 16 KiB | 21 s |\n| 64 KiB | 114 s |\n\nExtrapolated, 1 MiB takes about 55 minutes per seed. The Linux shard\nruns two seeds.\n\n## Fix\n\n- **Payload size:** under `cfg!(miri)` the frame is 16 KiB; native runs\nkeep 1 MiB.\n- **Growth bound:** derived from the chunk count as `ilog2(chunks) + 4`.\nDoubling takes `log2 + 2` growths.\n  - Natively at 1 MiB: 12 growths against a bound of 14.\n  - Under Miri at 16 KiB: 6 against 8.\n- Per-chunk exact growth takes 17 at 16 KiB, so the test still fails it.\n- **Why 16 KiB, not the issue's 32 KiB:** 16 KiB still tells doubling\nfrom per-chunk growth, at half the Miri time.\n- **Coverage kept:** unlike `#[cfg_attr(miri, ignore)]`, Miri still\nexercises the growth path.\n\n## Scope\n\n- **macOS core is a separate case.** `Miri (macOS - core)` also runs\n`network::`. It timed out intermittently before #999, and this change\nwill not make it reliable alone; #1011 tracks it.\n- **Proof is post-merge.** The Miri shards are not required checks and\ndo not run on pull requests, so this PR's merge-group run is the proof.\nI'll check the Linux and Windows network shard times after merging.\n\n## Validation\n\n- **Full tier:** fmt, CI's all-features clippy, `cargo tfull` (3988\npassed), doctest, doc, `agent-preflight --full`. No mapped model impact.\n- **Under Miri** (`-Zmiri-many-seeds=0..2\n-Zmiri-symbolic-alignment-check`): the test passes in 40 s and 38 s per\nseed. Every `frame_decoder_*` test finishes in 53 s for one seed.\n- **Fresh-context review:** 0 Critical, 0 Major.\n- It checked mutants of `reserve_payload`. Exact-`needed` growth and\nadd-2 growth both fail at 16 KiB, with 17 growths.\n- 1.5x growth passes at 16 KiB, but the native 1 MiB run rejects it with\n18 growths. Mutation testing runs natively.\n- Capacity is deterministic: `grow_exact` stores the requested capacity,\nnot the allocator's.\n  - It passes natively and on i686.\n  - Its comment Minors are fixed.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-13T13:53:59Z",
+          "tree_id": "334cd8fe41e3620ede0d0c9eeee2022bef0aa3f6",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/286903337d181667904282bb6a5a4289c9100aab"
+        },
+        "date": 1797170737068,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39076,
+            "range": "± 190",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 23535,
+            "range": "± 44",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1093,
+            "range": "± 9",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1243,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2764,
+            "range": "± 163",
             "unit": "ns/iter"
           }
         ]
