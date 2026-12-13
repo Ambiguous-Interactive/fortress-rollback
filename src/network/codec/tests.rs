@@ -146,16 +146,21 @@ fn frame_decoder_prefix_alone_reserves_no_payload() {
 
 /// #982: payload capacity grows with delivered bytes, at most twice what is
 /// buffered and never past the declared length, and a 1 MiB frame fed in
-/// 1 KiB pieces still decodes exactly.
+/// 1 KiB pieces still decodes exactly. Under Miri the frame is 16 KiB, whose
+/// 16 chunks still tell doubling (6 growths) from per-chunk growth (17): Miri's
+/// cost here grows faster than linearly (21 s per seed at 16 KiB, 114 s at
+/// 64 KiB), so 1 MiB took the network shard past its 30-minute timeout (#1011).
 #[test]
 fn frame_decoder_grows_payload_with_delivered_bytes() {
+    let payload_len: usize = if cfg!(miri) { 16 * 1_024 } else { 1_048_576 };
     let message = Message {
         header: MessageHeader::new(7),
         body: MessageBody::Input(Input {
             peer_connect_status: vec![ConnectionStatus::default(); 2],
             start_frame: Frame::new(3),
             ack_frame: Frame::new(2),
-            bytes: vec![0x5A; 1_048_576],
+            // alloc-bound: `payload_len` is a constant, 16 KiB or 1 MiB.
+            bytes: vec![0x5A; payload_len],
         }),
     };
     let framed = encode_framed(&message).unwrap();
@@ -186,10 +191,16 @@ fn frame_decoder_grows_payload_with_delivered_bytes() {
             "capacity {capacity} more than twice the {buffered} buffered bytes"
         );
     }
-    // Doubling from the first 1 KiB chunk reaches 1 MiB in about 11 steps;
-    // growing to exactly what each chunk needs would take about 1,000 and
-    // copy quadratically.
-    assert!(growths <= 16, "payload grew {growths} times");
+    // Doubling from the first 1 KiB chunk reaches the payload in
+    // log2(chunks) + 2 steps (12 for 1 MiB, 6 for 16 KiB); growing to exactly
+    // what each chunk needs would take one step per chunk and copy
+    // quadratically.
+    let chunks = payload_len / 1_024;
+    let max_growths = chunks.ilog2() + 4;
+    assert!(
+        growths <= max_growths as usize,
+        "payload grew {growths} times for {chunks} chunks"
+    );
     assert_eq!(decoded, Some(message));
     assert_eq!(decoder.finish(), Ok(()));
 }
