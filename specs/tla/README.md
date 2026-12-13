@@ -627,8 +627,8 @@ majority, a running survivor's fold always meets that majority, and a prune caps
 until its drop commits, so no survivor confirms real input above the cut and every running
 freeze is the cut. The floor round protected against a freeze below a pruned observer's
 confirmation, which only an uncertified queue-min freeze makes. `MUTATION = "UncertifiedFreeze"`
-restores the pre-#1010 adoption, and `RelayDisengage_UncertifiedFreeze.cfg` diverges under the
-#995 gate with the round consumed. With four members every target quorum holds every survivor,
+restores the pre-#1010 adoption, and `RelayDisengage_UncertifiedFreeze.cfg` diverges under
+the #995 gate with the round consumed. With four members every target quorum holds every survivor,
 so the cases with a survivor outside the quorum need five (`_UncertifiedFreeze.cfg`, `_N5.cfg`).
 Out of scope: target inputs that arrive after a drop starts (a live target), the hot-join
 uncertified freezes, and target attempts that abort into a newer epoch.
