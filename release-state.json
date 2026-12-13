@@ -1,9 +1,9 @@
 {
   "bump": "minor",
   "crate_name": "fortress-rollback",
-  "previous_version": "0.13.0",
-  "release_date": "2026-12-06",
+  "previous_version": "0.14.0",
+  "release_date": "2026-12-13",
   "schema_version": 1,
-  "source_sha256": "0b3804ba0596667417bbb362c6a2ae2aa43b5020007a71d0074ddf15a1f05b1e",
-  "target_version": "0.14.0"
+  "source_sha256": "4fba990b944d1bf2a1c538e326b28881b45481a1e859a7e1b2b2795cce0f2be7",
+  "target_version": "0.15.0"
 }

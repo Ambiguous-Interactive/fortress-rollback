@@ -190,7 +190,7 @@ ggrs = "0.11"
 
 # After
 [dependencies]
-fortress-rollback = "0.14"  # current version
+fortress-rollback = "0.15"  # current version
 ```
 
 If you were using a git/path dependency, point it to the new repository:

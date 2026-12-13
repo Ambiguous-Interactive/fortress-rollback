@@ -15,7 +15,7 @@ Add Fortress Rollback and Serde derives:
 
 ```toml
 [dependencies]
-fortress-rollback = "0.14"
+fortress-rollback = "0.15"
 serde = { version = "1", features = ["derive"] }
 ```
 
