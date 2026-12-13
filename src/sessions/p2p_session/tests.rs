@@ -14469,6 +14469,53 @@ fn removal_during_a_half_applied_reactivation_never_splits_the_quorum() {
     }
 }
 
+/// #1022: in a 3-slot roster {H, S, R} where R was dropped and is rejoining,
+/// the coordinator H counts R once it commits, while survivor S keeps the
+/// two-member epoch {H, S} until `JoinCommitted` arrives. A one-survivor
+/// certificate needs no receiver check, so S must not remove H alone while
+/// that reactivation is still in flight on S.
+#[cfg(feature = "hot-join")]
+#[test]
+fn two_member_view_does_not_remove_alone_while_a_rejoin_is_in_flight() {
+    let mut survivor = n_player_majority_session(PlayerHandle::new(1), 3);
+    survivor
+        .coordinated_drop
+        .certified_dropped
+        .insert(PlayerHandle::new(2));
+    survivor.hot_join.pending_reactivation = Some(PendingReactivation {
+        handle: PlayerHandle::new(2),
+        frame: Frame::new(12),
+        coordinator_addr: majority_session_addr(0),
+        joiner_addr: majority_session_addr(2),
+        pre_freeze_status: ConnectionStatus {
+            disconnected: true,
+            last_frame: Frame::new(10),
+            epoch: 0,
+        },
+        pre_freeze_input: Some(0),
+        reopened: true,
+        backfill_refused: false,
+    });
+    assert_eq!(
+        survivor.coordinated_drop_participants(&[DropTarget {
+            handle: 0,
+            generation: 0,
+        }]),
+        vec![1],
+        "the survivor's view is the two-member epoch"
+    );
+
+    let _ = survivor.begin_coordinated_drop(PlayerHandle::new(0));
+
+    assert!(
+        !survivor
+            .coordinated_drop
+            .committed
+            .contains_key(&PlayerHandle::new(0)),
+        "a one-survivor certificate must wait for the in-flight rejoin"
+    );
+}
+
 #[test]
 fn deterministic_coordinator_never_adopts_fallback() {
     let mut session = five_player_majority_session(PlayerHandle::new(0));
