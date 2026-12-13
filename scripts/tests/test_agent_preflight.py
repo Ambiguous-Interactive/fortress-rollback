@@ -63,8 +63,6 @@ CHECK_TRIGGER_CASES: list[tuple[str, str]] = [
     ("agent-skills-quality", ".agents/skills/dev-pipeline/SKILL.md"),
     ("actionlint", ".github/workflows/ci.yml"),
     ("changelog-unreleased-rule", "CHANGELOG.md"),
-    ("changelog-release-ready", "CHANGELOG.md"),
-    ("changelog-release-ready", "scripts/hooks/check-changelog-release-ready.py"),
     ("wire-golden-immutable", "src/network/wire_golden_v1.rs"),
     ("wire-golden-immutable", "tests/network/wire_golden_legacy_0_9.rs"),
     ("wire-golden-immutable", "src/serialization_golden_bincode_2_0_1.rs"),
@@ -800,7 +798,12 @@ def test_plan_checks_selects_tla_tools_digest_only_for_pin_surfaces() -> None:
 def test_plan_checks_run_all_forces_all_checks() -> None:
     run_all_ids = _ids(plan_checks(set(), run_all=True))
     trigger_files = {changed_file for _, changed_file in CHECK_TRIGGER_CASES}
-    matrix_ids = _ids(plan_checks(trigger_files))
+    matrix_ids = [
+        check_id
+        for check_id in _ids(plan_checks(trigger_files))
+        if check_id not in agent_preflight.SELECTION_ONLY_CHECKS
+    ]
+    assert not set(run_all_ids) & agent_preflight.SELECTION_ONLY_CHECKS
 
     missing_from_run_all = sorted(set(matrix_ids) - set(run_all_ids))
     extra_in_run_all = sorted(set(run_all_ids) - set(matrix_ids))
@@ -854,11 +857,66 @@ def test_plan_checks_runs_changelog_release_ready_budget_when_changelog_changed(
         "scripts/hooks/check-changelog-release-ready.py",
     ]
     assert budget.fix_command is None
-    assert set(agent_preflight.CHECK_INPUT_PREFIXES["changelog-release-ready"]) >= {
+    assert set(agent_preflight.CHECK_INPUT_PREFIXES["changelog-release-ready"]) == {
         "CHANGELOG.md",
         "Cargo.toml",
         "scripts/hooks/check-changelog-release-ready.py",
+        "scripts/release/release_policy.py",
     }
+
+
+@pytest.mark.parametrize(
+    "surface",
+    [
+        "CHANGELOG.md",
+        "Cargo.toml",
+        "scripts/hooks/check-changelog-release-ready.py",
+        "scripts/release/release_policy.py",
+    ],
+)
+def test_changelog_release_ready_budget_is_planned_for_its_inputs(surface: str) -> None:
+    # Kept out of CHECK_TRIGGER_CASES like tla-tools-digest: it is
+    # deliberately not a run_all check.
+    assert "changelog-release-ready" in _ids(plan_checks({surface})), surface
+
+
+def test_changelog_release_ready_budget_is_not_planned_by_run_all_alone() -> None:
+    # Right after a release [Unreleased] is empty and the budget fails; an
+    # unrelated `--all` handoff must not go red on it.
+    assert "changelog-release-ready" not in _ids(
+        plan_checks({"docs/index.md"}, run_all=True)
+    )
+    assert "changelog-release-ready" in _ids(
+        plan_checks({"CHANGELOG.md"}, run_all=True)
+    )
+
+
+def test_changelog_release_ready_budget_is_skipped_on_release_branches() -> None:
+    # CI skips the step for release/v* heads, whose [Unreleased] is emptied
+    # by prepare_release.
+    checks = _ids(plan_checks({"CHANGELOG.md"}, release_branch=True))
+    assert "changelog-release-ready" not in checks
+    assert "changelog-unreleased-rule" in checks
+
+
+def test_on_release_branch_reads_the_head_branch(tmp_path: Path) -> None:
+    git = ["git", "-C", str(tmp_path)]
+    identity = [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+    ]
+    subprocess.run(["git", "init", "-q", "-b", "release/v1.2.3", str(tmp_path)], check=True)
+    subprocess.run(
+        [*git, *identity, "commit", "-q", "--allow-empty", "--no-verify", "-m", "x"],
+        check=True,
+    )
+    assert agent_preflight.on_release_branch(tmp_path)
+    subprocess.run([*git, "checkout", "-q", "-b", "feature"], check=True)
+    assert not agent_preflight.on_release_branch(tmp_path)
 
 
 def test_changelog_release_ready_budget_rejects_an_over_long_entry(tmp_path: Path) -> None:
