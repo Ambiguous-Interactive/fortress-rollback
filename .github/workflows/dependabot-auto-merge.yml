@@ -80,6 +80,9 @@ jobs:
         with:
           app-id: ${{ steps.app-credentials.outputs.app_id }}
           private-key: ${{ steps.app-credentials.outputs.private_key }}
+          # Explicit, though an empty owner/repositories already scopes the
+          # token to this repository.
+          repositories: ${{ github.event.repository.name }}
           permission-contents: write
           permission-pull-requests: write
 

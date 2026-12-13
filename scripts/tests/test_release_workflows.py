@@ -1112,6 +1112,8 @@ def test_weekly_conductor_enqueues_the_release_pr_with_the_release_app() -> None
         "permission-contents": "write",
         "permission-pull-requests": "write",
     }
+    assert token["with"]["repositories"] == "${{ github.event.repository.name }}"
+    assert "owner" not in token["with"]
     env = merge["env"]
     assert env["ENQUEUE_GH_TOKEN"] == "${{ steps.app-token.outputs.token }}"  # noqa: S105
     assert env["GH_TOKEN"] == "${{ github.token }}"  # noqa: S105

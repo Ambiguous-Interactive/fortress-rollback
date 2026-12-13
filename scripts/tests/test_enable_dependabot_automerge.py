@@ -320,6 +320,8 @@ def test_workflow_enables_auto_merge_with_the_automation_app_token() -> None:
         "permission-contents": "write",
         "permission-pull-requests": "write",
     }
+    assert token["with"]["repositories"] == "${{ github.event.repository.name }}"
+    assert "owner" not in token["with"]
 
     enable_env = enable.get("env") or {}
     assert enable_env["AUTOMERGE_GH_TOKEN"] == "${{ steps.app-token.outputs.token }}"
