@@ -1334,6 +1334,12 @@ impl<T: Config> UdpProtocol<T> {
         Arc::clone(&self.handles)
     }
 
+    /// The player handles this endpoint carries, borrowed, for per-poll walks
+    /// that should not touch the shared count.
+    pub(crate) fn handle_slice(&self) -> &[PlayerHandle] {
+        &self.handles
+    }
+
     /// The connection id this endpoint stamps on outgoing messages. The peer
     /// accepts headers carrying it as its learned `remote_conn_id`, so a direct
     /// socket send can reach the peer even after this endpoint is marked

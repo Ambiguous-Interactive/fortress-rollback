@@ -38905,9 +38905,12 @@ fn relay_topology_reengages_on_an_unsettled_report_or_a_later_prune() {
         "an unsettled disconnect report must re-engage the round"
     );
 
-    // A later prune of a survivor, with no commit yet.
+    // A later prune of a survivor, with no commit yet. The first reset
+    // records which endpoints run, so the later prune is a transition.
     let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
+    assert!(!session.reset_floor_round_on_prune());
     settle_committed_drop_for_tests(&mut session, 1, 5);
+    assert!(session.reset_floor_round_on_prune());
     seed_floor_round_fresh(&mut session);
     assert!(session
         .player_reg
