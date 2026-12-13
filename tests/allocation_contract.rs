@@ -261,9 +261,11 @@ fn hostile_snapshot_decodes_allocate_in_proportion_to_their_bytes() {
     );
 
     // 60 nested `Node`s (120 of the 128 permitted nesting levels), each
-    // declaring 2^32 - 1 elements (a valid length on 32-bit targets too) and
-    // holding only the next level, then the end of the input. Every level's
-    // vector is live when the decode fails.
+    // declaring 2^32 - 1 elements and holding only the next level, then the
+    // end of the input. Every level's vector is live when the decode fails.
+    // The count is a valid length on 32-bit targets too (a 2^40 count was
+    // rejected there before any hint, passing vacuously), though CI runs this
+    // row only on 64-bit hosts.
     let mut nested = Vec::new();
     for _ in 0..60 {
         nested.extend_from_slice(&1_u32.to_le_bytes());

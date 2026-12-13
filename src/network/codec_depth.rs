@@ -1156,8 +1156,9 @@ mod tests {
     }
 
     // #1008: one serde path per nesting level, so each `depth + 1` is pinned on
-    // its own. The chains above cross two paths per level and nest well past
-    // the limit, so one path that stopped counting went unnoticed.
+    // its own. Most chains above cross two paths per level and nest well past
+    // the limit, so one path that stopped counting went unnoticed (`Nest` is
+    // the exception: it already pins the enum path's exact boundary).
     #[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
     #[serde(transparent)]
     struct OptionChain(Option<Box<Self>>);
@@ -1225,8 +1226,9 @@ mod tests {
     #[test]
     fn each_nesting_path_charges_one_level() {
         let limit = 6;
-        // An option, sequence or map chain with `levels` wrappers visits its
-        // innermost container at depth `levels`, so `limit` wrappers pass.
+        // The innermost `None` is not a visit that is charged, so `limit`
+        // option wrappers pass; the innermost empty sequence or map is visited
+        // and charged, so `limit - 1` of those pass.
         assert_depth_boundary(option_chain, limit, limit);
         assert_depth_boundary(seq_chain, limit, limit - 1);
         assert_depth_boundary(map_chain, limit, limit - 1);
