@@ -14399,6 +14399,76 @@ fn fallback_admission_discards_invalid_acting_identity() {
         .expect("the valid fallback identity admits");
 }
 
+/// #1006: during an N-peer reactivation each peer changes its membership
+/// epoch when it applies the step itself: a rejoined slot leaves
+/// `certified_dropped` at the commit (or its receipt), and a build-time
+/// reserved slot loses its reservation at the reopen. A removal begun while
+/// one side has applied the step and the other has not must not form a
+/// certificate on two quorums: the receiver derives a different participant
+/// set, discards the prepare, and does not join the attempt.
+#[cfg(feature = "hot-join")]
+#[test]
+fn removal_during_a_half_applied_reactivation_never_splits_the_quorum() {
+    type Exclude = fn(&mut P2PSession<TestConfig>);
+    let mechanisms: [(&str, Exclude); 2] = [
+        ("rejoin of a dropped slot", |session| {
+            session
+                .coordinated_drop
+                .certified_dropped
+                .insert(PlayerHandle::new(4));
+        }),
+        ("reopen of a reserved slot", |session| {
+            session.hot_join.reserved_slots.insert(PlayerHandle::new(4));
+        }),
+    ];
+    for (mechanism, exclude) in mechanisms {
+        // (proposer has applied the step, receiver has applied it)
+        for (proposer_applied, receiver_applied) in [(true, false), (false, true)] {
+            let mut proposer = n_player_majority_session(PlayerHandle::new(0), 5);
+            let mut receiver = n_player_majority_session(PlayerHandle::new(1), 5);
+            if !proposer_applied {
+                exclude(&mut proposer);
+            }
+            if !receiver_applied {
+                exclude(&mut receiver);
+            }
+            let label = format!(
+                "{mechanism}: proposer applied={proposer_applied}, receiver applied={receiver_applied}"
+            );
+
+            proposer
+                .begin_coordinated_drop(PlayerHandle::new(3))
+                .expect("begin drop");
+            let prepare = {
+                let active = proposer.coordinated_drop.active.as_ref().expect("active");
+                assert!(
+                    active.participants.len() >= 2,
+                    "{label}: a multi-member view"
+                );
+                DropPrepare {
+                    operation: active.operation,
+                    targets: active.targets.clone(),
+                    participants: active.participants.clone(),
+                }
+            };
+            assert_ne!(
+                receiver.coordinated_drop_participants(&prepare.targets),
+                prepare.participants,
+                "{label}: the two views derive different participant sets"
+            );
+
+            receiver
+                .coordinated_drop_accept_prepare(prepare, Some(0))
+                .expect("a mismatched prepare is a peer-scoped artifact");
+            assert!(
+                receiver.coordinated_drop.active.is_none(),
+                "{label}: the receiver must not join an attempt on a different quorum"
+            );
+            assert_eq!(receiver.current_state(), SessionState::Running, "{label}");
+        }
+    }
+}
+
 #[test]
 fn deterministic_coordinator_never_adopts_fallback() {
     let mut session = five_player_majority_session(PlayerHandle::new(0));

@@ -199,11 +199,36 @@ impl<T: Config> P2PSession<T> {
     /// (issue #504). Reachability only decides whether the operation can reach
     /// quorum in time; it never changes the participant set. The certified
     /// exclusion is a shared fact: it travels in the hot-join snapshot and is
-    /// cleared by the lifecycle commit on every peer. The roster and reserved
-    /// flags are part of the agreed configuration on every peer. A reserved
-    /// slot is omitted until the join or reactivation commit activates it;
-    /// local in-flight state is never consulted, so one peer observing a
-    /// serve cannot derive a different quorum from another.
+    /// cleared by the lifecycle commit on every peer. The roster and the
+    /// build-time reserved flags are part of the agreed configuration on every
+    /// peer. A reserved slot is omitted until the join or reactivation commit
+    /// activates it, and serve progress is never consulted, so one peer
+    /// observing a serve cannot derive a different quorum from another.
+    ///
+    /// N-peer reactivation is the exception (#1006): each peer changes its
+    /// epoch when it applies a step itself. The coordinator counts a rejoined
+    /// slot once it commits; a survivor counts it once it receives that commit
+    /// or closes an unheard reopened attempt as committed. A survivor lifts a
+    /// build-time reservation at its own reopen, and an abort re-adds it. Two
+    /// peers can therefore derive different epochs, normally for a few round
+    /// trips. In the ambiguous corner of `close_unheard_reopened_attempt`, a
+    /// survivor that finds no commit evidence keeps the smaller epoch even if
+    /// the coordinator committed.
+    ///
+    /// When both views have at least three members, the window cannot split
+    /// membership. A prepare's participant set must equal the receiver's own
+    /// derivation ([`Self::coordinated_drop_prepare_matches_current_membership`]),
+    /// so a peer on the other side discards it. A certificate also needs a
+    /// strict majority of its pre-removal epoch
+    /// ([`removal_certificate_quorum`]), and strict majorities of two epochs
+    /// that differ by one slot always share a member. A two-member epoch is
+    /// different: its one-survivor certificate is not a majority, so that
+    /// survivor removes the other member alone, with no receiver check, as in
+    /// any two-member epoch. During the window it can remove a peer that the
+    /// other side already counts among three (#1022). The thresholds a prepare does not carry,
+    /// [`Self::coordinated_drop_unseen_commit_corroborated`] and
+    /// [`Self::automatic_drop_survivor_quorum_met`], can differ for the
+    /// window too.
     pub(super) fn coordinated_drop_membership_epoch(&self) -> Vec<u16> {
         // alloc-bound: at most one entry per configured player slot.
         let mut epoch = Vec::new();
@@ -223,10 +248,11 @@ impl<T: Config> P2PSession<T> {
         // review).
         for endpoint in self.player_reg.remotes.values() {
             // A reserved slot is not a voter until the join/reactivation
-            // commit activates it. This is a configuration fact on every peer,
-            // not a local in-flight view: including a slot merely because one
-            // peer already observed a serve would let peers derive different
-            // quorums for the same operation.
+            // commit activates it on this peer. Serve progress is never
+            // consulted: including a slot merely because one peer already
+            // observed a serve would let peers derive different quorums for
+            // the same operation. An N-peer reactivation still changes the
+            // epoch at a different moment on each peer; see the doc above.
             #[cfg(feature = "hot-join")]
             {
                 if self.hot_join.endpoint_is_reserved(endpoint) {

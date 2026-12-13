@@ -748,6 +748,14 @@ impl<T: Config> P2PSession<T> {
     /// dropped it until its own `disconnect_timeout`. Only epoch members other
     /// than this session count as sources, so a reserved joiner or a departed
     /// endpoint is never evidence.
+    ///
+    /// The epoch is this session's own view, and it can differ from a peer's
+    /// while an N-peer reactivation is half-applied (#1006). A target whose
+    /// view still excludes the rejoined slot and has only one other member
+    /// accepts that member's copy alone, as it did a moment earlier. A
+    /// session whose view already counts the slot needs two copies, so it
+    /// does not apply a lone certificate from a survivor still on the
+    /// two-member epoch (see [`Self::coordinated_drop_membership_epoch`]).
     pub(super) fn coordinated_drop_unseen_commit_corroborated(
         &mut self,
         commit: DropCommit,
