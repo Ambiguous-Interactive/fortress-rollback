@@ -234,6 +234,17 @@ enum HostileNest {
     Node(Vec<Self>),
 }
 
+/// A recursive state type whose sequences hold 32 KiB elements: one granted
+/// element of size hint already reserves 32 KiB, so an element-count budget
+/// does not bound the bytes reserved (#1002).
+#[cfg(feature = "hot-join")]
+#[derive(serde::Deserialize)]
+#[allow(dead_code)]
+enum HostileWideNest {
+    Leaf([[[u64; 32]; 32]; 4]),
+    Node(Vec<Self>),
+}
+
 /// #983: a hot-join snapshot decodes through the bounded state decode, which
 /// must allocate in proportion to the bytes it was given, not to the lengths
 /// those bytes declare.
@@ -285,6 +296,24 @@ fn hostile_snapshot_decodes_allocate_in_proportion_to_their_bytes() {
         nested_stats,
         6,
         nested.len() * std::mem::size_of::<HostileNest>() + 512,
+    );
+    // #1002: four `Node`s of 32 KiB elements, each declaring 32 elements and
+    // holding only the next level, then the end of the input. No element is
+    // ever present, so nothing beyond the error message should be reserved.
+    let mut wide = Vec::new();
+    for _ in 0..4 {
+        wide.extend_from_slice(&1_u32.to_le_bytes());
+        wide.extend_from_slice(&32_u64.to_le_bytes());
+    }
+    let (decoded, wide_stats) =
+        measure(|| decode_bounded_state::<HostileWideNest>(black_box(&wide)));
+    assert!(decoded.is_err(), "a truncated wide nest must not decode");
+    drop(decoded);
+    assert_allocation_ceiling(
+        "hot_join_snapshot_wide_element_allocation_ceiling",
+        wide_stats,
+        6,
+        4096,
     );
 }
 
