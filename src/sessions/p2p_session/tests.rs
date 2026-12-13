@@ -39099,3 +39099,41 @@ fn npeer_serve_capture_fold_keeps_the_relay_gate_engaged() {
     );
     assert!(!session.hot_join.serve_polling);
 }
+
+/// #986: once every drop is settled, the disconnect fold has nothing left to
+/// fold but the committed cuts, so a survivor must not walk every slot and
+/// relay on each advance. An unsettled report brings the full fold back.
+#[test]
+fn disconnect_fold_skips_the_slot_walk_once_every_drop_is_settled() {
+    let full_folds = |session: &P2PSession<TestConfig>| {
+        session
+            .disconnect_fold_runs
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
+    settle_committed_drop_for_tests(&mut session, 1, 5);
+    let cut = session.coordinated_drop.committed[&PlayerHandle::new(1)].cut;
+    // A local status that has not reached the committed cut yet: the fold
+    // must still apply it.
+    session.local_connect_status[1].last_frame = Frame::new(cut.as_i32() + 3);
+
+    assert!(
+        session.update_player_disconnects(),
+        "the committed cut is applied"
+    );
+    assert_eq!(session.local_connect_status[1].last_frame, cut);
+    assert!(!session.update_player_disconnects(), "nothing left to fold");
+    assert_eq!(
+        full_folds(&session),
+        0,
+        "a settled mesh must not run the slot walk"
+    );
+
+    report_disconnected_for_tests(&mut session, 2, 3, 7);
+    let _ = session.update_player_disconnects();
+    assert_eq!(
+        full_folds(&session),
+        1,
+        "an unsettled report needs the full fold"
+    );
+}
