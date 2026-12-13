@@ -1473,11 +1473,16 @@ impl<T: Config> P2PSession<T> {
         survivors.saturating_mul(2) > epoch.len()
     }
 
-    /// Strict-majority threshold over the shared participant set. At least one
-    /// participant, and strictly more than half, so two disjoint certificates
-    /// for the same operation can never both complete.
+    /// Witness threshold for a removal certificate: a strict majority of the
+    /// PRE-removal epoch, the removed voter included
+    /// ([`removal_certificate_quorum`], #980). A majority of only the survivor
+    /// participants let both halves of an even split certify the other half
+    /// dropped (2 of 3 survivors is 2 of 4 voters), because the fallback and
+    /// unresponsive-participant excuses then waived the missing third.
+    /// Counting the target keeps every pair of certificates over one epoch
+    /// intersecting, so at most one side of any split can remove the other.
     pub(super) fn coordinated_drop_quorum(participants_len: usize) -> usize {
-        participants_len / 2 + 1
+        removal_certificate_quorum(participants_len)
     }
 
     /// The deterministic cut authority: the lowest participant handle. The
@@ -3593,7 +3598,16 @@ impl<T: Config> P2PSession<T> {
             .iter()
             .copied()
             .filter(|participant| {
+                // A participant whose report or Ready for this attempt reached
+                // us, directly or through the journal relay, is still taking
+                // part even if our own link to it has timed out. At four
+                // players the quorum is every participant (#980), so a single
+                // direct-link timeout must not fail a removal the relay can
+                // still complete. This only delays the early abort; the
+                // certificate still needs `quorum` Ready transcripts.
                 *participant == active.local_participant
+                    || active.reports.contains_key(participant)
+                    || active.ready.is_counted(*participant)
                     || match self
                         .player_reg
                         .handles

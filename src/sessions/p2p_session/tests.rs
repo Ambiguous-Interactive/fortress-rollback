@@ -7452,7 +7452,9 @@ fn full_journal_at_the_relay_budget_keeps_canonical_order() {
 
 #[test]
 fn coordinated_drop_quorum_is_strict_majority() {
-    for (participants, expected) in [(1, 1), (2, 2), (3, 2), (4, 3), (5, 3), (6, 4)] {
+    // A strict majority of the pre-removal epoch (participants + the removed
+    // voter), with the two-member one-survivor exception (#980).
+    for (participants, expected) in [(1, 1), (2, 2), (3, 3), (4, 3), (5, 4), (6, 4)] {
         assert_eq!(
             P2PSession::<TestConfig>::coordinated_drop_quorum(participants),
             expected,
@@ -9445,7 +9447,7 @@ fn announced_donor_must_cover_the_required_start() {
         target_addr: test_addr(9501),
         targets: targets.clone(),
         participants: vec![0, 1, 2],
-        quorum: 2,
+        quorum: P2PSession::<TestConfig>::coordinated_drop_quorum(3),
         local_participant: 0,
         held_at: Frame::new(127),
         phase: CoordinatedDropPhase::Backfill,
@@ -9627,7 +9629,7 @@ fn announced_donor_grid_resets_when_the_selected_donor_changes() {
         target_addr: test_addr(9501),
         targets: targets.clone(),
         participants: vec![0, 1, 2],
-        quorum: 2,
+        quorum: P2PSession::<TestConfig>::coordinated_drop_quorum(3),
         local_participant: 0,
         held_at: Frame::new(127),
         phase: CoordinatedDropPhase::Backfill,
@@ -12820,32 +12822,18 @@ fn drive_floor_round_drops_the_cached_fold_on_every_prune() {
     );
 }
 
-#[test]
-fn drive_coordinated_drop_fails_closed_when_only_unresponsive_reports_are_missing() {
-    let observer = Arc::new(crate::telemetry::CollectingObserver::new());
-    let _scope = crate::telemetry::push_violation_observer(
-        Arc::clone(&observer) as Arc<dyn ViolationObserver>
-    );
-    let (mut session, _addr_b, _addr_c, addr_d) = build_abcd_live_session();
-    session
-        .begin_coordinated_drop(PlayerHandle::new(1))
-        .expect("begin a coordinated drop");
-    let active = session
-        .coordinated_drop
-        .active
-        .as_mut()
-        .expect("attempt opened");
+/// Writes a report from `participant` that covers nothing near the cut.
+fn insert_report_without_donor_coverage(
+    active: &mut CoordinatedDropAttempt<SocketAddr>,
+    participant: u16,
+) {
     let operation = active.operation;
     let target = *active.targets.first().expect("one target");
-    active.cut = Some(Frame::new(10));
-    // Participant 2's report is present but covers nothing near the cut;
-    // participant 3's endpoint is down, so its missing report is
-    // unresponsive rather than merely in flight.
     active.reports.insert(
-        2,
+        participant,
         DropReport {
             operation,
-            participant: 2,
+            participant,
             stage: DropReportStage::Inventory,
             exposed_confirmed: Frame::new(0),
             cut: Frame::NULL,
@@ -12857,6 +12845,34 @@ fn drive_coordinated_drop_fails_closed_when_only_unresponsive_reports_are_missin
             }],
         },
     );
+}
+
+#[test]
+fn drive_coordinated_drop_fails_closed_when_only_unresponsive_reports_are_missing() {
+    let observer = Arc::new(crate::telemetry::CollectingObserver::new());
+    let _scope = crate::telemetry::push_violation_observer(
+        Arc::clone(&observer) as Arc<dyn ViolationObserver>
+    );
+    // Five players: removing B leaves participants {A, C, D, E} and a quorum
+    // of three (a majority of the five-member pre-removal epoch), so excusing
+    // an unresponsive D still leaves a live quorum (#980).
+    let mut session = five_player_majority_session(PlayerHandle::new(0));
+    let addr_d = test_addr(9403);
+    session
+        .begin_coordinated_drop(PlayerHandle::new(1))
+        .expect("begin a coordinated drop");
+    let active = session
+        .coordinated_drop
+        .active
+        .as_mut()
+        .expect("attempt opened");
+    assert_eq!(active.quorum, 3);
+    active.cut = Some(Frame::new(10));
+    // C's and E's reports are present but cover nothing near the cut; D's
+    // endpoint is down, so its missing report is unresponsive rather than
+    // merely in flight.
+    insert_report_without_donor_coverage(active, 2);
+    insert_report_without_donor_coverage(active, 4);
     session
         .player_reg
         .remotes
@@ -12892,6 +12908,86 @@ fn drive_coordinated_drop_fails_closed_when_only_unresponsive_reports_are_missin
             .iter()
             .any(|violation| violation.message.contains("failed closed: Timeout")),
         "the missing-donor timeout diagnosis must be reported"
+    );
+}
+
+/// #980: at four players a removal needs three witnesses, a majority of the
+/// four-member pre-removal epoch. The target cannot witness, so with a second
+/// participant down and nothing heard from it, the two remaining survivors
+/// hold only half of the epoch and the operation fails closed at once instead
+/// of certifying with 2 of 4.
+#[test]
+fn four_player_removal_fails_closed_when_a_second_participant_is_down() {
+    let observer = Arc::new(crate::telemetry::CollectingObserver::new());
+    let _scope = crate::telemetry::push_violation_observer(
+        Arc::clone(&observer) as Arc<dyn ViolationObserver>
+    );
+    let (mut session, _addr_b, _addr_c, addr_d) = build_abcd_live_session();
+    session
+        .begin_coordinated_drop(PlayerHandle::new(1))
+        .expect("begin a coordinated drop");
+    let active = session
+        .coordinated_drop
+        .active
+        .as_mut()
+        .expect("attempt opened");
+    assert_eq!(active.participants, vec![0, 2, 3]);
+    assert_eq!(active.quorum, 3, "3 of the 4-member pre-removal epoch");
+    session
+        .player_reg
+        .remotes
+        .get_mut(&addr_d)
+        .expect("D endpoint")
+        .disconnect_remote();
+
+    session.drive_coordinated_drop();
+
+    assert_eq!(session.current_state(), SessionState::Synchronizing);
+    assert!(session.coordinated_drop.active.is_none());
+    assert!(
+        observer
+            .violations()
+            .iter()
+            .any(|violation| violation.message.contains("ParticipantLost")),
+        "the lost-quorum diagnosis must be reported: {:?}",
+        observer
+            .violations()
+            .iter()
+            .map(|violation| violation.message.clone())
+            .collect::<Vec<_>>()
+    );
+}
+
+/// #980 review: at four players the quorum is every participant, so a
+/// participant whose direct link to us timed out but whose report for this
+/// attempt reached us (directly or by relay) still counts as taking part. One
+/// direct-link timeout must not fail closed a removal the relay can finish.
+#[test]
+fn four_player_removal_keeps_a_participant_whose_report_arrived_by_relay() {
+    let (mut session, _addr_b, _addr_c, addr_d) = build_abcd_live_session();
+    session
+        .begin_coordinated_drop(PlayerHandle::new(1))
+        .expect("begin a coordinated drop");
+    let active = session
+        .coordinated_drop
+        .active
+        .as_mut()
+        .expect("attempt opened");
+    assert_eq!(active.quorum, 3);
+    insert_report_without_donor_coverage(active, 3);
+    session
+        .player_reg
+        .remotes
+        .get_mut(&addr_d)
+        .expect("D endpoint")
+        .disconnect_remote();
+
+    session.drive_coordinated_drop();
+
+    assert_eq!(session.current_state(), SessionState::Running);
+    assert!(
+        session.coordinated_drop.active.is_some(),
+        "D's relayed report keeps the attempt open"
     );
 }
 

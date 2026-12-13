@@ -2,8 +2,9 @@
 //!
 //! A coordinated graceful drop is a barrier: one authority selects a cut,
 //! survivors agree on the digest of the dropped slots' confirmed history at
-//! that cut, a donor backfills any survivor that fell behind, and a strict
-//! majority of the agreed participants commits the removal. `p2p_session`
+//! that cut, a donor backfills any survivor that fell behind, and Ready
+//! witnesses from a strict majority of the pre-removal epoch (target
+//! included, #980) commit the removal. `p2p_session`
 //! owns the message handling and the decision engine; this module owns the
 //! state the decisions operate on and the pure transitions that do not need a
 //! session.
@@ -57,8 +58,10 @@ pub(crate) struct CoordinatedDropAttempt<A> {
     pub(crate) target_addr: A,
     pub(crate) targets: Vec<DropTarget>,
     pub(crate) participants: Vec<u16>,
-    /// Strict majority of `participants` required for the coordinator to pick a
-    /// cut and for any node to adopt a commit. Fixed at operation start.
+    /// Witnesses required for the coordinator to pick a cut and for any node
+    /// to adopt a commit: a strict majority of the pre-removal epoch
+    /// (`participants` plus the target), see [`removal_certificate_quorum`].
+    /// Fixed at operation start.
     pub(crate) quorum: usize,
     pub(crate) local_participant: u16,
     pub(crate) held_at: Frame,
@@ -375,6 +378,29 @@ impl<A> CoordinatedDropAttempt<A> {
     }
 }
 
+/// Witnesses a removal certificate needs (#980): a strict majority of the
+/// PRE-removal membership epoch, the removed voter included.
+///
+/// An operation removes exactly one voter endpoint (the target set is every
+/// handle of one remote endpoint, and the epoch holds one voter per endpoint),
+/// so the pre-removal epoch has `participants + 1` voters. Counting the target
+/// keeps any two certificates minted from the same epoch intersecting: two
+/// disjoint halves of an even split can each hold a majority of the
+/// *survivors* (2 of 3 at four players) but never of the epoch (2 of 4), so at
+/// most one half can remove the other. A two-member epoch (`participants ==
+/// 1`) keeps the documented one-survivor certificate: a strict majority of two
+/// would need the departing peer itself.
+///
+/// The result never exceeds `participants`, so a removal with every survivor
+/// reachable can always complete.
+pub(crate) const fn removal_certificate_quorum(participants: usize) -> usize {
+    if participants <= 1 {
+        1
+    } else {
+        participants.saturating_add(1) / 2 + 1
+    }
+}
+
 /// The deterministic acting coordinator after the coordinator's failover
 /// grace: the lowest remaining participant.
 ///
@@ -468,6 +494,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn removal_certificate_quorum_is_a_majority_of_the_pre_removal_epoch() {
+        // (participants, pre-removal epoch, witnesses needed)
+        for (participants, quorum) in [
+            (0, 1),
+            (1, 1),  // N=2 one-survivor exception
+            (2, 2),  // 2 of 3
+            (3, 3),  // 3 of 4 (was 2: an even split certified both halves)
+            (4, 3),  // 3 of 5
+            (5, 4),  // 4 of 6
+            (6, 4),  // 4 of 7
+            (7, 5),  // 5 of 8
+            (15, 9), // 9 of 16
+        ] {
+            assert_eq!(
+                removal_certificate_quorum(participants),
+                quorum,
+                "participants {participants}"
+            );
+            if participants >= 2 {
+                let epoch = participants + 1;
+                assert!(quorum * 2 > epoch, "strict majority of epoch {epoch}");
+                assert!(quorum <= participants, "reachable without the target");
+            }
+        }
+        assert_eq!(removal_certificate_quorum(usize::MAX), usize::MAX / 2 + 1);
+    }
+
+    #[test]
     fn fallback_coordinator_is_the_first_survivor_after_the_coordinator() {
         assert_eq!(fallback_coordinator(&[0, 1, 2]), Some(1));
         assert_eq!(fallback_coordinator(&[3, 7]), Some(7));
@@ -551,7 +605,7 @@ mod tests {
             target_addr: (),
             targets: Vec::new(),
             participants: vec![0, 1, 2],
-            quorum: 2,
+            quorum: removal_certificate_quorum(3),
             local_participant: 0,
             held_at: Frame::new(127),
             phase: CoordinatedDropPhase::Backfill,
@@ -628,6 +682,25 @@ mod kani_proofs {
             Some(coordinator)
         );
         assert_eq!(fallback_coordinator(&[coordinator]), None);
+    }
+
+    /// The removal quorum is a strict majority of the pre-removal epoch
+    /// (`participants + 1` voters), so two witness sets of that size over one
+    /// epoch must overlap (#980), and it never needs the removed voter. A lone
+    /// survivor keeps the documented one-witness certificate.
+    #[kani::proof]
+    fn proof_removal_certificate_quorum_is_pre_removal_epoch_majority() {
+        let participants: usize = kani::any();
+        kani::assume(participants <= 4096);
+        let quorum = removal_certificate_quorum(participants);
+        if participants <= 1 {
+            assert_eq!(quorum, 1);
+        } else {
+            let epoch = participants + 1;
+            assert!(quorum * 2 > epoch);
+            assert!(quorum <= participants);
+            assert!(quorum > participants / 2);
+        }
     }
 
     /// An adopted acting coordinator always wins over the deterministic one;

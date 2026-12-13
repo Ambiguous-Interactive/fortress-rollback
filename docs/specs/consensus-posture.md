@@ -28,12 +28,16 @@ TLA+ models under `specs/tla/`.
 The removal path solves a **single-decree** problem:
 
 - The value is one certificate: `(operation, cut, participant set, target generation)`.
-- Removals and reactivations are rare, operator- or timeout-driven, and serialized.
+- Removals and reactivations are rare and operator- or timeout-driven. Each peer runs one
+  operation at a time, but different coordinators can run removals over one epoch
+  concurrently, so the certificate quorum, not serialization, keeps them from both
+  completing.
 - The participant set is derived from the agreed membership epoch, never from local
   reachability.
-- A commit requires a strict majority of the survivor participant set (the agreed epoch
-  minus the target handles), and a target is frozen at the certified cut before the
-  certificate is applied.
+- A commit requires Ready witnesses from a strict majority of the pre-removal epoch (the
+  agreed epoch, target included; #980), and a target is frozen at the certified cut
+  before the certificate is applied. A two-member epoch is the one exception: its lone
+  survivor certifies, because a majority of two would need the departing peer.
 - The protocol must be deterministic and replayable: the same bytes and schedule must
   produce the same trace on native, ARM, 32-bit, and WASM targets.
 - There is no replicated log, no throughput target, no disk, and no trusted clock.
@@ -85,12 +89,12 @@ covered the first six sources; the remaining sources were checked for a specific
 | Deterministic coordinator and deterministic fallback | **Keep** | Reproducible traces, no election RNG, no reachability-dependent leader. |
 | Monotone terminal epoch (ballot-like fence) | **Keep** | Closes the bounded-history replay hole from #516 after exact history is evicted. It is already modeled as an admission guard. |
 | Sequence + target/participant digests + coordinator generation | **Keep** | Binds an operation to one target set and one agreed era; survives hot-join reactivation. |
-| Serialized membership changes | **Keep** | This is the project's substitute for joint consensus: one change at a time keeps each certificate's survivor quorum (targets excluded) intersecting the next era's quorum without a second configuration phase. |
+| Serialized membership changes | **Keep** | This is the project's substitute for joint consensus. Each peer applies one change at a time, and each certificate's quorum is a strict majority of the pre-removal epoch, so it intersects every other certificate over that epoch and the next era's quorum without a second configuration phase (#980). |
 | Bounded coordinator-silence grace | **Keep** | A deterministic, replayable CheckQuorum/Pre-Vote analogue. It releases a silent coordinator only after a full window and never bypasses quorum. |
 | Randomized election timeouts | **Reject** | Randomization improves liveness under dueling leaders, but this protocol has no elections and no throughput pressure; it would make seeded traces less reproducible. |
 | Leaderless or pipelined consensus (QuePaxa, EPaxos, Multi-Paxos) | **Reject** | Removals are rare; the extra machinery would enlarge the review and test surface for no measured removal-latency gain. |
 | Flexible Paxos phase separation | **Reject** | There is no separate leader-election phase to make smaller; relaxing the single-phase quorum would weaken the split-view safety argument. |
-| Joint consensus for concurrent changes | **Reject for now** | Serialization already gives the required overlap. Joint consensus is the fallback if concurrent removals ever become a measured requirement. |
+| Joint consensus for concurrent changes | **Reject for now** | The pre-removal-epoch quorum already gives the required overlap. Joint consensus is the fallback if concurrent removals ever become a measured requirement. |
 | Time-based leases (Spanner-style) | **Reject** | Requires bounded clock uncertainty that P2P peers cannot provide; `Instant` is only a local liveness timer, never a safety assumption. |
 | Witness or learner role | **Defer** | A non-voting witness could improve availability in a 3-player removal, but it adds a new trust/membership role and is not needed by the current failure envelope. |
 
@@ -104,9 +108,13 @@ covered the first six sources; the remaining sources were checked for a specific
   coordinator generation is the term-like era. A rejoin starts a fresh era, so a stale
   prepare cannot reopen an old operation.
 - **Raft membership-change safety**: one change at a time and a strict majority of the
-  agreed set. The certificate quorum is a strict majority of the survivors (targets
-  excluded), so the next era's quorum intersects it; the project additionally binds the
-  participant-set digest into the operation so a split view cannot derive two different
+  agreed set. Raft's single-server-change overlap suffices because one elected leader
+  serializes every change. Here each operation has its own deterministic coordinator, so
+  two removals over one epoch can race. The certificate quorum is therefore a strict majority of the pre-removal
+  epoch, target included: any two certificates over one epoch share a witness, and a
+  witness's Ready is durable. A survivor-only majority let the two halves of a 2|2 split
+  each certify the other dropped (#980; `MembershipEpochChain.tla`). The participant-set
+  digest is also bound into the operation, so a split view cannot derive two different
   denominators.
 - **VR view change**: a fallback must collect quorum evidence before it chooses, and a
   conflicting cut cannot be applied. The fallback is a bounded, deterministic view
@@ -122,12 +130,16 @@ covered the first six sources; the remaining sources were checked for a specific
 
 Membership is **CP** by design:
 
-- **Consistency**: a certificate requires a strict majority of the survivor participant
-  set (the agreed epoch minus the target handles), so a minority cannot fork the
-  confirmed history. A split-view heal that finds two incompatible cuts fails closed.
+- **Consistency**: a certificate requires a strict majority of the pre-removal epoch,
+  target included, so from three players up neither half of an even split can certify
+  (#980) and a minority cannot fork the confirmed history. A two-player session is the
+  documented exception: its lone survivor certifies, so each side of a two-player
+  partition continues alone. A split-view heal that finds two incompatible cuts fails closed.
 - **Availability**: a reachable strict majority can certify a removal only when a
   permitted authority is also reachable: the deterministic coordinator, or the
-  second-lowest fallback after the bounded coordinator grace. A minority, a majority
+  second-lowest fallback after the bounded coordinator grace. At four players the
+  quorum is every survivor, so a fallback takeover can complete only from five players
+  up. A minority, a majority
   without a reachable authority, or a majority that cannot assemble the required
   reports and backfill does not certify. The grace never authorizes any other
   participant.
@@ -157,7 +169,10 @@ and then time out; that residual case is documented and remains fail-closed.
 
 - The models remain authoritative for the cut/quorum argument:
   `specs/tla/CoordinatorFailover.tla`, `CoordinatorFailoverCompeting.tla`,
-  `CoordinatorSplitView.tla`, and `CoordinatedPeerDrop.tla`.
+  `CoordinatorSplitView.tla`, `CoordinatedPeerDrop.tla`, and
+  `MembershipEpochChain.tla` (pre-removal-epoch quorum and the epoch chain, #980;
+  the arithmetic is Kani-proved by
+  `proof_removal_certificate_quorum_is_pre_removal_epoch_majority`).
 - Runtime evidence for the epoch guard lives in the focused session tests
   (`evicted_terminal_prepare_is_rejected_by_the_terminal_epoch`,
   `stale_terminal_epoch_prepare_is_rejected_at_a_participant`,

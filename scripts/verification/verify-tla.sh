@@ -88,6 +88,7 @@ SPECS=(
     "FreezeConvergence"
     "FrameAdvantageAggregation"
     "DoubleFailureRelay"
+    "MembershipEpochChain"
 )
 
 # Mutation checks intentionally expect a specific TLC property counterexample.
@@ -98,6 +99,8 @@ EXPECTED_FAILURE_CHECKS=(
     "CoordinatedPeerDropImmediateMin"
     "CoordinatedReadyDigestProvisionalCounts"
     "ChecksumBasisBlind"
+    "MembershipEpochChainParticipantQuorum"
+    "MembershipEpochChainWitness"
 )
 
 # Positive companion configurations that share a base module but carry
@@ -588,6 +591,61 @@ verify_checksum_basis_blind() {
     return 1
 }
 
+verify_membership_epoch_chain_expected_violation() {
+    local label="$1"
+    local cfg_file="$2"
+    local expected_invariant="$3"
+    local verbose="${4:-false}"
+    local output_file
+    output_file=$(mktemp)
+
+    local -a tlc_cmd=(
+        java
+        "-Xmx$TLA_MEMORY"
+        -XX:+UseParallelGC
+        -jar "$TLA_TOOLS_JAR"
+        -deadlock
+        -workers "$TLA_WORKERS"
+        -config "$TLA_DIR/$cfg_file"
+        "$TLA_DIR/MembershipEpochChain.tla"
+    )
+    local -a run_cmd
+    if [[ -n "$TLA_SPEC_TIMEOUT" ]] && command -v timeout &> /dev/null; then
+        run_cmd=(timeout "$TLA_SPEC_TIMEOUT" "${tlc_cmd[@]}")
+    else
+        run_cmd=("${tlc_cmd[@]}")
+    fi
+
+    echo -e "${BLUE}Verifying $label expected counterexample...${NC}"
+    local exit_code=0
+    if [[ "$verbose" == "true" ]]; then
+        (cd "$TLA_DIR" && "${run_cmd[@]}") 2>&1 | tee "$output_file" || exit_code=$?
+    else
+        (cd "$TLA_DIR" && "${run_cmd[@]}") > "$output_file" 2>&1 || exit_code=$?
+    fi
+
+    local expected_property="Error: Invariant $expected_invariant is violated."
+    if [[ $exit_code -eq 12 ]] \
+        && grep -Fq "$expected_property" "$output_file" \
+        && grep -Fq 'Error: The behavior up to this point is:' "$output_file" \
+        && grep -qE '^[1-9][0-9,]* states generated,.* distinct states found' "$output_file" \
+        && ! grep -Eq 'Parsing or semantic analysis failed|Unable to access jarfile|Exception in thread|TLC threw' "$output_file"; then
+        echo -e "${GREEN}✓ $label produced the expected $expected_invariant counterexample${NC}"
+        RESULTS[$label]="PASS"
+        ((PASSED++))
+        rm -f "$output_file"
+        return 0
+    fi
+
+    echo -e "${RED}✗ $label did not produce the required $expected_invariant counterexample${NC}"
+    echo "TLC output (last 20 lines):"
+    tail -20 "$output_file"
+    RESULTS[$label]="FAIL"
+    ((FAILED++))
+    rm -f "$output_file"
+    return 1
+}
+
 verify_coordinated_peer_drop_companion() {
     local label="$1"
     local cfg_file="$2"
@@ -839,6 +897,28 @@ main() {
         :
     elif [[ -z "$target_spec" || "$target_spec" == "ChecksumBasis" ]]; then
         if ! verify_checksum_basis_blind "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+    fi
+
+    # The membership-chain gate: the pre-#980 survivor-only quorum must fork
+    # a four-member epoch, and the shipped rule must still shrink the chain to
+    # its bound (non-vacuity), so a guard that stops chained removals early
+    # cannot pass both checks.
+    if [[ "$any_failed" == "true" && "$fail_fast" == "true" ]]; then
+        :
+    elif [[ -z "$target_spec" || "$target_spec" == "MembershipEpochChain" ]]; then
+        if ! verify_membership_epoch_chain_expected_violation \
+            "MembershipEpochChainParticipantQuorum" \
+            "MembershipEpochChain_ParticipantQuorum.cfg" "NoForkedEpoch" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_membership_epoch_chain_expected_violation \
+            "MembershipEpochChainWitness" \
+            "MembershipEpochChain_Witness.cfg" "NeverReachesMinEpoch" "$verbose"; then
             any_failed=true
         fi
         echo ""

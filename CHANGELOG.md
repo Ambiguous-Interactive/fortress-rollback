@@ -29,11 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pre-existing:** removing a peer needs Ready witnesses from a strict majority of the membership before the drop, target included. A 2|2 split no longer lets both halves remove the other and run on; at four players, two peers lost at once now halt the other two (#980).
 - **Pre-existing:** after a peer drops from a session of four or more, survivors no longer slow down: floor rounds go out every frame instead of every keepalive interval. Survivors had run at about 62% speed on LAN and 49% at 70 ms RTT (#979).
 - **Pre-existing:** 2-peer hot-join: a join whose snapshot acks are lost now commits on the joiner's input instead of timing out after the joiner runs. A joiner that applied an aborted serve is disconnected, not left live while the host keeps its slot frozen (#953).
 - **Pre-existing:** a `ContinueWithout` drop no longer splits survivors' histories when one survivor received none of the dropped peer's inputs. That survivor reports an empty receipt and installs the peer's real frame 0 from another survivor, not a default (#945, #947).
-- **Pre-existing:** a `SyncTestSession` rollback whose re-simulation fails now leaves the session at its starting frame, as P2P sessions do (#900). Before, it was left partly rewound, out of step with the application (#918).
-- **Pre-existing:** a P2P rollback whose re-simulation fails now leaves the session at its starting frame with the misprediction still flagged, so each advance retries it. Before, the session was left partly rewound, out of step with the application (#900).
+- **Pre-existing:** a P2P or `SyncTestSession` rollback whose re-simulation fails now leaves the session at its starting frame (P2P keeps the misprediction flagged, so each advance retries it). Before, it was left partly rewound, out of step with the application (#900, #918).
 - **Pre-existing:** once a P2P session has sent a peer input, that peer's checksum report for a frame past the inputs it was sent no longer evicts the pending reports desync detection can compare, and is evicted first when the history is full (#939).
 - **Pre-existing:** hot-join: `set_input_delay` rejects a non-zero delay while `HotJoining`; the raised delay broke the join. An N-peer apply that fails after the commit tears the joiner down instead of staying `HotJoining`, which stalled the whole mesh (#935, #963, #965).
 - **Pre-existing:** hot-join no longer wedges the mesh when an N-peer joiner dies before its input at the activation frame spreads, even from a snapshot at the slot's freeze frame (#964, #968), or when `pending_output_limit` cannot hold a peer's activation-window inputs (#953).

@@ -7766,6 +7766,247 @@ fn p2p_n0_nudge_does_not_starve_pending_retransmission_after_blackout() -> Resul
     Ok(())
 }
 
+/// One staging of the N=4 `{A,B} | {C,D}` partition probe below.
+struct TwoTwoSchedule {
+    label: &'static str,
+    disconnect_timeout: Duration,
+    /// Delay after t0 (when D's links to A and B fail) before C's links fail.
+    c_cut_after_ms: u64,
+    /// `(ms after t0, caller handle, target handle)`, in time order.
+    removals: &'static [(u64, usize, usize)],
+}
+
+/// What one peer observed by the end of a [`TwoTwoSchedule`] run.
+#[derive(Debug)]
+struct TwoTwoOutcome {
+    state: SessionState,
+    /// `(handle, ms after t0)` for every `PeerDropped` this peer emitted.
+    dropped: Vec<(usize, u64)>,
+    /// First ms after t0 at which this peer was no longer `Running`.
+    halted_at_ms: Option<u64>,
+    confirmed_at_t0: i32,
+    confirmed_mid: i32,
+    confirmed_end: i32,
+    removals: Vec<(usize, Result<(), FortressError>)>,
+}
+
+/// Runs one schedule: warm up all four peers, sever D from A and B (both
+/// directions) at t0, sever C from A and B at `t0 + c_cut_after_ms`, issue the
+/// scheduled `remove_player` calls, and keep every peer polling and advancing
+/// in 16 ms steps for 6 s. The A-B and C-D links never fail.
+fn run_two_two_partition(schedule: &TwoTwoSchedule) -> Result<[TwoTwoOutcome; 4], FortressError> {
+    const WARMUP_ROUNDS: u64 = 30;
+    const STEP_MS: u64 = 16;
+    let (a, b, c, d, blocked, a_addr, b_addr, c_addr, d_addr, clock) =
+        build_filtered_four_player_sessions_with_timeouts_and_prediction(
+            [schedule.disconnect_timeout; 4],
+            8,
+        )?;
+    let mut sessions = [a, b, c, d];
+    let addrs = [a_addr, b_addr, c_addr, d_addr];
+    let mut stubs: [GameStub; 4] = std::array::from_fn(|_| GameStub::new());
+    let mut sinks: [BTreeMap<i32, StateStub>; 4] = std::array::from_fn(|_| BTreeMap::new());
+    let mut outcomes: [TwoTwoOutcome; 4] = std::array::from_fn(|_| TwoTwoOutcome {
+        state: SessionState::Synchronizing,
+        dropped: Vec::new(),
+        halted_at_ms: None,
+        confirmed_at_t0: -1,
+        confirmed_mid: -1,
+        confirmed_end: -1,
+        removals: Vec::new(),
+    });
+    let sever_from_a_and_b = |peer: usize| {
+        for other in [0, 1] {
+            blocked.block(addrs[peer], addrs[other]);
+            blocked.block(addrs[other], addrs[peer]);
+        }
+    };
+    let total_rounds = WARMUP_ROUNDS + 6_000 / STEP_MS;
+    let mut next_removal = 0;
+    for round in 0..total_rounds {
+        let partitioned = round >= WARMUP_ROUNDS;
+        let elapsed_ms = STEP_MS * round.saturating_sub(WARMUP_ROUNDS);
+        if round == WARMUP_ROUNDS {
+            for (peer, session) in sessions.iter().enumerate() {
+                outcomes[peer].confirmed_at_t0 = session.confirmed_frame().as_i32();
+            }
+            sever_from_a_and_b(3);
+        }
+        if partitioned
+            && elapsed_ms >= schedule.c_cut_after_ms
+            && !blocked.is_blocked_pub(addrs[2], addrs[0])
+        {
+            sever_from_a_and_b(2);
+        }
+        while let Some(&(at_ms, caller, target)) = schedule.removals.get(next_removal) {
+            if !partitioned || elapsed_ms < at_ms {
+                break;
+            }
+            let result = sessions[caller].remove_player(PlayerHandle::new(target));
+            outcomes[caller].removals.push((target, result));
+            next_removal += 1;
+        }
+        for session in &mut sessions {
+            session.poll_remote_clients();
+        }
+        clock.advance(Duration::from_millis(STEP_MS));
+        for (peer, session) in sessions.iter_mut().enumerate() {
+            let input = u32::try_from(round).unwrap() + 1000 * u32::try_from(peer).unwrap();
+            let handle = PlayerHandle::new(peer);
+            try_advance_recording(session, &mut stubs[peer], handle, input, &mut sinks[peer])?;
+            for event in session.events() {
+                if let FortressEvent::PeerDropped { handle, .. } = event {
+                    outcomes[peer].dropped.push((handle.as_usize(), elapsed_ms));
+                }
+            }
+            if partitioned
+                && outcomes[peer].halted_at_ms.is_none()
+                && session.current_state() != SessionState::Running
+            {
+                outcomes[peer].halted_at_ms = Some(elapsed_ms);
+            }
+            if round + 60 == total_rounds {
+                outcomes[peer].confirmed_mid = session.confirmed_frame().as_i32();
+            }
+        }
+    }
+    for (peer, session) in sessions.iter().enumerate() {
+        outcomes[peer].state = session.current_state();
+        outcomes[peer].confirmed_end = session.confirmed_frame().as_i32();
+    }
+    Ok(outcomes)
+}
+
+/// Whether both members of `half` are still `Running` and each emitted
+/// `PeerDropped` for both members of `other`.
+fn half_certified_other_half(
+    outcomes: &[TwoTwoOutcome; 4],
+    half: [usize; 2],
+    other: [usize; 2],
+) -> bool {
+    half.iter().all(|&peer| {
+        outcomes[peer].state == SessionState::Running
+            && other.iter().all(|target| {
+                outcomes[peer]
+                    .dropped
+                    .iter()
+                    .any(|(dropped, _)| dropped == target)
+            })
+    })
+}
+
+/// A symmetric-then-staggered N=4 `{A,B} | {C,D}` partition must not let
+/// either half certify the other half dropped (#980).
+///
+/// Peers A<B<C<D are handles 0..3 under `ContinueWithout`. Each half holds
+/// exactly 2 of the 4-member epoch, which is never a strict majority. Before
+/// #980 an explicit `remove_player` certificate needed only
+/// `participants / 2 + 1` = 2 of the 3 survivors, and two excuses waived the
+/// missing third, so both halves certified and kept running (split brain):
+/// - C/D removing A: participants {B,C,D}; deterministic coordinator B is
+///   unreachable, so C takes over as acting fallback after the grace and the
+///   fallback excuse waives B (`coordinated_drop_missing_witnesses_excused`).
+/// - A/B removing C: participants {A,B,D}, coordinator A. D's silence timeout
+///   passes the majority gate on A and B because C, already partitioned but
+///   not yet timed out, still counts as live; D then satisfies the bare-quorum
+///   excuse (`coordinated_drop_missing_reports_are_unresponsive`). The stagger
+///   lets A/B certify C before C's own timeout would fail them closed.
+///
+/// A removal now needs a strict majority of the pre-removal epoch, target
+/// included: three of four. Neither half has three, so both fail closed.
+///
+/// Schedules: (1) the staggered schedule with C/D removing B explicitly,
+/// (1b) the same with B removed by timeout, (2) long timeouts so only explicit
+/// removals can certify, (3) a perfectly simultaneous partition. Each schedule
+/// asserts its `remove_player` calls were accepted and no peer dropped its own
+/// half-mate, so the run cannot silently degenerate into a clean path.
+#[test]
+fn p2p_four_player_staggered_two_two_partition_certifies_neither_half() -> Result<(), FortressError>
+{
+    // Arrange
+    let staggered = &[(500, 3, 0), (800, 0, 2), (800, 0, 3), (1_800, 3, 1)];
+    let schedules = [
+        TwoTwoSchedule {
+            label: "1-staggered",
+            disconnect_timeout: Duration::from_secs(2),
+            c_cut_after_ms: 100,
+            removals: staggered,
+        },
+        TwoTwoSchedule {
+            label: "1b-staggered-b-by-timeout",
+            disconnect_timeout: Duration::from_secs(2),
+            c_cut_after_ms: 100,
+            removals: &[(500, 3, 0), (800, 0, 2), (800, 0, 3)],
+        },
+        TwoTwoSchedule {
+            label: "2-explicit-only",
+            disconnect_timeout: Duration::from_secs(20),
+            c_cut_after_ms: 100,
+            removals: &[(500, 3, 0), (600, 3, 1), (800, 0, 2), (800, 0, 3)],
+        },
+        TwoTwoSchedule {
+            label: "3-simultaneous",
+            disconnect_timeout: Duration::from_secs(2),
+            c_cut_after_ms: 0,
+            removals: staggered,
+        },
+    ];
+    let mut report = Vec::new();
+    for schedule in &schedules {
+        // Act
+        let outcomes = run_two_two_partition(schedule)?;
+
+        // Assert: the dangerous staging happened.
+        let label = schedule.label;
+        for (peer, outcome) in outcomes.iter().enumerate() {
+            assert!(
+                outcome.confirmed_at_t0 > 0,
+                "[{label}] peer {peer} was not live before the partition: {outcomes:#?}"
+            );
+            let mate = peer ^ 1;
+            assert!(
+                outcome.dropped.iter().all(|(dropped, _)| *dropped != mate),
+                "[{label}] peer {peer} dropped its reachable half-mate {mate}: {outcomes:#?}"
+            );
+            for (target, result) in &outcome.removals {
+                assert!(
+                    result.is_ok(),
+                    "[{label}] peer {peer} remove_player({target}) was rejected: {result:?}; \
+                     the dangerous staging did not happen: {outcomes:#?}"
+                );
+            }
+        }
+        let ab = half_certified_other_half(&outcomes, [0, 1], [2, 3]);
+        let cd = half_certified_other_half(&outcomes, [2, 3], [0, 1]);
+        report.push((label, ab, cd, outcomes));
+    }
+
+    // Assert: neither half certified the other half dropped. Two of four is
+    // half the pre-removal epoch, never a strict majority (#980), so no peer
+    // may emit any `PeerDropped`: even a single 2-of-4 certificate that then
+    // stalls is the bug. Every peer must instead fail closed, which also
+    // proves each removal opened and ran rather than silently queueing.
+    assert!(
+        report.iter().all(|(_, ab, cd, _)| !*ab && !*cd),
+        "a 2|2 half certified the other half dropped and kept running \
+         (label, A/B certified C+D, C/D certified A+B, per-peer outcomes A..D): {report:#?}"
+    );
+    for (label, _, _, outcomes) in &report {
+        for (peer, outcome) in outcomes.iter().enumerate() {
+            assert!(
+                outcome.dropped.is_empty(),
+                "[{label}] peer {peer} emitted PeerDropped from a 2-of-4 certificate: {outcomes:#?}"
+            );
+            assert_eq!(
+                outcome.state,
+                SessionState::Synchronizing,
+                "[{label}] peer {peer} must fail closed without an epoch majority: {outcomes:#?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 // ============================================================================
 // Integration-level N-peer hot-join joiner lifecycle (toward fold-below-`S`)
 // ============================================================================

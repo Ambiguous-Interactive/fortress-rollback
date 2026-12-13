@@ -5,14 +5,19 @@
 
 # Fortress Rollback Formal Specification
 
-**Version:** 1.11
-**Date:** November 27, 2026
+**Version:** 1.13
+**Date:** December 13, 2026
 **Status:** Complete
 
 This document provides a formal specification of Fortress Rollback's core components, invariants, and correctness properties. It serves as the foundation for formal verification using TLA+, Z3, and Kani.
 
 ## Changelog
 
+- **v1.13 (2026-12-13):** Added SAFE-12b and `MembershipEpochChain.tla`: a
+  removal certificate needs a strict majority of the pre-removal epoch, target
+  included, so two removals over one epoch cannot both certify (#980). The
+  survivor-only rule is an enforced expected-fail, and Kani proves the quorum
+  arithmetic.
 - **v1.12 (2026-12-07):** Added a shared-premise control to the 26 previously
   uncontrolled `model_only` Z3 rows in `tests/verification/z3.rs`: 25 positive
   witnesses and the frame-discard boundary mutation. Each control receives the
@@ -968,11 +973,13 @@ negative result: the buggy rule still satisfies the model's commit invariants.
 That is structural, not a quorum proof — the model has one certificate source
 (`Certify` by the authority, then `Accept` copying that digest) and one digest
 per participant, so it cannot reach two divergent commits at any quorum. The
-production guard against two certificates is the strict-majority
-`coordinated_drop_quorum` (`participants.len() / 2 + 1`,
-`src/sessions/p2p_session.rs:2752-2754`, whose contract comment states that two
-disjoint certificates for one operation can never both complete); this document
-cites that guard rather than proving it. The divergent-digest commit the #573
+production guard against two certificates is `coordinated_drop_quorum`, which
+delegates to `removal_certificate_quorum`: a strict majority of the pre-removal
+epoch, target included (#980). Before #980 it was a majority of the survivors only
+(`participants.len() / 2 + 1`), and two different removals over one four-member
+epoch could both certify. `MembershipEpochChain.tla` checks the epoch chain under
+the shipped rule, and its `_ParticipantQuorum` configuration is the expected
+counterexample for the old one. The divergent-digest commit the #573
 text asks the demo to find is therefore unreachable under the issue's own
 assumptions, and the observed #529 impact is the divergent lock plus the
 fail-closed `ConflictingHistory` in `coordinated_drop_mark_ready` and
@@ -1029,6 +1036,51 @@ three integration tests above, not by Kani; the verification manifest records
 that residual.
 
 ---
+
+### SAFE-12b: Removal certificates intersect over one membership epoch
+
+Each removal operation has its own deterministic coordinator (the lowest
+participant), so two removals over the same agreed epoch `E` can run at once.
+A certificate removing `t` from `E` needs Ready witnesses from a strict
+majority of `E`, the target included:
+
+```
+quorum(E) = 1                    if |E| ≤ 2
+quorum(E) = ⌊|E| / 2⌋ + 1        otherwise
+```
+
+Any two certificates over one epoch of three or more members therefore share a
+witness. A witness's Ready is durable, since it leaves a readied operation only
+by applying the commit or failing closed for good, so it votes for at most one
+target per epoch. Two different successors of `E` can never both be certified,
+and between hot-join activations (which add a member and start a new era), every
+epoch any peer holds lies on one chain:
+
+```
+∀ E₁, E₂ ∈ held : |E₁| ≥ 2 ∧ |E₂| ≥ 2 → E₁ ⊆ E₂ ∨ E₂ ⊆ E₁
+```
+
+The quorum never exceeds `|E| − 1`, so a removal with every survivor reachable
+can always complete. A two-member epoch is the documented exception: its lone
+survivor certifies, because a majority of two would need the departing peer.
+
+**Implementation:** `removal_certificate_quorum` in
+`src/sessions/coordinated_drop.rs`, used by `coordinated_drop_quorum` for both
+the cut and commit thresholds. Before #980 the threshold was a strict majority
+of the survivors only (`participants.len() / 2 + 1`). At four players both
+halves of a 2|2 split then reached two of three and certified each other
+dropped.
+
+**Verification:** `specs/tla/MembershipEpochChain.tla` checks `NoForkedEpoch`
+and `SuccessorsChain` for five peers and four chained removals. Delivery is
+adversarial and every voter set is explored, with symmetry reduction.
+`MembershipEpochChain_ParticipantQuorum.cfg` is the enforced expected
+counterexample for the survivor-only rule, and `MembershipEpochChain_Witness.cfg`
+shows that the chain shrinks to two members. Kani proves the arithmetic
+(`proof_removal_certificate_quorum_is_pre_removal_epoch_majority`). The runtime
+regressions are
+`p2p_four_player_staggered_two_two_partition_certifies_neither_half` and
+`same_step_multi_drop_after_asymmetric_block_fails_closed_without_an_epoch_majority`.
 
 ## Constants
 
@@ -1092,6 +1144,7 @@ and Kani harnesses named above are the production controls.
 
 | Version | Date       | Changes                                                      |
 | ------- | ---------- | ------------------------------------------------------------ |
+| 1.13    | 2026-12-13 | Added SAFE-12b and `MembershipEpochChain.tla`: removal certificates need a strict majority of the pre-removal epoch, target included (#980); the survivor-only rule is an enforced expected-fail |
 | 1.12    | 2026-12-07 | Added shared-premise controls to the 26 previously uncontrolled model-only Z3 rows (25 positive witnesses + the frame-discard boundary mutation); the other three keep existing controls; classification unchanged |
 | 1.11    | 2026-11-27 | Extracted the coordinated-drop state model and pure transitions (`src/sessions/coordinated_drop.rs`) with three Kani proofs: failover authority selection, acting-coordinator precedence, and inclusive backfill chunk-grid coverage |
 | 1.10    | 2026-11-27 | Added the Z3 proof-strength classification to the manifest and its coverage check; the frame/queue Z3 rows are marked model-only |
