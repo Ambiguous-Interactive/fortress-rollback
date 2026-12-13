@@ -36,9 +36,11 @@ complementary one-sided certificates. Explicit `remove_player(handle)` derives i
 from the same agreed membership epoch (minus the targets) in every session state, including initial
 `Synchronizing`, and needs Ready witnesses from a strict majority of that epoch with the target
 counted (three of four, four of six). A two-player session keeps its one-survivor path for an
-explicit `remove_player`, so either side of a partitioned two-player session can continue alone by
-removing the other. A silence timeout fails closed there instead: the automatic path needs a strict
-majority of the epoch to be reachable, which one of two members never is. In sessions of three or
+explicit `remove_player` and for the peer's goodbye, but a partition does not take it: the disconnect
+timeout fails closed there, because the automatic path needs a strict majority of the epoch to be
+reachable and one of two members never is, and a halted session refuses a later `remove_player`.
+To let a two-player survivor continue, the application must remove the peer before the timeout
+fires, which trades away the `NetworkInterrupted` advice above. In sessions of three or
 more players, an isolated minority, or either half of an even split, fails closed instead of
 committing a split-view cut (#980). A removal requested before the
 session reaches `Running` needs the same strict majority; if it cannot reach that quorum the

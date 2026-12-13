@@ -815,7 +815,8 @@ invariants are structural. Production's additional guard is
 target included (`removal_certificate_quorum` in
 `src/sessions/coordinated_drop.rs`, #980), so two certificates over one epoch
 of three or more members always share a witness. A two-member epoch's lone
-survivor certifies alone. `MembershipEpochChain.tla` checks that argument; this
+survivor certifies alone, except while a rejoin can still widen its epoch
+(#1022). `MembershipEpochChain.tla` checks that argument; this
 model cites it rather than proving it. The reachable #529 harm is therefore the divergent lock,
 which later fails closed as `ConflictingHistory` in production
 (`coordinated_drop_mark_ready`/`apply_commit`), not two commits.

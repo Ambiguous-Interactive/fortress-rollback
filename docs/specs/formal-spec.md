@@ -1053,8 +1053,9 @@ Any two certificates over one epoch of three or more members therefore share a
 witness. A witness's Ready is durable, since it leaves a readied operation only
 by applying the commit or failing closed for good, so it votes for at most one
 target per epoch. When `E` has three or more members, two different successors
-of `E` can never both be certified, and between hot-join activations (which add
-a member and start a new era), every epoch any peer holds lies on one chain:
+of `E` can never both be certified. Between hot-join activations (which add a
+member and start a new era), every epoch of two or more members that any peer
+holds lies on one chain:
 
 ```
 ∀ E₁, E₂ ∈ held : |E₁| ≥ 2 ∧ |E₂| ≥ 2 → E₁ ⊆ E₂ ∨ E₂ ⊆ E₁

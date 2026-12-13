@@ -22,11 +22,12 @@ Refreshed 2026-12-13 from a four-lens pass (#903 comment 7667080449); #911, #979
 working this list in order; a P0/P1 fix still needs its red test or benchmark first.
 
 1. #986 P2 (measured, speed): a post-drop survivor's `advance_frame` is still 7.1% above a healthy
-   mesh (101.3k vs 94.5k Ir, `post_drop_mesh/N=16` against `survivor_mesh/N=15`, on 17b6b500). About
-   half is the relay gate's settle check, about 770 Ir per call and about seven calls a frame; the
-   extra slot the comparison itself carries adds more. The poll cache is not material (#986 comment
-   7681122935). Left: reuse the settle verdict where no input can change between two calls. This
-   needs its own design and review, because the gate guards `NoConfirmedDivergence`. Exit: within
-   5% in Ir, or a re-scoped bound recorded on #986.
+   mesh (101.3k vs 94.5k Ir, `post_drop_mesh/N=16` against `survivor_mesh/N=15`, on 17b6b500). The
+   relay gate's settle check costs about 770 Ir per call, about seven calls a frame with polls
+   included; the extra slot the comparison itself carries adds more. The poll cache is not material
+   (#986 comment 7681122935). Left: reusing the settle verdict where no input can change between
+   two calls saves at most about 1.5k Ir per advance, short of 5% on its own, and needs its own
+   design and review because the gate guards `NoConfirmedDivergence`. Exit: within 5% in Ir, or a
+   re-scoped bound recorded on #986.
 2. P3 follow-ups: #990 (PCT row vacuity), #992 (Kani 0.68 const assert), #987 (preflight
    changelog budget), #1016 (restage the live floor-round simulation rows).
