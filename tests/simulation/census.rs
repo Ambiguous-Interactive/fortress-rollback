@@ -454,7 +454,7 @@ pub(super) fn clean_npeer_hot_join_schedule(n: usize) -> Schedule {
 }
 
 #[cfg(feature = "hot-join")]
-fn partition_during_floor_round_hot_join_schedule(include_partition: bool) -> Schedule {
+fn partition_during_hot_join_schedule(include_partition: bool) -> Schedule {
     let mut schedule = clean_npeer_hot_join_schedule(4);
     for (step, event) in &mut schedule.events {
         if matches!(event, ScheduleEvent::HotJoin { .. }) {
@@ -578,11 +578,11 @@ fn clean_npeer_hot_join_clears_survivor_commit_barrier() {
 
 #[cfg(feature = "hot-join")]
 #[test]
-fn partition_lands_during_open_floor_round_and_hot_join_then_recovers() {
+fn partition_lands_during_hot_join_after_a_settled_drop_then_recovers() {
     use fortress_rollback::telemetry::{ViolationKind, ViolationSeverity};
     use fortress_rollback::MessageKind;
 
-    let control_schedule = partition_during_floor_round_hot_join_schedule(false);
+    let control_schedule = partition_during_hot_join_schedule(false);
     let before_options = RunOptions {
         probe_confirmed_at: Some(NPEER_HOT_JOIN_PARTITION_AT - 3),
         ..RunOptions::default()
@@ -603,28 +603,14 @@ fn partition_lands_during_open_floor_round_and_hot_join_then_recovers() {
         control_replay.probe_peer_wire_by_link
     );
     for to in [0, 2] {
-        let before_sent = probe_wire(&before, 1, to).sent_by_kind(MessageKind::FloorRequest);
-        let before_received = probe_wire(&before, 1, to).received_by_kind(MessageKind::FloorReply);
-        let overlap_sent = probe_wire(&control, 1, to).sent_by_kind(MessageKind::FloorRequest);
-        let overlap_received =
-            probe_wire(&control, 1, to).received_by_kind(MessageKind::FloorReply);
-        // Floor rounds go out about once per frame without waiting for
-        // replies (#979), so earlier requests may still be in flight. The
-        // staging needs a request opened just before the partition that is
-        // still unanswered when the partition lands.
-        assert!(
-            overlap_sent > before_sent,
-            "a new peer1->{to} floor request must open before the partition \
-             (sent {before_sent} -> {overlap_sent})"
-        );
-        assert!(
-            overlap_received < overlap_sent,
-            "the newest peer1->{to} floor request must still await its reply \
-             (sent {overlap_sent}, replies {overlap_received})"
-        );
-        assert!(
-            before_received <= overlap_received,
-            "peer1->{to} replies are counted monotonically"
+        // #995: the earlier drop is committed and mesh-agreed before this
+        // window, so the floor round is off and peer 1 opens no request
+        // toward either relay. (Before #995 the round ran for the rest of the
+        // session, and this row staged the partition over an open request.)
+        assert_eq!(
+            probe_wire(&control, 1, to).sent_by_kind(MessageKind::FloorRequest),
+            probe_wire(&before, 1, to).sent_by_kind(MessageKind::FloorRequest),
+            "a settled drop must not keep peer1->{to} floor rounds running"
         );
     }
     for survivor in [1, 2] {
@@ -645,7 +631,7 @@ fn partition_lands_during_open_floor_round_and_hot_join_then_recovers() {
     );
     assert_eq!(control.probe_confirmed.get(3), Some(&-1));
 
-    let schedule = partition_during_floor_round_hot_join_schedule(true);
+    let schedule = partition_during_hot_join_schedule(true);
     let first = run(&schedule, &overlap_options);
     let replay = run(&schedule, &overlap_options);
     first.expect_pass(&schedule);
@@ -1996,13 +1982,23 @@ fn hostile_connection_status_lie_has_bounded_single_observer_effect() {
     assert_eq!(high.recovered_within_b, Some(true));
 }
 
-/// B4: after a genuine prune engages the floor-round topology, a low valid
-/// floor conservatively wedges one observer; a high valid floor can prematurely
-/// release it, but the truthful status and other honest terms bound both effects.
+/// B4: a valid but false `FloorReply` can act only while the floor round
+/// runs. Since #995 the round stops once the drop is committed and
+/// mesh-agreed, which in this clean single drop happens within a step of the
+/// observer's own commit, so a lie over the rest of the session has no round
+/// to answer: the observer confirms exactly what the control confirms, and it
+/// opens no floor request after the drop settles. (Before #995 the round ran
+/// for the rest of the session; a low floor wedged the observer by the lie and
+/// a high one released it early, bounded by the truthful status term. The fold
+/// gates for that live-round case are pinned by
+/// `diagnostic_hostile_gossip_applies_every_fold_gate`.)
 #[test]
-fn hostile_floor_reply_lie_has_bounded_wedge_and_release_effects() {
+fn hostile_floor_reply_lie_is_inert_after_the_drop_settles() {
     const OBSERVER: usize = 3;
     const DELTA: i32 = 12;
+    // The observer commits the step-50 kill near step 178 and the drop is
+    // mesh-agreed right after; this step is safely past both.
+    const SETTLED_BY: u32 = 200;
     let schedule = hostile_floor_reply_schedule();
     let control_options = hostile_options(HostileGossipMode::FloorReply, 0, 150, 300);
     let control = run(&schedule, &control_options);
@@ -2022,101 +2018,63 @@ fn hostile_floor_reply_lie_has_bounded_wedge_and_release_effects() {
     let control_evidence = control.hostile_gossip.expect("matched B4 control evidence");
     assert_eq!(control_evidence.messages_mutated, 0);
     let control_probe = control_evidence.probe.expect("matched B4 control probe");
-    assert!(control_probe.relay_topology && control_probe.round_fresh);
-    assert!(!control_probe.status_disconnected);
     assert!(
-        control_probe.round_floor < control_probe.status_frame,
-        "the truthful floor must be a live, binding term: {control_probe:?}"
+        !control_probe.relay_topology,
+        "the settled drop must leave the floor round off: {control_probe:?}"
     );
+    assert!(control_probe.endpoint_running && !control_probe.status_disconnected);
+
+    // No floor request leaves the observer once the drop has settled.
+    let settled = run(
+        &schedule,
+        &hostile_options(HostileGossipMode::FloorReply, 0, 150, SETTLED_BY + 1),
+    );
+    let observer_floor_requests = |report: &RunReport| -> u64 {
+        report
+            .probe_peer_wire_by_link
+            .iter()
+            .filter(|((from, _), _)| *from == OBSERVER)
+            .map(|(_, wire)| wire.sent_by_kind(fortress_rollback::MessageKind::FloorRequest))
+            .sum()
+    };
+    assert!(!settled.probe_peer_wire_by_link.is_empty());
     assert_eq!(
-        control_probe.effective_reported_frame,
-        control_probe.round_floor
+        observer_floor_requests(&settled),
+        observer_floor_requests(&control),
+        "floor-round traffic after a settled drop must be zero"
     );
-    assert_eq!(
-        control_probe.target_confirmed_bound,
-        Some(control_confirmed)
-    );
-    for (name, report, delta) in [("low", &low, -DELTA), ("high", &high, DELTA)] {
+
+    for (name, report) in [("low", &low), ("high", &high)] {
         let evidence = report
             .hostile_gossip
             .expect("hostile B4 run must preserve mutation evidence");
         let probe = evidence
             .probe
             .expect("hostile B4 run must preserve receiver evidence");
-        assert!(evidence.messages_mutated > 0, "{name}: {evidence:?}");
         assert!(
-            evidence
-                .last_step
-                .is_some_and(|step| (150..300).contains(&step)),
+            !probe.relay_topology,
+            "{name}: the round must stay off: {probe:?}"
+        );
+        // The only replies to lie in answer the round's last requests,
+        // before the drop settles; none follow.
+        assert!(
+            evidence.last_step.is_some_and(|step| step < SETTLED_BY),
             "{name}: {evidence:?}"
         );
-        assert!(
-            probe.relay_topology,
-            "{name}: floor consumption must be live"
-        );
-        assert!(
-            probe.endpoint_running && probe.round_fresh,
-            "{name}: {probe:?}"
-        );
-        assert!(!probe.status_disconnected, "{name}: {probe:?}");
-        assert_eq!(probe.status_frame, control_probe.status_frame);
-        assert_eq!(probe.direct_receipt, control_probe.direct_receipt);
-        assert_eq!(evidence.last_before, Some(control_probe.round_floor));
-        assert!(evidence.last_before.is_some_and(|before| before >= DELTA));
+        // The lied floor stays cached but is no longer consumed: the observer
+        // reads the liar's truthful status term.
         assert_eq!(probe.round_floor, evidence.last_after.unwrap_or(i32::MIN));
-        assert_eq!(Some(probe.reply_seq), evidence.last_round_seq);
-        assert!(probe.reply_seq > probe.prune_seq && probe.reply_seq <= probe.request_seq);
+        assert_ne!(probe.round_floor, probe.status_frame, "{name}: {probe:?}");
+        assert_eq!(probe.effective_reported_frame, probe.status_frame);
+        assert_eq!(probe.status_frame, control_probe.status_frame);
         assert_eq!(
-            evidence.last_after,
-            evidence
-                .last_before
-                .map(|before| before.saturating_add(delta).max(0))
+            report.probe_confirmed[OBSERVER], control_confirmed,
+            "{name}: a lie with no round must not move confirmation"
         );
-        assert!(
-            report.probe_confirmed[OBSERVER].abs_diff(control_confirmed) <= DELTA.unsigned_abs(),
-            "{name}: a ±{DELTA} floor exceeded its exact magnitude bound: control={}, hostile={}, evidence={evidence:?}",
-            control_confirmed,
-            report.probe_confirmed[OBSERVER]
-        );
+        assert_eq!(report.final_confirmed, control.final_confirmed, "{name}");
+        assert_eq!(report.recovered_within_b, Some(true), "{name}");
     }
-    let low_evidence = low.hostile_gossip.expect("low B4 evidence");
-    let low_probe = low_evidence.probe.expect("low B4 receiver evidence");
-    let high_evidence = high.hostile_gossip.expect("high B4 evidence");
-    let high_probe = high_evidence.probe.expect("high B4 receiver evidence");
-    assert_eq!(
-        low_probe.effective_reported_frame,
-        control_probe.round_floor - DELTA
-    );
-    assert_eq!(
-        low.probe_confirmed[OBSERVER],
-        control_confirmed - DELTA,
-        "the low floor must non-vacuously wedge by the exact lie: {low_evidence:?}"
-    );
-    assert_eq!(
-        high_probe.effective_reported_frame, high_probe.status_frame,
-        "an inflated floor must remain capped by the truthful status term: {high_evidence:?}"
-    );
-    assert!(
-        high_probe
-            .target_confirmed_bound
-            .is_some_and(|bound| bound <= high_probe.status_frame),
-        "the aggregate bound must not exceed the liar's truthful status term: {high_evidence:?}"
-    );
-    assert!(
-        high.probe_confirmed[OBSERVER] > control_confirmed,
-        "the high treatment must non-vacuously exercise bounded premature release: {high_evidence:?}"
-    );
-    assert!(
-        high_probe
-            .target_confirmed_bound
-            .is_some_and(|bound| bound > control_confirmed),
-        "the high floor must raise the live aggregate target bound: {high_evidence:?}"
-    );
-    assert_eq!(low.final_confirmed, control.final_confirmed);
-    assert_eq!(high.final_confirmed, control.final_confirmed);
     assert_eq!(control.recovered_within_b, Some(true));
-    assert_eq!(low.recovered_within_b, Some(true));
-    assert_eq!(high.recovered_within_b, Some(true));
 }
 
 fn sparse_graceful_drop_rollback_schedule() -> Schedule {

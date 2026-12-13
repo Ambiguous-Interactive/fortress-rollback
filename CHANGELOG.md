@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- After a drop is committed and every survivor reports it, survivors stop the double-failure floor round, so its `FloorRequest`/`FloorReply` traffic ends. A 16-player frame after one drop runs 36% fewer instructions (#995).
+- A hot-joined session, or one with a hot-join serve or reactivation in progress, keeps that floor round running (#995).
+
 ### Fixed
 
 - **Pre-existing:** an advance that fails without a rollback no longer counts the save it dropped, so the retry requests it again; a `SyncTestSession` keeps its staged inputs for the retry; and a fail-closed rollback no longer exports mispredicted replay checksums (#933).

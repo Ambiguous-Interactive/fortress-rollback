@@ -8,6 +8,10 @@
 
 use super::*;
 
+/// Settled drop slots the relay gate's settle check (#995) keeps on the stack;
+/// a mesh with more committed, disconnected slots walks the commit map instead.
+const SETTLED_SLOTS_INLINE: usize = 4;
+
 impl<T: Config> P2PSession<T> {
     /// Returns `true` if a remote endpoint counts toward mesh-wide verification.
     ///
@@ -1358,7 +1362,7 @@ impl<T: Config> P2PSession<T> {
     /// ONE genuine residual. The unifying invariant: confirmation can outrun a
     /// freeze frame ONLY when the low value's source endpoint LEAVES this
     /// session's fold (fold-membership asymmetry). Both folds —
-    /// [`Self::remote_slot_confirmed_bound`] (the confirmed bound) and
+    /// [`Self::remote_slot_confirmed_bound_with_topology`] (the confirmed bound) and
     /// [`Self::update_player_disconnects`] (the freeze override) — iterate the
     /// identical `is_running()` / non-reserved endpoint set, so a term in one
     /// fold is in the other (the membership is identical unconditionally).
@@ -1490,7 +1494,7 @@ impl<T: Config> P2PSession<T> {
     /// mesh agreement and mine convergence overrides down to `NULL` there.
     /// The **fold-membership-asymmetry gate** (Session 41's unifying invariant)
     /// for the double-failure-relay fix — slot-independent, so it is computed
-    /// once and shared by [`Self::remote_slot_confirmed_bound`] (which consumes a
+    /// once and shared by [`Self::remote_slot_confirmed_bound_with_topology`] (which consumes a
     /// relay's fresh round floor) and [`Self::slot_round_incomplete`] (which arms
     /// the post-prune fresh-ack hold).
     ///
@@ -1555,7 +1559,119 @@ impl<T: Config> P2PSession<T> {
                 observer_pruned_a_peer = true;
             }
         }
-        observer_pruned_a_peer && running_remote_count >= 2
+        let engaged =
+            observer_pruned_a_peer && running_remote_count >= 2 && !self.every_drop_settled();
+        #[cfg(test)]
+        self.last_relay_topology.store(
+            if engaged { 2 } else { 1 },
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        engaged
+    }
+
+    /// `true` when no drop this session knows of can still need the floor
+    /// round (#995).
+    ///
+    /// Let `S` be the slots this session committed under a quorum
+    /// certificate (`coordinated_drop.committed`) that are locally
+    /// disconnected. The drops are settled when every pruned endpoint's slots
+    /// are in `S` and every running, non-reserved relay reports exactly `S`
+    /// disconnected: each pruned slot is then committed and mesh-agreed, and
+    /// no relay reports a disconnect that is not settled here.
+    ///
+    /// A certificate freezes a slot at the cut, the maximum receipt of a
+    /// strict-majority quorum, so the hazard the round guards against (a
+    /// queue-min freeze below what a pruned observer confirmed) needs an
+    /// uncertified freeze. A relay that holds one for a slot outside `S` (a
+    /// reserved slot, an aborted reopen, a `Suppress` lowering of an unfenced
+    /// freeze) reports a set other than `S`, which keeps the round engaged.
+    /// The hot-join paths that reopen, restore, or reseed a slot are in
+    /// neither model, so the round also stays engaged while a reactivation or
+    /// serve is in flight ([`HotJoinState::reactivation_in_flight`]). A later
+    /// prune leaves an endpoint with no commit, which re-engages the gate, and
+    /// [`Self::reset_floor_round_on_prune`] resets every relay's freshness for
+    /// it; [`Self::drive_floor_round`] also resets it while the gate is off,
+    /// so re-engaging without a prune waits for a fresh round too.
+    ///
+    /// `specs/tla/RelayDisengage.tla` checks the rule with certified freezes:
+    /// every gate there, `Off` included, keeps `NoConfirmedDivergence`.
+    /// `DoubleFailureRelay.tla` has no commits, so its `..._Disengage` rule
+    /// never disengages; there the two weakened rules (`..._MeshAgreedOnly`,
+    /// `..._Uncommitted`) diverge, which is why both conjuncts are kept. This
+    /// check is slightly stricter than the modeled rule: a committed slot
+    /// whose endpoint is not pruned (a reserved hot-join slot) must be
+    /// mesh-agreed too, which only keeps the round on longer.
+    ///
+    /// Only reached after a prune with at least two running relays. A relay
+    /// reports at least `S` when it reports every member, so it reports
+    /// exactly `S` when its disconnected count
+    /// ([`UdpProtocol::peer_disconnected_count`]) is `|S|`. One walk over the
+    /// endpoints, `O(R * C)` for `R` remote endpoints and `C` committed
+    /// slots, plus one map lookup per pruned slot. Allocation-free: up to
+    /// [`SETTLED_SLOTS_INLINE`] settled slots are copied to the stack once.
+    fn every_drop_settled(&self) -> bool {
+        let committed = &self.coordinated_drop.committed;
+        if committed.is_empty() {
+            return false;
+        }
+        #[cfg(feature = "hot-join")]
+        if self.hot_join.reactivation_in_flight() {
+            return false;
+        }
+        let locally_disconnected = |handle: PlayerHandle| {
+            self.local_connect_status
+                .get(handle.as_usize())
+                .is_some_and(|status| status.disconnected)
+        };
+        // `S` on the stack, so each relay reads it without walking the map;
+        // a larger `S` falls back to the map walk.
+        let mut settled_inline = [PlayerHandle::new(0); SETTLED_SLOTS_INLINE];
+        let mut settled_count = 0_usize;
+        for &handle in committed.keys() {
+            if locally_disconnected(handle) {
+                if let Some(slot) = settled_inline.get_mut(settled_count) {
+                    *slot = handle;
+                }
+                settled_count += 1;
+            }
+        }
+        let settled_slots = settled_inline.get(..settled_count);
+        self.player_reg.remotes.values().all(|endpoint| {
+            if !self.endpoint_in_relay_gate(endpoint) {
+                return true;
+            }
+            if endpoint.is_running() {
+                endpoint.peer_disconnected_count() == settled_count
+                    && match settled_slots {
+                        Some(slots) => slots
+                            .iter()
+                            .all(|&handle| endpoint.peer_connect_status(handle).disconnected),
+                        None => committed.keys().all(|&handle| {
+                            !locally_disconnected(handle)
+                                || endpoint.peer_connect_status(handle).disconnected
+                        }),
+                    }
+            } else {
+                endpoint
+                    .handle_slice()
+                    .iter()
+                    .all(|&handle| committed.contains_key(&handle) && locally_disconnected(handle))
+            }
+        })
+    }
+
+    /// Whether the relay gate considers `endpoint` at all: reserved hot-join
+    /// endpoints (a slot awaiting its joiner) are neither a prune nor a relay.
+    #[cfg(feature = "hot-join")]
+    fn endpoint_in_relay_gate(&self, endpoint: &UdpProtocol<T>) -> bool {
+        !self.hot_join.endpoint_is_reserved(endpoint)
+    }
+
+    /// Without hot-join no endpoint is reserved.
+    #[cfg(not(feature = "hot-join"))]
+    #[allow(clippy::unused_self)]
+    fn endpoint_in_relay_gate(&self, _endpoint: &UdpProtocol<T>) -> bool {
+        true
     }
 
     /// Detects running→pruned endpoint transitions and, when any occurred,
@@ -1642,6 +1758,12 @@ impl<T: Config> P2PSession<T> {
 
         // 3. Flag each folded relay so it keeps re-issuing FloorRequests.
         let relay_topology = self.pessimistic_floor_relay_topology();
+        // #995: when the gate turns off, no round runs until it re-engages,
+        // so a reply cached now must not count as fresh then. Resetting
+        // freshness once here suffices: no request is sent while the gate is
+        // off, so no later reply can be serial-newer than the reset.
+        let retire_round = !relay_topology && self.floor_round_gate_engaged;
+        self.floor_round_gate_engaged = relay_topology;
         for endpoint in self.player_reg.remotes.values_mut() {
             #[cfg(feature = "hot-join")]
             let reserved = self.hot_join.endpoint_is_reserved(endpoint);
@@ -1649,6 +1771,9 @@ impl<T: Config> P2PSession<T> {
             let reserved = false;
             let request_needed = relay_topology && endpoint.is_running() && !reserved;
             endpoint.set_floor_request_needed(request_needed);
+            if retire_round {
+                endpoint.reset_floor_freshness();
+            }
         }
     }
 
@@ -1673,7 +1798,7 @@ impl<T: Config> P2PSession<T> {
     /// connected relay replies at the current generation or the slot mesh-agrees.
     /// (A relay reporting `handle` **disconnected** is excluded: its `last_frame`
     /// IS its authoritative queue-min freeze — merged reorder-safely by
-    /// `merge_peer_connect_status` — so [`Self::remote_slot_confirmed_bound`]
+    /// `merge_peer_connect_status` — so [`Self::remote_slot_confirmed_bound_with_topology`]
     /// folds it directly with no round, the S53 disconnected-relay closure.)
     ///
     /// This is the **observer-side fresh-ack ROUND**: a `Prune` resets freshness
@@ -1716,26 +1841,18 @@ impl<T: Config> P2PSession<T> {
         })
     }
 
-    pub(super) fn remote_slot_confirmed_bound(
-        &self,
-        handle: PlayerHandle,
-        local_status: &ConnectionStatus,
-    ) -> Option<Frame> {
-        self.remote_slot_confirmed_bound_with_topology(
-            handle,
-            local_status,
-            self.pessimistic_floor_relay_topology(),
-            self.fold_endpoints(),
-        )
-    }
-
-    /// [`Self::remote_slot_confirmed_bound`] with the slot-independent
-    /// relay-topology gate supplied by the caller.
+    /// Returns the [`Self::confirmed_frame`] contribution for remote slot
+    /// `handle`, or `None` once its disconnect is mesh-agreed (the GGPO
+    /// `PollNPlayers` fold; the rules are in the rustdoc of
+    /// [`Self::pessimistic_floor_relay_topology`]).
     ///
-    /// [`Self::confirmed_frame`] folds every slot and already computes the gate
-    /// once; without this entry point each per-slot fold would rescan every
-    /// remote endpoint to recompute the same predicate, making the steady-mesh
-    /// fold pay an extra O(N²) pass.
+    /// The slot-independent relay-topology gate is supplied by the caller:
+    /// [`Self::confirmed_frame`] folds every slot and already computes the
+    /// gate once; without this entry point each per-slot fold would rescan
+    /// every remote endpoint to recompute the same predicate, making the
+    /// steady-mesh fold pay an extra O(N²) pass. The gate changes only the
+    /// folded value, never whether the slot folds, so a caller that reads only
+    /// `is_some()` may pass `false`.
     pub(super) fn remote_slot_confirmed_bound_with_topology<'a>(
         &'a self,
         handle: PlayerHandle,
@@ -1753,6 +1870,22 @@ impl<T: Config> P2PSession<T> {
             self.record_sometimes_state(SOMETIMES_LOWER_FLOOR_CONSUMED);
         }
         observation.bound
+    }
+
+    /// Test convenience: [`Self::remote_slot_confirmed_bound_with_topology`]
+    /// with this session's own relay gate and fold endpoints.
+    #[cfg(test)]
+    pub(super) fn remote_slot_confirmed_bound(
+        &self,
+        handle: PlayerHandle,
+        local_status: &ConnectionStatus,
+    ) -> Option<Frame> {
+        self.remote_slot_confirmed_bound_with_topology(
+            handle,
+            local_status,
+            self.pessimistic_floor_relay_topology(),
+            self.fold_endpoints(),
+        )
     }
 
     /// Computes the production fold and its exact lower-floor predicate without
@@ -2032,7 +2165,7 @@ impl<T: Config> P2PSession<T> {
     ///
     /// This is the **canonical** definition of the floor's fold; the observer's
     /// reply cache ([`UdpProtocol::round_floor`]) and the consumer
-    /// ([`Self::remote_slot_confirmed_bound`]) both describe themselves by
+    /// ([`Self::remote_slot_confirmed_bound_with_topology`]) both describe themselves by
     /// deferring here, so the one fact lives in one place.
     ///
     /// [`UdpProtocol::round_floor`]: crate::network::protocol::UdpProtocol
@@ -2049,7 +2182,7 @@ impl<T: Config> P2PSession<T> {
     /// frame `F`. Surfacing that is the round's whole purpose: an observer that
     /// has pruned the origin from its own fold can still hold its confirmation at
     /// `F` (the observer consumes a relay's reply in
-    /// [`Self::remote_slot_confirmed_bound`]), instead of confirming + discarding
+    /// [`Self::remote_slot_confirmed_bound_with_topology`]), instead of confirming + discarding
     /// the dropped slot's real inputs above the freeze the mesh will later agree
     /// to. A *connected* receipt, by contrast, is a live value the observer
     /// already folds directly one-hop; folding a relay's (possibly stale, lagging,
@@ -2071,7 +2204,7 @@ impl<T: Config> P2PSession<T> {
     /// — required here because the `src/` model, unlike the one-slot spec, has LIVE
     /// slots whose connected receipts would otherwise circularly pin.
     ///
-    /// The endpoint-set membership mirrors [`Self::remote_slot_confirmed_bound`]
+    /// The endpoint-set membership mirrors [`Self::remote_slot_confirmed_bound_with_topology`]
     /// (skip non-running and reserved hot-join endpoints). The consumer applies
     /// the mirror-image fallback (a reported `Frame::NULL` is read as "use
     /// `last_frame`").
@@ -2081,7 +2214,7 @@ impl<T: Config> P2PSession<T> {
     /// (`local_connect_status[slot].last_frame`) is `Frame::NULL` and no remote
     /// reports a lower freeze — i.e. this peer is itself cold for the slot. A
     /// receiver reads that `Frame::NULL` as "fall back to `last_frame`" — see
-    /// [`Self::remote_slot_confirmed_bound`], which folds `last_frame` whenever
+    /// [`Self::remote_slot_confirmed_bound_with_topology`], which folds `last_frame` whenever
     /// the reported floor is `Frame::NULL`.
     pub(super) fn pessimistic_floors(&self) -> Vec<Frame> {
         // alloc-bound: `num_players` is validated at session construction (mirrors `local_connect_status`).
@@ -2122,7 +2255,7 @@ impl<T: Config> P2PSession<T> {
 
     /// Returns `true` while any remote slot is **locally disconnected but not
     /// yet mesh-agreed** — exactly the window in which
-    /// [`Self::remote_slot_confirmed_bound`] still returns `Some` for a
+    /// [`Self::remote_slot_confirmed_bound_with_topology`] still returns `Some` for a
     /// disconnected slot. While true, every running remote endpoint must keep
     /// gossiping our connect status even when input-idle (the protocol-level
     /// connect-status nudge, `UdpProtocol::set_connect_status_nudge`):
@@ -2138,9 +2271,19 @@ impl<T: Config> P2PSession<T> {
                     let handle = PlayerHandle::new(idx);
                     // Local players can never be disconnected; the guard keeps the
                     // helper's contract honest if that ever changes.
+                    // Only `is_some()` is read, and the relay gate changes
+                    // the folded value, never whether the slot folds, so the
+                    // gate is not evaluated here.
                     status.disconnected
                         && !self.player_reg.is_local_player(handle)
-                        && self.remote_slot_confirmed_bound(handle, status).is_some()
+                        && self
+                            .remote_slot_confirmed_bound_with_topology(
+                                handle,
+                                status,
+                                false,
+                                self.fold_endpoints(),
+                            )
+                            .is_some()
                 });
         if drop_awaiting_agreement {
             return true;
@@ -2573,7 +2716,7 @@ impl<T: Config> P2PSession<T> {
             // check all player connection status for every remote player
             //
             // Fold alignment (N-peer hot-join): like
-            // `remote_slot_confirmed_bound`, this fold skips reserved hot-join
+            // `remote_slot_confirmed_bound_with_topology`, this fold skips reserved hot-join
             // endpoints. A reserved (or N-peer rearmed) endpoint that reaches
             // `Running` before its joiner activates holds a freshly reset
             // `{connected, NULL}` status cache for EVERY slot; folding it would

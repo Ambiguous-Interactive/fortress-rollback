@@ -693,7 +693,7 @@ impl<T: Config> UdpProtocol<T> {
     /// a peer drop while capped at its prediction window can never deliver the
     /// `disconnected` gossip, and mesh agreement (the condition that releases
     /// the dropped slot from the confirmed-frame minimum, see
-    /// `P2PSession::remote_slot_confirmed_bound`) becomes unreachable: a
+    /// `P2PSession::remote_slot_confirmed_bound_with_topology`) becomes unreachable: a
     /// permanent, silent liveness pin. The nudge closes that hole by giving the
     /// gossip a periodic carrier while a drop awaits mesh agreement.
     ///

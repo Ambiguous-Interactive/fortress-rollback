@@ -1344,7 +1344,7 @@ fn smoke_traces_match_checked_in_cross_architecture_digests() {
 #[cfg(feature = "hot-join")]
 #[test]
 fn hot_join_trace_matches_checked_in_cross_architecture_digest() {
-    const EXPECTED_HASH: u64 = 0xb146_7b98_feae_8207;
+    const EXPECTED_HASH: u64 = 0xae69_2536_59f9_3428;
     const EXPECTED_CONFIRMED: [i32; 4] = [861, 862, 862, 862];
 
     let schedule = super::census::clean_npeer_hot_join_schedule(4);
@@ -5694,7 +5694,7 @@ fn pct_lagging_survivor_does_not_fake_a_freeze_divergence() {
     let report = run(&schedule, &options);
     assert_eq!(
         report.final_confirmed,
-        vec![431, 430, 430, 431, 319],
+        vec![434, 433, 433, 433, 319],
         "the PCT seed-9 schedule changed (the failover relay, commit-adoption, and \
          provisional-Ready paths, then #979's per-frame floor rounds, each shifted it; today four \
          survivors finish within one frame with the removed target frozen below them)"

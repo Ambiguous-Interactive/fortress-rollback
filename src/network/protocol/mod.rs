@@ -396,6 +396,12 @@ where
     /// constructs a fresh endpoint). The session's per-advance disconnect fold
     /// uses it to skip the full-mesh scan while every view is healthy.
     peer_connect_status_has_disconnect: bool,
+    /// How many [`Self::peer_connect_status`] entries are disconnected, kept
+    /// exact at every write so the session's relay gate (#995) can compare
+    /// this endpoint's disconnected set with its settled drops without a
+    /// per-slot scan. [`Self::peer_disconnected_count`] checks it in debug
+    /// builds.
+    peer_disconnected_count: usize,
     /// Test-only: number of `classify_ack_frame` calls, proving `on_input`
     /// classifies a piggybacked ack exactly once.
     #[cfg(test)]
@@ -1112,6 +1118,7 @@ impl<T: Config> UdpProtocol<T> {
             remote_conn_id: 0,
             peer_connect_status,
             peer_connect_status_has_disconnect: false,
+            peer_disconnected_count: 0,
             #[cfg(test)]
             ack_classifications: std::sync::atomic::AtomicU64::new(0),
             peer_connect_status_snapshot: None,
@@ -1334,6 +1341,12 @@ impl<T: Config> UdpProtocol<T> {
         Arc::clone(&self.handles)
     }
 
+    /// The player handles this endpoint carries, borrowed, for per-poll walks
+    /// that should not clone the `Arc`.
+    pub(crate) fn handle_slice(&self) -> &[PlayerHandle] {
+        &self.handles
+    }
+
     /// The connection id this endpoint stamps on outgoing messages. The peer
     /// accepts headers carrying it as its learned `remote_conn_id`, so a direct
     /// socket send can reach the peer even after this endpoint is marked
@@ -1533,12 +1546,54 @@ impl<T: Config> UdpProtocol<T> {
         handle: PlayerHandle,
         status: ConnectionStatus,
     ) {
+        self.store_peer_connect_status(handle, status);
+    }
+
+    /// Overwrites the cached view of `handle`, keeping
+    /// [`Self::peer_disconnected_count`] and the disconnect latch in step.
+    /// Out-of-range handles are ignored.
+    #[cfg(any(test, feature = "hot-join"))]
+    fn store_peer_connect_status(&mut self, handle: PlayerHandle, status: ConnectionStatus) {
         if let Some(slot) = self.peer_connect_status.get_mut(handle.as_usize()) {
+            match (slot.disconnected, status.disconnected) {
+                (false, true) => self.peer_disconnected_count += 1,
+                (true, false) => {
+                    self.peer_disconnected_count = self.peer_disconnected_count.saturating_sub(1);
+                },
+                _ => {},
+            }
             *slot = status;
             if status.disconnected {
                 self.peer_connect_status_has_disconnect = true;
             }
         }
+    }
+
+    /// How many slots this endpoint's cached view reports disconnected.
+    ///
+    /// Checked builds recount the view, report any drift, and return the
+    /// recount, so a drift can never let the relay gate disengage on a
+    /// wrong count there.
+    pub(crate) fn peer_disconnected_count(&self) -> usize {
+        #[cfg(any(debug_assertions, feature = "paranoid"))]
+        {
+            let recount = self
+                .peer_connect_status
+                .iter()
+                .filter(|status| status.disconnected)
+                .count();
+            if recount != self.peer_disconnected_count {
+                report_violation!(
+                    ViolationSeverity::Critical,
+                    ViolationKind::Invariant,
+                    "peer disconnected count {} disagrees with the cached view's {}",
+                    self.peer_disconnected_count,
+                    recount
+                );
+                return recount;
+            }
+        }
+        self.peer_disconnected_count
     }
 
     /// Whether any cached peer view has ever reported a slot disconnected.
@@ -2157,6 +2212,7 @@ impl<T: Config> UdpProtocol<T> {
         #[cfg(feature = "hot-join")]
         let floors = &self.reactivation_floor;
         let mut has_disconnect = self.peer_connect_status_has_disconnect;
+        let mut newly_disconnected = 0_usize;
         for (slot, (local, remote)) in self
             .peer_connect_status
             .iter_mut()
@@ -2202,6 +2258,9 @@ impl<T: Config> UdpProtocol<T> {
                 // pre-drop gossip arriving after we already converged the freeze
                 // frame. Do NOT raise `last_frame` (that would re-introduce the
                 // clobber) and do NOT resurrect the slot below.
+                if !local.disconnected {
+                    newly_disconnected += 1;
+                }
                 local.disconnected = true;
             } else {
                 // Both connected: monotone forward progress.
@@ -2210,6 +2269,7 @@ impl<T: Config> UdpProtocol<T> {
             has_disconnect |= local.disconnected;
         }
         self.peer_connect_status_has_disconnect = has_disconnect;
+        self.peer_disconnected_count += newly_disconnected;
     }
 
     /// Makes every `Event::Input` from this endpoint carry the packet's
@@ -3215,19 +3275,22 @@ impl<T: Config> UdpProtocol<T> {
         handle: PlayerHandle,
         last_frame: Frame,
     ) {
-        if let Some(status) = self.peer_connect_status.get_mut(handle.as_usize()) {
-            *status = ConnectionStatus {
-                disconnected: false,
-                last_frame,
-                // Preserve the cached generation. This is the receiver-side
-                // player-mesh cache, whose `epoch` is inert: the confirmed/freeze
-                // folds read only `disconnected`/`last_frame`, and a spectator
-                // consumes each host's own armed `local_connect_status`, never
-                // this relayed cache (`merge_peer_connect_status` likewise never
-                // copies a sender's epoch in). Preserved only to avoid a spurious
-                // field reset.
-                ..*status
-            };
+        if let Some(&status) = self.peer_connect_status.get(handle.as_usize()) {
+            self.store_peer_connect_status(
+                handle,
+                ConnectionStatus {
+                    disconnected: false,
+                    last_frame,
+                    // Preserve the cached generation. This is the receiver-side
+                    // player-mesh cache, whose `epoch` is inert: the confirmed/freeze
+                    // folds read only `disconnected`/`last_frame`, and a spectator
+                    // consumes each host's own armed `local_connect_status`, never
+                    // this relayed cache (`merge_peer_connect_status` likewise never
+                    // copies a sender's epoch in). Preserved only to avoid a spurious
+                    // field reset.
+                    ..status
+                },
+            );
         }
     }
 
@@ -3260,12 +3323,7 @@ impl<T: Config> UdpProtocol<T> {
         handle: PlayerHandle,
         status: ConnectionStatus,
     ) {
-        if let Some(slot) = self.peer_connect_status.get_mut(handle.as_usize()) {
-            *slot = status;
-            if status.disconnected {
-                self.peer_connect_status_has_disconnect = true;
-            }
-        }
+        self.store_peer_connect_status(handle, status);
     }
 
     /// Arms the slot's `reactivation_floor` (see that field's documentation)

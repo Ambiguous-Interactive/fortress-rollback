@@ -38743,3 +38743,359 @@ mod npeer_mesh {
         let _ = b.events().count();
     }
 }
+
+/// The test address `n_player_majority_session` gives remote `handle`.
+fn majority_session_addr(handle: usize) -> SocketAddr {
+    test_addr(9400 + u16::try_from(handle).unwrap_or(0))
+}
+
+/// Records a committed coordinated-drop fence for `dropped` in a session of
+/// `num_players` (#995). Only the map entry matters to the relay gate.
+fn insert_committed_fence_for_tests(
+    session: &mut P2PSession<TestConfig>,
+    dropped: usize,
+    num_players: usize,
+) {
+    let targets = vec![DropTarget {
+        handle: u16::try_from(dropped).expect("test handle fits u16"),
+        generation: 0,
+    }];
+    let participants: Vec<u16> = (0..num_players)
+        .map(|handle| u16::try_from(handle).expect("test handle fits u16"))
+        .collect();
+    let operation = DropOperationId {
+        coordinator: 0,
+        coordinator_generation: 0,
+        sequence: 1,
+        target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(&targets),
+        participant_set_digest: P2PSession::<TestConfig>::coordinated_drop_participant_digest(
+            &participants,
+        ),
+        terminal_epoch: 0,
+    };
+    session.coordinated_drop.committed.insert(
+        PlayerHandle::new(dropped),
+        CoordinatedDropFence {
+            operation,
+            target_generation: 0,
+            cut: Frame::new(10),
+        },
+    );
+}
+
+/// Reports `handle` disconnected at `frame` in `reporter`'s cached gossip.
+fn report_disconnected_for_tests(
+    session: &mut P2PSession<TestConfig>,
+    reporter: usize,
+    handle: usize,
+    frame: i32,
+) {
+    session
+        .player_reg
+        .remotes
+        .get_mut(&majority_session_addr(reporter))
+        .expect("reporter endpoint")
+        .set_peer_connect_status_for_tests(
+            PlayerHandle::new(handle),
+            ConnectionStatus {
+                disconnected: true,
+                last_frame: Frame::new(frame),
+                epoch: 0,
+            },
+        );
+}
+
+/// Makes `dropped` a final drop at `session`: its endpoint is pruned, the
+/// slot is locally disconnected under a committed fence, and every running
+/// relay reports it disconnected (mesh-agreed).
+fn settle_committed_drop_for_tests(
+    session: &mut P2PSession<TestConfig>,
+    dropped: usize,
+    num_players: usize,
+) {
+    session
+        .player_reg
+        .remotes
+        .get_mut(&majority_session_addr(dropped))
+        .expect("dropped endpoint")
+        .disconnect_remote();
+    session.local_connect_status[dropped].disconnected = true;
+    insert_committed_fence_for_tests(session, dropped, num_players);
+    for reporter in 1..num_players {
+        if reporter != dropped {
+            report_disconnected_for_tests(session, reporter, dropped, 10);
+        }
+    }
+}
+
+/// #995: once a drop is committed here and mesh-agreed, its pruned endpoint
+/// no longer engages the double-failure floor round, so a survivor mesh after
+/// a final drop runs the same one-hop fold as a mesh that never dropped
+/// (`specs/tla/RelayDisengage.tla`).
+#[test]
+fn relay_topology_disengages_once_the_pruned_slot_is_committed_and_mesh_agreed() {
+    let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
+    assert!(!session.pessimistic_floor_relay_topology());
+    settle_committed_drop_for_tests(&mut session, 1, 5);
+    assert!(
+        !session.pessimistic_floor_relay_topology(),
+        "a committed, mesh-agreed drop must not keep the floor round engaged"
+    );
+    let mut visited = 0_usize;
+    assert!(!session.relay_topology_visiting_fold_endpoints(|_| visited += 1));
+    assert_eq!(visited, 3, "the walk still visits every running relay");
+}
+
+/// #995: each leg of the settle test is required. Without a committed fence,
+/// a local disconnect, or every running relay's disconnected report, the
+/// pruned endpoint still engages the round.
+#[test]
+fn relay_topology_stays_engaged_until_the_drop_is_committed_and_mesh_agreed() {
+    // No committed fence (an uncertified freeze or a drop still in flight).
+    let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
+    settle_committed_drop_for_tests(&mut session, 1, 5);
+    session.coordinated_drop.committed.clear();
+    assert!(session.pessimistic_floor_relay_topology(), "uncommitted");
+
+    // Not locally disconnected.
+    let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
+    settle_committed_drop_for_tests(&mut session, 1, 5);
+    session.local_connect_status[1].disconnected = false;
+    assert!(
+        session.pessimistic_floor_relay_topology(),
+        "locally connected"
+    );
+
+    // One running relay still reports the slot connected: not mesh-agreed.
+    let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
+    settle_committed_drop_for_tests(&mut session, 1, 5);
+    session
+        .player_reg
+        .remotes
+        .get_mut(&majority_session_addr(4))
+        .expect("relay endpoint")
+        .set_peer_connect_status_for_tests(
+            PlayerHandle::new(1),
+            ConnectionStatus {
+                disconnected: false,
+                last_frame: Frame::new(10),
+                epoch: 0,
+            },
+        );
+    assert!(
+        session.pessimistic_floor_relay_topology(),
+        "not mesh-agreed"
+    );
+
+    // Same count, different set: a relay reports slot 3 instead of slot 1.
+    report_disconnected_for_tests(&mut session, 4, 3, 10);
+    assert!(session.pessimistic_floor_relay_topology(), "swapped member");
+}
+
+/// #995: a disengaged gate re-engages when a running relay reports a
+/// disconnect not settled here (a freeze that can still propagate) or when a
+/// later prune leaves a new uncommitted endpoint, and the prune resets every
+/// relay's floor freshness so the round must complete again.
+#[test]
+fn relay_topology_reengages_on_an_unsettled_report_or_a_later_prune() {
+    let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
+    settle_committed_drop_for_tests(&mut session, 1, 5);
+    assert!(!session.pessimistic_floor_relay_topology());
+
+    // A running relay reports a live slot disconnected.
+    report_disconnected_for_tests(&mut session, 2, 3, 7);
+    assert!(
+        session.pessimistic_floor_relay_topology(),
+        "an unsettled disconnect report must re-engage the round"
+    );
+
+    // A later prune of a survivor, with no commit yet. The first reset
+    // records which endpoints run, so the later prune is a transition.
+    let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
+    assert!(!session.reset_floor_round_on_prune());
+    settle_committed_drop_for_tests(&mut session, 1, 5);
+    assert!(session.reset_floor_round_on_prune());
+    seed_floor_round_fresh(&mut session);
+    assert!(session
+        .player_reg
+        .remotes
+        .values()
+        .filter(|endpoint| endpoint.is_running())
+        .all(UdpProtocol::floor_round_is_fresh));
+    session
+        .player_reg
+        .remotes
+        .get_mut(&majority_session_addr(4))
+        .expect("survivor endpoint")
+        .disconnect_remote();
+    assert!(
+        session.pessimistic_floor_relay_topology(),
+        "a new uncommitted prune must re-engage the round"
+    );
+    assert!(session.reset_floor_round_on_prune());
+    assert!(
+        session
+            .player_reg
+            .remotes
+            .values()
+            .filter(|endpoint| endpoint.is_running())
+            .all(|endpoint| !endpoint.floor_round_is_fresh()),
+        "the prune must reset every relay's floor freshness"
+    );
+}
+
+/// #995: more settled slots than the settle check keeps on the stack take the
+/// commit-map path, with the same verdicts.
+#[test]
+fn relay_topology_settle_check_handles_more_drops_than_the_inline_buffer() {
+    const PLAYERS: usize = 9;
+    let dropped = [1_usize, 2, 3, 4, 5];
+    let mut session = n_player_majority_session(PlayerHandle::new(0), PLAYERS);
+    for &handle in &dropped {
+        settle_committed_drop_for_tests(&mut session, handle, PLAYERS);
+    }
+    assert!(
+        !session.pessimistic_floor_relay_topology(),
+        "five settled drops must disengage the round"
+    );
+    // One relay misses one of the five: not mesh-agreed.
+    session
+        .player_reg
+        .remotes
+        .get_mut(&majority_session_addr(8))
+        .expect("relay endpoint")
+        .set_peer_connect_status_for_tests(
+            PlayerHandle::new(5),
+            ConnectionStatus {
+                disconnected: false,
+                last_frame: Frame::new(10),
+                epoch: 0,
+            },
+        );
+    assert!(session.pessimistic_floor_relay_topology());
+    // Same count, different set: the relay reports slot 6 instead of 5.
+    report_disconnected_for_tests(&mut session, 8, 6, 10);
+    assert!(session.pessimistic_floor_relay_topology(), "swapped member");
+    session
+        .player_reg
+        .remotes
+        .get_mut(&majority_session_addr(8))
+        .expect("relay endpoint")
+        .set_peer_connect_status_for_tests(
+            PlayerHandle::new(6),
+            ConnectionStatus {
+                disconnected: false,
+                last_frame: Frame::new(10),
+                epoch: 0,
+            },
+        );
+    // Restored, then a relay reports a sixth, unsettled slot.
+    report_disconnected_for_tests(&mut session, 8, 5, 10);
+    assert!(!session.pessimistic_floor_relay_topology());
+    report_disconnected_for_tests(&mut session, 7, 6, 10);
+    assert!(session.pessimistic_floor_relay_topology());
+}
+
+/// #995: while the gate is off no round runs, so a reply cached from the
+/// last engaged window must not count as fresh when an unsettled report
+/// re-engages the gate without a prune: the slot holds until a new round.
+#[test]
+fn relay_gate_reengaging_without_a_prune_requires_a_fresh_round() {
+    let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
+    assert!(!session.reset_floor_round_on_prune());
+    // The prune engages the round before the drop commits.
+    session
+        .player_reg
+        .remotes
+        .get_mut(&majority_session_addr(1))
+        .expect("dropped endpoint")
+        .disconnect_remote();
+    session.drive_floor_round();
+    assert!(session.pessimistic_floor_relay_topology());
+    // Replies arrive, then the drop settles and the round turns off.
+    seed_floor_round_fresh(&mut session);
+    settle_committed_drop_for_tests(&mut session, 1, 5);
+    assert!(!session.pessimistic_floor_relay_topology());
+    session.drive_floor_round();
+    // Staying off resets nothing more.
+    session.drive_floor_round();
+
+    report_disconnected_for_tests(&mut session, 2, 3, 7);
+    assert!(session.pessimistic_floor_relay_topology());
+    assert!(
+        session
+            .player_reg
+            .remotes
+            .values()
+            .filter(|endpoint| endpoint.is_running())
+            .all(|endpoint| !endpoint.floor_round_is_fresh()),
+        "re-engaging must not trust a round from before the gate went off"
+    );
+    assert!(session.slot_round_incomplete(PlayerHandle::new(4), true));
+}
+
+/// #995: the hot-join paths that reopen, restore, or reseed a slot are in
+/// neither relay-disengage model, so a settled mesh keeps the round engaged
+/// while a reactivation is in flight.
+#[cfg(feature = "hot-join")]
+#[test]
+fn relay_topology_stays_engaged_while_a_reactivation_is_in_flight() {
+    let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
+    settle_committed_drop_for_tests(&mut session, 1, 5);
+    assert!(!session.pessimistic_floor_relay_topology());
+    session.hot_join.pending_reactivation = Some(PendingReactivation {
+        handle: PlayerHandle::new(1),
+        frame: Frame::new(12),
+        coordinator_addr: majority_session_addr(2),
+        joiner_addr: majority_session_addr(1),
+        pre_freeze_status: ConnectionStatus {
+            disconnected: true,
+            last_frame: Frame::new(10),
+            epoch: 0,
+        },
+        pre_freeze_input: Some(0),
+        reopened: false,
+        backfill_refused: false,
+    });
+    assert!(session.pessimistic_floor_relay_topology());
+    session.hot_join.pending_reactivation = None;
+    assert!(!session.pessimistic_floor_relay_topology());
+}
+
+/// #995: an N-peer serve is out of `npeer` while it polls, and its capture
+/// gate folds `confirmed_frame` in that window. The fold's relay gate must
+/// still see the serve in flight and stay engaged.
+#[cfg(feature = "hot-join")]
+#[test]
+fn npeer_serve_capture_fold_keeps_the_relay_gate_engaged() {
+    let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
+    settle_committed_drop_for_tests(&mut session, 1, 5);
+    assert!(!session.pessimistic_floor_relay_topology());
+    session.hot_join.npeer = Some(NPeerServe {
+        handle: PlayerHandle::new(1),
+        joiner_addr: majority_session_addr(1),
+        snapshot_frame: Frame::new(0),
+        activation_frame: Frame::new(1),
+        snapshot: None,
+        joiner_acked: false,
+        survivors: std::collections::BTreeSet::new(),
+        pending_acks: std::collections::BTreeSet::new(),
+        polls_since_serve: 0,
+    });
+    assert!(session.pessimistic_floor_relay_topology());
+    session.confirmed_frame_cache = None;
+    session
+        .last_relay_topology
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+
+    session.poll_npeer_host_serve();
+
+    assert_eq!(
+        session
+            .last_relay_topology
+            .load(std::sync::atomic::Ordering::Relaxed),
+        2,
+        "the capture gate's fold must run with the relay gate engaged"
+    );
+    assert!(!session.hot_join.serve_polling);
+}

@@ -401,9 +401,18 @@ where
     /// nudge. Endpoint events and disconnect propagation invalidate this cache,
     /// so a reused value is exactly the fold the advance would recompute.
     confirmed_frame_cache: Option<Frame>,
+    /// Whether the last [`drive_floor_round`](Self::drive_floor_round) found
+    /// the relay gate engaged. When it next finds the gate off, it resets
+    /// every relay's floor freshness once, so a later re-engage without a
+    /// prune waits for a fresh round (#995).
+    floor_round_gate_engaged: bool,
     /// Test-only count of actual `confirmed_frame` mesh folds.
     #[cfg(test)]
     confirmed_frame_folds: std::sync::atomic::AtomicU64,
+    /// Test-only record of the last relay-gate evaluation: 0 for none, 1 off,
+    /// 2 on.
+    #[cfg(test)]
+    last_relay_topology: std::sync::atomic::AtomicU8,
     /// Test-only switch that makes `confirmed_frame` walk the endpoint map
     /// per slot instead of using its collected endpoint list, so a
     /// differential test can compare the two paths.
@@ -643,6 +652,10 @@ where
     /// rollback-while-paused semantics (see
     /// [`advance_frame`](P2PSession::advance_frame)).
     npeer: Option<NPeerServe<T>>,
+    /// Whether [`poll_npeer_host_serve`](P2PSession::poll_npeer_host_serve)
+    /// is running. The serve is out of [`Self::npeer`] for that poll, so this
+    /// keeps it visible to [`Self::reactivation_in_flight`] (#995).
+    serve_polling: bool,
     /// Post-serve `JoinCommitted`/`JoinAborted` announcer + commit responder.
     /// Lives past the serve so lifecycle delivery tolerates loss; replaced when
     /// the next N-peer serve concludes, cleared when one opens.
@@ -694,6 +707,7 @@ impl<T: Config> Default for HotJoinState<T> {
             max_snapshot_wire_bytes: DEFAULT_HOT_JOIN_MAX_SNAPSHOT_WIRE_BYTES,
             ack_resends: DEFAULT_HOT_JOIN_ACK_RESENDS,
             npeer: None,
+            serve_polling: false,
             npeer_post: None,
             npeer_next_serve_min_frame: Frame::NULL,
             pending_reactivation: None,
@@ -796,6 +810,21 @@ impl<T: Config> HotJoinState<T> {
     /// Clears the retry backoff after a join completes for `handle`.
     fn clear_serve_retry(&mut self, handle: PlayerHandle) {
         self.serve_retry.remove(&handle);
+    }
+
+    /// Returns `true` while a reactivation or serve is in flight: a joiner
+    /// (set for a hot-joined session's whole lifetime), a 2-peer or N-peer
+    /// serve, or a pending reactivation (reopened or not).
+    ///
+    /// Those paths can lower, restore, or reseed a slot's freeze without a
+    /// coordinated-drop certificate, and neither relay-disengage model covers
+    /// them, so the relay gate stays engaged meanwhile (#995).
+    pub(super) fn reactivation_in_flight(&self) -> bool {
+        self.joiner.is_some()
+            || !self.joining.is_empty()
+            || self.npeer.is_some()
+            || self.serve_polling
+            || self.pending_reactivation.is_some()
     }
 
     /// Returns `true` when this session carries any hot-join orchestration
@@ -1491,8 +1520,11 @@ impl<T: Config> P2PSession<T> {
             event_queue,
             pending_events: VecDeque::new(),
             confirmed_frame_cache: None,
+            floor_round_gate_engaged: false,
             #[cfg(test)]
             confirmed_frame_folds: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            last_relay_topology: std::sync::atomic::AtomicU8::new(0),
             #[cfg(test)]
             confirmed_frame_map_walk: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
@@ -1551,6 +1583,7 @@ impl<T: Config> P2PSession<T> {
                 max_snapshot_wire_bytes: hot_join.max_snapshot_wire_bytes,
                 ack_resends: hot_join.ack_resends,
                 npeer: None,
+                serve_polling: false,
                 npeer_post: None,
                 npeer_next_serve_min_frame: Frame::NULL,
                 pending_reactivation: None,
@@ -2244,7 +2277,7 @@ impl<T: Config> P2PSession<T> {
         // must keep gossiping our view even when input-idle — otherwise a
         // survivor capped at its prediction window with a fully-acked send
         // queue can never deliver the `disconnected` gossip and mesh agreement
-        // (the release condition in `remote_slot_confirmed_bound`) becomes
+        // (the release condition in `remote_slot_confirmed_bound_with_topology`) becomes
         // unreachable. Computed before the endpoint poll below so the flag is
         // live on the poll that follows a detection; cleared the poll after
         // Allocation-free.
@@ -3208,17 +3241,17 @@ impl<T: Config> P2PSession<T> {
     /// Mirroring upstream GGPO's N-player confirmed frame (`PollNPlayers`),
     /// each **remote** slot contributes not its locally-received frame alone,
     /// but a fold over every running remote endpoint's **gossiped** view of
-    /// that slot (the internal `remote_slot_confirmed_bound`): while the slot
+    /// that slot (the internal `remote_slot_confirmed_bound_with_topology`): while the slot
     /// is connected, the minimum of the local receipt and the gossiped views;
     /// once the slot is **locally disconnected** but its drop is not yet
     /// mesh-agreed, the gossiped views ONLY (the local detection value is
     /// dropped from the fold, exactly as GGPO skips
     /// `local_connect_status[i]` when disconnected — required for liveness,
-    /// see `remote_slot_confirmed_bound`). At `N == 2` this collapses to
+    /// see `remote_slot_confirmed_bound_with_topology`). At `N == 2` this collapses to
     /// the local receipt (a peer's self-claim always covers the inputs it
     /// sent), so the value is unchanged in normal operation (two named
     /// conservative transient windows are documented in
-    /// `remote_slot_confirmed_bound`); at `N >= 3` the bound IS the
+    /// `remote_slot_confirmed_bound_with_topology`); at `N >= 3` the bound IS the
     /// mesh-gossip minimum at all times — even a healthy steady state
     /// permanently paces roughly one gossip delivery behind the local
     /// receipt (GGPO `PollNPlayers` parity), and asymmetric loss widens that
@@ -3235,7 +3268,7 @@ impl<T: Config> P2PSession<T> {
     /// sequence-numbered floor round (`pessimistic_floor_relay_topology`,
     /// `slot_round_incomplete`, `pessimistic_floors`); see the
     /// "`N >= 4` corners and their closure" section of
-    /// `remote_slot_confirmed_bound`.
+    /// `remote_slot_confirmed_bound_with_topology`.
     ///
     /// A slot whose disconnect is **mesh-agreed** (locally disconnected and no
     /// running endpoint still reports it connected) is excluded from the
@@ -3279,10 +3312,10 @@ impl<T: Config> P2PSession<T> {
         // The same walk also notes whether any fold endpoint's floor round is
         // still unfresh. `slot_round_incomplete` asks, per slot, whether some
         // fold endpoint is unfresh AND reports the slot connected, so with
-        // every fold endpoint fresh it is false for every slot. After a drop
-        // the relay topology stays engaged for the rest of the session and
-        // every round is fresh between prunes, so skipping the per-slot walk
-        // there removes an O(N * R) pass from each fold (#986).
+        // every fold endpoint fresh it is false for every slot. While a drop
+        // is unsettled the relay topology stays engaged and every round is
+        // fresh between prunes, so skipping the per-slot walk there removes
+        // an O(N * R) pass from each fold (#986).
         let mut collected: SmallVec<[&UdpProtocol<T>; FOLD_ENDPOINTS_INLINE]> = SmallVec::new();
         let mut collected_all = true;
         let mut any_round_unfresh = false;
@@ -3341,7 +3374,7 @@ impl<T: Config> P2PSession<T> {
                 // current confirmed frame — the
                 // value held while the origin was still in our fold (the model's
                 // `CurBound`) — until every folded connected relay has answered the
-                // round (`remote_slot_confirmed_bound` then folds the reorder-immune
+                // round (`remote_slot_confirmed_bound_with_topology` then folds the reorder-immune
                 // `round_floor`) or the slot mesh-agrees (excluded). Capping with
                 // `min` PRESERVES a genuine lowering (a fresh relay's relayed
                 // converge-down below the current confirmed flows through, so freeze

@@ -449,7 +449,7 @@ impl<T: Config> P2PSession<T> {
             // the joiner's first input lands: the freeze barrier folds the
             // rebuilt endpoint's default `{connected, NULL}` status cache into
             // the reactivated slot's bound (min(F-1, NULL) = NULL) — strictly
-            // conservative, see `remote_slot_confirmed_bound`'s N==2 transient
+            // conservative, see `remote_slot_confirmed_bound_with_topology`'s N==2 transient
             // windows. The next advance predicts handle h = RepeatLastConfirmed
             // (== the frozen default == same result as before), and the existing
             // misprediction -> rollback path corrects when the joiner's real
@@ -922,6 +922,18 @@ impl<T: Config> P2PSession<T> {
     /// commit barrier, and the Phase-4 timeout.
     #[cfg(feature = "hot-join")]
     pub(super) fn poll_npeer_host_serve(&mut self) {
+        // #995: the serve is out of `npeer` for the whole poll, and the
+        // capture gate folds `confirmed_frame` meanwhile. Keep the relay
+        // gate's in-flight hold visible until the poll returns, whether the
+        // serve is put back or concluded.
+        self.hot_join.serve_polling = true;
+        self.drive_npeer_host_serve();
+        self.hot_join.serve_polling = false;
+    }
+
+    /// The body of [`Self::poll_npeer_host_serve`].
+    #[cfg(feature = "hot-join")]
+    fn drive_npeer_host_serve(&mut self) {
         // Take the serve out so `self` stays borrowable; put it back unless the
         // serve concluded this poll.
         let Some(mut serve) = self.hot_join.npeer.take() else {
@@ -1913,7 +1925,7 @@ impl<T: Config> P2PSession<T> {
     /// 1. **Confirmed history:**
     ///    `max(confirmed_frame, last_confirmed_frame) >= F`. While this
     ///    survivor holds the reopened pending, the bound clamp in
-    ///    [`remote_slot_confirmed_bound`](Self::remote_slot_confirmed_bound)
+    ///    [`remote_slot_confirmed_bound_with_topology`](Self::remote_slot_confirmed_bound_with_topology)
     ///    folds every disconnected gossip claim for the slot at the seeded
     ///    `F - 1`, so in an ABORTED world the confirmed fold cannot cross
     ///    `F` while the attempt is unresolved: raising any live peer's slot
