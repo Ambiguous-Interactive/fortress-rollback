@@ -1155,6 +1155,88 @@ mod tests {
         );
     }
 
+    // #1008: one serde path per nesting level, so each `depth + 1` is pinned on
+    // its own. Most chains above cross two paths per level and nest well past
+    // the limit, so one path that stopped counting went unnoticed (`Nest` is
+    // the exception: it already pins the enum path's exact boundary).
+    #[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
+    #[serde(transparent)]
+    struct OptionChain(Option<Box<Self>>);
+
+    #[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
+    #[serde(transparent)]
+    struct SeqChain(Vec<Self>);
+
+    #[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
+    #[serde(transparent)]
+    struct MapChain(BTreeMap<u8, Self>);
+
+    /// A named newtype around an option: each level costs the newtype and
+    /// the option, so it pins the newtype increment against `OptionChain`.
+    #[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
+    struct NewtypeChain(Option<Box<Self>>);
+
+    fn option_chain(levels: usize) -> OptionChain {
+        (0..levels).fold(OptionChain(None), |inner, _| {
+            OptionChain(Some(Box::new(inner)))
+        })
+    }
+
+    fn seq_chain(levels: usize) -> SeqChain {
+        (0..levels).fold(SeqChain(Vec::new()), |inner, _| SeqChain(vec![inner]))
+    }
+
+    fn map_chain(levels: usize) -> MapChain {
+        (0..levels).fold(MapChain(BTreeMap::new()), |inner, _| {
+            MapChain(BTreeMap::from([(0, inner)]))
+        })
+    }
+
+    fn newtype_chain(levels: usize) -> NewtypeChain {
+        (0..levels).fold(NewtypeChain(None), |inner, _| {
+            NewtypeChain(Some(Box::new(inner)))
+        })
+    }
+
+    /// Asserts that `build(accepted)` decodes under `limit` and
+    /// `build(accepted + 1)` is rejected by the guard, not by malformed bytes.
+    #[track_caller]
+    fn assert_depth_boundary<T>(build: fn(usize) -> T, limit: usize, accepted: usize)
+    where
+        T: Serialize + DeserializeOwned + PartialEq + fmt::Debug,
+    {
+        let at_limit = encode(&build(accepted));
+        assert_eq!(
+            decode_depth_limited::<T>(&at_limit, limit).expect("the deepest accepted value"),
+            build(accepted)
+        );
+        let past_limit = encode(&build(accepted + 1));
+        assert!(
+            decode_depth_limited::<T>(&past_limit, limit).is_err(),
+            "one level past the boundary must be rejected"
+        );
+        assert_eq!(
+            decode_plain::<T>(&past_limit).expect("control: the rejected blob is well formed"),
+            build(accepted + 1)
+        );
+    }
+
+    /// #1008: each of `visit_some`, `visit_seq`, `visit_map` and
+    /// `visit_newtype_struct` charges exactly one level.
+    #[test]
+    fn each_nesting_path_charges_one_level() {
+        let limit = 6;
+        // The innermost `None` is not a visit that is charged, so `limit`
+        // option wrappers pass; the innermost empty sequence or map is visited
+        // and charged, so `limit - 1` of those pass.
+        assert_depth_boundary(option_chain, limit, limit);
+        assert_depth_boundary(seq_chain, limit, limit - 1);
+        assert_depth_boundary(map_chain, limit, limit - 1);
+        // Each newtype level charges the newtype and the option, and the
+        // innermost newtype is visited too, so `(limit - 1) / 2` levels pass.
+        assert_depth_boundary(newtype_chain, limit, (limit - 1) / 2);
+    }
+
     /// End-to-end through the production entry point `codec::decode_bounded`
     /// (which uses [`MAX_DECODE_DEPTH`]): a deeply-recursive `Config::State`-shaped
     /// blob is rejected with a recoverable error instead of aborting, while a
@@ -1222,14 +1304,15 @@ mod tests {
         }
     }
 
-    /// #983: a sequence that declares 2^40 elements in an 8-byte blob is
+    /// #983: a sequence that declares 2^32 - 1 elements in an 8-byte blob is
     /// offered at most the blob's length as its size hint, so no visitor can
-    /// preallocate from the declared count.
+    /// preallocate from the declared count. The count fits a 32-bit `usize`,
+    /// so the hint is reached on every target (#1008).
     #[test]
     fn size_hint_never_exceeds_the_input_length() {
         use crate::network::codec;
 
-        let declared = (1_u64 << 40).to_le_bytes();
+        let declared = u64::from(u32::MAX).to_le_bytes();
         let (probe, consumed) = codec::decode_bounded_prefix_with_consumed::<HintProbe>(&declared)
             .expect("the probe reads only the length");
         assert_eq!(consumed, 8);
@@ -1243,8 +1326,8 @@ mod tests {
         use crate::network::codec;
 
         let mut blob = 2_u64.to_le_bytes().to_vec();
-        blob.extend_from_slice(&(1_u64 << 40).to_le_bytes());
-        blob.extend_from_slice(&(1_u64 << 40).to_le_bytes());
+        blob.extend_from_slice(&u64::from(u32::MAX).to_le_bytes());
+        blob.extend_from_slice(&u64::from(u32::MAX).to_le_bytes());
         let (probes, consumed) =
             codec::decode_bounded_prefix_with_consumed::<Vec<HintProbe>>(&blob)
                 .expect("each probe reads only its length");
@@ -1343,7 +1426,7 @@ mod tests {
     fn type_sized_hints_pass_through_an_exhausted_budget() {
         use crate::network::codec;
 
-        let mut blob = (1_u64 << 40).to_le_bytes().to_vec();
+        let mut blob = u64::from(u32::MAX).to_le_bytes().to_vec();
         blob.extend_from_slice(&[1, 2, 3]);
         let ((probe, tuple), consumed) =
             codec::decode_bounded_prefix_with_consumed::<(HintProbe, TupleHint)>(&blob).unwrap();

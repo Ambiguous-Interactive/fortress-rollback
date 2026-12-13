@@ -9115,6 +9115,9 @@ fn unseen_commit_ignores_a_certified_dropped_source() {
         SessionState::Running,
         "a certified-dropped endpoint alone must not halt the target"
     );
+    // A non-member's copy is not journaled either, so it cannot evict a
+    // member's evidence from the `num_players`-bounded journal (#1008).
+    assert!(session.coordinated_drop.unseen_commits.is_empty());
 }
 
 /// #985 review round 2: a source recorded before it was certified dropped no
@@ -9189,6 +9192,10 @@ fn unseen_commit_ignores_a_reserved_joiner_source() {
         session.current_state(),
         SessionState::Running,
         "the reserved joiner alone must not halt the target"
+    );
+    assert!(
+        session.coordinated_drop.unseen_commits.is_empty(),
+        "a reserved joiner's copy must not occupy the evidence journal"
     );
     // The epoch's one other member still removes it on its own.
     assert_eq!(
@@ -15371,6 +15378,68 @@ fn drive_coordinated_drop_keeps_its_extension_when_the_silent_participant_is_hea
     hear_every_participant(&mut session);
     session.drive_coordinated_drop();
     assert_eq!(session.current_state(), SessionState::Synchronizing);
+}
+
+/// #1008: a recomputed extension that shrinks but still exceeds the base
+/// keeps the latest instant granted to the same operation, and a different
+/// operation starts from its own computation.
+#[test]
+fn latch_deadline_keeps_the_latest_grant_per_operation() {
+    let (mut session, started_at, _clock) =
+        silent_participant_drop_session(web_time::Duration::ZERO);
+    let operation = session
+        .coordinated_drop
+        .active
+        .as_ref()
+        .expect("active attempt")
+        .operation;
+    let other = DropOperationId {
+        sequence: operation.sequence + 1,
+        ..operation
+    };
+    let five = web_time::Duration::from_secs(5);
+    let three = web_time::Duration::from_secs(3);
+    let state = &mut session.coordinated_drop;
+    assert_eq!(state.latch_deadline(operation, started_at, five), five);
+    assert_eq!(
+        state.latch_deadline(operation, started_at, three),
+        five,
+        "a shrinking extension above the base keeps the grant"
+    );
+    assert_eq!(
+        state.latch_deadline(other, started_at, three),
+        three,
+        "another operation does not inherit the grant"
+    );
+}
+
+/// #1008: the verdict is due once the peer has been silent for exactly
+/// `min_silence`, and not a moment before.
+#[test]
+fn silence_verdict_due_counts_exactly_min_silence_as_silent() {
+    let (mut session, started_at, _clock) =
+        silent_participant_drop_session(web_time::Duration::ZERO);
+    silence_participant(&mut session, 3, started_at);
+    let endpoint = session
+        .player_reg
+        .remotes
+        .get(&test_addr(9403))
+        .expect("participant endpoint");
+    let grace = web_time::Duration::from_secs(1);
+    let due = started_at
+        .checked_add(endpoint.disconnect_timeout())
+        .expect("verdict instant");
+    assert_eq!(
+        endpoint.silence_verdict_due(started_at + grace, grace),
+        Some(due)
+    );
+    assert_eq!(
+        endpoint.silence_verdict_due(
+            started_at + grace - web_time::Duration::from_millis(1),
+            grace
+        ),
+        None
+    );
 }
 
 /// #984 review round 2: a fallback admission may move `started_at` earlier.
