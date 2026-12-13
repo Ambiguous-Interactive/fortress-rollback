@@ -714,7 +714,9 @@ mod tests {
 
         // Send buffer should be larger than ideal packet size
         // Use compile-time check instead of runtime assertion
-        const _: () = assert!(SEND_BUFFER_SIZE > IDEAL_MAX_UDP_PACKET_SIZE);
+        const _: () = {
+            assert!(SEND_BUFFER_SIZE > IDEAL_MAX_UDP_PACKET_SIZE);
+        };
     }
 
     #[tokio::test]
