@@ -9478,3 +9478,304 @@ fn p2p_removed_target_learns_its_removal_when_one_survivor_remains() -> Result<(
     );
     Ok(())
 }
+
+// #1003: a `ContinueWithout` survivor used to adopt a peer's gossiped
+// `{disconnected, F}` status through `update_player_disconnects`' propagated
+// path when no coordinated-drop state covered the slot, freezing the slot
+// without a certificate and continuing. A halted legacy `disconnect_player`
+// caller keeps gossiping that status, so two running peers could confirm
+// different inputs for the same frame. An uncertified first-time adoption now
+// fails closed instead.
+
+/// Collects `frame -> input value` for `slot` from each confirmed frame in
+/// `lo..=hi` on `session`; frames that are not confirmed or already discarded
+/// are skipped.
+fn confirmed_slot_inputs(
+    session: &P2PSession<StubConfig>,
+    slot: usize,
+    lo: i32,
+    hi: i32,
+) -> BTreeMap<i32, u32> {
+    let mut out = BTreeMap::new();
+    for frame in lo..=hi {
+        if let Ok(inputs) = session.confirmed_inputs_for_frame(Frame::new(frame)) {
+            if let Some(input) = inputs.get(slot) {
+                out.insert(frame, input.inp);
+            }
+        }
+    }
+    out
+}
+
+/// Frames in both views whose confirmed inputs differ, as
+/// `(frame, left, right)`.
+fn confirmed_divergence(
+    left: &BTreeMap<i32, u32>,
+    right: &BTreeMap<i32, u32>,
+) -> Vec<(i32, u32, u32)> {
+    left.iter()
+        .filter_map(|(frame, l)| {
+            right
+                .get(frame)
+                .filter(|r| *r != l)
+                .map(|r| (*frame, *l, *r))
+        })
+        .collect()
+}
+
+fn drain_peer_dropped(session: &mut P2PSession<StubConfig>, into: &mut Vec<PlayerHandle>) {
+    for event in session.events() {
+        if let FortressEvent::PeerDropped { handle, .. } = event {
+            into.push(handle);
+        }
+    }
+}
+
+/// N=3, all `ContinueWithout`. X's receipt of Y lags, then X kicks Y with the
+/// legacy `disconnect_player` and its Goodbyes to Y are lost. X halts but keeps
+/// gossiping `{Y: disconnected, L}`. Before #1003, Z adopted that claim with no
+/// certificate, emitted `PeerDropped(Y)`, kept running and confirmed Y frozen
+/// at `L` while Y confirmed its own real inputs for the same frames.
+#[test]
+fn p2p_uncertified_gossip_adoption_fails_closed_instead_of_diverging() -> Result<(), FortressError>
+{
+    let (y_view, z_view, z_state, z_dropped_y) = run_uncertified_gossip_adoption_n3(true)?;
+    let diverged = confirmed_divergence(&y_view, &z_view);
+    assert!(
+        diverged.is_empty(),
+        "Y and Z confirmed different inputs for slot Y (frame, Y, Z): {diverged:?}"
+    );
+    assert!(
+        !z_dropped_y,
+        "an uncertified adoption must not report a graceful PeerDropped"
+    );
+    assert_ne!(
+        z_state,
+        SessionState::Running,
+        "Z must fail closed on uncertified disconnect gossip"
+    );
+    Ok(())
+}
+
+/// Control: when X's Goodbye reaches Y, Y starts a certified removal of X,
+/// which pre-empts the uncertified adoption, so nothing diverges.
+#[test]
+fn p2p_uncertified_gossip_adoption_control_with_goodbye_delivered() -> Result<(), FortressError> {
+    let (y_view, z_view, _, _) = run_uncertified_gossip_adoption_n3(false)?;
+    let diverged = confirmed_divergence(&y_view, &z_view);
+    assert!(diverged.is_empty(), "(frame, Y, Z): {diverged:?}");
+    Ok(())
+}
+
+/// Returns Y's and Z's confirmed views of slot Y, Z's final state, and whether
+/// Z reported `PeerDropped(Y)`.
+fn run_uncertified_gossip_adoption_n3(
+    suppress_goodbye: bool,
+) -> Result<(BTreeMap<i32, u32>, BTreeMap<i32, u32>, SessionState, bool), FortressError> {
+    let long = Duration::from_secs(20);
+    let (mut sess_x, mut sess_y, mut sess_z, blocked, x_addr, y_addr, _z_addr, clock) =
+        build_filtered_three_player_sessions_with_timeouts_and_prediction([long; 3], 8)?;
+    let h_x = PlayerHandle::new(0);
+    let h_y = PlayerHandle::new(1);
+    let h_z = PlayerHandle::new(2);
+    let mut stub_x = GameStub::new();
+    let mut stub_y = GameStub::new();
+    let mut stub_z = GameStub::new();
+    let mut states_x = BTreeMap::new();
+    let mut states_y = BTreeMap::new();
+    let mut states_z = BTreeMap::new();
+
+    for i in 0..6_u32 {
+        poll_three(&mut sess_x, &mut sess_y, &mut sess_z, &clock, 3);
+        try_advance_recording(&mut sess_x, &mut stub_x, h_x, i, &mut states_x)?;
+        try_advance_recording(&mut sess_y, &mut stub_y, h_y, 1000 + i, &mut states_y)?;
+        try_advance_recording(&mut sess_z, &mut stub_z, h_z, 2000 + i, &mut states_z)?;
+    }
+    poll_three(&mut sess_x, &mut sess_y, &mut sess_z, &clock, 8);
+
+    // Y -> X lags, so X's receipt of Y stalls while everyone keeps advancing
+    // inside the prediction window.
+    blocked.block(y_addr, x_addr);
+    for i in 0..6_u32 {
+        poll_three(&mut sess_x, &mut sess_y, &mut sess_z, &clock, 2);
+        try_advance_recording(&mut sess_x, &mut stub_x, h_x, 100 + i, &mut states_x)?;
+        try_advance_recording(&mut sess_y, &mut stub_y, h_y, 1100 + i, &mut states_y)?;
+        try_advance_recording(&mut sess_z, &mut stub_z, h_z, 2100 + i, &mut states_z)?;
+    }
+    poll_three(&mut sess_x, &mut sess_y, &mut sess_z, &clock, 4);
+
+    if suppress_goodbye {
+        blocked.block(x_addr, y_addr);
+    }
+    sess_x.disconnect_player(h_y)?;
+    assert_ne!(
+        sess_x.current_state(),
+        SessionState::Running,
+        "the legacy kick halts X"
+    );
+
+    let mut z_dropped = Vec::new();
+    for i in 0..40_u32 {
+        poll_three(&mut sess_x, &mut sess_y, &mut sess_z, &clock, 2);
+        let _ = try_advance_recording(&mut sess_y, &mut stub_y, h_y, 1200 + i, &mut states_y)?;
+        let _ = try_advance_recording(&mut sess_z, &mut stub_z, h_z, 2200 + i, &mut states_z)?;
+        drain_peer_dropped(&mut sess_z, &mut z_dropped);
+        for _ in sess_y.events() {}
+        for _ in sess_x.events() {}
+    }
+
+    let hi = sess_y
+        .confirmed_frame()
+        .as_i32()
+        .min(sess_z.confirmed_frame().as_i32());
+    Ok((
+        confirmed_slot_inputs(&sess_y, 1, 0, hi),
+        confirmed_slot_inputs(&sess_z, 1, 0, hi),
+        sess_z.current_state(),
+        z_dropped.contains(&h_y),
+    ))
+}
+
+/// N=4, all `ContinueWithout`: the `DoubleFailureRelay` trace shape, where two
+/// survivors B and C that do not own slot D confirm different inputs for it.
+/// Every freeze and prune is an uncertified adoption of a halted legacy
+/// caller's gossip:
+///
+/// 1. D -> A lags, so A's receipt of D stalls (A is the low origin).
+/// 2. B -> C, A -> C, A -> D and D -> B are cut; A kicks D, so B adopts D's
+///    drop at A's low frame.
+/// 3. D kicks A: C adopts A's drop and relays it to B, which adopts it, so B
+///    has one running remote and the floor-round gate is off.
+/// 4. D kicks B: C adopts B's drop and is left with D, its gate off too.
+///
+/// Before #1003, B confirmed D frozen while C confirmed D's real inputs.
+#[test]
+fn p2p_n4_uncertified_relay_adoption_does_not_diverge_survivors() -> Result<(), FortressError> {
+    let long = Duration::from_secs(20);
+    let (
+        mut sess_a,
+        mut sess_b,
+        mut sess_c,
+        mut sess_d,
+        blocked,
+        a_addr,
+        b_addr,
+        c_addr,
+        d_addr,
+        clock,
+    ) = build_filtered_four_player_sessions_with_timeouts_and_prediction([long; 4], 8)?;
+    let h = [0, 1, 2, 3].map(PlayerHandle::new);
+    let mut stubs = [
+        GameStub::new(),
+        GameStub::new(),
+        GameStub::new(),
+        GameStub::new(),
+    ];
+    let mut states: [BTreeMap<i32, StateStub>; 4] = Default::default();
+
+    macro_rules! step {
+        ($polls:expr, $who:expr, $base:expr) => {{
+            poll_four(
+                &mut sess_a,
+                &mut sess_b,
+                &mut sess_c,
+                &mut sess_d,
+                &clock,
+                $polls,
+            );
+            let who: [bool; 4] = $who;
+            let base: u32 = $base;
+            if who[0] {
+                try_advance_recording(&mut sess_a, &mut stubs[0], h[0], base, &mut states[0])?;
+            }
+            if who[1] {
+                try_advance_recording(
+                    &mut sess_b,
+                    &mut stubs[1],
+                    h[1],
+                    1000 + base,
+                    &mut states[1],
+                )?;
+            }
+            if who[2] {
+                try_advance_recording(
+                    &mut sess_c,
+                    &mut stubs[2],
+                    h[2],
+                    2000 + base,
+                    &mut states[2],
+                )?;
+            }
+            if who[3] {
+                try_advance_recording(
+                    &mut sess_d,
+                    &mut stubs[3],
+                    h[3],
+                    3000 + base,
+                    &mut states[3],
+                )?;
+            }
+            for session in [&mut sess_a, &mut sess_b, &mut sess_c, &mut sess_d] {
+                for _ in session.events() {}
+            }
+        }};
+    }
+
+    for i in 0..6_u32 {
+        step!(3, [true; 4], i);
+    }
+    poll_four(
+        &mut sess_a,
+        &mut sess_b,
+        &mut sess_c,
+        &mut sess_d,
+        &clock,
+        8,
+    );
+
+    blocked.block(d_addr, a_addr);
+    for i in 0..6_u32 {
+        step!(2, [true; 4], 100 + i);
+    }
+    poll_four(
+        &mut sess_a,
+        &mut sess_b,
+        &mut sess_c,
+        &mut sess_d,
+        &clock,
+        4,
+    );
+
+    blocked.block(b_addr, c_addr);
+    blocked.block(a_addr, c_addr);
+    blocked.block(a_addr, d_addr);
+    blocked.block(d_addr, b_addr);
+    sess_a.disconnect_player(h[3])?;
+    for i in 0..10_u32 {
+        step!(2, [false, true, true, true], 200 + i);
+    }
+
+    sess_d.disconnect_player(h[0])?;
+    for i in 0..20_u32 {
+        step!(2, [false, true, true, false], 300 + i);
+    }
+
+    sess_d.disconnect_player(h[1])?;
+    for i in 0..20_u32 {
+        step!(2, [false, true, true, false], 400 + i);
+    }
+
+    let hi = sess_b
+        .confirmed_frame()
+        .as_i32()
+        .min(sess_c.confirmed_frame().as_i32());
+    let diverged = confirmed_divergence(
+        &confirmed_slot_inputs(&sess_b, 3, 0, hi),
+        &confirmed_slot_inputs(&sess_c, 3, 0, hi),
+    );
+    assert!(
+        diverged.is_empty(),
+        "survivors B and C confirmed different inputs for slot D (frame, B, C): {diverged:?}"
+    );
+    Ok(())
+}
