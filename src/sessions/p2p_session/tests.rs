@@ -9096,6 +9096,74 @@ fn unseen_commit_needs_one_source_when_one_other_member_remains() {
     );
 }
 
+/// #985 review: a source outside the epoch is never certificate evidence,
+/// even where one member's certificate would suffice.
+#[test]
+fn unseen_commit_ignores_a_certified_dropped_source() {
+    let mut session = n_player_majority_session(PlayerHandle::new(1), 3);
+    session
+        .coordinated_drop
+        .certified_dropped
+        .insert(PlayerHandle::new(2));
+    let commit = unseen_removal_commit(1);
+    assert_eq!(
+        session.coordinated_drop_accept_commit(commit, Some(2)),
+        Ok(())
+    );
+    assert_eq!(
+        session.current_state(),
+        SessionState::Running,
+        "a certified-dropped endpoint alone must not halt the target"
+    );
+}
+
+/// #985 review: a reserved hot-join slot is not a voter, so a joiner whose
+/// link is already running cannot halt a member with a forged commit.
+#[cfg(feature = "hot-join")]
+#[test]
+fn unseen_commit_ignores_a_reserved_joiner_source() {
+    let mut session: P2PSession<TestConfig> = SessionBuilder::new()
+        .with_num_players(3)
+        .expect("num_players")
+        .add_player(PlayerType::Remote(test_addr(9400)), PlayerHandle::new(0))
+        .expect("remote member")
+        .add_player(PlayerType::Local, PlayerHandle::new(1))
+        .expect("local member")
+        .add_reserved_player(test_addr(9402), PlayerHandle::new(2))
+        .expect("reserved slot")
+        .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
+        .expect("session");
+    for endpoint in session.player_reg.remotes.values_mut() {
+        endpoint.force_running_for_tests();
+    }
+    for status in session.local_connect_status.iter_mut().take(3) {
+        *status = ConnectionStatus {
+            disconnected: false,
+            last_frame: Frame::new(10),
+            epoch: 0,
+        };
+    }
+    session.state = SessionState::Running;
+    assert_eq!(session.coordinated_drop_membership_epoch(), vec![0, 1]);
+
+    let commit = unseen_removal_commit(1);
+    assert_eq!(
+        session.coordinated_drop_accept_commit(commit, Some(2)),
+        Ok(())
+    );
+    assert_eq!(
+        session.current_state(),
+        SessionState::Running,
+        "the reserved joiner alone must not halt the target"
+    );
+    // The epoch's one other member still removes it on its own.
+    assert_eq!(
+        session.coordinated_drop_accept_commit(commit, Some(0)),
+        Ok(())
+    );
+    assert_eq!(session.current_state(), SessionState::Synchronizing);
+}
+
 /// #985 control: with two other live members on the same three-slot roster,
 /// one source is still not certificate evidence.
 #[test]

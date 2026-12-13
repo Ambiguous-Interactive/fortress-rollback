@@ -745,7 +745,9 @@ impl<T: Config> P2PSession<T> {
     /// hot-join slot. There the sole other member is enough. Otherwise this
     /// would ignore every copy of a certificate that removed this session, and
     /// a still-running target would keep playing on a history that already
-    /// dropped it until its own `disconnect_timeout`.
+    /// dropped it until its own `disconnect_timeout`. Only epoch members other
+    /// than this session count as sources, so a reserved joiner or a departed
+    /// endpoint is never evidence.
     pub(super) fn coordinated_drop_unseen_commit_corroborated(
         &mut self,
         commit: DropCommit,
@@ -760,10 +762,16 @@ impl<T: Config> P2PSession<T> {
             .local_player_handles_iter()
             .filter_map(|handle| u16::try_from(handle.as_usize()).ok())
             .min();
-        let other_members = self
-            .coordinated_drop_membership_epoch()
-            .into_iter()
-            .filter(|member| Some(*member) != local_participant)
+        // Only another member of the current epoch is certificate evidence. A
+        // reserved hot-join joiner can already reach this path over a running
+        // link, and it must not halt a member on its own (#985 review).
+        let epoch = self.coordinated_drop_membership_epoch();
+        if Some(source) == local_participant || !epoch.contains(&source) {
+            return false;
+        }
+        let other_members = epoch
+            .iter()
+            .filter(|member| Some(**member) != local_participant)
             .count();
         let needed = if other_members <= 1 { 1 } else { 2 };
         if !self
