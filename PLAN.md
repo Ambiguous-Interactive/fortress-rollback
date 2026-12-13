@@ -29,6 +29,6 @@ working this list in order; a P0/P1 fix still needs its red test or benchmark fi
    two calls saves at most about 1.5k Ir per advance, short of 5% on its own, and needs its own
    design and review because the gate guards `NoConfirmedDivergence`. Exit: within 5% in Ir, or a
    re-scoped bound recorded on #986.
-2. P3 follow-ups: #990 (PCT row vacuity), #987 (preflight changelog budget), #1016 (restage the
-   live floor-round simulation rows). Exit: each issue is closed by a merged PR whose test or check
-   fails before the fix.
+2. P3 follow-ups: #990 (PCT row vacuity), #1016 (restage the live floor-round simulation rows),
+   #1030 (the wire-endianness comment stripper mistakes lifetimes for char literals). Exit: each
+   issue is closed by a merged PR whose test or check fails before the fix.
