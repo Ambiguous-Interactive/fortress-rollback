@@ -397,6 +397,40 @@ def test_windows_miri_misc_lane_is_split_without_coverage_gaps() -> None:
     assert skips(lane_c) == dedicated | {"input_queue::", "error::", "tests::"}
 
 
+def test_macos_miri_core_lane_is_split_without_coverage_gaps() -> None:
+    """The macOS core modules run in two shards, matching Windows.
+
+    One `sessions:: network:: sync_layer::` shard ran 19 to 30 minutes against
+    the 30-minute cap and timed out on main as tests were added. Splitting it
+    keeps each shard well under the cap; the misc shard still skips exactly
+    the modules the dedicated shards run.
+    """
+    workflow = _load_ci_rust_workflow()
+    miri_job = workflow["jobs"]["miri"]
+
+    lanes = {
+        entry["name"]: entry
+        for entry in miri_job["strategy"]["matrix"]["include"]
+        if entry["os"] == "macos-latest"
+    }
+    assert set(lanes) == {"macOS - sessions", "macOS - network", "macOS - misc"}
+    for lane in lanes.values():
+        assert lane["seeds"] == "0..1"
+
+    assert lanes["macOS - sessions"]["test_filter"].split() == ["sessions::"]
+    assert lanes["macOS - network"]["test_filter"].split() == ["network::", "sync_layer::"]
+    assert lanes["macOS - misc"]["test_filter"] == ""
+
+    def skips(entry: dict) -> set[str]:
+        words = shlex.split(entry["skip_filter"])
+        return {words[index + 1] for index, word in enumerate(words) if word == "--skip"}
+
+    slow = {"property_tests", "concurrent"}
+    assert skips(lanes["macOS - sessions"]) == slow
+    assert skips(lanes["macOS - network"]) == slow
+    assert skips(lanes["macOS - misc"]) == slow | {"sessions::", "network::", "sync_layer::"}
+
+
 def test_big_endian_runtime_lane_is_narrow_and_uses_s390x_qemu() -> None:
     """The big-endian lane must run only the pinned codec, schedule, and fixture probes."""
     workflow = _load_ci_rust_workflow()
