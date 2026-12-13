@@ -17,14 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Breaking:** lockstep with `DesyncDetection::On` (the default) requests a `SaveGameState` at each scheduled checksum frame. Save it with a checksum, or set `DesyncDetection::Off` to get no saves; see `docs/migration.md` (#905).
-- Documentation publishes only to GitHub Pages; the generated `wiki/` mirror and its sync workflow are removed.
 - The crates.io package ships the library only: unit-test, golden-fixture, and Kani proof modules are left out, so the download drops from 1.1 MiB to 722 KiB compressed. The packaged crate is no longer self-testable (#871).
-- Markdown linting uses the Rust `rumdl` binary, and external link checking uses the Rust `lychee` checker with a persistent cache. `cargo-spellcheck` on pull requests checks only changed Rust files; pushes, schedules, and merge groups keep the full sweep.
+- Documentation publishes only to GitHub Pages (the `wiki/` mirror is removed). Markdown linting uses `rumdl`, link checking uses `lychee` with a persistent cache, and `cargo-spellcheck` on pull requests checks only changed Rust files.
 - `SaveMode::Sparse` with `DesyncDetection::On` (the default) also requests a `SaveGameState` at each scheduled checksum frame, used only for its checksum. Restore from the cell a `LoadGameState` names, not the latest save (#892).
 - Receiving input allocates less: frames the peer resent are skipped instead of buffered, and only spectator sessions build a connect-status snapshot. A 2-player receive poll drops from 5 to 4 allocations, and its cost no longer grows with the RTT or player count (#898, #899).
 - With recording on, `advance_frame` no longer re-runs the confirmation fold for each recorded frame or stages frames in a per-advance `Vec`: a recording session folds as often as one without recording (#937).
 - Confirming a frame walks the remote endpoints once per fold, for up to 16 remotes, instead of once per player slot. A fold runs 48% fewer instructions at 8 players and 58% fewer at 16, and a 16-player frame 14% fewer. Results are unchanged (#896).
 - `advance_frame` encodes local input once per frame for all remote peers and spectators, and reuses each peer's acknowledged input buffer: a warmed 16-peer mesh frame allocates 31 times instead of 46, and 8- and 16-peer advances run about 4-5% faster (#893).
+- **Breaking:** `start_hot_join_session` rejects `with_recording(true)` with `NotSupported`: a joiner's replay filled every frame before it joined with placeholder inputs and could not play back. Build joiners without recording; record on a peer that ran from frame 0 (#981).
 - **Breaking:** protocol v4 adds the input-queue length to the sync handshake. Player peers with different `InputQueueConfig::queue_length` now fail with the new `IncompatibleSessionReason::QueueLength` instead of overflowing mid-session; v3 peers are rejected (#912).
 
 ### Fixed

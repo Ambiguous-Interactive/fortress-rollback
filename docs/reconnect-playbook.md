@@ -69,7 +69,9 @@ Hot join is feature-gated and is not transparent reconnection:
 1. Configure the original mesh for hot join and graceful peer removal.
 2. Complete the old generation's coordinated drop. Do not reuse a live slot prematurely.
 3. Build the replacement with `start_hot_join_session` using input delay zero, a prediction
-   window of at least one, and the save-mode requirements documented by the builder.
+   window of at least one, and the save-mode requirements documented by the builder. Leave
+   `with_recording` off: a joiner has no history from frame 0, so recording is rejected. Record
+   on a survivor instead.
 4. Keep polling every survivor and the joiner through snapshot transfer and activation.
 5. Treat the joiner as active only when its session reaches `Running`.
 6. Inspect `hot_join_metrics()`: `completed` must be true, while `polls_to_running` and

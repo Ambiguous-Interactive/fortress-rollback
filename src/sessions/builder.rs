@@ -1134,7 +1134,10 @@ impl<T: Config> SessionBuilder<T> {
     /// inputs as they are processed. After the session ends, call
     /// [`P2PSession::into_replay`] to extract the recorded [`Replay`].
     ///
-    /// Recording is disabled by default.
+    /// Recording is disabled by default. A hot-join joiner cannot record:
+    /// `start_hot_join_session` rejects recording with
+    /// [`InvalidRequestKind::NotSupported`], because the joiner has no
+    /// history from frame 0.
     ///
     /// # Example
     ///
@@ -1775,6 +1778,12 @@ impl<T: Config> SessionBuilder<T> {
     /// - Returns the same player-count errors as
     ///   [`start_p2p_session`](Self::start_p2p_session) (every slot must be
     ///   registered).
+    /// - Returns [`InvalidRequestKind::NotSupported`] if replay recording is
+    ///   enabled ([`with_recording`](Self::with_recording)). A [`Replay`]
+    ///   plays from frame 0, and a joiner has no history from frame 0 (its
+    ///   inputs start at the loaded snapshot), so its recording could only
+    ///   fill those frames with placeholder inputs. Record on a peer that ran
+    ///   from frame 0.
     /// - Returns [`InvalidRequestKind::NotSupported`] if more than one distinct
     ///   remote machine is registered (an N>=3-mesh joiner, supported) without
     ///   `SaveMode::EveryFrame`: the N-peer joiner's rollback baseline is the
@@ -1921,6 +1930,18 @@ impl<T: Config> SessionBuilder<T> {
             return Err(InvalidRequestKind::NotEnoughPlayers {
                 expected: self.num_players,
                 actual: registered_count,
+            }
+            .into());
+        }
+
+        // A joiner's input queues start at its loaded snapshot, and a replay
+        // plays from frame 0 state the joiner never had. Recording would fill
+        // every frame below the activation frame with placeholder inputs and
+        // one violation each (#981), so refuse it for both joiner roles. Lives
+        // in this shared tail so the test bypass is covered too.
+        if self.recording {
+            return Err(InvalidRequestKind::NotSupported {
+                operation: "start_hot_join_session with replay recording (a Replay plays from frame 0, and a joiner has no history from frame 0; record on a peer that ran from frame 0)",
             }
             .into());
         }
