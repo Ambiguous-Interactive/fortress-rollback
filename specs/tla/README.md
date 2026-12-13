@@ -854,12 +854,25 @@ python3 scripts/verification/check-tla-tools-digest.py
 The reconciler reads the GitHub releases API and fails with one `error:` line
 naming the version, the pinned digest, and the upstream digest. It runs in the
 required PR gate (`TLA+ Tools Pin Reconciliation`) whenever a candidate changes
-the pin or one of its consumers, in the agent preflight for the same changed
-files, and before the cache and download in the `TLA+ Model Checking` job. The
-TLA+ project rebuilds the rolling `tla2tools.jar` under an existing release tag,
-so the published digest can change with no commit in this repository; update
-both pin files in the same commit and record the upstream release in the pull
-request. An explicit `TLA_TOOLS_JAR` that resolves outside the managed cache is
+the pin or one of its consumers, and in the agent preflight for the same changed
+files. The TLA+ project rebuilds the rolling `tla2tools.jar` under an existing
+release tag, so the published digest can change with no commit in this
+repository. The `TLA+ Model Checking` job therefore runs it with
+`--warn-on-drift`, which turns drift into one warning. That job still fails if
+its jar cache misses: upstream no longer serves the reviewed jar, so the fetcher
+rejects the rebuilt one. The failure lasts until the rotation PR merges.
+
+The daily `TLA+ Tools Rotation` workflow
+(`.github/workflows/tla-tools-rotation.yml`) runs the reconciler with
+`--rotate`, so it rewrites `.tla-tools-digest` to the published digest on drift.
+Its `verify` job runs every spec on the rebuilt jar, holding no secrets and a
+read-only token. Only if all pass does its `propose` job, on a fresh runner that
+runs nothing from the jar, open a rotation PR as the automation App. A person
+reviews and merges it. For a manual rotation or a version change, update both
+pin files in the same commit and record the upstream release in the pull
+request.
+
+An explicit `TLA_TOOLS_JAR` that resolves outside the managed cache is
 caller-managed and skips the digest check; a relative spelling of the managed
 path is normalized and still verified.
 

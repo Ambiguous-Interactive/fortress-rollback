@@ -200,6 +200,101 @@ def test_mismatched_fixture_digest_fails_with_one_error_line(tmp_path: Path) -> 
     assert "Traceback" not in result.stderr
 
 
+def _outputs(path: Path) -> dict[str, str]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return dict(line.split("=", 1) for line in lines)
+
+
+def test_rotate_rewrites_a_drifted_pin_to_the_upstream_digest(tmp_path: Path) -> None:
+    """v1.8.0 is a rolling prerelease: upstream rebuilds its jar under the
+    same tag. --rotate moves the pin to the published digest for the
+    rotation workflow, which then re-runs every spec before proposing it."""
+    _, digest_file = _write_pin(tmp_path, digest=PINNED_DIGEST)
+    fixture = _write_fixture(tmp_path, _release())
+    outputs = tmp_path / "github-output"
+
+    result = _run(
+        tmp_path, "--fixture", str(fixture), "--rotate", "--github-output", str(outputs)
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert digest_file.read_text(encoding="utf-8") == f"{UPSTREAM_DIGEST}\n"
+    assert f"rotated: sha256 {PINNED_DIGEST} -> {UPSTREAM_DIGEST}" in result.stdout
+    assert _outputs(outputs) == {
+        "rotated": "true",
+        "version": "1.8.0",
+        "pinned": PINNED_DIGEST,
+        "upstream": UPSTREAM_DIGEST,
+    }
+
+
+def test_rotate_leaves_a_current_pin_alone(tmp_path: Path) -> None:
+    _, digest_file = _write_pin(tmp_path, digest=UPSTREAM_DIGEST)
+    before = digest_file.read_text(encoding="utf-8")
+    fixture = _write_fixture(tmp_path, _release())
+    outputs = tmp_path / "github-output"
+
+    result = _run(
+        tmp_path, "--fixture", str(fixture), "--rotate", "--github-output", str(outputs)
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert digest_file.read_text(encoding="utf-8") == before
+    assert "verified" in result.stdout
+    assert _outputs(outputs)["rotated"] == "false"
+
+
+def test_rotate_still_fails_closed_without_a_published_digest(tmp_path: Path) -> None:
+    _, digest_file = _write_pin(tmp_path, digest=PINNED_DIGEST)
+    before = digest_file.read_text(encoding="utf-8")
+    fixture = _write_fixture(tmp_path, _release(digest=None))
+
+    result = _run(tmp_path, "--fixture", str(fixture), "--rotate")
+
+    assert result.returncode == 1
+    assert len(_error_lines(result)) == 1, result.stderr
+    assert digest_file.read_text(encoding="utf-8") == before
+
+
+def test_warn_on_drift_reports_a_warning_and_passes(tmp_path: Path) -> None:
+    """The scheduled TLA+ lane reports drift without failing: the rotation
+    workflow resolves it, and the PR gate still fails a drifted pin."""
+    _, digest_file = _write_pin(tmp_path, digest=PINNED_DIGEST)
+    before = digest_file.read_text(encoding="utf-8")
+    fixture = _write_fixture(tmp_path, _release())
+
+    result = _run(tmp_path, "--fixture", str(fixture), "--warn-on-drift")
+
+    assert result.returncode == 0, result.stderr
+    warnings = [line for line in result.stdout.splitlines() if line.startswith("::warning::")]
+    assert len(warnings) == 1, result.stdout
+    assert f"pinned {PINNED_DIGEST}" in warnings[0]
+    assert f"upstream {UPSTREAM_DIGEST}" in warnings[0]
+    assert digest_file.read_text(encoding="utf-8") == before
+
+
+def test_warn_on_drift_still_fails_closed_without_a_published_digest(
+    tmp_path: Path,
+) -> None:
+    _write_pin(tmp_path, digest=PINNED_DIGEST)
+    fixture = _write_fixture(tmp_path, _release(digest=None))
+
+    result = _run(tmp_path, "--fixture", str(fixture), "--warn-on-drift")
+
+    assert result.returncode == 1
+    assert len(_error_lines(result)) == 1, result.stderr
+
+
+def test_rotate_and_warn_on_drift_are_exclusive(tmp_path: Path) -> None:
+    _write_pin(tmp_path)
+    fixture = _write_fixture(tmp_path, _release())
+
+    result = _run(tmp_path, "--fixture", str(fixture), "--rotate", "--warn-on-drift")
+
+    assert result.returncode == 2
+    assert "not allowed with" in result.stderr
+
+
 def test_digest_differing_in_one_byte_fails_with_both_digests(
     tmp_path: Path,
 ) -> None:
