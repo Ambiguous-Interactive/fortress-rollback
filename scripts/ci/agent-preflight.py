@@ -158,6 +158,12 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
         "CHANGELOG.md",
         "scripts/hooks/check-changelog-unreleased.py",
     ),
+    "changelog-release-ready": (
+        "CHANGELOG.md",
+        "Cargo.toml",
+        "scripts/hooks/check-changelog-release-ready.py",
+        "scripts/release/release_policy.py",
+    ),
     "wire-golden-immutable": (
         "src/network/wire_golden",
         "tests/network/wire_golden",
@@ -1231,6 +1237,32 @@ def plan_checks(
                     "See .agents/skills/changelog/SKILL.md."
                 ),
                 # Semantic merge -- no safe auto-fix.
+                fix_command=None,
+            )
+        )
+
+    # CI's Changelog Reminder enforces the release-ready budget on every
+    # CHANGELOG.md change; plan it for the same diff (#987).
+    if run_all or any(
+        path in CHECK_INPUT_PREFIXES["changelog-release-ready"] for path in changed_files
+    ):
+        checks.append(
+            PlannedCheck(
+                check_id="changelog-release-ready",
+                description=(
+                    "enforce the [Unreleased] release-ready budget in CHANGELOG.md "
+                    "(entry count, words, and 280 characters per entry)"
+                ),
+                command=[
+                    PYTHON_EXECUTABLE,
+                    "scripts/hooks/check-changelog-release-ready.py",
+                ],
+                fix_hint=(
+                    "shorten the over-long [Unreleased] entry to one plain sentence "
+                    "of at most 280 characters, or merge entries. "
+                    "See .agents/skills/changelog/SKILL.md."
+                ),
+                # Prose edit -- no safe auto-fix.
                 fix_command=None,
             )
         )

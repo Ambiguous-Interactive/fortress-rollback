@@ -867,7 +867,9 @@ def test_changelog_release_ready_budget_rejects_an_over_long_entry(tmp_path: Pat
     entry = "- **Pre-existing:** " + "x" * 300
     changelog = tmp_path / "CHANGELOG.md"
     changelog.write_text(
-        "# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n" + entry + "\n",
+        "# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n"
+        + entry
+        + "\n\n## [0.15.0] - 2026-12-01\n\n### Fixed\n\n- A released fix.\n",
         encoding="utf-8",
     )
     budget = next(
