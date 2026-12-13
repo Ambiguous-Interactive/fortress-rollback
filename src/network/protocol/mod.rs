@@ -448,12 +448,18 @@ where
     /// `round_floor` always holds the floors of this reply.
     floor_reply_seq: u32,
     /// The [`Self::floor_request_seq`] value snapshotted at the most recent
-    /// prune ([`Self::reset_floor_freshness`]). A reply counts as **post-prune
-    /// fresh** only when `floor_reply_seq` is serial-newer than
-    /// `floor_prune_seq` — i.e. it answers a request issued after the prune, so
-    /// it captures the relay's settled floor
-    /// (the spec's `ackFresh`, reset on every `Prune`). [`Self::floor_round_is_fresh`].
+    /// prune ([`Self::reset_floor_freshness`]). An accepted reply makes the
+    /// round **post-prune fresh** when its `round_seq` is serial-newer than
+    /// `floor_prune_seq`, i.e. it answers a request issued after the prune and
+    /// so captures the relay's settled floor. The comparison is made once, at
+    /// accept time, while the gap is small; see [`Self::floor_round_fresh`].
     floor_prune_seq: u32,
+    /// The spec's `ackFresh`: set when [`Self::on_floor_reply`] accepts a
+    /// reply that postdates the latest prune, cleared by every prune. Latching
+    /// it, rather than re-comparing `floor_reply_seq` with the fixed
+    /// `floor_prune_seq` on every poll, keeps an answering relay fresh after
+    /// more than half the u32 serial space of rounds (#989).
+    floor_round_fresh: bool,
     /// Set every poll by [`Self::set_floor_request_needed`]: `true` when the
     /// session is in the relay topology and this endpoint is a folded relay. While set,
     /// `poll` issues a [`FloorRequest`] about once per frame, without waiting
@@ -1115,6 +1121,7 @@ impl<T: Config> UdpProtocol<T> {
             floor_request_seq: 0,
             floor_reply_seq: 0,
             floor_prune_seq: 0,
+            floor_round_fresh: false,
             floor_request_needed: false,
             last_floor_request_time: now,
             pending_floor_request: None,
@@ -1532,6 +1539,7 @@ impl<T: Config> UdpProtocol<T> {
         }
         // Mark fresh: a reply serial newer than the prune threshold.
         self.floor_reply_seq = next_floor_round_seq(self.floor_prune_seq);
+        self.floor_round_fresh = true;
         // A reply is only accepted for an issued request, so keep the request
         // serial at least as new as the accepted reply (no poisoned endpoint).
         if floor_round_seq_is_newer(self.floor_reply_seq, self.floor_request_seq) {
@@ -2589,9 +2597,9 @@ impl<T: Config> UdpProtocol<T> {
     /// An accepted reply OVERWRITES the reply cache with the relay's reported
     /// floors (the spec's `roundFloor' = AckReportFloor`) — every slot, since the
     /// length is checked first, so no slot survives from a prior round — and
-    /// advances `floor_reply_seq`. Whether it counts as POST-PRUNE fresh
-    /// ([`Self::floor_round_is_fresh`]) then depends on whether its seq exceeds
-    /// the prune threshold ([`Self::floor_prune_seq`]). Excess entries beyond
+    /// advances `floor_reply_seq`. If its seq exceeds the prune threshold
+    /// ([`Self::floor_prune_seq`]) it also latches the round POST-PRUNE fresh
+    /// ([`Self::floor_round_is_fresh`]) until the next prune. Excess entries beyond
     /// `num_players` are ignored; a reported `Frame::NULL` slot makes the session
     /// fold fall back to `last_frame`.
     fn on_floor_reply(&mut self, body: &FloorReply) {
@@ -2633,6 +2641,12 @@ impl<T: Config> UdpProtocol<T> {
             }
         }
         self.floor_reply_seq = body.round_seq;
+        // Replies are accepted in serial order, so this is the first accepted
+        // reply that can postdate the prune; deciding here, while the gap
+        // since the prune is small, keeps the answer unambiguous (#989).
+        if floor_round_seq_is_newer(body.round_seq, self.floor_prune_seq) {
+            self.floor_round_fresh = true;
+        }
         self.check_floor_round_invariants();
     }
 
@@ -2649,9 +2663,11 @@ impl<T: Config> UdpProtocol<T> {
     /// `true` when this endpoint has accepted a [`FloorReply`] that POSTDATES the
     /// most recent prune in wrapping serial order — i.e. a fresh post-prune
     /// round has completed and [`Self::round_floor`] may be trusted. A
-    /// never-replied relay is never fresh, so its slot holds.
+    /// never-replied relay is never fresh, so its slot holds. The answer is
+    /// latched at accept time, so it does not expire however many rounds
+    /// follow (#989).
     pub(crate) fn floor_round_is_fresh(&self) -> bool {
-        floor_round_seq_is_newer(self.floor_reply_seq, self.floor_prune_seq)
+        self.floor_round_fresh
     }
 
     /// Hidden diagnostics for deterministic hostile-gossip integration tests.
@@ -2669,6 +2685,7 @@ impl<T: Config> UdpProtocol<T> {
     /// session calls this on EVERY endpoint whenever ANY remote is pruned.
     pub(crate) fn reset_floor_freshness(&mut self) {
         self.floor_prune_seq = self.floor_request_seq;
+        self.floor_round_fresh = false;
         self.check_floor_round_invariants();
     }
 
@@ -2679,8 +2696,11 @@ impl<T: Config> UdpProtocol<T> {
     ///
     /// 1. `floor_reply_seq` is not serial-newer than `floor_request_seq` — a
     ///    reply is accepted only for a request actually issued.
-    /// 2. `floor_prune_seq` is not serial-newer than `floor_request_seq` — a
-    ///    prune snapshots the current request serial.
+    /// 2. While the round is not yet fresh, `floor_prune_seq` is not
+    ///    serial-newer than `floor_request_seq` — a prune snapshots the current
+    ///    request serial. Once a fresh reply is latched the prune serial is
+    ///    spent, and requests may legitimately run more than half the serial
+    ///    space past it (#989).
     /// 3. `round_floor.len() == peer_connect_status.len()` — both are seeded to
     ///    `num_players` at construction and neither is ever resized, so the
     ///    per-slot floor cache must stay parallel to the connect-status cache.
@@ -2700,7 +2720,9 @@ impl<T: Config> UdpProtocol<T> {
                 self.floor_request_seq
             );
         }
-        if floor_round_seq_is_newer(self.floor_prune_seq, self.floor_request_seq) {
+        if !self.floor_round_fresh
+            && floor_round_seq_is_newer(self.floor_prune_seq, self.floor_request_seq)
+        {
             report_violation!(
                 ViolationSeverity::Critical,
                 ViolationKind::Invariant,
