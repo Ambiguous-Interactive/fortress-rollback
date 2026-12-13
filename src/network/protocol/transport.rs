@@ -92,16 +92,31 @@ impl<T: Config> UdpProtocol<T> {
                 // Floor-round request (double-failure-relay connected-relay
                 // reorder fix): while the session marks this endpoint a folded
                 // relay (`floor_request_needed`, set by `set_floor_request_needed`),
-                // re-issue a sequence-numbered `FloorRequest` on the keepalive
-                // cadence. Issued CONTINUOUSLY (not stopped once a reply lands) so
-                // the cached floor tracks the relay's advancing pessimistic floor
-                // for live slots — freezing it at the first post-prune reply would
-                // pin live-slot confirmation at the stale value in a capped mesh.
+                // keep issuing sequence-numbered `FloorRequest`s. Issued
+                // CONTINUOUSLY (not stopped once a reply lands) so the cached
+                // floor tracks the relay's advancing pessimistic floor for live
+                // slots — freezing it at the first post-prune reply would pin
+                // live-slot confirmation at the stale value in a capped mesh.
+                //
+                // Rounds are pipelined (#979): a request goes out every frame,
+                // whether or not earlier ones have been answered, so a live
+                // slot's floor trails by about one round trip plus a frame.
+                // Waiting a keepalive interval between rounds (or even for each
+                // reply) let confirmation fall further behind than the
+                // prediction window, stalling every survivor after a drop at
+                // N >= 4. Overlapping requests are safe: replies are accepted
+                // in serial order only (`on_floor_reply`), and a relay answers
+                // only its newest pending request (`on_floor_request`), so an
+                // older floor never replaces a newer one. Overlap was already
+                // reachable whenever a re-issue overtook a slow reply. The
+                // spacing (`floor_request_interval`) caps the rate near `fps`
+                // rounds per second per relay however often the application
+                // polls, and re-covers a lost request or reply within a frame.
                 // A dedicated timer keeps quality reports / keepalives from
                 // starving it.
                 if self.floor_request_needed
                     && now.saturating_duration_since(self.last_floor_request_time)
-                        > self.sync_config.keepalive_interval
+                        >= self.floor_request_interval()
                 {
                     self.send_floor_request();
                     self.last_floor_request_time = now;

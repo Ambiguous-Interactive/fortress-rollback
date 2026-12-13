@@ -125,9 +125,9 @@ fn pacing_ablation_baseline_matches_gate_ledger() {
     let mobile = measure(mobile_cell(), 8, 1, AppModel::Ignore);
     let severe = measure(severe_cell(), 8, 1, AppModel::Ignore);
     assert_eq!(mobile.advance_stalls, 8, "{mobile:?}");
-    assert_eq!(severe.advance_stalls, 2_202, "{severe:?}");
+    assert_eq!(severe.advance_stalls, 2_190, "{severe:?}");
     assert_eq!(mobile.min_final_confirmed, 947, "{mobile:?}");
-    assert_eq!(severe.min_final_confirmed, 309, "{severe:?}");
+    assert_eq!(severe.min_final_confirmed, 316, "{severe:?}");
 }
 
 /// A prediction window that does not cover the measured confirmation tail is
