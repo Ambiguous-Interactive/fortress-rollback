@@ -2531,6 +2531,42 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
+    /// The disconnect fold once every drop is settled (#986), or `None` when
+    /// the full fold must run.
+    ///
+    /// The full fold acts on a slot only in two ways: it moves a committed,
+    /// locally disconnected slot's status to the certificate's cut, and it
+    /// applies a disconnect that any running, non-reserved relay reports
+    /// (`!queue_connected`). When [`Self::every_drop_settled`] holds, every
+    /// such relay reports exactly the committed, locally disconnected slots
+    /// `S`, so no relay reports a slot outside `S`, and inside `S` the
+    /// committed branch runs first and ends the slot's fold. With no attempt active, deferred,
+    /// queued, or halted (each of which shields a slot from the fold), the
+    /// fold is therefore just the cut sync over `S`: `O(R * |S|)` for the
+    /// settle check instead of `O(N * R)` for the slot walk on every advance.
+    fn apply_settled_drop_cuts(&mut self) -> Option<bool> {
+        let drop_state = &self.coordinated_drop;
+        if drop_state.active.is_some()
+            || !drop_state.deferred_prepares.is_empty()
+            || !drop_state.queued.is_empty()
+            || !drop_state.halted_targets.is_empty()
+            || self.local_connect_status.len() != self.num_players
+            || !self.every_drop_settled()
+        {
+            return None;
+        }
+        let mut changed = false;
+        for (handle, fence) in &self.coordinated_drop.committed {
+            if let Some(status) = self.local_connect_status.get_mut(handle.as_usize()) {
+                if status.disconnected && status.last_frame != fence.cut {
+                    status.last_frame = fence.cut;
+                    changed = true;
+                }
+            }
+        }
+        Some(changed)
+    }
+
     /// Check if players are registered as disconnected for earlier frames on other remote players in comparison to our local assumption.
     /// Disconnect players that are disconnected for other players and update the frame they disconnected
     /// Applies mesh-propagated disconnect knowledge.
@@ -2586,6 +2622,9 @@ impl<T: Config> P2PSession<T> {
             && self.coordinated_drop.halted_targets.is_empty()
         {
             return false;
+        }
+        if let Some(changed) = self.apply_settled_drop_cuts() {
+            return changed;
         }
         #[cfg(test)]
         {
