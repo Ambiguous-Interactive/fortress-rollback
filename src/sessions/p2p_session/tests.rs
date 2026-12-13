@@ -12945,7 +12945,13 @@ fn same_advance_propagated_prune_resets_the_floor_round_before_the_fold() {
     session
         .add_local_input(PlayerHandle::new(0), 1_u8)
         .expect("queue local input");
-    session.advance_frame().expect("advance succeeds");
+    // #1003: no certificate covers this propagated prune, so it now fails
+    // closed inside the advance instead of continuing past it.
+    assert!(
+        session.advance_frame().is_err(),
+        "an uncertified propagated prune must fail the advance closed"
+    );
+    assert_ne!(session.current_state(), SessionState::Running);
 
     assert!(
         session

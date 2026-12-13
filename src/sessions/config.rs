@@ -1568,7 +1568,12 @@ pub enum DisconnectBehavior {
     /// **Note:** this setting governs only the **automatic** disconnect-timeout
     /// path. The legacy [`P2PSession::disconnect_player`] retains its original
     /// non-graceful semantics regardless of this setting; for an explicit
-    /// graceful drop, use [`P2PSession::remove_player`].
+    /// graceful drop, use [`P2PSession::remove_player`]. A disconnect learned
+    /// only from another peer's connection-status gossip, with no committed
+    /// certificate (for example after that peer's `disconnect_player`), fails
+    /// the session closed under either setting: freezing the slot from gossip
+    /// alone could confirm inputs that differ from those of a peer still
+    /// receiving them (#1003).
     ///
     /// [`P2PSession::disconnect_player`]: crate::P2PSession::disconnect_player
     /// [`P2PSession::remove_player`]: crate::P2PSession::remove_player
