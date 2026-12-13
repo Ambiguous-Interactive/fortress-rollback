@@ -1602,10 +1602,14 @@ impl<T: Config> P2PSession<T> {
     /// whose endpoint is not pruned (a reserved hot-join slot) must be
     /// mesh-agreed too, which only keeps the round on longer.
     ///
-    /// Only reached after a prune with at least two running relays. A relay
-    /// reports at least `S` when it reports every member, so it reports
-    /// exactly `S` when its disconnected count
-    /// ([`UdpProtocol::peer_disconnected_count`]) is `|S|`. One walk over the
+    /// The relay gate reaches this only after a prune with at least two
+    /// running relays; [`Self::apply_settled_drop_cuts`] also runs it on every
+    /// advance while a drop is committed (#986). A relay reports at least `S`
+    /// when it reports every member, so it reports exactly `S` when its
+    /// disconnected count ([`UdpProtocol::peer_disconnected_count`]) is `|S|`.
+    /// Both callers therefore rely on that count being exact in release
+    /// builds: the disconnect fold's fail-closed handling of uncertified
+    /// gossip (#1003) runs only when a relay's count differs from `|S|`. One walk over the
     /// endpoints, `O(R * C)` for `R` remote endpoints and `C` committed
     /// slots, plus one map lookup per pruned slot. Allocation-free: up to
     /// [`SETTLED_SLOTS_INLINE`] settled slots are copied to the stack once.
@@ -2534,10 +2538,12 @@ impl<T: Config> P2PSession<T> {
     /// The disconnect fold once every drop is settled (#986), or `None` when
     /// the full fold must run.
     ///
-    /// The full fold acts on a slot only in two ways: it moves a committed,
-    /// locally disconnected slot's status to the certificate's cut, and it
-    /// applies a disconnect that any running, non-reserved relay reports
-    /// (`!queue_connected`). When [`Self::every_drop_settled`] holds, every
+    /// The full fold acts on a slot only in three ways: it moves a committed,
+    /// locally disconnected slot's status to the certificate's cut, and when
+    /// any running, non-reserved relay reports the slot disconnected
+    /// (`!queue_connected`) it either converges a reserved slot's freeze
+    /// (`converge_reserved_slot_freeze`) or applies the propagated
+    /// disconnect, failing closed on uncertified gossip. When [`Self::every_drop_settled`] holds, every
     /// such relay reports exactly the committed, locally disconnected slots
     /// `S`, so no relay reports a slot outside `S`, and inside `S` the
     /// committed branch runs first and ends the slot's fold. With no attempt active, deferred,
@@ -2545,6 +2551,10 @@ impl<T: Config> P2PSession<T> {
     /// fold is therefore just the cut sync over `S`: `O(R * |S|)` for the
     /// settle check instead of `O(N * R)` for the slot walk on every advance.
     fn apply_settled_drop_cuts(&mut self) -> Option<bool> {
+        #[cfg(test)]
+        if self.force_full_disconnect_fold {
+            return None;
+        }
         let drop_state = &self.coordinated_drop;
         if drop_state.active.is_some()
             || !drop_state.deferred_prepares.is_empty()
