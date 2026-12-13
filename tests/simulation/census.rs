@@ -2326,13 +2326,14 @@ fn sparse_save_mode_survives_graceful_drop_rollback() {
     );
 }
 
-/// Two simultaneous drops at four players, where each remover can hear only
-/// one of the other two peers (blocked links 2->1 and 3->0). Peers 0 and 1
-/// are half of the four-member epoch. A removal needs a strict majority of
-/// the pre-removal epoch, target included (#980), so they cannot certify
-/// removing 2 or 3: two of four is exactly what let both halves of a 2|2
-/// split remove each other. The removers fail closed without emitting either
-/// uncertified drop, and no peer confirms a forked history.
+/// Two simultaneous removals at four players: 0 removes 2 while 1 removes 3,
+/// with the links 2->1 and 3->0 blocked. A removal now needs three Ready
+/// witnesses of the four-member epoch (#980), so each must recruit the peer
+/// the other removal is dropping. The crossing operations and blocked links
+/// leave neither with three witnesses before its deadline, so both removers
+/// fail closed without emitting either drop, and no peer confirms a forked
+/// history. Before #980 the removers' own 2-of-4 certificates sufficed: the
+/// certificate that let both halves of a 2|2 split remove each other.
 #[test]
 fn same_step_multi_drop_after_asymmetric_block_fails_closed_without_an_epoch_majority() {
     const REMOVERS: [usize; 2] = [0, 1];
@@ -2376,7 +2377,7 @@ fn same_step_multi_drop_after_asymmetric_block_fails_closed_without_an_epoch_maj
         report.verdict.failures
     );
     // The targets keep Running but never confirm past the removers: with
-    // their inputs gone, no frame beyond the shared prefix is confirmed.
+    // the removers halted, no frame beyond their shared prefix is confirmed.
     let removers_high = REMOVERS
         .iter()
         .map(|remover| report.final_confirmed[*remover])
@@ -2384,7 +2385,7 @@ fn same_step_multi_drop_after_asymmetric_block_fails_closed_without_an_epoch_maj
         .unwrap_or(i32::MIN);
     for target in TARGETS {
         assert!(
-            report.final_confirmed[target] <= removers_high + 1,
+            report.final_confirmed[target] <= removers_high,
             "target {target} must not confirm past the removers: {:?}",
             report.final_confirmed
         );

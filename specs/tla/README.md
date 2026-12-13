@@ -772,11 +772,12 @@ result: the same buggy rule still satisfies `AtMostOneCommittedDigest`,
 has a single certificate source (`Certify` by the authority, then `Accept`
 copying that digest) and one digest per participant. It does **not** test the
 quorum argument — that config passes at any quorum, and the model's commit
-invariants are structural. Production's additional guard is the strict-majority
-`coordinated_drop_quorum` (`participants.len() / 2 + 1`,
-`src/sessions/p2p_session.rs:2752-2754`, whose own contract comment says two
-disjoint certificates for one operation can never both complete); the model
-cites it rather than proving it. The reachable #529 harm is therefore the divergent lock,
+invariants are structural. Production's additional guard is
+`coordinated_drop_quorum`, a strict majority of the pre-removal epoch with the
+target included (`removal_certificate_quorum` in
+`src/sessions/coordinated_drop.rs`, #980), so two certificates over one epoch
+always share a witness. `MembershipEpochChain.tla` checks that argument; this
+model cites it rather than proving it. The reachable #529 harm is therefore the divergent lock,
 which later fails closed as `ConflictingHistory` in production
 (`coordinated_drop_mark_ready`/`apply_commit`), not two commits.
 `CoordinatedReadyDigest_Witness.cfg` is a manual reachability witness: a

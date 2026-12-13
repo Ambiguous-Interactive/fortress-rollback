@@ -2441,7 +2441,10 @@ impl<T: Config> P2PSession<T> {
     /// and the takeover never lowers the quorum or commits without a
     /// strict-majority ready transcript. Candidate selection does not consider
     /// reachability: if the fallback candidate is also unreachable, no takeover
-    /// occurs and the operation fails closed at the two-second deadline.
+    /// occurs and the operation fails closed at the two-second deadline. A
+    /// takeover can complete only from five players up: at four, the quorum is
+    /// every survivor (#980), so a removal whose coordinator is unreachable
+    /// fails closed at the deadline.
     ///
     /// Operations that share a coordinator are serialized there; operations
     /// with different coordinators are ordered by operation identity at each

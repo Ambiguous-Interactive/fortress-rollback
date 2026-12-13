@@ -7981,14 +7981,29 @@ fn p2p_four_player_staggered_two_two_partition_certifies_neither_half() -> Resul
         report.push((label, ab, cd, outcomes));
     }
 
-    // Assert: at most one half certified the other half and kept running.
-    // Two of four is half the pre-removal epoch, never a strict majority
-    // (#980), so neither half may certify the other dropped, let alone both.
+    // Assert: neither half certified the other half dropped. Two of four is
+    // half the pre-removal epoch, never a strict majority (#980), so no peer
+    // may emit any `PeerDropped`: even a single 2-of-4 certificate that then
+    // stalls is the bug. Every peer must instead fail closed, which also
+    // proves each removal opened and ran rather than silently queueing.
     assert!(
         report.iter().all(|(_, ab, cd, _)| !*ab && !*cd),
         "a 2|2 half certified the other half dropped and kept running \
          (label, A/B certified C+D, C/D certified A+B, per-peer outcomes A..D): {report:#?}"
     );
+    for (label, _, _, outcomes) in &report {
+        for (peer, outcome) in outcomes.iter().enumerate() {
+            assert!(
+                outcome.dropped.is_empty(),
+                "[{label}] peer {peer} emitted PeerDropped from a 2-of-4 certificate: {outcomes:#?}"
+            );
+            assert_eq!(
+                outcome.state,
+                SessionState::Synchronizing,
+                "[{label}] peer {peer} must fail closed without an epoch majority: {outcomes:#?}"
+            );
+        }
+    }
     Ok(())
 }
 

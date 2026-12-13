@@ -1053,7 +1053,8 @@ Any two certificates over one epoch of three or more members therefore share a
 witness. A witness's Ready is durable, since it leaves a readied operation only
 by applying the commit or failing closed for good, so it votes for at most one
 target per epoch. Two different successors of `E` can never both be certified,
-and every epoch any peer ever holds lies on one chain:
+and between hot-join activations (which add a member and start a new era), every
+epoch any peer holds lies on one chain:
 
 ```
 ∀ E₁, E₂ ∈ held : |E₁| ≥ 2 ∧ |E₂| ≥ 2 → E₁ ⊆ E₂ ∨ E₂ ⊆ E₁
@@ -1071,7 +1072,7 @@ halves of a 2|2 split then reached two of three and certified each other
 dropped.
 
 **Verification:** `specs/tla/MembershipEpochChain.tla` checks `NoForkedEpoch`
-and `SuccessorsChain` for five peers and three chained removals. Delivery is
+and `SuccessorsChain` for five peers and four chained removals. Delivery is
 adversarial and every voter set is explored, with symmetry reduction.
 `MembershipEpochChain_ParticipantQuorum.cfg` is the enforced expected
 counterexample for the survivor-only rule, and `MembershipEpochChain_Witness.cfg`

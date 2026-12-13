@@ -100,6 +100,7 @@ EXPECTED_FAILURE_CHECKS=(
     "CoordinatedReadyDigestProvisionalCounts"
     "ChecksumBasisBlind"
     "MembershipEpochChainParticipantQuorum"
+    "MembershipEpochChainWitness"
 )
 
 # Positive companion configurations that share a base module but carry
@@ -590,9 +591,11 @@ verify_checksum_basis_blind() {
     return 1
 }
 
-verify_membership_epoch_chain_participant_quorum() {
-    local verbose="${1:-false}"
-    local label="MembershipEpochChainParticipantQuorum"
+verify_membership_epoch_chain_expected_violation() {
+    local label="$1"
+    local cfg_file="$2"
+    local expected_invariant="$3"
+    local verbose="${4:-false}"
     local output_file
     output_file=$(mktemp)
 
@@ -603,7 +606,7 @@ verify_membership_epoch_chain_participant_quorum() {
         -jar "$TLA_TOOLS_JAR"
         -deadlock
         -workers "$TLA_WORKERS"
-        -config "$TLA_DIR/MembershipEpochChain_ParticipantQuorum.cfg"
+        -config "$TLA_DIR/$cfg_file"
         "$TLA_DIR/MembershipEpochChain.tla"
     )
     local -a run_cmd
@@ -621,22 +624,20 @@ verify_membership_epoch_chain_participant_quorum() {
         (cd "$TLA_DIR" && "${run_cmd[@]}") > "$output_file" 2>&1 || exit_code=$?
     fi
 
-    # The pre-#980 survivor-only quorum must let two disjoint halves of a
-    # four-member epoch certify different removals (#980).
-    local expected_property='Error: Invariant NoForkedEpoch is violated.'
+    local expected_property="Error: Invariant $expected_invariant is violated."
     if [[ $exit_code -eq 12 ]] \
         && grep -Fq "$expected_property" "$output_file" \
         && grep -Fq 'Error: The behavior up to this point is:' "$output_file" \
         && grep -qE '^[1-9][0-9,]* states generated,.* distinct states found' "$output_file" \
         && ! grep -Eq 'Parsing or semantic analysis failed|Unable to access jarfile|Exception in thread|TLC threw' "$output_file"; then
-        echo -e "${GREEN}✓ $label produced the expected NoForkedEpoch counterexample${NC}"
+        echo -e "${GREEN}✓ $label produced the expected $expected_invariant counterexample${NC}"
         RESULTS[$label]="PASS"
         ((PASSED++))
         rm -f "$output_file"
         return 0
     fi
 
-    echo -e "${RED}✗ $label did not produce the required NoForkedEpoch counterexample${NC}"
+    echo -e "${RED}✗ $label did not produce the required $expected_invariant counterexample${NC}"
     echo "TLC output (last 20 lines):"
     tail -20 "$output_file"
     RESULTS[$label]="FAIL"
@@ -901,11 +902,23 @@ main() {
         echo ""
     fi
 
-    # The survivor-only quorum regression is part of the membership-chain gate.
+    # The membership-chain gate: the pre-#980 survivor-only quorum must fork
+    # a four-member epoch, and the shipped rule must still shrink the chain to
+    # its bound (non-vacuity), so a guard that stops chained removals early
+    # cannot pass both checks.
     if [[ "$any_failed" == "true" && "$fail_fast" == "true" ]]; then
         :
     elif [[ -z "$target_spec" || "$target_spec" == "MembershipEpochChain" ]]; then
-        if ! verify_membership_epoch_chain_participant_quorum "$verbose"; then
+        if ! verify_membership_epoch_chain_expected_violation \
+            "MembershipEpochChainParticipantQuorum" \
+            "MembershipEpochChain_ParticipantQuorum.cfg" "NoForkedEpoch" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_membership_epoch_chain_expected_violation \
+            "MembershipEpochChainWitness" \
+            "MembershipEpochChain_Witness.cfg" "NeverReachesMinEpoch" "$verbose"; then
             any_failed=true
         fi
         echo ""

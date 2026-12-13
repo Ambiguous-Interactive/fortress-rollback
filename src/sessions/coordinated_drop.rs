@@ -605,7 +605,7 @@ mod tests {
             target_addr: (),
             targets: Vec::new(),
             participants: vec![0, 1, 2],
-            quorum: 2,
+            quorum: removal_certificate_quorum(3),
             local_participant: 0,
             held_at: Frame::new(127),
             phase: CoordinatedDropPhase::Backfill,
@@ -685,9 +685,9 @@ mod kani_proofs {
     }
 
     /// The removal quorum is a strict majority of the pre-removal epoch
-    /// (`participants + 1` voters) and never needs the removed voter: any two
-    /// certificates over one epoch share a witness (#980). A lone survivor
-    /// keeps the documented one-witness certificate.
+    /// (`participants + 1` voters), so two witness sets of that size over one
+    /// epoch must overlap (#980), and it never needs the removed voter. A lone
+    /// survivor keeps the documented one-witness certificate.
     #[kani::proof]
     fn proof_removal_certificate_quorum_is_pre_removal_epoch_majority() {
         let participants: usize = kani::any();
@@ -700,8 +700,6 @@ mod kani_proofs {
             assert!(quorum * 2 > epoch);
             assert!(quorum <= participants);
             assert!(quorum > participants / 2);
-            // Two certificates over the same epoch intersect.
-            assert!(quorum + quorum > epoch);
         }
     }
 

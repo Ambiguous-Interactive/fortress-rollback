@@ -3598,7 +3598,16 @@ impl<T: Config> P2PSession<T> {
             .iter()
             .copied()
             .filter(|participant| {
+                // A participant whose report or Ready for this attempt reached
+                // us, directly or through the journal relay, is still taking
+                // part even if our own link to it has timed out. At four
+                // players the quorum is every participant (#980), so a single
+                // direct-link timeout must not fail a removal the relay can
+                // still complete. This only delays the early abort; the
+                // certificate still needs `quorum` Ready transcripts.
                 *participant == active.local_participant
+                    || active.reports.contains_key(participant)
+                    || active.ready.is_counted(*participant)
                     || match self
                         .player_reg
                         .handles

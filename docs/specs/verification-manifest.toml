@@ -165,7 +165,7 @@ symbols = ["src/sessions/coordinated_drop.rs::removal_certificate_quorum", "src/
 specs = ["specs/tla/MembershipEpochChain.tla"]
 kani = ["proof_removal_certificate_quorum_is_pre_removal_epoch_majority"]
 tests = ["sessions::coordinated_drop::tests::removal_certificate_quorum_is_a_majority_of_the_pre_removal_epoch", "sessions::p2p_session::tests::coordinated_drop_quorum_is_strict_majority", "sessions::p2p_session::tests::four_player_removal_fails_closed_when_a_second_participant_is_down", "sessions::p2p_session::tests::drive_coordinated_drop_fails_closed_when_only_unresponsive_reports_are_missing"]
-scope = "one voter endpoint removed per certificate, durable Ready votes, adversarial delivery, up to five members and three chained removals; cut, backfill and coordinator choice are abstracted (CoordinatedPeerDrop, CoordinatorFailover)"
+scope = "one voter endpoint removed per certificate, durable Ready votes, adversarial delivery, up to five members and four chained removals; cut, backfill and coordinator choice are abstracted (CoordinatedPeerDrop, CoordinatorFailover)"
 residuals = []
 
 [[component]]

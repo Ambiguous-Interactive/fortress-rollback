@@ -12912,9 +12912,10 @@ fn drive_coordinated_drop_fails_closed_when_only_unresponsive_reports_are_missin
 }
 
 /// #980: at four players a removal needs three witnesses, a majority of the
-/// four-member pre-removal epoch. With the target gone and a second
-/// participant down, the two live survivors hold only half of the epoch, so
-/// the operation fails closed at once instead of certifying with 2 of 4.
+/// four-member pre-removal epoch. The target cannot witness, so with a second
+/// participant down and nothing heard from it, the two remaining survivors
+/// hold only half of the epoch and the operation fails closed at once instead
+/// of certifying with 2 of 4.
 #[test]
 fn four_player_removal_fails_closed_when_a_second_participant_is_down() {
     let observer = Arc::new(crate::telemetry::CollectingObserver::new());
@@ -12932,7 +12933,6 @@ fn four_player_removal_fails_closed_when_a_second_participant_is_down() {
         .expect("attempt opened");
     assert_eq!(active.participants, vec![0, 2, 3]);
     assert_eq!(active.quorum, 3, "3 of the 4-member pre-removal epoch");
-    insert_report_without_donor_coverage(active, 2);
     session
         .player_reg
         .remotes
@@ -12955,6 +12955,39 @@ fn four_player_removal_fails_closed_when_a_second_participant_is_down() {
             .iter()
             .map(|violation| violation.message.clone())
             .collect::<Vec<_>>()
+    );
+}
+
+/// #980 review: at four players the quorum is every participant, so a
+/// participant whose direct link to us timed out but whose report for this
+/// attempt reached us (directly or by relay) still counts as taking part. One
+/// direct-link timeout must not fail closed a removal the relay can finish.
+#[test]
+fn four_player_removal_keeps_a_participant_whose_report_arrived_by_relay() {
+    let (mut session, _addr_b, _addr_c, addr_d) = build_abcd_live_session();
+    session
+        .begin_coordinated_drop(PlayerHandle::new(1))
+        .expect("begin a coordinated drop");
+    let active = session
+        .coordinated_drop
+        .active
+        .as_mut()
+        .expect("attempt opened");
+    assert_eq!(active.quorum, 3);
+    insert_report_without_donor_coverage(active, 3);
+    session
+        .player_reg
+        .remotes
+        .get_mut(&addr_d)
+        .expect("D endpoint")
+        .disconnect_remote();
+
+    session.drive_coordinated_drop();
+
+    assert_eq!(session.current_state(), SessionState::Running);
+    assert!(
+        session.coordinated_drop.active.is_some(),
+        "D's relayed report keeps the attempt open"
     );
 }
 
