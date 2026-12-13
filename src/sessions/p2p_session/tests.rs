@@ -39100,6 +39100,135 @@ fn npeer_serve_capture_fold_keeps_the_relay_gate_engaged() {
     assert!(!session.hot_join.serve_polling);
 }
 
+/// #995 mutation follow-up: an endpoint that is not running is settled only
+/// when every slot it carries is both committed and locally disconnected.
+/// Either half alone leaves the drop unsettled, so the relay gate stays
+/// engaged and the disconnect fold walks every slot.
+#[test]
+fn a_stopped_endpoint_settles_only_when_its_slot_is_committed_and_disconnected() {
+    type Setup = fn(&mut P2PSession<TestConfig>);
+    let cases: [(&str, Setup); 3] = [
+        ("neither committed nor disconnected", |_| {}),
+        ("disconnected locally but not committed", |session| {
+            session.local_connect_status[2].disconnected = true;
+        }),
+        ("committed but still connected locally", |session| {
+            insert_committed_fence_for_tests(session, 2, 5);
+        }),
+    ];
+    for (name, setup) in cases {
+        let mut session = n_player_majority_session(PlayerHandle::new(0), 5);
+        settle_committed_drop_for_tests(&mut session, 1, 5);
+        assert!(
+            !session.pessimistic_floor_relay_topology(),
+            "{name}: settled first"
+        );
+        session
+            .player_reg
+            .remotes
+            .get_mut(&majority_session_addr(2))
+            .expect("endpoint 2")
+            .force_synchronizing_for_tests();
+        setup(&mut session);
+        assert!(
+            session.pessimistic_floor_relay_topology(),
+            "{name}: a stopped endpoint outside the settled drops keeps the gate engaged"
+        );
+        let _ = session.update_player_disconnects();
+        assert_eq!(
+            session
+                .disconnect_fold_runs
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "{name}: an unsettled mesh runs the full disconnect fold"
+        );
+    }
+}
+
+/// #995 mutation follow-up: each hot-join field that can reopen, restore, or
+/// reseed a slot holds the relay gate on its own, a hot-joined session's
+/// joiner included.
+#[cfg(feature = "hot-join")]
+#[test]
+fn reactivation_in_flight_detects_each_field_alone() {
+    let addr = test_addr(9502);
+    let in_flight = |label: &str, seed: &dyn Fn(&mut HotJoinState<TestConfig>)| {
+        let mut hot_join = HotJoinState::<TestConfig>::default();
+        assert!(!hot_join.reactivation_in_flight(), "{label}: default state");
+        seed(&mut hot_join);
+        assert!(
+            hot_join.reactivation_in_flight(),
+            "{label}: must hold the gate alone"
+        );
+    };
+    in_flight("joiner", &|hot_join| {
+        hot_join.joiner = Some(JoinerState {
+            local_handle: PlayerHandle::new(1),
+            host_addr: addr,
+            npeer: false,
+            pending_requests: Vec::new(),
+            applied_frame: None,
+            ack_resends_remaining: 0,
+            buffered: None,
+            closed_attempt_snapshot_frame: Frame::NULL,
+            pending_backfill: std::collections::BTreeSet::new(),
+            torn_down: false,
+        });
+    });
+    in_flight("two-peer serve", &|hot_join| {
+        hot_join.joining.insert(
+            PlayerHandle::new(1),
+            JoinServe {
+                addr,
+                frame: Frame::new(1),
+                snapshot: StateSnapshot {
+                    frame: Frame::new(1),
+                    num_players: 2,
+                    state_bytes: vec![0],
+                    bridge_inputs: Vec::new(),
+                    bridge_statuses: Vec::new(),
+                    checksum: None,
+                    certified_dropped: Vec::new(),
+                    checksum_basis: crate::network::messages::ChecksumBasis::none(),
+                },
+                polls_since_serve: 0,
+            },
+        );
+    });
+    in_flight("n-peer serve", &|hot_join| {
+        hot_join.npeer = Some(NPeerServe {
+            handle: PlayerHandle::new(1),
+            joiner_addr: addr,
+            snapshot_frame: Frame::new(0),
+            activation_frame: Frame::new(1),
+            snapshot: None,
+            joiner_acked: false,
+            survivors: std::collections::BTreeSet::new(),
+            pending_acks: std::collections::BTreeSet::new(),
+            polls_since_serve: 0,
+        });
+    });
+    in_flight("serve polling", &|hot_join| {
+        hot_join.serve_polling = true;
+    });
+    in_flight("pending reactivation", &|hot_join| {
+        hot_join.pending_reactivation = Some(PendingReactivation {
+            handle: PlayerHandle::new(1),
+            frame: Frame::new(12),
+            coordinator_addr: addr,
+            joiner_addr: addr,
+            pre_freeze_status: ConnectionStatus {
+                disconnected: true,
+                last_frame: Frame::new(10),
+                epoch: 0,
+            },
+            pre_freeze_input: Some(0),
+            reopened: false,
+            backfill_refused: false,
+        });
+    });
+}
+
 /// #986: once every drop is settled, the disconnect fold has nothing left to
 /// fold but the committed cuts, so a survivor must not walk every slot and
 /// relay on each advance. An unsettled report brings the full fold back, and
