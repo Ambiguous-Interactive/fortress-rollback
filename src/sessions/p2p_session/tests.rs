@@ -410,6 +410,49 @@ fn halted_rollback_does_not_export_speculative_replay_checksums() {
     );
 }
 
+/// #933 (CodeRabbit on #1014): a stalled advance saved the speculative state
+/// of the current frame, which the halted rollback would have corrected. The
+/// export appends that confirmed frame after the halt, so it must carry no
+/// checksum either, not only the rows recorded before the halt.
+#[test]
+fn halted_rollback_does_not_export_a_speculative_checksum_appended_later() {
+    let local = PlayerHandle::new(1);
+    let remote = PlayerHandle::new(0);
+    let mut session =
+        session_with_simulated_frames(SaveMode::EveryFrame, 8, &[0, 1, 2, 3], [0, 0, 7, 7]);
+    session.recording = Some(crate::replay::ReplayRecorder::new(2));
+    // A stalled advance at frame 4 saved its speculative state.
+    if let FortressRequest::SaveGameState { cell, frame } = session.sync_layer.save_current_state()
+    {
+        cell.save(frame, Some(0), Some(0));
+    }
+    // Frame 4 is confirmed too, so the export can append it.
+    assert!(session
+        .sync_layer
+        .add_remote_input(remote, PlayerInput::new(Frame::new(4), 7)));
+    for status in &mut session.local_connect_status {
+        status.last_frame = Frame::new(4);
+    }
+    session
+        .sync_layer
+        .fail_synchronized_inputs_after_for_test(2);
+    session
+        .add_local_input(local, 1u8)
+        .expect("stage the local input");
+
+    let result = session.advance_frame();
+
+    assert!(result.is_err(), "{result:?}");
+    assert_failed_closed(&mut session);
+    let replay = session.take_replay().expect("the recording exports");
+    assert_eq!(replay.frames.len(), 5, "frames 0..=4 were recorded");
+    assert_eq!(
+        replay.checksums,
+        vec![Some(0), Some(0), None, None, None],
+        "no row from the dropped rollback's window may carry a speculative checksum"
+    );
+}
+
 /// #933: both the refresh and the discard start at the re-simulation window,
 /// so a pending frame gossiped below it never touches the checksums of frames
 /// no rollback could have re-simulated.
