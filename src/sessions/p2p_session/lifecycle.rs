@@ -1523,6 +1523,13 @@ impl<T: Config> P2PSession<T> {
     /// window is a sound strict subset of the model-verified unconditional
     /// `AsyncSoundTarget`. Reserved hot-join endpoints (a slot awaiting its
     /// joiner) are neither a prune nor a relay, so they are excluded from both.
+    ///
+    /// **Caveat (#1003):** that model freezes locally, with no certificate, and
+    /// with this gate added it violates `NoConfirmedDivergence` at N=4.
+    /// Production reached the same divergence through uncertified gossip
+    /// adoption, which now fails closed, so a running session no longer newly
+    /// freezes a live slot from gossip alone. The model does not describe that
+    /// regime yet; a certificate-aware model is tracked with #995.
     pub(super) fn pessimistic_floor_relay_topology(&self) -> bool {
         self.relay_topology_visiting_fold_endpoints(|_| {})
     }
@@ -2689,10 +2696,32 @@ impl<T: Config> P2PSession<T> {
             let confirmed_ceiling =
                 *confirmed_before_disconnects.get_or_insert_with(|| self.confirmed_frame());
             changed = true;
+            // #1003: a first-time adoption of gossiped disconnect knowledge is
+            // a membership change no certificate covers: a certified drop is
+            // skipped above through its live attempt or committed fence. The
+            // gossip can come from a peer that halted on the legacy
+            // `disconnect_player`, so freezing the slot here and continuing
+            // let two running peers confirm different inputs for the same
+            // frames. Fail closed, as that legacy caller did. Lowering a
+            // freeze this session already holds (`Suppress`) keeps the
+            // configured behavior.
+            let behavior = match event_policy {
+                DisconnectEventPolicy::Emit => {
+                    report_violation!(
+                        ViolationSeverity::Warning,
+                        ViolationKind::NetworkProtocol,
+                        "Failing closed: a peer's gossip reports player {} disconnected with no \
+                         committed drop certificate",
+                        representative.as_usize()
+                    );
+                    DisconnectBehavior::Halt
+                },
+                DisconnectEventPolicy::Suppress => self.disconnect_behavior,
+            };
             if let Err(e) = self.disconnect_player_with_policy(
                 representative,
                 Some(overrides),
-                self.disconnect_behavior,
+                behavior,
                 event_policy,
                 GracefulDropFailurePolicy::DisconnectAndHalt,
                 RemoteDisconnectNotification::Silent,

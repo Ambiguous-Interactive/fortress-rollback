@@ -2688,6 +2688,12 @@ impl<T: Config> P2PSession<T> {
 
     /// Disconnects a remote player and all other remote players with the same address from the session.
     ///
+    /// For a remote player this halts this session. Peers that learn of the
+    /// disconnect only from this session's connection-status gossip hold no
+    /// certificate for it, so they fail closed too, whatever their
+    /// [`DisconnectBehavior`] (#1003). To drop a peer and keep the rest of the
+    /// mesh running, use [`remove_player`](Self::remove_player).
+    ///
     /// # Spectator endpoints at the same address
     ///
     /// When `player_handle` refers to a **Remote** player, `disconnect_player`

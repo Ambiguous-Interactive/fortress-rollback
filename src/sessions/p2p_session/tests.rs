@@ -12859,7 +12859,7 @@ fn advance_frame_recomputes_confirmation_when_the_prune_rearms_the_floor_round()
 }
 
 #[test]
-fn same_advance_propagated_prune_resets_the_floor_round_before_the_fold() {
+fn same_advance_uncertified_propagated_prune_fails_closed_before_confirming() {
     let (mut session, addr_b, addr_c, addr_d) = build_abcd_live_session();
     let b = PlayerHandle::new(1);
     let d = PlayerHandle::new(3);
@@ -12945,7 +12945,14 @@ fn same_advance_propagated_prune_resets_the_floor_round_before_the_fold() {
     session
         .add_local_input(PlayerHandle::new(0), 1_u8)
         .expect("queue local input");
-    session.advance_frame().expect("advance succeeds");
+    // #1003: no certificate covers this propagated prune, so it fails closed
+    // inside the advance. (This test used to pin the floor-round reset for a
+    // same-advance propagated prune; a running session no longer takes one.)
+    assert!(
+        session.advance_frame().is_err(),
+        "an uncertified propagated prune must fail the advance closed"
+    );
+    assert_ne!(session.current_state(), SessionState::Running);
 
     assert!(
         session
