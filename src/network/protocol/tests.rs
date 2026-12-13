@@ -2878,7 +2878,7 @@ fn floor_round_stays_fresh_past_half_the_serial_space_after_a_prune() {
         assert!(
             protocol.floor_round_is_fresh(),
             "an answering relay must stay fresh {} rounds after the prune",
-            next.wrapping_sub(fresh_seq)
+            next.wrapping_sub(protocol.floor_prune_seq)
         );
     }
     assert!(
@@ -2899,6 +2899,54 @@ fn floor_round_stays_fresh_past_half_the_serial_space_after_a_prune() {
     });
     assert!(protocol.floor_round_is_fresh());
     assert_ne!(protocol.floor_reply_seq, before_prune);
+}
+
+/// #989 review: the recomputed freshness could also fail OPEN. A relay that
+/// went silent for more than half the serial space and was then pruned read
+/// as fresh, because its last (pre-prune) reply serial compared as newer than
+/// the wrapped prune baseline, so the slot hold released on a pre-prune
+/// floor. The latch is cleared by every prune, so only a reply accepted after
+/// it can make the round fresh.
+#[test]
+fn prune_after_a_long_silent_relay_is_never_fresh() {
+    let mut protocol = running_protocol_three_slots();
+    protocol.send_floor_request();
+    protocol.on_floor_reply(&FloorReply {
+        round_seq: protocol.floor_request_seq,
+        floors: vec![Frame::new(0), Frame::new(0), Frame::new(5)],
+    });
+    assert!(protocol.floor_round_is_fresh());
+
+    // The relay stops answering while requests run on for more than half the
+    // serial space; then a peer is pruned.
+    protocol.floor_request_seq = protocol.floor_request_seq.wrapping_add((1 << 31) + 10);
+    protocol.reset_floor_freshness();
+
+    assert!(
+        !protocol.floor_round_is_fresh(),
+        "a prune must leave the round stale until a post-prune reply is accepted"
+    );
+}
+
+#[cfg(any(debug_assertions, feature = "paranoid"))]
+#[test]
+fn floor_round_invariant_checker_reports_fresh_without_a_reply() {
+    use crate::telemetry::{
+        push_violation_observer, CollectingObserver, ViolationKind, ViolationObserver,
+    };
+
+    let mut protocol = running_protocol_three_slots();
+    protocol.floor_round_fresh = true;
+    let observer = Arc::new(CollectingObserver::new());
+    let _guard = push_violation_observer(Arc::clone(&observer) as Arc<dyn ViolationObserver>);
+
+    protocol.check_floor_round_invariants();
+
+    let violations = observer.violations_of_kind(ViolationKind::Invariant);
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(violations[0]
+        .message
+        .contains("fresh without an accepted reply"));
 }
 
 #[test]

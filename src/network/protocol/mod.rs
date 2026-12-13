@@ -451,8 +451,9 @@ where
     /// prune ([`Self::reset_floor_freshness`]). An accepted reply makes the
     /// round **post-prune fresh** when its `round_seq` is serial-newer than
     /// `floor_prune_seq`, i.e. it answers a request issued after the prune and
-    /// so captures the relay's settled floor. The comparison is made once, at
-    /// accept time, while the gap is small; see [`Self::floor_round_fresh`].
+    /// so captures the relay's settled floor. Freshness is decided by the
+    /// first accepted reply serial-newer than the prune, while the gap is
+    /// small; see [`Self::floor_round_fresh`].
     floor_prune_seq: u32,
     /// The spec's `ackFresh`: set when [`Self::on_floor_reply`] accepts a
     /// reply that postdates the latest prune, cleared by every prune. Latching
@@ -2641,9 +2642,10 @@ impl<T: Config> UdpProtocol<T> {
             }
         }
         self.floor_reply_seq = body.round_seq;
-        // Replies are accepted in serial order, so this is the first accepted
-        // reply that can postdate the prune; deciding here, while the gap
-        // since the prune is small, keeps the answer unambiguous (#989).
+        // Replies are accepted in serial order, so the first accepted reply
+        // serial-newer than the prune decides freshness while the gap since
+        // the prune is small and the comparison unambiguous; later replies
+        // only re-set the latch (#989).
         if floor_round_seq_is_newer(body.round_seq, self.floor_prune_seq) {
             self.floor_round_fresh = true;
         }
@@ -2701,7 +2703,11 @@ impl<T: Config> UdpProtocol<T> {
     ///    request serial. Once a fresh reply is latched the prune serial is
     ///    spent, and requests may legitimately run more than half the serial
     ///    space past it (#989).
-    /// 3. `round_floor.len() == peer_connect_status.len()` — both are seeded to
+    /// 3. A fresh round has an accepted reply (`floor_reply_seq != 0`). The
+    ///    latch is stored state, so a future partial reset that zeroed the
+    ///    serials but left it set would release the slot hold on a floor the
+    ///    relay never reported (#989 review).
+    /// 4. `round_floor.len() == peer_connect_status.len()` — both are seeded to
     ///    `num_players` at construction and neither is ever resized, so the
     ///    per-slot floor cache must stay parallel to the connect-status cache.
     ///
@@ -2729,6 +2735,14 @@ impl<T: Config> UdpProtocol<T> {
                 "floor prune seq {} exceeds request seq {}",
                 self.floor_prune_seq,
                 self.floor_request_seq
+            );
+        }
+        if self.floor_round_fresh && self.floor_reply_seq == 0 {
+            report_violation!(
+                ViolationSeverity::Critical,
+                ViolationKind::Invariant,
+                "floor round is fresh without an accepted reply (prune seq {})",
+                self.floor_prune_seq
             );
         }
         if self.round_floor.len() != self.peer_connect_status.len() {
