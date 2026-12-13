@@ -240,6 +240,9 @@ enum HostileNest {
 #[cfg(feature = "hot-join")]
 #[derive(serde::Deserialize)]
 #[allow(dead_code)]
+// The 32 KiB `Leaf` is the point: it is the large element a size hint would
+// reserve before any of it arrives.
+#[allow(clippy::large_enum_variant)]
 enum HostileWideNest {
     Leaf([[[u64; 32]; 32]; 4]),
     Node(Vec<Self>),
