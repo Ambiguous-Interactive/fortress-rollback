@@ -214,6 +214,7 @@ b2a821fc74f255fc	InternalError	"\"spectator: canonical status missing for player
 b36fb6ca49fa5fba	NetworkProtocol	"\"Ignoring ReactivateSlot for slot {} from {:?}: this session serves hot-joins (coordinator role)\""
 b4a7254844c9379e	NetworkProtocol	"\"Ignoring ReactivateSlot for slot {} from {:?}: the slot's pre-attempt freeze is not yet mesh-converged (a running peer still claims it connected: {}, lowest folded freeze claim {:?} vs local freeze {}); the per-poll directive retransmit self-heals once convergence lands\""
 b5bf11c0767f1438	InputQueue	"\"reset_to_frame called with negative frame {} (frames must be non-negative)\""
+b5d384a13330323d	Invariant	"\"floor round is fresh without an accepted reply (prune seq {})\""
 b6406606066cb935	FrameSync	"\"inject_snapshot_state frame {} does not match current_frame {}; refusing to violate SyncLayer invariants\""
 b72fa7b1a25e0423	InputQueue	"\"Queue length overflow while adding input (length={}, capacity={})\""
 b78b67dc9c3552e6	InternalError	"\"Failed to defensively reactivate N-peer slot {} at frame {}: {}\""
