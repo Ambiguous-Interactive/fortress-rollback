@@ -13,8 +13,9 @@
 
 use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion};
 use fortress_rollback::{
-    Config, FortressRequest, Message, NonBlockingSocket, P2PSession, PlayerHandle, PlayerType,
-    ProtocolConfig, SessionBuilder, SessionState, NULL_FRAME,
+    Config, DisconnectBehavior, FortressError, FortressEvent, FortressRequest, Message,
+    NonBlockingSocket, P2PSession, PlayerHandle, PlayerType, ProtocolConfig, SessionBuilder,
+    SessionState, NULL_FRAME,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -28,6 +29,10 @@ const PLAYER_COUNTS: [usize; 4] = [2, 4, 8, 16];
 const MAX_RECEIVE_BATCH: usize = 256;
 const SYNC_ATTEMPTS: usize = 256;
 const WARMUP_FRAMES: usize = 8;
+/// Frames a post-drop fixture may take for every survivor to see the drop.
+const DROP_FRAMES: usize = 2_000;
+/// Frames the post-drop fixture runs after the drop before measuring.
+const POST_DROP_SETTLE_FRAMES: usize = 64;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct BenchInput(u8);
@@ -125,6 +130,14 @@ fn handle_requests(requests: impl IntoIterator<Item = FortressRequest<BenchConfi
 }
 
 fn synchronized_mesh(num_players: usize) -> (Vec<P2PSession<BenchConfig>>, ManualClock) {
+    let (sessions, clock, _fabric) = mesh_fixture(num_players, DisconnectBehavior::default());
+    (sessions, clock)
+}
+
+fn mesh_fixture(
+    num_players: usize,
+    disconnect_behavior: DisconnectBehavior,
+) -> (Vec<P2PSession<BenchConfig>>, ManualClock, Fabric) {
     let addresses = addresses(num_players);
     let fabric: Fabric = Arc::new(Mutex::new(
         addresses
@@ -149,7 +162,8 @@ fn synchronized_mesh(num_players: usize) -> (Vec<P2PSession<BenchConfig>>, Manua
         let mut builder = SessionBuilder::<BenchConfig>::new()
             .with_num_players(num_players)
             .expect("supported benchmark player count")
-            .with_protocol_config(protocol_config);
+            .with_protocol_config(protocol_config)
+            .with_disconnect_behavior(disconnect_behavior);
         for (player_index, &addr) in addresses.iter().enumerate() {
             let player_type = if player_index == local_index {
                 PlayerType::Local
@@ -230,7 +244,104 @@ fn synchronized_mesh(num_players: usize) -> (Vec<P2PSession<BenchConfig>>, Manua
         "network work must be drained before measurement"
     );
 
-    (sessions, clock)
+    (sessions, clock, fabric)
+}
+
+/// Discards everything sent to a peer that no longer polls.
+fn drain_inbox(fabric: &Fabric, addr: SocketAddr) {
+    fabric
+        .lock()
+        .expect("mesh fabric lock poisoned")
+        .get_mut(&addr)
+        .expect("address registered before sessions start")
+        .clear();
+}
+
+/// Builds a synchronized mesh of `num_players`, removes the last player, and
+/// drives the survivors until each has seen `PeerDropped` and the mesh has
+/// settled. The removed peer stops polling; what is sent to it is discarded.
+///
+/// After a drop, the relay topology of the double-failure floor round stays
+/// engaged for the rest of the session (#986), so this is the steady state a
+/// mesh that lost one player runs in.
+fn post_drop_mesh(
+    num_players: usize,
+) -> (
+    Vec<P2PSession<BenchConfig>>,
+    ManualClock,
+    Fabric,
+    SocketAddr,
+) {
+    let (mut sessions, clock, fabric) =
+        mesh_fixture(num_players, DisconnectBehavior::ContinueWithout);
+    let victim = num_players - 1;
+    let dead = addresses(num_players)[victim];
+    sessions.pop();
+    drain_inbox(&fabric, dead);
+    sessions[0]
+        .remove_player(PlayerHandle::new(victim))
+        .expect("remove the last player");
+
+    let mut saw_drop = vec![false; sessions.len()];
+    let mut input = 0_u8;
+    for _ in 0..DROP_FRAMES {
+        // While the removal commits, confirmation holds, so a survivor may
+        // reach the prediction threshold and refuse input or an advance for a
+        // few frames. That is the only error the fixture tolerates.
+        for (player_index, session) in sessions.iter_mut().enumerate() {
+            match session.add_local_input(PlayerHandle::new(player_index), BenchInput(input)) {
+                Ok(()) | Err(FortressError::PredictionThreshold) => {},
+                Err(error) => panic!("stage input during the drop: {error:?}"),
+            }
+        }
+        input = input.wrapping_add(1);
+        for _ in 0..2 {
+            poll_mesh(&mut sessions, &clock);
+            drain_inbox(&fabric, dead);
+        }
+        for (session, saw) in sessions.iter_mut().zip(&mut saw_drop) {
+            match session.advance_frame() {
+                Ok(requests) => handle_requests(requests),
+                Err(FortressError::PredictionThreshold) => {},
+                Err(error) => panic!("advance during the drop: {error:?}"),
+            }
+            *saw |= session
+                .events()
+                .any(|event| matches!(event, FortressEvent::PeerDropped { .. }));
+        }
+        if saw_drop.iter().all(|saw| *saw) {
+            break;
+        }
+    }
+    assert!(
+        saw_drop.iter().all(|saw| *saw),
+        "every survivor must apply the drop"
+    );
+
+    for _ in 0..POST_DROP_SETTLE_FRAMES {
+        for (player_index, session) in sessions.iter_mut().enumerate() {
+            session
+                .add_local_input(PlayerHandle::new(player_index), BenchInput(input))
+                .expect("stage settle input");
+        }
+        input = input.wrapping_add(1);
+        for _ in 0..2 {
+            poll_mesh(&mut sessions, &clock);
+            drain_inbox(&fabric, dead);
+        }
+        for session in &mut sessions {
+            handle_requests(session.advance_frame().expect("advance settle frame"));
+            session.events().for_each(drop);
+        }
+    }
+    assert!(
+        sessions
+            .iter()
+            .all(|session| session.current_state() == SessionState::Running),
+        "survivors must keep running after the drop"
+    );
+
+    (sessions, clock, fabric, dead)
 }
 
 fn bench_confirmed_frame(c: &mut Criterion) {
@@ -302,5 +413,74 @@ fn bench_advance_frame(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_confirmed_frame, bench_advance_frame);
+/// Times one warmed `advance_frame` pass over the survivors of a mesh that
+/// lost one player (#986), next to a healthy mesh of the same survivor count.
+///
+/// `post_drop_mesh/N=16` is a 16-player session after one drop (15 sessions
+/// advancing); `survivor_mesh/N=15` is a healthy 15-player session. The
+/// measured routine matches `warmed_mesh`: polls and input staging run in the
+/// unmeasured setup. Informational: no budget is enforced. The group name is
+/// deliberately not `H-16P advance_frame`, which the CI budget job selects, so
+/// the post-drop setups stay out of that gated run.
+fn bench_post_drop_advance_frame(c: &mut Criterion) {
+    let mut group = c.benchmark_group("H-16P post-drop advance_frame");
+    for num_players in [8, 16] {
+        let survivors = num_players - 1;
+        let (sessions, clock, fabric, dead) = post_drop_mesh(num_players);
+        let (healthy, healthy_clock) = synchronized_mesh(survivors);
+        for (id, sessions, clock, dead) in [
+            (
+                BenchmarkId::new("post_drop_mesh", format!("N={num_players}")),
+                sessions,
+                clock,
+                Some((fabric, dead)),
+            ),
+            (
+                BenchmarkId::new("survivor_mesh", format!("N={survivors}")),
+                healthy,
+                healthy_clock,
+                None,
+            ),
+        ] {
+            let sessions = std::cell::RefCell::new(sessions);
+            let mut input = 0_u8;
+            group.bench_function(id, |b| {
+                b.iter_batched(
+                    || {
+                        let mut sessions = sessions.borrow_mut();
+                        for (player_index, session) in sessions.iter_mut().enumerate() {
+                            session
+                                .add_local_input(PlayerHandle::new(player_index), BenchInput(input))
+                                .expect("stage warm input");
+                        }
+                        input = input.wrapping_add(1);
+                        for _ in 0..2 {
+                            poll_mesh(&mut sessions, &clock);
+                            if let Some((fabric, dead)) = &dead {
+                                drain_inbox(fabric, *dead);
+                            }
+                        }
+                    },
+                    |()| {
+                        let mut sessions = sessions.borrow_mut();
+                        for session in sessions.iter_mut() {
+                            let requests =
+                                session.advance_frame().expect("advance warmed mesh frame");
+                            handle_requests(requests);
+                        }
+                    },
+                    BatchSize::PerIteration,
+                );
+            });
+        }
+    }
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    bench_confirmed_frame,
+    bench_advance_frame,
+    bench_post_drop_advance_frame
+);
 criterion_main!(benches);

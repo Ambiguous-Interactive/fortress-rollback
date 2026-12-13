@@ -23606,6 +23606,128 @@ fn confirmed_frame_post_prune_unreplied_relay_holds_at_last_confirmed() {
         );
 }
 
+/// #986: `confirmed_frame` skips the per-slot floor-round walk only when every
+/// fold endpoint's round is fresh. Here NO relay has replied since the prune,
+/// so the shortcut must still take the walk and hold at the last confirmed
+/// frame. With a mixed fresh/unfresh set (the test above) an inverted
+/// freshness check would still take the walk; this all-unfresh shape is the
+/// one that catches it.
+#[test]
+fn confirmed_frame_post_prune_holds_when_no_relay_has_replied() {
+    let (mut session, addr_b, addr_c, addr_d) = build_abcd_live_session();
+    let b = PlayerHandle::new(1);
+    let c = PlayerHandle::new(2);
+    let d = PlayerHandle::new(3);
+    for _ in 0..20 {
+        session.sync_layer.advance_frame();
+    }
+    session
+        .sync_layer
+        .set_last_confirmed_frame(Frame::new(4), SaveMode::EveryFrame);
+    session.local_connect_status[0] = ConnectionStatus {
+        disconnected: false,
+        last_frame: Frame::new(100),
+        epoch: 0,
+    };
+    session
+        .player_reg
+        .remotes
+        .get_mut(&addr_b)
+        .expect("B endpoint")
+        .disconnect_remote();
+    session.local_connect_status[b.as_usize()] = ConnectionStatus {
+        disconnected: true,
+        last_frame: Frame::new(50),
+        epoch: 0,
+    };
+    for slot in [c, d] {
+        session.local_connect_status[slot.as_usize()] = ConnectionStatus {
+            disconnected: false,
+            last_frame: Frame::new(100),
+            epoch: 0,
+        };
+    }
+    for addr in [addr_c, addr_d] {
+        let endpoint = session
+            .player_reg
+            .remotes
+            .get_mut(&addr)
+            .expect("endpoint must exist");
+        endpoint.set_peer_connect_status_for_tests(
+            b,
+            ConnectionStatus {
+                disconnected: true,
+                last_frame: Frame::new(50),
+                epoch: 0,
+            },
+        );
+        for slot in [c, d] {
+            endpoint.set_peer_connect_status_for_tests(
+                slot,
+                ConnectionStatus {
+                    disconnected: false,
+                    last_frame: Frame::new(100),
+                    epoch: 0,
+                },
+            );
+        }
+    }
+    assert!(session.pessimistic_floor_relay_topology());
+    assert!(session
+        .player_reg
+        .remotes
+        .values()
+        .filter(|endpoint| endpoint.is_running())
+        .all(|endpoint| !endpoint.floor_round_is_fresh()));
+
+    assert_eq!(
+        session.confirmed_frame(),
+        Frame::new(4),
+        "with no relay fresh since the prune, every connected slot must hold at the last \
+         confirmed frame"
+    );
+}
+
+/// #986: once every fold endpoint's floor round is fresh, `confirmed_frame`
+/// answers the per-slot hold check without walking the endpoint map. After a
+/// drop the relay topology never disengages, so this walk was an O(N * R)
+/// cost on every fold for the rest of the session. One unfresh relay brings
+/// the walk back.
+#[test]
+fn confirmed_frame_skips_the_round_walk_once_every_relay_is_fresh() {
+    use std::sync::atomic::Ordering;
+
+    let (mut session, addr_b, addr_c, _addr_d) = build_abcd_live_session();
+    session
+        .player_reg
+        .remotes
+        .get_mut(&addr_b)
+        .expect("B endpoint")
+        .disconnect_remote();
+    assert!(session.pessimistic_floor_relay_topology());
+    seed_floor_round_fresh(&mut session);
+
+    session.slot_round_walks.store(0, Ordering::Relaxed);
+    let _ = session.confirmed_frame();
+    assert_eq!(
+        session.slot_round_walks.load(Ordering::Relaxed),
+        0,
+        "every relay is fresh, so no slot can hold"
+    );
+
+    session
+        .player_reg
+        .remotes
+        .get_mut(&addr_c)
+        .expect("C endpoint")
+        .reset_floor_freshness();
+    let _ = session.confirmed_frame();
+    assert!(
+        session.slot_round_walks.load(Ordering::Relaxed) > 0,
+        "an unfresh relay must bring the per-slot walk back"
+    );
+}
+
 /// MID-GAME-DROP REORDER, disconnected-relay sub-shape, end-to-end at the
 /// public [`confirmed_frame`]. The relay-topology gate is engaged (origin B
 /// pruned, C+D running) and the relay C reports the dropped slot D

@@ -257,6 +257,7 @@ d8e3584e7369c0cd	NetworkProtocol	"\"Cannot backfill the activation window toward
 d9b32e0a4cb3d9d1	NetworkProtocol	"\"Ignoring invalid ack frame {}\""
 da1aebc5f0f72367	InternalError	"\"Failed to re-arm joiner endpoint at {:?} for N-peer reactivation of slot {}: {}\""
 dc7aad6b9a8c8a8b	InputQueue	"\"Requested frame {} is before oldest frame {} in queue\""
+dc86620140cd7566	Invariant	"\"floor-round hold shortcut disagrees with the full walk for slot {}\""
 dde71713846cbf15	NetworkProtocol	"\"Hot-join slot {} runs on a snapshot from frame {} that its serve never committed; disconnecting it\""
 de38a297547a7d97	NetworkProtocol	"\"Ignoring ReactivateSlot for out-of-range slot {} from {:?}\""
 de8065f2ecafc17b	FrameSync	"\"Skipping hot-join serve: activation frame {} is {} frames behind current {} (max_prediction {})\""

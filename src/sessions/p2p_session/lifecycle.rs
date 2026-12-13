@@ -1686,6 +1686,16 @@ impl<T: Config> P2PSession<T> {
         if !relay_topology {
             return false;
         }
+        #[cfg(test)]
+        self.slot_round_walks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.slot_round_walk(handle)
+    }
+
+    /// The endpoint walk behind [`Self::slot_round_incomplete`], without its
+    /// relay-topology gate: does some fold endpoint report `handle` connected
+    /// while its floor round is unfresh?
+    pub(super) fn slot_round_walk(&self, handle: PlayerHandle) -> bool {
         self.player_reg.remotes.values().any(|endpoint| {
             if !endpoint.is_running() {
                 return false;
