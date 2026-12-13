@@ -1913,7 +1913,7 @@ impl<T: Config> P2PSession<T> {
     /// 1. **Confirmed history:**
     ///    `max(confirmed_frame, last_confirmed_frame) >= F`. While this
     ///    survivor holds the reopened pending, the bound clamp in
-    ///    [`remote_slot_confirmed_bound`](Self::remote_slot_confirmed_bound)
+    ///    [`remote_slot_confirmed_bound_with_topology`](Self::remote_slot_confirmed_bound_with_topology)
     ///    folds every disconnected gossip claim for the slot at the seeded
     ///    `F - 1`, so in an ABORTED world the confirmed fold cannot cross
     ///    `F` while the attempt is unresolved: raising any live peer's slot

@@ -352,14 +352,14 @@ the per-endpoint gossip caches (which can go stale under partition), endpoint de
 (pruning), the prediction window (irreversible discard of confirmed frames below the
 window floor), and the freeze re-roll.
 
-The confirmation rule has **twelve** `FIX_MODE` modes — the original four (the
+The confirmation rule has **fifteen** `FIX_MODE` modes — the original four (the
 policy-level arbitration), the three **S47** modes that discharge the two
 idealizations the MeshAgree *positive* rested on, the **S48** sound mode
 (`AsyncAckSound`), the **S49** cold-cache mode (`AsyncAckSoundFresh`), the two
 **S52** mid-game-drop-reorder modes (the `AsyncAckSoundEpoch` negative and the
 `AsyncAckSoundRound` positive), and the **S54** concrete sequence-numbered round
 (`AsyncAckSoundRoundSeq` — the implementable, machine-verified discharge of the
-`AsyncAckSoundRound` idealization) (see below):
+`AsyncAckSoundRound` idealization), and the three **#995** disengage modes (see below):
 
 - **Baseline** (`DoubleFailureRelay_Baseline.cfg`, expected to FAIL): the current
   production fold. TLC reproduces the residual as a **safety** counterexample
@@ -571,7 +571,7 @@ window-locked — disagree on the dropped slot's recorded confirmed value);
 `LockedRecordMatchesFreeze` (a mesh-agreed survivor's locked record equals the agreed
 freeze value); plus `FreezeNeverBelowGlobalMin` and `RecordedSourceInRange` sanity
 invariants. **Liveness:** `ConfirmationProgresses` (every alive survivor eventually
-confirms to the living mesh floor; partitions heal monotonically). The twelve FIX_MODE
+confirms to the living mesh floor; partitions heal monotonically). The fifteen FIX_MODE
 modes together are the machine-checked arbitration. The original four establish the POLICY:
 the residual is real (Baseline), the dead-survivor tombstone regresses liveness
 (Tombstone), the cache-only no-wire shortcut is unsound via the corroborate-then-drop
