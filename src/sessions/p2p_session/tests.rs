@@ -410,6 +410,43 @@ fn halted_rollback_does_not_export_speculative_replay_checksums() {
     );
 }
 
+/// #933: both the refresh and the discard start at the re-simulation window,
+/// so a pending frame gossiped below it never touches the checksums of frames
+/// no rollback could have re-simulated.
+#[test]
+fn replay_checksum_settling_stops_at_the_resimulation_window() {
+    for discard in [false, true] {
+        // Current frame 4 with a prediction window of 2: frames 2 and 3 can
+        // have been re-simulated, frames 0 and 1 cannot.
+        let mut session =
+            session_with_simulated_frames(SaveMode::EveryFrame, 2, &[0, 1, 2, 3], [0, 0, 0, 0]);
+        let mut recorder = crate::replay::ReplayRecorder::new(2);
+        for checksum in 100..104_u128 {
+            recorder.record_frame(vec![1, 1], Some(checksum));
+        }
+        session.recording = Some(recorder);
+        session.last_recorded_frame = Frame::new(3);
+        session.pending_replay_checksum_refresh = Some(Frame::new(0));
+
+        if discard {
+            session.discard_pending_replay_checksums();
+        } else {
+            session.finalize_pending_replay_checksums();
+        }
+
+        assert_eq!(session.pending_replay_checksum_refresh, None);
+        let replay = session.take_replay().expect("the recording exports");
+        assert_eq!(
+            &replay.checksums[..2],
+            &[Some(100), Some(101)],
+            "frames below the window keep their checksums (discard: {discard})"
+        );
+        if discard {
+            assert_eq!(&replay.checksums[2..4], &[None, None]);
+        }
+    }
+}
+
 /// #918: under `SaveMode::Sparse`, `check_last_saved_state` can start a second
 /// rollback after the first one completed. If that second rollback fails, the
 /// `Err` drops the first rollback's requests, so the session must fail closed.
