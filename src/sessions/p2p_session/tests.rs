@@ -14578,6 +14578,31 @@ fn two_member_view_does_not_remove_alone_while_a_rejoin_is_in_flight() {
     }
 }
 
+#[cfg(feature = "hot-join")]
+fn assert_coordinator_loss_released_the_removal(survivor: &P2PSession<TestConfig>, label: &str) {
+    assert!(
+        survivor.hot_join.pending_reactivation.is_none(),
+        "{label}: the coordinator's loss closes the reopened attempt"
+    );
+    assert!(
+        survivor
+            .coordinated_drop
+            .certified_dropped
+            .contains(&PlayerHandle::new(2)),
+        "{label}: with no commit evidence the attempt closes as aborted"
+    );
+    assert_eq!(
+        survivor
+            .coordinated_drop
+            .active
+            .as_ref()
+            .map(|active| active.participants.clone()),
+        Some(vec![1]),
+        "{label}: the aborted rejoin leaves the two-member epoch, so S removes H alone"
+    );
+    assert!(survivor.coordinated_drop.queued.is_empty(), "{label}");
+}
+
 /// #1022: the survivor's wait is bounded by its coordinator. Once H's
 /// endpoint is gone, `JoinCommitted` can no longer arrive and a committed
 /// joiner stays alive, so the reopened attempt closes by the commit-evidence
@@ -14588,39 +14613,40 @@ fn two_member_view_does_not_remove_alone_while_a_rejoin_is_in_flight() {
 #[cfg(feature = "hot-join")]
 #[test]
 fn two_member_view_releases_the_removal_when_the_rejoin_coordinator_is_gone() {
-    let mut survivor = rejoining_two_member_survivor(true);
-    survivor
-        .player_reg
-        .remotes
-        .get_mut(&majority_session_addr(0))
-        .expect("coordinator endpoint")
-        .disconnect();
+    use crate::network::messages::Goodbye;
 
-    survivor
-        .begin_coordinated_drop(PlayerHandle::new(0))
-        .expect("the removal starts");
+    // H is gone either because its endpoint stopped running, or because it
+    // said goodbye: a Goodbye leaves the endpoint running and only latches
+    // its disconnect report.
+    for goodbye in [false, true] {
+        let label = if goodbye {
+            "goodbye"
+        } else {
+            "endpoint closed"
+        };
+        let mut survivor = rejoining_two_member_survivor(true);
+        let coordinator = survivor
+            .player_reg
+            .remotes
+            .get_mut(&majority_session_addr(0))
+            .expect("coordinator endpoint");
+        if goodbye {
+            coordinator.force_running_for_tests();
+            coordinator.handle_message(&Message {
+                header: MessageHeader::new(1),
+                body: MessageBody::Goodbye(Goodbye { reason: 0 }),
+            });
+            assert!(coordinator.is_running(), "{label}");
+            assert!(coordinator.has_reported_disconnect(), "{label}");
+        } else {
+            coordinator.disconnect();
+        }
 
-    assert!(
-        survivor.hot_join.pending_reactivation.is_none(),
-        "the coordinator's loss closes the reopened attempt"
-    );
-    assert!(
         survivor
-            .coordinated_drop
-            .certified_dropped
-            .contains(&PlayerHandle::new(2)),
-        "with no commit evidence the attempt closes as aborted"
-    );
-    assert_eq!(
-        survivor
-            .coordinated_drop
-            .active
-            .as_ref()
-            .map(|active| active.participants.clone()),
-        Some(vec![1]),
-        "the aborted rejoin leaves the two-member epoch, so S removes H alone"
-    );
-    assert!(survivor.coordinated_drop.queued.is_empty());
+            .begin_coordinated_drop(PlayerHandle::new(0))
+            .expect("the removal starts");
+        assert_coordinator_loss_released_the_removal(&survivor, label);
+    }
 
     let mut survivor = rejoining_two_member_survivor(false);
     survivor

@@ -236,8 +236,17 @@ impl<T: Config> P2PSession<T> {
     /// that committed stays alive, so without this close the removal would
     /// wait forever while the gone coordinator's slot stalls the session. A
     /// commit counts the joiner, so the removal then needs its vote; an abort
-    /// restores the pre-reopen epoch, in which the lone certificate is the
-    /// ordinary two-member case.
+    /// restores the pre-reopen epoch and the joiner's frozen slot, so the
+    /// joiner is outside this peer's world when it certifies alone.
+    ///
+    /// No evidence does not prove an abort here, unlike after the joiner's
+    /// death. The coordinator may have committed and then left before this
+    /// survivor confirmed frame `F`. The joiner then counts three members,
+    /// ignores this lone certificate (it needs two sources), and fails closed
+    /// when its own removal of the coordinator finds no matching participant
+    /// set. That sacrifices the joiner rather than splitting membership; it is
+    /// the documented abort-arm residual of
+    /// [`Self::npeer_attempt_commit_evidence`].
     #[cfg(feature = "hot-join")]
     pub(super) fn close_reopened_pending_after_coordinator_loss(&mut self) {
         let Some(pending) = &self.hot_join.pending_reactivation else {
