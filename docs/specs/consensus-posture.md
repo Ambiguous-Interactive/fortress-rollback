@@ -135,8 +135,11 @@ Membership is **CP** by design:
 - **Consistency**: a certificate requires a strict majority of the pre-removal epoch,
   target included, so from three players up neither half of an even split can certify
   (#980) and a minority cannot fork the confirmed history. A two-player session is the
-  documented exception: its lone survivor certifies, so each side of a two-player
-  partition continues alone. A split-view heal that finds two incompatible cuts fails closed.
+  documented exception: its lone survivor certifies an explicit `remove_player`, so each
+  side of a two-player partition can continue alone by removing the other. A silence
+  timeout cannot do that: the automatic path needs a strict majority of the epoch to be
+  reachable, which one of two members never is, so it fails closed. A split-view heal
+  that finds two incompatible cuts fails closed.
 - **Availability**: a reachable strict majority can certify a removal only when a
   permitted authority is also reachable: the deterministic coordinator, or the
   second-lowest fallback after the bounded coordinator grace. At four players the

@@ -35,10 +35,12 @@ majority component running, while components without a majority stop rather than
 complementary one-sided certificates. Explicit `remove_player(handle)` derives its participant set
 from the same agreed membership epoch (minus the targets) in every session state, including initial
 `Synchronizing`, and needs Ready witnesses from a strict majority of that epoch with the target
-counted (three of four, four of six). A two-player session keeps its one-survivor path, so a
-partitioned two-player session lets each side continue alone. In sessions of three or more players,
-an isolated minority, or either half of an even split, fails closed instead of committing a
-split-view cut (#980). A removal requested before the
+counted (three of four, four of six). A two-player session keeps its one-survivor path for an
+explicit `remove_player`, so either side of a partitioned two-player session can continue alone by
+removing the other. A silence timeout fails closed there instead: the automatic path needs a strict
+majority of the epoch to be reachable, which one of two members never is. In sessions of three or
+more players, an isolated minority, or either half of an even split, fails closed instead of
+committing a split-view cut (#980). A removal requested before the
 session reaches `Running` needs the same strict majority; if it cannot reach that quorum the
 operation fails closed and latches the session's terminal halt state, so the caller must report or
 rebuild the session.
