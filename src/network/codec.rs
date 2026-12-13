@@ -1921,8 +1921,8 @@ pub fn decode_value<T: DeserializeOwned>(bytes: &[u8]) -> CodecResult<T> {
 /// allocator-abort / OOM DoS, the RUSTSEC-2022-0035 class). Even under the
 /// limit, a prefix just inside it allocates that much before the read fails, so
 /// the depth wrapper also decodes owned strings and byte buffers through their
-/// borrowed form, and grants sequence and map size hints (which bincode never
-/// charges) from a budget of the input's length (#983). Decoding
+/// borrowed form (#983), and offers no size hint for an input-sized sequence or
+/// map, which bincode never charges (#1002). Decoding
 /// peer-controlled bytes into a user `Config::State` must use these bounds.
 ///
 /// This mirrors [`crate::rle::DEFAULT_MAX_DECODED_LEN`] (64 MiB): a single
@@ -1942,10 +1942,11 @@ pub(crate) const MAX_BOUNDED_DECODE_LEN: usize = crate::rle::DEFAULT_MAX_DECODED
 ///   bincode's borrowed form, which checks a declared length against the bytes
 ///   actually present before anything is allocated. A length prefix past the
 ///   end of `bytes` is an error that allocates nothing.
-/// - The wrapper grants sequence and map size hints, which bincode does not
-///   charge against the limit, from one budget of `bytes.len()` elements per
-///   decode. Visitor preallocation therefore stays proportional to the input,
-///   however many elements its length prefixes declare (#983).
+/// - The wrapper offers no size hint for a sequence or map whose length comes
+///   from the input, which bincode does not charge against the limit, so a
+///   visitor reserves only as elements actually decode, however many its
+///   length prefixes declare (#1002). A hand-written visitor that allocates
+///   from its own reading of the bytes is outside these bounds.
 /// - `bytes` is pre-rejected when it is itself longer than the cap.
 ///
 /// As with every Serde decoder, this accounts for allocation requested through
@@ -1984,7 +1985,7 @@ pub(crate) const MAX_BOUNDED_DECODE_LEN: usize = crate::rle::DEFAULT_MAX_DECODED
 pub(crate) fn decode_bounded<T: DeserializeOwned>(bytes: &[u8]) -> CodecResult<T> {
     // alloc-bound: the same bounds as `decode_bounded_with_consumed`: the
     // pre-reject, the bincode `Limit`, and the depth wrapper's borrowed
-    // strings and input-length size-hint budget. This path additionally bounds
+    // strings and absent input-sized size hints. This path additionally bounds
     // recursion DEPTH via the depth-limited deserializer below.
     reject_over_cap(bytes.len())?;
     let config = bounded_decode_config();
@@ -1992,11 +1993,7 @@ pub(crate) fn decode_bounded<T: DeserializeOwned>(bytes: &[u8]) -> CodecResult<T
     // allowing bincode to report exact consumption from its borrowed slice
     // reader. This rejects bytes hidden inside `StateSnapshot::state_bytes`;
     // exact outer-message consumption alone cannot see that nested padding.
-    // A value cannot consume more than the limit, so neither can its hints.
-    let seed = super::codec_depth::DepthLimitedSeed::<T>::new(
-        super::codec_depth::MAX_DECODE_DEPTH,
-        bytes.len().min(MAX_BOUNDED_DECODE_LEN),
-    );
+    let seed = super::codec_depth::DepthLimitedSeed::<T>::new(super::codec_depth::MAX_DECODE_DEPTH);
     let (value, consumed) = bincode::serde::seed_decode_from_slice(seed, bytes, config)
         .map_err(|e| CodecError::decode(e.to_string(), CodecOperation::Decode))?;
     if consumed != bytes.len() {
@@ -2024,16 +2021,16 @@ pub(crate) fn decode_bounded<T: DeserializeOwned>(bytes: &[u8]) -> CodecResult<T
 pub(crate) fn decode_bounded_with_consumed<T: DeserializeOwned>(
     bytes: &[u8],
 ) -> CodecResult<(T, usize)> {
-    // alloc-bound: string, byte-buffer and preallocation sizes here are bounded
-    // by `bytes.len()`, itself at most MAX_BOUNDED_DECODE_LEN (64 MiB). (1)
+    // alloc-bound: string and byte-buffer sizes here are bounded by
+    // `bytes.len()`, itself at most MAX_BOUNDED_DECODE_LEN (64 MiB). (1)
     // `bytes` is pre-rejected when longer than the cap. (2) Owned strings and
     // byte buffers decode through bincode's borrowed form (see `codec_depth`),
     // so a length prefix past the input errs before anything is allocated, and
-    // a valid one copies only bytes that are present. (3) Sequence and map size
-    // hints, which bincode does not charge against its `Limit`, are granted from
-    // one budget of `bytes.len()` elements, so visitor preallocation is at most
-    // one element per input byte (#983). Elements whose encoding is empty are
-    // still decoded once per declared entry (#1000). A custom `Deserialize`
+    // a valid one copies only bytes that are present. (3) Input-sized sequences
+    // and maps, whose declared counts bincode does not charge against its
+    // `Limit`, offer no size hint, so visitors reserve only for elements that
+    // actually decoded (#1002). Elements whose encoding is empty are still
+    // decoded once per declared entry (#1000). A custom `Deserialize`
     // implementation remains responsible for any allocation it performs
     // without going through the deserializer.
     reject_over_cap(bytes.len())?;
@@ -2047,8 +2044,8 @@ pub(crate) fn decode_bounded_with_consumed<T: DeserializeOwned>(
 /// slice merely because the *remaining stream* exceeds
 /// [`MAX_BOUNDED_DECODE_LEN`]. The bincode `Limit` still caps every
 /// deserializer-accounted byte claim made by this one value before allocation,
-/// strings and byte buffers are checked against the bytes present, size hints
-/// are granted from a budget of the slice's length, and the depth-limited seed
+/// strings and byte buffers are checked against the bytes present, input-sized
+/// sequences and maps offer no size hint, and the depth-limited seed
 /// rejects recursive decoding past the shared limit.
 /// This is required by replay files, which concatenate many individually
 /// bounded inputs and intentionally allow a caller-controlled total file-size
@@ -2057,11 +2054,7 @@ pub(crate) fn decode_bounded_prefix_with_consumed<T: DeserializeOwned>(
     bytes: &[u8],
 ) -> CodecResult<(T, usize)> {
     let config = bounded_decode_config();
-    // A value cannot consume more than the limit, so neither can its hints.
-    let seed = super::codec_depth::DepthLimitedSeed::<T>::new(
-        super::codec_depth::MAX_DECODE_DEPTH,
-        bytes.len().min(MAX_BOUNDED_DECODE_LEN),
-    );
+    let seed = super::codec_depth::DepthLimitedSeed::<T>::new(super::codec_depth::MAX_DECODE_DEPTH);
     bincode::serde::seed_decode_from_slice(seed, bytes, config)
         .map_err(|e| CodecError::decode(e.to_string(), CodecOperation::Decode))
 }

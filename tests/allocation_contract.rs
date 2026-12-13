@@ -234,6 +234,20 @@ enum HostileNest {
     Node(Vec<Self>),
 }
 
+/// A recursive state type whose sequences hold 32 KiB elements: one granted
+/// element of size hint already reserves 32 KiB, so an element-count budget
+/// does not bound the bytes reserved (#1002).
+#[cfg(feature = "hot-join")]
+#[derive(serde::Deserialize)]
+#[allow(dead_code)]
+// The 32 KiB `Leaf` is the point: it is the large element a size hint would
+// reserve before any of it arrives.
+#[allow(clippy::large_enum_variant)]
+enum HostileWideNest {
+    Leaf([[[u64; 32]; 32]; 4]),
+    Node(Vec<Self>),
+}
+
 /// #983: a hot-join snapshot decodes through the bounded state decode, which
 /// must allocate in proportion to the bytes it was given, not to the lengths
 /// those bytes declare.
@@ -275,16 +289,36 @@ fn hostile_snapshot_decodes_allocate_in_proportion_to_their_bytes() {
         measure(|| decode_bounded_state::<HostileNest>(black_box(&nested)));
     assert!(decoded.is_err(), "a truncated nest must not decode");
     drop(decoded);
-    // Size hints across the whole decode are granted from one budget of the
-    // input's length, so preallocation is at most one element per input byte
-    // (2 allocations and 2 reallocations, 17,371 bytes measured with the
-    // error message); main preallocated about 1 MiB per level, 62,913,691
-    // bytes in all.
+    // Input-sized sequences offer no size hint (#1002), so nothing is
+    // preallocated before an element arrives: only the error message allocates
+    // (1 allocation and 2 reallocations, 91 bytes measured). #983's element
+    // budget preallocated 17,371 bytes here, and main before it about 1 MiB
+    // per level, 62,913,691 bytes in all.
     assert_allocation_ceiling(
         "hot_join_snapshot_nested_sequence_allocation_ceiling",
         nested_stats,
-        6,
-        nested.len() * std::mem::size_of::<HostileNest>() + 512,
+        4,
+        512,
+    );
+    // #1002: four `Node`s of 32 KiB elements, each declaring 32 elements and
+    // holding only the next level, then the end of the input. No element is
+    // ever present, so only the error message allocates (91 bytes measured).
+    // #983's element budget let one granted element reserve its whole 32 KiB:
+    // 1,540,563 bytes in all.
+    let mut wide = Vec::new();
+    for _ in 0..4 {
+        wide.extend_from_slice(&1_u32.to_le_bytes());
+        wide.extend_from_slice(&32_u64.to_le_bytes());
+    }
+    let (decoded, wide_stats) =
+        measure(|| decode_bounded_state::<HostileWideNest>(black_box(&wide)));
+    assert!(decoded.is_err(), "a truncated wide nest must not decode");
+    drop(decoded);
+    assert_allocation_ceiling(
+        "hot_join_snapshot_wide_element_allocation_ceiling",
+        wide_stats,
+        4,
+        512,
     );
 }
 
