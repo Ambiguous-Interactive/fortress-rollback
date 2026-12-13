@@ -736,8 +736,18 @@ impl<T: Config> P2PSession<T> {
     /// uninvolved receiver cannot fully verify it. Agreement from a second
     /// endpoint is the available certificate evidence: the real certificate is
     /// broadcast by every survivor, while one peer (or one faulty relay) must
-    /// not be able to halt the session alone. A two-player session has no
-    /// second endpoint, so its sole peer is enough.
+    /// not be able to halt the session alone.
+    ///
+    /// The threshold counts the other members of the current membership epoch,
+    /// not configured roster slots (#985). An epoch with only one other member
+    /// has no second endpoint to corroborate: a two-player session, a
+    /// three-slot roster after a certified drop, or one with a reserved
+    /// hot-join slot. There the sole other member is enough. Otherwise this
+    /// would ignore every copy of a certificate that removed this session, and
+    /// a still-running target would keep playing on a history that already
+    /// dropped it until its own `disconnect_timeout`. Only epoch members other
+    /// than this session count as sources, so a reserved joiner or a departed
+    /// endpoint is never evidence.
     pub(super) fn coordinated_drop_unseen_commit_corroborated(
         &mut self,
         commit: DropCommit,
@@ -747,7 +757,23 @@ impl<T: Config> P2PSession<T> {
             // Internal/test copies come from this session's own validated path.
             return true;
         };
-        let needed = if self.num_players <= 2 { 1 } else { 2 };
+        let local_participant = self
+            .player_reg
+            .local_player_handles_iter()
+            .filter_map(|handle| u16::try_from(handle.as_usize()).ok())
+            .min();
+        // Only another member of the current epoch is certificate evidence. A
+        // reserved hot-join joiner can already reach this path over a running
+        // link, and it must not halt a member on its own (#985 review).
+        let epoch = self.coordinated_drop_membership_epoch();
+        if Some(source) == local_participant || !epoch.contains(&source) {
+            return false;
+        }
+        let other_members = epoch
+            .iter()
+            .filter(|member| Some(**member) != local_participant)
+            .count();
+        let needed = if other_members <= 1 { 1 } else { 2 };
         if !self
             .coordinated_drop
             .unseen_commits
@@ -777,7 +803,15 @@ impl<T: Config> P2PSession<T> {
         // The source set is bounded by the endpoint handles the transport can
         // attribute; the evidence journal itself is bounded by `num_players`.
         evidence.sources.insert(source);
-        let corroborated = evidence.sources.len() >= needed;
+        // Re-check recorded sources against the current epoch: a source that
+        // has since been certified dropped no longer corroborates (#985
+        // review round 2). O(sources × epoch), both at most `num_players`.
+        let corroborating = evidence
+            .sources
+            .iter()
+            .filter(|recorded| Some(**recorded) != local_participant && epoch.contains(recorded))
+            .count();
+        let corroborated = corroborating >= needed;
         if corroborated {
             self.coordinated_drop
                 .unseen_commits

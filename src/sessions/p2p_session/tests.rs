@@ -9033,6 +9033,189 @@ fn unseen_commit_from_the_coordinator_requires_corroboration() {
     );
 }
 
+/// A commit removing `target`, for an operation the receiver never observed.
+fn unseen_removal_commit(target: u16) -> DropCommit {
+    let targets = vec![DropTarget {
+        handle: target,
+        generation: 0,
+    }];
+    DropCommit {
+        operation: DropOperationId {
+            coordinator: 0,
+            coordinator_generation: 0,
+            sequence: 1,
+            target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(&targets),
+            participant_set_digest: 0,
+            terminal_epoch: 0,
+        },
+        cut: Frame::new(10),
+        cut_digest: 7,
+    }
+}
+
+/// #985: once an earlier certified drop leaves this target one other epoch
+/// member, that member's certificate alone removes it, and the target acks.
+#[test]
+fn unseen_commit_needs_one_source_when_one_other_member_remains() {
+    let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut session = n_player_majority_session_with_socket(
+        PlayerHandle::new(1),
+        3,
+        RecordingSocket {
+            sent: Arc::clone(&sent),
+        },
+    );
+    session
+        .coordinated_drop
+        .certified_dropped
+        .insert(PlayerHandle::new(2));
+    flush_session_sends(&mut session);
+    sent.lock().expect("recording socket lock").clear();
+
+    let commit = unseen_removal_commit(1);
+    assert_eq!(
+        session.coordinated_drop_accept_commit(commit, Some(0)),
+        Ok(())
+    );
+    assert_eq!(
+        session.current_state(),
+        SessionState::Synchronizing,
+        "the sole other epoch member's certificate removes this target"
+    );
+    flush_session_sends(&mut session);
+    let captured = sent.lock().expect("recording socket lock");
+    assert!(
+        captured.iter().any(|message| matches!(
+            &message.body,
+            MessageBody::DropReport(report)
+                if report.stage == DropReportStage::TargetAck
+                    && report.operation == commit.operation
+                    && report.participant == 1
+        )),
+        "the removed target must acknowledge the certificate"
+    );
+}
+
+/// #985 review: a source outside the epoch is never certificate evidence,
+/// even where one member's certificate would suffice.
+#[test]
+fn unseen_commit_ignores_a_certified_dropped_source() {
+    let mut session = n_player_majority_session(PlayerHandle::new(1), 3);
+    session
+        .coordinated_drop
+        .certified_dropped
+        .insert(PlayerHandle::new(2));
+    let commit = unseen_removal_commit(1);
+    assert_eq!(
+        session.coordinated_drop_accept_commit(commit, Some(2)),
+        Ok(())
+    );
+    assert_eq!(
+        session.current_state(),
+        SessionState::Running,
+        "a certified-dropped endpoint alone must not halt the target"
+    );
+}
+
+/// #985 review round 2: a source recorded before it was certified dropped no
+/// longer corroborates, so one current member's copy is still not enough.
+#[test]
+fn unseen_commit_drops_a_source_that_left_the_epoch() {
+    let mut session = n_player_majority_session(PlayerHandle::new(1), 4);
+    let commit = unseen_removal_commit(1);
+    assert_eq!(
+        session.coordinated_drop_accept_commit(commit, Some(0)),
+        Ok(())
+    );
+    assert_eq!(session.current_state(), SessionState::Running);
+
+    // Source 0 leaves the epoch, which still has two other members.
+    session
+        .coordinated_drop
+        .certified_dropped
+        .insert(PlayerHandle::new(0));
+    assert_eq!(session.coordinated_drop_membership_epoch(), vec![1, 2, 3]);
+    assert_eq!(
+        session.coordinated_drop_accept_commit(commit, Some(2)),
+        Ok(())
+    );
+    assert_eq!(
+        session.current_state(),
+        SessionState::Running,
+        "a departed source plus one current member must not corroborate"
+    );
+    assert_eq!(
+        session.coordinated_drop_accept_commit(commit, Some(3)),
+        Ok(())
+    );
+    assert_eq!(session.current_state(), SessionState::Synchronizing);
+}
+
+/// #985 review: a reserved hot-join slot is not a voter, so a joiner whose
+/// link is already running cannot halt a member with a forged commit.
+#[cfg(feature = "hot-join")]
+#[test]
+fn unseen_commit_ignores_a_reserved_joiner_source() {
+    let mut session: P2PSession<TestConfig> = SessionBuilder::new()
+        .with_num_players(3)
+        .expect("num_players")
+        .add_player(PlayerType::Remote(test_addr(9400)), PlayerHandle::new(0))
+        .expect("remote member")
+        .add_player(PlayerType::Local, PlayerHandle::new(1))
+        .expect("local member")
+        .add_reserved_player(test_addr(9402), PlayerHandle::new(2))
+        .expect("reserved slot")
+        .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
+        .expect("session");
+    for endpoint in session.player_reg.remotes.values_mut() {
+        endpoint.force_running_for_tests();
+    }
+    for status in session.local_connect_status.iter_mut().take(3) {
+        *status = ConnectionStatus {
+            disconnected: false,
+            last_frame: Frame::new(10),
+            epoch: 0,
+        };
+    }
+    session.state = SessionState::Running;
+    assert_eq!(session.coordinated_drop_membership_epoch(), vec![0, 1]);
+
+    let commit = unseen_removal_commit(1);
+    assert_eq!(
+        session.coordinated_drop_accept_commit(commit, Some(2)),
+        Ok(())
+    );
+    assert_eq!(
+        session.current_state(),
+        SessionState::Running,
+        "the reserved joiner alone must not halt the target"
+    );
+    // The epoch's one other member still removes it on its own.
+    assert_eq!(
+        session.coordinated_drop_accept_commit(commit, Some(0)),
+        Ok(())
+    );
+    assert_eq!(session.current_state(), SessionState::Synchronizing);
+}
+
+/// #985 control: with two other live members on the same three-slot roster,
+/// one source is still not certificate evidence.
+#[test]
+fn unseen_commit_still_needs_two_sources_with_two_other_members() {
+    let mut session = n_player_majority_session(PlayerHandle::new(1), 3);
+    let commit = unseen_removal_commit(1);
+    assert_eq!(
+        session.coordinated_drop_accept_commit(commit, Some(0)),
+        Ok(())
+    );
+    assert_eq!(session.current_state(), SessionState::Running);
+    assert_eq!(
+        session.coordinated_drop_accept_commit(commit, Some(2)),
+        Ok(())
+    );
+    assert_eq!(session.current_state(), SessionState::Synchronizing);
+}
+
 #[test]
 fn delayed_duplicate_commit_after_journal_eviction_is_stale() {
     let mut session = five_player_majority_session(PlayerHandle::new(0));
