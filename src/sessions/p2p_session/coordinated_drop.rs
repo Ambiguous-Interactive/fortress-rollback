@@ -3683,8 +3683,9 @@ impl<T: Config> P2PSession<T> {
         };
         let now = self.coordinated_drop_now();
         let operation = active.operation;
+        let started_at = active.started_at;
         let committed = active.phase == CoordinatedDropPhase::Committed;
-        let elapsed = now.saturating_duration_since(active.started_at);
+        let elapsed = now.saturating_duration_since(started_at);
         // A committed attempt only keeps the extension it already latched; it
         // has nobody left to wait for.
         let computed = if committed {
@@ -3692,7 +3693,9 @@ impl<T: Config> P2PSession<T> {
         } else {
             self.coordinated_drop_deadline(active, now)
         };
-        let deadline = self.coordinated_drop.latch_deadline(operation, computed);
+        let deadline = self
+            .coordinated_drop
+            .latch_deadline(operation, started_at, computed);
         if elapsed >= deadline {
             if committed {
                 self.coordinated_drop_close_operation(operation);

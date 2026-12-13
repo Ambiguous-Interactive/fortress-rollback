@@ -355,10 +355,11 @@ pub(crate) struct CoordinatedDropState<A> {
     /// from other participants are relayed in bounded slices so one poll
     /// cannot amplify the whole journal to every endpoint (issue #543).
     pub(crate) journal_cursor: usize,
-    /// The active operation's deadline, measured from its `started_at`, as
-    /// raised by [`Self::latch_deadline`]. Keyed by operation so a later
-    /// attempt starts from its own computation. One entry, so O(1).
-    pub(crate) deadline_latch: Option<(DropOperationId, web_time::Duration)>,
+    /// The latest silent-participant extension granted to the active
+    /// operation, as an absolute instant (see [`Self::latch_deadline`]). Keyed
+    /// by operation so a later attempt starts from its own computation. One
+    /// entry, so O(1).
+    pub(crate) deadline_latch: Option<(DropOperationId, web_time::Instant)>,
 }
 
 impl<A> Default for CoordinatedDropState<A> {
@@ -389,26 +390,43 @@ impl<A> Default for CoordinatedDropState<A> {
 }
 
 impl<A> CoordinatedDropState<A> {
-    /// Raises `operation`'s deadline to at least `computed` and returns it.
+    /// Returns `operation`'s deadline, measured from `started_at`: `computed`,
+    /// raised to the latest silent-participant extension already granted.
     ///
-    /// The silent-participant extension (#984) is recomputed every poll and
-    /// shrinks when the participant is heard again, reaches its verdict, or
-    /// another quorum member hiccups. Without the latch the deadline could
-    /// fall below the elapsed time mid-wait and fail the majority closed at
-    /// once. The latched value is still bounded by the extension's cap.
+    /// The extension (#984) is recomputed every poll and shrinks when the
+    /// participant is heard again, reaches its verdict, or another quorum
+    /// member hiccups. Without the latch the deadline could fall below the
+    /// elapsed time mid-wait and fail the majority closed at once.
+    ///
+    /// Only an extension beyond [`COORDINATED_DROP_OPERATION_DEADLINE`] is
+    /// latched, and as an absolute instant. A fallback admission that moves
+    /// `started_at` earlier therefore still pulls the base two-second deadline
+    /// back to the first copy of the prepare, as before, but cannot shorten an
+    /// extension that was already granted. The latched instant is bounded by
+    /// the extension's cap from the start it was computed against.
     pub(crate) fn latch_deadline(
         &mut self,
         operation: DropOperationId,
+        started_at: web_time::Instant,
         computed: web_time::Duration,
     ) -> web_time::Duration {
-        let latched = match self.deadline_latch {
+        if computed > COORDINATED_DROP_OPERATION_DEADLINE {
+            if let Some(granted) = started_at.checked_add(computed) {
+                let latest = match self.deadline_latch {
+                    Some((latched_operation, latched)) if latched_operation == operation => {
+                        latched.max(granted)
+                    },
+                    _ => granted,
+                };
+                self.deadline_latch = Some((operation, latest));
+            }
+        }
+        match self.deadline_latch {
             Some((latched_operation, latched)) if latched_operation == operation => {
-                latched.max(computed)
+                computed.max(latched.saturating_duration_since(started_at))
             },
             _ => computed,
-        };
-        self.deadline_latch = Some((operation, latched));
-        latched
+        }
     }
 }
 impl<A> CoordinatedDropAttempt<A> {

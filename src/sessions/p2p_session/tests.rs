@@ -15190,6 +15190,40 @@ fn drive_coordinated_drop_keeps_its_extension_when_the_silent_participant_is_hea
     assert_eq!(session.current_state(), SessionState::Synchronizing);
 }
 
+/// #984 review round 2: a fallback admission may move `started_at` earlier.
+/// That still shortens the base two-second deadline, but an extension already
+/// granted is latched as an instant and keeps its original end.
+#[test]
+fn drive_coordinated_drop_keeps_a_granted_extension_when_the_start_moves_earlier() {
+    let (mut session, started_at, clock) =
+        silent_participant_drop_session(web_time::Duration::from_millis(500));
+    silence_participant(&mut session, 3, one_second_before(started_at));
+    session.drive_coordinated_drop();
+    assert!(session.coordinated_drop.active.is_some());
+
+    // Backdate the start by one second, as fallback admission does, and let
+    // every participant be heard again 4.5 s after the original start.
+    session
+        .coordinated_drop
+        .active
+        .as_mut()
+        .expect("active attempt")
+        .started_at = one_second_before(started_at);
+    clock.advance(web_time::Duration::from_secs(4));
+    hear_every_participant(&mut session);
+    session.drive_coordinated_drop();
+    assert_eq!(
+        session.current_state(),
+        SessionState::Running,
+        "the extension granted until 5 s after the original start still holds"
+    );
+
+    clock.advance(web_time::Duration::from_millis(600));
+    hear_every_participant(&mut session);
+    session.drive_coordinated_drop();
+    assert_eq!(session.current_state(), SessionState::Synchronizing);
+}
+
 /// Pins the active attempt's operation clock immediately before a test
 /// drives it. `drive_coordinated_drop` fails closed with `Timeout` after
 /// two seconds of wall-clock time, so a loaded runner must not be able to
