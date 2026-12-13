@@ -158,11 +158,22 @@ pub(crate) struct PendingTargetCommit<A> {
 pub(crate) const COORDINATED_DROP_COMMIT_RETRY_WINDOW: web_time::Duration =
     web_time::Duration::from_secs(1);
 
+/// How long a coordinated-drop operation may stay uncommitted before it fails
+/// closed, and how long a committed operation keeps its attempt object.
+///
+/// A participant that has gone silent but has not yet reached its
+/// silence-timeout verdict extends the uncommitted deadline up to that verdict
+/// (see `P2PSession::coordinated_drop_deadline`, #984). A timeout never creates
+/// a certificate or lowers the quorum; it only decides when to stop waiting.
+pub(crate) const COORDINATED_DROP_OPERATION_DEADLINE: web_time::Duration =
+    web_time::Duration::from_secs(2);
+
 /// How long a non-coordinator waits after the most recent deterministic
 /// coordinator message before the lowest remaining survivor may act as
 /// coordinator.
 ///
-/// The operation deadline is two seconds, so this leaves one second for the
+/// The operation deadline is two seconds
+/// ([`COORDINATED_DROP_OPERATION_DEADLINE`]), so this leaves one second for the
 /// fallback prepare/report/cut/ready/commit exchange. A reachable coordinator's
 /// prepare or report normally arrives within one RTT and refreshes the window;
 /// the grace only releases a coordinator that has been silent for a full

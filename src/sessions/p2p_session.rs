@@ -26,7 +26,7 @@ use crate::sessions::coordinated_drop::{
     CoordinatedDropPhase, CoordinatedDropState, DeferredDropPrepare, DonorAnnouncement,
     FallbackDropPrepare, PendingTargetCommit, RejectedDropOperation, TerminalTargetWatermark,
     UnseenCommitEvidence, COORDINATED_DROP_COMMIT_RETRY_WINDOW, COORDINATED_DROP_FALLBACK_GRACE,
-    COORDINATED_DROP_RELAY_BUDGET,
+    COORDINATED_DROP_OPERATION_DEADLINE, COORDINATED_DROP_RELAY_BUDGET,
 };
 #[cfg(feature = "trace-validation")]
 use crate::sessions::coordinated_drop_trace::{

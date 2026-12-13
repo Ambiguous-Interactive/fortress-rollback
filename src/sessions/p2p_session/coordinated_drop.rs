@@ -1514,6 +1514,92 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
+    /// How long the active attempt may stay uncommitted before it fails closed.
+    ///
+    /// Normally [`COORDINATED_DROP_OPERATION_DEADLINE`]. A missing report or
+    /// Ready is excused only once its participant is locally unresponsive
+    /// ([`Self::coordinated_drop_participant_unresponsive`]), which for a
+    /// silent peer means its `disconnect_timeout` verdict. A participant that
+    /// went silent shortly before the attempt started would otherwise reach
+    /// that verdict only after the deadline, and the whole reachable majority
+    /// would fail closed instead of removing the first target (#984).
+    ///
+    /// The deadline extends only when waiting can still produce a certificate:
+    /// the participants that can still answer (this session, those whose Ready
+    /// already counts, and those heard within
+    /// [`COORDINATED_DROP_FALLBACK_GRACE`]) must reach the quorum on their own.
+    /// An attempt without such a majority, such as either half of an even
+    /// split, keeps the two-second deadline and fails closed as before.
+    ///
+    /// With that majority, each remote participant that is still running but
+    /// has been silent for the grace extends the deadline to its verdict plus
+    /// the same grace, leaving the majority a grace to finish after the verdict
+    /// excuses it. The extension is computed from the participant's last
+    /// receive time, so it is the same before and after the verdict fires. It
+    /// is capped at the endpoint's `disconnect_timeout` plus the grace after the
+    /// attempt started: a participant that goes silent later is a failure
+    /// during the attempt, and the attempt still fails closed in bounded time.
+    /// A participant that is heard again stops extending. Safety does not
+    /// depend on the deadline: it never creates a certificate or lowers the
+    /// quorum.
+    pub(super) fn coordinated_drop_deadline(
+        &self,
+        active: &CoordinatedDropAttempt<T::Address>,
+        now: web_time::Instant,
+    ) -> web_time::Duration {
+        let mut deadline = COORDINATED_DROP_OPERATION_DEADLINE;
+        let running_endpoint = |participant: u16| match self
+            .player_reg
+            .handles
+            .get(&PlayerHandle::new(usize::from(participant)))
+        {
+            Some(PlayerType::Remote(addr)) => self
+                .player_reg
+                .remotes
+                .get(addr)
+                .filter(|endpoint| endpoint.is_running()),
+            _ => None,
+        };
+        let answering = active
+            .participants
+            .iter()
+            .filter(|participant| {
+                **participant == active.local_participant
+                    || active.ready.is_counted(**participant)
+                    || running_endpoint(**participant).is_some_and(|endpoint| {
+                        !endpoint.has_reported_disconnect()
+                            && endpoint
+                                .silence_verdict_due(now, COORDINATED_DROP_FALLBACK_GRACE)
+                                .is_none()
+                    })
+            })
+            .count();
+        if answering < active.quorum {
+            return deadline;
+        }
+        for participant in &active.participants {
+            if *participant == active.local_participant {
+                continue;
+            }
+            let Some(endpoint) = running_endpoint(*participant) else {
+                continue;
+            };
+            let Some(verdict_due) =
+                endpoint.silence_verdict_due(now, COORDINATED_DROP_FALLBACK_GRACE)
+            else {
+                continue;
+            };
+            let until_verdict = verdict_due
+                .saturating_duration_since(active.started_at)
+                .saturating_add(COORDINATED_DROP_FALLBACK_GRACE);
+            let cap = endpoint
+                .disconnect_timeout()
+                .saturating_add(COORDINATED_DROP_FALLBACK_GRACE);
+            deadline = deadline.max(until_verdict.min(cap));
+        }
+        deadline
+    }
+
     /// Whether every participant missing from `have` is locally unresponsive,
     /// so the coordinator may pick a cut / a node may commit on a bare quorum.
     pub(super) fn coordinated_drop_missing_reports_are_unresponsive(
@@ -3582,14 +3668,15 @@ impl<T: Config> P2PSession<T> {
             return;
         };
         let now = self.coordinated_drop_now();
-        let timeout = web_time::Duration::from_secs(2);
-        if now.saturating_duration_since(active.started_at) >= timeout {
-            if active.phase == CoordinatedDropPhase::Committed {
+        let elapsed = now.saturating_duration_since(active.started_at);
+        if active.phase == CoordinatedDropPhase::Committed {
+            if elapsed >= COORDINATED_DROP_OPERATION_DEADLINE {
                 let operation = active.operation;
                 self.coordinated_drop_close_operation(operation);
                 self.coordinated_drop.active = None;
                 return;
             }
+        } else if elapsed >= self.coordinated_drop_deadline(active, now) {
             self.coordinated_drop_fail_closed(DropAbortReason::Timeout, true);
             return;
         }

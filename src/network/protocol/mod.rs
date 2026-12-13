@@ -1376,6 +1376,29 @@ impl<T: Config> UdpProtocol<T> {
         self.disconnect_event_sent
     }
 
+    /// When this endpoint's silence-timeout verdict is or was due, if nothing
+    /// has arrived from the peer for at least `min_silence` at `now`.
+    ///
+    /// The verdict ([`Self::has_reported_disconnect`]) fires once
+    /// `disconnect_timeout` has passed since the last received packet, so it is
+    /// due at that receive time plus the timeout. Returns `None` while the peer
+    /// is audible, and also when the sum would overflow `Instant`.
+    pub(crate) fn silence_verdict_due(
+        &self,
+        now: Instant,
+        min_silence: Duration,
+    ) -> Option<Instant> {
+        if now.saturating_duration_since(self.last_recv_time) < min_silence {
+            return None;
+        }
+        self.last_recv_time.checked_add(self.disconnect_timeout)
+    }
+
+    /// The silence after which this endpoint reports a disconnect.
+    pub(crate) fn disconnect_timeout(&self) -> Duration {
+        self.disconnect_timeout
+    }
+
     /// Activates the bounded raw handshake trace before synchronization begins.
     ///
     /// Re-activating while still initializing replaces the unused recorder. The
@@ -1445,6 +1468,13 @@ impl<T: Config> UdpProtocol<T> {
         if let Some(recorder) = &mut self.handshake_trace {
             recorder.record(event);
         }
+    }
+
+    /// Backdates the last received packet, so a test can make the peer look
+    /// silent without advancing an injected clock.
+    #[cfg(test)]
+    pub(crate) fn set_last_recv_time_for_tests(&mut self, at: Instant) {
+        self.last_recv_time = at;
     }
 
     #[cfg(test)]

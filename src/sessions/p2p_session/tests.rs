@@ -14937,6 +14937,160 @@ fn ready_commit_attempt_for_relay_tests(
 /// two seconds of wall-clock time, so a loaded runner must not be able to
 /// turn a fixture into a timeout between construction and the drive call
 /// (issue #781).
+/// A five-player coordinator session (local handle 0) removing handle 4, with
+/// a five-second `disconnect_timeout` on every endpoint. Returns the session
+/// and the instant the attempt is treated as started.
+fn silent_participant_drop_session(
+    started_ago: web_time::Duration,
+) -> (P2PSession<TestConfig>, web_time::Instant) {
+    let mut builder = SessionBuilder::<TestConfig>::new()
+        .with_num_players(5)
+        .expect("player count")
+        .with_disconnect_timeout(web_time::Duration::from_secs(5))
+        .add_player(PlayerType::Local, PlayerHandle::new(0))
+        .expect("local player");
+    for handle in 1..5_u16 {
+        builder = builder
+            .add_player(
+                PlayerType::Remote(test_addr(9400 + handle)),
+                PlayerHandle::new(usize::from(handle)),
+            )
+            .expect("remote player");
+    }
+    let mut session = builder.start_p2p_session(DummySocket).expect("session");
+    for endpoint in session.player_reg.remotes.values_mut() {
+        endpoint.force_running_for_tests();
+    }
+    for status in session.local_connect_status.iter_mut() {
+        *status = ConnectionStatus {
+            disconnected: false,
+            last_frame: Frame::new(10),
+            epoch: 0,
+        };
+    }
+    session.state = SessionState::Running;
+    session
+        .begin_coordinated_drop(PlayerHandle::new(4))
+        .expect("begin drop");
+    let now = session.coordinated_drop_now();
+    let started_at = now.checked_sub(started_ago).expect("started_at");
+    for endpoint in session.player_reg.remotes.values_mut() {
+        endpoint.set_last_recv_time_for_tests(now);
+    }
+    session
+        .coordinated_drop
+        .active
+        .as_mut()
+        .expect("active attempt")
+        .started_at = started_at;
+    (session, started_at)
+}
+
+/// Makes participant `handle` look silent since `at`.
+fn silence_participant(session: &mut P2PSession<TestConfig>, handle: u16, at: web_time::Instant) {
+    session
+        .player_reg
+        .remotes
+        .get_mut(&test_addr(9400 + handle))
+        .expect("participant endpoint")
+        .set_last_recv_time_for_tests(at);
+}
+
+fn active_drop_deadline(session: &P2PSession<TestConfig>) -> web_time::Duration {
+    let active = session
+        .coordinated_drop
+        .active
+        .as_ref()
+        .expect("active attempt");
+    session.coordinated_drop_deadline(active, session.coordinated_drop_now())
+}
+
+/// #984: the deadline is two seconds while every participant is audible, and
+/// extends to a silent participant's disconnect verdict plus the grace when
+/// the participants that can still answer form the quorum.
+#[test]
+fn coordinated_drop_deadline_waits_for_a_silent_participants_verdict() {
+    let (mut session, started_at) =
+        silent_participant_drop_session(web_time::Duration::from_millis(500));
+    assert_eq!(
+        active_drop_deadline(&session),
+        COORDINATED_DROP_OPERATION_DEADLINE,
+        "an all-audible attempt keeps the two-second deadline"
+    );
+
+    // Participant 3 went silent one second before the attempt started: its
+    // verdict is due 4 s into the attempt, so the attempt waits until 5 s.
+    let silent_since = started_at
+        .checked_sub(web_time::Duration::from_secs(1))
+        .expect("silent_since");
+    silence_participant(&mut session, 3, silent_since);
+    assert_eq!(
+        active_drop_deadline(&session),
+        web_time::Duration::from_secs(5)
+    );
+}
+
+/// #984: a participant that went silent after the attempt started is capped at
+/// `disconnect_timeout` plus the grace, so the attempt still fails in bounded
+/// time.
+#[test]
+fn coordinated_drop_deadline_extension_is_capped() {
+    let (mut session, started_at) =
+        silent_participant_drop_session(web_time::Duration::from_secs(3));
+    let silent_since = started_at
+        .checked_add(web_time::Duration::from_millis(1500))
+        .expect("silent_since");
+    silence_participant(&mut session, 3, silent_since);
+    assert_eq!(
+        active_drop_deadline(&session),
+        web_time::Duration::from_secs(6),
+        "the extension never exceeds disconnect_timeout plus the grace"
+    );
+}
+
+/// #984: without an answering quorum, waiting cannot produce a certificate,
+/// so the attempt keeps the two-second deadline and fails closed on time.
+#[test]
+fn coordinated_drop_deadline_does_not_extend_without_an_answering_quorum() {
+    let (mut session, started_at) =
+        silent_participant_drop_session(web_time::Duration::from_millis(2500));
+    let silent_since = started_at
+        .checked_sub(web_time::Duration::from_secs(1))
+        .expect("silent_since");
+    silence_participant(&mut session, 2, silent_since);
+    silence_participant(&mut session, 3, silent_since);
+    assert_eq!(
+        active_drop_deadline(&session),
+        COORDINATED_DROP_OPERATION_DEADLINE
+    );
+
+    session.drive_coordinated_drop();
+    assert_eq!(
+        session.current_state(),
+        SessionState::Synchronizing,
+        "two silent participants leave no quorum, so the attempt fails closed at two seconds"
+    );
+}
+
+/// #984: past two seconds, an attempt that is waiting for one silent
+/// participant's verdict stays open instead of failing the majority closed.
+#[test]
+fn drive_coordinated_drop_waits_past_two_seconds_for_a_silent_participant() {
+    let (mut session, started_at) =
+        silent_participant_drop_session(web_time::Duration::from_millis(2500));
+    let silent_since = started_at
+        .checked_sub(web_time::Duration::from_secs(1))
+        .expect("silent_since");
+    silence_participant(&mut session, 3, silent_since);
+
+    session.drive_coordinated_drop();
+    assert_eq!(session.current_state(), SessionState::Running);
+    assert!(
+        session.coordinated_drop.active.is_some(),
+        "the attempt must still be waiting for participant 3's verdict"
+    );
+}
+
 fn pin_active_drop_attempt_start(session: &mut P2PSession<TestConfig>) {
     let now = session.coordinated_drop_now();
     if let Some(active) = session.coordinated_drop.active.as_mut() {
