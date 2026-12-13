@@ -751,7 +751,7 @@ impl<T: Config> P2PSession<T> {
     ///
     /// The epoch is this session's own view, and it can differ from a peer's
     /// while an N-peer reactivation is half-applied (#1006). A target whose
-    /// view still excludes the rejoined slot, and so has one other member,
+    /// view still excludes the rejoined slot and has only one other member
     /// accepts that member's copy alone, as it did a moment earlier. A
     /// session whose view already counts the slot needs two copies, so it
     /// does not apply a lone certificate from a survivor still on the
