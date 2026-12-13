@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pre-existing:** an advance that fails without a rollback no longer drops a save it already counted, so the retry requests it again, and a fail-closed rollback no longer exports mispredicted replay checksums (#933).
 - **Pre-existing:** `FrameDecoder` no longer reserves a frame's declared payload (up to 64 MiB) on its 4-byte length prefix. It grows the buffer only as payload bytes arrive, so a peer that sends a prefix and stalls holds no memory it never sent (#982).
 - **Pre-existing:** bounded peer decodes, such as a hot-join `Config::State` snapshot, check string and byte-buffer lengths against the bytes present and give input-sized sequences no size hint, so nothing is reserved before data arrives. An 8-byte prefix took 64 MiB (#983, #1002).
 - **Pre-existing:** a coordinated drop no longer fails a majority that can still commit closed when another participant went silent just before it began. It waits for that participant's `disconnect_timeout` verdict plus 1 s, at most `disconnect_timeout` + 1 s (#984).
