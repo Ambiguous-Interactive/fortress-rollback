@@ -64,7 +64,7 @@ def _raw_string_hashes(text: str, quote: int) -> int | None:
     if start == 0 or text[start - 1] != "r":
         return None
     prefix = start - 1
-    if prefix > 0 and text[prefix - 1] == "b":
+    if prefix > 0 and text[prefix - 1] in "bc":
         prefix -= 1
     if prefix > 0 and (text[prefix - 1].isalnum() or text[prefix - 1] == "_"):
         return None
@@ -228,10 +228,11 @@ def test_bincode_standard_config_detector_covers_direct_and_chained_forms(
         "let c = '\\''; let d = 'e'; // x.to_ne_bytes()\n",
         'let s = r"\\"; // x.to_ne_bytes()\n',
         'let s = br#"a"b"#; // x.to_ne_bytes()\n',
+        'let s = cr"\\"; // x.to_ne_bytes()\n',
     ],
 )
-def test_comment_stripper_blanks_comments_after_a_lifetime_or_label(source: str) -> None:
-    """A lifetime or label is not a char literal, so later comments still go (#1030)."""
+def test_comment_stripper_blanks_comments_after_lifetimes_and_literals(source: str) -> None:
+    """Lifetimes, labels, escapes and raw strings do not hide later comments (#1030)."""
     stripped = _strip_rust_comments(source)
     for _, pattern in FORBIDDEN_NATIVE_ENDIAN_PATTERNS:
         assert not pattern.search(stripped), stripped
