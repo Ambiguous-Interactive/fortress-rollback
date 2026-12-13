@@ -158,6 +158,12 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
         "CHANGELOG.md",
         "scripts/hooks/check-changelog-unreleased.py",
     ),
+    "changelog-release-ready": (
+        "CHANGELOG.md",
+        "Cargo.toml",
+        "scripts/hooks/check-changelog-release-ready.py",
+        "scripts/release/release_policy.py",
+    ),
     "wire-golden-immutable": (
         "src/network/wire_golden",
         "tests/network/wire_golden",
@@ -266,6 +272,12 @@ CACHE_WALK_PREFIXES: dict[str, tuple[str, ...]] = {}
 # `cargo-shear` has the same external-tool and workspace-discovery failure
 # modes, so it must also execute on every selected run (#723).
 NON_CACHEABLE_CHECKS = frozenset({"ruff", "mypy", "cargo-shear", "tla-tools-digest"})
+
+# Checks that only a changed input selects, never `run_all` alone: each can
+# fail on state the branch did not cause (upstream pin drift for
+# `tla-tools-digest`, #665; an empty post-release [Unreleased] for
+# `changelog-release-ready`, #987).
+SELECTION_ONLY_CHECKS = frozenset({"tla-tools-digest", "changelog-release-ready"})
 
 # `--all` selects checks from the branch diff against this base so a committed
 # pin rotation stays visible to the network-bound reconciliation (#729).
@@ -847,6 +859,17 @@ def is_vscode_github_credential_surface_file(path: str) -> bool:
     }
 
 
+def on_release_branch(repo_root: Path) -> bool:
+    """Whether HEAD is a `release/v*` branch, where CI skips the changelog budget."""
+    result = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--abbrev-ref", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.returncode == 0 and result.stdout.strip().startswith("release/v")
+
+
 def git_output_lines(repo_root: Path, args: list[str]) -> set[str]:
     """Run git and return non-empty output lines.
 
@@ -913,6 +936,7 @@ def plan_checks(
     existing_files: set[str] | None = None,
     *,
     pytest_environment: PytestEnvironment | None = None,
+    release_branch: bool = False,
 ) -> list[PlannedCheck]:
     """Select checks, passing only extant changed files to path-based tools."""
     checks: list[PlannedCheck] = []
@@ -1231,6 +1255,38 @@ def plan_checks(
                     "See .agents/skills/changelog/SKILL.md."
                 ),
                 # Semantic merge -- no safe auto-fix.
+                fix_command=None,
+            )
+        )
+
+    # CI's Changelog Reminder enforces the release-ready budget on every
+    # CHANGELOG.md change; plan it for the same diff (#987). Deliberately not
+    # `run_all`: right after a release [Unreleased] is empty and the budget
+    # fails, which must not turn an unrelated `--all` handoff red. Under
+    # `--all` the selection already includes the merge-base diff, so a branch
+    # that edits CHANGELOG.md still runs it. CI skips the step on release
+    # branches, whose prepared [Unreleased] is empty by design.
+    if not release_branch and _check_input_paths(
+        "changelog-release-ready", sorted(changed_files)
+    ):
+        checks.append(
+            PlannedCheck(
+                check_id="changelog-release-ready",
+                description=(
+                    "enforce the [Unreleased] release-ready budget in CHANGELOG.md "
+                    "(entry count, words, and 280 characters per entry)"
+                ),
+                command=[
+                    PYTHON_EXECUTABLE,
+                    "scripts/hooks/check-changelog-release-ready.py",
+                ],
+                fix_hint=(
+                    "keep [Unreleased] release-ready: each entry one plain sentence "
+                    "of at most 280 characters, at most 24 entries and 1,500 words, "
+                    "and the section structure release_policy accepts. The error "
+                    "names the limit that failed. See .agents/skills/changelog/SKILL.md."
+                ),
+                # Prose edit -- no safe auto-fix.
                 fix_command=None,
             )
         )
@@ -2263,6 +2319,7 @@ def main(argv: list[str] | None = None) -> int:
         selection_files,
         run_all=args.all,
         existing_files=existing_files,
+        release_branch=on_release_branch(repo_root),
     )
 
     if args.verbose:

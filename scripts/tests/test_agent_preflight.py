@@ -798,7 +798,12 @@ def test_plan_checks_selects_tla_tools_digest_only_for_pin_surfaces() -> None:
 def test_plan_checks_run_all_forces_all_checks() -> None:
     run_all_ids = _ids(plan_checks(set(), run_all=True))
     trigger_files = {changed_file for _, changed_file in CHECK_TRIGGER_CASES}
-    matrix_ids = _ids(plan_checks(trigger_files))
+    matrix_ids = [
+        check_id
+        for check_id in _ids(plan_checks(trigger_files))
+        if check_id not in agent_preflight.SELECTION_ONLY_CHECKS
+    ]
+    assert not set(run_all_ids) & agent_preflight.SELECTION_ONLY_CHECKS
 
     missing_from_run_all = sorted(set(matrix_ids) - set(run_all_ids))
     extra_in_run_all = sorted(set(run_all_ids) - set(matrix_ids))
@@ -840,6 +845,103 @@ def test_plan_checks_runs_changelog_rule_when_changelog_changed() -> None:
     assert rule_check.fix_command is None
     assert rule_check.fix_hint is not None
     assert "Breaking" in rule_check.fix_hint
+
+
+def test_plan_checks_runs_changelog_release_ready_budget_when_changelog_changed() -> None:
+    # #987: a CHANGELOG.md-only diff must run the same 280-character entry
+    # budget CI's Changelog Reminder enforces, not only the Unreleased rule.
+    checks = plan_checks({"CHANGELOG.md"})
+    budget = next(c for c in checks if c.check_id == "changelog-release-ready")
+    assert budget.command == [
+        PYTHON_EXECUTABLE,
+        "scripts/hooks/check-changelog-release-ready.py",
+    ]
+    assert budget.fix_command is None
+    assert set(agent_preflight.CHECK_INPUT_PREFIXES["changelog-release-ready"]) == {
+        "CHANGELOG.md",
+        "Cargo.toml",
+        "scripts/hooks/check-changelog-release-ready.py",
+        "scripts/release/release_policy.py",
+    }
+
+
+@pytest.mark.parametrize(
+    "surface",
+    [
+        "CHANGELOG.md",
+        "Cargo.toml",
+        "scripts/hooks/check-changelog-release-ready.py",
+        "scripts/release/release_policy.py",
+    ],
+)
+def test_changelog_release_ready_budget_is_planned_for_its_inputs(surface: str) -> None:
+    # Kept out of CHECK_TRIGGER_CASES like tla-tools-digest: it is
+    # deliberately not a run_all check.
+    assert "changelog-release-ready" in _ids(plan_checks({surface})), surface
+
+
+def test_changelog_release_ready_budget_is_not_planned_by_run_all_alone() -> None:
+    # Right after a release [Unreleased] is empty and the budget fails; an
+    # unrelated `--all` handoff must not go red on it.
+    assert "changelog-release-ready" not in _ids(
+        plan_checks({"docs/index.md"}, run_all=True)
+    )
+    assert "changelog-release-ready" in _ids(
+        plan_checks({"CHANGELOG.md"}, run_all=True)
+    )
+
+
+def test_changelog_release_ready_budget_is_skipped_on_release_branches() -> None:
+    # CI skips the step for release/v* heads, whose [Unreleased] is emptied
+    # by prepare_release.
+    checks = _ids(plan_checks({"CHANGELOG.md"}, release_branch=True))
+    assert "changelog-release-ready" not in checks
+    assert "changelog-unreleased-rule" in checks
+
+
+def test_on_release_branch_reads_the_head_branch(tmp_path: Path) -> None:
+    git = ["git", "-C", str(tmp_path)]
+    identity = [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+    ]
+    subprocess.run(["git", "init", "-q", "-b", "release/v1.2.3", str(tmp_path)], check=True)
+    subprocess.run(
+        [*git, *identity, "commit", "-q", "--allow-empty", "--no-verify", "-m", "x"],
+        check=True,
+    )
+    assert agent_preflight.on_release_branch(tmp_path)
+    subprocess.run([*git, "checkout", "-q", "-b", "feature"], check=True)
+    assert not agent_preflight.on_release_branch(tmp_path)
+
+
+def test_changelog_release_ready_budget_rejects_an_over_long_entry(tmp_path: Path) -> None:
+    # The acceptance case from #987: a 300-character [Unreleased] entry fails
+    # the command preflight plans for a CHANGELOG.md-only diff.
+    entry = "- **Pre-existing:** " + "x" * 300
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(
+        "# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n"
+        + entry
+        + "\n\n## [0.15.0] - 2026-12-01\n\n### Fixed\n\n- A released fix.\n",
+        encoding="utf-8",
+    )
+    budget = next(
+        c for c in plan_checks({"CHANGELOG.md"}) if c.check_id == "changelog-release-ready"
+    )
+    result = subprocess.run(
+        [*budget.command, "--changelog", str(changelog), "--current-version", "0.15.0"],
+        cwd=scripts_dir.parent,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "280-character budget" in result.stderr
 
 
 def test_plan_checks_wire_golden_rule_checks_worktree_and_index() -> None:
