@@ -14932,25 +14932,51 @@ fn ready_commit_attempt_for_relay_tests(
     commit
 }
 
-/// Pins the active attempt's operation clock immediately before a test
-/// drives it. `drive_coordinated_drop` fails closed with `Timeout` after
-/// two seconds of wall-clock time, so a loaded runner must not be able to
-/// turn a fixture into a timeout between construction and the drive call
-/// (issue #781).
+/// A manual clock for the #984 deadline tests: a fixed base plus an offset the
+/// test advances, so wall-clock stalls cannot turn an audible participant
+/// silent between fixture setup and the assertion.
+struct DropTestClock {
+    offset_ms: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl DropTestClock {
+    fn advance(&self, by: web_time::Duration) {
+        let ms = u64::try_from(by.as_millis()).expect("small duration");
+        self.offset_ms
+            .fetch_add(ms, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// A coordinated-drop session of `num_players` with local handle `local`
-/// removing `target`, every endpoint on a five-second `disconnect_timeout` and
-/// audible now. Returns the session and the instant the attempt is treated as
-/// started.
+/// removing `target`, on a manual clock, every endpoint on a five-second
+/// `disconnect_timeout` and audible now. The attempt is treated as started
+/// `started_ago` before now; returns the session, that start, and the clock.
 fn silent_participant_drop_session_with(
     num_players: usize,
     local: usize,
     target: usize,
     started_ago: web_time::Duration,
-) -> (P2PSession<TestConfig>, web_time::Instant) {
+) -> (P2PSession<TestConfig>, web_time::Instant, DropTestClock) {
+    let base = web_time::Instant::now()
+        .checked_add(web_time::Duration::from_secs(60))
+        .expect("base instant");
+    let offset_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let clock: crate::sessions::config::ClockFn = {
+        let offset_ms = Arc::clone(&offset_ms);
+        Arc::new(move || {
+            base + web_time::Duration::from_millis(
+                offset_ms.load(std::sync::atomic::Ordering::Relaxed),
+            )
+        })
+    };
     let mut builder = SessionBuilder::<TestConfig>::new()
         .with_num_players(num_players)
         .expect("player count")
         .with_disconnect_timeout(web_time::Duration::from_secs(5))
+        .with_protocol_config(ProtocolConfig {
+            clock: Some(clock),
+            ..ProtocolConfig::default()
+        })
         .add_player(PlayerType::Local, PlayerHandle::new(local))
         .expect("local player");
     for handle in 0..num_players {
@@ -14980,24 +15006,30 @@ fn silent_participant_drop_session_with(
         .expect("begin drop");
     let now = session.coordinated_drop_now();
     let started_at = now.checked_sub(started_ago).expect("started_at");
-    for endpoint in session.player_reg.remotes.values_mut() {
-        endpoint.set_last_recv_time_for_tests(now);
-    }
+    hear_every_participant(&mut session);
     session
         .coordinated_drop
         .active
         .as_mut()
         .expect("active attempt")
         .started_at = started_at;
-    (session, started_at)
+    (session, started_at, DropTestClock { offset_ms })
 }
 
 /// The five-player coordinator case: local handle 0 removes handle 4, so the
 /// participants are 0..=3 and the quorum is three.
 fn silent_participant_drop_session(
     started_ago: web_time::Duration,
-) -> (P2PSession<TestConfig>, web_time::Instant) {
+) -> (P2PSession<TestConfig>, web_time::Instant, DropTestClock) {
     silent_participant_drop_session_with(5, 0, 4, started_ago)
+}
+
+/// Marks every remote endpoint as heard from at the session's current time.
+fn hear_every_participant(session: &mut P2PSession<TestConfig>) {
+    let now = session.coordinated_drop_now();
+    for endpoint in session.player_reg.remotes.values_mut() {
+        endpoint.set_last_recv_time_for_tests(now);
+    }
 }
 
 /// Makes participant `handle` look silent since `at`.
@@ -15019,12 +15051,17 @@ fn active_drop_deadline(session: &P2PSession<TestConfig>) -> web_time::Duration 
     session.coordinated_drop_deadline(active, session.coordinated_drop_now())
 }
 
+fn one_second_before(at: web_time::Instant) -> web_time::Instant {
+    at.checked_sub(web_time::Duration::from_secs(1))
+        .expect("one second earlier")
+}
+
 /// #984: the deadline is two seconds while every participant is audible, and
 /// extends to a silent participant's disconnect verdict plus the grace when
 /// the participants that can still answer form the quorum.
 #[test]
 fn coordinated_drop_deadline_waits_for_a_silent_participants_verdict() {
-    let (mut session, started_at) =
+    let (mut session, started_at, _clock) =
         silent_participant_drop_session(web_time::Duration::from_millis(500));
     assert_eq!(
         active_drop_deadline(&session),
@@ -15034,10 +15071,7 @@ fn coordinated_drop_deadline_waits_for_a_silent_participants_verdict() {
 
     // Participant 3 went silent one second before the attempt started: its
     // verdict is due 4 s into the attempt, so the attempt waits until 5 s.
-    let silent_since = started_at
-        .checked_sub(web_time::Duration::from_secs(1))
-        .expect("silent_since");
-    silence_participant(&mut session, 3, silent_since);
+    silence_participant(&mut session, 3, one_second_before(started_at));
     assert_eq!(
         active_drop_deadline(&session),
         web_time::Duration::from_secs(5)
@@ -15049,7 +15083,7 @@ fn coordinated_drop_deadline_waits_for_a_silent_participants_verdict() {
 /// time.
 #[test]
 fn coordinated_drop_deadline_extension_is_capped() {
-    let (mut session, started_at) =
+    let (mut session, started_at, _clock) =
         silent_participant_drop_session(web_time::Duration::from_secs(3));
     let silent_since = started_at
         .checked_add(web_time::Duration::from_millis(1500))
@@ -15066,13 +15100,10 @@ fn coordinated_drop_deadline_extension_is_capped() {
 /// so the attempt keeps the two-second deadline and fails closed on time.
 #[test]
 fn coordinated_drop_deadline_does_not_extend_without_an_answering_quorum() {
-    let (mut session, started_at) =
+    let (mut session, started_at, _clock) =
         silent_participant_drop_session(web_time::Duration::from_millis(2500));
-    let silent_since = started_at
-        .checked_sub(web_time::Duration::from_secs(1))
-        .expect("silent_since");
-    silence_participant(&mut session, 2, silent_since);
-    silence_participant(&mut session, 3, silent_since);
+    silence_participant(&mut session, 2, one_second_before(started_at));
+    silence_participant(&mut session, 3, one_second_before(started_at));
     assert_eq!(
         active_drop_deadline(&session),
         COORDINATED_DROP_OPERATION_DEADLINE
@@ -15093,18 +15124,15 @@ fn coordinated_drop_deadline_does_not_extend_without_an_answering_quorum() {
 fn coordinated_drop_deadline_does_not_extend_without_a_driver() {
     // Seven players, local handle 3 removes 6: participants 0..=5, quorum
     // four, coordinator 0 and fallback 1.
-    let (mut session, started_at) =
+    let (mut session, started_at, _clock) =
         silent_participant_drop_session_with(7, 3, 6, web_time::Duration::from_millis(500));
-    let silent_since = started_at
-        .checked_sub(web_time::Duration::from_secs(1))
-        .expect("silent_since");
-    silence_participant(&mut session, 1, silent_since);
+    silence_participant(&mut session, 1, one_second_before(started_at));
     assert_eq!(
         active_drop_deadline(&session),
         web_time::Duration::from_secs(5),
         "a silent fallback alone is waited for: the coordinator still drives"
     );
-    silence_participant(&mut session, 0, silent_since);
+    silence_participant(&mut session, 0, one_second_before(started_at));
     assert_eq!(
         active_drop_deadline(&session),
         COORDINATED_DROP_OPERATION_DEADLINE,
@@ -15116,12 +15144,9 @@ fn coordinated_drop_deadline_does_not_extend_without_a_driver() {
 /// participant's verdict stays open instead of failing the majority closed.
 #[test]
 fn drive_coordinated_drop_waits_past_two_seconds_for_a_silent_participant() {
-    let (mut session, started_at) =
+    let (mut session, started_at, _clock) =
         silent_participant_drop_session(web_time::Duration::from_millis(2500));
-    let silent_since = started_at
-        .checked_sub(web_time::Duration::from_secs(1))
-        .expect("silent_since");
-    silence_participant(&mut session, 3, silent_since);
+    silence_participant(&mut session, 3, one_second_before(started_at));
 
     session.drive_coordinated_drop();
     assert_eq!(session.current_state(), SessionState::Running);
@@ -15131,6 +15156,45 @@ fn drive_coordinated_drop_waits_past_two_seconds_for_a_silent_participant() {
     );
 }
 
+/// #984 review: the extension is latched. Once the silent participant is
+/// heard again (or any answering member hiccups), the recomputed deadline
+/// falls back to two seconds, which is already behind the elapsed time; the
+/// latch keeps the attempt open until the extension it already granted.
+#[test]
+fn drive_coordinated_drop_keeps_its_extension_when_the_silent_participant_is_heard_again() {
+    let (mut session, started_at, clock) =
+        silent_participant_drop_session(web_time::Duration::from_millis(500));
+    silence_participant(&mut session, 3, one_second_before(started_at));
+    session.drive_coordinated_drop();
+    assert!(session.coordinated_drop.active.is_some());
+
+    // 2.5 s into the attempt every participant, including 3, is heard again.
+    clock.advance(web_time::Duration::from_secs(2));
+    hear_every_participant(&mut session);
+    assert_eq!(
+        active_drop_deadline(&session),
+        COORDINATED_DROP_OPERATION_DEADLINE,
+        "the recomputed deadline alone would fail the attempt now"
+    );
+    session.drive_coordinated_drop();
+    assert_eq!(session.current_state(), SessionState::Running);
+    assert!(
+        session.coordinated_drop.active.is_some(),
+        "the latched five-second deadline must keep the attempt open"
+    );
+
+    // The latch is still bounded: at 5 s the attempt fails closed.
+    clock.advance(web_time::Duration::from_millis(2600));
+    hear_every_participant(&mut session);
+    session.drive_coordinated_drop();
+    assert_eq!(session.current_state(), SessionState::Synchronizing);
+}
+
+/// Pins the active attempt's operation clock immediately before a test
+/// drives it. `drive_coordinated_drop` fails closed with `Timeout` after
+/// two seconds of wall-clock time, so a loaded runner must not be able to
+/// turn a fixture into a timeout between construction and the drive call
+/// (issue #781).
 fn pin_active_drop_attempt_start(session: &mut P2PSession<TestConfig>) {
     let now = session.coordinated_drop_now();
     if let Some(active) = session.coordinated_drop.active.as_mut() {

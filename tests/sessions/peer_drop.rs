@@ -9364,6 +9364,18 @@ fn p2p_second_silent_participant_within_disconnect_timeout_does_not_halt_majorit
             .all(|seen| seen[3].is_some() && seen[4].is_some()),
         "the reachable majority must certify both D and E: dropped={dropped:?}, states={states:?}"
     );
+    // D times out at about 5 s while E is still only silent; its removal can
+    // commit only once E's verdict (about 8 s) excuses it, past the old fixed
+    // two-second deadline, and E's removal follows.
+    for seen in &dropped {
+        let (Some(d_at), Some(e_at)) = (seen[3], seen[4]) else {
+            continue;
+        };
+        assert!(
+            d_at >= Duration::from_secs(7) && d_at <= e_at,
+            "D must be certified after waiting for E's verdict, then E: dropped={dropped:?}"
+        );
+    }
     assert!(
         states.iter().all(|state| *state == SessionState::Running),
         "the majority must keep running: states={states:?}, dropped={dropped:?}"

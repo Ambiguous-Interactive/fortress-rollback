@@ -2387,8 +2387,8 @@ impl<T: Config> P2PSession<T> {
     /// that range, require one agreed chunk grid for the operation, and reject
     /// conflicting announcements or chunks without mixing donors. Announcements
     /// and chunks are retransmitted every poll, and a no-donor attempt waits
-    /// until the two-second operation deadline for a late announcement before
-    /// failing closed. Every
+    /// until the operation timeout for a late announcement before failing
+    /// closed. Every
     /// installed value is still verified against the certified cut digest
     /// before any participant reports ready. A Ready report observed before
     /// that digest is established is provisional: it does not count toward the

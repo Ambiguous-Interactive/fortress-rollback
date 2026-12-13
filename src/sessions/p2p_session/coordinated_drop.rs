@@ -1541,9 +1541,14 @@ impl<T: Config> P2PSession<T> {
     /// is capped at the endpoint's `disconnect_timeout` plus the grace after the
     /// attempt started: a participant that goes silent later is a failure
     /// during the attempt, and the attempt still fails closed in bounded time.
-    /// A participant that is heard again stops extending. Safety does not
-    /// depend on the deadline: it never creates a certificate or lowers the
-    /// quorum.
+    /// A participant that is heard again stops extending, but
+    /// `drive_coordinated_drop` latches the largest deadline computed for the
+    /// operation ([`CoordinatedDropState::latch_deadline`]), so a wait never
+    /// collapses below the elapsed time. While the attempt waits, the
+    /// confirmed frontier stays held, so a long `disconnect_timeout` means a
+    /// correspondingly long stall before the removal commits or fails closed.
+    /// Safety does not depend on the deadline: it never creates a certificate
+    /// or lowers the quorum.
     pub(super) fn coordinated_drop_deadline(
         &self,
         active: &CoordinatedDropAttempt<T::Address>,
@@ -3677,18 +3682,29 @@ impl<T: Config> P2PSession<T> {
             return;
         };
         let now = self.coordinated_drop_now();
+        let operation = active.operation;
+        let committed = active.phase == CoordinatedDropPhase::Committed;
         let elapsed = now.saturating_duration_since(active.started_at);
-        if active.phase == CoordinatedDropPhase::Committed {
-            if elapsed >= COORDINATED_DROP_OPERATION_DEADLINE {
-                let operation = active.operation;
+        // A committed attempt only keeps the extension it already latched; it
+        // has nobody left to wait for.
+        let computed = if committed {
+            COORDINATED_DROP_OPERATION_DEADLINE
+        } else {
+            self.coordinated_drop_deadline(active, now)
+        };
+        let deadline = self.coordinated_drop.latch_deadline(operation, computed);
+        if elapsed >= deadline {
+            if committed {
                 self.coordinated_drop_close_operation(operation);
                 self.coordinated_drop.active = None;
-                return;
+            } else {
+                self.coordinated_drop_fail_closed(DropAbortReason::Timeout, true);
             }
-        } else if elapsed >= self.coordinated_drop_deadline(active, now) {
-            self.coordinated_drop_fail_closed(DropAbortReason::Timeout, true);
             return;
         }
+        let Some(active) = self.coordinated_drop.active.as_ref() else {
+            return;
+        };
         let live_participants = active
             .participants
             .iter()
@@ -4091,8 +4107,9 @@ impl<T: Config> P2PSession<T> {
             // Inventory completeness reports what peers retained when they
             // snapshotted, not what they can retain later. A participant can
             // still receive the last missing target inputs and announce before
-            // the attempt deadline, so keep waiting; the two-second operation
-            // timeout is the only terminal no-donor verdict. If the local
+            // the attempt deadline, so keep waiting; the operation timeout
+            // (see `coordinated_drop_deadline`) is the only terminal no-donor
+            // verdict. If the local
             // history already became complete through received chunks, fall
             // through to the Ready check.
             if self.coordinated_drop_local_history_complete(&targets, cut) {

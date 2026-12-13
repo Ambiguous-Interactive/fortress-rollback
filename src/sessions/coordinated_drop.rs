@@ -159,12 +159,16 @@ pub(crate) const COORDINATED_DROP_COMMIT_RETRY_WINDOW: web_time::Duration =
     web_time::Duration::from_secs(1);
 
 /// How long a coordinated-drop operation may stay uncommitted before it fails
-/// closed, and how long a committed operation keeps its attempt object.
+/// closed, and how long a committed operation keeps its attempt object to
+/// rebroadcast its commit.
 ///
 /// A participant that has gone silent but has not yet reached its
-/// silence-timeout verdict extends the uncommitted deadline up to that verdict
-/// (see `P2PSession::coordinated_drop_deadline`, #984). A timeout never creates
-/// a certificate or lowers the quorum; it only decides when to stop waiting.
+/// silence-timeout verdict extends this deadline up to that verdict, at most
+/// `disconnect_timeout` plus [`COORDINATED_DROP_FALLBACK_GRACE`] (see
+/// `P2PSession::coordinated_drop_deadline`, #984). The extension is latched per
+/// operation and also keeps a late commit's attempt object alive until it
+/// expires. A timeout never creates a certificate or lowers the quorum; it
+/// only decides when to stop waiting.
 pub(crate) const COORDINATED_DROP_OPERATION_DEADLINE: web_time::Duration =
     web_time::Duration::from_secs(2);
 
@@ -351,6 +355,10 @@ pub(crate) struct CoordinatedDropState<A> {
     /// from other participants are relayed in bounded slices so one poll
     /// cannot amplify the whole journal to every endpoint (issue #543).
     pub(crate) journal_cursor: usize,
+    /// The active operation's deadline, measured from its `started_at`, as
+    /// raised by [`Self::latch_deadline`]. Keyed by operation so a later
+    /// attempt starts from its own computation. One entry, so O(1).
+    pub(crate) deadline_latch: Option<(DropOperationId, web_time::Duration)>,
 }
 
 impl<A> Default for CoordinatedDropState<A> {
@@ -375,7 +383,32 @@ impl<A> Default for CoordinatedDropState<A> {
             closed_commit_cuts: VecDeque::new(),
             closed_commits: VecDeque::new(),
             journal_cursor: 0,
+            deadline_latch: None,
         }
+    }
+}
+
+impl<A> CoordinatedDropState<A> {
+    /// Raises `operation`'s deadline to at least `computed` and returns it.
+    ///
+    /// The silent-participant extension (#984) is recomputed every poll and
+    /// shrinks when the participant is heard again, reaches its verdict, or
+    /// another quorum member hiccups. Without the latch the deadline could
+    /// fall below the elapsed time mid-wait and fail the majority closed at
+    /// once. The latched value is still bounded by the extension's cap.
+    pub(crate) fn latch_deadline(
+        &mut self,
+        operation: DropOperationId,
+        computed: web_time::Duration,
+    ) -> web_time::Duration {
+        let latched = match self.deadline_latch {
+            Some((latched_operation, latched)) if latched_operation == operation => {
+                latched.max(computed)
+            },
+            _ => computed,
+        };
+        self.deadline_latch = Some((operation, latched));
+        latched
     }
 }
 impl<A> CoordinatedDropAttempt<A> {
