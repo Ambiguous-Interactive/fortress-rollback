@@ -8654,12 +8654,13 @@ mod npeer_hot_join_joiner_integration {
             drop_c_cleanly(&mut mesh);
 
             let mut joiner_c = Joiner::build_at(&mesh, H_C)?;
-            let mut c_started = false;
-            if !concurrent {
+            // Sequentially, the first join completes before the second joiner
+            // exists; concurrently, both start together.
+            let mut c_started = !concurrent;
+            if c_started {
                 drive_joiner_to_running(&mut mesh, &mut joiner_c);
                 run_mesh_and_joiner(&mut mesh, &mut joiner_c, 30);
                 assert_eq!(joiner_c.session.current_state(), SessionState::Running);
-                c_started = true;
             }
             let mut joiner_d = Joiner::build_at(&mesh, H_D)?;
             let mut d_started = false;
