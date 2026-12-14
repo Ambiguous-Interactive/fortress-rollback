@@ -29,6 +29,5 @@ working this list in order; a P0/P1 fix still needs its red test or benchmark fi
 2. P3 follow-ups: #990 (PCT row vacuity), #1016 (restage the live floor-round simulation rows),
    #1042 (anchor the owed-ack deadline to the Input cadence; harden early-return acks), #1052
    (cover the N-peer survivor freeze-claim gate; a missed mutant), #1057 (an occupant bound to a
-   joiner's reserved endpoint long before the directive can hit its output limit), #1058 (a joiner
-   keeps a build-time reserved slot its snapshot carries live). Exit: each issue is closed by a
-   merged PR whose test or check fails before the fix.
+   joiner's reserved endpoint long before the directive can hit its output limit). Exit: each issue
+   is closed by a merged PR whose test or check fails before the fix.

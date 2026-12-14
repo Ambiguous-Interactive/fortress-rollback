@@ -37604,6 +37604,91 @@ mod npeer_mesh {
         );
     }
 
+    /// #1058: builds the quad joiner C from a roster that declares slot
+    /// `declared` reserved with `add_reserved_player`, as every peer is told
+    /// to, and drives its join to Running.
+    fn quad_joiner_from_a_roster_declaring(duo: &mut Duo, declared: usize) -> RealJoiner {
+        let bus = duo.bus.clone();
+        let clock = duo.clock.clone();
+        let mut builder = SessionBuilder::<TestConfig>::new()
+            .with_num_players(4)
+            .expect("num players")
+            .with_protocol_config(clock.protocol_config())
+            .with_desync_detection_mode(DesyncDetection::On { interval: 2 })
+            .with_disconnect_behavior(DisconnectBehavior::ContinueWithout);
+        for (raw, addr) in [(0, addr_a()), (1, addr_b()), (2, addr_c()), (3, addr_d())] {
+            let handle = PlayerHandle::new(raw);
+            builder = if raw == 2 {
+                builder.add_player(PlayerType::Local, handle)
+            } else if raw == declared {
+                builder.add_reserved_player(addr, handle)
+            } else {
+                builder.add_player(PlayerType::Remote(addr), handle)
+            }
+            .expect("joiner roster entry");
+        }
+        let session = builder
+            .start_hot_join_session_skip_build_guards_for_test(bus.socket(addr_c()), addr_a())
+            .expect("quad joiner builds");
+        let mut c2 = RealJoiner {
+            session,
+            shadow: Shadow::default(),
+            events: Vec::new(),
+        };
+        let _ = drive_quad_join_to_running(duo, &mut c2);
+        c2
+    }
+
+    /// #1058: a joiner kept the reservations its roster declared, and
+    /// `P2PSession::new` froze each declared slot's queue. The snapshot apply
+    /// then failed its fresh-layer check and the joiner tore down after the
+    /// mesh had committed its join. This covers a declared slot that is live:
+    /// the joiner must complete its join and fold that slot's endpoint.
+    #[test]
+    fn npeer_joiner_ignores_a_declared_reservation_on_a_live_slot() {
+        let mut duo = quad_mesh_with_dead_d_and_dropped_c(600, 6);
+        let c2 = quad_joiner_from_a_roster_declaring(&mut duo, 1);
+
+        assert!(
+            !c2.session.local_connect_status[1].disconnected,
+            "staging: the snapshot carries B live"
+        );
+        let endpoint_b = c2
+            .session
+            .player_reg
+            .remotes
+            .get(&addr_b())
+            .expect("joiner's B endpoint exists");
+        assert!(
+            !c2.session.hot_join.endpoint_is_reserved(endpoint_b),
+            "B's live endpoint is folded"
+        );
+        assert_eq!(
+            c2.session.hot_join.reserved_slots,
+            std::iter::once(PlayerHandle::new(3)).collect(),
+            "the joiner reserves only the slot its snapshot carries dead (#1049)"
+        );
+    }
+
+    /// #1058: as above, for a declared slot that is dead (D). The declaration
+    /// broke this join the same way; after the fix the joiner reserves D from
+    /// its snapshot, as an undeclared joiner does (#1049).
+    #[test]
+    fn npeer_joiner_ignores_a_declared_reservation_on_a_dead_slot() {
+        let mut duo = quad_mesh_with_dead_d_and_dropped_c(600, 6);
+        let c2 = quad_joiner_from_a_roster_declaring(&mut duo, 3);
+
+        assert!(
+            c2.session.local_connect_status[3].disconnected,
+            "staging: the snapshot carries D dead"
+        );
+        assert_eq!(
+            c2.session.hot_join.reserved_slots,
+            std::iter::once(PlayerHandle::new(3)).collect(),
+            "the joiner reserves D from its snapshot"
+        );
+    }
+
     #[test]
     fn npeer_quad_committed_joiner_fold_below_snapshot_baseline_fails_closed_for_rejoin() {
         let mut duo = quad_mesh_with_dead_d_and_dropped_c(600, 6);
