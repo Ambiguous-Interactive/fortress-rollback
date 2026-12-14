@@ -507,16 +507,24 @@ fn os_entropy() -> Option<u64> {
     match getrandom::u64() {
         Ok(value) => Some(value),
         Err(error) => {
-            if !OS_ENTROPY_FAILURE_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                tracing::warn!(
-                    %error,
-                    "OS randomness is unavailable; protocol RNG seeds fall back to the clock \
-                     and process identity, so peers started together may share a seed. Set \
-                     `ProtocolConfig::protocol_rng_seed` to choose seeds explicitly."
-                );
-            }
+            report_os_entropy_failure(&error, &OS_ENTROPY_FAILURE_LOGGED);
             None
         },
+    }
+}
+
+/// Reports the first OS-randomness failure that `reported` has not seen.
+fn report_os_entropy_failure(
+    error: &dyn std::fmt::Display,
+    reported: &std::sync::atomic::AtomicBool,
+) {
+    if !reported.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        tracing::warn!(
+            %error,
+            "OS randomness is unavailable; protocol RNG seeds fall back to the clock \
+             and process identity, so peers started together may share a seed. Set \
+             `ProtocolConfig::protocol_rng_seed` to choose seeds explicitly."
+        );
     }
 }
 
@@ -622,6 +630,36 @@ impl EntropySources {
 )]
 mod tests {
     use super::*;
+
+    /// #1047: losing OS randomness weakens every protocol seed, so it is
+    /// reported once as a structured violation an application can observe,
+    /// not as a log line.
+    #[test]
+    fn os_entropy_failure_is_reported_once_as_a_violation() {
+        let observer = std::sync::Arc::new(crate::telemetry::CollectingObserver::new());
+        let _scope = crate::telemetry::push_violation_observer(std::sync::Arc::clone(&observer)
+            as std::sync::Arc<dyn crate::telemetry::ViolationObserver>);
+        let reported = std::sync::atomic::AtomicBool::new(false);
+        report_os_entropy_failure(&"no entropy source", &reported);
+        report_os_entropy_failure(&"no entropy source", &reported);
+        let violations = observer.violations();
+        assert_eq!(violations.len(), 1, "reported once: {violations:?}");
+        let violation = &violations[0];
+        assert_eq!(
+            violation.kind,
+            crate::telemetry::ViolationKind::Configuration
+        );
+        assert_eq!(
+            violation.severity,
+            crate::telemetry::ViolationSeverity::Warning
+        );
+        assert!(
+            violation.message.contains("OS randomness is unavailable")
+                && violation.message.contains("no entropy source"),
+            "{}",
+            violation.message
+        );
+    }
 
     struct ScriptedRng<const N: usize> {
         samples: [u32; N],

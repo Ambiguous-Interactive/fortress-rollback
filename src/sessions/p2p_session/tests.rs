@@ -5362,6 +5362,11 @@ fn fallback_admits_a_bounded_first_epoch_without_local_state() {
         "promotion installs the deterministic fallback authority"
     );
     assert_eq!(
+        session.metrics().coordinated_drop_takeovers,
+        1,
+        "admitting the drop under this peer's own fallback authority is a takeover (#1047)"
+    );
+    assert_eq!(
         session.coordinated_drop_epoch_next(0, 0, &active.targets),
         4,
         "adoption consumes the proposed epoch"
@@ -14082,6 +14087,11 @@ fn fallback_prepare_requires_a_participant_source_and_waits_for_grace() {
         active.started_at, aged,
         "fallback admission must keep the prepare's original operation deadline"
     );
+    assert_eq!(
+        session.metrics().coordinated_drop_takeovers,
+        0,
+        "admitting under another participant's fallback authority is not a takeover (#1047)"
+    );
     assert!(
         session
             .coordinated_drop
@@ -14623,6 +14633,7 @@ fn fallback_promotion_waits_for_grace_and_skips_two_survivors() {
             .is_some_and(|active| active.acting_coordinator.is_none()),
         "the fallback must not promote before the grace"
     );
+    assert_eq!(session.metrics().coordinated_drop_takeovers, 0);
     age_active_grace(&mut session);
     session.drive_coordinator_fallback();
     assert_eq!(
@@ -14633,6 +14644,12 @@ fn fallback_promotion_waits_for_grace_and_skips_two_survivors() {
             .and_then(|active| active.acting_coordinator),
         Some(1),
         "the lowest remaining participant promotes after the grace"
+    );
+    session.drive_coordinator_fallback();
+    assert_eq!(
+        session.metrics().coordinated_drop_takeovers,
+        1,
+        "the promotion is counted once (#1047)"
     );
 
     // A strict majority of two survivors cannot fail over without one of
@@ -34211,7 +34228,9 @@ mod npeer_mesh {
         );
 
         // A stale duplicate BELOW the floor (a sub-F frame the snapshot +
-        // bridge already cover) stays trace even long after the join.
+        // bridge already cover) is counted, not reported, even long after the
+        // join.
+        let below_floor_before = c2.session.metrics().remote_inputs_below_activation_floor;
         let (recorded, ()) = record_tracing(|| {
             c2.session.handle_event(
                 Event::Input {
@@ -34228,10 +34247,10 @@ mod npeer_mesh {
                 && e.message.contains("Input sequence violation")),
             "a stale sub-F duplicate must not report Error severity"
         );
-        assert!(
-            recorded.iter().any(|e| e.level == tracing::Level::TRACE
-                && e.message.contains("below the hot-join activation floor")),
-            "the stale sub-F duplicate routes through the downgraded path"
+        assert_eq!(
+            c2.session.metrics().remote_inputs_below_activation_floor,
+            below_floor_before + 1,
+            "the stale sub-F duplicate routes through the downgraded path (#1047)"
         );
 
         // The fixture stays live (the injected events changed no state the
@@ -34253,7 +34272,7 @@ mod npeer_mesh {
     /// slots, keep Warning severity.
     #[test]
     fn npeer_former_joiner_own_attempt_lifecycle_stragglers_are_trace_not_warning() {
-        let (recorded, ()) = record_tracing(|| {
+        let (recorded, lifecycle_ignored) = record_tracing(|| {
             let (mut c2, _snapshot_frame, activation_frame) = seam_staged_real_joiner();
             c2.coordinator_proto_mut()
                 .set_received_join_committed_for_test(JoinCommitted {
@@ -34328,6 +34347,7 @@ mod npeer_mesh {
                 c2.session.hot_join.pending_reactivation.is_some(),
                 "mismatched messages are ignored fail-closed"
             );
+            c2.session.metrics().hot_join_lifecycle_messages_ignored
         });
 
         let stale_warnings: Vec<&RecordedEvent> = recorded
@@ -34349,16 +34369,10 @@ mod npeer_mesh {
                 .map(|e| e.message.as_str())
                 .collect::<Vec<_>>()
         );
-        let straggler_traces = recorded
-            .iter()
-            .filter(|e| {
-                e.level == tracing::Level::TRACE && e.message.contains("own concluded attempt")
-            })
-            .count();
         assert!(
-            straggler_traces >= 2,
+            lifecycle_ignored >= 2,
             "both own-attempt straggler flavors (committed + aborted) \
-                 route through the downgraded trace path; got {straggler_traces}"
+                 route through the downgraded, counted path (#1047); got {lifecycle_ignored}"
         );
     }
 
