@@ -2436,7 +2436,19 @@ impl<T: Config> P2PSession<T> {
                     .any(|pending| pending.prepare.operation == prepare.operation)
                 {
                     if self.coordinated_drop.deferred_prepares.len() >= self.num_players {
-                        return Err(DropAbortReason::ResourceLimit);
+                        // Honest traffic stays under this bound: one first
+                        // attempt per target endpoint, and there are fewer of
+                        // those than players. A peer that keeps proposing new
+                        // identities is faulty or hostile, and failing the
+                        // Committed attempt closed would let it halt the
+                        // coordinator (#1034). Drop the overflow as a
+                        // peer-controlled artifact (#505); its requester
+                        // retransmits and is deferred once the queue drains.
+                        Self::coordinated_drop_discard_artifact(
+                            "prepare",
+                            DropAbortReason::ResourceLimit,
+                        );
+                        return Ok(());
                     }
                     self.coordinated_drop
                         .deferred_prepares
