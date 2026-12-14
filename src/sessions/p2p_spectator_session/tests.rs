@@ -3208,6 +3208,141 @@ fn late_lower_freeze_converges_an_empty_closed_era() {
     );
 }
 
+/// Feeds `host` frames `frames`: player 0 always (value `10 + frame`),
+/// player 1 only up to `p1_until` (value `p1(frame)`), each with `status(frame)`
+/// for slot 1.
+fn feed_slot_one_host(
+    session: &mut SpectatorSession<TestConfig>,
+    host: usize,
+    addr: SocketAddr,
+    frames: std::ops::RangeInclusive<i32>,
+    p1_until: i32,
+    p1: impl Fn(i32) -> u8,
+    status: impl Fn(i32) -> ConnectionStatus,
+) {
+    for frame in frames {
+        let statuses = vec![ConnectionStatus::default(), status(frame)];
+        // test:
+        session.handle_host_input(
+            host,
+            PlayerInput::new(Frame::new(frame), 10 + frame as u8),
+            PlayerHandle::new(0),
+            statuses.clone(),
+            addr,
+        );
+        if frame <= p1_until {
+            // test:
+            session.handle_host_input(
+                host,
+                PlayerInput::new(Frame::new(frame), p1(frame)),
+                PlayerHandle::new(1),
+                statuses,
+                addr,
+            );
+        }
+    }
+}
+
+fn slot_one(disconnected: bool, last_frame: i32, epoch: u16) -> ConnectionStatus {
+    ConnectionStatus {
+        disconnected,
+        last_frame: Frame::new(last_frame),
+        epoch,
+    }
+}
+
+/// #1033 (review): once the slot dropped again, a late report for a frame of
+/// the closed era lowers that era, never the current latch, which belongs to a
+/// later cycle; lowering it would freeze the live frames between the two.
+#[test]
+fn late_report_for_a_closed_era_does_not_lower_a_later_latch() {
+    let (a, b) = (test_addr(7427), test_addr(7428));
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session_multi(&[a, b], DummySocket)
+        .unwrap();
+    // Host 0: live 0..=2, frozen at 2 (3..=5), live again 6..=8, frozen at 8.
+    let p1 = |frame: i32| match frame {
+        3..=5 => 22,
+        _ => 20 + frame as u8,
+    };
+    feed_slot_one_host(&mut session, 0, a, 0..=10, 10, p1, |frame| match frame {
+        0..=2 => ConnectionStatus::default(),
+        3..=5 => slot_one(true, 2, 1),
+        6..=8 => slot_one(false, 5, 2),
+        _ => slot_one(true, 8, 3),
+    });
+    assert_eq!(session.host_connect_status[1], slot_one(true, 8, 3));
+    // Host 1, late, froze player 1 at 1 in the first cycle.
+    feed_slot_one_host(&mut session, 1, b, 0..=4, 1, p1, |frame| match frame {
+        0..=1 => ConnectionStatus::default(),
+        _ => slot_one(true, 1, 1),
+    });
+    assert!(session.spectator_divergence.is_none());
+    assert_eq!(session.host_connect_status[1].last_frame, Frame::new(8));
+    for frame in 2..=5_i32 {
+        assert_eq!(
+            session.inputs_at_frame(Frame::new(frame)).unwrap()[1],
+            (21, InputStatus::Disconnected),
+            "frame {frame} replays the first cycle's converged freeze"
+        );
+    }
+    for frame in 6..=8_i32 {
+        assert_eq!(
+            session.inputs_at_frame(Frame::new(frame)).unwrap()[1],
+            (20 + frame as u8, InputStatus::Confirmed),
+            "frame {frame} was live in the second cycle"
+        );
+    }
+}
+
+/// #1033 (review): a late report never lowers a closed era to or below the
+/// follow before it: the frames from there to the era's freeze were live.
+#[test]
+fn late_lower_freeze_stops_at_the_previous_follow() {
+    let (a, b) = (test_addr(7429), test_addr(7430));
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session_multi(&[a, b], DummySocket)
+        .unwrap();
+    let p1 = |frame: i32| match frame {
+        3..=5 => 22,
+        9..=11 => 28,
+        _ => 20 + frame as u8,
+    };
+    // Two closed eras, (2, 6) and (8, 12); the slot is live from 12.
+    feed_slot_one_host(&mut session, 0, a, 0..=13, 13, p1, |frame| match frame {
+        0..=2 => ConnectionStatus::default(),
+        3..=5 => slot_one(true, 2, 1),
+        6..=8 => slot_one(false, 5, 2),
+        9..=11 => slot_one(true, 8, 3),
+        _ => slot_one(false, 11, 4),
+    });
+    assert!(!session.host_connect_status[1].disconnected);
+    // Host 1, late and stale, reports the slot frozen at 4 through frame 10.
+    feed_slot_one_host(&mut session, 1, b, 0..=10, 4, p1, |frame| match frame {
+        0..=4 => ConnectionStatus::default(),
+        _ => slot_one(true, 4, 1),
+    });
+    assert!(session.spectator_divergence.is_none());
+    for frame in 6..=8_i32 {
+        assert_eq!(
+            session.inputs_at_frame(Frame::new(frame)).unwrap()[1],
+            (20 + frame as u8, InputStatus::Confirmed),
+            "frame {frame} was live between the two eras"
+        );
+    }
+    for frame in 9..=11_i32 {
+        assert_eq!(
+            session.inputs_at_frame(Frame::new(frame)).unwrap()[1],
+            (28, InputStatus::Disconnected),
+            "frame {frame} keeps the second era's freeze"
+        );
+    }
+}
+
 /// #1033: a late host's lower freeze for a frame of an era the spectator has
 /// already closed lowers that era's freeze, as it lowers a latched one.
 #[test]

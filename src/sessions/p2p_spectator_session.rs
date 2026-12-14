@@ -185,7 +185,7 @@ where
     /// missed. Frozen-era frames
     /// that a host first sends after its reopen arrive labelled connected
     /// (one status per Input message) and are not covered.
-    frozen_eras: Vec<VecDeque<FrozenEra>>,
+    frozen_eras: Vec<FrozenEras>,
     canonical_hosts: Vec<Option<CanonicalFrameHost<T::Address>>>,
     event_queue: VecDeque<FortressEvent<T>>,
     current_frame: Frame,
@@ -349,7 +349,7 @@ impl<T: Config> SpectatorSession<T> {
             .map_err(|_err| allocation_failed("spectator.frozen_eras", num_players))?;
         for _ in 0..num_players {
             // Empty until a follow: allocates nothing here.
-            frozen_eras.push(VecDeque::new());
+            frozen_eras.push(FrozenEras::default());
         }
 
         let mut canonical_hosts = Vec::new();
@@ -1774,11 +1774,40 @@ impl FrozenEra {
     }
 }
 
-/// Index of the only era in `eras` (sorted by strictly increasing
-/// `followed_at`, disjoint) that can hold `frame`: the first one that
-/// follows after it.
-fn frozen_era_index(eras: &VecDeque<FrozenEra>, frame: Frame) -> usize {
-    eras.partition_point(|era| era.followed_at <= frame)
+/// One player's closed frozen eras (see [`SpectatorSession::frozen_eras`]).
+#[derive(Debug)]
+struct FrozenEras {
+    /// Sorted by strictly increasing `followed_at`, and disjoint.
+    eras: VecDeque<FrozenEra>,
+    /// The `followed_at` of the newest era pruned from the ring, or
+    /// [`Frame::NULL`]: every frame below it belongs to a cycle the spectator
+    /// can no longer read, so no late report may lower an era below it.
+    pruned_follow: Frame,
+}
+
+impl Default for FrozenEras {
+    fn default() -> Self {
+        Self {
+            eras: VecDeque::new(),
+            pruned_follow: Frame::NULL,
+        }
+    }
+}
+
+impl FrozenEras {
+    /// Index of the only era that can hold `frame`: the first one that
+    /// follows after it.
+    fn index_of(&self, frame: Frame) -> usize {
+        self.eras.partition_point(|era| era.followed_at <= frame)
+    }
+
+    /// The frame below which every frame belongs to a closed cycle: the
+    /// newest follow, kept or pruned.
+    fn closed_until(&self) -> Frame {
+        self.eras
+            .back()
+            .map_or(self.pruned_follow, |era| era.followed_at)
+    }
 }
 
 /// A host's most-recent forwarded drop of a slot, recorded in
