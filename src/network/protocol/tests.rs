@@ -8264,3 +8264,68 @@ fn pre_ack_batches_from_a_nonzero_first_frame_decode() {
         assert_eq!(decoded(&receiver), expected, "first frame {first}");
     }
 }
+
+/// #1035: steady traffic brings one new frame per Input, so its ack can ride
+/// the next Input. A packet that brings several new frames is a sender
+/// draining a backlog after loss: it must be acknowledged at once, as every
+/// packet was before, or the sender can reach `pending_output_limit` and
+/// disconnect while the ack waits for this endpoint's next Input.
+#[test]
+fn a_packet_that_recovers_lost_frames_is_acknowledged_at_once() {
+    let running = || {
+        let mut protocol: UdpProtocol<TestConfig> =
+            create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
+        protocol.synchronize().unwrap();
+        complete_test_sync(&mut protocol);
+        protocol.send_queue.clear();
+        protocol.event_queue.clear();
+        protocol
+    };
+    let acks = |protocol: &UdpProtocol<TestConfig>| -> Vec<Frame> {
+        protocol
+            .send_queue
+            .iter()
+            .filter_map(|message| match message.body {
+                MessageBody::InputAck(InputAck { ack_frame }) => Some(ack_frame),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut sender = running();
+    let mut receiver = running();
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    let mut send = |frame: i32| {
+        let mut inputs: BTreeMap<PlayerHandle, PlayerInput<TestInput>> = BTreeMap::new();
+        inputs.insert(
+            PlayerHandle::new(0),
+            PlayerInput::new(Frame::new(frame), TestInput { inp: 7 }),
+        );
+        sender.send_input(&inputs, &connect_status);
+        sender
+            .send_queue
+            .drain(..)
+            .find_map(|message| match message.body {
+                MessageBody::Input(input) => Some(input),
+                _ => None,
+            })
+            .expect("the sender queues an Input")
+    };
+
+    // One new frame: the ack is owed, not sent.
+    receiver.on_input(&send(0));
+    assert!(receiver.input_ack_owed);
+    assert_eq!(acks(&receiver), Vec::<Frame>::new());
+
+    // Frames 1..=3 are lost; the batch carrying 1..=4 recovers four frames.
+    for frame in 1..=3 {
+        let _lost = send(frame);
+    }
+    receiver.on_input(&send(4));
+    assert_eq!(receiver.last_recv_frame(), Frame::new(4));
+    assert_eq!(
+        acks(&receiver),
+        vec![Frame::new(4)],
+        "a recovering batch is acknowledged in the same poll"
+    );
+    assert!(!receiver.input_ack_owed, "the sent ack settles the owed one");
+}
