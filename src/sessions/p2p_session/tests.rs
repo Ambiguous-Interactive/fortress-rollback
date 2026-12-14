@@ -37977,6 +37977,190 @@ mod npeer_mesh {
         );
     }
 
+    /// #1057: an N-peer joiner keeps an endpoint its snapshot carried dead
+    /// reserved and open for the slot's next occupant (#1049). An occupant
+    /// that binds to it long before the coordinator's `ReactivateSlot` reaches
+    /// this joiner defers inputs while it joins and sends no acks, so inputs
+    /// sent there only filled `pending_output`. At the limit the overflow
+    /// disconnect left the endpoint for the directive to re-arm under the
+    /// occupant, which stayed bound to the old connection and never joined.
+    /// A session that does not serve now withholds inputs from a reserved
+    /// endpoint until the slot reopens, and the join completes.
+    ///
+    /// Staging: D's occupant cannot reach the coordinator A for longer than
+    /// the joiner's output limit in frames, so no serve opens; its sync
+    /// timeout is raised so it keeps waiting rather than reporting one. The
+    /// joiner raises its input delay during the hold, whose gap-fill must not
+    /// start the withheld stream either.
+    #[test]
+    fn npeer_joiner_withholds_inputs_from_an_early_occupant_until_the_slot_reopens() {
+        const KINDS: [&str; 23] = [
+            "SyncRequest",
+            "SyncReply",
+            "Input",
+            "InputAck",
+            "QualityReport",
+            "QualityReply",
+            "ChecksumReport",
+            "FloorRequest",
+            "FloorReply",
+            "KeepAlive",
+            "JoinRequest",
+            "StateSnapshot",
+            "StateSnapshotAck",
+            "ReactivateSlot",
+            "ReactivateSlotAck",
+            "JoinCommitted",
+            "JoinAborted",
+            "Goodbye",
+            "DropPrepare",
+            "DropReport",
+            "DropBackfill",
+            "DropCommit",
+            "DropAbort",
+        ];
+        let mut duo = quad_mesh_with_dead_d_and_dropped_c(600, 6);
+        let mut c2 = RealJoiner::new_quad(&duo.bus.clone(), &duo.clock.clone());
+        let _ = drive_quad_join_to_running(&mut duo, &mut c2);
+        let mut d2 = SessionBuilder::<TestConfig>::new()
+            .with_num_players(4)
+            .expect("num players")
+            .with_protocol_config(duo.clock.protocol_config())
+            .with_sync_config(SyncConfig {
+                sync_timeout: Some(Duration::from_secs(600)),
+                ..SyncConfig::default()
+            })
+            .with_desync_detection_mode(DesyncDetection::On { interval: 2 })
+            .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
+            .add_player(PlayerType::Remote(addr_a()), PlayerHandle::new(0))
+            .expect("remote A")
+            .add_player(PlayerType::Remote(addr_b()), PlayerHandle::new(1))
+            .expect("remote B")
+            .add_player(PlayerType::Remote(addr_c()), PlayerHandle::new(2))
+            .expect("remote C")
+            .add_player(PlayerType::Local, PlayerHandle::new(3))
+            .expect("local D")
+            .start_hot_join_session_skip_build_guards_for_test(duo.bus.socket(addr_d()), addr_a())
+            .expect("D's occupant builds");
+        let mut d2_events = Vec::new();
+        let poll_all = |duo: &mut Duo,
+                        c2: &mut RealJoiner,
+                        d2: &mut P2PSession<TestConfig>,
+                        events: &mut Vec<FortressEvent<TestConfig>>| {
+            for _ in 0..3 {
+                poll_round_real(duo, c2);
+                d2.poll_remote_clients();
+                events.extend(d2.events());
+            }
+        };
+        let advance_trio = |duo: &mut Duo, c2: &mut RealJoiner, k: u32| {
+            #[allow(clippy::cast_possible_truncation)]
+            // test: bounded loop counter.
+            advance_duo_each_guarded_disconnect_folding(
+                duo,
+                90 + (k % 8) as u8,
+                91 + (k % 8) as u8,
+            );
+            if c2.session.current_frame().as_i32() - c2.session.confirmed_frame().as_i32() < 6 {
+                c2.session
+                    .add_local_input(PlayerHandle::new(2), C_REJOIN_INPUT)
+                    .expect("joiner local input");
+                let requests = c2.session.advance_frame().expect("joiner advance");
+                apply_requests_disconnect_folding(&requests, &mut c2.shadow);
+            }
+        };
+
+        for kind in KINDS {
+            duo.bus.block(addr_d(), addr_a(), kind);
+            duo.bus.block(addr_a(), addr_d(), kind);
+        }
+        let limit = ProtocolConfig::default().pending_output_limit;
+        let hold = u32::try_from(limit + 32).expect("hold fits u32");
+        let mut peak = 0_u64;
+        for k in 0..hold {
+            poll_all(&mut duo, &mut c2, &mut d2, &mut d2_events);
+            advance_trio(&mut duo, &mut c2, k);
+            if k == 10 {
+                let delay = c2
+                    .session
+                    .input_delay(PlayerHandle::new(2))
+                    .expect("joiner input delay");
+                c2.session
+                    .set_input_delay(PlayerHandle::new(2), delay + 2)
+                    .expect("the joiner raises its input delay");
+            }
+            let endpoint = c2
+                .session
+                .player_reg
+                .remotes
+                .get(&addr_d())
+                .expect("joiner's D endpoint");
+            assert!(
+                endpoint.is_running(),
+                "frame {k}: the occupant stays bound to the joiner's D endpoint"
+            );
+            peak = peak.max(endpoint.peer_metrics().pending_output_len);
+        }
+        assert_eq!(
+            peak, 0,
+            "the joiner queued no input for the early occupant before the reopen (limit {limit})"
+        );
+
+        for kind in KINDS {
+            duo.bus.unblock(addr_d(), addr_a(), kind);
+            duo.bus.unblock(addr_a(), addr_d(), kind);
+        }
+        // The occupant joins, and inputs flow both ways across the reopened
+        // slot: each side confirms 20 frames past the occupant's first
+        // confirmed frame, which needs the other's inputs from the
+        // activation frame on.
+        let mut joined = false;
+        let mut base: Option<Frame> = None;
+        for k in 0..600_u32 {
+            poll_all(&mut duo, &mut c2, &mut d2, &mut d2_events);
+            advance_trio(&mut duo, &mut c2, k);
+            if d2.current_state() != SessionState::Running {
+                continue;
+            }
+            if d2.current_frame().as_i32() - d2.confirmed_frame().as_i32() < 6 {
+                d2.add_local_input(PlayerHandle::new(3), 7)
+                    .expect("occupant local input");
+                let _ = d2.advance_frame().expect("occupant advance");
+            }
+            let target = Frame::new(base.get_or_insert(d2.confirmed_frame()).as_i32() + 20);
+            let reopened_on_c2 = c2
+                .session
+                .player_reg
+                .remotes
+                .get(&addr_d())
+                .is_some_and(|endpoint| !c2.session.hot_join.endpoint_is_reserved(endpoint));
+            if reopened_on_c2
+                && d2.confirmed_frame() >= target
+                && c2.session.confirmed_frame() >= target
+            {
+                joined = true;
+                break;
+            }
+        }
+        assert!(
+            joined,
+            "the occupant joins without a rebuild (state {:?}, events {:?})",
+            d2.current_state(),
+            d2_events
+                .iter()
+                .filter(|event| !matches!(event, FortressEvent::Synchronizing { .. }))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            !d2_events.iter().any(|event| matches!(
+                event,
+                FortressEvent::NetworkInterrupted { addr, .. } | FortressEvent::Disconnected { addr }
+                    if *addr == addr_c()
+            )),
+            "the occupant never lost the joiner"
+        );
+    }
+
     #[test]
     fn npeer_quad_committed_joiner_fold_below_snapshot_baseline_fails_closed_for_rejoin() {
         let mut duo = quad_mesh_with_dead_d_and_dropped_c(600, 6);
