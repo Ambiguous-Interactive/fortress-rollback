@@ -5219,10 +5219,15 @@ fn record_slot_one(
 }
 
 struct SpectatedJoin {
-    activation: Frame,
+    /// The host's frame when it reported `PeerJoined`.
+    joined_at: Frame,
     host_confirmed: Frame,
     host_slot: BTreeMap<i32, (u32, InputStatus)>,
     spectator_slot: BTreeMap<i32, (u32, InputStatus)>,
+    /// Slot 1 per frame in the host's replay.
+    replay_slot: Vec<u32>,
+    replay_skipped_frames: usize,
+    host_violations: Vec<String>,
 }
 
 /// A 2-peer host with input delay `host_delay`, a reserved slot 1 and a
@@ -5233,14 +5238,19 @@ struct SpectatedJoin {
 fn run_spectated_two_peer_join(
     host_delay: usize,
     joiner_delay: usize,
+    save_mode: fortress_rollback::SaveMode,
 ) -> Result<SpectatedJoin, FortressError> {
     let clock = TestClock::new();
     let (host_socket, joiner_socket, spectator_socket, host_addr, joiner_addr, spectator_addr) =
         crate::common::create_channel_triple();
+    let observer = Arc::new(CollectingObserver::new());
     let mut host = SessionBuilder::<StubConfig>::new()
         .with_protocol_config(protocol_config(&clock))
+        .with_violation_observer(observer.clone())
         .with_num_players(2)?
         .with_input_delay(host_delay)?
+        .with_save_mode(save_mode)
+        .with_recording(true)
         .with_hot_join(true)
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
         .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
@@ -5259,14 +5269,14 @@ fn run_spectated_two_peer_join(
     let mut joiner: Option<P2PSession<StubConfig>> = None;
     let mut joiner_stub = GameStub::new();
     let mut joiner_socket = Some(joiner_socket);
-    let mut activation = None;
+    let mut joined_at = None;
     let mut step = 0_u32;
     for _ in 0..900 {
         step += 1;
         host.poll_remote_clients();
         for event in drain_events(&mut host) {
             if let FortressEvent::PeerJoined { .. } = event {
-                activation.get_or_insert(host.current_frame());
+                joined_at.get_or_insert(host.current_frame());
             }
         }
         spectator.poll_remote_clients();
@@ -5328,68 +5338,97 @@ fn run_spectated_two_peer_join(
             }
         }
     }
+    let host_confirmed = host.confirmed_frame();
+    let replay = host.take_replay()?;
     Ok(SpectatedJoin {
-        activation: activation.expect("the join commits"),
-        host_confirmed: host.confirmed_frame(),
+        joined_at: joined_at.expect("the join commits"),
+        host_confirmed,
         host_slot,
         spectator_slot,
+        replay_slot: replay.frames.iter().map(|inputs| inputs[1].inp).collect(),
+        replay_skipped_frames: replay.metadata.skipped_frames,
+        host_violations: observer
+            .violations()
+            .iter()
+            .map(|violation| violation.message.clone())
+            .collect(),
     })
 }
 
-/// #1037 reproduction: the spectator must play slot 1 exactly as the players
-/// finally simulated it, across a 2-peer hot-join on a host with input delay.
+/// #1037: a spectator and the replay must carry slot 1 exactly as the players
+/// finally simulated it across a 2-peer hot-join. The serve activates at
+/// `F = last_saved_frame`, and the confirmation fold (which excludes the
+/// reserved slot) ran past it by the input delay, and further under sparse
+/// saving, where `last_saved_frame` trails the current frame. Those frames went
+/// out with the frozen value, labelled disconnected, while the players
+/// re-simulated them with the joiner's inputs.
 #[test]
 fn spectator_stream_matches_the_players_across_a_two_peer_join_with_input_delay(
 ) -> Result<(), FortressError> {
-    let mut failures = Vec::new();
-    for (host_delay, joiner_delay) in [(0, 0), (1, 0), (2, 0), (3, 0)] {
-        let run = run_spectated_two_peer_join(host_delay, joiner_delay)?;
-        let compared: Vec<i32> = run
-            .spectator_slot
-            .keys()
-            .copied()
-            .filter(|frame| *frame < run.host_confirmed.as_i32())
-            .collect();
-        eprintln!(
-            "delays ({host_delay}, {joiner_delay}): activation {:?}, host confirmed {:?}, spectator played {}, compared {}",
-            run.activation,
-            run.host_confirmed,
-            run.spectator_slot.len(),
-            compared.len()
+    use fortress_rollback::SaveMode;
+    for (host_delay, save_mode) in [
+        (0, SaveMode::EveryFrame),
+        (1, SaveMode::EveryFrame),
+        (2, SaveMode::EveryFrame),
+        (3, SaveMode::EveryFrame),
+        (0, SaveMode::Sparse),
+        (2, SaveMode::Sparse),
+    ] {
+        let case = format!("host delay {host_delay}, {save_mode:?}");
+        // A joiner must run with input delay 0.
+        let run = run_spectated_two_peer_join(host_delay, 0, save_mode)?;
+        let confirmed = run.host_confirmed.as_i32();
+        let played: Vec<i32> = run.spectator_slot.keys().copied().collect();
+        assert_eq!(
+            played,
+            (0..i32::try_from(played.len()).expect("fits")).collect::<Vec<_>>(),
+            "{case}: the spectator plays every frame once, in order"
         );
-        let window = run.activation.as_i32() - 2..run.activation.as_i32() + 6;
-        for frame in window {
-            eprintln!(
-                "  frame {frame}: host {:?} spectator {:?}",
-                run.host_slot.get(&frame),
-                run.spectator_slot.get(&frame)
-            );
-        }
         assert!(
-            compared.iter().any(|frame| *frame > run.activation.as_i32() + 8),
-            "the comparison reaches past the activation window"
+            played
+                .iter()
+                .any(|frame| *frame > run.joined_at.as_i32() + 8),
+            "{case}: the comparison reaches past the activation window"
         );
-        let mismatched: Vec<(i32, Option<(u32, InputStatus)>, Option<(u32, InputStatus)>)> =
-            compared
-                .into_iter()
-                .filter(|frame| {
-                    run.host_slot.get(frame).map(|(value, _)| *value)
-                        != run.spectator_slot.get(frame).map(|(value, _)| *value)
-                })
-                .map(|frame| {
-                    (
-                        frame,
-                        run.host_slot.get(&frame).copied(),
-                        run.spectator_slot.get(&frame).copied(),
-                    )
-                })
-                .collect();
-        eprintln!("  mismatched {mismatched:?}");
-        failures.push((host_delay, joiner_delay, run.activation, mismatched));
+        let spectator_mismatches: Vec<_> = played
+            .iter()
+            .filter(|frame| **frame < confirmed)
+            .filter_map(|frame| {
+                let host = run.host_slot.get(frame).copied();
+                let spectator = run.spectator_slot.get(frame).copied();
+                (host.map(|(value, _)| value) != spectator.map(|(value, _)| value))
+                    .then_some((*frame, host, spectator))
+            })
+            .collect();
+        assert!(
+            spectator_mismatches.is_empty(),
+            "{case}: the spectator played slot 1 differently from the players \
+             (frame, players, spectator): {spectator_mismatches:?}"
+        );
+        let replay_mismatches: Vec<_> = run
+            .replay_slot
+            .iter()
+            .enumerate()
+            .filter_map(|(frame, value)| {
+                let frame = i32::try_from(frame).expect("fits");
+                let host = run.host_slot.get(&frame)?.0;
+                (frame < confirmed && host != *value).then_some((frame, host, *value))
+            })
+            .collect();
+        assert!(
+            replay_mismatches.is_empty(),
+            "{case}: the replay recorded slot 1 differently from the players \
+             (frame, players, replay): {replay_mismatches:?}"
+        );
+        assert_eq!(
+            run.replay_skipped_frames, 0,
+            "{case}: the replay records every frame"
+        );
+        assert!(
+            run.host_violations.is_empty(),
+            "{case}: {:?}",
+            run.host_violations
+        );
     }
-    assert!(
-        failures.iter().all(|(.., mismatched)| mismatched.is_empty()),
-        "the spectator played slot 1 differently from the players: {failures:?}"
-    );
     Ok(())
 }
