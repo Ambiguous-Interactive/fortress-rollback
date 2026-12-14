@@ -26,8 +26,9 @@ working this list in order; a P0/P1 fix still needs its red test or benchmark fi
    passing reproduction.
 2. P2: #1034 (a deferred-prepare overflow halts the coordinator; fails closed), #1036 (O(R) clock
    reads per frame), #1044 (peers may disagree on `pending_output_limit`; agree it in the handshake),
-   #1046 (public `confirmed_frame()` reports frames a 2-peer join re-simulates). Exit: each closed
-   by a merged PR with a red test or counting witness.
+   #1046 (public `confirmed_frame()` reports frames a 2-peer join re-simulates), #1047 (operator
+   direction: replace `trace!`/`debug!`/`warn!` sites with structured telemetry and lint new ones
+   out). Exit: each closed by a merged PR with a red test or counting witness.
 3. P3 follow-ups: #990 (PCT row vacuity), #1016 (restage the live floor-round simulation rows),
    #1042 (anchor the owed-ack deadline to the Input cadence; harden early-return acks).
    Exit: each issue is closed by a merged PR whose test or check fails before the fix.
