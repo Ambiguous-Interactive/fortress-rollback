@@ -627,7 +627,8 @@ impl<T: Config> SpectatorSession<T> {
     /// host whose dropped-slot freeze frame is lower than the latched
     /// `host_connect_status` value lowers it (never raises), so the dropped slot
     /// replays the global-min frozen value regardless of canonical-host selection
-    /// or arrival order. Only lowers an already-disconnected slot; it never
+    /// or arrival order. Only lowers an already-disconnected slot, or the
+    /// closed frozen era of a slot that has since reactivated; it never
     /// reactivates, re-drops, or raises a freeze frame.
     fn converge_latched_drop_status(&mut self, host_index: usize, frame: Frame) {
         for player_index in 0..self.num_players {
@@ -639,6 +640,18 @@ impl<T: Config> SpectatorSession<T> {
             if let Some(slot) = self.host_connect_status.get_mut(player_index) {
                 if slot.disconnected && host_freeze_frame < slot.last_frame {
                     slot.last_frame = host_freeze_frame;
+                }
+                // A late host's lower freeze for a frame of the closed era
+                // lowers that era's freeze the same way (#1033).
+                if !slot.disconnected {
+                    if let Some(era) = self
+                        .frozen_eras
+                        .get_mut(player_index)
+                        .and_then(Option::as_mut)
+                        .filter(|era| era.covers(frame) && host_freeze_frame < era.freeze)
+                    {
+                        era.freeze = host_freeze_frame;
+                    }
                 }
             }
         }

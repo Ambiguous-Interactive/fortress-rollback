@@ -165,16 +165,23 @@ where
     /// whose commit followed the reactivation (#1033). `inputs_at_frame`
     /// reads a slot's LATEST merged status, so without this a delayed or
     /// catching-up spectator would relabel those already-committed frozen
-    /// frames `Confirmed` once the follow lands. Every frame at or past the
-    /// activation frame `F` is sent after the host's reopen or commit, so it
-    /// carries the connected status: the follow frame is at most `F`, and the
-    /// recorded era never covers a live frame. Only the latest era is kept:
-    /// `inputs_at_frame` is read in frame order by `advance_frame`, so an
-    /// earlier era matters only if a whole second drop-and-rejoin cycle is
-    /// followed before playback leaves the first one. Residual: frozen-era
-    /// frames at or past the follow frame that a host sent after its reopen
-    /// arrive labelled connected (one status per Input message) and are not
-    /// covered.
+    /// frames `Confirmed` once the follow lands. The era records what the
+    /// spectator already committed, so it never relabels a frame the host
+    /// sent connected. It covers exactly the frames the host sent with the
+    /// slot disconnected before its first connected report: on an N-peer
+    /// coordinator or reopened survivor that is below the activation frame
+    /// `F`, since both reopen before any peer confirms `F`. The frozen value
+    /// it reports is the one a stream-delay-0 spectator reports for the same
+    /// frames. The era freeze converges down with the latched one
+    /// (`converge_latched_drop_status`).
+    ///
+    /// Residuals: only the latest era is kept, so a `seek_to_frame` back
+    /// across two followed reactivations replays the older era `Confirmed`.
+    /// A follow the spectator could not witness or receive (every Input
+    /// message of the connected era lost until the slot dropped again) lands
+    /// late, and its era then covers the frames it missed. Frozen-era frames
+    /// that a host first sends after its reopen arrive labelled connected
+    /// (one status per Input message) and are not covered.
     frozen_eras: Vec<Option<FrozenEra>>,
     canonical_hosts: Vec<Option<CanonicalFrameHost<T::Address>>>,
     event_queue: VecDeque<FortressEvent<T>>,
@@ -1753,12 +1760,6 @@ fn retain_surviving_hosts<E>(entries: &mut Vec<E>, disconnected_hosts: &[usize])
     });
 }
 
-/// A host's most-recent forwarded drop of a slot, recorded in
-/// [`SpectatorSession::host_drop_witness`]: the freeze frame it dropped at and
-/// the [`ConnectionStatus::epoch`] generation of that drop. The epoch lets
-/// [`SpectatorSession::reactivation_provenance`] discriminate drop cycles a bare
-/// freeze frame cannot (an earlier cycle's pre-convergence-high freeze can
-/// numerically cover a later cycle's converged freeze).
 /// The frames a followed reactivation closed: strictly after `freeze` (the
 /// slot's latched freeze frame when the follow landed) and strictly before
 /// `followed_at` (the frame whose commit followed it). See
@@ -1775,6 +1776,12 @@ impl FrozenEra {
     }
 }
 
+/// A host's most-recent forwarded drop of a slot, recorded in
+/// [`SpectatorSession::host_drop_witness`]: the freeze frame it dropped at and
+/// the [`ConnectionStatus::epoch`] generation of that drop. The epoch lets
+/// [`SpectatorSession::reactivation_provenance`] discriminate drop cycles a bare
+/// freeze frame cannot (an earlier cycle's pre-convergence-high freeze can
+/// numerically cover a later cycle's converged freeze).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DropWitness {
     /// Highest freeze `last_frame` reported for this drop cycle.
