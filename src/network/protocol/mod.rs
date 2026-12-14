@@ -75,7 +75,6 @@ use crate::{
     Config, DesyncDetection, FortressError, Frame, IncompatibleSessionReason, InvalidRequestKind,
     NonBlockingSocket, PlayerHandle,
 };
-use tracing::trace;
 
 use smallvec::SmallVec;
 use std::collections::vec_deque::Drain;
@@ -601,6 +600,16 @@ where
     fragmentation_risk_messages_sent: u64,
     /// See [`PeerMetrics::inputs_held_past_activation`].
     inputs_held_past_activation: u64,
+    /// See [`PeerMetrics::messages_dropped_after_shutdown`].
+    messages_dropped_after_shutdown: u64,
+    /// See [`PeerMetrics::messages_dropped_stale_connection`].
+    messages_dropped_stale_connection: u64,
+    /// See [`PeerMetrics::messages_dropped_out_of_state`].
+    messages_dropped_out_of_state: u64,
+    /// See [`PeerMetrics::floor_replies_superseded`].
+    floor_replies_superseded: u64,
+    /// See [`PeerMetrics::floor_messages_rejected`].
+    floor_messages_rejected: u64,
     fragmentation_alarm_sent: bool,
     round_trip_time: u128,
     /// Origin instant for quality-report `ping` timestamps, captured from the
@@ -1209,6 +1218,11 @@ impl<T: Config> UdpProtocol<T> {
             portability_warning_sent: false,
             fragmentation_risk_messages_sent: 0,
             inputs_held_past_activation: 0,
+            messages_dropped_after_shutdown: 0,
+            messages_dropped_stale_connection: 0,
+            messages_dropped_out_of_state: 0,
+            floor_replies_superseded: 0,
+            floor_messages_rejected: 0,
             fragmentation_alarm_sent: false,
             round_trip_time: 0,
             ping_epoch_base: now,
@@ -1372,6 +1386,11 @@ impl<T: Config> UdpProtocol<T> {
             portability_risk_messages_sent: self.portability_risk_messages_sent,
             fragmentation_risk_messages_sent: self.fragmentation_risk_messages_sent,
             inputs_held_past_activation: self.inputs_held_past_activation,
+            messages_dropped_after_shutdown: self.messages_dropped_after_shutdown,
+            messages_dropped_stale_connection: self.messages_dropped_stale_connection,
+            messages_dropped_out_of_state: self.messages_dropped_out_of_state,
+            floor_replies_superseded: self.floor_replies_superseded,
+            floor_messages_rejected: self.floor_messages_rejected,
             pending_output_len: u64::try_from(self.pending_output.len()).unwrap_or(u64::MAX),
             pending_checksums_len: u64::try_from(self.pending_checksums.len()).unwrap_or(u64::MAX),
             ping_ms: self.round_trip_time,
@@ -1899,8 +1918,6 @@ impl<T: Config> UdpProtocol<T> {
     }
 
     pub(crate) fn handle_message(&mut self, msg: &Message) {
-        trace!("Handling message from {:?}: {:?}", self.peer_addr, msg);
-
         // Per-peer receive accounting (always-on, exact encoded Fortress
         // payload size). Counted for every message delivered to this endpoint
         // *before* any protocol-state filter below, so `bytes_received` reflects
@@ -1914,22 +1931,21 @@ impl<T: Config> UdpProtocol<T> {
 
         // don't handle messages if shutdown
         if self.state == ProtocolState::Shutdown {
-            trace!("Protocol is shutting down; ignoring message");
+            self.messages_dropped_after_shutdown =
+                self.messages_dropped_after_shutdown.saturating_add(1);
             return;
         }
 
         // filter packets that don't match the conn_id if we have set it already
         if self.remote_conn_id != 0 && msg.header.conn_id != self.remote_conn_id {
-            trace!("Received message with wrong conn_id; ignoring");
+            self.messages_dropped_stale_connection =
+                self.messages_dropped_stale_connection.saturating_add(1);
             return;
         }
 
         if !self.message_allowed_in_current_state(&msg.body) {
-            trace!(
-                "Dropping {:?} while protocol is in {:?}",
-                msg.body,
-                self.state
-            );
+            self.messages_dropped_out_of_state =
+                self.messages_dropped_out_of_state.saturating_add(1);
             return;
         }
 
@@ -1938,7 +1954,8 @@ impl<T: Config> UdpProtocol<T> {
         // Otherwise a delayed closure from an old era could disconnect a fresh
         // session while `remote_conn_id == 0` still acts as the sync wildcard.
         if matches!(msg.body, MessageBody::Goodbye(_)) && self.remote_conn_id == 0 {
-            trace!("Ignoring unbound Goodbye during synchronization");
+            self.messages_dropped_out_of_state =
+                self.messages_dropped_out_of_state.saturating_add(1);
             return;
         }
 
@@ -1947,7 +1964,6 @@ impl<T: Config> UdpProtocol<T> {
 
         // if the connection has been marked as interrupted, send an event to signal we are receiving again
         if self.disconnect_notify_sent && self.state == ProtocolState::Running {
-            trace!("Received message on interrupted protocol; sending NetworkResumed event");
             self.disconnect_notify_sent = false;
             self.event_queue.push_back(Event::NetworkResumed);
         }
@@ -2754,7 +2770,7 @@ impl<T: Config> UdpProtocol<T> {
     /// `round_seq` must not clobber a newer undrained one.
     fn on_floor_request(&mut self, body: &FloorRequest) {
         if body.round_seq == 0 {
-            trace!("Dropping FloorRequest with reserved round_seq 0");
+            self.floor_messages_rejected = self.floor_messages_rejected.saturating_add(1);
             return;
         }
         if self
@@ -2821,12 +2837,14 @@ impl<T: Config> UdpProtocol<T> {
     /// `num_players` are ignored; a reported `Frame::NULL` slot makes the session
     /// fold fall back to `last_frame`.
     fn on_floor_reply(&mut self, body: &FloorReply) {
+        // Round 0 is reserved and never requested, so no honest peer echoes
+        // it: reject it before the serial comparison would call it stale.
+        if body.round_seq == 0 {
+            self.floor_messages_rejected = self.floor_messages_rejected.saturating_add(1);
+            return;
+        }
         if !floor_round_seq_is_newer(body.round_seq, self.floor_reply_seq) {
-            trace!(
-                "Dropping stale/duplicate FloorReply round_seq {} (latest accepted {})",
-                body.round_seq,
-                self.floor_reply_seq
-            );
+            self.floor_replies_superseded = self.floor_replies_superseded.saturating_add(1);
             return;
         }
         let unsolicited = if self.floor_reply_seq == 0 {
@@ -2837,20 +2855,8 @@ impl<T: Config> UdpProtocol<T> {
         } else {
             floor_round_seq_is_newer(body.round_seq, self.floor_request_seq)
         };
-        if unsolicited {
-            trace!(
-                "Dropping unsolicited FloorReply round_seq {} (latest request {})",
-                body.round_seq,
-                self.floor_request_seq
-            );
-            return;
-        }
-        if body.floors.len() < self.round_floor.len() {
-            trace!(
-                "Dropping incomplete FloorReply: {} floors for {} slots",
-                body.floors.len(),
-                self.round_floor.len()
-            );
+        if unsolicited || body.floors.len() < self.round_floor.len() {
+            self.floor_messages_rejected = self.floor_messages_rejected.saturating_add(1);
             return;
         }
         for (slot, cached) in self.round_floor.iter_mut().enumerate() {

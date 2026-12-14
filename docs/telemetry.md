@@ -187,6 +187,11 @@ with the `json` feature.
 | `ping_ms` | Latest quality-report round-trip measurement |
 | `average_frame_advantage` | Exact per-endpoint rolling average used by the session's max-aggregated wait controller |
 | `inputs_held_past_activation` | Inputs a hot-joiner held back from this peer until its stream from the activation frame arrived; a rising count with no progress means that stream never came |
+| `messages_dropped_after_shutdown` | Messages from this peer that arrived after the endpoint shut down; a rising count means the peer keeps sending to a closed endpoint |
+| `messages_dropped_stale_connection` | Messages carrying a connection id from an earlier era at this address (a rejoined peer's old traffic) or forged traffic |
+| `messages_dropped_out_of_state` | Messages the endpoint's protocol state does not admit, such as inputs before synchronization or a `Goodbye` before the sender is bound |
+| `floor_replies_superseded` | Floor-round replies for a round a newer reply already answered; routine reorder or duplication noise |
+| `floor_messages_rejected` | Malformed or unsolicited floor-round messages; any count points to an incompatible or misbehaving peer |
 | `portability_risk_messages_sent` | Messages at or above the conservative 1,200-byte path budget |
 | `fragmentation_risk_messages_sent` | Messages at or above the common 1,472-byte IPv4/UDP payload ceiling |
 | `socket.send_failures` | Adapter send calls that failed or dropped the packet (`WouldBlock`, closed socket, other adapter error) |

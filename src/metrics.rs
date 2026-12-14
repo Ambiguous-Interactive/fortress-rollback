@@ -1038,8 +1038,11 @@ impl Serialize for MessageKindCounts {
 ///
 /// # Counters vs gauges
 ///
-/// The byte, packet, message-kind, and input-compression fields are **cumulative
-/// counters**, monotonic for the life of the endpoint. The trailing five fields —
+/// Every field except the five below is a **cumulative counter**, monotonic
+/// for the life of the endpoint: the byte, packet, message-kind,
+/// input-compression, held-input and dropped-message counts. A hot-join that
+/// rebuilds the endpoint for a new occupant starts a new life, so every counter
+/// returns to zero then. Five fields —
 /// [`pending_output_len`](Self::pending_output_len),
 /// [`pending_checksums_len`](Self::pending_checksums_len),
 /// [`ping_ms`](Self::ping_ms),
@@ -1176,6 +1179,39 @@ pub struct PeerMetrics {
     /// from that frame. Zero without the `hot-join` feature and on any session
     /// that did not hot-join.
     pub inputs_held_past_activation: u64,
+
+    /// Messages from this peer dropped because this endpoint had already shut
+    /// down. A count that keeps rising means the peer is still sending to an
+    /// endpoint this session has closed.
+    pub messages_dropped_after_shutdown: u64,
+
+    /// Messages from this peer dropped because their connection id did not
+    /// match the one this endpoint bound during synchronization: traffic from
+    /// an earlier session era at the same address, such as a peer that
+    /// rejoined, or forged traffic. A few after a rejoin are expected.
+    pub messages_dropped_stale_connection: u64,
+
+    /// Messages from this peer that this endpoint's current protocol state does
+    /// not admit, such as inputs before this endpoint finishes synchronizing or
+    /// anything but a sync request and a drop acknowledgement after a
+    /// disconnect. A few around synchronization are possible when the peer
+    /// finishes first and starts sending. This also
+    /// counts a `Goodbye` received during synchronization before the endpoint
+    /// bound the sender's connection id, which could be a delayed closure from
+    /// an earlier era.
+    pub messages_dropped_out_of_state: u64,
+
+    /// Floor-round replies from this peer for a round a newer reply already
+    /// answered: reordered or duplicated packets. Routine on a lossy or
+    /// reordering link. Zero outside the 4-or-more-peer relay topology.
+    pub floor_replies_superseded: u64,
+
+    /// Floor-round messages from this peer that were malformed or unsolicited:
+    /// a request or reply for the reserved round 0, a reply to a round this
+    /// endpoint never requested, or a reply missing a slot. Any count points to an
+    /// incompatible or misbehaving peer. Zero outside the 4-or-more-peer
+    /// relay topology.
+    pub floor_messages_rejected: u64,
 }
 
 impl PeerMetrics {

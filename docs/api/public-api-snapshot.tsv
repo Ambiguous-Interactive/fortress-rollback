@@ -2,8 +2,8 @@
 # rustdoc-toolchain=nightly-2026-08-26
 # all-features-excludes=z3-verification,z3-verification-bundled (test/build-only)
 # generated-by=scripts/api/public_api_census.py
-# symbols=2957
-# textual-paths=2951
+# symbols=2967
+# textual-paths=2961
 path	kind	availability	documented	owner	usage-evidence	risk	disposition	alias-of	source
 fortress_rollback	module	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/lib.rs
 fortress_rollback::BlankPrediction	struct	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/input_queue/prediction.rs
@@ -589,10 +589,15 @@ fortress_rollback::PeerMetrics	struct	no-default+all-features	yes	observability	
 fortress_rollback::PeerMetrics::average_frame_advantage	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::bytes_received	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::bytes_sent	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
+fortress_rollback::PeerMetrics::floor_messages_rejected	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
+fortress_rollback::PeerMetrics::floor_replies_superseded	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::fragmentation_risk_messages_sent	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::input_bytes_post_compression	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::input_bytes_pre_compression	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::inputs_held_past_activation	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
+fortress_rollback::PeerMetrics::messages_dropped_after_shutdown	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
+fortress_rollback::PeerMetrics::messages_dropped_out_of_state	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
+fortress_rollback::PeerMetrics::messages_dropped_stale_connection	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::messages_received_by_kind	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::messages_sent_by_kind	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::packets_received	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
@@ -1540,10 +1545,15 @@ fortress_rollback::metrics::PeerMetrics	alias	no-default+all-features	yes	observ
 fortress_rollback::metrics::PeerMetrics::average_frame_advantage	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::average_frame_advantage	src/metrics.rs
 fortress_rollback::metrics::PeerMetrics::bytes_received	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::bytes_received	src/metrics.rs
 fortress_rollback::metrics::PeerMetrics::bytes_sent	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::bytes_sent	src/metrics.rs
+fortress_rollback::metrics::PeerMetrics::floor_messages_rejected	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::floor_messages_rejected	src/metrics.rs
+fortress_rollback::metrics::PeerMetrics::floor_replies_superseded	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::floor_replies_superseded	src/metrics.rs
 fortress_rollback::metrics::PeerMetrics::fragmentation_risk_messages_sent	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::fragmentation_risk_messages_sent	src/metrics.rs
 fortress_rollback::metrics::PeerMetrics::input_bytes_post_compression	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::input_bytes_post_compression	src/metrics.rs
 fortress_rollback::metrics::PeerMetrics::input_bytes_pre_compression	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::input_bytes_pre_compression	src/metrics.rs
 fortress_rollback::metrics::PeerMetrics::inputs_held_past_activation	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::inputs_held_past_activation	src/metrics.rs
+fortress_rollback::metrics::PeerMetrics::messages_dropped_after_shutdown	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::messages_dropped_after_shutdown	src/metrics.rs
+fortress_rollback::metrics::PeerMetrics::messages_dropped_out_of_state	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::messages_dropped_out_of_state	src/metrics.rs
+fortress_rollback::metrics::PeerMetrics::messages_dropped_stale_connection	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::messages_dropped_stale_connection	src/metrics.rs
 fortress_rollback::metrics::PeerMetrics::messages_received_by_kind	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::messages_received_by_kind	src/metrics.rs
 fortress_rollback::metrics::PeerMetrics::messages_sent_by_kind	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::messages_sent_by_kind	src/metrics.rs
 fortress_rollback::metrics::PeerMetrics::packets_received	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::packets_received	src/metrics.rs
