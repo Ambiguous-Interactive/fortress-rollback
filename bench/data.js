@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797229775544,
+  "lastUpdate": 1797231268070,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "1519705900cb38b05272715c19e268b395c5577d",
-          "message": "fix(network): anchor checksum retention at the sent-input horizon (#939) (#940)\n\n## Description\n\n`UdpProtocol::on_checksum_report` keeps a bounded map of peer checksum\nreports until desync detection can compare them. When the map was full:\n- it ran `retain(frame >= body.frame - span)`, keyed off the\npeer-controlled report frame;\n- the count cap then popped the **lowest** frames.\n\nSo one report at `i32::MAX` evicted every comparable entry and stayed in\nthe map. `max_checksum_history` such reports leave the map full of\nentries that can't be compared, and every legitimate report is popped as\nit arrives, blinding detection against that peer.\n\n**Fix.** While our slot is connected at a peer, it cannot confirm, and\nso cannot checksum, a frame past our own input for it. Once this\nendpoint has sent an input, the newest one (the back of\n`pending_output`, else `last_acked_input`) is a horizon for the reports\nwe can compare now:\n- retention is anchored at `min(report frame, horizon)`;\n- under the count cap, entries above the horizon are evicted before the\nlowest frames.\n\n**What does not change:**\n- **Acceptance.** No report is rejected.\n- **Normal operation.** When the report frame is at or below the horizon\nthe anchor equals it, and the eviction reordering fires only at the cap\nwith an above-horizon entry present.\n- **Endpoints with a NULL horizon.** Before we send any input, and on\nspectator endpoints, retention is the old logic.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n\n## Verification Impact\n\n- [x] `none`: `model-impact.py affected --base origin/main` reports no\nmapped impact.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] Zero-panic policy: no `unwrap`, `expect`, or panics in production\ncode\n- [x] I have added tests that prove the change is effective\n- [x] fmt, clippy `-D warnings`, the test tier, and the preflight pass\n(see Testing)\n\n### If Applicable\n\n- [x] CHANGELOG updated (Unreleased → Fixed)\n\n## Testing\n\n**Red-first.**\n`far_future_checksum_report_does_not_evict_comparable_reports`: with a\nhorizon of 90 and history 4 holding the comparable reports 60, 70, 80,\nand 90, one report arrives at `i32::MAX`.\n- With only the fix stashed, `main` leaves `[i32::MAX]`.\n- After the fix the four comparable reports stay, and the far-future one\nis the entry evicted, in both the checksum and basis-token maps.\n\nThe test covers both horizon sources: the newest unacked input, and the\nlast acked input. All 95 checksum tests pass, including the existing\n`checksum_history_*` tests and the INV-PROTO-7 property tests, which run\nwith a NULL horizon and so are unchanged.\n\n**Tier** (on `main` 1e00d353, 8-core devcontainer):\n- `cargo fmt --check` passes.\n- `cargo clippy --all-targets --all-features -- -D warnings` and `cargo\nclippy --all-targets -- -D warnings` are clean.\n- `cargo nextest run --workspace --features tokio,json --profile ci`:\n3908 passed.\n- `cargo nextest run --features hot-join --lib`: 2430 passed.\n- `cargo test --doc --features tokio,json,hot-join` passes, and\n`RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps --all-features` builds\nclean.\n- `violation_sites.py --check` passes with no change to the baseline.\n- `check-changelog-release-ready.py` passes.\n- `agent-preflight.py --full --auto-fix` passes.\n\nAfter the review fixes I reran the checksum tests, the red check,\nall-features clippy, the changelog check, and the preflight, and they\nall pass.\n\n**Fresh-context review** (one round, before opening). No Critical or\nMajor findings. It verified by reading:\n- the horizon claim, for input delay, lockstep, spectators, and\nhot-join;\n- that `last_acked_input` is never above `pending_output.back()` and is\nreset only when the whole endpoint is rebuilt;\n- that INV-PROTO-7 still holds structurally;\n- that the two maps evict identically.\n\nOne honest above-horizon case exists: a peer that has already\nmesh-dropped our slot, before our side processes its Goodbye. It matters\nonly at the cap, on an endpoint that is being dropped. Fixed from its\nMinors: the comments now say \"while our slot is connected\" and \"cannot\nbe compared yet\"; the test uses `seed_last_acked_input_frame_for_tests`\nand covers the `pending_output` source; and the CHANGELOG line scopes\nitself to after the first input is sent.\n\n## Related Issues\n\nFixes #939. Part of #901 (the bundle's far-future checksum line).\nRelates to #903.\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-09T07:03:31Z",
-          "tree_id": "23b2d39162d15818f1df29b42987bd1775498612",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/1519705900cb38b05272715c19e268b395c5577d"
-        },
-        "date": 1796800648488,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39692,
-            "range": "± 666",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 25627,
-            "range": "± 812",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1242,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2768,
-            "range": "± 170",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3006,
             "range": "± 189",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a2e79092bf6f88bcea9c321b8a34fea4fa3cc4d4",
+          "message": "fix(coordinated-drop): rewind only a fallback prepare's own attempt to its first-seen time (#1054) (#1056)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1054. This follows #1055 (#1034): same root cause and same file.\n\n## Problem (P3: defensive hardening, not reachable today)\n\n`drive_coordinator_fallback` admits a matured candidate prepare through\n`coordinated_drop_accept_prepare_with_act`. On `Ok`, it rewinds the\nactive attempt's `started_at` to `min(started_at, first_seen_at)`, so a\nfallback admission keeps the original deadline instead of restarting it.\n\n`Ok` also covers a prepare that was only deferred behind another active\nCommitted attempt, or discarded by it since #1055. In that case the\nrewind landed on the unrelated attempt and shortened its deadline.\n\nReview showed the current admission flow never produces that pairing, so\nno session hits it today:\n\n- `coordinated_drop_note_fallback_prepare` notes a candidate only while\nno attempt is active.\n- Every install site clears the candidate first.\n\nThe safety of the rewind depended on that invariant, which is spread\nacross distant functions. This change scopes the rewind so another\nattempt's deadline no longer depends on it. There's no user-visible\nbehaviour change, so there's no CHANGELOG entry.\n\n## Fix\n\nRewind only when the active attempt is the candidate's own operation\n(`active.operation == candidate.prepare.operation`).\n\n## Test (red first)\n\n`a_deferred_fallback_prepare_keeps_the_committed_attempts_deadline` sets\nup the 5-player fallback (handle 1) holding a Committed attempt on\ntarget 3, with a matured, coordinator-silent candidate for target 4. The\ncurrent flow can't produce that state, so the test builds it directly.\nIt runs the fallback driver and asserts:\n\n- the candidate is consumed;\n- it lands in the Committed attempt's deferral queue, so the test can't\npass through an earlier rejection;\n- the Committed attempt keeps its `started_at`.\n\nOn main it failed at the last assertion: the start was pulled back 1.25\ns. The admitted-fallback rewind is still covered by\n`fallback_prepare_requires_a_participant_source_and_waits_for_grace`,\nwhich asserts `started_at == aged`.\n\n## Validation\n\n- fmt, and clippy with all features and with no `hot-join`.\n- nextest: the full feature set 4042, the hot-join set 4043, simulation\n(hot-join) 502, plus 75 targeted fallback, coordinated-drop and failover\ntests.\n- `agent-preflight --full`.\n- Model impact: none.\n\n## Review\n\nA fresh-context review found no Critical or Major problems. It\nconfirmed:\n\n- the test is red on main and reaches the deferral branch;\n- `active.operation == candidate.prepare.operation` is the right\nidentity test, since admission installs the prepare's operation\nunchanged and the acting role lives in `acting_coordinator`;\n- no other `started_at` writer shares the bug.\n\nIts two Minor findings (the reachability framing and pinning the\ndeferral in the test) are addressed.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-14T06:39:16Z",
+          "tree_id": "98c855095efbf06592a25c680e7ac80289bb80cf",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/a2e79092bf6f88bcea9c321b8a34fea4fa3cc4d4"
+        },
+        "date": 1797231265946,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 42862,
+            "range": "± 480",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 27978,
+            "range": "± 111",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 777,
+            "range": "± 94",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1013,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 7968,
+            "range": "± 109",
             "unit": "ns/iter"
           }
         ]
