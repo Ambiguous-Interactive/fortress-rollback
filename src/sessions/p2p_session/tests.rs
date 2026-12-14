@@ -14171,8 +14171,10 @@ fn coordinator_report_before_prepare_delays_fallback_until_silence() {
 /// #1054: the coordinator fallback admits a matured candidate prepare and,
 /// on success, rewinds the active attempt's start to when the prepare was
 /// first seen, so the attempt keeps its original deadline. A Committed attempt
-/// for another operation only defers the candidate, and the rewind then
-/// shortened that unrelated attempt's deadline.
+/// for another operation only defers the candidate, and the rewind used to
+/// shorten that unrelated attempt's deadline. The current admission flow never
+/// pairs a candidate with another active attempt, so this test builds that
+/// state directly to pin the rewind's scope.
 #[test]
 fn a_deferred_fallback_prepare_keeps_the_committed_attempts_deadline() {
     let mut session = five_player_majority_session(PlayerHandle::new(1));
@@ -14203,22 +14205,24 @@ fn a_deferred_fallback_prepare_keeps_the_committed_attempts_deadline() {
         handle: 4,
         generation: 0,
     }];
+    let candidate_operation = DropOperationId {
+        coordinator: 0,
+        coordinator_generation: 0,
+        sequence: 1,
+        target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(
+            &candidate_targets,
+        ),
+        participant_set_digest: P2PSession::<TestConfig>::coordinated_drop_participant_digest(&[
+            0, 1, 2, 3,
+        ]),
+        terminal_epoch: 0,
+    };
     let aged = session.coordinated_drop_now()
         - COORDINATED_DROP_FALLBACK_GRACE
         - web_time::Duration::from_millis(250);
     session.coordinated_drop.fallback_prepare = Some(FallbackDropPrepare {
         prepare: DropPrepare {
-            operation: DropOperationId {
-                coordinator: 0,
-                coordinator_generation: 0,
-                sequence: 1,
-                target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(
-                    &candidate_targets,
-                ),
-                participant_set_digest:
-                    P2PSession::<TestConfig>::coordinated_drop_participant_digest(&[0, 1, 2, 3]),
-                terminal_epoch: 0,
-            },
+            operation: candidate_operation,
             targets: candidate_targets,
             participants: vec![0, 1, 2, 3],
         },
@@ -14228,6 +14232,19 @@ fn a_deferred_fallback_prepare_keeps_the_committed_attempts_deadline() {
 
     session.drive_coordinator_fallback();
 
+    assert!(
+        session.coordinated_drop.fallback_prepare.is_none(),
+        "the matured candidate is consumed"
+    );
+    assert!(
+        session
+            .coordinated_drop
+            .deferred_prepares
+            .iter()
+            .any(|pending| pending.prepare.operation == candidate_operation
+                && pending.source == Some(1)),
+        "the candidate reaches the committed attempt's deferral, not an earlier rejection"
+    );
     let active = session
         .coordinated_drop
         .active

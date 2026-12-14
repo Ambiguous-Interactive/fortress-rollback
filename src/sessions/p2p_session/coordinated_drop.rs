@@ -3675,9 +3675,12 @@ impl<T: Config> P2PSession<T> {
                     // The fallback admission must not restart the operation
                     // deadline: the prepare has been in flight since the first
                     // copy arrived, so the bounded attempt still ends at the
-                    // original deadline. `Ok` also covers a prepare that was
-                    // only deferred behind, or discarded by, another active
-                    // attempt; that attempt keeps its own deadline (#1054).
+                    // original deadline. Today a candidate never coexists with
+                    // another active attempt (it is noted only while idle, and
+                    // every install clears it), but `Ok` also covers a prepare
+                    // deferred behind or discarded by an active attempt. Scope
+                    // the rewind to the candidate's own operation so another
+                    // attempt's deadline never depends on that (#1054).
                     if let Some(active) = self
                         .coordinated_drop
                         .active
