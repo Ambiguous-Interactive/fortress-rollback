@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797238723780,
+  "lastUpdate": 1797239388231,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "df2f45c838e7a83ed68dd39fdd013b38270b907f",
-          "message": "fix(protocol): reject mismatched input-queue lengths at the handshake (#912) (#954)\n\n## Description\n\nFixes #912. P2P input rings hold `2 * queue_length` inputs (#894). That\ncovers every legal input-delay pair only when both peers use the same\n`InputQueueConfig::queue_length`. Before this change the handshake did\nnot carry the queue length. A peer with a longer queue could therefore\nlegally run a delay that overflows the other peer's rings and fails it\nclosed mid-session.\n\n**Protocol v4.** The sync handshake's `SessionConfigBlock` gains the\nplayer link's `queue_length` (u32). It is part of the canonical config\ndigest and is compared after the checksum interval and before the\nfeature bits. A mismatch fails the handshake with the new\n`IncompatibleSessionReason::QueueLength { ours, theirs }`, so neither\nsession ever runs. Spectator links send `0` on both ends, so a host and\nspectator on different queue lengths still synchronize. Released v3\npeers are rejected at the header check. Design approved by the operator\non 2026-12-10 (\"Handshake check\").\n\n**Golden suites.** The released `wire_golden_v1..v3.rs` files build the\ncurrent message structs. After the `SessionConfigBlock` change they no\nlonger compile, and `check-wire-golden-immutable.py` forbids editing\nthem. They stay byte-identical to v0.14.0. They are no longer compiled\nas Rust: the new `released_wire_goldens.rs` reads them as text and\nchecks every frozen packet. Each of the 23 packets per suite must carry\nits release header and be rejected with \"unsupported protocol version\nN\". The legacy 0.9 suite reads its v1 packets from the same corpus.\n`wire_golden_v4.rs` is the active suite, and the s390x lane runs it.\n\n**Verification gate.** `model-impact.py` mapped all of\n`src/network/messages.rs` to `checksum-basis` and\n`double-failure-relay`, so this handshake-only change was flagged for\nboth. Symbols could only be functions, and that file is mostly type\ndefinitions. The operator chose to extend the gate (2026-12-10). A\nsymbol now resolves to a function, or else to a struct, enum, union,\ntrait, type, const, or static item. A type symbol covers its definition\nwith its outer attributes, so a changed `derive` counts. It also covers\nevery `impl` block for it in the file, so a changed `Default` or method\ncounts too. `messages.rs` is now scoped by type:\n\n- `checksum-basis`: `ChecksumReport`, `ChecksumBasis` (and its\nvalidators), `MAX_CHECKSUM_BASIS_EVENTS`, and `StateSnapshot`, which\ncarries the basis. It also covers `ConnectionStatus`, which gossips the\nfreeze frames that basis tokens derive from.\n- `double-failure-relay`: `ConnectionStatus`, `Input` (connect-status\ngossip), `FloorRequest`, and `FloorReply`.\n\n`MessageBody` and its `encoded_len` are left out of both components.\nTheir variant tags and byte lengths are pinned by the exact-byte golden\nsuites, and neither model reasons about them. Value items (`const`,\n`static`, `type`) end at their terminating `;`, so a block in an\ninitializer stays in the span. `impl` headers are read across lines,\nthrough generics and `where` clauses. Mapping them would flag both\ncomponents for any new message kind or length change, as this PR's\nsync-length change shows.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [x] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n\nBreaking: protocol v4 does not interoperate with v3, and the new\n`IncompatibleSessionReason::QueueLength` variant needs an arm in\nexhaustive matches.\n\n**Semver Check (advisory) will be red** on the merge group and on `main`\nuntil the release train bumps to 0.15.0. `Cargo.toml` already equals the\npublished 0.14.0, and the version-sync rule allows a bump only with a\ndated release header. The `**Breaking:**` CHANGELOG entry forces that\nminor bump at release. The merge queue requires only \"CI Gate\" and\n\"Verify prepared release state\". Follow-up for the operator: whether to\nmark `IncompatibleSessionReason` `#[non_exhaustive]` in the same\nrelease, so future handshake fields add reasons without another break.\n\n## Verification Impact\n\n- [ ] `none`: no mapped production path or symbol changed\n- [x] `updated: sync-handshake`. `HandshakeTraceConfig` (in\n`handshake_trace.rs`, mapped whole) gains `queue_length`. The mapped\ntest `handshake_mismatch_reports_each_field_in_locked_precedence_order`\nnow pins `QueueLength` between `DesyncInterval` and `Features`. The TLA\nprojection keeps omitting the reason, like `Fps`, and\n`specs/tla/README.md` lists it among the reasons the Rust tests must\ncover. With the type scoping above, the `messages.rs` edits\n(`SessionConfigBlock` and the sync arm of `encoded_len`) are outside\n`checksum-basis` and `double-failure-relay`; before the scoping, both\nwere flagged.\n- [ ] `waived: <reason + approver>`: a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness: no proof changed. Under the new scoping, each of these\ntemporary edits is flagged: a field on `ChecksumReport`\n(checksum-basis), a `FloorReply` derive (double-failure-relay),\n`ConnectionStatus::default`'s `last_frame` (both), and a\n`ChecksumBasis::is_valid` branch (checksum-basis).\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`sessions::compat::mismatched_queue_lengths_fail_the_handshake_before_running`:\nqueue 32 against 128, with the second peer at delay 119. Both sides\nreport exactly one `QueueLength { ours, theirs }`, neither reports\n`Synchronized`, and both stay `Synchronizing`. **Red on `main`:** the\npair reported `Synchronized`.\n- `sessions::compat::spectator_link_ignores_the_input_queue_length`:\nhost at 32, spectator at 256; both synchronize. It fails if the\nspectator side sends its own queue length (checked by mutation).\n- `handshake_mismatch_reports_each_field_in_locked_precedence_order`:\n`QueueLength` sits after `DesyncInterval` and before `Features`.\n- `endpoint_rejects_nonrepresentable_handshake_config`: a queue length\npast `u32::MAX` is rejected, and a valid one reaches the handshake.\n- `config_digest_uses_exact_canonical_bytes`: re-pinned, and the queue\nlength changes the digest.\n- `released_wire_goldens`: every released v1-v3 packet rejects at the\nversion gate.\n- The codec byte, length, and digest pins are updated for v4.\n- `rearm_keeps_the_advertised_queue_length` (hot-join): a rejoin rebuild\nkeeps advertising the endpoint's own queue length. It fails if the\nrebuild used the default (checked by mutation).\n- The `fortress-replay-fixture` wire-codec digest pins are updated with\nthe codec unit pins.\n- The `npeer_mesh` hot-join helpers give spectator links queue length\n`0`, as a real spectator session does.\n- `scripts/tests/test_model_impact.py`: type, attribute, tuple-struct,\nconst, trait-`impl`, and inherent-`impl` spans. Changes beside a mapped\nitem do not count: an unmapped struct or its `impl`, a preceding array\nliteral, or a doc comment.\n\n**Commands:**\n\n- `cargo tfull` (`--workspace --features tokio,json`): 3918 passed.\n- `cargo nextest run --features hot-join`: 3868 passed.\n- `cargo nextest run --features trace-validation -E\n'test(/trace|handshake/)'`: 54 passed.\n- `cargo clippy --workspace --all-targets --features tokio,json -- -D\nwarnings`, and `--features hot-join,trace-validation`: clean.\n- `cargo test --doc`, `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps\n--all-features`, and `public_api_census.py --check`: pass.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: all checks\npass. That includes `wire-golden-immutable` (v1-v3 and legacy 0.9 are\nbyte-identical to v0.14.0), `model-impact`, `model-impact-affected`,\n`doc-claims`, `ruff`, and `mypy`.\n- `pytest scripts/tests/test_model_impact.py\nscripts/tests/test_ci_rust_workflow.py\nscripts/tests/test_check_protocol_version_claims.py\nscripts/tests/test_check_wire_golden_immutable.py`: pass.\n- A fresh-context review found five issues, all fixed in the second\ncommit. They were the replay-fixture pins, the API snapshot, the gate's\n`impl` coverage, stale docs, and a missing rearm test. The semver note\nabove records the remaining advisory check.\n\n## Related Issues\n\nFixes #912. Part of the production queue tracked in #903.\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-12T07:20:29Z",
-          "tree_id": "9b8661c1f4b92668bc8661333e71f2397d79593b",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/df2f45c838e7a83ed68dd39fdd013b38270b907f"
-        },
-        "date": 1797060708173,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 40669,
-            "range": "± 131",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 23332,
-            "range": "± 1301",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1242,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2774,
-            "range": "± 177",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2762,
             "range": "± 162",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "10a1279e3804328f25867802a39fe20540270b48",
+          "message": "fix(hot-join): a 2-peer serve never activates at or below a recorded frame (#1046 follow-up) (#1063)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nRefs #1046. This is the issue's \"related minor (error path)\", a\nfollow-up to #1062, which closed the main item.\n\n## Problem\n\n`drive_frame` does these steps in order:\n\n1. Streams spectator frames, capped below the last saved frame.\n2. Pushes this advance's save, which moves `last_saved_frame` to the\ncurrent frame `c`.\n3. Records the replay through `c - 1`.\n4. Assembles the frame's inputs.\n\nIf step 4 fails without a rollback (`SynchronizedInputsFailed`, or the\nlocal-input error), the `Err` drops the save, and `forget_dropped_saves`\n(#933) restores `last_saved_frame` to its entry value. The replay keeps\nthe frames it recorded.\n\nA 2-peer serve on the next poll activated at that earlier save and\nre-simulated frames the replay already held as final. Both save modes\nreach this. Under `SaveMode::Sparse` the failing advance must be one\nthat is due a save.\n\n## Fix\n\n`poll_hot_join_host` now defers a 2-peer serve whose activation frame is\nat or below `last_recorded_frame`, next to the #1037 freeze guard. The\nretry saves past the recorded frames, and the serve opens there; the\njoiner re-sends meanwhile.\n\nIn normal operation this never defers, because every write to\n`last_recorded_frame` is capped below the last save or at the departed\nplayer's freeze, which the freeze guard already covers. With recording\nnever enabled, the frame stays NULL. After `take_replay` it stays at the\nlast exported frame, which is final too.\n\n## Test (red first)\n\n`a_two_peer_serve_never_activates_at_or_below_a_recorded_frame` builds a\ndelay-1 recording host with a reserved slot under each save mode, then:\n\n1. Faults the input assembly with\n`fail_synchronized_inputs_after_for_test` on an advance that saves.\n2. Asserts that the replay recorded at or past the restored save.\n3. Injects a join request, and asserts that no serve opens at or below\nthe recorded frame and that the deferral is counted in\n`hot_join_serves_deferred`.\n4. Lifts the fault and retries, then asserts that the serve opens past\nthe replay.\n\nIt is red on main (19cd487e): the serve activated at frame 0 while the\nreplay held frames through 3. With the guard disabled it also fails\nunder EveryFrame, activating at 3 with 3 recorded.\n\n## Review\n\nA fresh-context review found no Critical or Major problems. It checked\nliveness:\n\n- normal operation never trips the guard;\n- the retry always saves past the recorded frames, in both modes;\n- `take_replay` and graceful drops are fine;\n- the guard runs before the window clamp, so it can't turn into the\nout-of-window skip.\n\nIt also checked that `last_recorded_frame` is the right quantity, and\nthat the spectator stream, the public cap and `recover_confirmed_inputs`\ndon't share the problem.\n\nIts Minors are fixed:\n\n- the test covers EveryFrame, and the CHANGELOG no longer blames Sparse\nonly;\n- the deferral metric is asserted;\n- the `below_two_peer_activation` and `take_replay` docs and the guard\ncomment are corrected.\n\nIt suggested an alternative: cap the replay in `drive_frame` by the\nentry save. I kept the serve gate as the more general guard.\n\n## Validation\n\n- fmt and clippy\n(`hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census`,\nand `tokio,json`, all targets): clean.\n- Nextest: full suite 4049, hot-join 4048, simulation 502; all pass.\n- `agent-preflight --full` passes, and rustdoc `-D warnings` is clean.\n- The public API snapshot is unchanged, and the violation-site baseline\nmatches.\n- Model impact: none.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-14T08:57:42Z",
+          "tree_id": "ee469549b422ef09e528e0bc10a5a0b59a8c1292",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/10a1279e3804328f25867802a39fe20540270b48"
+        },
+        "date": 1797239386579,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 25816,
+            "range": "± 1894",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 13776,
+            "range": "± 207",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 470,
+            "range": "± 15",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 592,
+            "range": "± 98",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5472,
+            "range": "± 378",
             "unit": "ns/iter"
           }
         ]
