@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797204676989,
+  "lastUpdate": 1797210333513,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "08b741601df129e672f63a7737f7217cea073b80",
-          "message": "fix(sessions): restore SyncTest state when a rollback's replay fails (#918) (#922)\n\n## Description\n\n**The SyncTest half of #918: a rollback whose re-simulation fails now\nleaves `SyncTestSession` at the frame it started from.** This is the\nSyncTest twin of #900, which fixed `P2PSession` in #919.\n\n**The defect.** `SyncTestSession::adjust_gamestate` calls `load_frame`\nand `reset_prediction` before a replay that can return\n`SynchronizedInputsFailed`. On that error, the session was left at the\nrollback target, or partly rewound for a failure past the first step.\nMeanwhile the application, which never receives the requests, stayed at\nthe start frame.\n\n**Red-first:** `failed_rollback_replay_restores_frame_cursors` truncates\nan input queue so the replay cannot assemble inputs, then advances. On\n`main` it fails:\n\n```text\nassertion `left == right` failed: a failed replay must leave the session at the frame it started from\n  left: Frame(4)\n right: Frame(6)\n```\n\n**The fix:**\n- `adjust_gamestate` captures the #900 rollback checkpoint first: the\nframe cursors and every queue's prediction state. If the replay fails,\nit restores the checkpoint and drops this call's requests. The old body\nis now `load_and_replay`.\n- SyncTest rolls back on every advance past `check_distance`, so it\nkeeps one checkpoint per session and refills it in place with the new\n`SyncLayer::rollback_checkpoint_into`, which reuses the buffer. A fresh\ncheckpoint per frame would spill past its inline four above four\nplayers. `rollback_checkpoint()` is now built on `_into`.\n- `restore_rollback_checkpoint` now borrows the checkpoint, so the P2P\ncall site changes by one `&`.\n\n**Why a capacity test, not a pointer test:**\n- `rollback_checkpoint_into_reuses_its_buffer` fills a checkpoint from a\n32-queue layer, then refills it from a 16-queue layer, and asserts the\ncapacity is unchanged.\n- I first compared buffer pointers. A drop-and-reallocate mutation\npassed that test vacuously, because the allocator handed back the freed\nblock. The capacity version fails under the same mutation.\n- `tests/allocation_contract.rs` runs SyncTest with `check_distance(0)`,\nso it never takes this path.\n\n**Scope:**\n- Dropping a *successful* SyncTest rollback's requests, as the later\n`MissingLocalInput` return does, is harmless. `save_current_state` and\n`load_frame` never modify cell contents, and the cursors end where they\nstarted; the review confirmed this.\n- The `drive_frame` half of #918 edits `p2p_session.rs`, so it waits on\nthe #821 gate decision.\n- A pre-existing, internal-only tail path (a failing\n`synchronized_inputs` after inputs are pushed) is recorded on #918.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change which fixes an issue)\n\n## Verification Impact\n\n- [x] `none`: `model-impact.py affected --base origin/main` reports no\nmapped verification impact. `sync_test_session.rs` and `src/sync_layer/`\nare unmapped, and the `lifecycle.rs` edit (one `&`) is outside every\nmapped symbol.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no\n`unwrap`/`expect`/`panic!` in production code)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have updated `CHANGELOG.md` (Unreleased, Fixed)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] My changes generate no new compiler warnings\n- [x] I have updated the documentation accordingly (the `# Errors`\nsection of `SyncTestSession::advance_frame`)\n\n## Testing\n\n**Manual testing performed:**\n- On e909fdb7 (from 4a8c478a):\n- `cargo nextest run --workspace`: 3890 passed with `tokio,json`, and\n3891 with `hot-join,tokio,json,sync-send,paranoid`.\n- `cargo clippy --workspace --all-targets -- -D warnings` with the\nmerge-queue feature set: clean.\n- `cargo test --doc`: 168 passed. `RUSTDOCFLAGS=\"-D warnings\" cargo doc\n--document-private-items`: clean.\n  - The full `agent-preflight.py --full --auto-fix` passed.\n- Round 1 (b7440b3a) changes only docs and the CHANGELOG. I re-ran\nrustdoc `-D warnings`, `cargo fmt --check`, the changelog budget check\n(max entry 270 characters), the 5 rollback-checkpoint tests (#900's P2P\ntests included), and the full `agent-preflight.py --full --auto-fix`,\nwhich passed again.\n- After rebasing onto 6505c2b1 (#921 touched only `tests/simulation` and\nPLAN.md): `cargo check --tests`, the 5 rollback-checkpoint tests, and\nthe gate (no mapped impact) all pass.\n\n**Fresh-context review** (a subagent, asked what the SyncTest replay\nmutates beyond the checkpoint, about stale-checkpoint reuse, the red\ntest's validity, and performance): no blocker.\n- It traced every field the replay touches against what the checkpoint\ncaptures.\n- It confirmed that a failed capture returns before any restore, and\nthat the red test fails on both the frame and the queue assertions\nwithout the fix.\n\nAddressed in b7440b3a:\n- The CHANGELOG wording.\n- The `rollback_checkpoint_into` failure doc.\n- The `# Errors` section.\n- A test-doc note on part-way failures.\n\nNot taken:\n- Checking `MissingLocalInput` before the rollback: it changes error\nprecedence for no correctness gain.\n- A `debug_assert` in restore: `zip` over queues is the established #900\nbehavior, and the test fixtures deliberately truncate.\n\n## Related Issues\n\nPart of #918 (the SyncTest half; the `drive_frame` half waits on #821).\nPart of #903. Follows #900 / #919.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-08T13:42:02Z",
-          "tree_id": "8e550bb4fbd7d9371db0db647ef6dfebf6959e4d",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/08b741601df129e672f63a7737f7217cea073b80"
-        },
-        "date": 1796738047810,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 41985,
-            "range": "± 1343",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 28462,
-            "range": "± 269",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 845,
-            "range": "± 80",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 978,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 7636,
-            "range": "± 125",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2896,
             "range": "± 225",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "647ce727eff91502a30e52bfb6d4e52fab3649da",
+          "message": "fix(spectator): a followed reactivation keeps the frozen era committed before it (#1033) (#1038)\n\n## Summary\n\nFixes #1033 (P1, spectators with hot-join).\n\nA `SpectatorSession` labels each frame with the slot's latest merged\nstatus, which it reads lazily when `advance_frame` plays the frame. Once\nthe spectator followed a hot-join reactivation, the frozen-era frames it\nhad already committed but not yet played changed meaning. A spectator\nwith `stream_delay` ≥ 1, or one catching up, reported them as\n`Confirmed` with the forwarded value. Every player reports those frames\nas `Disconnected` with the frozen value. So the spectator's output\ndepended on its delay.\n\n## Changes\n\n- **Track every closed era.** The spectator now keeps the closed frozen\neras of each player (`FrozenEras`), ordered and disjoint: `FrozenEra {\nfreeze, followed_at }`. An era is recorded when\n`commit_canonical_snapshot` follows a reactivation, from the slot's\nprior freeze and the frame being committed.\n- A follow first prunes the eras whose frames have all left the input\nring. Follows commit at strictly increasing frames, so at most\n`buffer_size` eras per player are ever live.\n- `inputs_at_frame` finds the one candidate era by binary search. Frames\nstrictly inside an era stay `Disconnected`, with the value at its freeze\nframe.\n- The era branch only runs when the current-status rule did not already\nfreeze the frame, and it only ever labels `Disconnected`, so it never\nunfreezes a frame.\n- **Converge the era's freeze.** A late host's lower freeze for a frame\nbefore the slot's latest follow belongs to a closed cycle. It lowers\nthat cycle's era, including an empty era, but never to or below the\nprevious follow, kept or pruned. It never lowers the current latch.\nPreviously a re-dropped slot's latch could be lowered with an earlier\ncycle's freeze; that half predates this PR.\n- **Allocation.** The per-player table is allocated once at\nconstruction. An era list grows only on a follow, fallibly\n(`try_reserve(1)`) and bounded by the ring; a failure or a broken bound\nis reported, never an abort.\n- **Docs and PLAN.** The field doc states the exact safety claim and its\nresiduals, tracked in #1039: a follow that lands late, and frozen frames\nfirst sent after the reopen. PLAN queues the issues this session filed:\n#1034, #1035, #1036 and #1037.\n\n## Tests\n\n- `followed_reactivation_keeps_the_frozen_era_committed_before_it` is\nthe red test (5e8889fc).\n- `frozen_era_plays_the_same_at_every_stream_delay`: a drop, a\nreactivation and a second drop, at `stream_delay` 0 and 3.\n- `frozen_eras_survive_a_second_follow_before_playback`: two cycles\nfollowed before a spectator at `stream_delay` 7 plays the first era. It\nfails on the single-era code.\n- `late_lower_freeze_converges_a_closed_frozen_era` and\n`late_lower_freeze_converges_an_empty_closed_era`. The empty-era test\nfails on the single-era code.\n- `late_report_for_a_closed_era_does_not_lower_a_later_latch` and\n`late_lower_freeze_stops_at_the_previous_follow`. Each kills its own\nhand mutant (the old latch routing, and the guard removed).\n- With `FrozenEra::covers` returning false, every era test fails.\n\n## Validation\n\n- fmt and clippy (all features, `-D warnings`) pass.\n- Full suite: 4022/4022. Hot-join suite: 4023/4023.\n- `agent-preflight --full` passes.\n- `model-impact affected --base origin/main` reports no mapped\nverification impact.\n\n## Review\n\n- **Round 1 (fresh context):** no Critical or Major findings. Its Minors\nare handled, and a separate older host-side suspicion is filed as #1037.\n- **Round 2 (bots):** two Majors, both fixed: a second follow dropped an\nunplayed era, and an empty era could not be lowered.\n- **Fresh check of that fix:** no Critical or Major findings. Its\ncorrectness Minors are fixed: closed-cycle routing, a bound that\nsurvives pruning, and the doc placement.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-14T00:52:20Z",
+          "tree_id": "b55c119829269f30ffc098e1807b92acc58b92c1",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/647ce727eff91502a30e52bfb6d4e52fab3649da"
+        },
+        "date": 1797210332066,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39606,
+            "range": "± 878",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 23741,
+            "range": "± 696",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1090,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1245,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2769,
+            "range": "± 168",
             "unit": "ns/iter"
           }
         ]
