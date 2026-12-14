@@ -2525,6 +2525,7 @@ impl<T: Config> UdpProtocol<T> {
             // Trade-off: duplicate-heavy legitimate traffic (retransmissions
             // under loss) now lets our retry fire on its normal interval —
             // at most one extra resend per `running_retry_interval`, benign.
+            let new_frames = staged_frames.len();
             if !staged_frames.is_empty() {
                 self.running_last_input_recv = self.now();
                 // The first decode read the blank reference under
@@ -2571,9 +2572,17 @@ impl<T: Config> UdpProtocol<T> {
                 }
             }
 
-            // Owe the input ack: the next Input this endpoint sends carries it,
-            // and `poll` sends it alone if none goes out soon (#1035).
-            self.input_ack_owed = true;
+            // Steady traffic brings one new frame per Input, so its ack is owed:
+            // the next Input this endpoint sends carries it, and `poll` sends it
+            // alone if none goes out soon (#1035). A batch that brings several
+            // new frames is the sender draining a backlog after loss; ack it at
+            // once so that backlog shrinks before it reaches
+            // `pending_output_limit` and the sender disconnects.
+            if new_frames > 1 {
+                self.send_input_ack();
+            } else {
+                self.input_ack_owed = true;
+            }
 
             // delete received inputs that are too old. `recv_inputs` is keyed by
             // frame in ascending order, so pop the stale prefix instead of
