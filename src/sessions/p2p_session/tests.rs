@@ -1691,6 +1691,103 @@ fn hot_join_serve_skips_activation_outside_rollback_window() {
     );
 }
 
+/// #1046 (error path): under `SaveMode::Sparse`, an advance that is due a
+/// save pushes it, records the replay through the frame before it, and can
+/// then fail without a rollback (`SynchronizedInputsFailed`). The `Err` drops
+/// the save, so `last_saved_frame` returns to its earlier value (#933) while
+/// the replay keeps the frames it recorded. A 2-peer serve on the next poll
+/// would activate at that earlier save and re-simulate frames the replay
+/// already holds as final. The serve must wait until the host saves past
+/// them, which the retry does.
+#[test]
+#[cfg(feature = "hot-join")]
+fn a_two_peer_serve_never_activates_at_or_below_a_recorded_frame() {
+    const MAX_PREDICTION: usize = 4;
+    let addr = test_addr(9504);
+    let local = PlayerHandle::new(0);
+    let reserved = PlayerHandle::new(1);
+    let mut host: P2PSession<TestConfig> = SessionBuilder::new()
+        .with_num_players(2)
+        .expect("num_players")
+        .with_max_prediction_window(MAX_PREDICTION)
+        .with_save_mode(SaveMode::Sparse)
+        .with_input_delay(1)
+        .expect("input delay")
+        .with_recording(true)
+        .add_player(PlayerType::Local, local)
+        .expect("local player")
+        .add_reserved_player(addr, reserved)
+        .expect("reserved slot")
+        .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
+        .expect("staged serving host");
+    host.poll_remote_clients();
+    assert_eq!(host.current_state(), SessionState::Running);
+    let save_all = |requests: RequestVec<TestConfig>| {
+        for request in requests {
+            if let FortressRequest::SaveGameState { cell, frame } = request {
+                cell.save(frame, Some(0), Some(0));
+            }
+        }
+    };
+    let mut guard = 0;
+    while host.current_frame() - host.sync_layer.last_saved_frame() < MAX_PREDICTION as i32 {
+        host.add_local_input(local, 1u8).expect("stage input");
+        save_all(host.advance_frame().expect("advance"));
+        guard += 1;
+        assert!(guard < 32, "never became due for a Sparse save");
+    }
+
+    host.sync_layer.fail_synchronized_inputs_after_for_test(0);
+    host.add_local_input(local, 1u8).expect("stage input");
+    let failed = host.advance_frame();
+    assert!(
+        matches!(
+            failed,
+            Err(FortressError::InternalErrorStructured {
+                kind: InternalErrorKind::SynchronizedInputsFailed { .. }
+            })
+        ),
+        "{failed:?}"
+    );
+    let recorded = host.last_recorded_frame;
+    assert!(
+        host.sync_layer.last_saved_frame() <= recorded,
+        "staging: the failed advance recorded at or past the restored save \
+         (recorded {recorded:?}, last saved {:?})",
+        host.sync_layer.last_saved_frame()
+    );
+
+    let request_and_poll = |host: &mut P2PSession<TestConfig>| {
+        host.player_reg
+            .remotes
+            .get_mut(&addr)
+            .expect("reserved endpoint")
+            .set_pending_join_request_for_test(reserved.as_usize());
+        host.poll_hot_join_host();
+        host.hot_join
+            .joining
+            .get(&reserved)
+            .map(|serve| serve.frame)
+    };
+    let early = request_and_poll(&mut host);
+    assert!(
+        early.is_none_or(|frame| frame > recorded),
+        "a serve must not activate at or below a frame the replay holds \
+         (activation {early:?}, recorded through {recorded:?})"
+    );
+
+    // The fault was transient: the retry saves again, past the replay.
+    host.sync_layer
+        .fail_synchronized_inputs_after_for_test(usize::MAX);
+    save_all(host.advance_frame().expect("the retry advances"));
+    let later = request_and_poll(&mut host);
+    assert!(
+        later.is_some_and(|frame| frame > recorded),
+        "once the host saves past the replay, the serve opens there \
+         (activation {later:?}, recorded through {recorded:?})"
+    );
+}
+
 #[test]
 #[cfg(feature = "hot-join")]
 fn hot_join_timed_out_serves_are_bounded_by_exponential_backoff() {
