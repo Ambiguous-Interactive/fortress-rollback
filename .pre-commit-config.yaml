@@ -160,6 +160,7 @@ repos:
         priority: 10
         entry: python scripts/hooks/check-no-tracing-macros.py
         language: python
+        additional_dependencies: [tomli==2.4.1]
         files: '^(src/.*\.rs|Cargo\.toml)$'
 
       - id: cargo-clippy

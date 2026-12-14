@@ -146,34 +146,115 @@ def test_an_attribute_that_only_mentions_instrument_is_allowed(source: str) -> N
 
 
 @pytest.mark.parametrize(
-    ("manifest", "lines"),
+    ("manifest", "renames"),
     [
-        ('[dependencies]\ntrace_api = { package = "tracing", version = "0.1" }\n', [2]),
-        ("[dependencies.trace_api]\npackage = 'tracing'\nversion = \"0.1\"\n", [2]),
+        (
+            '[dependencies]\ntrace_api = { package = "tracing", version = "0.1" }\n',
+            ["dependencies.trace_api"],
+        ),
+        (
+            "[dependencies.trace_api]\npackage = 'tracing'\nversion = \"0.1\"\n",
+            ["dependencies.trace_api"],
+        ),
+        (
+            '[dependencies]\ntrace_api = { package = "trac\\u0069ng" }\n',
+            ["dependencies.trace_api"],
+        ),
+        (
+            '[dependencies]\ntrace_api = { "package" = "tracing" }\n',
+            ["dependencies.trace_api"],
+        ),
+        (
+            '[dependencies]\ntrace_api.package = "tracing"\ntrace_api.version = "0.1"\n',
+            ["dependencies.trace_api"],
+        ),
+        (
+            '[dev-dependencies]\nt = { package = "tracing" }\n'
+            '[build-dependencies]\nu = { package = "tracing" }\n'
+            "[target.'cfg(unix)'.dependencies]\nv = { package = \"tracing\" }\n"
+            '[workspace.dependencies]\nw = { package = "tracing" }\n',
+            [
+                "build-dependencies.u",
+                "dev-dependencies.t",
+                "target.cfg(unix).dependencies.v",
+                "workspace.dependencies.w",
+            ],
+        ),
         ('[dependencies]\ntracing = "0.1"\ntracing-subscriber = "0.3"\n', []),
+        ('[dependencies]\ntracing = { package = "tracing", version = "0.1" }\n', []),
         ('[dependencies]\n# trace_api = { package = "tracing" }\n', []),
+        ('[package]\nname = "x"\n[features]\ntracing = []\n', []),
     ],
 )
-def test_a_renamed_tracing_dependency_is_flagged(manifest: str, lines: list[int]) -> None:
-    assert hook.find_manifest_renames(manifest) == lines
+def test_a_renamed_tracing_dependency_is_flagged(manifest: str, renames: list[str]) -> None:
+    assert sorted(hook.find_manifest_renames(manifest)) == renames
+
+
+def test_the_repository_manifest_parses_and_renames_nothing() -> None:
+    manifest = (REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
+    assert hook.find_manifest_renames(manifest) == []
+
+
+def _run(cwd: Path, *argv: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(HOOK_PATH), *argv],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 def test_main_checks_the_root_manifest(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "lib.rs").write_text("pub fn f() {}\n", encoding="utf-8")
     (tmp_path / "Cargo.toml").write_text(
-        '[dependencies]\ntrace_api = { package = "tracing", version = "0.1" }\n',
+        '[dependencies]\ntrace_api = { "package" = "trac\\u0069ng", version = "0.1" }\n',
         encoding="utf-8",
     )
-    result = subprocess.run(
-        [sys.executable, str(HOOK_PATH)],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = _run(tmp_path)
     assert result.returncode == 1
-    assert "Cargo.toml:2: a renamed tracing dependency" in result.stderr
+    assert "Cargo.toml: a renamed tracing dependency (dependencies.trace_api)" in result.stderr
+
+
+def test_an_invalid_manifest_fails(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "Cargo.toml").write_text("[dependencies\n", encoding="utf-8")
+    result = _run(tmp_path)
+    assert result.returncode == 1
+    assert "Cargo.toml: not valid TOML" in result.stderr
+
+
+def test_a_directory_symlink_under_src_is_scanned(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "bad.rs").write_text(
+        'fn f() {\n    tracing::event!(Level::TRACE, "x");\n}\n', encoding="utf-8"
+    )
+    (tmp_path / "src" / "linked").symlink_to(outside, target_is_directory=True)
+    # A cycle back to src/ must not loop forever.
+    (outside / "back").symlink_to(tmp_path / "src", target_is_directory=True)
+
+    result = _run(tmp_path)
+    assert result.returncode == 1
+    assert "src/linked/bad.rs:2:" in result.stderr
+    assert result.stderr.count("bad.rs:2:") == 1, result.stderr
+
+
+def test_the_pre_commit_hook_installs_tomli() -> None:
+    yaml = pytest.importorskip("yaml")
+    config = yaml.safe_load((REPO_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
+    hooks = [
+        hook_entry
+        for repo in config["repos"]
+        for hook_entry in repo.get("hooks", [])
+        if hook_entry.get("id") == "no-tracing-macros"
+    ]
+    assert len(hooks) == 1
+    assert any(
+        dependency.startswith("tomli==") for dependency in hooks[0].get("additional_dependencies", [])
+    ), "the hook falls back to tomli under Python 3.10"
 
 
 def test_a_symlink_under_src_is_scanned(tmp_path: Path) -> None:
