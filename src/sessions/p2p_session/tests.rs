@@ -40660,3 +40660,98 @@ fn npeer_activation_frame_must_sit_above_the_confirmed_fold() {
         "an activation just above it is accepted"
     );
 }
+
+/// #1052: the coordinator's survivor freeze-claim gate defers an N-peer serve
+/// while a survivor's gossiped claim for the slot still reports it connected
+/// (its freeze is unknown) or reports a freeze below the coordinator's (the
+/// local mine-down is owed). Each defers on its own, so the gate is an OR. A
+/// claim at or above the local freeze opens the serve (a survivor above owes
+/// its own re-adjust), and a NULL local freeze skips the gate.
+///
+/// Staging: a build-time reserved slot has a NULL freeze, so the non-NULL
+/// freeze of a dropped and re-reserved slot is set directly, and the survivor
+/// set is passed in rather than derived from running endpoints. The gate reads
+/// only these fields.
+#[cfg(feature = "hot-join")]
+#[test]
+fn npeer_serve_defers_while_a_survivor_claim_is_connected_or_below_the_local_freeze() {
+    use crate::network::messages::ConnectionStatus;
+
+    const SLOT: PlayerHandle = PlayerHandle::new(2);
+    let survivor = test_addr(9532);
+    let joiner = test_addr(9533);
+    let claim = |disconnected: bool, last_frame: Frame| ConnectionStatus {
+        disconnected,
+        last_frame,
+        ..ConnectionStatus::default()
+    };
+    let staged = |local_freeze: Frame| {
+        let local = PlayerHandle::new(0);
+        let mut host: P2PSession<TestConfig> = SessionBuilder::new()
+            .with_num_players(3)
+            .expect("num_players")
+            .add_player(PlayerType::Local, local)
+            .expect("local player")
+            .add_player(PlayerType::Remote(survivor), PlayerHandle::new(1))
+            .expect("survivor")
+            .add_reserved_player(joiner, SLOT)
+            .expect("reserved slot")
+            .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
+            .expect("staged coordinator");
+        for _ in 0..4 {
+            host.sync_layer.advance_frame();
+            let _ = host.sync_layer.save_current_state();
+        }
+        let snapshot_frame = host.sync_layer.last_saved_frame();
+        assert!(!snapshot_frame.is_null(), "staging: a saved frame to serve");
+        host.local_connect_status[local.as_usize()].last_frame = snapshot_frame;
+        host.local_connect_status[SLOT.as_usize()] = claim(true, local_freeze);
+        host
+    };
+    // Returns (deferrals counted, serve open). A deferral changes nothing
+    // else, so one session can take several deferring claims; an opening
+    // claim ends that session's use.
+    let try_serve = |host: &mut P2PSession<TestConfig>, survivor_claim: ConnectionStatus| {
+        host.player_reg
+            .remotes
+            .get_mut(&survivor)
+            .expect("survivor endpoint")
+            .set_peer_connect_status_for_tests(SLOT, survivor_claim);
+        let deferred_before = host.metrics().hot_join_serves_deferred;
+        host.try_open_npeer_serve(joiner, SLOT, std::collections::BTreeSet::from([survivor]));
+        let deferred = host.metrics().hot_join_serves_deferred - deferred_before;
+        (deferred, host.hot_join.npeer.is_some())
+    };
+
+    let freeze = Frame::new(2);
+    let mut host = staged(freeze);
+    assert_eq!(
+        try_serve(&mut host, claim(false, Frame::new(freeze.as_i32() + 1))),
+        (1, false),
+        "a survivor still reporting the slot connected defers the serve"
+    );
+    assert_eq!(
+        try_serve(&mut host, claim(true, Frame::new(freeze.as_i32() - 1))),
+        (1, false),
+        "a survivor's freeze below the coordinator's defers the serve"
+    );
+    assert_eq!(
+        try_serve(&mut host, claim(true, freeze)),
+        (0, true),
+        "a converged claim opens the serve"
+    );
+
+    assert_eq!(
+        try_serve(
+            &mut staged(freeze),
+            claim(true, Frame::new(freeze.as_i32() + 1))
+        ),
+        (0, true),
+        "a survivor's freeze above the coordinator's opens the serve"
+    );
+    assert_eq!(
+        try_serve(&mut staged(Frame::NULL), claim(false, Frame::NULL)),
+        (0, true),
+        "a NULL local freeze skips the gate"
+    );
+}
