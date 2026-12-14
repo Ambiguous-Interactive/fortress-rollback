@@ -37564,6 +37564,87 @@ mod npeer_mesh {
         );
     }
 
+    /// #1061: a committed N-peer joiner's reserved-slot freeze convergence
+    /// fails closed only for a lowering strictly below its snapshot baseline,
+    /// matching the strict `<` in `disconnect_player_at_frames` (#1049).
+    /// Three cases:
+    /// - a call that lowers nothing on a carried-dead freeze already below the
+    ///   baseline changes nothing and arms no re-simulation (the caller never
+    ///   makes it; arming one would roll back below the only saved history);
+    /// - a lowering exactly to the baseline is accepted;
+    /// - a lowering below it fails closed at the caller's ceiling and tears
+    ///   down.
+    #[test]
+    fn npeer_joiner_freeze_convergence_fails_closed_only_below_its_baseline() {
+        let mut duo = quad_mesh_with_dead_d_and_dropped_c(600, 6);
+        let mut c2 = RealJoiner::new_quad(&duo.bus.clone(), &duo.clock.clone());
+        let _ = drive_quad_join_to_running(&mut duo, &mut c2);
+        let session = &mut c2.session;
+        let dead = PlayerHandle::new(3);
+        let baseline = session.npeer_joiner_snapshot_baseline();
+        assert!(!baseline.is_null(), "staging: a committed N-peer joiner");
+        let carried = session.local_connect_status[3];
+        assert!(
+            carried.disconnected && carried.last_frame < baseline,
+            "staging: slot 3 is carried dead below the baseline {baseline} ({carried:?})"
+        );
+        let ceiling = session.confirmed_frame_fold();
+        let disconnect_frame_before = session.disconnect_frame;
+
+        session.converge_reserved_slot_freeze(dead, carried.last_frame, ceiling);
+        assert_eq!(
+            session.current_state(),
+            SessionState::Running,
+            "a call that lowers nothing must not fail closed"
+        );
+        assert_eq!(
+            session.local_connect_status[3].last_frame,
+            carried.last_frame
+        );
+        assert_eq!(
+            session.disconnect_frame, disconnect_frame_before,
+            "nor arm a re-simulation from below the baseline"
+        );
+
+        // A freeze above the baseline, lowered exactly to it. The staging
+        // stands in for a slot that dropped after the join and is reserved
+        // (an accepted `ReactivateSlot`, or a pending reactivation not yet
+        // reopened): a carried-dead slot cannot be frozen above the
+        // snapshot frame, and the guard reads only the freeze and baseline.
+        session.local_connect_status[3].last_frame = Frame::new(baseline.as_i32() + 2);
+        session.converge_reserved_slot_freeze(dead, baseline, ceiling);
+        assert_eq!(
+            session.current_state(),
+            SessionState::Running,
+            "a lowering exactly to the baseline is accepted"
+        );
+        assert_eq!(session.local_connect_status[3].last_frame, baseline);
+
+        session.converge_reserved_slot_freeze(dead, Frame::new(baseline.as_i32() - 1), ceiling);
+        assert_eq!(
+            session.current_state(),
+            SessionState::Synchronizing,
+            "a lowering strictly below the baseline fails closed"
+        );
+        assert_eq!(
+            session.halt_confirmed_ceiling,
+            Some(ceiling),
+            "at the caller's pre-mutation ceiling"
+        );
+        assert!(
+            session
+                .hot_join
+                .joiner
+                .as_ref()
+                .is_some_and(|joiner| joiner.torn_down),
+            "and tears the joiner down"
+        );
+        assert_eq!(
+            session.local_connect_status[3].last_frame, baseline,
+            "the refused lowering changes no freeze"
+        );
+    }
+
     /// S34 residual 1 / task N5(a) — the SECOND-DEAD-SLOT rejoin over the
     /// wire: D (slot 3) died first and STAYS dead; C (slot 2) then died
     /// and hot-rejoins through the full real-joiner N-peer lifecycle
@@ -40530,4 +40611,52 @@ fn an_npeer_joiner_floors_an_endpoint_carrying_any_live_slot() {
         "a slot the snapshot does not carry"
     );
     assert!(!endpoint_carries_a_live_slot(&[], &carried), "no slots");
+}
+
+/// #1061: an N-peer activation frame must sit strictly above the confirmed
+/// fold, even where the fold runs ahead of the sync layer's last confirmed
+/// frame (here by the input delay, since the sync layer clamps its value to
+/// the current frame). The fold is the last confirmed frame, inclusive, so an
+/// activation exactly at it would replace an input this session already
+/// confirmed with the frozen value. The predicate depends only on its inputs,
+/// so the staging uses a host with a reserved slot, although only survivors
+/// call it.
+#[cfg(feature = "hot-join")]
+#[test]
+fn npeer_activation_frame_must_sit_above_the_confirmed_fold() {
+    let local = PlayerHandle::new(0);
+    let mut host: P2PSession<TestConfig> = SessionBuilder::new()
+        .with_num_players(2)
+        .expect("num_players")
+        .with_input_delay(2)
+        .expect("input delay")
+        .add_player(PlayerType::Local, local)
+        .expect("local player")
+        .add_reserved_player(test_addr(9531), PlayerHandle::new(1))
+        .expect("reserved slot")
+        .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
+        .expect("staged host");
+    host.poll_remote_clients();
+    for _ in 0..6 {
+        host.add_local_input(local, 1u8).expect("stage input");
+        for request in host.advance_frame().expect("advance") {
+            if let FortressRequest::SaveGameState { cell, frame } = request {
+                cell.save(frame, Some(0), Some(0));
+            }
+        }
+    }
+    let fold = host.confirmed_frame_fold();
+    assert!(
+        fold > host.sync_layer.last_confirmed_frame(),
+        "staging: the fold ({fold}) runs ahead of the sync layer's last confirmed frame ({})",
+        host.sync_layer.last_confirmed_frame()
+    );
+    assert!(
+        !host.npeer_activation_frame_is_sane(fold, Frame::NULL),
+        "an activation at the confirmed fold is refused"
+    );
+    assert!(
+        host.npeer_activation_frame_is_sane(Frame::new(fold.as_i32() + 1), Frame::NULL),
+        "an activation just above it is accepted"
+    );
 }
