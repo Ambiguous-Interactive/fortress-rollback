@@ -4341,7 +4341,12 @@ impl<T: Config> P2PSession<T> {
         // would strand an occupant that already bound to it, because the
         // reactivation's rearm then starts a connection era the occupant
         // filters. It gets no late backfill: the reopen backfills the occupant
-        // from its own activation frame.
+        // from its own activation frame (the joiner's own window from its F
+        // could also overflow the occupant's output limit and tear this
+        // joiner down). Being reserved, the endpoint also drops out of the
+        // relay floor-round gate and the drop-quorum membership, suppresses
+        // its `SyncTimeout`, and is re-armed if its occupant dies, matching
+        // the coordinator's and every survivor's view of the slot.
         let mut carried_dead_handles = Vec::new(); // alloc-bound: at most num_players handles across the registry.
         for (addr, endpoint) in self.player_reg.remotes.iter_mut() {
             if endpoint_carries_a_live_slot(

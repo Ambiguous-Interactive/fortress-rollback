@@ -2382,6 +2382,19 @@ impl<T: Config> P2PSession<T> {
         confirmed < receipt_fold
     }
 
+    /// The applied snapshot frame `S` of a committed N-peer joiner, or
+    /// [`Frame::NULL`] for any other session. The joiner holds no history
+    /// below `S`, so a disconnect fold may not lower a freeze under it.
+    #[cfg(feature = "hot-join")]
+    pub(super) fn npeer_joiner_snapshot_baseline(&self) -> Frame {
+        self.hot_join
+            .joiner
+            .as_ref()
+            .filter(|joiner| joiner.npeer)
+            .and_then(|joiner| joiner.applied_frame)
+            .unwrap_or(Frame::NULL)
+    }
+
     /// Applies a freeze-frame convergence re-adjust to a RESERVED (or
     /// pre-reopen-pending) hot-join slot WITHOUT the generic disconnect
     /// path's endpoint teardown (session-33 round-5 review Finding 1).
@@ -2417,24 +2430,18 @@ impl<T: Config> P2PSession<T> {
     /// (reserved and pre-reopen-pending slots are frozen + disconnected); it
     /// fails closed with no state change, and the recompute-per-call fold
     /// retries on the next advance.
-    /// The applied snapshot frame `S` of a committed N-peer joiner, or
-    /// [`Frame::NULL`] for any other session. The joiner holds no history
-    /// below `S`, so a disconnect fold may not lower a freeze under it.
-    #[cfg(feature = "hot-join")]
-    pub(super) fn npeer_joiner_snapshot_baseline(&self) -> Frame {
-        self.hot_join
-            .joiner
-            .as_ref()
-            .filter(|joiner| joiner.npeer)
-            .and_then(|joiner| joiner.applied_frame)
-            .unwrap_or(Frame::NULL)
-    }
-
+    ///
+    /// On a committed N-peer joiner, a lowering strictly below the applied
+    /// snapshot frame cannot be complied with, exactly as in
+    /// `disconnect_player_at_frames`: it fails closed at `confirmed_before`
+    /// (the caller's pre-mutation ceiling) and tears the joiner down instead
+    /// of re-rolling (#1049).
     #[cfg(feature = "hot-join")]
     pub(super) fn converge_reserved_slot_freeze(
         &mut self,
         handle: PlayerHandle,
         agreed_last_frame: Frame,
+        confirmed_before: Frame,
     ) {
         // N-peer joiner snapshot baseline (#1049): a joiner reserves the slots
         // its snapshot carried dead, so a lowering of one of their freezes
@@ -2447,11 +2454,10 @@ impl<T: Config> P2PSession<T> {
             if let Some(status) = self.local_connect_status.get(handle.as_usize()) {
                 let converged = std::cmp::min(status.last_frame, agreed_last_frame);
                 if converged < status.last_frame && converged < joiner_baseline {
-                    let confirmed_before = self.confirmed_frame();
                     report_violation!(
                         ViolationSeverity::Error,
                         ViolationKind::FrameSync,
-                        "N-peer hot-join joiner cannot comply with the mesh's freeze convergence for carried-dead slot {}: the converged freeze frame {} sits strictly below the joiner's snapshot baseline {}; failing closed and tearing down — rejoin with a fresh session",
+                        "N-peer hot-join joiner cannot comply with the mesh's freeze convergence for reserved slot {}: the converged freeze frame {} sits strictly below the joiner's snapshot baseline {}; failing closed and tearing down — rejoin with a fresh session",
                         handle,
                         converged,
                         joiner_baseline
@@ -2870,10 +2876,13 @@ impl<T: Config> P2PSession<T> {
                             .as_ref()
                             .is_some_and(|pending| !pending.reopened && pending.handle == handle)
                     {
-                        if confirmed_before_disconnects.is_none() {
-                            confirmed_before_disconnects = Some(self.confirmed_frame());
-                        }
-                        self.converge_reserved_slot_freeze(handle, queue_min_confirmed);
+                        let confirmed_before = *confirmed_before_disconnects
+                            .get_or_insert_with(|| self.confirmed_frame());
+                        self.converge_reserved_slot_freeze(
+                            handle,
+                            queue_min_confirmed,
+                            confirmed_before,
+                        );
                         changed = true;
                         continue;
                     }

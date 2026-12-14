@@ -8623,13 +8623,29 @@ mod npeer_hot_join_joiner_integration {
         Ok(())
     }
 
+    /// The order in which the second joiner arrives in
+    /// `npeer_second_join_refills_a_carried_dead_slot_while_the_first_joiner_runs`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum SecondJoin {
+        /// The first join completes and runs before the second joiner exists.
+        AfterFirst,
+        /// Both joiners start together. The coordinator serves C first, and
+        /// D's reactivation reaches C as it commits, so C accepts it at once.
+        /// This order passed before the fix too; it guards the regression.
+        Concurrent,
+        /// D's occupant connects to C, but cannot reach the coordinator while
+        /// C commits and keeps advancing, so the reactivation arrives late.
+        OccupantBoundBeforeDirective,
+    }
+
     /// Two slots dropped in turn can both be refilled while the first refill
     /// stays up (#1049). D drops symmetrically and C drops cleanly; a joiner
     /// refills C with D carried dead in its snapshot, and a second joiner
-    /// refills D, either after the first join finished or while it is still
-    /// in progress. The first joiner used to fail closed on slot D's fold
-    /// ("converged freeze frame NULL_FRAME ... below the joiner's snapshot
-    /// baseline") and tear down.
+    /// refills D in each [`SecondJoin`] order. The first joiner used to fail
+    /// closed on slot D's fold ("converged freeze frame NULL_FRAME ... below
+    /// the joiner's snapshot baseline") and tear down whenever D's occupant
+    /// connected to it before it accepted D's reactivation: the `AfterFirst`
+    /// and `OccupantBoundBeforeDirective` orders.
     #[test]
     fn npeer_second_join_refills_a_carried_dead_slot_while_the_first_joiner_runs(
     ) -> Result<(), FortressError> {
@@ -8644,7 +8660,11 @@ mod npeer_hot_join_joiner_integration {
                 .map(|violation| violation.message.clone())
                 .collect()
         };
-        for concurrent in [false, true] {
+        for order in [
+            SecondJoin::AfterFirst,
+            SecondJoin::Concurrent,
+            SecondJoin::OccupantBoundBeforeDirective,
+        ] {
             let mut mesh = build_mesh5()?;
             for i in 0..8_u32 {
                 mesh.poll_all(3);
@@ -8652,17 +8672,45 @@ mod npeer_hot_join_joiner_integration {
             }
             drop_d_symmetric(&mut mesh);
             drop_c_cleanly(&mut mesh);
+            let (addr_a, addr_d) = (mesh.addrs[0], mesh.addrs[3]);
+            if order == SecondJoin::OccupantBoundBeforeDirective {
+                mesh.blocked.block(addr_a, addr_d);
+                mesh.blocked.block(addr_d, addr_a);
+            }
 
             let mut joiner_c = Joiner::build_at(&mesh, H_C)?;
-            // Sequentially, the first join completes before the second joiner
-            // exists; concurrently, both start together.
-            let mut c_started = !concurrent;
+            let mut c_started = order == SecondJoin::AfterFirst;
             if c_started {
                 drive_joiner_to_running(&mut mesh, &mut joiner_c);
                 run_mesh_and_joiner(&mut mesh, &mut joiner_c, 30);
                 assert_eq!(joiner_c.session.current_state(), SessionState::Running);
             }
             let mut joiner_d = Joiner::build_at(&mesh, H_D)?;
+            if order == SecondJoin::OccupantBoundBeforeDirective {
+                for i in 0..1200_u32 {
+                    mesh.poll_all(1);
+                    joiner_c.poll();
+                    joiner_d.poll();
+                    if i % 3 == 2 {
+                        mesh.advance_all(80 + (i % 8));
+                    }
+                    if joiner_c.session.current_state() == SessionState::Running {
+                        drive_first_advance(&mut joiner_c);
+                        c_started = true;
+                        break;
+                    }
+                }
+                assert!(c_started, "{order:?}: the first joiner reaches Running");
+                for k in 0..40_u32 {
+                    mesh.poll_all(2);
+                    joiner_c.poll();
+                    joiner_d.poll();
+                    mesh.advance_all(90 + (k % 8));
+                    joiner_c.advance_recording(95 + (k % 8));
+                }
+                mesh.blocked.unblock(addr_a, addr_d);
+                mesh.blocked.unblock(addr_d, addr_a);
+            }
             let mut d_started = false;
             for i in 0..1500_u32 {
                 mesh.poll_all(1);
@@ -8692,7 +8740,7 @@ mod npeer_hot_join_joiner_integration {
             }
             assert!(
                 c_started && d_started,
-                "concurrent={concurrent}: both joiners reach Running (first {:?}, errors {:?}; second {:?}, errors {:?})",
+                "{order:?}: both joiners reach Running (first {:?}, errors {:?}; second {:?}, errors {:?})",
                 joiner_c.session.current_state(),
                 errors(&joiner_c),
                 joiner_d.session.current_state(),
@@ -8717,23 +8765,23 @@ mod npeer_hot_join_joiner_integration {
                 assert_eq!(
                     joiner.session.current_state(),
                     SessionState::Running,
-                    "concurrent={concurrent}: the {name} joiner stays Running (errors {:?})",
+                    "{order:?}: the {name} joiner stays Running (errors {:?})",
                     errors(joiner)
                 );
                 assert!(
                     joiner.session.confirmed_frame() > before + 20,
-                    "concurrent={concurrent}: the {name} joiner keeps confirming ({before:?} -> {:?})",
+                    "{order:?}: the {name} joiner keeps confirming ({before:?} -> {:?})",
                     joiner.session.confirmed_frame()
                 );
                 assert!(
                     errors(joiner).is_empty(),
-                    "concurrent={concurrent}: the {name} joiner reports no errors: {:?}",
+                    "{order:?}: the {name} joiner reports no errors: {:?}",
                     errors(joiner)
                 );
             }
             assert!(
                 mesh.a.confirmed_frame() > a_before + 20,
-                "concurrent={concurrent}: the mesh keeps confirming with both refills (A {a_before:?} -> {:?})",
+                "{order:?}: the mesh keeps confirming with both refills (A {a_before:?} -> {:?})",
                 mesh.a.confirmed_frame()
             );
             assert!(
@@ -8742,7 +8790,7 @@ mod npeer_hot_join_joiner_integration {
                     .iter()
                     .chain(joiner_d.events.iter())
                     .any(|event| matches!(event, FortressEvent::DesyncDetected { .. })),
-                "concurrent={concurrent}: neither refill desyncs"
+                "{order:?}: neither refill desyncs"
             );
         }
         Ok(())
