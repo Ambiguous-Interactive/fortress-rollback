@@ -1,9 +1,11 @@
 //! P1 pacing/liveness-cliff qualification: measured ablations over the
 //! prediction window, input delay, and application wait compliance.
 //!
-//! `docs/tuning.md` places the mobile 2-player and severe 4-player rows at the
-//! prediction-window boundary. This module turns that observation into a
-//! durable, deterministic experiment rather than an operator anecdote:
+//! `docs/tuning.md` places the severe 4-player row at the prediction-window
+//! boundary and the mobile 2-player row inside it (its former residual stalls
+//! were the session-start decode gap, #1040). This module turns that
+//! observation into a durable, deterministic experiment rather than an
+//! operator anecdote:
 //!
 //! - the dominant stall mechanism is confirmation headroom, not a controller
 //!   oscillation: raising `max_prediction` collapses advance stalls but
@@ -194,12 +196,26 @@ fn pacing_cliff_tracks_prediction_headroom() {
         .find(|(label, row)| *label == "2p-mobile" && row.max_prediction == 16)
         .map(|(_, row)| *row)
         .expect("2p-mobile mp=16 row");
-    // The mobile path's confirmation tail fits the default window. Its
-    // former residual stalls were the session-start decode gap (#1040).
+    // Negative control: the mobile path's confirmation tail fits the default
+    // window, so extra headroom changes nothing. Its former residual stalls
+    // were the session-start decode gap (#1040).
     assert_eq!(
         mobile_8.advance_stalls, 0,
         "the mobile row must not stall at the default window: {mobile_8:?}"
     );
+    for (label, row) in &rows {
+        if *label == "2p-mobile" {
+            assert_eq!(
+                (row.advance_stalls, row.resimulated_frames, row.rollbacks),
+                (
+                    mobile_8.advance_stalls,
+                    mobile_8.resimulated_frames,
+                    mobile_8.rollbacks
+                ),
+                "headroom the mobile path never fills must not change its run: {mobile_8:?} -> {row:?}"
+            );
+        }
+    }
     assert!(
         mobile_16.resimulated_frames <= mobile_8.resimulated_frames.saturating_mul(105) / 100,
         "the mobile row is already at its resimulation plateau; extra headroom must be \

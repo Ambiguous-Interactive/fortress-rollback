@@ -3256,11 +3256,12 @@ fn run_rejects_invalid_materialized_schedule_invariants() {
 
 /// Builds a schedule that reliably drives `WaitRecommendation`s: an `n`-mesh
 /// over clean links with **asymmetric one-way delay** (lower→higher index 20ms,
-/// the reverse 200ms; at 120ms the four-peer mesh recommended waits only while
-/// the session-start decode gap, #1040, skewed the peers). The asymmetry biases the RTT/2 frame-advantage estimate
-/// (defect D11), so a persistent advantage builds and the time-sync loop emits
-/// skip recommendations — a symmetric delay produces none (both peers lockstep).
-/// `app_model` selects whether the harness obeys them.
+/// the reverse 200ms) that heals to clean links at step 650. The heal is the
+/// stimulus: arrival times jump while the `RTT/2` frame-age estimate is still
+/// stale. Without it neither `n` recommends a wait (compare H-ASYM), and at
+/// 120ms the four-peer mesh recommended waits only while the session-start
+/// decode gap (#1040) skewed the peers. `app_model` selects whether the
+/// harness obeys them.
 fn wait_rec_schedule(n: usize, app_model: AppModel) -> Schedule {
     let config = SimConfig {
         n_players: n,
@@ -3930,13 +3931,11 @@ fn h_asym_biases_throughput_without_wait_recommendations() {
             .all(|endpoint| (210..=240).contains(&endpoint.ping_ms)),
         "both treatment endpoints must observe the matched ≈210 ms RTT"
     );
-    assert_eq!(
+    assert!(
         final_sample
             .endpoints
             .iter()
-            .map(|endpoint| endpoint.remote_frame_advantage)
-            .collect::<Vec<_>>(),
-        vec![1, -1],
+            .all(|endpoint| endpoint.remote_frame_advantage.abs() < 3),
         "the latest wire gauges stay below the three-frame recommendation dead band"
     );
 }

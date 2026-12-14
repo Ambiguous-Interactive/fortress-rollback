@@ -50,8 +50,11 @@ repeated-flap, and poll-stall evidence below is separate.
 | 4 / severe | 15% / 200 ms / 20 ms | 4 B | 119.51 | 6 | 6.95 | 6.69 / 8 | 2,064.38 |
 | 16 / regional | 1% / 100 ms / 20 ms | 4 B | 144.91 | 4 | 117.09 | 7.39 / 8 | 1,218.42 |
 
-The session-start decode fix (#1040) later removed the mobile row's stalls and lowered the four-player
-Wi-Fi row's; `tests/simulation/baselines/sweep-v3.json` holds the current gate values.
+This table predates the session-start decode fix (#1040). In the 1,000-step gate
+(`tests/simulation/baselines/sweep-v3.json`, which holds the current values) the fix cut stalls per
+minute on the mobile row from 15 to 0, on four-player Wi-Fi from 66.6 to 47.8, and on the severe row
+from 2,053 to 2,023. It also removed the LAN row's one rollback and cut the two-player Wi-Fi row's
+rollback p99 and max depth and max confirmation lag from 4 / 7 / 8 to 3 / 4 / 5.
 
 The 32-byte input rows preserve the same rollback and lag results but cost 8.05, 13.45, 19.73,
 41.90, 17.79, and 220.10 KiB/s/player respectively. The N=16 row remained at zero desyncs and

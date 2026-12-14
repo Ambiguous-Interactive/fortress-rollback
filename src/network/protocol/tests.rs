@@ -8113,7 +8113,7 @@ fn peer_disconnected_count_tracks_every_write() {
 /// frame against the blank reference. With an input delay that frame is past
 /// zero, so the frame before it was never received: the receiver must still
 /// decode each such batch rather than drop it as a pruned retransmission, or
-/// every peer's inputs stall for a round trip at session start.
+/// every peer's inputs stall for a round trip at session start (#1040).
 #[test]
 fn pre_ack_batches_from_a_nonzero_first_frame_decode() {
     let running = || {
@@ -8125,50 +8125,63 @@ fn pre_ack_batches_from_a_nonzero_first_frame_decode() {
         protocol.event_queue.clear();
         protocol
     };
-    let mut sender = running();
-    let mut receiver = running();
     let connect_status = vec![ConnectionStatus::default(); 2];
     let value = |frame: i32| u32::try_from(frame).unwrap() * 3 + 1;
-    for frame in 1..=3_i32 {
-        let mut inputs: BTreeMap<PlayerHandle, PlayerInput<TestInput>> = BTreeMap::new();
-        inputs.insert(
-            PlayerHandle::new(0),
-            PlayerInput::new(Frame::new(frame), TestInput { inp: value(frame) }),
-        );
-        sender.send_input(&inputs, &connect_status);
-        let input = sender
-            .send_queue
-            .drain(..)
-            .find_map(|message| match message.body {
-                MessageBody::Input(input) => Some(input),
+    let decoded = |receiver: &UdpProtocol<TestConfig>| -> Vec<(Frame, u32)> {
+        receiver
+            .event_queue
+            .iter()
+            .filter_map(|event| match event {
+                Event::Input { input, .. } => Some((input.frame, input.input.inp)),
                 _ => None,
             })
-            .expect("the sender queues an Input");
-        assert_eq!(
-            input.start_frame,
-            Frame::new(1),
-            "no ack has landed, so the batch restarts at the first frame"
-        );
-        receiver.on_input(&input);
-        assert_eq!(
-            receiver.last_recv_frame(),
-            Frame::new(frame),
-            "frame {frame} must decode from a batch that starts at the first frame"
-        );
-    }
-    let decoded: Vec<(Frame, u32)> = receiver
-        .event_queue
-        .iter()
-        .filter_map(|event| match event {
-            Event::Input { input, .. } => Some((input.frame, input.input.inp)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        decoded,
-        (1..=3)
+            .collect()
+    };
+    // Start 0 keeps the blank under `Frame::NULL`; 1 is an input delay of
+    // one; 5 is a stream that opens later, such as a hot-join activation.
+    for first in [0_i32, 1, 5] {
+        let mut sender = running();
+        let mut receiver = running();
+        let mut batches = Vec::new();
+        for frame in first..first + 3 {
+            let mut inputs: BTreeMap<PlayerHandle, PlayerInput<TestInput>> = BTreeMap::new();
+            inputs.insert(
+                PlayerHandle::new(0),
+                PlayerInput::new(Frame::new(frame), TestInput { inp: value(frame) }),
+            );
+            sender.send_input(&inputs, &connect_status);
+            let input = sender
+                .send_queue
+                .drain(..)
+                .find_map(|message| match message.body {
+                    MessageBody::Input(input) => Some(input),
+                    _ => None,
+                })
+                .expect("the sender queues an Input");
+            assert_eq!(
+                input.start_frame,
+                Frame::new(first),
+                "no ack has landed, so the batch restarts at the first frame"
+            );
+            receiver.on_input(&input);
+            assert_eq!(
+                receiver.last_recv_frame(),
+                Frame::new(frame),
+                "frame {frame} must decode from a batch that starts at {first}"
+            );
+            batches.push(input);
+        }
+        let expected: Vec<(Frame, u32)> = (first..first + 3)
             .map(|frame| (Frame::new(frame), value(frame)))
-            .collect::<Vec<_>>(),
-        "each frame is staged once, with the value the sender encoded"
-    );
+            .collect();
+        assert_eq!(
+            decoded(&receiver),
+            expected,
+            "each frame is staged once, with the value the sender encoded"
+        );
+        // A reordered older, shorter batch arriving last stages nothing.
+        receiver.on_input(&batches[0]);
+        assert_eq!(receiver.last_recv_frame(), Frame::new(first + 2));
+        assert_eq!(decoded(&receiver), expected, "first frame {first}");
+    }
 }
