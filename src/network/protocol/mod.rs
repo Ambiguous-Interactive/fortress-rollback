@@ -740,12 +740,13 @@ where
     deferred_input_start: Option<Frame>,
     /// The activation frame of a hot-joiner that resumed `Input` processing
     /// after applying its snapshot. Until this endpoint has received an input,
-    /// one that starts past this frame is held back and counted in
+    /// one that does not cover this frame (it starts past it, or ends before
+    /// it) is held back and counted in
     /// [`PeerMetrics::inputs_held_past_activation`] (#1045). The sender queued
     /// its inputs from this frame at the commit, but an Input sent before that
-    /// can start later and still arrive first. Accepting it would make the
-    /// stream from this frame look stale, and the joiner could never confirm
-    /// the frame.
+    /// can still arrive first. Accepting one that starts later would make the
+    /// stream from this frame look stale, and one that ends earlier would make
+    /// it look like a gap, so the joiner could never confirm the frame.
     #[cfg(feature = "hot-join")]
     first_input_frame: Option<Frame>,
 }
@@ -2533,6 +2534,22 @@ impl<T: Config> UdpProtocol<T> {
                     input_data,
                     player_inputs,
                 });
+            }
+
+            // A first batch that ends before the activation frame is useless
+            // to a hot-joiner, and accepting it would move the receive cursor
+            // below that frame, so the stream from it would look like a gap
+            // (#1045). Hold it back too, before it is acked or staged.
+            #[cfg(feature = "hot-join")]
+            if last_recv_frame == Frame::NULL {
+                if let (Some(first), Some(newest)) = (self.first_input_frame, staged_frames.last())
+                {
+                    if newest.input_data.frame < first {
+                        self.inputs_held_past_activation =
+                            self.inputs_held_past_activation.saturating_add(1);
+                        return;
+                    }
+                }
             }
 
             if ack_disposition == AckDisposition::Apply {

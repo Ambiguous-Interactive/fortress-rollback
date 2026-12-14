@@ -2240,6 +2240,25 @@ fn a_resumed_joiner_holds_back_a_first_input_past_its_activation_frame() {
         "a first input starting before the activation frame is accepted"
     );
 
+    // A first input that ends before the activation frame is held back too:
+    // accepting it would make the stream from the activation frame a gap.
+    let mut protocol = fresh(7);
+    let ends_early = input_from(&protocol, 5, &[5]);
+    protocol.on_input(&ends_early);
+    assert_eq!(
+        protocol.last_recv_frame(),
+        Frame::NULL,
+        "a first input ending before the activation frame is held back"
+    );
+    assert_eq!(protocol.peer_metrics().inputs_held_past_activation, 1);
+    let from_activation = input_from(&protocol, 7, &[7, 8]);
+    protocol.on_input(&from_activation);
+    assert_eq!(
+        protocol.last_recv_frame(),
+        Frame::new(8),
+        "the stream from the activation frame is still accepted"
+    );
+
     let mut protocol = fresh(7);
     let exact = input_from(&protocol, 7, &[7]);
     protocol.on_input(&exact);

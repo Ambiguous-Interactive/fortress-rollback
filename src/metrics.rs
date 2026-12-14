@@ -1165,8 +1165,8 @@ pub struct PeerMetrics {
     pub average_frame_advantage: i32,
 
     /// `Input` packets a hot-joiner held back from this endpoint because they
-    /// started past its activation frame and arrived before the endpoint's
-    /// stream from that frame.
+    /// arrived before the endpoint's stream from its activation frame and did
+    /// not cover that frame: they started past it, or ended before it.
     ///
     /// The peer queues its inputs from the activation frame when the join
     /// commits, but an `Input` it sent before then can arrive later. The joiner
