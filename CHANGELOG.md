@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `SessionMetrics::hot_join_serves_deferred` counts hot-join requests a host held back for a poll instead of serving, replacing log lines that applications could not read (#1037).
+
 ### Changed
 
 - A peer no longer sends a separate `InputAck` for every input packet it receives, since the `Input` it sends each frame carries the acknowledgement; a full frame over loopback UDP takes about a third less time at 8 and 16 players (#1035).

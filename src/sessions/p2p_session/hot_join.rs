@@ -263,10 +263,7 @@ impl<T: Config> P2PSession<T> {
             // the mixed case where every survivor died mid-serve and another
             // reserved handle's request races the open N-peer serve.
             if self.hot_join.npeer.is_some() {
-                trace!(
-                    "Ignoring 2-peer hot-join request for slot {} while an N-peer serve is open",
-                    handle
-                );
+                self.metrics.record_hot_join_serve_deferral();
                 continue;
             }
 
@@ -288,11 +285,7 @@ impl<T: Config> P2PSession<T> {
                 .get(handle.as_usize())
                 .is_some_and(|status| activation_frame <= status.last_frame)
             {
-                trace!(
-                    "Deferring hot-join serve for slot {}: saved frame {} is not past its departed player's last frame",
-                    handle,
-                    activation_frame
-                );
+                self.metrics.record_hot_join_serve_deferral();
                 continue;
             }
             // Defensive clamp: never serve a frame more than max_prediction
@@ -316,11 +309,7 @@ impl<T: Config> P2PSession<T> {
             // pause it again. Checked after the activation frame exists but before
             // capturing the (potentially large) snapshot.
             if !self.hot_join.serve_retry_allows(handle, activation_frame) {
-                trace!(
-                    "Deferring hot-join serve for slot {}: retry backoff has not elapsed at saved frame {}",
-                    handle,
-                    activation_frame
-                );
+                self.metrics.record_hot_join_serve_deferral();
                 continue;
             }
 
@@ -661,10 +650,7 @@ impl<T: Config> P2PSession<T> {
         // One join at a time, mesh-wide (R6): a single coordinator-side N-peer
         // serve, and never concurrently with a 2-peer serve.
         if self.hot_join.npeer.is_some() || !self.hot_join.joining.is_empty() {
-            trace!(
-                "Ignoring N-peer hot-join request for slot {} while another serve is open",
-                handle
-            );
+            self.metrics.record_hot_join_serve_deferral();
             return;
         }
 
@@ -704,11 +690,7 @@ impl<T: Config> P2PSession<T> {
         // Retry backoff (shared with the 2-peer serve): an N-peer attempt that
         // timed out also demands growing host progress before the next pause.
         if !self.hot_join.serve_retry_allows(handle, snapshot_frame) {
-            trace!(
-                "Deferring N-peer hot-join serve for slot {}: retry backoff has not elapsed at saved frame {}",
-                handle,
-                snapshot_frame
-            );
+            self.metrics.record_hot_join_serve_deferral();
             return;
         }
         let mut local_handles = self.player_reg.local_player_handles_iter().peekable();
@@ -748,12 +730,7 @@ impl<T: Config> P2PSession<T> {
         if !self.hot_join.npeer_next_serve_min_frame.is_null()
             && snapshot_frame <= self.hot_join.npeer_next_serve_min_frame
         {
-            trace!(
-                "Deferring N-peer hot-join serve for slot {}: last_saved {} has not advanced past the previous attempt's frame {}",
-                handle,
-                snapshot_frame,
-                self.hot_join.npeer_next_serve_min_frame
-            );
+            self.metrics.record_hot_join_serve_deferral();
             return;
         }
 
@@ -798,10 +775,7 @@ impl<T: Config> P2PSession<T> {
                 .filter(|status| status.disconnected)
                 .map(|status| status.last_frame)
             else {
-                trace!(
-                    "Deferring N-peer hot-join serve for slot {}: the slot is not locally frozen/disconnected",
-                    handle
-                );
+                self.metrics.record_hot_join_serve_deferral();
                 return;
             };
             if !local_freeze.is_null() {
@@ -811,13 +785,7 @@ impl<T: Config> P2PSession<T> {
                     };
                     let claim = endpoint.peer_connect_status(handle);
                     if !claim.disconnected || claim.last_frame < local_freeze {
-                        trace!(
-                            "Deferring N-peer hot-join serve for slot {}: survivor {:?}'s freeze claim {:?} has not converged with the local freeze {} (re-requested next poll)",
-                            handle,
-                            survivor,
-                            claim,
-                            local_freeze
-                        );
+                        self.metrics.record_hot_join_serve_deferral();
                         return;
                     }
                 }

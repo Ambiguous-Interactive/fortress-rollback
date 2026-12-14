@@ -5581,6 +5581,15 @@ fn a_rejoin_after_a_graceful_drop_keeps_the_departed_players_frames() -> Result<
             }
         }
         assert_eq!(phase, 3, "{case}: the second joiner takes the slot");
+        // Sparse saving leaves the last saved frame at or below the departed
+        // player's last frame for a while, and the host reports each serve it
+        // holds back; saving every frame never has to.
+        let deferred = host.metrics().hot_join_serves_deferred;
+        if save_mode == SaveMode::Sparse {
+            assert!(deferred > 0, "{case}: the held-back serve is reported");
+        } else {
+            assert_eq!(deferred, 0, "{case}: nothing to hold back");
+        }
         let confirmed = host.confirmed_frame().as_i32();
         let spectator_mismatches: Vec<_> = spectator_slot
             .keys()

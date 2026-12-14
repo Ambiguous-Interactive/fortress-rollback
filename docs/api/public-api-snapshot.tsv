@@ -2,8 +2,8 @@
 # rustdoc-toolchain=nightly-2026-08-26
 # all-features-excludes=z3-verification,z3-verification-bundled (test/build-only)
 # generated-by=scripts/api/public_api_census.py
-# symbols=2953
-# textual-paths=2947
+# symbols=2955
+# textual-paths=2949
 path	kind	availability	documented	owner	usage-evidence	risk	disposition	alias-of	source
 fortress_rollback	module	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/lib.rs
 fortress_rollback::BlankPrediction	struct	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/input_queue/prediction.rs
@@ -795,6 +795,7 @@ fortress_rollback::SessionMetrics::event_queue_high_water	struct_field	no-defaul
 fortress_rollback::SessionMetrics::events_discarded_by_kind	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::SessionMetrics::events_discarded_total	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::SessionMetrics::frames_advanced	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
+fortress_rollback::SessionMetrics::hot_join_serves_deferred	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::SessionMetrics::max_rollback_depth	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::SessionMetrics::new	function	no-default+all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/metrics.rs
 fortress_rollback::SessionMetrics::prediction_miss_count	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
@@ -1570,6 +1571,7 @@ fortress_rollback::metrics::SessionMetrics::event_queue_high_water	struct_field	
 fortress_rollback::metrics::SessionMetrics::events_discarded_by_kind	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::SessionMetrics::events_discarded_by_kind	src/metrics.rs
 fortress_rollback::metrics::SessionMetrics::events_discarded_total	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::SessionMetrics::events_discarded_total	src/metrics.rs
 fortress_rollback::metrics::SessionMetrics::frames_advanced	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::SessionMetrics::frames_advanced	src/metrics.rs
+fortress_rollback::metrics::SessionMetrics::hot_join_serves_deferred	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::SessionMetrics::hot_join_serves_deferred	src/metrics.rs
 fortress_rollback::metrics::SessionMetrics::max_rollback_depth	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::SessionMetrics::max_rollback_depth	src/metrics.rs
 fortress_rollback::metrics::SessionMetrics::new	function	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::SessionMetrics::new	src/metrics.rs
 fortress_rollback::metrics::SessionMetrics::prediction_miss_count	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::SessionMetrics::prediction_miss_count	src/metrics.rs

@@ -570,6 +570,18 @@ pub struct SessionMetrics {
     /// them.
     pub unknown_source_packets: u64,
 
+    /// Hot-join requests this host received but did not serve on that poll.
+    ///
+    /// The joiner re-sends, so each deferral delays the join by at least a
+    /// poll. A host defers while another serve is open, while a timed-out
+    /// slot's retry backoff runs, until its saved frame passes the frame a
+    /// rejoined slot's departed player last confirmed, and, on an N-peer mesh,
+    /// until the slot is frozen locally and every survivor's freeze claim
+    /// agrees. A count that keeps rising while a joiner waits means joins are
+    /// being held back rather than failing. Zero without the `hot-join`
+    /// feature, and on a session that never hosts a join.
+    pub hot_join_serves_deferred: u64,
+
     /// Cumulative adapter-level transport counters from the socket supplied to
     /// this session.
     ///
@@ -591,6 +603,12 @@ impl SessionMetrics {
     pub(crate) fn record_event_discard(&mut self, kind: EventKind) {
         self.events_discarded_total = self.events_discarded_total.saturating_add(1);
         self.events_discarded_by_kind.record(kind);
+    }
+
+    /// Records one hot-join request the host deferred instead of serving.
+    #[cfg(feature = "hot-join")]
+    pub(crate) fn record_hot_join_serve_deferral(&mut self) {
+        self.hot_join_serves_deferred = self.hot_join_serves_deferred.saturating_add(1);
     }
 
     /// Records one decoded packet whose source address is not registered with

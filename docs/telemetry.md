@@ -182,6 +182,7 @@ with the `json` feature.
 | `checksums_mismatched` | Confirmed desync incidents |
 | `event_queue_high_water` / `events_discarded_total` | Whether the application drains events fast enough |
 | `unknown_source_packets` | Decoded traffic ignored because its source is not a configured endpoint |
+| `hot_join_serves_deferred` | Hot-join requests a host held back for a poll instead of serving (another serve open, retry backoff, or a rejoined slot's departed frames) |
 | `pending_output_len` | Unacknowledged per-peer input backlog |
 | `ping_ms` | Latest quality-report round-trip measurement |
 | `average_frame_advantage` | Exact per-endpoint rolling average used by the session's max-aggregated wait controller |
