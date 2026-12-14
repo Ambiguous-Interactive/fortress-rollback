@@ -207,6 +207,120 @@ fn mismatched_queue_lengths_fail_the_handshake_before_running() -> Result<(), Fo
     Ok(())
 }
 
+/// #1044: player peers on different `pending_output_limit`s fail the
+/// handshake. A receiver acks at once only when a batch shows half of its own
+/// limit unacknowledged, so a sender whose limit is under half its peer's
+/// could lose up to about a frame and three quarters of its round-trip budget
+/// to a deferred ack and disconnect sooner. The handshake must reject the pair
+/// before either session runs, naming the mismatch on both sides.
+#[test]
+fn mismatched_pending_output_limits_fail_the_handshake_before_running() -> Result<(), FortressError>
+{
+    let clock = TestClock::new();
+    let (socket_a, socket_b, addr_a, addr_b) = create_channel_pair();
+    let mut session_a = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(ProtocolConfig {
+            pending_output_limit: 16,
+            ..protocol_config(&clock, 9)
+        })
+        .add_player(PlayerType::Local, PlayerHandle::new(0))?
+        .add_player(PlayerType::Remote(addr_b), PlayerHandle::new(1))?
+        .start_p2p_session(socket_a)?;
+    let mut session_b = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock, 10))
+        .add_player(PlayerType::Remote(addr_a), PlayerHandle::new(0))?
+        .add_player(PlayerType::Local, PlayerHandle::new(1))?
+        .start_p2p_session(socket_b)?;
+
+    for _ in 0..6 {
+        session_a.poll_remote_clients();
+        session_b.poll_remote_clients();
+        clock.advance(POLL_INTERVAL_DETERMINISTIC);
+    }
+
+    let events_a: Vec<_> = session_a.events().collect();
+    let events_b: Vec<_> = session_b.events().collect();
+    for (events, addr, ours, theirs) in [(&events_a, addr_b, 16, 128), (&events_b, addr_a, 128, 16)]
+    {
+        let incompatible: Vec<_> = events
+            .iter()
+            .filter(|event| matches!(event, FortressEvent::IncompatibleSession { .. }))
+            .collect();
+        assert_eq!(
+            incompatible.len(),
+            1,
+            "exactly one incompatibility: {events:?}"
+        );
+        assert!(
+            matches!(
+                incompatible[0],
+                FortressEvent::IncompatibleSession {
+                    addr: from,
+                    reason: IncompatibleSessionReason::PendingOutputLimit { ours: o, theirs: t },
+                } if *from == addr && *o == ours && *t == theirs
+            ),
+            "pending output limit {ours} against {theirs}: {incompatible:?}"
+        );
+        assert!(events
+            .iter()
+            .all(|event| !matches!(event, FortressEvent::Synchronized { .. })));
+    }
+    assert_eq!(session_a.current_state(), SessionState::Synchronizing);
+    assert_eq!(session_b.current_state(), SessionState::Synchronizing);
+    Ok(())
+}
+
+/// #1044: only player links compare `pending_output_limit`, as with the
+/// input-queue length (#912). Both ends of a spectator link send `0`, so a
+/// host and spectator on different limits still synchronize.
+#[test]
+fn spectator_link_ignores_the_pending_output_limit() -> Result<(), FortressError> {
+    let clock = TestClock::new();
+    let (host_socket, spectator_socket, host_addr, spectator_addr) = create_channel_pair();
+    let mut host = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(ProtocolConfig {
+            pending_output_limit: 16,
+            ..protocol_config(&clock, 11)
+        })
+        .add_player(PlayerType::Local, PlayerHandle::new(0))?
+        .add_player(PlayerType::Local, PlayerHandle::new(1))?
+        .add_player(PlayerType::Spectator(spectator_addr), PlayerHandle::new(2))?
+        .start_p2p_session(host_socket)?;
+    let mut spectator = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock, 12))
+        .start_spectator_session(host_addr, spectator_socket)
+        .expect("valid spectator configuration should start");
+
+    let mut host_events = Vec::new();
+    let mut spectator_events = Vec::new();
+    for _ in 0..12 {
+        spectator.poll_remote_clients();
+        host.poll_remote_clients();
+        clock.advance(POLL_INTERVAL_DETERMINISTIC);
+        host_events.extend(host.events());
+        spectator_events.extend(spectator.events());
+    }
+
+    for events in [&host_events, &spectator_events] {
+        assert!(
+            events
+                .iter()
+                .all(|event| !matches!(event, FortressEvent::IncompatibleSession { .. })),
+            "{events:?}"
+        );
+    }
+    assert!(spectator_events.iter().any(|event| matches!(
+        event,
+        FortressEvent::Synchronized { addr } if *addr == host_addr
+    )));
+    assert!(host_events.iter().any(|event| matches!(
+        event,
+        FortressEvent::Synchronized { addr } if *addr == spectator_addr
+    )));
+    assert_eq!(spectator.current_state(), SessionState::Running);
+    Ok(())
+}
+
 /// #912: only player links compare the input-queue length. A spectator's
 /// buffering does not depend on the players' rings, so both ends of a
 /// spectator link send `0` and a host and spectator on different queue

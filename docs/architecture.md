@@ -470,7 +470,7 @@ At this point:
 During synchronization, peers exchange packets to establish:
 
 - Round-trip time measurements
-- Protocol-v4 connection ID for packet filtering
+- Protocol-v5 connection ID for packet filtering
 - An exact deterministic-session configuration match
 - Confirmation both peers are ready
 
@@ -507,12 +507,14 @@ loop {
 - `Synchronized { addr }` — Peer fully synchronized
 - `IncompatibleSession { addr, reason }` — Terminal configuration mismatch
 
-Each protocol-v4 sync request and reply carries the peer's compatibility floor,
+Each protocol-v5 sync request and reply carries the peer's compatibility floor,
 player count, fixed serialized input width, frame rate, maximum prediction
-window, checksum interval, input-queue length, protocol feature bits, and a
-canonical FNV-1a digest. Fields are compared in that order. A player link sends
-its `InputQueueConfig::queue_length`, which sizes its input rings; a spectator
-link sends `0` on both ends, so only player peers must agree on it. The compatibility floor advertised by
+window, checksum interval, input-queue length, pending-output limit, protocol
+feature bits, and a canonical FNV-1a digest. Fields are compared in that order.
+A player link sends its `InputQueueConfig::queue_length`, which sizes its input
+rings, and its `ProtocolConfig::pending_output_limit`, which bounds how long a
+receiver may defer an input acknowledgement; a spectator link sends `0` for
+both on both ends, so only player peers must agree on them. The compatibility floor advertised by
 this endpoint is always the active protocol version: exact match is the only
 policy, range negotiation is not implemented, and the field is a reserve for a
 future protocol revision. A received floor other than the active version is a
@@ -760,7 +762,7 @@ graph TD
     MSG["Message"]
     HEADER["MessageHeader"]
     SENTINEL["sentinel: [F5 52]"]
-    VERSION["version: u8<br/>(exactly 4)"]
+    VERSION["version: u8<br/>(exactly 5)"]
     FLAGS["flags: u8<br/>(reserved, zero)"]
     CONN["conn_id: u32<br/>(Filters stale sessions)"]
     BODY["MessageBody"]
@@ -946,7 +948,7 @@ the immutable golden vectors and public codec APIs.
 - **Dependency Guardrail**: `cargo-deny` bans the original unmaintained `bincode` package from re-entering the graph
 - **Zero-Allocation Options**: `encode_into` writes to existing buffers for hot paths
 - **Clear Error Handling**: `CodecResult<T>` with descriptive error variants
-- **Bounded Peer Decode**: `decode_message` validates the protocol-v4 prelude and network `Message` lengths before allocation
+- **Bounded Peer Decode**: `decode_message` validates the protocol-v5 prelude and network `Message` lengths before allocation
 - **Bounded Stream Framing**: `encode_framed` and `FrameDecoder` add a u32-LE envelope for byte streams without changing datagram wire bytes
 - **Visible Refusal**: built-in sockets classify rejected legacy, version, flags, sentinel, and malformed packets and rate-limit warnings per receive poll
 - **Datagram-size Visibility**: protocol endpoints count messages at the inclusive 1,200-byte portable-datagram budget and the 1,472-byte IPv4/UDP fragmentation boundary, with distinct one-per-endpoint-era warning and alarm diagnostics
@@ -981,7 +983,7 @@ let len = encode_into(&data, &mut buffer)?;
 | `encode_framed()` | Prefix one `Message` with its u32-LE encoded length | TCP and other raw byte streams |
 | `FrameDecoder` | Incrementally buffer one bounded stream frame | Partial or concatenated stream reads |
 
-The stream envelope is transport-local: its four-byte length prefix is not part of protocol-v4's
+The stream envelope is transport-local: its four-byte length prefix is not part of protocol-v5's
 datagram format or deterministic simulation state. `FrameDecoder` yields at most one message per
 call so a large socket read cannot create an unbounded internal decoded-message queue. Datagram
 endpoints retain message boundaries and continue to use `encode` / `decode_message` directly.

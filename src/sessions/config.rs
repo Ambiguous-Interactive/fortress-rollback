@@ -530,14 +530,22 @@ pub struct ProtocolConfig {
     /// joiner may retry), a 2-peer host disconnects the joiner, and a running
     /// N-peer joiner tears down.
     ///
-    /// Use the same value on every peer; the handshake does not compare it. A
-    /// peer acknowledges an input batch at once when the batch brings several
-    /// new frames or shows half of its own limit unacknowledged. Otherwise the
-    /// acknowledgement rides its next input, or goes alone once that input is
-    /// three quarters of a frame late: at most about a frame and three
-    /// quarters after the batch arrives, and at most half the retry interval.
-    /// A peer whose limit is below half of its peer's can lose that much of
-    /// its round-trip budget before it disconnects.
+    /// Every player peer must use the same value: the handshake compares it
+    /// and rejects a mismatch with
+    /// [`IncompatibleSessionReason::PendingOutputLimit`](crate::IncompatibleSessionReason::PendingOutputLimit)
+    /// (#1044). A peer acknowledges an input batch at once when the batch
+    /// brings several new frames or shows half of its own limit
+    /// unacknowledged. Otherwise the acknowledgement rides its next input, or
+    /// goes alone once that input is three quarters of a frame late: at most
+    /// about a frame and three quarters after the batch arrives, and at most
+    /// half the retry interval. Equal limits keep that deferral inside the
+    /// sender's own budget.
+    ///
+    /// A spectator link does not compare it, as with the input-queue length.
+    /// A spectator sends no inputs, so it acknowledges within about three
+    /// quarters of a frame; a host whose limit is under half its spectator's
+    /// can lose that much of the link's round-trip budget and drop the
+    /// spectator sooner. Give spectators their host's value.
     ///
     /// Default: 128
     pub pending_output_limit: usize,
@@ -817,7 +825,11 @@ impl ProtocolConfig {
     /// Configuration preset for high-latency WAN connections.
     ///
     /// Uses longer intervals and more tolerant thresholds to reduce
-    /// unnecessary warnings on slower connections.
+    /// unnecessary warnings on slower connections.    ///
+    /// Its `pending_output_limit` is 256, while [`ProtocolConfig::default`] uses
+    /// 128. Player peers must share one limit, so give every player peer this
+    /// preset or set the same limit on each; the handshake rejects a mismatch
+    /// with [`IncompatibleSessionReason::PendingOutputLimit`](crate::IncompatibleSessionReason::PendingOutputLimit) (#1044).
     pub fn high_latency() -> Self {
         Self {
             quality_report_interval: Duration::from_millis(400),
@@ -835,7 +847,11 @@ impl ProtocolConfig {
     /// Configuration preset for debugging.
     ///
     /// Uses longer timeouts and lower warning thresholds to make
-    /// it easier to observe telemetry events during development.
+    /// it easier to observe telemetry events during development.    ///
+    /// Its `pending_output_limit` is 64, while [`ProtocolConfig::default`] uses
+    /// 128. Player peers must share one limit, so give every player peer this
+    /// preset or set the same limit on each; the handshake rejects a mismatch
+    /// with [`IncompatibleSessionReason::PendingOutputLimit`](crate::IncompatibleSessionReason::PendingOutputLimit) (#1044).
     pub fn debug() -> Self {
         Self {
             quality_report_interval: Duration::from_millis(500),
@@ -860,6 +876,11 @@ impl ProtocolConfig {
     /// - High jitter requiring more buffering
     /// - Connection handoffs during WiFi/cellular switches
     /// - Higher than normal retry expectations
+    ///
+    /// Its `pending_output_limit` is 256, while [`ProtocolConfig::default`] uses
+    /// 128. Player peers must share one limit, so give every player peer this
+    /// preset or set the same limit on each; the handshake rejects a mismatch
+    /// with [`IncompatibleSessionReason::PendingOutputLimit`](crate::IncompatibleSessionReason::PendingOutputLimit) (#1044).
     pub fn mobile() -> Self {
         Self {
             // Slower quality reports to reduce bandwidth on metered connections

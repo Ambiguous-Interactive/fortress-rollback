@@ -655,9 +655,10 @@ fn config_digest_uses_exact_canonical_bytes() {
         max_prediction: 8,
         desync_interval: 60,
         queue_length: 128,
+        pending_output_limit: 128,
     };
 
-    assert_eq!(config_digest(config, 1), 0x0DEB_341D_BC3F_6058);
+    assert_eq!(config_digest(config, 1), 0x9A26_57CD_E9F2_AEE8);
     assert_ne!(config_digest(config, 0), config_digest(config, 1));
     // #912: the queue length is part of the canonical configuration.
     let shorter = SessionConfigBlock {
@@ -665,6 +666,12 @@ fn config_digest_uses_exact_canonical_bytes() {
         ..config
     };
     assert_ne!(config_digest(config, 1), config_digest(shorter, 1));
+    // #1044: so is the pending-output limit.
+    let smaller_limit = SessionConfigBlock {
+        pending_output_limit: 16,
+        ..config
+    };
+    assert_ne!(config_digest(config, 1), config_digest(smaller_limit, 1));
 }
 
 /// Pins each field of the trace projection to a distinct source value. The
@@ -683,6 +690,7 @@ fn handshake_trace_config_copies_every_field() {
             max_prediction: 17,
             desync_interval: 19,
             queue_length: 23,
+            pending_output_limit: 29,
         },
         config_digest: 0x0102_0304_0506_0708,
     };
@@ -698,6 +706,7 @@ fn handshake_trace_config_copies_every_field() {
             max_prediction: 17,
             desync_interval: 19,
             queue_length: 23,
+            pending_output_limit: 29,
             config_digest: 0x0102_0304_0506_0708,
         }
     );
@@ -711,6 +720,7 @@ fn handshake_test_config() -> SessionConfigBlock {
         max_prediction: 8,
         desync_interval: 60,
         queue_length: 128,
+        pending_output_limit: 128,
     }
 }
 
@@ -900,6 +910,7 @@ fn handshake_mismatch_reports_each_field_in_locked_precedence_order() {
         max_prediction: 8,
         desync_interval: 60,
         queue_length: 128,
+        pending_output_limit: 128,
     });
 
     let mut theirs = ours;
@@ -959,12 +970,24 @@ fn handshake_mismatch_reports_each_field_in_locked_precedence_order() {
 
     let mut theirs = ours;
     theirs.config.queue_length = 32;
+    theirs.config.pending_output_limit = 16;
     theirs.features ^= HOT_JOIN_FEATURE;
     assert_eq!(
         ours.first_mismatch(theirs),
         Some(IncompatibleSessionReason::QueueLength {
             ours: 128,
             theirs: 32,
+        })
+    );
+
+    let mut theirs = ours;
+    theirs.config.pending_output_limit = 16;
+    theirs.features ^= HOT_JOIN_FEATURE;
+    assert_eq!(
+        ours.first_mismatch(theirs),
+        Some(IncompatibleSessionReason::PendingOutputLimit {
+            ours: 128,
+            theirs: 16,
         })
     );
 
@@ -2057,6 +2080,11 @@ fn remote_disconnect_verdict_never_sends_goodbye() {
 #[test]
 #[cfg(feature = "hot-join")]
 fn rearm_keeps_the_advertised_queue_length() {
+    // A non-default limit, so a rearm that fell back to the default would show.
+    let protocol_config = ProtocolConfig {
+        pending_output_limit: 48,
+        ..ProtocolConfig::default()
+    };
     for queue_length in [0, 32, crate::input_queue::INPUT_QUEUE_LENGTH + 1] {
         let mut protocol = UdpProtocol::<TestConfig>::new(
             vec![PlayerHandle::new(0)],
@@ -2070,11 +2098,14 @@ fn rearm_keeps_the_advertised_queue_length() {
             60,
             DesyncDetection::Off,
             SyncConfig::default(),
-            ProtocolConfig::default(),
+            protocol_config.clone(),
             TimeSyncConfig::default(),
         )
         .expect("a representable configuration constructs");
         let advertised = protocol.local_handshake;
+        // A spectator link (queue length 0) advertises no limit (#1044).
+        let expected_limit = if queue_length == 0 { 0 } else { 48 };
+        assert_eq!(advertised.config.pending_output_limit, expected_limit);
         protocol.force_running_for_tests();
         protocol.disconnect();
 

@@ -558,10 +558,12 @@ pub mod __internal {
 /// checksum-report basis tokens from converged freeze boundaries; it shipped in
 /// v0.14.0. Protocol v4 adds the player link's input-queue length to the
 /// session configuration block, so peers whose input rings differ fail the
-/// handshake instead of overflowing mid-session (#912). It is the only
-/// unreleased protocol version; released v3 peers cannot decode it and fail
-/// closed at the header check.
-pub const PROTOCOL_VERSION: u8 = 4;
+/// handshake instead of overflowing mid-session (#912); it shipped in v0.15.0.
+/// Protocol v5 adds the player link's pending-output limit to the same block,
+/// so peers that would spend each other's acknowledgement budget differently
+/// fail the handshake (#1044). It is the only unreleased protocol version;
+/// released v4 peers cannot decode it and fail closed at the header check.
+pub const PROTOCOL_VERSION: u8 = 5;
 
 /// Internally, -1 represents no frame / invalid frame.
 ///
@@ -1795,6 +1797,18 @@ pub enum IncompatibleSessionReason {
         /// The remote input-queue length.
         theirs: u32,
     },
+    /// The player peers configured different pending-output limits
+    /// ([`ProtocolConfig::pending_output_limit`]). A receiver acknowledges an
+    /// input batch at once only when it shows half of the receiver's own limit
+    /// unacknowledged, so a sender whose limit is under half its peer's could
+    /// lose round-trip budget to a deferred acknowledgement and disconnect
+    /// sooner (#1044).
+    PendingOutputLimit {
+        /// The local pending-output limit.
+        ours: u32,
+        /// The remote pending-output limit.
+        theirs: u32,
+    },
     /// The peers support different protocol feature sets.
     Features {
         /// The local protocol feature bitset.
@@ -1832,6 +1846,9 @@ impl std::fmt::Display for IncompatibleSessionReason {
             },
             Self::QueueLength { ours, theirs } => {
                 write!(f, "input queue length (ours={ours}, theirs={theirs})")
+            },
+            Self::PendingOutputLimit { ours, theirs } => {
+                write!(f, "pending output limit (ours={ours}, theirs={theirs})")
             },
             Self::Features { ours, theirs } => {
                 write!(f, "features (ours=0x{ours:08x}, theirs=0x{theirs:08x})")

@@ -16,12 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** protocol v5 adds `pending_output_limit` to the handshake: player peers with different limits fail with the new `IncompatibleSessionReason::PendingOutputLimit`, where a smaller-limit peer lost round-trip budget to deferred acks; v4 peers are rejected (#1044).
 - A peer counts conditions it used to log: filtered and refused messages in `PeerMetrics`; sub-floor inputs, ignored hot-join lifecycle messages and drop takeovers in `SessionMetrics`; lost OS randomness is a `Configuration` violation. Clippy bans `tracing` level macros (#1047).
 - A session call reads the protocol clock once and shares that reading with every endpoint, instead of each endpoint reading it on every poll, message and send: a warmed 8-player frame reads it twice instead of 44 times (#1036).
 - A host counts each poll it defers a hot-join in `SessionMetrics::hot_join_serves_deferred` (#1037), and a hot-joiner each `Input` packet it sets aside while awaiting a peer's stream from the activation frame in `PeerMetrics::inputs_held_past_activation` (#1045).
 - A peer no longer sends a separate `InputAck` for every input packet it receives, since the `Input` it sends each frame carries the acknowledgement; a full frame over loopback UDP takes about a third less time at 8 and 16 players (#1035).
 - An ack goes out alone at once for a recovering batch, a stale retry, or one showing half of `pending_output_limit` unacked, else once owed 3/4 frame with the peer's own next `Input` 3/4 frame late, after half the retry interval, or on a stopped clock's 3rd poll (#1035, #1042).
-- Peers should share one `pending_output_limit`: a peer whose limit is below half of its peer's can lose up to a frame and 3/4 of round-trip budget to a deferred acknowledgement before it disconnects (#1035, #1042).
 - Once every survivor reports a committed drop, survivors stop the double-failure floor round and its `FloorRequest`/`FloorReply` traffic unless the session hot-joined or has a join serve or reactivation underway; after one drop a 16-player frame runs 36% fewer instructions (#995).
 - Once every drop has settled, a survivor's disconnect fold only applies the committed cuts instead of walking every slot and peer on each advance. A 16-player survivor's `advance_frame` runs 8% fewer instructions (#986).
 
