@@ -2583,8 +2583,16 @@ impl<T: Config> UdpProtocol<T> {
             // alone if none goes out soon (#1035). A batch that brings several
             // new frames is the sender draining a backlog after loss; ack it at
             // once so that backlog shrinks before it reaches
-            // `pending_output_limit` and the sender disconnects.
-            if new_frames > 1 {
+            // `pending_output_limit` and the sender disconnects. The batch also
+            // shows that backlog, since it starts one past the last ack its
+            // sender saw: once it reaches half this session's limit, owing the
+            // ack would spend round-trip budget the sender lacks, so it goes out
+            // at once as before (always, for a limit of 1 or 2). An older
+            // reordered batch can only overstate it, which only acks sooner.
+            let sender_backlog = stale_frames.saturating_add(new_frames);
+            if new_frames > 1
+                || sender_backlog.saturating_mul(2) >= self.protocol_config.pending_output_limit
+            {
                 self.send_input_ack();
             } else {
                 self.input_ack_owed = true;

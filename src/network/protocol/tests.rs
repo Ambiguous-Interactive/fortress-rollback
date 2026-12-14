@@ -8421,7 +8421,11 @@ fn a_batch_showing_half_the_pending_output_limit_is_acknowledged_at_once() {
     assert!(receiver.input_ack_owed);
     assert_eq!(acks(&receiver), Vec::<Frame>::new());
     let unacked = send(&mut sender, 1);
-    assert_eq!(unacked.start_frame, Frame::new(0), "frame 0 is still unacked");
+    assert_eq!(
+        unacked.start_frame,
+        Frame::new(0),
+        "frame 0 is still unacked"
+    );
     receiver.on_input(&unacked);
     assert_eq!(
         acks(&receiver),
