@@ -5239,6 +5239,7 @@ fn run_spectated_two_peer_join(
     host_delay: usize,
     joiner_delay: usize,
     save_mode: fortress_rollback::SaveMode,
+    take_replay_at: Option<i32>,
 ) -> Result<SpectatedJoin, FortressError> {
     let clock = TestClock::new();
     let (host_socket, joiner_socket, spectator_socket, host_addr, joiner_addr, spectator_addr) =
@@ -5270,6 +5271,7 @@ fn run_spectated_two_peer_join(
     let mut joiner_stub = GameStub::new();
     let mut joiner_socket = Some(joiner_socket);
     let mut joined_at = None;
+    let mut early_replay = None;
     let mut step = 0_u32;
     for _ in 0..900 {
         step += 1;
@@ -5307,6 +5309,11 @@ fn run_spectated_two_peer_join(
                 Err(other) => return Err(other),
             }
         }
+        if let Some(take_at) = take_replay_at {
+            if early_replay.is_none() && host.current_frame().as_i32() >= take_at {
+                early_replay = Some(host.take_replay()?);
+            }
+        }
         if joiner.is_none() && host.current_frame().as_i32() >= 12 {
             joiner = Some(
                 SessionBuilder::<StubConfig>::new()
@@ -5339,7 +5346,10 @@ fn run_spectated_two_peer_join(
         }
     }
     let host_confirmed = host.confirmed_frame();
-    let replay = host.take_replay()?;
+    let replay = match early_replay {
+        Some(replay) => replay,
+        None => host.take_replay()?,
+    };
     Ok(SpectatedJoin {
         joined_at: joined_at.expect("the join commits"),
         host_confirmed,
@@ -5366,17 +5376,24 @@ fn run_spectated_two_peer_join(
 fn spectator_stream_matches_the_players_across_a_two_peer_join_with_input_delay(
 ) -> Result<(), FortressError> {
     use fortress_rollback::SaveMode;
-    for (host_delay, save_mode) in [
-        (0, SaveMode::EveryFrame),
-        (1, SaveMode::EveryFrame),
-        (2, SaveMode::EveryFrame),
-        (3, SaveMode::EveryFrame),
-        (0, SaveMode::Sparse),
-        (2, SaveMode::Sparse),
+    // The last column takes the replay mid-session, just before the join
+    // activates: `take_replay` leaves the session running, so frames it
+    // exports must already be final.
+    for (host_delay, save_mode, take_replay_at) in [
+        (0, SaveMode::EveryFrame, None),
+        (1, SaveMode::EveryFrame, None),
+        (2, SaveMode::EveryFrame, None),
+        (3, SaveMode::EveryFrame, None),
+        (0, SaveMode::Sparse, None),
+        (2, SaveMode::Sparse, None),
+        (2, SaveMode::EveryFrame, Some(17)),
+        (0, SaveMode::Sparse, Some(17)),
+        (2, SaveMode::Sparse, Some(17)),
     ] {
-        let case = format!("host delay {host_delay}, {save_mode:?}");
+        let case =
+            format!("host delay {host_delay}, {save_mode:?}, replay taken at {take_replay_at:?}");
         // A joiner must run with input delay 0.
-        let run = run_spectated_two_peer_join(host_delay, 0, save_mode)?;
+        let run = run_spectated_two_peer_join(host_delay, 0, save_mode, take_replay_at)?;
         let confirmed = run.host_confirmed.as_i32();
         let played: Vec<i32> = run.spectator_slot.keys().copied().collect();
         assert_eq!(
@@ -5428,6 +5445,174 @@ fn spectator_stream_matches_the_players_across_a_two_peer_join_with_input_delay(
             run.host_violations.is_empty(),
             "{case}: {:?}",
             run.host_violations
+        );
+    }
+    Ok(())
+}
+
+/// Advances `session` once with `value` for `handle` when it runs, recording
+/// slot 1 per simulated frame.
+fn advance_recording_slot_one(
+    session: &mut P2PSession<StubConfig>,
+    handle: usize,
+    value: u32,
+    stub: &mut GameStub,
+    slot: &mut BTreeMap<i32, (u32, InputStatus)>,
+) -> Result<(), FortressError> {
+    if session.current_state() != SessionState::Running {
+        return Ok(());
+    }
+    match session.add_local_input(PlayerHandle::new(handle), StubInput { inp: value }) {
+        Ok(()) => match session.advance_frame() {
+            Ok(requests) => record_slot_one(stub, requests, slot),
+            Err(FortressError::PredictionThreshold | FortressError::NotSynchronized) => {},
+            Err(other) => return Err(other),
+        },
+        Err(FortressError::PredictionThreshold | FortressError::NotSynchronized) => {},
+        Err(other) => return Err(other),
+    }
+    Ok(())
+}
+
+/// #1037: after a graceful drop, the slot is reserved again and a new joiner
+/// can take it. Under sparse saving the last saved frame can sit at or below
+/// the departed player's last frame, and a serve activating there used to
+/// replace that player's confirmed inputs with the new joiner's, so frames the
+/// host had already streamed and recorded changed under the players.
+#[test]
+fn a_rejoin_after_a_graceful_drop_keeps_the_departed_players_frames() -> Result<(), FortressError> {
+    use fortress_rollback::SaveMode;
+    for (host_delay, save_mode) in [
+        (1, SaveMode::Sparse),
+        (2, SaveMode::Sparse),
+        (2, SaveMode::EveryFrame),
+    ] {
+        let case = format!("host delay {host_delay}, {save_mode:?}");
+        let clock = TestClock::new();
+        let bus = RoutingBus::new();
+        let host_addr: std::net::SocketAddr = ([127, 0, 0, 1], 21001).into();
+        let joiner_addr: std::net::SocketAddr = ([127, 0, 0, 1], 21002).into();
+        let spectator_addr: std::net::SocketAddr = ([127, 0, 0, 1], 21003).into();
+        let joiner_builder = || -> Result<SessionBuilder<StubConfig>, FortressError> {
+            SessionBuilder::<StubConfig>::new()
+                .with_protocol_config(protocol_config(&clock))
+                .with_num_players(2)?
+                .add_player(PlayerType::Remote(host_addr), PlayerHandle::new(0))?
+                .add_player(PlayerType::Local, PlayerHandle::new(1))
+        };
+        let mut host = SessionBuilder::<StubConfig>::new()
+            .with_protocol_config(protocol_config(&clock))
+            .with_num_players(2)?
+            .with_input_delay(host_delay)?
+            .with_save_mode(save_mode)
+            .with_recording(true)
+            .with_hot_join(true)
+            .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
+            .add_player(PlayerType::Local, PlayerHandle::new(0))?
+            .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+            .add_player(PlayerType::Spectator(spectator_addr), PlayerHandle::new(2))?
+            .start_p2p_session(bus.socket(host_addr))?;
+        let mut spectator = SessionBuilder::<StubConfig>::new()
+            .with_protocol_config(protocol_config(&clock))
+            .with_num_players(2)?
+            .start_spectator_session(host_addr, bus.socket(spectator_addr))
+            .expect("spectator session starts");
+        let mut host_stub = GameStub::new();
+        let mut spectator_stub = GameStub::new();
+        let mut joiner_stub = GameStub::new();
+        let mut host_slot = BTreeMap::new();
+        let mut spectator_slot = BTreeMap::new();
+        let mut joiner_slot = BTreeMap::new();
+        let mut joiner: Option<P2PSession<StubConfig>> = None;
+        // 0 solo, 1 first joiner running, 2 rejoining, 3 second joiner running.
+        let mut phase = 0;
+        for step in 1..=1500_u32 {
+            host.poll_remote_clients();
+            for event in drain_events(&mut host) {
+                if let FortressEvent::PeerJoined { .. } = event {
+                    phase = if phase == 2 { 3 } else { 1 };
+                }
+            }
+            spectator.poll_remote_clients();
+            if let Some(joiner) = joiner.as_mut() {
+                joiner.poll_remote_clients();
+                let _ = drain_events(joiner);
+            }
+            clock.advance(POLL_INTERVAL_DETERMINISTIC);
+            advance_recording_slot_one(
+                &mut host,
+                0,
+                10 + 2 * (step % 5),
+                &mut host_stub,
+                &mut host_slot,
+            )?;
+            if spectator.current_state() == SessionState::Running {
+                match spectator.advance_frame() {
+                    Ok(requests) => {
+                        record_slot_one(&mut spectator_stub, requests, &mut spectator_slot);
+                    },
+                    Err(FortressError::PredictionThreshold | FortressError::NotSynchronized) => {},
+                    Err(other) => return Err(other),
+                }
+            }
+            if phase == 0 && joiner.is_none() && host.current_frame().as_i32() >= 12 {
+                joiner = Some(
+                    joiner_builder()?.start_hot_join_session(bus.socket(joiner_addr), host_addr)?,
+                );
+            }
+            // The two joiners play values of opposite parity.
+            let value = if phase <= 1 {
+                1000 + 2 * step
+            } else {
+                3001 + 2 * step
+            };
+            if let Some(joiner) = joiner.as_mut() {
+                advance_recording_slot_one(joiner, 1, value, &mut joiner_stub, &mut joiner_slot)?;
+            }
+            if phase == 1 && host.current_frame().as_i32() >= 60 {
+                host.remove_player(PlayerHandle::new(1))?;
+                let _ = drain_events(&mut host);
+                drop(joiner.take());
+                joiner = Some(
+                    joiner_builder()?.start_hot_join_session(bus.socket(joiner_addr), host_addr)?,
+                );
+                joiner_stub = GameStub::new();
+                phase = 2;
+            }
+        }
+        assert_eq!(phase, 3, "{case}: the second joiner takes the slot");
+        let confirmed = host.confirmed_frame().as_i32();
+        let spectator_mismatches: Vec<_> = spectator_slot
+            .keys()
+            .filter(|frame| **frame < confirmed)
+            .filter_map(|frame| {
+                let players = host_slot.get(frame).map(|(value, _)| *value);
+                let spectator = spectator_slot.get(frame).map(|(value, _)| *value);
+                (players != spectator).then_some((*frame, players, spectator))
+            })
+            .collect();
+        assert!(
+            spectator_mismatches.is_empty(),
+            "{case}: (frame, players, spectator): {spectator_mismatches:?}"
+        );
+        let replay = host.take_replay()?;
+        let replay_mismatches: Vec<_> = replay
+            .frames
+            .iter()
+            .enumerate()
+            .filter_map(|(frame, inputs)| {
+                let frame = i32::try_from(frame).expect("fits");
+                let players = host_slot.get(&frame)?.0;
+                (frame < confirmed && players != inputs[1].inp).then_some((
+                    frame,
+                    players,
+                    inputs[1].inp,
+                ))
+            })
+            .collect();
+        assert!(
+            replay_mismatches.is_empty(),
+            "{case}: (frame, players, replay): {replay_mismatches:?}"
         );
     }
     Ok(())
