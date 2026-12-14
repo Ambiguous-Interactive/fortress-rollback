@@ -124,8 +124,10 @@ impl<T: Config> UdpProtocol<T> {
 
                 // Standalone input ack (#1035): only when no Input has carried
                 // the owed acknowledgement for a sub-frame interval since a
-                // poll first saw it, or across consecutive polls at one
-                // instant of a clock that has stopped.
+                // poll first saw it and this endpoint's own next Input is
+                // overdue (#1042), when it has waited half the retry interval,
+                // or across consecutive polls at one instant of a clock that
+                // has stopped.
                 if self.input_ack_owed {
                     if self.input_ack_owed_polls == 0 {
                         self.input_ack_owed_since = now;
@@ -134,8 +136,9 @@ impl<T: Config> UdpProtocol<T> {
                     }
                     self.input_ack_last_poll = now;
                     self.input_ack_owed_polls = self.input_ack_owed_polls.saturating_add(1);
-                    if now.saturating_duration_since(self.input_ack_owed_since)
-                        >= self.input_ack_delay()
+                    let owed_for = now.saturating_duration_since(self.input_ack_owed_since);
+                    if (owed_for >= self.input_ack_delay() && self.own_input_overdue(now))
+                        || owed_for >= self.input_ack_max_wait()
                         || self.input_ack_owed_polls >= INPUT_ACK_STOPPED_CLOCK_POLLS
                     {
                         self.send_input_ack();
@@ -936,6 +939,9 @@ impl<T: Config> UdpProtocol<T> {
         if matches!(msg.body, MessageBody::Input(_) | MessageBody::InputAck(_)) {
             self.input_ack_owed = false;
             self.input_ack_owed_polls = 0;
+        }
+        if matches!(msg.body, MessageBody::Input(_)) {
+            self.last_input_queued = Some(self.last_send_time);
         }
 
         // add the packet to the back of the send queue
