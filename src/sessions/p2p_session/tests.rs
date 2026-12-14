@@ -40004,3 +40004,52 @@ fn settled_disconnect_fold_matches_the_full_fold() {
         );
     }
 }
+
+/// #1051: an N-peer joiner holds an endpoint to its activation frame when
+/// any slot on it is carried live, since that slot's peer is a survivor
+/// streaming from that frame. An endpoint carrying a live and a dead slot
+/// was left without the floor, so the #1045 wedge could reach it.
+#[cfg(feature = "hot-join")]
+#[test]
+fn an_npeer_joiner_floors_an_endpoint_carrying_any_live_slot() {
+    use super::hot_join::endpoint_carries_a_live_slot;
+    let live = ConnectionStatus {
+        disconnected: false,
+        last_frame: Frame::new(9),
+        epoch: 0,
+    };
+    let dead = ConnectionStatus {
+        disconnected: true,
+        last_frame: Frame::new(4),
+        epoch: 1,
+    };
+    let carried = [live, live, dead, dead];
+    let handles = |raw: &[usize]| {
+        raw.iter()
+            .copied()
+            .map(PlayerHandle::new)
+            .collect::<Vec<_>>()
+    };
+
+    assert!(
+        endpoint_carries_a_live_slot(&handles(&[1]), &carried),
+        "a live slot"
+    );
+    assert!(
+        endpoint_carries_a_live_slot(&handles(&[1, 2]), &carried),
+        "a live and a dead slot on one endpoint"
+    );
+    assert!(
+        endpoint_carries_a_live_slot(&handles(&[2, 0]), &carried),
+        "the live slot need not come first"
+    );
+    assert!(
+        !endpoint_carries_a_live_slot(&handles(&[2, 3]), &carried),
+        "only dead slots"
+    );
+    assert!(
+        !endpoint_carries_a_live_slot(&handles(&[7]), &carried),
+        "a slot the snapshot does not carry"
+    );
+    assert!(!endpoint_carries_a_live_slot(&[], &carried), "no slots");
+}
