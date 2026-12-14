@@ -3621,6 +3621,13 @@ impl<T: Config> P2PSession<T> {
     /// After calling this, the session continues but recording is disabled
     /// (the recorder has been taken).
     ///
+    /// With the `hot-join` feature, on a 2-peer host with a reserved slot, the
+    /// replay ends before the frame a join could still activate at (the last
+    /// saved frame), so it may stop short of
+    /// [`confirmed_frame`](Self::confirmed_frame). Those frames are not yet
+    /// final: a join would re-simulate them. [`into_replay`](Self::into_replay)
+    /// ends the session, so it records everything confirmed.
+    ///
     /// # Errors
     ///
     /// Returns [`InvalidRequestKind::NotSupported`] if recording was not enabled

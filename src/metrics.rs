@@ -570,15 +570,25 @@ pub struct SessionMetrics {
     /// them.
     pub unknown_source_packets: u64,
 
-    /// Hot-join requests this host received but did not serve on that poll.
+    /// Polls on which this host held a valid hot-join request back instead of
+    /// opening a serve for it, one per pending request per poll.
     ///
     /// The joiner re-sends, so each deferral delays the join by at least a
-    /// poll. A host defers while another serve is open, while a timed-out
-    /// slot's retry backoff runs, until its saved frame passes the frame a
-    /// rejoined slot's departed player last confirmed, and, on an N-peer mesh,
-    /// until the slot is frozen locally and every survivor's freeze claim
-    /// agrees. A count that keeps rising while a joiner waits means joins are
-    /// being held back rather than failing. Zero without the `hot-join`
+    /// poll. A host defers a request:
+    /// - before it has saved a state to serve, or while the state at the
+    ///   activation frame cannot be captured yet;
+    /// - while another serve is open;
+    /// - while a timed-out slot's retry backoff runs;
+    /// - on a 2-peer host, until its saved frame passes the frame a rejoined
+    ///   slot's departed player last confirmed;
+    /// - on an N-peer mesh, until its saved frame passes the previous
+    ///   attempt's, the slot is frozen locally, and every survivor's freeze
+    ///   claim agrees.
+    ///
+    /// Requests the host refuses outright (a slot that is not reserved, a
+    /// duplicate for an open serve, an unsupported configuration) are not
+    /// counted. A count that keeps rising while a joiner waits means its join
+    /// is being held back rather than failing. Zero without the `hot-join`
     /// feature, and on a session that never hosts a join.
     pub hot_join_serves_deferred: u64,
 

@@ -5526,6 +5526,7 @@ fn a_rejoin_after_a_graceful_drop_keeps_the_departed_players_frames() -> Result<
         let mut joiner: Option<P2PSession<StubConfig>> = None;
         // 0 solo, 1 first joiner running, 2 rejoining, 3 second joiner running.
         let mut phase = 0;
+        let mut deferred_before_rejoin = None;
         for step in 1..=1500_u32 {
             host.poll_remote_clients();
             for event in drain_events(&mut host) {
@@ -5577,16 +5578,26 @@ fn a_rejoin_after_a_graceful_drop_keeps_the_departed_players_frames() -> Result<
                     joiner_builder()?.start_hot_join_session(bus.socket(joiner_addr), host_addr)?,
                 );
                 joiner_stub = GameStub::new();
+                deferred_before_rejoin = Some(host.metrics().hot_join_serves_deferred);
                 phase = 2;
             }
         }
         assert_eq!(phase, 3, "{case}: the second joiner takes the slot");
+        let deferred_before_rejoin =
+            deferred_before_rejoin.expect("the rejoin started, so the count was read");
+        assert_eq!(
+            deferred_before_rejoin, 0,
+            "{case}: a never-occupied slot's first join is served at once"
+        );
         // Sparse saving leaves the last saved frame at or below the departed
         // player's last frame for a while, and the host reports each serve it
         // holds back; saving every frame never has to.
-        let deferred = host.metrics().hot_join_serves_deferred;
+        let deferred = host.metrics().hot_join_serves_deferred - deferred_before_rejoin;
         if save_mode == SaveMode::Sparse {
-            assert!(deferred > 0, "{case}: the held-back serve is reported");
+            assert!(
+                deferred > 0,
+                "{case}: the held-back rejoin serve is reported"
+            );
         } else {
             assert_eq!(deferred, 0, "{case}: nothing to hold back");
         }

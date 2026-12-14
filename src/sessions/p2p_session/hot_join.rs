@@ -272,6 +272,7 @@ impl<T: Config> P2PSession<T> {
             let activation_frame = self.sync_layer.last_saved_frame();
             if activation_frame.is_null() {
                 // Nothing saved yet; the joiner will re-send. Skip this poll.
+                self.metrics.record_hot_join_serve_deferral();
                 continue;
             }
             // Never activate at or below the departed player's last frame (#1037).
@@ -329,7 +330,11 @@ impl<T: Config> P2PSession<T> {
                 self.checksum_basis.snapshot(),
             ) {
                 Ok(Some(snapshot)) => snapshot,
-                Ok(None) => continue, // no valid saved state at F; retry next poll
+                Ok(None) => {
+                    // No valid saved state at F; the joiner re-sends next poll.
+                    self.metrics.record_hot_join_serve_deferral();
+                    continue;
+                },
                 Err(e) => {
                     report_violation!(
                         ViolationSeverity::Error,
@@ -685,6 +690,7 @@ impl<T: Config> P2PSession<T> {
         let snapshot_frame = self.sync_layer.last_saved_frame();
         if snapshot_frame.is_null() {
             // Nothing saved yet; the joiner will re-send. Skip this poll.
+            self.metrics.record_hot_join_serve_deferral();
             return;
         }
         // Retry backoff (shared with the 2-peer serve): an N-peer attempt that
@@ -758,8 +764,10 @@ impl<T: Config> P2PSession<T> {
         //   already merged), so this defers by about one tick.
         // A claim ABOVE the local freeze is fine: that survivor owes its own
         // re-adjust, which the directive acceptance gate on its side defers
-        // until ITS fold converges. Deferral is trace-level (transient
-        // network condition, like the R3 defer above), not a violation.
+        // until ITS fold converges. A deferral is a transient network
+        // condition, like the R3 defer above, so it is counted in
+        // `SessionMetrics::hot_join_serves_deferred`, not reported as a
+        // violation.
         //
         // NULL-freeze skip: a NULL local freeze (a build-time reserved slot
         // that was never occupied, or a drop with zero receipts) IS the
