@@ -12,6 +12,7 @@ mod common;
 
 // Session test modules
 mod sessions {
+    pub mod clock_reads;
     pub mod compat;
     pub mod desync_harvest;
     #[cfg(feature = "hot-join")]
