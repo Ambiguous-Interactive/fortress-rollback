@@ -410,6 +410,11 @@ impl<T: Config> SpectatorSession<T> {
             let status =
                 self.converged_drop_status(host_index, frame, player_index, canonical_status);
             let provenance = self.reactivation_provenance(host_index, player_index, status.epoch);
+            let prior_freeze = self
+                .host_connect_status
+                .get(player_index)
+                .filter(|slot| slot.disconnected)
+                .map(|slot| slot.last_frame);
             let outcome = self.host_connect_status.get_mut(player_index).map_or(
                 MergeOutcome::NoTransition,
                 |slot| {
@@ -438,6 +443,11 @@ impl<T: Config> SpectatorSession<T> {
             );
             match outcome {
                 MergeOutcome::FollowedReactivation => {
+                    // The frames committed before this one inside the closed
+                    // frozen era keep their frozen label (#1033).
+                    if let Some(freeze) = prior_freeze {
+                        self.record_frozen_era(player_index, freeze, frame);
+                    }
                     // A follow consumes every host's witness for this player:
                     // the re-opened drop's provenance (possibly a
                     // pre-convergence-high view) must not be allowed to
@@ -605,6 +615,67 @@ impl<T: Config> SpectatorSession<T> {
         }
     }
 
+    /// The closed frozen era of `player_index` that covers `frame`, if any.
+    pub(super) fn frozen_era_at(&self, player_index: usize, frame: Frame) -> Option<FrozenEra> {
+        let eras = self.frozen_eras.get(player_index)?;
+        eras.eras
+            .get(eras.index_of(frame))
+            .copied()
+            .filter(|era| era.covers(frame))
+    }
+
+    /// Records the frozen era a follow at `followed_at` closed, first
+    /// discarding eras whose frames have all left the input ring.
+    fn record_frozen_era(&mut self, player_index: usize, freeze: Frame, followed_at: Frame) {
+        let window = i32::try_from(self.buffer_size).unwrap_or(i32::MAX);
+        let unreadable_below = followed_at.as_i32().saturating_sub(window);
+        let max_eras = self.buffer_size;
+        let Some(FrozenEras {
+            eras,
+            pruned_follow,
+        }) = self.frozen_eras.get_mut(player_index)
+        else {
+            return;
+        };
+        while let Some(pruned) = eras
+            .front()
+            .copied()
+            .filter(|era| era.followed_at.as_i32() <= unreadable_below)
+        {
+            eras.pop_front();
+            *pruned_follow = pruned.followed_at;
+        }
+        if eras
+            .back()
+            .is_some_and(|era| era.followed_at >= followed_at)
+            || eras.len() >= max_eras
+        {
+            report_violation!(
+                ViolationSeverity::Error,
+                ViolationKind::Invariant,
+                "spectator frozen era for player {} at {} breaks the ordered, ring-bounded era list (len {})",
+                player_index,
+                followed_at,
+                eras.len()
+            );
+            return;
+        }
+        if eras.try_reserve(1).is_err() {
+            report_violation!(
+                ViolationSeverity::Error,
+                ViolationKind::InternalError,
+                "spectator could not record the frozen era of player {} at {}",
+                player_index,
+                followed_at
+            );
+            return;
+        }
+        eras.push_back(FrozenEra {
+            freeze,
+            followed_at,
+        });
+    }
+
     /// Converges the spectator's latched per-player freeze frame DOWN to a
     /// connected host's lower reported freeze frame for an already-observed frame.
     ///
@@ -612,8 +683,10 @@ impl<T: Config> SpectatorSession<T> {
     /// host whose dropped-slot freeze frame is lower than the latched
     /// `host_connect_status` value lowers it (never raises), so the dropped slot
     /// replays the global-min frozen value regardless of canonical-host selection
-    /// or arrival order. Only lowers an already-disconnected slot; it never
-    /// reactivates, re-drops, or raises a freeze frame.
+    /// or arrival order. A report for a frame before the slot's latest followed
+    /// reactivation belongs to a closed cycle: it lowers that cycle's frozen era
+    /// (#1033), never the current latch. It never reactivates, re-drops, or
+    /// raises a freeze frame.
     fn converge_latched_drop_status(&mut self, host_index: usize, frame: Frame) {
         for player_index in 0..self.num_players {
             let Some(host_freeze_frame) =
@@ -621,10 +694,39 @@ impl<T: Config> SpectatorSession<T> {
             else {
                 continue;
             };
-            if let Some(slot) = self.host_connect_status.get_mut(player_index) {
+            let closed = self
+                .frozen_eras
+                .get(player_index)
+                .is_some_and(|eras| frame < eras.closed_until());
+            if closed {
+                self.converge_frozen_era(player_index, frame, host_freeze_frame);
+            } else if let Some(slot) = self.host_connect_status.get_mut(player_index) {
                 if slot.disconnected && host_freeze_frame < slot.last_frame {
                     slot.last_frame = host_freeze_frame;
                 }
+            }
+        }
+    }
+
+    /// Lowers the freeze of the closed era that holds `frame` to a late
+    /// host's lower `host_freeze_frame`, even for an empty era, but never to
+    /// or below the follow before it (kept or pruned): frames from there up
+    /// to the era's freeze were live in that cycle.
+    fn converge_frozen_era(&mut self, player_index: usize, frame: Frame, host_freeze_frame: Frame) {
+        let Some(eras) = self.frozen_eras.get_mut(player_index) else {
+            return;
+        };
+        let index = eras.index_of(frame);
+        let previous_follow = index
+            .checked_sub(1)
+            .and_then(|previous| eras.eras.get(previous))
+            .map_or(eras.pruned_follow, |previous| previous.followed_at);
+        if let Some(era) = eras.eras.get_mut(index) {
+            if host_freeze_frame < era.freeze
+                && host_freeze_frame < frame
+                && previous_follow <= host_freeze_frame
+            {
+                era.freeze = host_freeze_frame;
             }
         }
     }
