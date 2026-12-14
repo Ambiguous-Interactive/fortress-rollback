@@ -7810,6 +7810,38 @@ fn running_protocol() -> UdpProtocol<TestConfig> {
     protocol
 }
 
+/// #1057: a session withholds inputs from a reserved endpoint only before
+/// its stream starts. Each operand counts on its own: a queued input, or an
+/// acknowledged one with nothing queued, means the stream has started.
+#[cfg(feature = "hot-join")]
+#[test]
+fn input_stream_started_tracks_a_queued_or_acknowledged_input() {
+    let mut protocol = running_protocol();
+    assert!(
+        !protocol.input_stream_started(),
+        "a fresh stream has not started"
+    );
+
+    protocol.pending_output.push_back(InputBytes {
+        frame: Frame::new(4),
+        bytes: vec![1],
+    });
+    assert!(protocol.input_stream_started(), "a queued input starts it");
+
+    protocol.pending_output.clear();
+    protocol.last_acked_input.frame = Frame::new(4);
+    assert!(
+        protocol.input_stream_started(),
+        "an acknowledged input keeps it started with nothing queued"
+    );
+
+    protocol.rearm_for_rejoin().expect("re-arm");
+    assert!(
+        !protocol.input_stream_started(),
+        "a re-armed endpoint starts a new stream"
+    );
+}
+
 #[cfg(feature = "hot-join")]
 fn deliver(protocol: &mut UdpProtocol<TestConfig>, body: MessageBody) {
     protocol.handle_message(&Message {

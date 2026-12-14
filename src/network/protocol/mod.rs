@@ -1437,6 +1437,19 @@ impl<T: Config> UdpProtocol<T> {
         self.state == ProtocolState::Running
     }
 
+    /// Whether this endpoint holds a queued input or has had one
+    /// acknowledged. A re-arm resets both, and so does clearing the queue
+    /// before any acknowledgement.
+    ///
+    /// A started stream must stay contiguous: an `Input` message encodes the
+    /// queue as one run of consecutive frames from its oldest, so frames
+    /// skipped after it has started would mislabel the ones after them
+    /// (#1057).
+    #[cfg(feature = "hot-join")]
+    pub(crate) fn input_stream_started(&self) -> bool {
+        !self.pending_output.is_empty() || !self.last_acked_input.frame.is_null()
+    }
+
     /// Whether the endpoint is in the departed generation's `Disconnected`
     /// shutdown window, before a hot-join rearm replaces it.
     pub(crate) fn is_disconnected(&self) -> bool {

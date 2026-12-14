@@ -24,6 +24,6 @@ working this list in order; a P0/P1 fix still needs its red test or benchmark fi
 1. P2: #1044 (peers may disagree on `pending_output_limit`; agree it in the handshake). Exit:
    closed by a merged PR with a red test or counting witness.
 2. P3 follow-ups: #990 (PCT row vacuity), #1016 (restage the live floor-round simulation rows),
-   #1042 (anchor the owed-ack deadline to the Input cadence; harden early-return acks), #1057 (an
-   occupant bound to a joiner's reserved endpoint long before the directive can hit its output
-   limit). Exit: each issue is closed by a merged PR whose test or check fails before the fix.
+   #1042 (anchor the owed-ack deadline to the Input cadence; harden early-return acks), #1074 (a
+   survivor that reopens and then aborts keeps feeding a retrying occupant). Exit: each issue is
+   closed by a merged PR whose test or check fails before the fix.

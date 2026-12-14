@@ -781,6 +781,36 @@ impl<T: Config> HotJoinState<T> {
             .any(|handle| !self.serve_retry_allows(*handle, saved_frame))
     }
 
+    /// Returns `true` when this session does not serve hot-joins, holds
+    /// `endpoint` reserved, and has not started an input stream to it, so it
+    /// withholds simulation inputs, input-delay gap-fill included (#1057).
+    ///
+    /// A session that does not serve holds no reserved slot live: an N-peer
+    /// joiner reserves the slots its snapshot carried dead (#1049), and a
+    /// survivor reserves a slot it declared with `add_reserved_player`, or
+    /// one whose `ReactivateSlot` it accepted until the reopen, or again
+    /// after an abort. The slot's occupant may bind to the endpoint long
+    /// before the reopen, but it defers inputs while it joins and sends no
+    /// acks, and the reopen starts its stream with a backfill from its own
+    /// activation frame
+    /// ([`plan_joiner_backfill`](P2PSession::plan_joiner_backfill)). Inputs
+    /// sent earlier would only fill `pending_output`, and at its limit the
+    /// overflow disconnect re-armed the endpoint under the occupant,
+    /// stranding it.
+    ///
+    /// A started stream (a reopen before an abort) keeps flowing. An `Input`
+    /// message encodes `pending_output` as one run of consecutive frames from
+    /// its oldest, and the backfill counts a queue whose oldest frame is at
+    /// or below the activation frame as already covering it, so a gap left
+    /// after that frame would mislabel every later frame. A serving session
+    /// keeps sending to its reserved endpoints (pre-commit bridging) outside
+    /// a serve's retry backoff.
+    fn withholds_inputs_from_reserved(&self, endpoint: &UdpProtocol<T>) -> bool {
+        !self.accept_hot_join
+            && self.endpoint_is_reserved(endpoint)
+            && !endpoint.input_stream_started()
+    }
+
     /// Whether a new serve for `handle` may open at `saved_frame`.
     ///
     /// Serves are gated only while a previous timeout's backoff refund is
@@ -2040,12 +2070,15 @@ impl<T: Config> P2PSession<T> {
                     // A timed-out serve's retry backoff is a bounded no-serve window:
                     // the abandoned joiner cannot consume simulation inputs, and
                     // sending them would fill `pending_output` before the retry opens.
-                    // Outside that window, reserved-slot input traffic is unchanged
-                    // (the joiner's handshake and any pre-commit bridging still work).
+                    // A session that does not serve withholds inputs from a reserved
+                    // endpoint until the reopen starts its stream (#1057). Otherwise
+                    // reserved-slot input traffic is unchanged (the joiner's handshake,
+                    // any pre-commit bridging and a started stream still work).
                     #[cfg(feature = "hot-join")]
                     if self
                         .hot_join
                         .endpoint_is_in_serve_backoff(endpoint, self.sync_layer.last_saved_frame())
+                        || self.hot_join.withholds_inputs_from_reserved(endpoint)
                     {
                         endpoint.send_all_messages(&mut self.socket);
                         continue;
@@ -4157,6 +4190,13 @@ impl<T: Config> P2PSession<T> {
             let delta = delay - current_delay;
             let mut min_capacity = usize::MAX;
             for endpoint in self.player_reg.remotes.values() {
+                // A reserved endpoint that withholds inputs takes no gap-fill
+                // either: one entry would start its stream (#1057). The reopen
+                // backfills the frames from the input queue.
+                #[cfg(feature = "hot-join")]
+                if self.hot_join.withholds_inputs_from_reserved(endpoint) {
+                    continue;
+                }
                 min_capacity =
                     std::cmp::min(min_capacity, endpoint.pending_output_capacity_remaining());
             }
@@ -4186,6 +4226,10 @@ impl<T: Config> P2PSession<T> {
             let mut inputs = std::collections::BTreeMap::new();
             inputs.insert(player_handle, player_input);
             for endpoint in self.player_reg.remotes.values_mut() {
+                #[cfg(feature = "hot-join")]
+                if self.hot_join.withholds_inputs_from_reserved(endpoint) {
+                    continue;
+                }
                 endpoint.enqueue_replicated_input(&inputs);
             }
             frame = safe_frame_add!(frame, 1, "P2PSession::set_input_delay gap fill loop");
