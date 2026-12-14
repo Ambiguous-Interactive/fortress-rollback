@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797227315955,
+  "lastUpdate": 1797228319536,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "f08b037702a3b6aa13b273ed0a2e4b3492ef6c09",
-          "message": "fix(hot-join): fail the N-peer apply when a seed input is not stored at S (#935) (#936)\n\n## Description\n\n`apply_npeer_snapshot` (`src/sessions/hot_join.rs`) seeds each input\nqueue at the snapshot frame `S`. The seed positions the queue so the\njoiner's first real input lands at exactly the activation frame `F`. It\ndiscarded the `bool` from `add_remote_input`, so a seed that was not\nstored at `S` still let the apply return `Ok`. The joiner then went live\nwith a mispositioned queue, and its later inputs were dropped or out of\nsequence.\n\n**Fix.** Check the result. On failure, report an Error violation and\nreturn `Err(InternalErrorStructured { kind: Custom(..) })`. The caller\n(`P2PSession`'s N-peer apply) already fails closed on `Err`: it stays\n`HotJoining` until it is torn down, matching the existing\n`refreeze_player_with_value(...)?` in the same loop. `Custom` reuses an\nexisting variant. `InternalErrorKind` is not `#[non_exhaustive]`, so a\nnew variant would be a breaking API change.\n\nWhen a seed is not stored at `S`:\n- **A missing queue:** an internal invariant break.\n- **An input delay raised on the joining slot before the apply:**\nreachable through the public `set_input_delay`, which the docs already\nwarn against. The seed then lands at `S + delay`. The `set_input_delay`\nrustdoc and the `# Errors` section of `apply_npeer_snapshot` now\ndescribe this outcome.\n\nAlso re-labels PLAN.md's #896 line from P2 to P3, matching the issue (no\nmeasurable gain from a prototype on a loaded runner; the reopen bar is\non #896).\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n\n## Verification Impact\n\n- [x] `none`: `model-impact.py affected --base origin/main` reports no\nmapped impact.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] Zero-panic policy: no `unwrap`, `expect`, or panics in production\ncode\n- [x] I have added tests that prove the change is effective\n- [x] fmt, clippy `-D warnings`, the test tier, and the preflight pass\n(see Testing)\n\n### If Applicable\n\n- [x] CHANGELOG updated (Unreleased → Fixed)\n- [x] Rustdoc updated (`apply_npeer_snapshot` errors, `set_input_delay`)\n\n## Testing\n\n**Red-first.** Both tests fail with the fix removed (the apply returns\n`Ok`) and pass with it:\n- `apply_npeer_snapshot_fails_when_a_seed_input_is_rejected`: the\njoining slot's queue is dropped with\n`truncate_input_queues_for_test(1)`.\n-\n`apply_npeer_snapshot_fails_when_a_seed_lands_above_the_snapshot_frame`:\n`set_frame_delay(joining slot, 1)` before the apply, so the seed is\nstored at `S + 1`.\n\nThe existing `apply_npeer_snapshot_*` tests pass unchanged. All 126\nhot-join unit tests pass.\n\n**Tier** (on `main` 3021cee8, 8-core devcontainer):\n- `cargo fmt --check` passes.\n- `cargo clippy --all-targets --all-features -- -D warnings` and `cargo\nclippy --all-targets -- -D warnings` are clean.\n- `cargo nextest run --workspace --features tokio,json --profile ci`:\n3905 passed.\n- `cargo nextest run --features hot-join --lib`: 2427 passed.\n- `cargo test --doc --features tokio,json,hot-join` passes, and\n`RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps --all-features` builds\nclean.\n- `violation_sites.py --check` passes; the new site is in the baseline.\n- `check-changelog-release-ready.py` passes (longest entry 275\ncharacters).\n- `agent-preflight.py --full --auto-fix` passes.\n\nAfter the review fixes I reran the two seed tests, the 126 hot-join\ntests, fmt, all-features clippy, rustdoc, the violation baseline, and\nthe preflight, and they all pass.\n\n**Fresh-context review** (one round, before opening). No Critical or\nMajor findings. It confirmed:\n- a valid apply always stores the seed at `S`, because `reset_to_frame`\nleaves every queue empty and the joiner is built with delay 0;\n- no other seeding site ignores the result;\n- `Custom` is the right choice.\n\nIts Minor findings are fixed here: the delay path (second test and\ndocs), the violation wording (\"not stored at\", not \"rejected\"), the `#\nErrors` doc, and the CHANGELOG's \"silently\".\n\n## Related Issues\n\nFixes #935. Part of #901 (the bundle's hot-join seed line). Relates to\n#903.\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-09T06:20:20Z",
-          "tree_id": "44ccf411ae5cf80028e2ec024b66ce435f203e97",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/f08b037702a3b6aa13b273ed0a2e4b3492ef6c09"
-        },
-        "date": 1796798073058,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60832,
-            "range": "± 514",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 31476,
-            "range": "± 376",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1862,
-            "range": "± 112",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1560,
-            "range": "± 91",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2890,
-            "range": "± 183",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2905,
             "range": "± 360",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "07e8caf3824b34e9cfcc09c68c4dd2c7f1daf58a",
+          "message": "fix(hot-join): an N-peer joiner floors an endpoint carrying any live slot (#1051) (#1053)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1051.\n\n## Problem\n\n#1050 (fix for #1045) gives a hot-joiner's endpoints an activation\nfloor. Until an endpoint has received an input, the joiner holds back a\nfirst `Input` that doesn't cover its activation frame F. An Input the\npeer sent before its backfill can start past F and arrive first;\naccepting it would make the stream from F look stale and wedge the join.\n\nAt the N-peer joiner apply, the floor was set only when every slot on an\nendpoint was carried live in the snapshot. An endpoint carrying one live\nslot and one dead slot (a remote with several local players, one of them\ndropped) got no floor, so the #1045 wedge could still reach it. Review\nround 2 on #1050 found this.\n\nIt isn't a regression: before #1050 no endpoint had a floor.\n\n## Fix\n\n- The floor decision moves into `endpoint_carries_a_live_slot(handles,\ncarried)`, and the rule changes from all slots live to any slot live.\n  - A live slot's peer is a survivor that streams from F.\n- A dead slot on the same endpoint can only be rejoined through that\nsame peer.\n- An endpoint whose slots are all carried dead still gets no floor,\nbecause a later joiner of one of them streams from its own, later\nactivation frame.\n- CHANGELOG: the `[Unreleased]` rule folds fixes to unreleased code into\nthe existing entry. The #1045 entry already describes the shipped\nbehavior, so it only gains the `#1051` reference.\n\n## Review\n\nA fresh-context review found no Critical or Major problems. It confirmed\nthat a slot stays tied to one address (`rearm_for_rejoin` keeps handles\nand address), and that the live peer must leave, disconnecting the whole\nendpoint, before its dead slot can rejoin. The rebuild then clears the\nfloor. It also confirmed the rule matches the serving side's survivor\nrule (`npeer_survivor_addrs` skips an endpoint only when all its slots\nare reserved), and that spectators and the joiner's own slot never reach\nthis loop.\n\nIts Minor findings (doc wording and the CHANGELOG reference) are fixed.\nIt also noted that no session-level test checks the N-peer apply call\nsite; this PR's exit criteria accept a unit test.\n- PLAN: queues #1052, the missed mutant in the N-peer freeze-claim gate\nthat #1048's merge-group mutation lane surfaced.\n\n## Tests\n\n`an_npeer_joiner_floors_an_endpoint_carrying_any_live_slot` (lib)\ncovers:\n\n- a live slot;\n- a live and a dead slot, in either order;\n- only dead slots;\n- a slot the snapshot doesn't carry;\n- no slots.\n\nIt fails against the old all-live rule (\"a live and a dead slot on one\nendpoint\").\n\n## Validation\n\n- fmt, and clippy with all features and with no `hot-join`.\n- nextest: the full feature set 4041 and the hot-join set 4040;\nsimulation (hot-join) 502.\n- `agent-preflight --full`.\n- Model impact: none.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-14T05:52:50Z",
+          "tree_id": "f015b94ea9e6dedd72e2cca8489405e4249c4e19",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/07e8caf3824b34e9cfcc09c68c4dd2c7f1daf58a"
+        },
+        "date": 1797228318115,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 32224,
+            "range": "± 2689",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 16130,
+            "range": "± 844",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 535,
+            "range": "± 87",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 720,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5380,
+            "range": "± 104",
             "unit": "ns/iter"
           }
         ]
