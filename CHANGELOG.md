@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pre-existing:** a 2-peer hot-join serve no longer activates at or below a frame the replay already recorded, which an advance failing after recording under sparse saving could cause; it waits until the retry saves past them (#1046).
 - **Pre-existing:** on a 2-peer hot-join host with a reserved slot, `confirmed_frame()` and `confirmed_inputs_for_frame()` no longer report frames a later join re-simulates with the joiner's inputs; they now trail the current frame and advance only as the session saves (#1046).
 - **Pre-existing:** a hot-join joiner built from a roster that declares a slot with `add_reserved_player` no longer tears down after the mesh commits its join; the joiner drops the declaration and learns dead slots from its snapshot (#1058).
 - **Pre-existing:** an N-peer joiner no longer tears down when a slot its snapshot carried dead is refilled later, including when the new occupant connects to it before the reactivation arrives; the joiner keeps that slot reserved until it reopens it (#1049).
