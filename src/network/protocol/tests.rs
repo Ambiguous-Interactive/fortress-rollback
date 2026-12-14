@@ -8327,5 +8327,8 @@ fn a_packet_that_recovers_lost_frames_is_acknowledged_at_once() {
         vec![Frame::new(4)],
         "a recovering batch is acknowledged in the same poll"
     );
-    assert!(!receiver.input_ack_owed, "the sent ack settles the owed one");
+    assert!(
+        !receiver.input_ack_owed,
+        "the sent ack settles the owed one"
+    );
 }
