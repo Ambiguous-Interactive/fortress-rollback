@@ -3650,9 +3650,11 @@ impl<T: Config> P2PSession<T> {
     /// (the recorder has been taken).
     ///
     /// With the `hot-join` feature, on a 2-peer host with a reserved slot, the
-    /// replay ends before the frame a join could still activate at, as
-    /// [`confirmed_frame`](Self::confirmed_frame) does: a join would
-    /// re-simulate the frames after it. [`into_replay`](Self::into_replay)
+    /// replay ends before the frame a join could still activate at: a join
+    /// would re-simulate the frames after it. It is capped like
+    /// [`confirmed_frame`](Self::confirmed_frame), but a frame drive that fails
+    /// after recording keeps what it recorded, and a later serve activates
+    /// past it. [`into_replay`](Self::into_replay)
     /// ends the session, so it records everything the confirmation fold
     /// holds, which can reach past `confirmed_frame()`.
     ///
@@ -3812,17 +3814,22 @@ impl<T: Config> P2PSession<T> {
     /// past `F` by the input delay, and past it by more under sparse saving,
     /// where `last_saved_frame` trails the current frame. Streaming or
     /// recording those frames with the slot's frozen value would disagree with
-    /// the players. `last_saved_frame` never falls while the host runs solo, so
-    /// every later serve activates at or past today's value. An N-peer serve
+    /// the players. While the host runs solo, `last_saved_frame` falls only
+    /// when an advance fails after saving and its save is dropped (#933); the
+    /// serve gate then also refuses to activate at or below a recorded frame,
+    /// so every later serve activates past every frame this made final. An
+    /// N-peer serve
     /// (more than one remote endpoint) activates differently and flushes before
     /// its commit, so it is left alone.
     ///
     /// The serve also never activates at or below a slot's last frame, the
     /// departed player's freeze after a graceful drop (`poll_hot_join_host`),
     /// so frames through that freeze are already final. The cap is therefore
-    /// the lowest, over reserved slots, of `max(last_saved_frame - 1, freeze)`,
-    /// exactly the earliest activation the serve gate allows; a never-occupied
-    /// slot's freeze is NULL. The result is never below `Frame::NULL`.
+    /// the lowest, over reserved slots, of `max(last_saved_frame - 1, freeze)`;
+    /// a never-occupied slot's freeze is NULL. The gate can only be stricter
+    /// than this (it also defers at or below a recorded frame), so the cap
+    /// never reaches a frame a serve could still re-simulate. The result is
+    /// never below `Frame::NULL`.
     #[cfg_attr(not(feature = "hot-join"), allow(clippy::unused_self))]
     pub(super) fn below_two_peer_activation(&self, frame: Frame) -> Frame {
         #[cfg(feature = "hot-join")]
