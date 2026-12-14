@@ -23,9 +23,9 @@ use web_time::Instant;
 enum Lease {
     /// No session call is in progress: every read goes to the clock.
     Closed,
-    /// A session call is in progress and has not read a clock yet.
-    Open,
-    /// A session call read `clock` at `at`.
+    /// A session call on `clock` is in progress and has not read it yet.
+    Open { clock: *const () },
+    /// A session call on `clock` read it at `at`.
     Read { clock: *const (), at: Instant },
 }
 
@@ -33,45 +33,60 @@ thread_local! {
     static LEASE: Cell<Lease> = const { Cell::new(Lease::Closed) };
 }
 
-/// Keeps the current thread's clock lease open while it lives.
+/// Keeps the current thread's clock lease open for one clock while it lives.
 ///
-/// Guards nest: only the outermost one closes the lease, so a nested entry
-/// point (for example `advance_frame` polling the endpoints) shares its
-/// caller's reading. The guard is `!Send`, because it must drop on the thread
-/// whose lease it opened.
+/// A guard for the clock the open lease already covers joins it, so a nested
+/// entry point (for example `advance_frame` polling the endpoints) shares its
+/// caller's reading. A guard for any other clock (another session with its
+/// own injected clock, driven from a callback inside this call) opens its own
+/// lease and restores the outer one when it drops. The guard is `!Send`,
+/// because it must drop on the thread whose lease it changed.
 #[must_use = "the lease closes when the guard drops"]
 pub(crate) struct ClockLease {
-    outermost: bool,
+    /// The state to restore on drop, or `None` when this guard joined.
+    restore: Option<Lease>,
     _not_send: PhantomData<*const ()>,
 }
 
 impl ClockLease {
-    /// Opens the current thread's lease, or joins the one already open.
-    pub(crate) fn open() -> Self {
-        let outermost = LEASE.with(|lease| {
-            let closed = matches!(lease.get(), Lease::Closed);
-            if closed {
-                lease.set(Lease::Open);
+    /// Opens the current thread's lease for `clock`, or joins the one already
+    /// open for it.
+    #[inline]
+    pub(crate) fn open(clock: Option<&ClockFn>) -> Self {
+        let id = identity(clock);
+        let restore = LEASE.with(|lease| {
+            let current = lease.get();
+            match current {
+                Lease::Open { clock: held } | Lease::Read { clock: held, .. }
+                    if std::ptr::eq(held, id) =>
+                {
+                    None
+                },
+                Lease::Closed | Lease::Open { .. } | Lease::Read { .. } => {
+                    lease.set(Lease::Open { clock: id });
+                    Some(current)
+                },
             }
-            closed
         });
         Self {
-            outermost,
+            restore,
             _not_send: PhantomData,
         }
     }
 }
 
 impl Drop for ClockLease {
+    #[inline]
     fn drop(&mut self) {
-        if self.outermost {
-            LEASE.with(|lease| lease.set(Lease::Closed));
+        if let Some(previous) = self.restore {
+            LEASE.with(|lease| lease.set(previous));
         }
     }
 }
 
 /// The scope a network session's public entry point holds for its whole body:
-/// the session's violation observer, if one is configured, and a clock lease.
+/// the session's violation observer, if one is configured, and a clock lease
+/// for the session's protocol clock.
 #[must_use = "the scope ends when the guard drops"]
 pub(crate) struct CallScope {
     _observer: Option<ScopedObserverGuard>,
@@ -79,17 +94,20 @@ pub(crate) struct CallScope {
 }
 
 impl CallScope {
-    /// Installs `observer` (when present) and opens or joins the clock lease.
-    pub(crate) fn open(observer: Option<ScopedObserverGuard>) -> Self {
+    /// Installs `observer` (when present) and opens or joins the lease for
+    /// `clock`.
+    #[inline]
+    pub(crate) fn open(observer: Option<ScopedObserverGuard>, clock: Option<&ClockFn>) -> Self {
         Self {
             _observer: observer,
-            _clock: ClockLease::open(),
+            _clock: ClockLease::open(clock),
         }
     }
 }
 
 /// Identifies `clock` for the cache: the injected closure's allocation, or
 /// null for the platform clock.
+#[inline]
 fn identity(clock: Option<&ClockFn>) -> *const () {
     clock.map_or(std::ptr::null(), |clock_fn| {
         std::sync::Arc::as_ptr(clock_fn).cast::<()>()
@@ -97,6 +115,7 @@ fn identity(clock: Option<&ClockFn>) -> *const () {
 }
 
 /// Reads `clock` (the platform's monotonic clock when `None`).
+#[inline]
 fn read(clock: Option<&ClockFn>) -> Instant {
     match clock {
         Some(clock_fn) => clock_fn(),
@@ -105,29 +124,29 @@ fn read(clock: Option<&ClockFn>) -> Instant {
 }
 
 /// Returns the current instant on `clock`, reusing the reading the current
-/// session call already took when a lease is open.
+/// session call already took when a lease is open for that clock.
+#[inline]
 pub(crate) fn now(clock: Option<&ClockFn>) -> Instant {
     let id = identity(clock);
     match LEASE.with(Cell::get) {
-        Lease::Closed => read(clock),
         Lease::Read { clock: held, at } if std::ptr::eq(held, id) => at,
-        Lease::Read { .. } => read(clock),
-        Lease::Open => {
+        Lease::Open { clock: held } if std::ptr::eq(held, id) => {
             // Read outside `LEASE.with`, so an injected clock that itself
             // touches the lease cannot observe a half-updated state.
             let at = read(clock);
             LEASE.with(|lease| {
-                if matches!(lease.get(), Lease::Open) {
+                if matches!(lease.get(), Lease::Open { clock: held } if std::ptr::eq(held, id)) {
                     lease.set(Lease::Read { clock: id, at });
                 }
             });
             at
         },
+        Lease::Closed | Lease::Open { .. } | Lease::Read { .. } => read(clock),
     }
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::unwrap_used)]
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -160,7 +179,7 @@ mod tests {
     fn a_lease_reads_the_clock_once_and_closes_with_its_guard() {
         let (clock, reads) = stepping_clock();
         let leased = {
-            let _lease = ClockLease::open();
+            let _lease = ClockLease::open(Some(&clock));
             let first = now(Some(&clock));
             assert_eq!(now(Some(&clock)), first, "a call shares one reading");
             first
@@ -176,10 +195,10 @@ mod tests {
     #[test]
     fn nested_leases_share_the_outer_reading() {
         let (clock, reads) = stepping_clock();
-        let _outer = ClockLease::open();
+        let _outer = ClockLease::open(Some(&clock));
         let outer = now(Some(&clock));
         {
-            let _inner = ClockLease::open();
+            let _inner = ClockLease::open(Some(&clock));
             assert_eq!(now(Some(&clock)), outer);
         }
         assert_eq!(
@@ -194,7 +213,7 @@ mod tests {
     fn another_clock_bypasses_the_cached_reading() {
         let (own, own_reads) = stepping_clock();
         let (other, other_reads) = stepping_clock();
-        let _lease = ClockLease::open();
+        let _lease = ClockLease::open(Some(&own));
         let held = now(Some(&own));
         let _ = now(Some(&other));
         let _ = now(Some(&other));
@@ -204,9 +223,62 @@ mod tests {
     }
 
     #[test]
+    fn a_nested_lease_for_another_clock_restores_the_outer_one() {
+        let (own, own_reads) = stepping_clock();
+        let (other, other_reads) = stepping_clock();
+        let _outer = ClockLease::open(Some(&own));
+        let held = now(Some(&own));
+        {
+            let _inner = ClockLease::open(Some(&other));
+            let inner = now(Some(&other));
+            assert_eq!(
+                now(Some(&other)),
+                inner,
+                "the inner call shares its reading"
+            );
+            assert_eq!(
+                now(Some(&own)),
+                held,
+                "the outer clock's reading survives the inner lease"
+            );
+        }
+        assert_eq!(now(Some(&own)), held, "the outer lease is restored");
+        assert_eq!(own_reads.load(Ordering::Relaxed), 1);
+        assert_eq!(other_reads.load(Ordering::Relaxed), 1);
+        drop(_outer);
+        let _ = now(Some(&own));
+        assert_eq!(own_reads.load(Ordering::Relaxed), 2, "the lease closed");
+    }
+
+    #[test]
+    fn a_panic_inside_a_lease_closes_it() {
+        let (clock, reads) = stepping_clock();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _lease = ClockLease::open(Some(&clock));
+            let _ = now(Some(&clock));
+            panic!("unwind through the lease");
+        }));
+        assert!(unwound.is_err());
+        let _ = now(Some(&clock));
+        let _ = now(Some(&clock));
+        assert_eq!(reads.load(Ordering::Relaxed), 3, "no lease is left open");
+    }
+
+    #[test]
+    fn a_call_scope_opens_the_lease() {
+        let (clock, reads) = stepping_clock();
+        {
+            let _scope = CallScope::open(None, Some(&clock));
+            let held = now(Some(&clock));
+            assert_eq!(now(Some(&clock)), held);
+        }
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn a_lease_is_per_thread() {
         let (clock, reads) = stepping_clock();
-        let _lease = ClockLease::open();
+        let _lease = ClockLease::open(Some(&clock));
         let _ = now(Some(&clock));
         let remote = Arc::clone(&clock);
         std::thread::spawn(move || {

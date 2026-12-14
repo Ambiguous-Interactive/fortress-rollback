@@ -755,6 +755,7 @@ impl<T: Config> SpectatorSession<T> {
             self.violation_observer
                 .as_ref()
                 .map(|observer| crate::telemetry::push_violation_observer(Arc::clone(observer))),
+            self.hosts.first().and_then(UdpProtocol::clock),
         )
     }
 

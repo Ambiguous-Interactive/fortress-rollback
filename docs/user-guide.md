@@ -1704,7 +1704,7 @@ The **clock abstraction** solves this by letting you inject a custom monotonic t
 | `ProtocolConfig::clock`     | `Option<ClockFn>` -- when `Some`, the protocol uses this clock for all timing |
 | `ChaosSocket::with_clock()` | Injects a custom clock into ChaosSocket for deterministic latency simulation  |
 
-When `clock` is `None` (the default), the protocol uses `web_time::Instant::now()` directly. Either way, the per-frame entry points (`add_local_input`, `advance_frame` and `poll_remote_clients`) read the clock at most once per call, and every endpoint in that call shares the reading. Quality reports encode a local monotonic elapsed timestamp that the peer echoes verbatim; it is not an epoch, `Date`, or synchronized wall-clock value. This is the correct setting for production.
+When `clock` is `None` (the default), the protocol uses `web_time::Instant::now()` directly. Either way, a session's entry points that drive its endpoints (among them `add_local_input`, `advance_frame` and `poll_remote_clients`) read the clock at most once per call, and every endpoint in that call shares the reading; a `ChaosSocket` given the same clock reads it separately. Quality reports encode a local monotonic elapsed timestamp that the peer echoes verbatim; it is not an epoch, `Date`, or synchronized wall-clock value. This is the correct setting for production.
 
 #### Creating a Controllable Clock
 

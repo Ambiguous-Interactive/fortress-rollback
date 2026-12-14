@@ -3318,8 +3318,9 @@ impl<T: Config> P2PSession<T> {
         // a violation (the all-disconnected fallback below), not only via the
         // already-scoped `advance_frame`/`poll_remote_clients`, so it installs
         // the per-session observer scope too. When no observer is configured this
-        // is a cheap `Option` check (no push), so it adds no cost to the common
-        // path; nested under a driver method's scope it is a harmless re-push.
+        // is a cheap `Option` check (no push) plus a thread-local clock-lease
+        // check (#1036); nested under a driver method's scope it is a harmless
+        // re-push that joins the open lease.
         let _violation_scope = self.scoped_violation_observer();
         #[cfg(test)]
         self.confirmed_frame_folds
@@ -4298,6 +4299,7 @@ impl<T: Config> P2PSession<T> {
             self.violation_observer
                 .as_ref()
                 .map(|observer| crate::telemetry::push_violation_observer(Arc::clone(observer))),
+            self.protocol_config.clock.as_ref(),
         )
     }
 
