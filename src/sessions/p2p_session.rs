@@ -594,10 +594,7 @@ struct HotJoinTiming {
 /// stay deterministic under the simulation harness.
 #[cfg(feature = "hot-join")]
 fn clock_now(clock: Option<&ClockFn>) -> web_time::Instant {
-    match clock {
-        Some(clock_fn) => clock_fn(),
-        None => web_time::Instant::now(),
-    }
+    crate::clock_lease::now(clock)
 }
 
 /// Per-session hot-join orchestration state.
@@ -3321,8 +3318,9 @@ impl<T: Config> P2PSession<T> {
         // a violation (the all-disconnected fallback below), not only via the
         // already-scoped `advance_frame`/`poll_remote_clients`, so it installs
         // the per-session observer scope too. When no observer is configured this
-        // is a cheap `Option` check (no push), so it adds no cost to the common
-        // path; nested under a driver method's scope it is a harmless re-push.
+        // is a cheap `Option` check (no push) plus a thread-local clock-lease
+        // check (#1036); nested under a driver method's scope it is a harmless
+        // re-push that joins the open lease.
         let _violation_scope = self.scoped_violation_observer();
         #[cfg(test)]
         self.confirmed_frame_folds
@@ -4283,22 +4281,26 @@ impl<T: Config> P2PSession<T> {
         self.violation_observer.as_ref()
     }
 
-    /// Installs the session's configured violation observer (if any) as the
-    /// current thread's scoped observer for the duration of a public entry
-    /// point, so every `report_violation!` emitted beneath it routes to the
-    /// per-session observer. Returns `None` (a no-op — violations fall back to
-    /// the default `TracingObserver`) when no observer was configured.
+    /// Opens a public entry point's scope. It installs the session's configured
+    /// violation observer (if any) as the current thread's scoped observer, so
+    /// every `report_violation!` emitted beneath it routes to the per-session
+    /// observer; without one, violations fall back to the default
+    /// `TracingObserver`. It also opens the thread's clock lease, so the whole
+    /// call shares one protocol-clock reading however many endpoints it drives
+    /// (#1036).
     ///
     /// Hold the returned guard in a local (`let _scope = …;`) for the whole
     /// method body. Nested entry points (e.g. `advance_frame` calling
     /// `poll_remote_clients`) push the same observer twice and pop in LIFO
-    /// order, which is harmless.
+    /// order, which is harmless, and share the outer call's clock reading.
     #[inline]
-    #[must_use]
-    fn scoped_violation_observer(&self) -> Option<crate::telemetry::ScopedObserverGuard> {
-        self.violation_observer
-            .as_ref()
-            .map(|observer| crate::telemetry::push_violation_observer(Arc::clone(observer)))
+    fn scoped_violation_observer(&self) -> crate::clock_lease::CallScope {
+        crate::clock_lease::CallScope::open(
+            self.violation_observer
+                .as_ref()
+                .map(|observer| crate::telemetry::push_violation_observer(Arc::clone(observer))),
+            self.protocol_config.clock.as_ref(),
+        )
     }
 
     /// Returns a reference to the telemetry observer, if one is attached.

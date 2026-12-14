@@ -17,8 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - A peer counts conditions it used to log: filtered and refused messages in `PeerMetrics`; sub-floor inputs, ignored hot-join lifecycle messages and drop takeovers in `SessionMetrics`; lost OS randomness is a `Configuration` violation. Clippy bans `tracing` level macros (#1047).
-- A host counts each poll it holds a hot-join request back, rather than serving it, in `SessionMetrics::hot_join_serves_deferred`, which applications can read, instead of logging it at trace level (#1037).
-- A hot-joiner counts each input it holds back from a peer, while it waits for that peer's stream from the activation frame, in `PeerMetrics::inputs_held_past_activation` (#1045).
+- A session call reads the protocol clock once and shares that reading with every endpoint, instead of each endpoint reading it on every poll, message and send: a warmed 8-player frame reads it twice instead of 44 times (#1036).
+- A host counts each poll it defers a hot-join in `SessionMetrics::hot_join_serves_deferred` (#1037), and a hot-joiner each `Input` packet it sets aside while awaiting a peer's stream from the activation frame in `PeerMetrics::inputs_held_past_activation` (#1045).
 - A peer no longer sends a separate `InputAck` for every input packet it receives, since the `Input` it sends each frame carries the acknowledgement; a full frame over loopback UDP takes about a third less time at 8 and 16 players (#1035).
 - An ack goes out alone at once for a batch recovering lost frames, a stale retry, or one showing half of `pending_output_limit` unacknowledged, else on a poll 3/4 frame (at most half the retry interval) after it is first seen owed, or a stopped clock's 3rd poll (#1035).
 - Peers should share one `pending_output_limit`: a peer whose limit is below half of its peer's can lose up to 3/4 of a frame of round-trip budget to a deferred acknowledgement before it disconnects (#1035).

@@ -614,6 +614,15 @@ pub struct ProtocolConfig {
     ///
     /// When `None` (the default), the protocol uses [`Instant::now()`] directly.
     ///
+    /// A session's entry points that drive its endpoints (among them
+    /// `add_local_input`, `advance_frame` and `poll_remote_clients`) read this
+    /// clock at most once per call, and every endpoint in that call shares the
+    /// reading. A clock that advances on each read therefore advances once per
+    /// such call, not once per endpoint, message or send. A session driven
+    /// from a callback inside another session's call on the same clock shares
+    /// that call's reading. A [`ChaosSocket`](crate::ChaosSocket) given the
+    /// same clock reads it separately.
+    ///
     /// # Example
     ///
     /// ```

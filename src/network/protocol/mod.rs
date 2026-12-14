@@ -1267,13 +1267,17 @@ impl<T: Config> UdpProtocol<T> {
         })
     }
 
+    /// The injected protocol clock, if one is configured.
+    pub(crate) fn clock(&self) -> Option<&crate::sessions::config::ClockFn> {
+        self.protocol_config.clock.as_ref()
+    }
+
     /// Returns the current time, using the custom clock if configured, or
-    /// [`Instant::now()`] otherwise.
+    /// [`Instant::now()`] otherwise. Inside a session call this is the call's
+    /// one shared reading (see [`crate::clock_lease`]), so an endpoint costs no
+    /// clock reads of its own per message or send (#1036).
     fn now(&self) -> Instant {
-        match &self.protocol_config.clock {
-            Some(clock_fn) => clock_fn(),
-            None => Instant::now(),
-        }
+        crate::clock_lease::now(self.protocol_config.clock.as_ref())
     }
 
     /// Returns milliseconds elapsed on the protocol clock since this endpoint
