@@ -15,7 +15,7 @@ use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criteri
 use fortress_rollback::{
     Config, DisconnectBehavior, FortressError, FortressEvent, FortressRequest, Message,
     NonBlockingSocket, P2PSession, PlayerHandle, PlayerType, ProtocolConfig, SessionBuilder,
-    SessionState, NULL_FRAME,
+    SessionState, UdpNonBlockingSocket, NULL_FRAME,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -489,10 +489,128 @@ fn bench_post_drop_advance_frame(c: &mut Criterion) {
     group.finish();
 }
 
+/// Builds a synchronized, warmed mesh of `num_players` sessions over real
+/// loopback UDP sockets on ephemeral ports.
+fn udp_mesh(num_players: usize) -> (Vec<P2PSession<BenchConfig>>, ManualClock) {
+    let sockets: Vec<UdpNonBlockingSocket> = (0..num_players)
+        .map(|_| UdpNonBlockingSocket::bind_to_port(0).expect("bind loopback UDP socket"))
+        .collect();
+    let addresses: Vec<SocketAddr> = sockets
+        .iter()
+        .map(|socket| {
+            let port = socket.local_addr().expect("bound UDP address").port();
+            SocketAddr::from(([127, 0, 0, 1], port))
+        })
+        .collect();
+    let (clock, protocol_clock) = ManualClock::new();
+    let mut sessions = Vec::with_capacity(num_players);
+    for (local_index, socket) in sockets.into_iter().enumerate() {
+        let protocol_config = ProtocolConfig {
+            protocol_rng_seed: Some(
+                0x5544_5000_0000_0000_u64
+                    .checked_add(u64::try_from(local_index).expect("player index fits u64"))
+                    .expect("benchmark seed fits u64"),
+            ),
+            clock: Some(Arc::clone(&protocol_clock)),
+            ..ProtocolConfig::default()
+        };
+        let mut builder = SessionBuilder::<BenchConfig>::new()
+            .with_num_players(num_players)
+            .expect("supported benchmark player count")
+            .with_protocol_config(protocol_config);
+        for (player_index, &addr) in addresses.iter().enumerate() {
+            let player_type = if player_index == local_index {
+                PlayerType::Local
+            } else {
+                PlayerType::Remote(addr)
+            };
+            builder = builder
+                .add_player(player_type, PlayerHandle::new(player_index))
+                .expect("add benchmark player");
+        }
+        sessions.push(
+            builder
+                .start_p2p_session(socket)
+                .expect("start benchmark UDP session"),
+        );
+    }
+    for _ in 0..SYNC_ATTEMPTS {
+        poll_mesh(&mut sessions, &clock);
+        if sessions
+            .iter()
+            .all(|session| session.current_state() == SessionState::Running)
+        {
+            break;
+        }
+    }
+    assert!(
+        sessions
+            .iter()
+            .all(|session| session.current_state() == SessionState::Running),
+        "all UDP benchmark sessions must synchronize"
+    );
+    let mut input = 0_u8;
+    for _ in 0..WARMUP_FRAMES {
+        full_frame(&mut sessions, &clock, &mut input);
+    }
+    (sessions, clock)
+}
+
+/// One 60 fps frame of the game loop on every session: stage the local
+/// input, poll twice 8 ms apart, then advance (which polls once more).
+fn full_frame(sessions: &mut [P2PSession<BenchConfig>], clock: &ManualClock, input: &mut u8) {
+    for (player_index, session) in sessions.iter_mut().enumerate() {
+        session
+            .add_local_input(PlayerHandle::new(player_index), BenchInput(*input))
+            .expect("stage full-frame input");
+    }
+    *input = input.wrapping_add(1);
+    for _ in 0..2 {
+        clock.advance(Duration::from_millis(8));
+        for session in sessions.iter_mut() {
+            session.poll_remote_clients();
+        }
+    }
+    for session in sessions.iter_mut() {
+        handle_requests(session.advance_frame().expect("advance full frame"));
+    }
+}
+
+/// Times a whole frame of the mesh, polls and network included (#1035):
+/// `advance_frame` alone cannot see what a poll sends, such as the
+/// standalone acknowledgements every received input packet used to trigger.
+/// `udp` runs over real loopback sockets, where every datagram is a system
+/// call; `memory` runs over the in-process fabric. Informational: no budget,
+/// and the group name stays clear of the gated `H-16P advance_frame`.
+fn bench_full_frame(c: &mut Criterion) {
+    let mut group = c.benchmark_group("H-16P full frame");
+    for num_players in [8, 16] {
+        for transport in ["memory", "udp"] {
+            let mut fixture: Option<(Vec<P2PSession<BenchConfig>>, ManualClock)> = None;
+            let mut input = 0_u8;
+            group.bench_function(
+                BenchmarkId::new(transport, format!("N={num_players}")),
+                |b| {
+                    let (sessions, clock) = fixture.get_or_insert_with(|| {
+                        if transport == "udp" {
+                            udp_mesh(num_players)
+                        } else {
+                            synchronized_mesh(num_players)
+                        }
+                    });
+                    b.iter(|| full_frame(sessions, clock, &mut input));
+                },
+            );
+        }
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_confirmed_frame,
     bench_advance_frame,
-    bench_post_drop_advance_frame
+    bench_post_drop_advance_frame,
+    bench_full_frame
 );
 criterion_main!(benches);

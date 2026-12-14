@@ -242,7 +242,8 @@ fn sent(session: &P2PSession<StubConfig>, remote: usize, kind: MessageKind) -> u
         .get(kind)
 }
 
-/// One poll and one advance of each peer: the steady game loop.
+/// One 60 fps frame of the steady game loop: time moves one frame, then each
+/// peer polls and advances back to back (the advance polls again first).
 fn steady_frame(
     sess1: &mut P2PSession<StubConfig>,
     sess2: &mut P2PSession<StubConfig>,
@@ -250,7 +251,9 @@ fn steady_frame(
     clock: &TestClock,
     frame: u32,
 ) -> Result<(), FortressError> {
-    poll_with_advance(sess1, sess2, clock, 1);
+    clock.advance(std::time::Duration::from_millis(16));
+    sess1.poll_remote_clients();
+    sess2.poll_remote_clients();
     sess1.add_local_input(PlayerHandle::new(0), StubInput { inp: frame })?;
     sess2.add_local_input(PlayerHandle::new(1), StubInput { inp: frame })?;
     stubs.0.handle_requests(sess1.advance_frame()?);

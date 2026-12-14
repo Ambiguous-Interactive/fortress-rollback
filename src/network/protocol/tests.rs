@@ -3253,6 +3253,13 @@ fn on_input_decode_guard_false_only_for_stale_pruned_reference() {
     // No inputs were staged (decode still gated; stale frames are redundant).
     let keys_after: Vec<Frame> = protocol.recv_inputs.keys().copied().collect();
     assert_eq!(keys_after, keys_before, "stale packet stages nothing");
+    // The re-ack is owed (#1035): the next Input carries it, or `poll` sends
+    // it alone. Emit it as `poll` would.
+    assert!(
+        protocol.input_ack_owed,
+        "a stale retransmission with a pruned reference must owe a re-ack"
+    );
+    protocol.send_input_ack();
     assert!(matches!(
             protocol.send_queue.back().map(|message| &message.body),
             Some(MessageBody::InputAck(InputAck { ack_frame })) if *ack_frame == Frame::new(100)
@@ -4899,13 +4906,85 @@ fn receiver_merges_gossip_from_nudge_shaped_packet_without_staging_inputs() {
             .any(|event| matches!(event, Event::Input { .. })),
         "a nudge must not stage any input"
     );
-    // ...and the receiver replied with the normal duplicate-packet ack.
+    // ...and the receiver owes the normal duplicate-packet ack (#1035).
     assert!(
-        receiver
+        receiver.input_ack_owed,
+        "the receiver acks a nudge exactly like any duplicate Input packet"
+    );
+}
+
+/// #1035: an owed `InputAck` waits for an `Input` to carry it. `poll` sends it
+/// alone only once it has been owed for `input_ack_delay` since a poll first
+/// saw it, and any queued `Input` settles it.
+#[test]
+fn owed_input_ack_waits_a_sub_frame_interval_or_rides_the_next_input() {
+    let (mut protocol, clock) = running_nudge_protocol();
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    let acks = |protocol: &UdpProtocol<TestConfig>| {
+        protocol
             .send_queue
             .iter()
-            .any(|message| matches!(message.body, MessageBody::InputAck(_))),
-        "the receiver acks a nudge exactly like any duplicate Input packet"
+            .filter(|message| matches!(message.body, MessageBody::InputAck(_)))
+            .count()
+    };
+    let delay = protocol.input_ack_delay();
+    assert!(delay > Duration::ZERO);
+
+    // Owed and seen by a poll: nothing goes out before the delay.
+    protocol.input_ack_owed = true;
+    let _ = protocol.poll(&connect_status).count();
+    *clock.lock().unwrap() += delay - Duration::from_nanos(1);
+    let _ = protocol.poll(&connect_status).count();
+    assert_eq!(acks(&protocol), 0, "not before the sub-frame delay");
+    // At the delay it goes out alone, once.
+    *clock.lock().unwrap() += Duration::from_nanos(1);
+    let _ = protocol.poll(&connect_status).count();
+    *clock.lock().unwrap() += delay;
+    let _ = protocol.poll(&connect_status).count();
+    assert_eq!(acks(&protocol), 1, "sent once at the delay");
+    assert!(!protocol.input_ack_owed);
+
+    // An Input queued in between settles it: no standalone ack follows.
+    protocol.send_queue.clear();
+    protocol.input_ack_owed = true;
+    let _ = protocol.poll(&connect_status).count();
+    protocol.pending_output.push_back(InputBytes {
+        frame: Frame::new(0),
+        bytes: vec![0; 4],
+    });
+    protocol.send_pending_output(&connect_status);
+    assert!(
+        !protocol.input_ack_owed,
+        "the Input carries the acknowledgement"
+    );
+    *clock.lock().unwrap() += delay * 2;
+    let _ = protocol.poll(&connect_status).count();
+    assert_eq!(acks(&protocol), 0);
+}
+
+/// #1035: an injected clock that never advances cannot hold an owed ack
+/// forever: after `INPUT_ACK_MAX_OWED_POLLS` polls it goes out.
+#[test]
+fn owed_input_ack_goes_out_after_bounded_polls_of_a_frozen_clock() {
+    let (mut protocol, _clock) = running_nudge_protocol();
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    protocol.input_ack_owed = true;
+    for _ in 1..INPUT_ACK_MAX_OWED_POLLS {
+        let _ = protocol.poll(&connect_status).count();
+    }
+    assert!(
+        protocol.input_ack_owed,
+        "still owed one poll before the bound"
+    );
+    let _ = protocol.poll(&connect_status).count();
+    assert!(!protocol.input_ack_owed);
+    assert_eq!(
+        protocol
+            .send_queue
+            .iter()
+            .filter(|message| matches!(message.body, MessageBody::InputAck(_)))
+            .count(),
+        1
     );
 }
 

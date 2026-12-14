@@ -122,6 +122,22 @@ impl<T: Config> UdpProtocol<T> {
                     self.last_floor_request_time = now;
                 }
 
+                // Standalone input ack (#1035): only when no Input has carried
+                // the owed acknowledgement for a sub-frame interval since this
+                // poll first saw it, or across a clock that does not advance.
+                if self.input_ack_owed {
+                    if self.input_ack_owed_polls == 0 {
+                        self.input_ack_owed_since = now;
+                    }
+                    self.input_ack_owed_polls = self.input_ack_owed_polls.saturating_add(1);
+                    if now.saturating_duration_since(self.input_ack_owed_since)
+                        >= self.input_ack_delay()
+                        || self.input_ack_owed_polls >= INPUT_ACK_MAX_OWED_POLLS
+                    {
+                        self.send_input_ack();
+                    }
+                }
+
                 // periodically send a quality report
                 if now.saturating_duration_since(self.running_last_quality_report)
                     > self.protocol_config.quality_report_interval
@@ -925,6 +941,12 @@ impl<T: Config> UdpProtocol<T> {
         // Per-kind send tally: one bucket per packet keeps
         // `messages_sent_by_kind.total() == packets_sent`.
         self.messages_sent_by_kind.record(msg.kind());
+        // Every Input and InputAck carries the cumulative `last_recv_frame`
+        // acknowledgement, settling any owed ack (#1035).
+        if matches!(msg.body, MessageBody::Input(_) | MessageBody::InputAck(_)) {
+            self.input_ack_owed = false;
+            self.input_ack_owed_polls = 0;
+        }
 
         // add the packet to the back of the send queue
         self.send_queue.push_back(msg);

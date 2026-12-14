@@ -105,6 +105,9 @@ fn floor_round_seq_is_newer(candidate: u32, baseline: u32) -> bool {
 /// Lower bound on [`UdpProtocol::floor_request_interval`]: at most 1,000
 /// `FloorRequest`s per second per relay, whatever the configured `fps` (#979).
 const MIN_FLOOR_REQUEST_INTERVAL: Duration = Duration::from_millis(1);
+/// Endpoint polls after which an owed [`InputAck`] goes out even if the
+/// injected clock has not advanced by [`UdpProtocol::input_ack_delay`] (#1035).
+const INPUT_ACK_MAX_OWED_POLLS: u8 = 16;
 
 fn next_floor_round_seq(current: u32) -> u32 {
     let next = current.wrapping_add(1);
@@ -369,6 +372,17 @@ where
     sync_timeout_event_sent: bool,
     running_last_quality_report: Instant,
     running_last_input_recv: Instant,
+    /// Whether this endpoint owes its peer an [`InputAck`] (#1035): set when
+    /// an `Input` arrives, cleared when any `Input` (whose `ack_frame` carries
+    /// the same cumulative acknowledgement) or `InputAck` is queued. A peer
+    /// that sends an `Input` every frame never sends the ack alone; one that
+    /// sends none (at the prediction limit, in lockstep, or a spectator) sends
+    /// it from `poll` once it has been owed for [`Self::input_ack_delay`], or
+    /// for [`INPUT_ACK_MAX_OWED_POLLS`] polls of a clock that does not advance.
+    input_ack_owed: bool,
+    /// Polls that have seen the current owed ack, and the time of the first.
+    input_ack_owed_polls: u8,
+    input_ack_owed_since: Instant,
     disconnect_notify_sent: bool,
     disconnect_event_sent: bool,
 
@@ -1095,6 +1109,9 @@ impl<T: Config> UdpProtocol<T> {
             sync_timeout_event_sent: false,
             running_last_quality_report: now,
             running_last_input_recv: now,
+            input_ack_owed: false,
+            input_ack_owed_polls: 0,
+            input_ack_owed_since: now,
             disconnect_notify_sent: false,
             disconnect_event_sent: false,
 
@@ -2549,8 +2566,9 @@ impl<T: Config> UdpProtocol<T> {
                 }
             }
 
-            // send an input ack
-            self.send_input_ack();
+            // Owe the input ack: the next Input this endpoint sends carries it,
+            // and `poll` sends it alone if none goes out soon (#1035).
+            self.input_ack_owed = true;
 
             // delete received inputs that are too old. `recv_inputs` is keyed by
             // frame in ascending order, so pop the stale prefix instead of
@@ -2568,7 +2586,7 @@ impl<T: Config> UdpProtocol<T> {
             if ack_disposition == AckDisposition::Apply {
                 self.apply_classified_ack_frame(body.ack_frame, ack_disposition);
             }
-            self.send_input_ack();
+            self.input_ack_owed = true;
         }
     }
 
@@ -2623,6 +2641,13 @@ impl<T: Config> UdpProtocol<T> {
     /// with timing jitter, and never below [`MIN_FLOOR_REQUEST_INTERVAL`], so the
     /// rate stays bounded for any `fps` (including an unvalidated zero or an
     /// extreme value). Panic-free: every step is checked or saturating.
+    /// How long an owed [`InputAck`] may wait for an `Input` to carry it: the
+    /// same sub-frame spacing as [`Self::floor_request_interval`], so a peer
+    /// that advances every frame never sends it alone (#1035).
+    pub(super) fn input_ack_delay(&self) -> Duration {
+        self.floor_request_interval()
+    }
+
     fn floor_request_interval(&self) -> Duration {
         u32::try_from(self.fps)
             .ok()
