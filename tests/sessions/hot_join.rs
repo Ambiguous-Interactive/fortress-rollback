@@ -5422,6 +5422,23 @@ fn spectator_stream_matches_the_players_across_a_two_peer_join_with_input_delay(
             "{case}: the spectator played slot 1 differently from the players \
              (frame, players, spectator): {spectator_mismatches:?}"
         );
+        // The replay is a contiguous prefix by construction; it must not be
+        // empty or stop short. An export after the join reaches past the
+        // activation window. One taken at frame 17 holds the frames that were
+        // final then: every frame below the host's frame 12, when the joiner
+        // was built, and nothing from the activation frame on.
+        let replay_len = i32::try_from(run.replay_slot.len()).expect("fits");
+        if take_replay_at.is_none() {
+            assert!(
+                replay_len > run.joined_at.as_i32() + 8,
+                "{case}: the replay reaches past the activation window ({replay_len} frames)"
+            );
+        } else {
+            assert!(
+                (12..run.joined_at.as_i32()).contains(&replay_len),
+                "{case}: the early replay holds the frames final at extraction ({replay_len} frames)"
+            );
+        }
         let replay_mismatches: Vec<_> = run
             .replay_slot
             .iter()
@@ -5527,10 +5544,14 @@ fn a_rejoin_after_a_graceful_drop_keeps_the_departed_players_frames() -> Result<
         // 0 solo, 1 first joiner running, 2 rejoining, 3 second joiner running.
         let mut phase = 0;
         let mut deferred_before_rejoin = None;
+        let mut rejoined_at = None;
         for step in 1..=1500_u32 {
             host.poll_remote_clients();
             for event in drain_events(&mut host) {
                 if let FortressEvent::PeerJoined { .. } = event {
+                    if phase == 2 {
+                        rejoined_at = Some(host.current_frame().as_i32());
+                    }
                     phase = if phase == 2 { 3 } else { 1 };
                 }
             }
@@ -5602,6 +5623,19 @@ fn a_rejoin_after_a_graceful_drop_keeps_the_departed_players_frames() -> Result<
             assert_eq!(deferred, 0, "{case}: nothing to hold back");
         }
         let confirmed = host.confirmed_frame().as_i32();
+        // Both outputs must be contiguous and reach past the rejoin, or an
+        // empty or stalled one would pass the comparisons below.
+        let rejoined_at = rejoined_at.expect("phase 3 records the rejoin frame");
+        let played: Vec<i32> = spectator_slot.keys().copied().collect();
+        assert_eq!(
+            played,
+            (0..i32::try_from(played.len()).expect("fits")).collect::<Vec<_>>(),
+            "{case}: the spectator plays every frame once, in order"
+        );
+        assert!(
+            played.last().is_some_and(|last| *last > rejoined_at + 8),
+            "{case}: the spectator plays past the rejoin at {rejoined_at}"
+        );
         let spectator_mismatches: Vec<_> = spectator_slot
             .keys()
             .filter(|frame| **frame < confirmed)
@@ -5616,6 +5650,14 @@ fn a_rejoin_after_a_graceful_drop_keeps_the_departed_players_frames() -> Result<
             "{case}: (frame, players, spectator): {spectator_mismatches:?}"
         );
         let replay = host.take_replay()?;
+        assert!(
+            i32::try_from(replay.frames.len()).expect("fits") > rejoined_at + 8,
+            "{case}: the replay reaches past the rejoin at {rejoined_at}"
+        );
+        assert_eq!(
+            replay.metadata.skipped_frames, 0,
+            "{case}: the replay records every frame"
+        );
         let replay_mismatches: Vec<_> = replay
             .frames
             .iter()
