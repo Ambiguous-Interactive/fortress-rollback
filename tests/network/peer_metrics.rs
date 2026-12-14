@@ -89,6 +89,18 @@ fn peer_metrics_account_for_bidirectional_traffic() -> Result<(), FortressError>
             m.packets_received,
             "{label}: received kind total != packets_received — {m:?}"
         );
+        // An honest, in-order link drops nothing (#1047).
+        assert_eq!(
+            (
+                m.messages_dropped_after_shutdown,
+                m.messages_dropped_stale_connection,
+                m.messages_dropped_out_of_state,
+                m.floor_replies_superseded,
+                m.floor_messages_rejected,
+            ),
+            (0, 0, 0, 0, 0),
+            "{label}: an honest link drops no messages — {m:?}"
+        );
     }
     Ok(())
 }

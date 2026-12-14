@@ -2837,6 +2837,12 @@ impl<T: Config> UdpProtocol<T> {
     /// `num_players` are ignored; a reported `Frame::NULL` slot makes the session
     /// fold fall back to `last_frame`.
     fn on_floor_reply(&mut self, body: &FloorReply) {
+        // Round 0 is reserved and never requested, so no honest peer echoes
+        // it: reject it before the serial comparison would call it stale.
+        if body.round_seq == 0 {
+            self.floor_messages_rejected = self.floor_messages_rejected.saturating_add(1);
+            return;
+        }
         if !floor_round_seq_is_newer(body.round_seq, self.floor_reply_seq) {
             self.floor_replies_superseded = self.floor_replies_superseded.saturating_add(1);
             return;

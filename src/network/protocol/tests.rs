@@ -2888,6 +2888,7 @@ fn floor_round_drops_are_counted_as_superseded_or_rejected() {
     for _ in 0..3 {
         protocol.send_floor_request();
     }
+    protocol.on_floor_reply(&reply(0, &[0, 0, 9])); // reserved round 0
     protocol.on_floor_reply(&reply(4, &[0, 0, 9])); // unsolicited: only 3 issued
     protocol.on_floor_reply(&reply(3, &[0, 0])); // incomplete
     protocol.on_floor_reply(&reply(3, &[0, 0, 4])); // accepted
@@ -2895,8 +2896,8 @@ fn floor_round_drops_are_counted_as_superseded_or_rejected() {
     protocol.on_floor_reply(&reply(2, &[0, 0, 6])); // reordered, older
     let metrics = protocol.peer_metrics();
     assert_eq!(
-        metrics.floor_messages_rejected, 3,
-        "round 0 request, unsolicited reply, incomplete reply"
+        metrics.floor_messages_rejected, 4,
+        "round 0 request, round 0 reply, unsolicited reply, incomplete reply"
     );
     assert_eq!(
         metrics.floor_replies_superseded, 2,

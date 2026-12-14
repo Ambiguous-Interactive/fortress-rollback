@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- A peer counts each message it drops in `PeerMetrics`, by reason (after shutdown, a stale connection id, out of state, a superseded or a rejected floor-round message), instead of logging it at trace level, and no longer narrates routine sends and acks (#1047).
+- A peer counts messages it filters before handling (after shutdown, a stale connection id, out of state) and floor-round messages it refuses (superseded or rejected) in `PeerMetrics` instead of logging them at trace level, and no longer narrates routine sends (#1047).
 - A host counts each poll it holds a hot-join request back, rather than serving it, in `SessionMetrics::hot_join_serves_deferred`, which applications can read, instead of logging it at trace level (#1037).
 - A hot-joiner counts each input it holds back from a peer, while it waits for that peer's stream from the activation frame, in `PeerMetrics::inputs_held_past_activation` (#1045).
 - A peer no longer sends a separate `InputAck` for every input packet it receives, since the `Input` it sends each frame carries the acknowledgement; a full frame over loopback UDP takes about a third less time at 8 and 16 players (#1035).
@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Pre-existing:** on a 2-peer hot-join host with a reserved slot, `confirmed_frame()` and `confirmed_inputs_for_frame()` no longer report frames a join re-simulates, so they trail the current frame, and a serve no longer activates below frames a failed advance recorded (#1046).
+- **Pre-existing:** on a 2-peer hot-join host with a reserved slot, `confirmed_frame()` and `confirmed_inputs_for_frame()` no longer report frames a join re-simulates, and a serve no longer activates at or below frames a failed advance recorded (#1046).
 - **Pre-existing:** a hot-join joiner built from a roster that declares a slot with `add_reserved_player` no longer tears down after the mesh commits its join; the joiner drops the declaration and learns dead slots from its snapshot (#1058).
 - **Pre-existing:** an N-peer joiner no longer tears down when a slot its snapshot carried dead is refilled later, including when the new occupant connects to it before the reactivation arrives; the joiner keeps that slot reserved until it reopens it (#1049).
 - **Pre-existing:** a coordinator holding a committed drop no longer halts when more prepares arrive than its deferred-prepare bound, from a flooding peer or several honest requesters; the overflow is discarded as a reported peer artifact and resent (#1034).

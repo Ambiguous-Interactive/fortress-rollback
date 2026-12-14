@@ -1038,8 +1038,11 @@ impl Serialize for MessageKindCounts {
 ///
 /// # Counters vs gauges
 ///
-/// The byte, packet, message-kind, and input-compression fields are **cumulative
-/// counters**, monotonic for the life of the endpoint. The trailing five fields —
+/// Every field except the five below is a **cumulative counter**, monotonic
+/// for the life of the endpoint: the byte, packet, message-kind,
+/// input-compression, held-input and dropped-message counts. A hot-join that
+/// rebuilds the endpoint for a new occupant starts a new life, so every counter
+/// returns to zero then. Five fields —
 /// [`pending_output_len`](Self::pending_output_len),
 /// [`pending_checksums_len`](Self::pending_checksums_len),
 /// [`ping_ms`](Self::ping_ms),
@@ -1188,9 +1191,11 @@ pub struct PeerMetrics {
     /// rejoined, or forged traffic. A few after a rejoin are expected.
     pub messages_dropped_stale_connection: u64,
 
-    /// Messages from this peer that its current protocol state does not admit,
-    /// such as inputs before synchronization completes or anything but a
-    /// sync request and a drop acknowledgement after a disconnect. This also
+    /// Messages from this peer that this endpoint's current protocol state does
+    /// not admit, such as inputs before this endpoint finishes synchronizing or
+    /// anything but a sync request and a drop acknowledgement after a
+    /// disconnect. A few around synchronization are possible when the peer
+    /// finishes first and starts sending. This also
     /// counts a `Goodbye` received during synchronization before the endpoint
     /// bound the sender's connection id, which could be a delayed closure from
     /// an earlier era.
@@ -1202,8 +1207,8 @@ pub struct PeerMetrics {
     pub floor_replies_superseded: u64,
 
     /// Floor-round messages from this peer that were malformed or unsolicited:
-    /// a request for the reserved round 0, a reply to a round this endpoint
-    /// never requested, or a reply missing a slot. Any count points to an
+    /// a request or reply for the reserved round 0, a reply to a round this
+    /// endpoint never requested, or a reply missing a slot. Any count points to an
     /// incompatible or misbehaving peer. Zero outside the 4-or-more-peer
     /// relay topology.
     pub floor_messages_rejected: u64,
