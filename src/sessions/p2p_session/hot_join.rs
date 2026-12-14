@@ -4329,17 +4329,37 @@ impl<T: Config> P2PSession<T> {
         // Input sent before its backfill that starts later is held back
         // (#1045). See `endpoint_carries_a_live_slot` for which endpoints get
         // the floor (#1051).
+        //
+        // An endpoint whose slots are all carried dead takes the shape a
+        // survivor gives a slot whose reactivation it has accepted: its handles
+        // are reserved, which keeps its gossip out of the confirmed-frame and
+        // disconnect folds, and it stays open (#1049). Unreserved, the slot's
+        // next occupant handshakes with it before this joiner accepts that
+        // reactivation, and the occupant's default `{connected, NULL}` status
+        // mined the slot's freeze to NULL in the disconnect fold, below this
+        // joiner's snapshot baseline: the joiner tore down. Closing it instead
+        // would strand an occupant that already bound to it, because the
+        // reactivation's rearm then starts a connection era the occupant
+        // filters. It gets no late backfill: the reopen backfills the occupant
+        // from its own activation frame.
+        let mut carried_dead_handles = Vec::new(); // alloc-bound: at most num_players handles across the registry.
         for (addr, endpoint) in self.player_reg.remotes.iter_mut() {
             if endpoint_carries_a_live_slot(
                 endpoint.handle_slice(),
                 &buffered.snapshot.bridge_statuses,
             ) {
                 endpoint.resume_input_processing_from(buffered.activation_frame);
+                if !endpoint.is_running() && !endpoint.is_synchronized() {
+                    pending_backfill.insert(addr.clone());
+                }
             } else {
                 endpoint.set_defer_input_processing(false);
+                carried_dead_handles.extend(endpoint.handle_slice().iter().copied());
             }
-            if !endpoint.is_running() && !endpoint.is_synchronized() {
-                pending_backfill.insert(addr.clone());
+        }
+        for handle in carried_dead_handles {
+            if handle.is_valid_player_for(self.num_players) {
+                self.hot_join.reserved_slots.insert(handle);
             }
         }
 
