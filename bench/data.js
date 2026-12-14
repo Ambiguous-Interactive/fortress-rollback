@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797225540388,
+  "lastUpdate": 1797227315955,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "3021cee80fb2721e79fe516652be7c0b88e98d4d",
-          "message": "fix(sessions): fail closed when an advance errs after a completed rollback (#918) (#934)\n\n## Description\n\n#900 made `adjust_gamestate` atomic, but `drive_frame` could still\nreturn `Err` after a rollback that **succeeded** earlier in the same\nadvance. That `Err` dropped the rollback's `LoadGameState`,\n`AdvanceFrame`, and `SaveGameState` requests. The sync layer, though,\nalready treated the replay as done: predictions were reset and\n`disconnect_frame` was cleared. The application never loaded the\ncorrected state, and the next advance continued out of step with it.\nThis is the same class of mismatch as #900. #918 tracks it as P3\nhardening; no realistic trigger is known.\n\n**Fix.** An `advance_frame` that returns `Err` now either leaves the\nsession as it found it or fails closed explicitly.\n\n- **Checked before the rollback.** The local-input step records each\nlocal input in its status row. A missing row\n(`ConnectionStatusIndexOutOfBounds`) is now checked with\n`MissingLocalInput`, before any mutation, so that error leaves the\nsession as it found it. It is an internal-invariant break with no known\ntrigger.\n- **Fails closed after a completed rollback.** Every `Err` after the\nrollback point goes through a new `fail_closed_if_rollback_dropped`.\nThat covers:\n- the `SaveMode::Sparse` `check_last_saved_state`, which can start a\nsecond rollback;\n  - the local-input loop's defensive errors;\n  - the frame's final `synchronized_inputs`.\n\nIf the advance's requests already hold a `LoadGameState`, the helper\nreports a violation and calls\n`enter_fail_closed_disconnect_state_at(confirmed_frame)`. The session\nleaves `Running` for good and refuses later advances; rebuilding it is\nthe recovery boundary, as for the other fail-closed paths. Without a\ncompleted rollback, the error is returned unchanged and the next advance\nretries, as before.\n\nThe successful path is unchanged: the helper runs only on error paths,\nand the hoisted check is one bounds check per local player.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n\n## Verification Impact\n\n- [x] `none`: `model-impact.py affected --base origin/main` reports no\nmapped impact. `drive_frame` is not a mapped symbol, and the new helper\ncalls no relay or confirmation-fold function. `test_model_impact.py`\npasses, including the `drive_frame` order pin.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] Zero-panic policy: no `unwrap`, `expect`, or panics in production\ncode\n- [x] I have added tests that prove the change is effective\n- [x] `cargo fmt`, `cargo clippy --all-targets --all-features -- -D\nwarnings`, and the test tier pass (see Testing)\n\n### If Applicable\n\n- [x] CHANGELOG updated (Unreleased → Fixed)\n- [x] Rustdoc on the new helper\n\n## Testing\n\n**Red-first.** Each site has a test that fails on `main` for the stated\nreason:\n\n| Test | Site | On `main` |\n| --- | --- | --- |\n| `failed_input_assembly_after_a_completed_rollback_fails_closed` |\nfinal `synchronized_inputs` after the rollback | returns\n`SynchronizedInputsFailed@4`, but the session stays `Running` |\n| `failed_sparse_save_rollback_after_a_completed_rollback_fails_closed`\n| Sparse `check_last_saved_state` second rollback | returns\n`SynchronizedInputsFailed@0`, but the session stays `Running` |\n| `missing_local_status_row_is_rejected_before_the_rollback` | the local\nstatus row | the rollback already ran: the misprediction is consumed\n(`NULL`, not frame 2) |\n\nThe two fail-closed tests use a new `#[cfg(test)]`\n`SyncLayer::fail_synchronized_inputs_after_for_test(n)`, which lets the\nnext `n` input assemblies succeed and fails the rest. That way the\nrollback's replay completes and a later step of the same advance fails.\n\n**Regression pin (passes on `main`):**\n`disconnect_frame_rollback_is_retried_after_a_failed_replay`. The #918\nthread asked for it from the #919 review. A rollback triggered only by\n`disconnect_frame` is retried after a failed replay: across two advances\nit returns `SynchronizedInputsFailed@2`, the frame stays at 4, and\n`disconnect_frame` stays at 2.\n\nThe #900 tests `advance_frame_retries_a_failed_rollback_without_moving`\nand `failed_rollback_restores_frame_and_prediction_state` still pass.\nWith no completed rollback, the old retry behavior is unchanged.\n\n**Tier** (run on `main` da7c7862 in an 8-core devcontainer, then rebased\nonto 2447295b, which adds only #932's Python pin assertion; the\n`drive_frame` pin passes on the rebased head):\n- `cargo fmt --check` passes.\n- `cargo clippy --all-targets --all-features -- -D warnings` and `cargo\nclippy --all-targets -- -D warnings` are clean.\n- `cargo nextest run --workspace --features tokio,json --profile ci`:\n3904 passed, 78 skipped.\n- `cargo nextest run --features hot-join --lib`: 2426 passed.\n- `cargo test --doc --features tokio,json` passes, and\n`RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps --all-features` builds\nclean.\n- `model-impact.py check` passes, and `test_model_impact.py` passes 210\ntests.\n- `violation_sites.py --check` passes. The new violation site is in the\nregenerated baseline.\n- `agent-preflight.py --full --auto-fix` passes.\n\n**Fresh-context review** (one round, before opening). It found one\nMajor: the violation-site baseline was stale, so CI would have failed.\nIt is regenerated. Its Minor findings:\n- Fixed here: a misplaced doc comment on the test hook; the fail-closed\ncause lists in the `halt_confirmed_ceiling` and `confirmed_frame()`\nrustdoc; helper rustdoc that overpromised on the no-rollback case; the\nviolation wording, since `recover_confirmed_inputs` also reaches it; the\nCHANGELOG's recovery note; and a `halt_confirmed_ceiling.is_none()`\nassertion in the retry pin.\n- Filed as #933: two pre-existing paths it found, a dropped Sparse save\nwith no rollback and replay checksums after the halt.\n\n## Related Issues\n\nFixes #918 (the `drive_frame` half; PR #922 fixed the SyncTest half).\n#933 carries the SyncTest tail path noted on #918 and the two\npre-existing paths the review found. Relates to #900, #919, #903.\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-09T05:55:38Z",
-          "tree_id": "0c51060a81f61d60b67c33166c13b852f695bdae",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/3021cee80fb2721e79fe516652be7c0b88e98d4d"
-        },
-        "date": 1796796493293,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 40572,
-            "range": "± 245",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 26450,
-            "range": "± 1152",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 13",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1244,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2771,
-            "range": "± 210",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3091,
             "range": "± 370",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "65528f2c499d4bbde3c305b4289d8fc2bc49127f",
+          "message": "fix(hot-join): a joiner waits for each peer's stream from its activation frame (#1045) (#1050)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1045.\n\n## Problem (P1: both peers stop advancing, with no violation on the\nhost)\n\nA 2-peer hot-join host serves at `F = last_saved_frame`, and that can be\nbelow the frame its endpoint toward the joiner started running at. The\nhost's Input stream toward the joiner then starts past F: pending output\nbegan at 9 with F = 7. At commit, the host correctly clears that queue\nand re-queues `[F, last_added]`.\n\nThe problem is an Input the host sent before the commit. It could reach\nthe joiner after the joiner had applied the snapshot and stopped\ndeferring input, but before the stream from F arrived. The joiner had\nreceived nothing yet, so it decoded that packet against the blank\nreference and accepted frames 9–12. The stream from F then looked stale,\nso frames 7 and 8 never reached the joiner's input queue.\n\nAs a result, the joiner's confirmed frame stayed at F − 1, and both\npeers stopped at the prediction window: host at frame 22, confirmed 14;\njoiner at frame 14, confirmed 6.\n\nA review probe found 19 wedging cases in a 72-case matrix of join frames\n2–20, host delay 0–3 and both save modes; all 19 used sparse saving.\nEveryFrame with host input delay 4, 6 or 8 also wedged in 12 of 15\ncases.\n\n## Fix\n\n- **Floor at apply:** a joiner resumes input processing with a floor at\nits activation frame (`UdpProtocol::resume_input_processing_from`).\nUntil that endpoint has received an input, it holds back any Input that\nstarts past F and waits for the retransmitted stream from F.\n- Holding one back can't make a join worse, because accepting it always\nwedged.\n- After the first input, the ordinary next-frame gap rule applies\nunchanged.\n- **Telemetry:** a held-back Input is an expected step of a join, so it\nis counted in the new `PeerMetrics::inputs_held_past_activation` rather\nthan reported as packet loss. A count that keeps rising while the\njoiner's confirmed frame stays below F means that peer never sent its\nstream from F.\n- **N-peer joiners:** they apply the same floor, but only to endpoints\nwhose slots the snapshot carries as live. A dead slot's endpoint gets no\nfloor, so a later joiner of that slot, which streams from its own later\nactivation frame, isn't held back.\n\n## Tests (red first)\n\n- `a_two_peer_join_survives_host_input_sent_past_the_activation_frame`\n(sessions): joins at host frames 2–11 with sparse saving, and EveryFrame\nwith host delay 4 and 2. It asserts the host confirms well past the\njoin, the spectator matches the players, and the host reports no\nviolations. It failed on the parent commit (\"joined at 13, confirmed\n14\").\n- `a_resumed_joiner_holds_back_a_first_input_past_its_activation_frame`\n(protocol unit) pins:\n  - the hold-back, its counter, and that it yields no event;\n  - acceptance from F or earlier;\n  - that a stale resend isn't counted;\n  - the next-frame gap rule after the first input;\n  - that an endpoint without a floor is unaffected.\n\n  It fails with the floor stubbed out.\n\n## Validation\n\n- fmt, and clippy with all features and with no `hot-join`.\n- nextest: the full feature set and the hot-join set; sessions 347, lib\n2534, simulation (hot-join) 502. No simulation digest moved.\n- `agent-preflight --full`, including the public-API census for the new\nfield.\n- Browser WASM probes, 13 of 13.\n- Model impact: none.\n\n## Review\n\nA fresh-context review found no Critical or Major problems. It confirmed\nthe sender's encoding reference matches the joiner's blank reference on\nevery path, and that the floor can't drop the only stream a live peer\nsends. Its Minor findings are fixed in the last commit: the N-peer\ndead-slot floor, the counter in place of a misleading warning, the\nbroader trigger wording plus an EveryFrame delay-4 case, and the extra\nunit-test coverage.\n\nThe review also found an older N-peer teardown when a slot carried dead\nis later rejoined. It reproduces identically with and without this fix\nand is filed as #1049.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-14T05:33:57Z",
+          "tree_id": "4acf90b2c502b216ffa3a4cad5d1894a5935aa36",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/65528f2c499d4bbde3c305b4289d8fc2bc49127f"
+        },
+        "date": 1797227314065,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 60829,
+            "range": "± 988",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 30181,
+            "range": "± 585",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1862,
+            "range": "± 112",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1556,
+            "range": "± 114",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2905,
+            "range": "± 360",
             "unit": "ns/iter"
           }
         ]
