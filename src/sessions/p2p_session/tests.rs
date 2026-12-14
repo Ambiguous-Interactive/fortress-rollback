@@ -11523,6 +11523,86 @@ fn prepare_during_a_committed_attempt_is_deferred() {
     );
 }
 
+/// #1034: while the coordinator holds a Committed attempt, prepares for
+/// other targets are deferred, at most `num_players` of them. A participant
+/// that keeps proposing new identities past that bound used to return
+/// `ResourceLimit`, which the poll turned into failing the Committed attempt
+/// closed and halting the coordinator. The overflow is peer-controlled, so it
+/// is discarded as an artifact and reported instead (#505), and the Committed
+/// attempt and the bounded queue survive.
+#[test]
+fn a_deferred_prepare_overflow_is_discarded_without_halting_the_coordinator() {
+    let observer = Arc::new(crate::telemetry::CollectingObserver::new());
+    let _scope = crate::telemetry::push_violation_observer(
+        Arc::clone(&observer) as Arc<dyn ViolationObserver>
+    );
+    let mut session = five_player_majority_session(PlayerHandle::new(0));
+    let committed_targets = vec![DropTarget {
+        handle: 3,
+        generation: 0,
+    }];
+    let committed_operation = DropOperationId {
+        coordinator: 0,
+        coordinator_generation: 0,
+        sequence: 1,
+        target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(
+            &committed_targets,
+        ),
+        participant_set_digest: 0,
+        terminal_epoch: 0,
+    };
+    seed_inventory_attempt(&mut session, committed_operation, &committed_targets);
+    if let Some(active) = session.coordinated_drop.active.as_mut() {
+        active.phase = CoordinatedDropPhase::Committed;
+        active.cut = Some(Frame::new(0));
+        active.ready.set_lock_for_test(Some((Frame::new(0), 0)));
+    }
+
+    let next_targets = vec![DropTarget {
+        handle: 4,
+        generation: 0,
+    }];
+    let prepare = |sequence: u32| DropPrepare {
+        operation: DropOperationId {
+            coordinator: 0,
+            coordinator_generation: 0,
+            sequence,
+            target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(
+                &next_targets,
+            ),
+            participant_set_digest: P2PSession::<TestConfig>::coordinated_drop_participant_digest(
+                &[0, 1, 2, 3],
+            ),
+            terminal_epoch: 0,
+        },
+        targets: next_targets.clone(),
+        participants: vec![0, 1, 2, 3],
+    };
+    for sequence in 1..=6 {
+        assert_eq!(
+            session.coordinated_drop_accept_prepare(prepare(sequence), Some(1)),
+            Ok(()),
+            "prepare {sequence} must not fail the committed attempt"
+        );
+    }
+    assert_eq!(
+        session.coordinated_drop.deferred_prepares.len(),
+        5,
+        "the deferred queue stays at its num_players bound"
+    );
+    assert_eq!(
+        session.coordinated_drop.active.as_ref().map(|a| a.phase),
+        Some(CoordinatedDropPhase::Committed),
+        "the committed attempt survives"
+    );
+    assert!(
+        observer.violations().iter().any(|violation| violation
+            .message
+            .contains("Discarding peer-controlled coordinated-drop prepare artifact")),
+        "the discarded overflow is reported"
+    );
+}
+
 #[test]
 fn coordinator_cut_announcement_requires_exact_shape_and_authority() {
     let mut session = five_player_majority_session(PlayerHandle::new(1));
