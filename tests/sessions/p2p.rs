@@ -299,6 +299,67 @@ fn steady_frames_send_no_standalone_input_acks() -> Result<(), FortressError> {
     Ok(())
 }
 
+/// #1042: an owed ack waits for the peer's own next Input, so a peer that
+/// advances every frame sends no standalone `InputAck` however often it
+/// polls on a clock that moves between polls. Polling eight times a frame, peer 1 sees peer 2's Input at its
+/// first poll; by the poll before its next advance the ack had been owed for
+/// more than three quarters of a frame, so it went out alone every frame.
+#[test]
+fn frequent_polls_send_no_standalone_input_acks() -> Result<(), FortressError> {
+    let clock = TestClock::new();
+    let (mut sess1, mut sess2) = synchronized_pair(&clock)?;
+    let mut stubs = (GameStub::new(), GameStub::new());
+    let mut frame_with_polls = |sess1: &mut P2PSession<StubConfig>,
+                                sess2: &mut P2PSession<StubConfig>,
+                                frame: u32|
+     -> Result<(), FortressError> {
+        for _ in 0..8 {
+            clock.advance(std::time::Duration::from_millis(2));
+            sess1.poll_remote_clients();
+            sess2.poll_remote_clients();
+        }
+        sess1.add_local_input(PlayerHandle::new(0), StubInput { inp: frame })?;
+        sess2.add_local_input(PlayerHandle::new(1), StubInput { inp: frame })?;
+        stubs.0.handle_requests(sess1.advance_frame()?);
+        stubs.1.handle_requests(sess2.advance_frame()?);
+        Ok(())
+    };
+    for frame in 0..10 {
+        frame_with_polls(&mut sess1, &mut sess2, frame)?;
+    }
+    let acks_before = [
+        sent(&sess1, 1, MessageKind::InputAck),
+        sent(&sess2, 0, MessageKind::InputAck),
+    ];
+    let inputs_before = [
+        sent(&sess1, 1, MessageKind::Input),
+        sent(&sess2, 0, MessageKind::Input),
+    ];
+    for frame in 10..110 {
+        frame_with_polls(&mut sess1, &mut sess2, frame)?;
+    }
+    let acks = [
+        sent(&sess1, 1, MessageKind::InputAck) - acks_before[0],
+        sent(&sess2, 0, MessageKind::InputAck) - acks_before[1],
+    ];
+    let inputs = [
+        sent(&sess1, 1, MessageKind::Input) - inputs_before[0],
+        sent(&sess2, 0, MessageKind::Input) - inputs_before[1],
+    ];
+    assert!(
+        inputs.iter().all(|&count| count >= 100),
+        "each peer sends an Input every frame: {inputs:?}"
+    );
+    assert_eq!(
+        acks,
+        [0, 0],
+        "no standalone InputAck at eight polls a frame"
+    );
+    assert!(sess1.confirmed_frame() >= Frame::new(100));
+    assert!(sess2.confirmed_frame() >= Frame::new(100));
+    Ok(())
+}
+
 /// #1035 guard: a peer that stops advancing sends no Input to carry its acks,
 /// so it must still acknowledge with standalone `InputAck`s, and the other
 /// peer's retransmission queue must drain.

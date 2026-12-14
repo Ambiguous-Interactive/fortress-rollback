@@ -533,9 +533,11 @@ pub struct ProtocolConfig {
     /// Use the same value on every peer; the handshake does not compare it. A
     /// peer acknowledges an input batch at once when the batch brings several
     /// new frames or shows half of its own limit unacknowledged. Otherwise the
-    /// acknowledgement waits up to three quarters of a frame for its next
-    /// input. A peer whose limit is below half of its peer's can lose that
-    /// much of its round-trip budget before it disconnects.
+    /// acknowledgement rides its next input, or goes alone once that input is
+    /// three quarters of a frame late: at most about a frame and three
+    /// quarters after the batch arrives, and at most half the retry interval.
+    /// A peer whose limit is below half of its peer's can lose that much of
+    /// its round-trip budget before it disconnects.
     ///
     /// Default: 128
     pub pending_output_limit: usize,

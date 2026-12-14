@@ -378,11 +378,14 @@ where
     /// `Input` (whose `ack_frame` carries the same cumulative acknowledgement)
     /// or `InputAck` is queued. A batch that recovers lost frames or shows
     /// half of `pending_output_limit` unacknowledged, or a stale retry, is
-    /// acked at once instead. A peer that sends an `Input` every
-    /// frame and polls once per frame sends no ack alone; one that sends none
-    /// (at the prediction limit, in lockstep, or a spectator) sends it from
-    /// `poll` once it has been owed for [`Self::input_ack_delay`], or for
-    /// [`INPUT_ACK_STOPPED_CLOCK_POLLS`] consecutive polls at one instant.
+    /// acked at once instead. A peer that sends an `Input` every frame sends
+    /// no ack alone, however often it polls on a clock that moves between
+    /// polls (#1042); one that sends none (at
+    /// the prediction limit, in lockstep, or a spectator) sends it from `poll`
+    /// once it has been owed for [`Self::input_ack_delay`] and its own next
+    /// `Input` is overdue (see [`Self::own_input_overdue`]), for half the
+    /// retry interval in any case, or for [`INPUT_ACK_STOPPED_CLOCK_POLLS`]
+    /// consecutive polls at one instant.
     input_ack_owed: bool,
     /// Consecutive polls at one instant that have seen the current owed ack
     /// (0 until a poll first sees it), the instant of the last of them, and
@@ -390,6 +393,9 @@ where
     input_ack_owed_polls: u8,
     input_ack_last_poll: Instant,
     input_ack_owed_since: Instant,
+    /// When this endpoint last queued an `Input`, the cadence an owed ack
+    /// waits on (#1042). `None` until the first one.
+    last_input_queued: Option<Instant>,
     disconnect_notify_sent: bool,
     disconnect_event_sent: bool,
 
@@ -1143,6 +1149,7 @@ impl<T: Config> UdpProtocol<T> {
             input_ack_owed_polls: 0,
             input_ack_last_poll: now,
             input_ack_owed_since: now,
+            last_input_queued: None,
             disconnect_notify_sent: false,
             disconnect_event_sent: false,
 
@@ -2447,6 +2454,10 @@ impl<T: Config> UdpProtocol<T> {
                 body.start_frame,
                 self.last_recv_frame()
             );
+            // The piggybacked ack does not depend on the inputs this packet
+            // cannot decode: apply it, as the stale-reference branch does, so
+            // it is not lost until the next one (#1042).
+            self.apply_classified_ack_frame(body.ack_frame, ack_disposition);
             return;
         }
 
@@ -2751,11 +2762,16 @@ impl<T: Config> UdpProtocol<T> {
     /// rate stays bounded for any `fps` (including an unvalidated zero or an
     /// extreme value). Panic-free: every step is checked or saturating.
     fn floor_request_interval(&self) -> Duration {
+        (self.frame_interval().saturating_mul(3) / 4).max(MIN_FLOOR_REQUEST_INTERVAL)
+    }
+
+    /// One simulation frame at the session's `fps`, or zero for an `fps` that
+    /// gives none (an unvalidated zero). Panic-free.
+    fn frame_interval(&self) -> Duration {
         u32::try_from(self.fps)
             .ok()
             .and_then(|fps| Duration::from_secs(1).checked_div(fps))
-            .map_or(Duration::ZERO, |frame| frame.saturating_mul(3) / 4)
-            .max(MIN_FLOOR_REQUEST_INTERVAL)
+            .unwrap_or(Duration::ZERO)
     }
 
     /// How long an owed [`InputAck`] may wait for an `Input` to carry it: the
@@ -2764,8 +2780,29 @@ impl<T: Config> UdpProtocol<T> {
     /// (#1035), and at most half the retry interval, so at a low `fps` the
     /// sender's retry does not fire before the ack lands.
     pub(super) fn input_ack_delay(&self) -> Duration {
-        self.floor_request_interval()
-            .min(self.sync_config.running_retry_interval / 2)
+        self.floor_request_interval().min(self.input_ack_max_wait())
+    }
+
+    /// The longest an owed [`InputAck`] waits for an `Input` to carry it:
+    /// half the retry interval, so the sender's retry does not fire before
+    /// the ack lands.
+    pub(super) fn input_ack_max_wait(&self) -> Duration {
+        self.sync_config.running_retry_interval / 2
+    }
+
+    /// Whether this endpoint's own next `Input`, which would carry an owed
+    /// ack, is overdue at `now` (#1042): none has been queued, or the last
+    /// was queued at least a frame plus [`Self::input_ack_delay`] ago. A
+    /// peer that advances every frame queues one about a frame after the
+    /// last, wherever in the frame the acknowledged `Input` arrived, so it
+    /// sends no ack alone however often it polls, as long as its clock moves
+    /// between polls ([`INPUT_ACK_STOPPED_CLOCK_POLLS`] still bounds a
+    /// stopped one).
+    pub(super) fn own_input_overdue(&self, now: Instant) -> bool {
+        self.last_input_queued.is_none_or(|queued| {
+            now.saturating_duration_since(queued)
+                >= self.frame_interval().saturating_add(self.input_ack_delay())
+        })
     }
 
     /// Bumps the monotonic per-request sequence number and queues a

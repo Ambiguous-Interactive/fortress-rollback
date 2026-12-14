@@ -5188,6 +5188,85 @@ fn owed_input_ack_waits_a_sub_frame_interval_or_rides_the_next_input() {
     assert_eq!(acks(&protocol), 0);
 }
 
+/// #1042: an owed ack waits for this endpoint's own next `Input`, due about a
+/// frame after the last, not only a sub-frame interval from the poll that
+/// first saw it. It goes out alone once that Input is overdue by
+/// `input_ack_delay`.
+#[test]
+fn owed_input_ack_waits_for_the_endpoints_own_input_cadence() {
+    let (mut protocol, clock) = running_nudge_protocol();
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    let acks = |protocol: &UdpProtocol<TestConfig>| {
+        protocol
+            .send_queue
+            .iter()
+            .filter(|message| matches!(message.body, MessageBody::InputAck(_)))
+            .count()
+    };
+    let frame = protocol.frame_interval();
+    let delay = protocol.input_ack_delay();
+    assert!(frame > delay && delay > Duration::ZERO);
+    assert!(frame + delay < protocol.input_ack_max_wait());
+
+    // This endpoint queues an Input, and an acknowledged Input arrives early
+    // in the frame that follows.
+    protocol.pending_output.push_back(InputBytes {
+        frame: Frame::new(0),
+        bytes: vec![0; 4],
+    });
+    protocol.send_pending_output(&connect_status);
+    let queued = *clock.lock().unwrap();
+    protocol.send_queue.clear();
+    *clock.lock().unwrap() += frame / 8;
+    protocol.input_ack_owed = true;
+    let _ = protocol.poll(&connect_status).count();
+
+    // Owed for the sub-frame delay and more, but the next Input is not due.
+    *clock.lock().unwrap() = queued + frame;
+    let _ = protocol.poll(&connect_status).count();
+    *clock.lock().unwrap() = queued + frame + delay - Duration::from_nanos(1);
+    let _ = protocol.poll(&connect_status).count();
+    assert_eq!(acks(&protocol), 0, "the next Input is not yet overdue");
+    assert!(protocol.input_ack_owed);
+
+    // Overdue by the delay: the ack goes out alone.
+    *clock.lock().unwrap() = queued + frame + delay;
+    let _ = protocol.poll(&connect_status).count();
+    assert_eq!(acks(&protocol), 1, "sent once the next Input is overdue");
+    assert!(!protocol.input_ack_owed);
+}
+
+/// #1042: whatever the cadence, an owed ack waits at most half the retry
+/// interval, so the sender's retry does not fire before it lands. At 1 fps
+/// a frame is far longer than that.
+#[test]
+fn owed_input_ack_waits_at_most_half_the_retry_interval() {
+    let (mut protocol, clock) = running_nudge_protocol();
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    protocol.sync_config.running_retry_interval = Duration::from_millis(200);
+    protocol.fps = 1;
+    let max_wait = protocol.input_ack_max_wait();
+    assert_eq!(max_wait, Duration::from_millis(100));
+
+    protocol.pending_output.push_back(InputBytes {
+        frame: Frame::new(0),
+        bytes: vec![0; 4],
+    });
+    protocol.send_pending_output(&connect_status);
+    protocol.send_queue.clear();
+    protocol.input_ack_owed = true;
+    let _ = protocol.poll(&connect_status).count();
+    *clock.lock().unwrap() += max_wait - Duration::from_nanos(1);
+    let _ = protocol.poll(&connect_status).count();
+    assert!(
+        protocol.input_ack_owed,
+        "still owed before half the retry interval"
+    );
+    *clock.lock().unwrap() += Duration::from_nanos(1);
+    let _ = protocol.poll(&connect_status).count();
+    assert!(!protocol.input_ack_owed, "sent at half the retry interval");
+}
+
 /// #1035: an injected clock that never advances cannot hold an owed ack
 /// forever: after `INPUT_ACK_STOPPED_CLOCK_POLLS` polls it goes out.
 #[test]
@@ -8624,6 +8703,72 @@ fn a_packet_that_recovers_lost_frames_is_acknowledged_at_once() {
     assert!(
         !receiver.input_ack_owed,
         "the sent ack settles the owed one"
+    );
+}
+
+/// #1042: an `Input` that starts past the next expected frame cannot be
+/// decoded, but its piggybacked ack acknowledges this endpoint's own inputs
+/// and does not depend on them. It is applied, so the acknowledged inputs
+/// leave `pending_output` without waiting for the next ack.
+#[test]
+fn an_undecodable_gap_still_applies_its_piggybacked_ack() {
+    let running = || {
+        let mut protocol: UdpProtocol<TestConfig> =
+            create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
+        protocol.synchronize().unwrap();
+        complete_test_sync(&mut protocol);
+        protocol.send_queue.clear();
+        protocol.event_queue.clear();
+        protocol
+    };
+    let mut sender = running();
+    let mut receiver = running();
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    let mut send = |frame: i32| {
+        let mut inputs: BTreeMap<PlayerHandle, PlayerInput<TestInput>> = BTreeMap::new();
+        inputs.insert(
+            PlayerHandle::new(0),
+            PlayerInput::new(Frame::new(frame), TestInput { inp: 7 }),
+        );
+        sender.send_input(&inputs, &connect_status);
+        sender
+            .send_queue
+            .drain(..)
+            .find_map(|message| match message.body {
+                MessageBody::Input(input) => Some(input),
+                _ => None,
+            })
+            .expect("the sender queues an Input")
+    };
+    receiver.on_input(&send(0));
+    assert_eq!(receiver.last_recv_frame(), Frame::new(0));
+
+    // The receiver's own inputs 0..=2 await acknowledgement.
+    for frame in 0..=2 {
+        receiver.pending_output.push_back(InputBytes {
+            frame: Frame::new(frame),
+            bytes: vec![0; 4],
+        });
+    }
+    // A batch that starts at frame 5 cannot be decoded after frame 0, but it
+    // acknowledges the receiver's frames through 1.
+    let mut gapped = send(1);
+    gapped.start_frame = Frame::new(5);
+    gapped.ack_frame = Frame::new(1);
+    receiver.on_input(&gapped);
+    assert_eq!(
+        receiver.last_recv_frame(),
+        Frame::new(0),
+        "the gapped inputs are not decoded"
+    );
+    assert_eq!(
+        receiver.last_acked_input_frame(),
+        Frame::new(1),
+        "the piggybacked ack is applied"
+    );
+    assert_eq!(
+        receiver.pending_output.front().map(|input| input.frame),
+        Some(Frame::new(2))
     );
 }
 
