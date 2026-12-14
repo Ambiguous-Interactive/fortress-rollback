@@ -124,10 +124,10 @@ fn severe_cell() -> CellParams {
 fn pacing_ablation_baseline_matches_gate_ledger() {
     let mobile = measure(mobile_cell(), 8, 1, AppModel::Ignore);
     let severe = measure(severe_cell(), 8, 1, AppModel::Ignore);
-    assert_eq!(mobile.advance_stalls, 8, "{mobile:?}");
-    assert_eq!(severe.advance_stalls, 2_190, "{severe:?}");
-    assert_eq!(mobile.min_final_confirmed, 947, "{mobile:?}");
-    assert_eq!(severe.min_final_confirmed, 316, "{severe:?}");
+    assert_eq!(mobile.advance_stalls, 0, "{mobile:?}");
+    assert_eq!(severe.advance_stalls, 2_158, "{severe:?}");
+    assert_eq!(mobile.min_final_confirmed, 951, "{mobile:?}");
+    assert_eq!(severe.min_final_confirmed, 326, "{severe:?}");
 }
 
 /// A prediction window that does not cover the measured confirmation tail is
@@ -194,9 +194,11 @@ fn pacing_cliff_tracks_prediction_headroom() {
         .find(|(label, row)| *label == "2p-mobile" && row.max_prediction == 16)
         .map(|(_, row)| *row)
         .expect("2p-mobile mp=16 row");
-    assert!(
-        mobile_16.advance_stalls < mobile_8.advance_stalls,
-        "mobile stalls must fall with headroom: {mobile_8:?} -> {mobile_16:?}"
+    // The mobile path's confirmation tail fits the default window. Its
+    // former residual stalls were the session-start decode gap (#1040).
+    assert_eq!(
+        mobile_8.advance_stalls, 0,
+        "the mobile row must not stall at the default window: {mobile_8:?}"
     );
     assert!(
         mobile_16.resimulated_frames <= mobile_8.resimulated_frames.saturating_mul(105) / 100,
@@ -227,7 +229,9 @@ fn pacing_cliff_tracks_prediction_headroom() {
 /// At equal RTT in both directions the frame-age estimate cancels most of the
 /// transport delay, so `WaitRecommendation` is silent even while confirmation
 /// sits a full one-way trip behind and the prediction window repeatedly fills.
-/// Obeying the (absent) recommendation therefore cannot recover the stalls.
+/// Obeying the (absent) recommendation therefore cannot recover the stalls. A
+/// wider window lets the advantage occasionally cross the dead band, which is
+/// the positive control: those waits are obeyed and still leave the stalls.
 #[test]
 fn wait_recommendation_cannot_replace_prediction_headroom() {
     let severe_base = measure(severe_cell(), 8, 1, AppModel::Ignore);
@@ -246,17 +250,17 @@ fn wait_recommendation_cannot_replace_prediction_headroom() {
          {severe_base:?} -> {severe_obey:?}"
     );
 
-    let mobile_base = measure(mobile_cell(), 8, 1, AppModel::Ignore);
-    let mobile_obey = measure(mobile_cell(), 8, 1, AppModel::Obey);
+    let wide_base = measure(severe_cell(), 12, 1, AppModel::Ignore);
+    let wide_obey = measure(severe_cell(), 12, 1, AppModel::Obey);
     assert!(
-        mobile_obey.wait_recommendations > 0,
-        "the mobile row is the positive control: a wait must still be observable: \
-         {mobile_obey:?}"
+        wide_obey.wait_recommendations > 0 && wide_obey.wait_frames_obeyed > 0,
+        "the twelve-frame severe row is the positive control: a wait must still be \
+         observable and obeyed: {wide_obey:?}"
     );
     assert!(
-        mobile_obey.advance_stalls >= mobile_base.advance_stalls / 2,
-        "one 3-frame wait cannot remove the structural stall boundary: \
-         {mobile_base:?} -> {mobile_obey:?}"
+        wide_obey.advance_stalls >= wide_base.advance_stalls / 2,
+        "a few 3-frame waits cannot remove the structural stall boundary: \
+         {wide_base:?} -> {wide_obey:?}"
     );
 }
 
