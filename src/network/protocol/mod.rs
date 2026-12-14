@@ -105,9 +105,11 @@ fn floor_round_seq_is_newer(candidate: u32, baseline: u32) -> bool {
 /// Lower bound on [`UdpProtocol::floor_request_interval`]: at most 1,000
 /// `FloorRequest`s per second per relay, whatever the configured `fps` (#979).
 const MIN_FLOOR_REQUEST_INTERVAL: Duration = Duration::from_millis(1);
-/// Endpoint polls after which an owed [`InputAck`] goes out even if the
-/// injected clock has not advanced by [`UdpProtocol::input_ack_delay`] (#1035).
-const INPUT_ACK_MAX_OWED_POLLS: u8 = 16;
+/// Endpoint polls of a clock that has not moved after which an owed
+/// [`InputAck`] goes out anyway (#1035). A poll and the next advance's own poll
+/// make two, so a steady loop still carries the ack on its Input; a frozen or
+/// coarse injected clock cannot hold the ack past a third poll.
+const INPUT_ACK_STOPPED_CLOCK_POLLS: u8 = 3;
 
 fn next_floor_round_seq(current: u32) -> u32 {
     let next = current.wrapping_add(1);
@@ -378,7 +380,7 @@ where
     /// that sends an `Input` every frame never sends the ack alone; one that
     /// sends none (at the prediction limit, in lockstep, or a spectator) sends
     /// it from `poll` once it has been owed for [`Self::input_ack_delay`], or
-    /// for [`INPUT_ACK_MAX_OWED_POLLS`] polls of a clock that does not advance.
+    /// for [`INPUT_ACK_STOPPED_CLOCK_POLLS`] polls of a clock that has not moved.
     input_ack_owed: bool,
     /// Polls that have seen the current owed ack, and the time of the first.
     input_ack_owed_polls: u8,

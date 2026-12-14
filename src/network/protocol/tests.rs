@@ -4963,13 +4963,13 @@ fn owed_input_ack_waits_a_sub_frame_interval_or_rides_the_next_input() {
 }
 
 /// #1035: an injected clock that never advances cannot hold an owed ack
-/// forever: after `INPUT_ACK_MAX_OWED_POLLS` polls it goes out.
+/// forever: after `INPUT_ACK_STOPPED_CLOCK_POLLS` polls it goes out.
 #[test]
 fn owed_input_ack_goes_out_after_bounded_polls_of_a_frozen_clock() {
     let (mut protocol, _clock) = running_nudge_protocol();
     let connect_status = vec![ConnectionStatus::default(); 2];
     protocol.input_ack_owed = true;
-    for _ in 1..INPUT_ACK_MAX_OWED_POLLS {
+    for _ in 1..INPUT_ACK_STOPPED_CLOCK_POLLS {
         let _ = protocol.poll(&connect_status).count();
     }
     assert!(

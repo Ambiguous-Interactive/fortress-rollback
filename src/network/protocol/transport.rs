@@ -123,16 +123,18 @@ impl<T: Config> UdpProtocol<T> {
                 }
 
                 // Standalone input ack (#1035): only when no Input has carried
-                // the owed acknowledgement for a sub-frame interval since this
-                // poll first saw it, or across a clock that does not advance.
+                // the owed acknowledgement for a sub-frame interval since a
+                // poll first saw it, or across polls of a clock that has not
+                // moved at all.
                 if self.input_ack_owed {
                     if self.input_ack_owed_polls == 0 {
                         self.input_ack_owed_since = now;
                     }
                     self.input_ack_owed_polls = self.input_ack_owed_polls.saturating_add(1);
-                    if now.saturating_duration_since(self.input_ack_owed_since)
-                        >= self.input_ack_delay()
-                        || self.input_ack_owed_polls >= INPUT_ACK_MAX_OWED_POLLS
+                    let owed_for = now.saturating_duration_since(self.input_ack_owed_since);
+                    if owed_for >= self.input_ack_delay()
+                        || (owed_for.is_zero()
+                            && self.input_ack_owed_polls >= INPUT_ACK_STOPPED_CLOCK_POLLS)
                     {
                         self.send_input_ack();
                     }
