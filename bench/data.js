@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797245299521,
+  "lastUpdate": 1797248604223,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "e5726c1d13968fe569b461e0132e6b3cba02798a",
-          "message": "test(sessions): skip the fold-endpoint differential proptest under Miri (#958)\n\n## Description\n\nSince #950 (`58471b44`), every `main` push has had three Miri jobs\ncancelled at their 30-minute timeout: `Miri (Linux - sessions)`, `Miri\n(Windows - sessions)`, and `Miri (macOS - core)`. They were green\nthrough `dd3cfb6a`, and they are not required checks.\n\n**Cause.** #950 added\n`fold_endpoint_list_differential::collected_endpoint_list_folds_like_the_per_slot_walk`,\na 512-case proptest that builds two sessions per case. Its module name\ndoesn't match the lanes' `--skip property_tests`, so the three lanes\nthat run `sessions::` execute it under Miri.\n\n**Measured locally under Miri**, with the CI `MIRIFLAGS`:\n\n| Test | Result |\n| --- | --- |\n| the proptest | had not finished after 5 minutes (killed by `timeout\n300`) |\n| `live_fold_count::a_live_advance_with_arriving_inputs_folds_twice`\n(also #950) | 7.8 s |\n| `confirmed_frame_folds_the_endpoint_past_the_inline_capacity` (also\n#950) | finished in CI in a few seconds |\n\nOn a timed-out run (job 150555568707), the log goes silent at the\nproptest's position in the test order, until the cancel.\n\n**Fix.** `#[cfg_attr(miri, ignore)]` on that one proptest, with the\nreason, matching the codec proptests (`src/network/codec/tests.rs:1281`,\n`:1296`, `:1323`). It still runs in every non-Miri lane, and the\ndeterministic fold tests still run under Miri.\n\nBookkeeping: `PLAN.md` drops #947, which #957 completed.\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none`: no mapped production path or symbol changed (test\nattribute and PLAN.md only)\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (test-only change)\n- [x] I have added tests that prove my fix is effective or my feature\nworks: the local Miri run below is the evidence\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (via the full preflight)\n- [x] I have run `cargo nextest run` and all tests pass: the affected\ntest still passes under nextest\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (not needed)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(not user-facing)\n- [ ] I have updated relevant examples in the `examples/` directory (not\nneeded)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n- `cargo +nightly miri test --lib -- fold_endpoint_list_differential`:\n`1 ignored`, finished in 0.05 s.\n- `cargo nextest run --features hot-join -E\n'test(fold_endpoint_list_differential)'`: passes.\n- Full `Miri (Linux - sessions)` lane locally (`-Zmiri-many-seeds=0..2`,\n`sessions:: --skip property_tests --skip concurrent`): 831 passed and 1\nignored (this test) for each of the two seeds, in 438 s and 451 s; 474 s\ntotal wall clock. The last green CI run (`dd3cfb6a`) took about 700 s\nfor 822 tests.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: all checks\npassed.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-12T08:57:15Z",
-          "tree_id": "c10de69d38e4e463c0142a108fea38db6c2da44c",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/e5726c1d13968fe569b461e0132e6b3cba02798a"
-        },
-        "date": 1797066637704,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 61089,
-            "range": "± 5113",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 32082,
-            "range": "± 245",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1683,
-            "range": "± 111",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1555,
-            "range": "± 95",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2865,
-            "range": "± 257",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2876,
             "range": "± 232",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "a8434134d72b165cc0ae652bcbe5393afc26d51d",
+          "message": "test(sessions): kill the six missed mutants tracked in #1061 (#1068)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Summary\n\nThe non-blocking mutation lane reported six surviving mutants in the\nmerge groups of #1059, #1062 and #1066. This PR kills them with lib\ntests, simplifies one redundant condition, and closes one latent hazard\nthe review found in the guarded function.\n\n**Fix:** `converge_reserved_slot_freeze` is only called with a strict\nlowering. A call that lowered nothing on a freeze already below an\nN-peer joiner's snapshot baseline used to fall through and arm\n`disconnect_frame` at or below the snapshot frame: a rollback past the\nonly saved history, which `disconnect_player_at_frames` refuses. It now\nreturns first. No real call path changes.\n\nCloses #1061.\n\n## Mutants\n\n| Mutant | Origin | Now |\n| --- | --- | --- |\n| `lifecycle.rs` `converge_reserved_slot_freeze`: `&&`→`\\|\\|` | #1059 |\nguard rewritten; its mutants killed |\n| same guard, first `<`→`<=` | #1059 | guard rewritten; its mutants\nkilled |\n| same guard, second `<`→`<=` | #1059 | guard rewritten; its mutants\nkilled |\n| `hot_join.rs` `apply_buffered_npeer_snapshot`: `&&`→`\\|\\|` in\n`!is_running() && !is_synchronized()` | #1059 | condition simplified |\n| `hot_join.rs` `npeer_activation_frame_is_sane`: `>`→`>=` against\n`confirmed_frame_fold()` | #1062 | killed |\n| `rng.rs` `report_os_entropy_failure`: delete `!` | #1066 | killed |\n\n## Tests\n\nApart from the no-op assertion, which fails on main, these tests cover\ncode that is already correct. The evidence is that each mutant, applied\nby hand, fails its test:\n\n- `npeer_joiner_freeze_convergence_fails_closed_only_below_its_baseline`\nuses a committed quad joiner whose snapshot carried slot 3 dead below\nits baseline. The guard now reads `converged < baseline`, then the no-op\ncheck. The test pins three cases:\n- a call that lowers nothing: changes nothing and arms no re-simulation.\nThis fails on main.\n- a lowering exactly to the baseline: accepted, matching the strict `<`\nin `disconnect_player_at_frames`. The above-baseline freeze is staged;\nit stands in for a slot that dropped after the join and was reserved.\n- a lowering below it: fails closed (`Synchronizing`,\n`halt_confirmed_ceiling` at the caller's ceiling), tears the joiner\ndown, and changes no freeze.\n\n  The new guard's `<`→`<=` and `==`→`!=` mutants each fail it.\n- `npeer_activation_frame_must_sit_above_the_confirmed_fold` sets up a\nhost whose confirmed fold (7) runs ahead of\n`sync_layer.last_confirmed_frame()` (5). An activation at the fold is\nrefused, and one just above it is accepted.\n- `os_entropy_failure_is_reported_once_as_a_violation` now checks the\nviolation count after each call, not only at the end. Under the mutant,\nthe first call is silent and the second reports, so the total alone\ncould not tell.\n\n### The simplification\n\n`is_running()` implies `is_synchronized()` (`Running` is one of its\nstates), so `!is_running() && !is_synchronized()` equals\n`!is_synchronized()`. The dropped term only bred an equivalent mutant.\nThe simplified condition's own delete-`!` mutant fails 13 N-peer tests.\n\nPLAN.md drops #1061 from the P3 list.\n\n## Validation\n\n- fmt, clippy (`--workspace --all-targets` with hot-join, tokio, json,\nsync-send, paranoid, trace-validation and violation-census, plus\n`--no-default-features`).\n- Nextest: full suite and hot-join (4063 and 4064 tests), simulation\n502; all pass.\n- Preflight and plan hygiene pass. Model impact: no mapped verification\nimpact.\n- Each killed mutant, and each of the new guard's mutants, was applied\nby hand, and its test fails. The old guard fails the no-op assertion.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-14T11:30:51Z",
+          "tree_id": "44564a4c95878db5078cc95d1f5a3b311737a984",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/a8434134d72b165cc0ae652bcbe5393afc26d51d"
+        },
+        "date": 1797248599817,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 25613,
+            "range": "± 1143",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 13777,
+            "range": "± 927",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 471,
+            "range": "± 15",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 590,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5339,
+            "range": "± 221",
             "unit": "ns/iter"
           }
         ]
