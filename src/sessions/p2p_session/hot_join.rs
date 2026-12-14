@@ -2921,12 +2921,7 @@ impl<T: Config> P2PSession<T> {
         let Some(pending) = &self.hot_join.pending_reactivation else {
             // Normal: the coordinator re-sends the lifecycle message several
             // times; every resend after the first lands here.
-            trace!(
-                "Ignoring JoinCommitted for slot {} frame {} from {:?} with no pending reactivation",
-                body.handle,
-                body.frame,
-                sender
-            );
+            self.metrics.record_hot_join_lifecycle_message_ignored();
             return;
         };
         let matches = pending.handle.as_usize() == body.handle
@@ -2945,12 +2940,7 @@ impl<T: Config> P2PSession<T> {
             // each pre-downgrade. Own-handle frames ABOVE the own
             // activation (forged/ghost) keep Warning severity.
             if self.is_own_concluded_attempt_straggler(body.handle, body.frame) {
-                trace!(
-                    "Ignoring JoinCommitted straggler of this session's own concluded attempt (slot {} frame {} from {:?})",
-                    body.handle,
-                    body.frame,
-                    sender
-                );
+                self.metrics.record_hot_join_lifecycle_message_ignored();
                 return;
             }
             report_violation!(
@@ -3116,12 +3106,7 @@ impl<T: Config> P2PSession<T> {
         body: &crate::network::messages::JoinAborted,
     ) {
         let Some(pending) = &self.hot_join.pending_reactivation else {
-            trace!(
-                "Ignoring JoinAborted for slot {} frame {} from {:?} with no pending reactivation",
-                body.handle,
-                body.frame,
-                sender
-            );
+            self.metrics.record_hot_join_lifecycle_message_ignored();
             return;
         };
         let matches = pending.handle.as_usize() == body.handle
@@ -3131,12 +3116,7 @@ impl<T: Config> P2PSession<T> {
             // Own-attempt straggler downgrade — see the identical arm in
             // `handle_join_committed_directive` for the full argument.
             if self.is_own_concluded_attempt_straggler(body.handle, body.frame) {
-                trace!(
-                    "Ignoring JoinAborted straggler of this session's own concluded attempt (slot {} frame {} from {:?})",
-                    body.handle,
-                    body.frame,
-                    sender
-                );
+                self.metrics.record_hot_join_lifecycle_message_ignored();
                 return;
             }
             report_violation!(
@@ -3569,7 +3549,7 @@ impl<T: Config> P2PSession<T> {
         // - a straggler of this session's own concluded attempt
         //   (`handle == local_handle`) can never match a pending reactivation
         //   (`handle_reactivate_directive` rejects non-remote slots, so a
-        //   pending can never reference the LOCAL slot) and is trace/warn
+        //   pending can never reference the LOCAL slot) and is counted and
         //   ignored with no state change — equivalent to the old drop;
         // - an own-handle message with a DIFFERENT frame would be a later
         //   attempt for this session's own slot, which cannot exist while it
@@ -4130,12 +4110,8 @@ impl<T: Config> P2PSession<T> {
             // snapshot frame (F - 1) so a late retransmit cannot re-buffer a
             // dead attempt. The coordinator is the attempt's lifecycle
             // authority, and R3 keeps every genuine new attempt strictly
-            // higher, so this can never block progress.
-            trace!(
-                "JoinAborted for slot {} frame {} with no buffered N-peer snapshot",
-                body.handle,
-                body.frame
-            );
+            // higher, so this can never block progress. Any other abort is
+            // ignored.
             if body.handle == local_handle.as_usize() && body.frame.as_i32() >= 0 {
                 let closed_snapshot_frame = safe_frame_sub!(
                     body.frame,
@@ -4143,6 +4119,8 @@ impl<T: Config> P2PSession<T> {
                     "P2PSession::handle_npeer_joiner_aborted tombstone"
                 );
                 self.record_closed_joiner_attempt(closed_snapshot_frame);
+            } else {
+                self.metrics.record_hot_join_lifecycle_message_ignored();
             }
             return;
         };
@@ -4200,11 +4178,7 @@ impl<T: Config> P2PSession<T> {
             return;
         }
         let Some(buffered) = joiner.buffered.as_ref() else {
-            trace!(
-                "Ignoring JoinCommitted for slot {} frame {} with no buffered N-peer snapshot",
-                body.handle,
-                body.frame
-            );
+            self.metrics.record_hot_join_lifecycle_message_ignored();
             return;
         };
         if body.handle != joiner.local_handle.as_usize() || body.frame != buffered.activation_frame

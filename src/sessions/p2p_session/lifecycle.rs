@@ -949,10 +949,6 @@ impl<T: Config> P2PSession<T> {
         // (e.g., at frame 0 when we haven't advanced yet). In this case, we just
         // need to reset predictions - the next frame advance will use the correct inputs.
         if load_target >= current_frame {
-            debug!(
-                "Skipping rollback: load_target {} >= current_frame {} - resetting predictions only",
-                load_target, current_frame
-            );
             self.sync_layer.reset_prediction();
             return Ok(());
         }
@@ -1025,11 +1021,6 @@ impl<T: Config> P2PSession<T> {
         requests: &mut RequestVec<T>,
     ) -> Result<(), FortressError> {
         // request to load that frame
-        debug!(
-            "Pushing request to load frame {} (current frame {})",
-            load_target,
-            self.sync_layer.current_frame()
-        );
         requests.push(self.sync_layer.load_frame(load_target)?);
 
         // we are now at the desired frame

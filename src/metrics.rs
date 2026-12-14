@@ -642,6 +642,26 @@ impl SessionMetrics {
         self.hot_join_serves_deferred = self.hot_join_serves_deferred.saturating_add(1);
     }
 
+    /// Records one remote input ignored below a hot-join activation floor.
+    #[cfg(feature = "hot-join")]
+    pub(crate) fn record_remote_input_below_activation_floor(&mut self) {
+        self.remote_inputs_below_activation_floor =
+            self.remote_inputs_below_activation_floor.saturating_add(1);
+    }
+
+    /// Records one hot-join lifecycle message ignored as a resend or a
+    /// straggler of a concluded attempt.
+    #[cfg(feature = "hot-join")]
+    pub(crate) fn record_hot_join_lifecycle_message_ignored(&mut self) {
+        self.hot_join_lifecycle_messages_ignored =
+            self.hot_join_lifecycle_messages_ignored.saturating_add(1);
+    }
+
+    /// Records one coordinated drop this peer took over as acting coordinator.
+    pub(crate) fn record_coordinated_drop_takeover(&mut self) {
+        self.coordinated_drop_takeovers = self.coordinated_drop_takeovers.saturating_add(1);
+    }
+
     /// Records one decoded packet whose source address is not registered with
     /// the session.
     pub(crate) fn record_unknown_source_packet(&mut self) {

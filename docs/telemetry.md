@@ -183,6 +183,9 @@ with the `json` feature.
 | `event_queue_high_water` / `events_discarded_total` | Whether the application drains events fast enough |
 | `unknown_source_packets` | Decoded traffic ignored because its source is not a configured endpoint |
 | `hot_join_serves_deferred` | Polls a host held a valid hot-join request back instead of serving it: no state saved or capturable yet, another serve open, retry backoff, a rejoined slot's departed frames, or an N-peer freeze not yet agreed |
+| `remote_inputs_below_activation_floor` | Remote inputs ignored below a hot-join activation floor: the pre-activation window a snapshot already covers, or a late retransmit; a few per join are expected |
+| `hot_join_lifecycle_messages_ignored` | `JoinCommitted`/`JoinAborted` resends and stragglers of a concluded attempt, ignored as routine; a few per join are expected |
+| `coordinated_drop_takeovers` | Coordinated drops this peer took over because the deterministic coordinator stayed silent for the failover grace |
 | `pending_output_len` | Unacknowledged per-peer input backlog |
 | `ping_ms` | Latest quality-report round-trip measurement |
 | `average_frame_advantage` | Exact per-endpoint rolling average used by the session's max-aggregated wait controller |

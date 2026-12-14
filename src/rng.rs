@@ -502,7 +502,8 @@ static OS_ENTROPY_FAILURE_LOGGED: std::sync::atomic::AtomicBool =
 /// 64 bits of OS randomness, or `None` when the platform cannot supply them
 /// (for example a JavaScript host without `crypto.getRandomValues`). The seed
 /// then falls back to the clock and process identity, so peers started
-/// together may draw the same seed; the first failure is logged once.
+/// together may draw the same seed; the first failure is reported once as a
+/// [`ViolationKind::Configuration`] warning.
 fn os_entropy() -> Option<u64> {
     match getrandom::u64() {
         Ok(value) => Some(value),
@@ -519,11 +520,13 @@ fn report_os_entropy_failure(
     reported: &std::sync::atomic::AtomicBool,
 ) {
     if !reported.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        tracing::warn!(
-            %error,
-            "OS randomness is unavailable; protocol RNG seeds fall back to the clock \
+        report_violation!(
+            ViolationSeverity::Warning,
+            ViolationKind::Configuration,
+            "OS randomness is unavailable ({}); protocol RNG seeds fall back to the clock \
              and process identity, so peers started together may share a seed. Set \
-             `ProtocolConfig::protocol_rng_seed` to choose seeds explicitly."
+             `ProtocolConfig::protocol_rng_seed` to choose seeds explicitly.",
+            error
         );
     }
 }

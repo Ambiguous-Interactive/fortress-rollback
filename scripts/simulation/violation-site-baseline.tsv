@@ -52,6 +52,7 @@ site_id	kind	message_json
 2ceb8711e0645cb0	NetworkProtocol	"\"Socket not ready (WouldBlock) when sending to {}. \\\n                     Packet dropped. Consider using wait_writable() or send_to_async().\""
 2d1812c7ccd961fc	NetworkProtocol	"\"Ignoring hot-join request for handle {} from endpoint {:?} that does not own it\""
 2d1b641ffc9b8d22	InternalError	"\"spectator: failed to reserve disconnected host collection for {} hosts\""
+313e5cbf9142964e	Configuration	"\"OS randomness is unavailable ({}); protocol RNG seeds fall back to the clock \\\n             and process identity, so peers started together may share a seed. Set \\\n             `ProtocolConfig::protocol_rng_seed` to choose seeds explicitly.\""
 32badf5e729f5ad6	NetworkProtocol	"\"Failed to serialize input for player {}: {}. This likely indicates a bug in your Config::Input serialization.\""
 33bfe53921852d10	InternalError	"\"Reserved hot-join slot {} has no connection status entry during construction\""
 340f69123f88ffff	NetworkProtocol	"\"Failed to reserve ChaosSocket ready packet slot\""

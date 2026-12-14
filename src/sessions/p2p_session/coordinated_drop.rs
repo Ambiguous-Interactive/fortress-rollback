@@ -3672,6 +3672,14 @@ impl<T: Config> P2PSession<T> {
                     .coordinated_drop_accept_prepare_with_act(candidate.prepare, acting, acting)
                     .is_ok()
                 {
+                    // Admitted under this peer's own fallback authority: it
+                    // took the drop over from the silent coordinator.
+                    if self.coordinated_drop.active.as_ref().is_some_and(|active| {
+                        active.operation == operation
+                            && active.acting_coordinator == Some(active.local_participant)
+                    }) {
+                        self.metrics.record_coordinated_drop_takeover();
+                    }
                     // The fallback admission must not restart the operation
                     // deadline: the prepare has been in flight since the first
                     // copy arrived, so the bounded attempt still ends at the
@@ -3721,10 +3729,7 @@ impl<T: Config> P2PSession<T> {
                 if recorded {
                     if let Some(active) = self.coordinated_drop.active.as_mut() {
                         active.acting_coordinator = Some(active.local_participant);
-                        trace!(
-                            "Taking over coordinated drop {} as acting coordinator after the deterministic coordinator was silent for the failover grace",
-                            operation.sequence
-                        );
+                        self.metrics.record_coordinated_drop_takeover();
                     }
                 } else {
                     report_violation!(

@@ -448,11 +448,6 @@ impl<T: Config> InputQueue<T> {
         // failure was the reported noise. Skipping is vacuously correct in
         // every shape (there are no confirmed entries to drop).
         if self.length == 0 {
-            #[cfg(not(kani))] // Kani: tracing macros explode CBMC state space.
-            tracing::trace!(
-                "discard_confirmed_frames({}): the queue is empty; nothing to discard",
-                frame
-            );
             return;
         }
 

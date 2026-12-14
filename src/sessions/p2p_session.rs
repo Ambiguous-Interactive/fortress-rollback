@@ -60,7 +60,6 @@ use std::fmt;
 use std::hash::Hasher;
 use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 use std::sync::Arc;
-use tracing::{debug, trace};
 
 /// Minimum frames between [`FortressEvent::WaitRecommendation`] events.
 ///
@@ -1760,7 +1759,6 @@ impl<T: Config> P2PSession<T> {
 
         // session is not running and synchronized
         if self.state != SessionState::Running {
-            trace!("Session not synchronized; returning error");
             return Err(FortressError::NotSynchronized);
         }
 
@@ -1879,7 +1877,6 @@ impl<T: Config> P2PSession<T> {
 
         // if we are in the first frame, we have to save the state
         if advancing && self.sync_layer.current_frame() == 0 && !lockstep {
-            trace!("Saving state of first frame");
             requests.push(self.sync_layer.save_current_state());
         }
 
@@ -2161,10 +2158,6 @@ impl<T: Config> P2PSession<T> {
                 telemetry.on_frame_advance(current);
             }
         } else if advancing {
-            debug!(
-                "Prediction Threshold reached. Skipping on frame {}",
-                self.sync_layer.current_frame()
-            );
             // A prediction-window stall: the window is full, so the network is
             // throttling the local simulation (waiting on a peer to confirm).
             // Lockstep mode waits for confirmed inputs by design — that is the
@@ -4605,7 +4598,8 @@ impl<T: Config> P2PSession<T> {
     /// era could ever have produced; while this session holds the slot live,
     /// no later own-slot attempt can exist). Such stragglers are structural
     /// mismatches against any pending reactivation (a pending can never
-    /// reference the local slot) and are dropped at trace level instead of
+    /// reference the local slot) and are counted in
+    /// [`SessionMetrics::hot_join_lifecycle_messages_ignored`] instead of
     /// one Warning per straggler.
     #[cfg(feature = "hot-join")]
     fn is_own_concluded_attempt_straggler(&self, handle: usize, frame: Frame) -> bool {
@@ -4958,17 +4952,12 @@ impl<T: Config> P2PSession<T> {
                         // pre-activation replay window (the coordinator's
                         // sub-F pending stream on a fresh joiner; stale
                         // retransmits below a reactivated slot's floor) —
-                        // dropped at trace level. Everything else keeps
+                        // counted and dropped. Everything else keeps
                         // Error severity (see
                         // `input_below_hot_join_activation_floor`).
                         #[cfg(feature = "hot-join")]
                         if self.input_below_hot_join_activation_floor(player, input.frame) {
-                            trace!(
-                                "Ignoring remote input for player {} at frame {} (expected {}): below the hot-join activation floor (the pre-activation window legitimately replays frames the snapshot/freeze machinery already covers)",
-                                player,
-                                input.frame,
-                                expected_frame
-                            );
+                            self.metrics.record_remote_input_below_activation_floor();
                             return;
                         }
                         // A frame at or below the local receipt high-water is a
@@ -5001,12 +4990,6 @@ impl<T: Config> P2PSession<T> {
                                     return;
                                 }
                             }
-                            trace!(
-                                "Ignoring duplicate remote input for player {} at frame {} (receipt high-water {})",
-                                player,
-                                input.frame,
-                                current_remote_frame
-                            );
                             return;
                         }
                         report_violation!(
