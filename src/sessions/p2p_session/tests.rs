@@ -11585,10 +11585,16 @@ fn a_deferred_prepare_overflow_is_discarded_without_halting_the_coordinator() {
             "prepare {sequence} must not fail the committed attempt"
         );
     }
+    let deferred: Vec<u32> = session
+        .coordinated_drop
+        .deferred_prepares
+        .iter()
+        .map(|pending| pending.prepare.operation.sequence)
+        .collect();
     assert_eq!(
-        session.coordinated_drop.deferred_prepares.len(),
-        5,
-        "the deferred queue stays at its num_players bound"
+        deferred,
+        vec![1, 2, 3, 4, 5],
+        "the queue keeps the first num_players prepares and drops the overflow"
     );
     assert_eq!(
         session.coordinated_drop.active.as_ref().map(|a| a.phase),
@@ -11596,9 +11602,16 @@ fn a_deferred_prepare_overflow_is_discarded_without_halting_the_coordinator() {
         "the committed attempt survives"
     );
     assert!(
-        observer.violations().iter().any(|violation| violation
-            .message
-            .contains("Discarding peer-controlled coordinated-drop prepare artifact")),
+        session.halt_confirmed_ceiling.is_none(),
+        "the coordinator does not halt"
+    );
+    assert!(
+        observer
+            .violations()
+            .iter()
+            .any(|violation| violation.message.contains(
+                "Discarding peer-controlled coordinated-drop prepare artifact: ResourceLimit"
+            )),
         "the discarded overflow is reported"
     );
 }
