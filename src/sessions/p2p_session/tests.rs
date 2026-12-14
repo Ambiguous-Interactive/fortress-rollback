@@ -14168,6 +14168,79 @@ fn coordinator_report_before_prepare_delays_fallback_until_silence() {
     assert_eq!(active.acting_coordinator, Some(1));
 }
 
+/// #1054: the coordinator fallback admits a matured candidate prepare and,
+/// on success, rewinds the active attempt's start to when the prepare was
+/// first seen, so the attempt keeps its original deadline. A Committed attempt
+/// for another operation only defers the candidate, and the rewind then
+/// shortened that unrelated attempt's deadline.
+#[test]
+fn a_deferred_fallback_prepare_keeps_the_committed_attempts_deadline() {
+    let mut session = five_player_majority_session(PlayerHandle::new(1));
+    let committed_targets = vec![DropTarget {
+        handle: 3,
+        generation: 0,
+    }];
+    let committed_operation = DropOperationId {
+        coordinator: 0,
+        coordinator_generation: 0,
+        sequence: 1,
+        target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(
+            &committed_targets,
+        ),
+        participant_set_digest: 0,
+        terminal_epoch: 0,
+    };
+    seed_inventory_attempt(&mut session, committed_operation, &committed_targets);
+    let committed_started_at = session.coordinated_drop_now();
+    if let Some(active) = session.coordinated_drop.active.as_mut() {
+        active.phase = CoordinatedDropPhase::Committed;
+        active.cut = Some(Frame::new(0));
+        active.ready.set_lock_for_test(Some((Frame::new(0), 0)));
+        active.started_at = committed_started_at;
+    }
+
+    let candidate_targets = vec![DropTarget {
+        handle: 4,
+        generation: 0,
+    }];
+    let aged = session.coordinated_drop_now()
+        - COORDINATED_DROP_FALLBACK_GRACE
+        - web_time::Duration::from_millis(250);
+    session.coordinated_drop.fallback_prepare = Some(FallbackDropPrepare {
+        prepare: DropPrepare {
+            operation: DropOperationId {
+                coordinator: 0,
+                coordinator_generation: 0,
+                sequence: 1,
+                target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(
+                    &candidate_targets,
+                ),
+                participant_set_digest:
+                    P2PSession::<TestConfig>::coordinated_drop_participant_digest(&[0, 1, 2, 3]),
+                terminal_epoch: 0,
+            },
+            targets: candidate_targets,
+            participants: vec![0, 1, 2, 3],
+        },
+        first_seen_at: aged,
+        coordinator_heard_at: Some(aged),
+    });
+
+    session.drive_coordinator_fallback();
+
+    let active = session
+        .coordinated_drop
+        .active
+        .as_ref()
+        .expect("the committed attempt stays active");
+    assert_eq!(active.operation, committed_operation);
+    assert_eq!(active.phase, CoordinatedDropPhase::Committed);
+    assert_eq!(
+        active.started_at, committed_started_at,
+        "a deferred candidate must not rewind the committed attempt's deadline"
+    );
+}
+
 #[test]
 fn repeated_request_preserves_the_earlier_failover_grace() {
     let mut session = five_player_majority_session(PlayerHandle::new(3));
