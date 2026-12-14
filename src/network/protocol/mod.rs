@@ -736,6 +736,15 @@ where
     /// at its activation frame (#953).
     #[cfg(feature = "hot-join")]
     deferred_input_start: Option<Frame>,
+    /// The activation frame of a hot-joiner that resumed `Input` processing
+    /// after applying its snapshot. Until this endpoint has received an input,
+    /// one that starts past this frame is held back like any undecodable gap
+    /// (#1045). The sender queued its inputs from this frame at the commit,
+    /// but an Input sent before that can start later and still arrive first.
+    /// Accepting it would make the stream from this frame look stale, and the
+    /// joiner could never confirm the frame.
+    #[cfg(feature = "hot-join")]
+    first_input_frame: Option<Frame>,
 }
 
 impl<T: Config> PartialEq for UdpProtocol<T> {
@@ -1234,6 +1243,8 @@ impl<T: Config> UdpProtocol<T> {
             defer_input_processing: false,
             #[cfg(feature = "hot-join")]
             deferred_input_start: None,
+            #[cfg(feature = "hot-join")]
+            first_input_frame: None,
         })
     }
 
@@ -2375,9 +2386,16 @@ impl<T: Config> UdpProtocol<T> {
         // because we don't have the reference frame. This is normal UDP behavior -
         // packets can be lost or reordered. We just drop it and wait for retransmission.
         let last_recv_frame = self.last_recv_frame();
-        let next_expected =
-            safe_frame_add!(last_recv_frame, 1, "UdpProtocol::on_input next_expected");
-        if last_recv_frame != Frame::NULL && next_expected < body.start_frame {
+        let next_expected = if last_recv_frame == Frame::NULL {
+            self.first_input_frame()
+        } else {
+            Some(safe_frame_add!(
+                last_recv_frame,
+                1,
+                "UdpProtocol::on_input next_expected"
+            ))
+        };
+        if next_expected.is_some_and(|expected| expected < body.start_frame) {
             report_violation!(
                 ViolationSeverity::Warning,
                 ViolationKind::NetworkProtocol,
@@ -3312,6 +3330,25 @@ impl<T: Config> UdpProtocol<T> {
     pub(crate) fn set_defer_input_processing(&mut self, defer: bool) {
         self.defer_input_processing = defer;
         self.deferred_input_start = None;
+    }
+
+    /// Resumes `Input` processing on a hot-joiner's endpoint once its snapshot
+    /// is applied at `activation_frame`. Until an input arrives, one that
+    /// starts past `activation_frame` is held back. See `first_input_frame`.
+    #[cfg(feature = "hot-join")]
+    pub(crate) fn resume_input_processing_from(&mut self, activation_frame: Frame) {
+        self.set_defer_input_processing(false);
+        self.first_input_frame = Some(activation_frame);
+    }
+
+    /// The latest frame the first accepted `Input` may start at, if this
+    /// endpoint has one. See `first_input_frame`.
+    #[cfg_attr(not(feature = "hot-join"), allow(clippy::unused_self))]
+    fn first_input_frame(&self) -> Option<Frame> {
+        #[cfg(feature = "hot-join")]
+        return self.first_input_frame;
+        #[cfg(not(feature = "hot-join"))]
+        None
     }
 
     /// Drains the `start_frame` of the newest non-empty `Input` that arrived

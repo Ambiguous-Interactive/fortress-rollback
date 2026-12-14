@@ -2143,6 +2143,96 @@ fn deferred_input_records_only_framed_input_and_clears_on_toggle() {
     );
 }
 
+/// #1045: a hot-joiner that resumed input processing at activation frame `F`
+/// holds back a first `Input` that starts past `F`, which the sender queued
+/// before its stream from `F`, and accepts the stream from `F`, or from an
+/// earlier frame. Once an input is received, the ordinary next-frame gap rule
+/// applies again.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_resumed_joiner_holds_back_a_first_input_past_its_activation_frame() {
+    let fresh = |activation: i32| {
+        let mut protocol: UdpProtocol<TestConfig> =
+            create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
+        protocol.synchronize().unwrap();
+        complete_test_sync(&mut protocol);
+        protocol.set_defer_input_processing(true);
+        protocol.resume_input_processing_from(Frame::new(activation));
+        protocol.event_queue.clear();
+        protocol
+    };
+    let input_from = |protocol: &UdpProtocol<TestConfig>, start: i32, values: &[u32]| {
+        let zeroed_bytes = protocol
+            .recv_inputs
+            .get(&Frame::NULL)
+            .unwrap()
+            .bytes
+            .clone();
+        let encoded_values: Vec<Vec<u8>> = values
+            .iter()
+            .map(|&inp| crate::network::codec::encode(&TestInput { inp }).unwrap())
+            .collect();
+        Input {
+            start_frame: Frame::new(start),
+            ack_frame: Frame::NULL,
+            bytes: crate::network::compression::encode(&zeroed_bytes, encoded_values.iter()),
+            peer_connect_status: vec![ConnectionStatus::default(); 2],
+        }
+    };
+
+    let mut protocol = fresh(7);
+    let late = input_from(&protocol, 9, &[9, 10, 11, 12]);
+    protocol.on_input(&late);
+    assert_eq!(
+        protocol.last_recv_frame(),
+        Frame::NULL,
+        "a first input starting past the activation frame is held back"
+    );
+    let from_activation = input_from(&protocol, 7, &[7, 8, 9, 10, 11, 12]);
+    protocol.on_input(&from_activation);
+    assert_eq!(
+        protocol.last_recv_frame(),
+        Frame::new(12),
+        "the stream from the activation frame is accepted"
+    );
+    protocol.on_input(&late);
+    assert_eq!(
+        protocol.last_recv_frame(),
+        Frame::new(12),
+        "the late one is now stale"
+    );
+
+    let mut protocol = fresh(7);
+    let earlier = input_from(&protocol, 5, &[5, 6, 7]);
+    protocol.on_input(&earlier);
+    assert_eq!(
+        protocol.last_recv_frame(),
+        Frame::new(7),
+        "a first input starting before the activation frame is accepted"
+    );
+
+    let mut protocol = fresh(7);
+    let exact = input_from(&protocol, 7, &[7]);
+    protocol.on_input(&exact);
+    assert_eq!(
+        protocol.last_recv_frame(),
+        Frame::new(7),
+        "a first input starting at it is accepted"
+    );
+
+    let mut protocol: UdpProtocol<TestConfig> =
+        create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
+    protocol.synchronize().unwrap();
+    complete_test_sync(&mut protocol);
+    let ordinary = input_from(&protocol, 9, &[9]);
+    protocol.on_input(&ordinary);
+    assert_eq!(
+        protocol.last_recv_frame(),
+        Frame::new(9),
+        "an endpoint that never resumed from a frame keeps accepting any first input"
+    );
+}
+
 /// Build a synced, running protocol whose `recv_inputs` holds frame 0, so
 /// later `start_frame == 0` gossip packets decode without staging new inputs.
 fn running_protocol_with_frame_zero() -> UdpProtocol<TestConfig> {
