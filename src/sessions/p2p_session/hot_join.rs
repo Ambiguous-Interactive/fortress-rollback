@@ -277,6 +277,24 @@ impl<T: Config> P2PSession<T> {
                 // Nothing saved yet; the joiner will re-send. Skip this poll.
                 continue;
             }
+            // Never activate at or below the departed player's last frame (#1037).
+            // After a graceful drop the slot is reserved again, and the host has
+            // already confirmed, streamed and recorded that player's inputs
+            // through it. Under sparse saving the last saved frame can trail
+            // there; the joiner re-sends, and the host saves past it within
+            // `max_prediction` frames. A never-occupied slot's frame is NULL.
+            if self
+                .local_connect_status
+                .get(handle.as_usize())
+                .is_some_and(|status| activation_frame <= status.last_frame)
+            {
+                trace!(
+                    "Deferring hot-join serve for slot {}: saved frame {} is not past its departed player's last frame",
+                    handle,
+                    activation_frame
+                );
+                continue;
+            }
             // Defensive clamp: never serve a frame more than max_prediction
             // behind current_frame (outside the rollback window).
             let behind = self.sync_layer.current_frame() - activation_frame;

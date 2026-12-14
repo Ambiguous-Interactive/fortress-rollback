@@ -3603,7 +3603,8 @@ impl<T: Config> P2PSession<T> {
     /// [`SessionBuilder::with_recording`]: crate::SessionBuilder::with_recording
     pub fn into_replay(mut self) -> FortressResult<Replay<T::Input>> {
         let _violation_scope = self.scoped_violation_observer();
-        self.record_deferred_replay_frames();
+        // The session ends here, so no later serve can re-simulate a frame.
+        self.record_deferred_replay_frames(false);
         self.finalize_pending_replay_checksums();
         self.recording
             .map(ReplayRecorder::into_replay)
@@ -3634,7 +3635,7 @@ impl<T: Config> P2PSession<T> {
     /// ```
     pub fn take_replay(&mut self) -> FortressResult<Replay<T::Input>> {
         let _violation_scope = self.scoped_violation_observer();
-        self.record_deferred_replay_frames();
+        self.record_deferred_replay_frames(true);
         self.finalize_pending_replay_checksums();
         self.recording
             .take()
@@ -3780,6 +3781,7 @@ impl<T: Config> P2PSession<T> {
     /// every later serve activates at or past today's value. An N-peer serve
     /// (more than one remote endpoint) activates differently and flushes before
     /// its commit, so it is left alone.
+    #[cfg_attr(not(feature = "hot-join"), allow(clippy::unused_self))]
     pub(super) fn below_two_peer_activation(&self, frame: Frame) -> Frame {
         #[cfg(feature = "hot-join")]
         if !self.hot_join.reserved_slots.is_empty() && self.player_reg.remotes.len() <= 1 {
@@ -3794,8 +3796,13 @@ impl<T: Config> P2PSession<T> {
     /// bound is capped at the current confirmed frame, so a frame whose
     /// confirmation was rolled back is left out rather than recorded as a
     /// placeholder.
-    fn record_deferred_replay_frames(&mut self) {
-        let bound = self.replay_confirmed_bound.min(self.confirmed_frame());
+    /// While the session continues, frames a 2-peer hot-join serve could
+    /// still re-simulate stay out (#1037).
+    fn record_deferred_replay_frames(&mut self, session_continues: bool) {
+        let mut bound = self.replay_confirmed_bound.min(self.confirmed_frame());
+        if session_continues {
+            bound = self.below_two_peer_activation(bound);
+        }
         self.record_confirmed_inputs_through(bound);
     }
 
