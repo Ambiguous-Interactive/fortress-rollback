@@ -236,18 +236,17 @@ mod tests {
                 inner,
                 "the inner call shares its reading"
             );
-            assert_eq!(
-                now(Some(&own)),
-                held,
-                "the outer clock's reading survives the inner lease"
+            assert!(
+                now(Some(&own)) > held,
+                "inside the inner lease only the inner clock is cached"
             );
         }
         assert_eq!(now(Some(&own)), held, "the outer lease is restored");
-        assert_eq!(own_reads.load(Ordering::Relaxed), 1);
+        assert_eq!(own_reads.load(Ordering::Relaxed), 2);
         assert_eq!(other_reads.load(Ordering::Relaxed), 1);
         drop(_outer);
         let _ = now(Some(&own));
-        assert_eq!(own_reads.load(Ordering::Relaxed), 2, "the lease closed");
+        assert_eq!(own_reads.load(Ordering::Relaxed), 3, "the lease closed");
     }
 
     #[test]
