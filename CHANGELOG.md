@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pre-existing:** a receiver no longer drops a peer's batches sent before its first ack lands when the stream starts past frame 0, as with an input delay of 1 or more or a hot-join activation stream, which held each such start back about a round trip (#1040).
 - **Pre-existing:** an advance that fails without a rollback no longer counts the save it dropped, so the retry requests it again; a `SyncTestSession` keeps its staged inputs for the retry; and a fail-closed rollback no longer exports mispredicted replay checksums (#933).
 - **Pre-existing:** `FrameDecoder` no longer reserves a frame's declared payload (up to 64 MiB) on its 4-byte length prefix. It grows the buffer only as payload bytes arrive, so a peer that sends a prefix and stalls holds no memory it never sent (#982).
 - **Pre-existing:** bounded peer decodes, such as a hot-join `Config::State` snapshot, check string and byte-buffer lengths against the bytes present and give input-sized sequences no size hint, so nothing is reserved before data arrives. An 8-byte prefix took 64 MiB (#983, #1002).

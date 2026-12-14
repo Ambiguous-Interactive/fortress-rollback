@@ -23,7 +23,8 @@ working this list in order; a P0/P1 fix still needs its red test or benchmark fi
 
 1. P1 speed: #1035 (coalesce the standalone InputAck that every received Input packet sends; -35%
    of a full frame over loopback UDP at N=16 in a scratch ablation). Exit: a full-frame bench at
-   N=8/16 records the gain, and a stalled receiver still acks.
+   N=8/16 records the gain, and a stalled receiver still acks. It builds on the #1040 fix: before
+   it, pre-ack batches from a nonzero first frame were dropped, so later acks stalled session start.
 2. P2: #1034 (a deferred-prepare overflow halts the coordinator; fails closed), #1036 (O(R) clock
    reads per frame), #1037 (suspected: a 2-peer host with input delay may stream frozen values past
    `F` to spectators; P1 if a reproduction confirms it). Exit: each closed by a merged PR with a red

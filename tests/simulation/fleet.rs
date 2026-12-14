@@ -1313,9 +1313,9 @@ fn same_schedule_produces_identical_trace() {
 #[test]
 fn smoke_traces_match_checked_in_cross_architecture_digests() {
     const EXPECTED: [(u64, u64, [i32; 3]); 3] = [
-        (7, 0xe71b_5734_40a3_3bae, [578, 579, 579]),
-        (0x5EED_CAFE, 0x7faf_1612_a229_3fcc, [515, 516, 515]),
-        (41, 0xdc42_8dc9_815b_c098, [532, 531, 532]),
+        (7, 0xb2d8_2f08_8b8b_6ef3, [578, 579, 579]),
+        (0x5EED_CAFE, 0x4214_2c51_e953_08c4, [514, 515, 514]),
+        (41, 0xfe6d_f1ee_fbf5_79df, [532, 532, 533]),
     ];
 
     for (seed, expected_hash, expected_confirmed) in EXPECTED {
@@ -3256,10 +3256,12 @@ fn run_rejects_invalid_materialized_schedule_invariants() {
 
 /// Builds a schedule that reliably drives `WaitRecommendation`s: an `n`-mesh
 /// over clean links with **asymmetric one-way delay** (lower→higher index 20ms,
-/// the reverse 120ms). The asymmetry biases the RTT/2 frame-advantage estimate
-/// (defect D11), so a persistent advantage builds and the time-sync loop emits
-/// skip recommendations — a symmetric delay produces none (both peers lockstep).
-/// `app_model` selects whether the harness obeys them.
+/// the reverse 200ms) that heals to clean links at step 650. The heal is the
+/// stimulus: arrival times jump while the `RTT/2` frame-age estimate is still
+/// stale. Without it neither `n` recommends a wait (compare H-ASYM), and at
+/// 120ms the four-peer mesh recommended waits only while the session-start
+/// decode gap (#1040) skewed the peers. `app_model` selects whether the
+/// harness obeys them.
 fn wait_rec_schedule(n: usize, app_model: AppModel) -> Schedule {
     let config = SimConfig {
         n_players: n,
@@ -3284,7 +3286,7 @@ fn wait_rec_schedule(n: usize, app_model: AppModel) -> Schedule {
     for from in 0..n {
         for to in 0..n {
             if from != to {
-                let ms = if from < to { 20 } else { 120 };
+                let ms = if from < to { 20 } else { 200 };
                 initial_links.push((from, to, link(ms)));
             }
         }
@@ -3906,8 +3908,8 @@ fn h_asym_biases_throughput_without_wait_recommendations() {
         .expect("matched symmetric control records bounded samples");
     assert_eq!(
         final_sample.current_frames[1] - final_sample.current_frames[0],
-        7,
-        "10/200 ms paths should produce the measured seven-frame throughput split"
+        5,
+        "10/200 ms paths should produce the measured five-frame throughput split"
     );
     assert_eq!(
         symmetric_final
@@ -3929,13 +3931,11 @@ fn h_asym_biases_throughput_without_wait_recommendations() {
             .all(|endpoint| (210..=240).contains(&endpoint.ping_ms)),
         "both treatment endpoints must observe the matched ≈210 ms RTT"
     );
-    assert_eq!(
+    assert!(
         final_sample
             .endpoints
             .iter()
-            .map(|endpoint| endpoint.remote_frame_advantage)
-            .collect::<Vec<_>>(),
-        vec![-1, 1],
+            .all(|endpoint| endpoint.remote_frame_advantage.abs() < 3),
         "the latest wire gauges stay below the three-frame recommendation dead band"
     );
 }

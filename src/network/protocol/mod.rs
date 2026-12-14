@@ -2505,6 +2505,28 @@ impl<T: Config> UdpProtocol<T> {
             // at most one extra resend per `running_retry_interval`, benign.
             if !staged_frames.is_empty() {
                 self.running_last_input_recv = self.now();
+                // The first decode read the blank reference under
+                // `Frame::NULL`. Until our ack reaches the sender, it keeps
+                // encoding from this start frame against that same blank, so
+                // file it where those batches look: the frame before the start.
+                // With an input delay the start is past zero, and that frame
+                // never arrives as an input of its own; without this, every
+                // pre-ack batch takes the stale-reference path below and its
+                // new frames wait a round trip. History pruning drops it as
+                // for any other frame.
+                if last_recv_frame == Frame::NULL {
+                    let reference_frame = safe_frame_sub!(
+                        body.start_frame,
+                        1,
+                        "UdpProtocol::on_input blank reference"
+                    );
+                    if reference_frame != Frame::NULL {
+                        if let Some(mut blank) = self.recv_inputs.remove(&Frame::NULL) {
+                            blank.frame = reference_frame;
+                            self.recv_inputs.insert(reference_frame, blank);
+                        }
+                    }
+                }
                 // Every event decoded from this packet observes the same immutable
                 // status snapshot, reused while the gossip is unchanged. Only
                 // endpoints that read it (spectator hosts) build it (#899).

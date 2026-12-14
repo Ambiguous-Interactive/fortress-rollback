@@ -50,6 +50,12 @@ repeated-flap, and poll-stall evidence below is separate.
 | 4 / severe | 15% / 200 ms / 20 ms | 4 B | 119.51 | 6 | 6.95 | 6.69 / 8 | 2,064.38 |
 | 16 / regional | 1% / 100 ms / 20 ms | 4 B | 144.91 | 4 | 117.09 | 7.39 / 8 | 1,218.42 |
 
+This table predates the session-start decode fix (#1040). In the 1,000-step gate
+(`tests/simulation/baselines/sweep-v3.json`, which holds the current values) the fix cut stalls per
+minute on the mobile row from 15 to 0, on four-player Wi-Fi from 66.6 to 47.8, and on the severe row
+from 2,053 to 2,023. It also removed the LAN row's one rollback and cut the two-player Wi-Fi row's
+rollback p99 and max depth and max confirmation lag from 4 / 7 / 8 to 3 / 4 / 5.
+
 The 32-byte input rows preserve the same rollback and lag results but cost 8.05, 13.45, 19.73,
 41.90, 17.79, and 220.10 KiB/s/player respectively. The N=16 row remained at zero desyncs and
 confirmed through frame 3,292, but its stalls and encoded demand are a capacity warning, not a general
@@ -58,47 +64,47 @@ permits.
 
 ## Pacing and liveness cliffs (measured)
 
-The mobile 2-player and severe 4-player baseline rows sit at a prediction-window boundary. A
-deterministic ablation (`tests/simulation/pacing_cliff.rs`, the same gate cells, seed 1, 1,000
+The severe 4-player baseline row sits at a prediction-window boundary; the mobile 2-player row fits
+the default window. A deterministic ablation (`tests/simulation/pacing_cliff.rs`, the same gate cells, seed 1, 1,000
 steps, input delay 1 unless noted) separates the mechanisms. Advance stalls count every
 `advance_frame` refused because the prediction window was full; resimulated frames measure the
 rollback work that a wider window exposes.
 
 | Cell | Max prediction | Input delay | Advance stalls / 16 s | Resimulated frames | Mean confirmation lag | Final confirmed |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2 / mobile | 8 | 1 | 8 | 5,011 | 4.33 | 947 |
-| 2 / mobile | 12 | 1 | 2 | 4,970 | 4.35 | 950 |
-| 2 / mobile | 16 | 1 | 0 | 4,993 | 4.36 | 951 |
-| 4 / severe | 8 | 1 | 2,190 | 3,872 | 6.79 | 316 |
-| 4 / severe | 12 | 1 | 1,520 | 9,735 | 10.23 | 484 |
-| 4 / severe | 16 | 1 | 636 | 18,414 | 14.14 | 705 |
-| 4 / severe | 24 | 1 | 124 | 26,062 | 17.53 | 829 |
-| 4 / severe | 8 | 3 | 1,754 | 2,805 | 6.79 | 425 |
-| 4 / lossless 200 ms RTT | 8 | 1 | 1,941 | 5,389 | 6.92 | 430 |
-| 4 / 10 ms RTT, 15% loss | 8 | 1 | 149 | 4,497 | 4.52 | 907 |
-| 4 / 10 ms RTT, lossless | 8 | 1 | 0 | 4,861 | 4.07 | 979 |
+| 2 / mobile | 8 | 1 | 0 | 5,026 | 4.33 | 951 |
+| 2 / mobile | 12 | 1 | 0 | 5,026 | 4.33 | 951 |
+| 2 / mobile | 16 | 1 | 0 | 5,026 | 4.33 | 951 |
+| 4 / severe | 8 | 1 | 2,158 | 4,015 | 6.78 | 326 |
+| 4 / severe | 12 | 1 | 1,459 | 10,492 | 10.35 | 501 |
+| 4 / severe | 16 | 1 | 598 | 18,953 | 14.21 | 712 |
+| 4 / severe | 24 | 1 | 107 | 25,945 | 17.06 | 834 |
+| 4 / severe | 8 | 3 | 1,763 | 2,824 | 6.71 | 427 |
+| 4 / lossless 200 ms RTT | 8 | 1 | 1,909 | 5,395 | 6.94 | 438 |
+| 4 / 10 ms RTT, 15% loss | 8 | 1 | 151 | 4,747 | 4.59 | 906 |
+| 4 / 10 ms RTT, lossless | 8 | 1 | 0 | 4,853 | 4.07 | 979 |
 
 The dominant mechanism is confirmation headroom: the confirmed prefix trails by roughly the
 slowest one-way path (plus loss and jitter recovery), and no controller can confirm a frame whose
-inputs have not arrived. The isolation rows separate the terms: 15% loss on a 10 ms path cost 149
-stalls, while a **lossless** 200 ms path cost 1,941, nearly the severe row's 2,190. Loss adds
+inputs have not arrived. The isolation rows separate the terms: 15% loss on a 10 ms path cost 151
+stalls, while a **lossless** 200 ms path cost 1,909, nearly the severe row's 2,158. Loss adds
 recovery time on top of the one-way path but cannot explain the severe cliff.
 
-On the mobile row, the default window is marginal but the rollback work is already at its plateau,
-so widening it to 12–16 removes the residual stalls without measurable extra resimulation. On the
-severe row the session fills every extra window frame and resimulation grows faster than the stall
+The mobile row's confirmation tail fits the default window: it records no stalls at any width, and
+widening the window changes neither resimulation nor confirmation lag. Its earlier residual stalls
+came from a session-start decode gap (#1040), not from window headroom. On the severe row the session fills every extra window frame and resimulation grows faster than the stall
 reduction; that row is a capacity boundary, not a default to raise blindly.
 
 `WaitRecommendation` does not substitute for window sizing under uniform high RTT. An application
 that obeys every recommendation (`AppModel::Obey`) still saw zero recommendations on the severe row
-and the same 2,190 advance stalls; on the mobile row two recommendations produced three obeyed
-frames and reduced stalls only from 8 to 7. The symmetric `RTT/2` frame-age estimate removes most
+and the same 2,158 advance stalls; at a twelve-frame window two recommendations produced six obeyed
+frames and changed stalls only from 1,459 to 1,457. The symmetric `RTT/2` frame-age estimate removes most
 of the transport offset from the *frame-advantage* signal, so the advisory stays near zero even
 while confirmation is a one-way trip behind. Continue polling and draining while obeying it, but
 size the prediction window from the measured path.
 
 Raising input delay is a separate lever. At a fixed eight-frame window, delay 3 cut severe stalls
-by 20% and resimulation by 28% while adding 33 ms of local input latency; it does not remove the
+by 18% and resimulation by 30% while adding 33 ms of local input latency; it does not remove the
 window boundary. This ablation retains no session-controller change: transport headroom explains
 the measured effects, and the input-latency and simulation-cost tradeoffs stay with the
 application.
@@ -275,8 +281,8 @@ bias. This `RTT/2` packet-age estimate is separate from the controller's later d
 which damps the two-sided frame-advantage signal.
 
 The bounded H-ASYM experiment compared constant 10 ms / 200 ms one-way delays against a matched
-105 ms / 105 ms control at equal 210 ms RTT (`N=2`, 900 steps). The asymmetric run ended seven
-visual frames apart and recorded stalls of 18 versus 11, but produced zero `WaitRecommendation`
+105 ms / 105 ms control at equal 210 ms RTT (`N=2`, 900 steps). The asymmetric run ended five
+visual frames apart and recorded stalls of 5 versus 0, but produced zero `WaitRecommendation`
 events or obeyed skips; endpoint gauges stayed in `[-1, +1]`, below the three-frame dead band.
 That row demonstrates transport/prediction asymmetry without the hypothesized chronic pacing
 correction. Jitter, `N>2`, and other asymmetry ratios remain outside that result, so qualify them
