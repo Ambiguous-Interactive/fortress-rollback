@@ -8708,6 +8708,22 @@ mod npeer_hot_join_joiner_integration {
                     mesh.advance_all(90 + (k % 8));
                     joiner_c.advance_recording(95 + (k % 8));
                 }
+                // The interleaving this order exists for: the occupant and the
+                // first joiner finished their handshake while the coordinator
+                // was still unreachable, so the reactivation arrives after it.
+                let synchronized_with = |joiner: &Joiner, addr: SocketAddr| {
+                    joiner.events.iter().any(|event| {
+                        matches!(event, FortressEvent::Synchronized { addr: peer } if *peer == addr)
+                    })
+                };
+                assert!(
+                    synchronized_with(&joiner_c, addr_d) && synchronized_with(&joiner_d, mesh.addrs[2]),
+                    "{order:?}: the occupant and the first joiner synchronize before the coordinator link returns"
+                );
+                assert!(
+                    !synchronized_with(&joiner_d, addr_a),
+                    "{order:?}: the occupant has not reached the coordinator yet"
+                );
                 mesh.blocked.unblock(addr_a, addr_d);
                 mesh.blocked.unblock(addr_d, addr_a);
             }
