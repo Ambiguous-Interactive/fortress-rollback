@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797241470918,
+  "lastUpdate": 1797242792075,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "fdf5d4fe6b8988c1a99d3c2b94bf67cdb3d01624",
-          "message": "fix(ci): restore main's mutation and TLA+ lanes after #954 (#956)\n\n## Description\n\nTwo `main` lanes went red on the #954 merge (`df2f45c8`). Neither was\nvisible on the PR.\n\n**1. Mutation Testing: \"diff scope has 1 missed mutants\".**\n\n```text\nsrc/network/protocol/handshake_trace.rs:37:9: replace <impl From<HandshakeConfig> for HandshakeTraceConfig>::from -> Self with Default::default()\n```\n\n- #954 added `queue_length` to that projection, so the diff-scoped run\nselected it.\n- The module compiles only under the opt-in `trace-validation` feature,\nwhich the mutation build (`tokio,json,hot-join,violation-census`) does\nnot enable. Any mutant there is therefore a guaranteed false \"missed\".\n`HandshakeTraceConfig` doesn't even implement `Default`, so the mutant\ncould never have compiled.\n- The fix excludes the file in `.cargo/mutants.toml`, following the\nexisting `src/proof_vec.rs` (`cfg(kani)`) precedent. With the config,\n`cargo mutants --list --file src/network/protocol/handshake_trace.rs`\nlists 0 mutants; with `--no-config`, it lists 10.\n\nExcluding the file means its tests have to be the oracle, and they had\ntwo gaps, both fixed here:\n\n- `handshake_trace_config_copies_every_field` (new) pins every projected\nfield to a distinct source value. The recorder tests compare against\n`.into()` of the same config, so they could not see a dropped or swapped\nfield. Mutation-checked: with `queue_length: 0` in the projection, only\nthis test fails.\n- No CI lane ran the 11 `handshake_trace` unit tests with\n`trace-validation` on; the hot-join job ran only\n`coordinated_drop_trace`. A sibling step, \"Run handshake trace recorder\ntests\", now runs them with the same exact-count guard (`expected=11`).\n`test_hot_join_runs_handshake_trace_recorder_tests` pins the step's\nshape.\n\n**2. Verification / TLA+ Model Checking: \"TLA+ tools digest mismatch for\nv1.8.0\".**\n\nThis is the documented rolling rebuild (#665, #729, #775): upstream\nrepublished `tla2tools.jar` for the v1.8.0 tag on 2026-12-11. It is\nunrelated to #954, which only happened to be the first merge after it.\nThe new pin was checked three ways:\n\n- `check-tla-tools-digest.py` against the live release metadata reports\n\"sha256 f2f243b0… matches tlaplus/tlaplus release asset tla2tools.jar\".\n- An independent `sha256sum` of the downloaded jar matches: 4,515,705\nbytes, manifest `Implementation-Version: 2.0 2026-12-11`, asset\n`updated_at` 2026-12-11T04:50:47Z.\n- `./scripts/verification/verify-tla.sh` with the new jar: 31 passed, 0\nfailed, including both runtime trace contracts.\n\nThe remaining `main` push failures on `df2f45c8` (No Panics, WASM,\nARM64) were the `unused_self` lint that #955 fixed. Semver Check is the\nexpected advisory red until the 0.15.0 bump (see #954).\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none`: no mapped production path or symbol changed (test, CI, and\ntool-pin only; `.tla-tools-digest` is checked by its own gate above)\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness: no proof changed; the new unit test is mutation-checked as\ndescribed above\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (test and CI changes\nonly)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (also clippy `--lib --tests`\nwith `trace-validation` and the full hot-join feature set)\n- [ ] I have run `cargo nextest run` and all tests pass: ran the 11\n`handshake_trace` tests with `trace-validation` (11 passed); the full\nsuite runs in the PR lanes, and no production code changed\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (not needed)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(not user-facing)\n- [ ] I have updated relevant examples in the `examples/` directory (not\nneeded)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n- `cargo nextest run -p fortress-rollback --lib --features\nhot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census\nhandshake_trace`: 11 passed (10 passed and 1 failed with the projection\nmutated)\n- `python3 -m pytest scripts/tests`: 3363 passed, 2 skipped\n- `./scripts/verification/verify-tla.sh`: 31 passed, 0 failed\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: all checks\npassed. The run unset a stale local `GITHUB_PERSONAL_ACCESS_TOKEN` that\nreturned 401; unauthenticated, the digest check passes.\n\n**Tests added/modified:**\n\n- `src/network/protocol/tests.rs`:\n`handshake_trace_config_copies_every_field`\n- `scripts/tests/test_ci_rust_workflow.py`:\n`test_hot_join_runs_handshake_trace_recorder_tests`\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-12T08:00:29Z",
-          "tree_id": "672509823a2da64112c66fece6c04ce76c49ae71",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/fdf5d4fe6b8988c1a99d3c2b94bf67cdb3d01624"
-        },
-        "date": 1797063067386,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 24271,
-            "range": "± 258",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 13466,
-            "range": "± 72",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 449,
-            "range": "± 34",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 559,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5077,
-            "range": "± 155",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2850,
             "range": "± 278",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "5b89c74882c7415ad5825f8828d29e6671a69f0e",
+          "message": "fix(sessions): count or report session conditions instead of tracing them, and ban log macros (#1047, part 2) (#1066)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Summary\n\nPart 2 of #1047, following #1064 (network protocol). The library no\nlonger logs anything. Each condition that was a\n`trace!`/`debug!`/`warn!` line in the session, hot-join, input-queue and\nrng code is now either counted, reported as a violation, or removed when\nit only narrated normal control flow. A clippy lint keeps it that way.\n\nCloses #1047.\n\n## Changes\n\n| Site | Before | Now |\n| --- | --- | --- |\n| A remote input below a hot-join activation floor | `trace!` |\n`SessionMetrics::remote_inputs_below_activation_floor` |\n| `JoinCommitted`/`JoinAborted` resends with no pending reactivation,\nown-attempt stragglers, and N-peer joiner messages with no buffered\nsnapshot (5 sites) | `trace!` |\n`SessionMetrics::hot_join_lifecycle_messages_ignored` |\n| A coordinated drop this peer takes over after the coordinator's\nfailover grace | `trace!` on promotion only |\n`SessionMetrics::coordinated_drop_takeovers`, counted when promotion or\nan admission under this peer's own fallback authority makes it the\nacting coordinator |\n| OS randomness unavailable (protocol RNG seeds fall back to the clock)\n| `tracing::warn!` once | `report_violation!(Warning, Configuration)`\nonce |\n| Not synchronized, first-frame save, prediction threshold, skipped\nrollback, load request, duplicate remote input, empty-queue discard |\n`trace!`/`debug!` | removed: normal control flow (`stall_count` already\ncovers the prediction threshold) |\n\nA matching N-peer `JoinAborted` with no buffered snapshot still\ntombstones the attempt and is not counted as ignored; only the\nmismatched case is.\n\n### Lint\n\n`clippy.toml` now disallows `tracing::{trace, debug, info, warn,\nerror}`. Clippy resolves this lint at the crate root for tracing\nexpansions, so a scoped `#[allow]` is ignored (checked: on the function,\nthe statement and the module). The default `TracingObserver` violation\nsink, the only tracing output the library keeps, therefore calls the\n`tracing::event!` primitive, with the same levels and fields as before.\nThe test harness's socket-retry diagnostics do the same. A probe\n`tracing::trace!` in `src/input_queue` fails clippy. `event!`, `span!`\nand `#[instrument]` stay allowed; #1065 tracks a source check for them.\n\n## Tests\n\nRed first (9a27910b), with all five failing:\n\n- `npeer_out_of_sequence_input_above_floor_keeps_error_severity` now\nreads `remote_inputs_below_activation_floor`, not a TRACE event.\n-\n`npeer_former_joiner_own_attempt_lifecycle_stragglers_are_counted_not_warning`\n(renamed) pins exactly two counted stragglers, and no count for the two\nWarning-severity mismatches.\n- `fallback_promotion_waits_for_grace_and_skips_two_survivors` counts\none takeover, even when driven twice.\n- `fallback_admits_a_bounded_first_epoch_without_local_state` counts an\nadmission under this peer's own fallback authority, and\n`fallback_prepare_requires_a_participant_source_and_waits_for_grace`\ncounts 0 under another participant's.\n- `os_entropy_failure_is_reported_once_as_a_violation` drives a new\n`report_os_entropy_failure` seam.\n\n### Model impact\n\nFive coordinated-drop components map `handle_event_inner` as a whole,\nand this PR changes only its input arm: a counter and a removed log\nline, outside the modeled drop protocol.\n`p2p_session_modules_keep_mapped_entry_points_test_visible`, mapped in\nall five, now pins `handle_event` and `handle_event_inner`. Both are\nmapped symbols the test did not pin. That pin is what clears the gate;\nno model or proof changed.\n\n## Review\n\nA fresh-context review found no Critical or Major problems. It confirmed\nthat:\n\n- no takeover is double-counted or missed, and admission under another\nparticipant's authority stays uncounted;\n- no removed line had a side effect;\n- the rng once-flag is kept, and `report_violation!` has no feature or\nwasm gate;\n- `event!` emits the same output;\n- no other macro use remains;\n- each new test fails without its record call.\n\nMinors fixed:\n\n- the admission takeover counts only when the call makes this peer the\nacting coordinator;\n- the lifecycle counter doc is narrowed to unmatched copies;\n- the straggler test pins exact counts and is renamed;\n- the `TracingObserver` comments (it is the default sink), the\n`from_entropy` rustdoc, the `Cargo.toml` lint comments and the CHANGELOG\nare corrected.\n\nThe lint gap is filed as #1065. One existing behavior is unchanged: the\nfirst OS-randomness failure goes to whichever observer is current on\nthat thread, once per process.\n\n## Validation\n\n- fmt, clippy (`--workspace --all-targets` with hot-join, tokio, json,\nsync-send, paranoid, trace-validation and violation-census, plus\n`--no-default-features`), rustdoc with `-D warnings`.\n- Nextest: full suite 4052, hot-join 4051, simulation 502, network 236;\nall pass.\n- Preflight, the public API census (2973 symbols), violation sites\n(322), the CHANGELOG release-ready and unreleased checks, plan hygiene,\nand model impact (5 components present) all pass.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-14T09:53:19Z",
+          "tree_id": "315f1bd07fc7010846adef55e281dc7fcf9b358d",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/5b89c74882c7415ad5825f8828d29e6671a69f0e"
+        },
+        "date": 1797242790505,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39131,
+            "range": "± 1009",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 25235,
+            "range": "± 554",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1244,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2766,
+            "range": "± 172",
             "unit": "ns/iter"
           }
         ]
