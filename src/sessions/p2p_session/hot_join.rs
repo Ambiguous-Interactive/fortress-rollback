@@ -4327,9 +4327,8 @@ impl<T: Config> P2PSession<T> {
         let mut pending_backfill = std::collections::BTreeSet::new();
         // Each live survivor's stream must reach this joiner from F, so an
         // Input sent before its backfill that starts later is held back
-        // (#1045). An endpoint whose slot the snapshot carries as dead gets no
-        // floor: a later joiner of that slot streams from its own, later
-        // activation frame.
+        // (#1045). See `endpoint_carries_a_live_slot` for which endpoints get
+        // the floor (#1051).
         for (addr, endpoint) in self.player_reg.remotes.iter_mut() {
             if endpoint_carries_a_live_slot(
                 endpoint.handle_slice(),
@@ -4465,15 +4464,17 @@ impl<T: Config> P2PSession<T> {
 
 /// Whether an N-peer joiner holds the endpoint carrying `handles` to its
 /// activation frame, given the per-slot statuses its snapshot carried (#1045).
-/// A slot carried live belongs to a survivor that streams from that frame.
-/// An endpoint whose slots are all carried dead gets no floor: a later joiner
-/// of one of them streams from its own, later activation frame.
+/// Any slot carried live belongs to a survivor that streams from that frame,
+/// even when the same endpoint also carries a dead slot (#1051): that dead
+/// slot can only be rejoined through this same peer. An endpoint whose slots
+/// are all carried dead gets no floor: a later joiner of one of them streams
+/// from its own, later activation frame.
 #[cfg(feature = "hot-join")]
 pub(super) fn endpoint_carries_a_live_slot(
     handles: &[PlayerHandle],
     carried: &[ConnectionStatus],
 ) -> bool {
-    handles.iter().all(|handle| {
+    handles.iter().any(|handle| {
         carried
             .get(handle.as_usize())
             .is_some_and(|status| !status.disconnected)
