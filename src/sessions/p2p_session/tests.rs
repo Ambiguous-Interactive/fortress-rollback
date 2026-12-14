@@ -16613,6 +16613,8 @@ fn p2p_session_modules_keep_mapped_entry_points_test_visible() {
     let _ = P2PSession::<TestConfig>::pessimistic_floor_relay_topology;
     let _ = P2PSession::<TestConfig>::remote_slot_confirmed_bound;
     let _ = P2PSession::<TestConfig>::confirmed_frame_fold;
+    let _ = P2PSession::<TestConfig>::handle_event;
+    let _ = P2PSession::<TestConfig>::handle_event_inner;
     let _ = P2PSession::<TestConfig>::local_player_handles_iter;
     let _ = P2PSession::<TestConfig>::local_player_handles;
     let _ = P2PSession::<TestConfig>::local_player_handle;
