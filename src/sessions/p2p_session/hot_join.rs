@@ -289,6 +289,20 @@ impl<T: Config> P2PSession<T> {
                 self.metrics.record_hot_join_serve_deferral();
                 continue;
             }
+            // Never activate at or below a frame the replay already holds
+            // (#1046). The replay records below the last saved frame, but an
+            // advance that fails after recording, without a rollback, drops
+            // its save and returns `last_saved_frame` to an earlier value
+            // (#933) while the replay keeps those frames. The retry saves again
+            // past them; until then the joiner re-sends. A session that never
+            // recorded keeps the frame NULL, so this never defers there; after
+            // `take_replay` it stays at the last exported frame, which is final
+            // too. Both save modes reach this: EveryFrame drops the current
+            // frame's save the same way.
+            if activation_frame <= self.last_recorded_frame {
+                self.metrics.record_hot_join_serve_deferral();
+                continue;
+            }
             // Defensive clamp: never serve a frame more than max_prediction
             // behind current_frame (outside the rollback window).
             let behind = self.sync_layer.current_frame() - activation_frame;
