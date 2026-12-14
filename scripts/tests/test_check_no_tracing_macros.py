@@ -275,6 +275,18 @@ def test_a_directory_reachable_twice_is_reported_by_its_real_path(tmp_path: Path
     assert "src/alias/" not in result.stderr
 
 
+def test_an_alias_in_an_earlier_directory_does_not_win(tmp_path: Path) -> None:
+    real = tmp_path / "src" / "z" / "real"
+    real.mkdir(parents=True)
+    (real / "bad.rs").write_text("tracing::event!(Level::TRACE);\n", encoding="utf-8")
+    (tmp_path / "src" / "a").mkdir()
+    (tmp_path / "src" / "a" / "link").symlink_to(real, target_is_directory=True)
+    result = _run(tmp_path)
+    assert result.returncode == 1
+    assert "src/z/real/bad.rs:1:" in result.stderr
+    assert "src/a/" not in result.stderr
+
+
 def test_a_directory_symlink_under_src_is_scanned(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
     outside = tmp_path / "outside"

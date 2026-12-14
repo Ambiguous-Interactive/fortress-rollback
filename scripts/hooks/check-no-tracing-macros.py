@@ -22,7 +22,7 @@ table (`trace_api = { package = "tracing" }`), which would hide calls behind
 another crate name. The manifest is parsed as TOML, so quoted keys, dotted keys
 and escaped values are read as Cargo reads them. Selection is by the path as
 given, and the whole-tree scan follows directory symlinks (once per real
-directory, preferring the real path), so a file linked under `src/` is scanned
+directory, by its real path when that lies under `src/`), so a file linked under `src/` is scanned
 wherever it lives; an unreadable directory fails the check. Pre-commit passes
 only changed `.rs` files, so a new directory symlink is caught by the
 whole-tree run in CI.
@@ -438,21 +438,28 @@ def _raise(error: OSError) -> None:
 def _iter_rust_files(src: Path) -> list[Path]:
     """Return every `.rs` file under `src`, following directory symlinks.
 
-    Each real directory is walked once, which also stops a symlink cycle.
-    Subdirectories are visited in name order with real directories before
-    links, so a directory reachable both ways is reported by its real path.
+    The real tree is walked first, so a file reachable through a link is
+    reported by its real path whenever that path lies under `src/`. A second
+    walk follows links: it skips any alias of a directory in the real tree and
+    visits each other real directory once, which also stops a symlink cycle.
     Raises `OSError` for a directory that cannot be read.
     """
     found: list[Path] = []
-    seen: set[str] = set()
+    real_tree: dict[str, str] = {}
+    for directory, _subdirectories, files in os.walk(src, onerror=_raise):
+        real_tree[os.path.realpath(directory)] = directory
+        found.extend(Path(directory) / name for name in files if name.endswith(".rs"))
+
+    visited: set[str] = set()
     for directory, subdirectories, files in os.walk(src, onerror=_raise, followlinks=True):
         real = os.path.realpath(directory)
-        if real in seen:
+        if real_tree.get(real, directory) != directory or real in visited:
             subdirectories[:] = []
             continue
-        seen.add(real)
-        subdirectories.sort(key=lambda name: (os.path.islink(os.path.join(directory, name)), name))
-        found.extend(Path(directory) / name for name in files if name.endswith(".rs"))
+        visited.add(real)
+        subdirectories.sort()
+        if real not in real_tree:
+            found.extend(Path(directory) / name for name in files if name.endswith(".rs"))
     return sorted(found)
 
 
