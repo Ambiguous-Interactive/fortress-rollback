@@ -3205,12 +3205,14 @@ fn absent_differential_option_preserves_legacy_serde_and_trace() {
 
     let first = run(&schedule, &legacy);
     // Derived by running this exact schedule in a detached worktree at base
-    // commit 6fb81cb, before differential mode existed. The tail digest covers
-    // the complete retained trace, not merely another same-code replay.
-    assert_eq!(first.trace_hash, 0xB3DC_C4D4_0515_E17C);
+    // commit 6fb81cb, before differential mode existed, then re-derived with
+    // the option still absent when #1035 removed the standalone InputAcks from
+    // its datagram stream. The tail digest covers the complete retained trace,
+    // not merely another same-code replay.
+    assert_eq!(first.trace_hash, 0xE7E2_68C9_BD90_667A);
     assert_eq!(first.final_confirmed, vec![195, 195]);
     let tail_bytes = serde_json::to_vec(&first.trace_tail).expect("legacy trace tail serializes");
-    assert_eq!(fnv1a_hash(&tail_bytes), 0x1E76_F4D0_D0C2_C16F);
+    assert_eq!(fnv1a_hash(&tail_bytes), 0x6696_0CE7_D12E_3D35);
 
     let replay = run(&schedule, &decoded);
     assert_eq!(first.trace_hash, replay.trace_hash);

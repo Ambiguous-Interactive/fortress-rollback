@@ -960,7 +960,10 @@ fn input_redundancy_window_recovers_at_limit_and_fails_closed_beyond() {
         ..RunOptions::default()
     };
 
-    let control_schedule = input_window_boundary_schedule(287, false);
+    // #1035: with the ack carried on Inputs, the first lost Input on the
+    // faulted link falls one step later, so each heal below is one step later
+    // than before for the same 126 / 127 / 128 consecutive lost Inputs.
+    let control_schedule = input_window_boundary_schedule(288, false);
     let control = run(&control_schedule, &options);
     control.expect_pass(&control_schedule);
     assert_eq!(control.net_stats.dropped_by_policy, 0);
@@ -992,7 +995,7 @@ fn input_redundancy_window_recovers_at_limit_and_fails_closed_beyond() {
         (schedule, first)
     };
 
-    let (below_schedule, below) = run_replayed(286);
+    let (below_schedule, below) = run_replayed(287);
     below.expect_pass(&below_schedule);
     let below_pending = below.pending_output_probe.expect("probe requested");
     assert_eq!(below_pending.limit, 128);
@@ -1005,13 +1008,13 @@ fn input_redundancy_window_recovers_at_limit_and_fails_closed_beyond() {
     );
     assert_eq!(below.recovered_within_b, Some(true));
 
-    let (at_schedule, at) = run_replayed(287);
+    let (at_schedule, at) = run_replayed(288);
     at.expect_pass(&at_schedule);
     let at_pending = at.pending_output_probe.expect("probe requested");
     assert_eq!(at_pending.limit, 128);
     assert_eq!(at_pending.max, 128);
     assert_eq!(at_pending.at_heal, Some(128));
-    assert_eq!(at_pending.first_reached_limit_at, Some(287));
+    assert_eq!(at_pending.first_reached_limit_at, Some(288));
     assert_eq!(
         at.link_stats_by_link[&(0, 1)].max_consecutive_input_policy_loss_run,
         127
@@ -1026,12 +1029,12 @@ fn input_redundancy_window_recovers_at_limit_and_fails_closed_beyond() {
     // 128. The sender disconnects before a 129th entry is retained; the oracle
     // therefore sees only the pinned terminal liveness failures, never queue
     // corruption, unavailable confirmed input, or state divergence.
-    let (_over_schedule, over) = run_replayed(288);
+    let (_over_schedule, over) = run_replayed(289);
     let over_pending = over.pending_output_probe.expect("probe requested");
     assert_eq!(over_pending.limit, 128);
     assert_eq!(over_pending.max, 128);
     assert_eq!(over_pending.at_heal, Some(128));
-    assert_eq!(over_pending.first_reached_limit_at, Some(287));
+    assert_eq!(over_pending.first_reached_limit_at, Some(288));
     assert_eq!(
         over.link_stats_by_link[&(0, 1)].max_consecutive_input_policy_loss_run,
         128
