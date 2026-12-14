@@ -160,6 +160,22 @@ where
     /// it is NOT consumed (it is a monotone watermark, not per-cycle provenance).
     /// Index-parallel with [`Self::host_drop_witness`].
     host_status_epoch: Vec<Vec<u16>>,
+    /// Per-player frozen era that the latest followed reactivation closed:
+    /// the frames strictly between the prior freeze frame and the frame
+    /// whose commit followed the reactivation (#1033). `inputs_at_frame`
+    /// reads a slot's LATEST merged status, so without this a delayed or
+    /// catching-up spectator would relabel those already-committed frozen
+    /// frames `Confirmed` once the follow lands. Every frame at or past the
+    /// activation frame `F` is sent after the host's reopen or commit, so it
+    /// carries the connected status: the follow frame is at most `F`, and the
+    /// recorded era never covers a live frame. Only the latest era is kept:
+    /// `inputs_at_frame` is read in frame order by `advance_frame`, so an
+    /// earlier era matters only if a whole second drop-and-rejoin cycle is
+    /// followed before playback leaves the first one. Residual: frozen-era
+    /// frames at or past the follow frame that a host sent after its reopen
+    /// arrive labelled connected (one status per Input message) and are not
+    /// covered.
+    frozen_eras: Vec<Option<FrozenEra>>,
     canonical_hosts: Vec<Option<CanonicalFrameHost<T::Address>>>,
     event_queue: VecDeque<FortressEvent<T>>,
     current_frame: Frame,
@@ -317,6 +333,14 @@ impl<T: Config> SpectatorSession<T> {
             host_status_epoch.push(row);
         }
 
+        let mut frozen_eras = Vec::new();
+        frozen_eras
+            .try_reserve_exact(num_players)
+            .map_err(|_err| allocation_failed("spectator.frozen_eras", num_players))?;
+        for _ in 0..num_players {
+            frozen_eras.push(None);
+        }
+
         let mut canonical_hosts = Vec::new();
         canonical_hosts
             .try_reserve_exact(actual_buffer_size)
@@ -354,6 +378,7 @@ impl<T: Config> SpectatorSession<T> {
             host_snapshots,
             host_drop_witness,
             host_status_epoch,
+            frozen_eras,
             canonical_hosts,
             event_queue,
             current_frame: Frame::NULL,
@@ -1371,6 +1396,20 @@ impl<T: Config> SpectatorSession<T> {
                             .frozen_input_at(player_index, status.last_frame)
                             .unwrap_or(player_input.input);
                         (frozen, InputStatus::Disconnected)
+                    } else if let Some(era) = self
+                        .frozen_eras
+                        .get(player_index)
+                        .copied()
+                        .flatten()
+                        .filter(|era| era.covers(frame_to_grab))
+                    {
+                        // A frame the spectator committed inside the frozen
+                        // era that a later reactivation closed keeps the label
+                        // and value it had before the follow (#1033).
+                        let frozen = self
+                            .frozen_input_at(player_index, era.freeze)
+                            .unwrap_or(player_input.input);
+                        (frozen, InputStatus::Disconnected)
                     } else {
                         (player_input.input, InputStatus::Confirmed)
                     }
@@ -1720,6 +1759,22 @@ fn retain_surviving_hosts<E>(entries: &mut Vec<E>, disconnected_hosts: &[usize])
 /// [`SpectatorSession::reactivation_provenance`] discriminate drop cycles a bare
 /// freeze frame cannot (an earlier cycle's pre-convergence-high freeze can
 /// numerically cover a later cycle's converged freeze).
+/// The frames a followed reactivation closed: strictly after `freeze` (the
+/// slot's latched freeze frame when the follow landed) and strictly before
+/// `followed_at` (the frame whose commit followed it). See
+/// [`SpectatorSession::frozen_eras`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FrozenEra {
+    freeze: Frame,
+    followed_at: Frame,
+}
+
+impl FrozenEra {
+    fn covers(self, frame: Frame) -> bool {
+        self.freeze < frame && frame < self.followed_at
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DropWitness {
     /// Highest freeze `last_frame` reported for this drop cycle.

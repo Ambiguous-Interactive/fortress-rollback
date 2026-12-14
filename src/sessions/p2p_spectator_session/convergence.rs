@@ -410,6 +410,11 @@ impl<T: Config> SpectatorSession<T> {
             let status =
                 self.converged_drop_status(host_index, frame, player_index, canonical_status);
             let provenance = self.reactivation_provenance(host_index, player_index, status.epoch);
+            let prior_freeze = self
+                .host_connect_status
+                .get(player_index)
+                .filter(|slot| slot.disconnected)
+                .map(|slot| slot.last_frame);
             let outcome = self.host_connect_status.get_mut(player_index).map_or(
                 MergeOutcome::NoTransition,
                 |slot| {
@@ -438,6 +443,16 @@ impl<T: Config> SpectatorSession<T> {
             );
             match outcome {
                 MergeOutcome::FollowedReactivation => {
+                    // The frames committed before this one inside the closed
+                    // frozen era keep their frozen label (#1033).
+                    if let (Some(freeze), Some(era)) =
+                        (prior_freeze, self.frozen_eras.get_mut(player_index))
+                    {
+                        *era = Some(FrozenEra {
+                            freeze,
+                            followed_at: frame,
+                        });
+                    }
                     // A follow consumes every host's witness for this player:
                     // the re-opened drop's provenance (possibly a
                     // pre-convergence-high view) must not be allowed to

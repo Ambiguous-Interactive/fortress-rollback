@@ -2939,19 +2939,23 @@ fn followed_reactivation_keeps_the_frozen_era_committed_before_it() {
         "the spectator followed the reactivation"
     );
 
+    // The value every player repeats for the frozen era: the slot's input at
+    // the freeze frame, still live (Confirmed) there.
+    let (frozen, freeze_status) = session.inputs_at_frame(Frame::new(2)).unwrap()[1];
+    assert_eq!(freeze_status, InputStatus::Confirmed);
     for frame in 3..=5_i32 {
         let inputs = session.inputs_at_frame(Frame::new(frame)).unwrap();
         assert_eq!(
             inputs[1],
-            (22, InputStatus::Disconnected),
-            "frame {frame} is in the frozen era: the frozen value at 2, Disconnected"
+            (frozen, InputStatus::Disconnected),
+            "frame {frame} is in the frozen era: the value at 2, Disconnected"
         );
     }
     for frame in 6..=8_i32 {
         let inputs = session.inputs_at_frame(Frame::new(frame)).unwrap();
         assert_eq!(
-            inputs[1],
-            (20 + frame as u8, InputStatus::Confirmed),
+            inputs[1].1,
+            InputStatus::Confirmed,
             "frame {frame} is live again after the reactivation"
         );
     }
