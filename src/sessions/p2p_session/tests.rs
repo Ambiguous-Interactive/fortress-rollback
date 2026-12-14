@@ -23910,6 +23910,71 @@ fn remote_slot_confirmed_bound_ignores_non_running_endpoints() {
     );
 }
 
+/// #1046: on a 2-peer host with a reserved slot, the public confirmed frame
+/// stays below the earliest frame a serve could activate the slot at, which
+/// is exactly what the serve gate in `poll_hot_join_host` allows:
+/// `max(last_saved_frame - 1, freeze)`. Frames through a departed player's
+/// freeze are already final, since a serve never activates at or below it,
+/// so a graceful drop must not pull the public value under it. It is never
+/// below `Frame::NULL`.
+#[test]
+#[cfg(feature = "hot-join")]
+fn public_confirmed_frame_stops_at_a_reserved_slots_earliest_activation() {
+    let addr = test_addr(9502);
+    let mut host = build_hot_join_serving_host(addr);
+    host.player_reg
+        .remotes
+        .get_mut(&addr)
+        .expect("remote endpoint must exist at build time")
+        .force_running_for_tests();
+    host.state = SessionState::Running;
+    let dropped = PlayerHandle::new(1);
+    host.remove_player(dropped)
+        .expect("remove_player should succeed");
+    assert!(host.hot_join.reserved_slots.contains(&dropped));
+    assert!(
+        host.sync_layer.last_saved_frame().is_null(),
+        "staging: nothing saved yet"
+    );
+    host.local_connect_status[0].last_frame = Frame::new(12);
+
+    // A never-occupied (NULL) freeze with nothing saved: no frame is final yet,
+    // and the value is NULL rather than a frame below it.
+    host.local_connect_status[dropped.as_usize()].last_frame = Frame::NULL;
+    assert_eq!(host.confirmed_frame_fold(), Frame::new(12));
+    assert_eq!(
+        host.confirmed_frame(),
+        Frame::NULL,
+        "nothing saved and no freeze: the public value is NULL, never below it"
+    );
+
+    // The departed player's freeze is final: a serve cannot activate at or
+    // below it, whatever the last saved frame.
+    host.local_connect_status[dropped.as_usize()].last_frame = Frame::new(9);
+    assert_eq!(
+        host.confirmed_frame(),
+        Frame::new(9),
+        "frames through the departed player's freeze stay confirmed"
+    );
+
+    // Past the freeze, the last save bounds it: a serve would activate there.
+    for _ in 0..11 {
+        host.sync_layer.advance_frame();
+    }
+    let _ = host.sync_layer.save_current_state();
+    assert_eq!(host.sync_layer.last_saved_frame(), Frame::new(11));
+    assert_eq!(
+        host.confirmed_frame(),
+        Frame::new(10),
+        "past the freeze, the value stays below the last saved frame"
+    );
+    assert_eq!(
+        host.confirmed_frame_fold(),
+        Frame::new(12),
+        "the fold itself is uncapped"
+    );
+}
+
 /// (e) Hot-join reserved endpoints are skipped: a reserved endpoint can sit
 /// `Running` with a freshly reset default `{connected, NULL}` cache before
 /// its joiner activates. Folding it would pin the bound at NULL forever

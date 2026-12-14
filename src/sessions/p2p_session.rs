@@ -512,7 +512,10 @@ where
     /// dropped slots from the ordinary confirmation fold must not turn their
     /// speculative default-input tail into newly confirmed history.
     halt_confirmed_ceiling: Option<Frame>,
-    /// Greatest confirmation bound ever returned by [`confirmed_frame`](Self::confirmed_frame).
+    /// Greatest confirmation bound the fold behind
+    /// [`confirmed_frame`](Self::confirmed_frame) has ever returned. It is
+    /// recorded before the public 2-peer hot-join cap (#1046), so it is never
+    /// below what the application has seen.
     ///
     /// D14's graceful-drop barrier reports this monotonic value, not the
     /// current gossip fold (which may legitimately dip). Recording internal
@@ -3300,13 +3303,16 @@ impl<T: Config> P2PSession<T> {
     /// # 2-peer hot-join hosts
     ///
     /// While a 2-peer session holds a reserved slot it can serve, the value
-    /// stays below the frame a serve would activate the slot at (the last
-    /// saved frame). A join re-simulates from that frame with the joiner's
-    /// inputs, so frames past it are not final yet even though every input
-    /// the session waits for has arrived. The value therefore trails the
-    /// current frame by the input delay, and by more under
-    /// [`SaveMode::Sparse`]. N-peer sessions are
-    /// unaffected (#1046).
+    /// stays below the earliest frame a serve could activate the slot at: the
+    /// last saved frame, or just past the departed player's last frame after
+    /// a graceful drop. A join re-simulates from that frame with the joiner's
+    /// inputs, so frames past it are not final yet even though every input the
+    /// session waits for has arrived. The value therefore trails the current
+    /// frame, typically by two frames and by up to `max_prediction + 1` under
+    /// [`SaveMode::Sparse`]. It advances only as the session saves, so
+    /// an application that stops calling [`advance_frame`](Self::advance_frame)
+    /// does not see its last simulated frames confirm until it resumes or the
+    /// slot is filled. N-peer sessions are unaffected (#1046).
     #[must_use]
     pub fn confirmed_frame(&self) -> Frame {
         self.below_two_peer_activation(self.confirmed_frame_fold())
@@ -3644,11 +3650,11 @@ impl<T: Config> P2PSession<T> {
     /// (the recorder has been taken).
     ///
     /// With the `hot-join` feature, on a 2-peer host with a reserved slot, the
-    /// replay ends before the frame a join could still activate at (the last
-    /// saved frame), so it may stop short of
-    /// [`confirmed_frame`](Self::confirmed_frame). Those frames are not yet
-    /// final: a join would re-simulate them. [`into_replay`](Self::into_replay)
-    /// ends the session, so it records everything confirmed.
+    /// replay ends before the frame a join could still activate at, as
+    /// [`confirmed_frame`](Self::confirmed_frame) does: a join would
+    /// re-simulate the frames after it. [`into_replay`](Self::into_replay)
+    /// ends the session, so it records everything the confirmation fold
+    /// holds, which can reach past `confirmed_frame()`.
     ///
     /// # Errors
     ///
@@ -3810,11 +3816,32 @@ impl<T: Config> P2PSession<T> {
     /// every later serve activates at or past today's value. An N-peer serve
     /// (more than one remote endpoint) activates differently and flushes before
     /// its commit, so it is left alone.
+    ///
+    /// The serve also never activates at or below a slot's last frame, the
+    /// departed player's freeze after a graceful drop (`poll_hot_join_host`),
+    /// so frames through that freeze are already final. The cap is therefore
+    /// the lowest, over reserved slots, of `max(last_saved_frame - 1, freeze)`,
+    /// exactly the earliest activation the serve gate allows; a never-occupied
+    /// slot's freeze is NULL. The result is never below `Frame::NULL`.
     #[cfg_attr(not(feature = "hot-join"), allow(clippy::unused_self))]
     pub(super) fn below_two_peer_activation(&self, frame: Frame) -> Frame {
         #[cfg(feature = "hot-join")]
         if !self.hot_join.reserved_slots.is_empty() && self.player_reg.remotes.len() <= 1 {
-            return frame.min(self.sync_layer.last_saved_frame().saturating_prev());
+            let before_last_save = self.sync_layer.last_saved_frame().saturating_prev();
+            let earliest_activation_floor = self
+                .hot_join
+                .reserved_slots
+                .iter()
+                .map(|handle| {
+                    let freeze = self
+                        .local_connect_status
+                        .get(handle.as_usize())
+                        .map_or(Frame::NULL, |status| status.last_frame);
+                    std::cmp::max(before_last_save, freeze)
+                })
+                .min()
+                .unwrap_or(before_last_save);
+            return std::cmp::max(frame.min(earliest_activation_floor), Frame::NULL);
         }
         frame
     }
@@ -3841,7 +3868,7 @@ impl<T: Config> P2PSession<T> {
     ///
     /// Every caller bounds `last_frame` by the confirmation fold
     /// (`drive_frame`'s fold, the paused hot-join path's fresh fold, or
-    /// `min(replay_confirmed_bound, confirmed_frame())`), so this reads the sync
+    /// `min(replay_confirmed_bound, confirmed_frame_fold())`), so this reads the sync
     /// layer's confirmed inputs directly instead of re-running the O(N·R) fold
     /// for every recorded frame (#937).
     fn record_confirmed_inputs_through(&mut self, last_frame: Frame) {
