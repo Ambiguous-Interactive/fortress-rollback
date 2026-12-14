@@ -209,9 +209,6 @@ fn disconnect_player_notifies_remote_without_timeout() -> Result<(), FortressErr
     Ok(())
 }
 
-/// Tests P2P frame advancement between two synchronized sessions.
-///
-/// Uses the generic `run_p2p_frame_advancement_test_deterministic` helper.
 /// Two synchronized peers on an in-memory link, each local in its own slot.
 fn synchronized_pair(
     clock: &TestClock,
@@ -341,6 +338,9 @@ fn a_peer_that_stops_advancing_still_acknowledges_inputs() -> Result<(), Fortres
     Ok(())
 }
 
+/// Tests P2P frame advancement between two synchronized sessions.
+///
+/// Uses the generic `run_p2p_frame_advancement_test_deterministic` helper.
 #[test]
 fn test_advance_frame_p2p_sessions() -> Result<(), FortressError> {
     use crate::common::run_p2p_frame_advancement_test_deterministic;

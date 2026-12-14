@@ -2317,7 +2317,10 @@ impl<T: Config> UdpProtocol<T> {
     fn on_input(&mut self, body: &Input) {
         // A hot-joiner defers ALL input processing until it has applied the
         // snapshot. Crucially this also defers the ack: acking now would let the
-        // host trim pending_output below the activation frame.
+        // host trim pending_output below the activation frame. The `ack_frame`
+        // piggybacked on a deferred Input is dropped with it (#1035); it is
+        // applied again from the first Input processed after the snapshot, or
+        // from a standalone `InputAck`.
         #[cfg(feature = "hot-join")]
         if self.defer_input_processing {
             if !body.bytes.is_empty() && body.start_frame.is_valid() {
@@ -2643,19 +2646,19 @@ impl<T: Config> UdpProtocol<T> {
     /// with timing jitter, and never below [`MIN_FLOOR_REQUEST_INTERVAL`], so the
     /// rate stays bounded for any `fps` (including an unvalidated zero or an
     /// extreme value). Panic-free: every step is checked or saturating.
-    /// How long an owed [`InputAck`] may wait for an `Input` to carry it: the
-    /// same sub-frame spacing as [`Self::floor_request_interval`], so a peer
-    /// that advances every frame never sends it alone (#1035).
-    pub(super) fn input_ack_delay(&self) -> Duration {
-        self.floor_request_interval()
-    }
-
     fn floor_request_interval(&self) -> Duration {
         u32::try_from(self.fps)
             .ok()
             .and_then(|fps| Duration::from_secs(1).checked_div(fps))
             .map_or(Duration::ZERO, |frame| frame.saturating_mul(3) / 4)
             .max(MIN_FLOOR_REQUEST_INTERVAL)
+    }
+
+    /// How long an owed [`InputAck`] may wait for an `Input` to carry it: the
+    /// same sub-frame spacing as [`Self::floor_request_interval`], so a peer
+    /// that advances every frame never sends it alone (#1035).
+    pub(super) fn input_ack_delay(&self) -> Duration {
+        self.floor_request_interval()
     }
 
     /// Bumps the monotonic per-request sequence number and queues a
