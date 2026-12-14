@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A peer no longer sends a separate `InputAck` for every input packet it receives, since the `Input` it sends each frame carries the acknowledgement; a full frame over loopback UDP takes about a third less time at 8 and 16 players (#1035).
+- An ack goes out alone at once for a batch recovering lost frames, a stale retry, or one showing half of `pending_output_limit` unacknowledged, else on a poll 3/4 frame (at most half the retry interval) after it is first seen owed, or a stopped clock's 3rd poll (#1035).
+- Peers should share one `pending_output_limit`: a peer whose limit is below half of its peer's can lose up to 3/4 of a frame of round-trip budget to a deferred acknowledgement before it disconnects (#1035).
 - After a drop is committed and every survivor reports it, survivors stop the double-failure floor round, so its `FloorRequest`/`FloorReply` traffic ends. A 16-player frame after one drop runs 36% fewer instructions (#995).
 - A hot-joined session, or one with a hot-join serve or reactivation in progress, keeps that floor round running (#995).
 - Once every drop has settled, a survivor's disconnect fold only applies the committed cuts instead of walking every slot and peer on each advance. A 16-player survivor's `advance_frame` runs 8% fewer instructions (#986).

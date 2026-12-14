@@ -105,6 +105,11 @@ fn floor_round_seq_is_newer(candidate: u32, baseline: u32) -> bool {
 /// Lower bound on [`UdpProtocol::floor_request_interval`]: at most 1,000
 /// `FloorRequest`s per second per relay, whatever the configured `fps` (#979).
 const MIN_FLOOR_REQUEST_INTERVAL: Duration = Duration::from_millis(1);
+/// Consecutive endpoint polls at one instant after which an owed [`InputAck`]
+/// goes out anyway (#1035). A poll and the next advance's own poll make two,
+/// so a steady loop still carries the ack on its Input; an injected clock that
+/// stops, wherever it stops, or a coarse one cannot hold the ack past a third.
+const INPUT_ACK_STOPPED_CLOCK_POLLS: u8 = 3;
 
 fn next_floor_round_seq(current: u32) -> u32 {
     let next = current.wrapping_add(1);
@@ -369,6 +374,23 @@ where
     sync_timeout_event_sent: bool,
     running_last_quality_report: Instant,
     running_last_input_recv: Instant,
+    /// Whether this endpoint owes its peer an [`InputAck`] (#1035): set when
+    /// an `Input` that brings at most one new frame arrives, cleared when any
+    /// `Input` (whose `ack_frame` carries the same cumulative acknowledgement)
+    /// or `InputAck` is queued. A batch that recovers lost frames or shows
+    /// half of `pending_output_limit` unacknowledged, or a stale retry, is
+    /// acked at once instead. A peer that sends an `Input` every
+    /// frame and polls once per frame sends no ack alone; one that sends none
+    /// (at the prediction limit, in lockstep, or a spectator) sends it from
+    /// `poll` once it has been owed for [`Self::input_ack_delay`], or for
+    /// [`INPUT_ACK_STOPPED_CLOCK_POLLS`] consecutive polls at one instant.
+    input_ack_owed: bool,
+    /// Consecutive polls at one instant that have seen the current owed ack
+    /// (0 until a poll first sees it), the instant of the last of them, and
+    /// the time of the first poll that saw the ack.
+    input_ack_owed_polls: u8,
+    input_ack_last_poll: Instant,
+    input_ack_owed_since: Instant,
     disconnect_notify_sent: bool,
     disconnect_event_sent: bool,
 
@@ -1095,6 +1117,10 @@ impl<T: Config> UdpProtocol<T> {
             sync_timeout_event_sent: false,
             running_last_quality_report: now,
             running_last_input_recv: now,
+            input_ack_owed: false,
+            input_ack_owed_polls: 0,
+            input_ack_last_poll: now,
+            input_ack_owed_since: now,
             disconnect_notify_sent: false,
             disconnect_event_sent: false,
 
@@ -2298,7 +2324,10 @@ impl<T: Config> UdpProtocol<T> {
     fn on_input(&mut self, body: &Input) {
         // A hot-joiner defers ALL input processing until it has applied the
         // snapshot. Crucially this also defers the ack: acking now would let the
-        // host trim pending_output below the activation frame.
+        // host trim pending_output below the activation frame. The `ack_frame`
+        // piggybacked on a deferred Input is dropped with it (#1035); it is
+        // applied again from the first Input processed after the snapshot, or
+        // from a standalone `InputAck`.
         #[cfg(feature = "hot-join")]
         if self.defer_input_processing {
             if !body.bytes.is_empty() && body.start_frame.is_valid() {
@@ -2503,6 +2532,7 @@ impl<T: Config> UdpProtocol<T> {
             // Trade-off: duplicate-heavy legitimate traffic (retransmissions
             // under loss) now lets our retry fire on its normal interval —
             // at most one extra resend per `running_retry_interval`, benign.
+            let new_frames = staged_frames.len();
             if !staged_frames.is_empty() {
                 self.running_last_input_recv = self.now();
                 // The first decode read the blank reference under
@@ -2549,8 +2579,25 @@ impl<T: Config> UdpProtocol<T> {
                 }
             }
 
-            // send an input ack
-            self.send_input_ack();
+            // Steady traffic brings one new frame per Input, so its ack is owed:
+            // the next Input this endpoint sends carries it, and `poll` sends it
+            // alone if none goes out soon (#1035). A batch that brings several
+            // new frames is the sender draining a backlog after loss; ack it at
+            // once so that backlog shrinks before it reaches
+            // `pending_output_limit` and the sender disconnects. The batch also
+            // shows that backlog, since it starts one past the last ack its
+            // sender saw: once it reaches half this session's limit, owing the
+            // ack would spend round-trip budget the sender lacks, so it goes out
+            // at once as before (always, for a limit of 1 or 2). An older
+            // reordered batch can only overstate it, which only acks sooner.
+            let sender_backlog = stale_frames.saturating_add(new_frames);
+            if new_frames > 1
+                || sender_backlog.saturating_mul(2) >= self.protocol_config.pending_output_limit
+            {
+                self.send_input_ack();
+            } else {
+                self.input_ack_owed = true;
+            }
 
             // delete received inputs that are too old. `recv_inputs` is keyed by
             // frame in ascending order, so pop the stale prefix instead of
@@ -2568,6 +2615,8 @@ impl<T: Config> UdpProtocol<T> {
             if ack_disposition == AckDisposition::Apply {
                 self.apply_classified_ack_frame(body.ack_frame, ack_disposition);
             }
+            // At once, not owed (#1035): this sender is retrying because our
+            // acks were lost, and its new frames stay undecodable until one lands.
             self.send_input_ack();
         }
     }
@@ -2629,6 +2678,16 @@ impl<T: Config> UdpProtocol<T> {
             .and_then(|fps| Duration::from_secs(1).checked_div(fps))
             .map_or(Duration::ZERO, |frame| frame.saturating_mul(3) / 4)
             .max(MIN_FLOOR_REQUEST_INTERVAL)
+    }
+
+    /// How long an owed [`InputAck`] may wait for an `Input` to carry it: the
+    /// same sub-frame spacing as [`Self::floor_request_interval`], so a peer
+    /// that advances every frame and polls once per frame sends none alone
+    /// (#1035), and at most half the retry interval, so at a low `fps` the
+    /// sender's retry does not fire before the ack lands.
+    pub(super) fn input_ack_delay(&self) -> Duration {
+        self.floor_request_interval()
+            .min(self.sync_config.running_retry_interval / 2)
     }
 
     /// Bumps the monotonic per-request sequence number and queues a

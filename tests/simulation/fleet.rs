@@ -719,10 +719,12 @@ fn swarm_materialized_schedule_replays_bit_identically_under_full_oracle() {
 /// (#460); each row must keep one survivor history and recover after the heal.
 ///
 /// `donor_announcements` counts accepted current-history announcements, not
-/// completed backfills. Seed 43 installs both an announced chunk and an
+/// completed backfills. Seed 623 installs both an announced chunk and an
 /// inventory-donor chunk end to end, so the assertion below pins that the
 /// announced grid actually attributes and commits rather than merely being
-/// accepted.
+/// accepted. The announced path depends on which endpoints are down when the
+/// drop runs, so it is rare (2 of 240 Mild/Swarm three-peer seeds on the
+/// #1040 baseline); seed 43 carried it until #1035 shifted the schedule.
 #[test]
 fn lossy_graceful_removal_rows_keep_one_history_and_recover() {
     let mut announcement_rows = 0_usize;
@@ -730,7 +732,7 @@ fn lossy_graceful_removal_rows_keep_one_history_and_recover() {
     let mut inventory_install_rows = 0_usize;
     let mut backfill_rows = 0_usize;
     for (seed, n_players, noise) in [
-        (43_u64, 3_usize, BackgroundNoise::Mild),
+        (623_u64, 3_usize, BackgroundNoise::Mild),
         (133_u64, 2_usize, BackgroundNoise::Rough),
         (203, 2, BackgroundNoise::Swarm),
         (273, 2, BackgroundNoise::Mild),
@@ -776,7 +778,7 @@ fn lossy_graceful_removal_rows_keep_one_history_and_recover() {
             "seed {seed}: installed announced chunks require an accepted announcement"
         );
         report.expect_pass(&schedule);
-        if seed == 43 {
+        if seed == 623 {
             assert!(
                 report
                     .announced_backfill_chunks
@@ -1313,9 +1315,9 @@ fn same_schedule_produces_identical_trace() {
 #[test]
 fn smoke_traces_match_checked_in_cross_architecture_digests() {
     const EXPECTED: [(u64, u64, [i32; 3]); 3] = [
-        (7, 0xb2d8_2f08_8b8b_6ef3, [578, 579, 579]),
-        (0x5EED_CAFE, 0x4214_2c51_e953_08c4, [514, 515, 514]),
-        (41, 0xfe6d_f1ee_fbf5_79df, [532, 532, 533]),
+        (7, 0xbe10_4f22_0174_7e5c, [578, 579, 579]),
+        (0x5EED_CAFE, 0xa674_959c_3ec4_161b, [528, 529, 528]),
+        (41, 0xf017_1e29_18f9_decc, [547, 547, 547]),
     ];
 
     for (seed, expected_hash, expected_confirmed) in EXPECTED {
@@ -1344,7 +1346,7 @@ fn smoke_traces_match_checked_in_cross_architecture_digests() {
 #[cfg(feature = "hot-join")]
 #[test]
 fn hot_join_trace_matches_checked_in_cross_architecture_digest() {
-    const EXPECTED_HASH: u64 = 0xae69_2536_59f9_3428;
+    const EXPECTED_HASH: u64 = 0x91f8_c666_e231_381d;
     const EXPECTED_CONFIRMED: [i32; 4] = [861, 862, 862, 862];
 
     let schedule = super::census::clean_npeer_hot_join_schedule(4);
@@ -5694,10 +5696,11 @@ fn pct_lagging_survivor_does_not_fake_a_freeze_divergence() {
     let report = run(&schedule, &options);
     assert_eq!(
         report.final_confirmed,
-        vec![434, 433, 433, 433, 319],
+        vec![409, 408, 409, 410, 298],
         "the PCT seed-9 schedule changed (the failover relay, commit-adoption, and \
-         provisional-Ready paths, then #979's per-frame floor rounds, each shifted it; today four \
-         survivors finish within one frame with the removed target frozen below them)"
+         provisional-Ready paths, #979's per-frame floor rounds, then #1035's coalesced acks, each \
+         shifted it; today four survivors finish within two frames with the removed target frozen \
+         below them)"
     );
     assert!(
         !report

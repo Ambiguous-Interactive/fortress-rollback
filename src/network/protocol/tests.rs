@@ -3253,6 +3253,13 @@ fn on_input_decode_guard_false_only_for_stale_pruned_reference() {
     // No inputs were staged (decode still gated; stale frames are redundant).
     let keys_after: Vec<Frame> = protocol.recv_inputs.keys().copied().collect();
     assert_eq!(keys_after, keys_before, "stale packet stages nothing");
+    // The re-ack goes out at once (#1035): this sender is retrying because
+    // our earlier acks were lost, so waiting for an Input to carry it would
+    // leave its new frames undecodable for longer.
+    assert!(
+        !protocol.input_ack_owed,
+        "a stale retransmission with a pruned reference is re-acked at once"
+    );
     assert!(matches!(
             protocol.send_queue.back().map(|message| &message.body),
             Some(MessageBody::InputAck(InputAck { ack_frame })) if *ack_frame == Frame::new(100)
@@ -4899,14 +4906,122 @@ fn receiver_merges_gossip_from_nudge_shaped_packet_without_staging_inputs() {
             .any(|event| matches!(event, Event::Input { .. })),
         "a nudge must not stage any input"
     );
-    // ...and the receiver replied with the normal duplicate-packet ack.
+    // ...and the receiver owes the normal duplicate-packet ack (#1035).
     assert!(
-        receiver
-            .send_queue
-            .iter()
-            .any(|message| matches!(message.body, MessageBody::InputAck(_))),
+        receiver.input_ack_owed,
         "the receiver acks a nudge exactly like any duplicate Input packet"
     );
+}
+
+/// #1035: an owed `InputAck` waits for an `Input` to carry it. `poll` sends it
+/// alone only once it has been owed for `input_ack_delay` since a poll first
+/// saw it, and any queued `Input` settles it.
+#[test]
+fn owed_input_ack_waits_a_sub_frame_interval_or_rides_the_next_input() {
+    let (mut protocol, clock) = running_nudge_protocol();
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    let acks = |protocol: &UdpProtocol<TestConfig>| {
+        protocol
+            .send_queue
+            .iter()
+            .filter(|message| matches!(message.body, MessageBody::InputAck(_)))
+            .count()
+    };
+    let delay = protocol.input_ack_delay();
+    assert!(delay > Duration::ZERO);
+
+    // Owed and seen by a poll: nothing goes out before the delay.
+    protocol.input_ack_owed = true;
+    let _ = protocol.poll(&connect_status).count();
+    *clock.lock().unwrap() += delay - Duration::from_nanos(1);
+    let _ = protocol.poll(&connect_status).count();
+    assert_eq!(acks(&protocol), 0, "not before the sub-frame delay");
+    // At the delay it goes out alone, once.
+    *clock.lock().unwrap() += Duration::from_nanos(1);
+    let _ = protocol.poll(&connect_status).count();
+    *clock.lock().unwrap() += delay;
+    let _ = protocol.poll(&connect_status).count();
+    assert_eq!(acks(&protocol), 1, "sent once at the delay");
+    assert!(!protocol.input_ack_owed);
+
+    // An Input queued in between settles it: no standalone ack follows.
+    protocol.send_queue.clear();
+    protocol.input_ack_owed = true;
+    let _ = protocol.poll(&connect_status).count();
+    protocol.pending_output.push_back(InputBytes {
+        frame: Frame::new(0),
+        bytes: vec![0; 4],
+    });
+    protocol.send_pending_output(&connect_status);
+    assert!(
+        !protocol.input_ack_owed,
+        "the Input carries the acknowledgement"
+    );
+    *clock.lock().unwrap() += delay * 2;
+    let _ = protocol.poll(&connect_status).count();
+    assert_eq!(acks(&protocol), 0);
+}
+
+/// #1035: an injected clock that never advances cannot hold an owed ack
+/// forever: after `INPUT_ACK_STOPPED_CLOCK_POLLS` polls it goes out.
+#[test]
+fn owed_input_ack_goes_out_after_bounded_polls_of_a_frozen_clock() {
+    let (mut protocol, _clock) = running_nudge_protocol();
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    protocol.input_ack_owed = true;
+    for _ in 1..INPUT_ACK_STOPPED_CLOCK_POLLS {
+        let _ = protocol.poll(&connect_status).count();
+    }
+    assert!(
+        protocol.input_ack_owed,
+        "still owed one poll before the bound"
+    );
+    let _ = protocol.poll(&connect_status).count();
+    assert!(!protocol.input_ack_owed);
+    assert_eq!(
+        protocol
+            .send_queue
+            .iter()
+            .filter(|message| matches!(message.body, MessageBody::InputAck(_)))
+            .count(),
+        1
+    );
+}
+
+/// #1035: a clock that moves once and then stops cannot hold an owed ack
+/// either. The bound counts polls that see no time pass since the previous
+/// poll, not since the poll that first saw the ack.
+#[test]
+fn owed_input_ack_goes_out_when_the_clock_stops_after_moving() {
+    let (mut protocol, clock) = running_nudge_protocol();
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    protocol.input_ack_owed = true;
+    let _ = protocol.poll(&connect_status).count();
+    *clock.lock().unwrap() += Duration::from_millis(1);
+    assert!(Duration::from_millis(1) < protocol.input_ack_delay());
+    for _ in 0..INPUT_ACK_STOPPED_CLOCK_POLLS {
+        let _ = protocol.poll(&connect_status).count();
+    }
+    assert!(
+        !protocol.input_ack_owed,
+        "polls of a stopped clock bound the wait wherever it stopped"
+    );
+}
+
+/// #1035: at a low `fps` three quarters of a frame outlasts the retry
+/// interval, and the sender would resend before the ack arrived. The wait is
+/// capped at half the retry interval.
+#[test]
+fn input_ack_delay_stays_below_the_retry_interval() {
+    let (mut protocol, _clock) = running_nudge_protocol();
+    protocol.sync_config.running_retry_interval = Duration::from_millis(200);
+    protocol.fps = 60;
+    assert_eq!(
+        protocol.input_ack_delay(),
+        protocol.floor_request_interval()
+    );
+    protocol.fps = 1;
+    assert_eq!(protocol.input_ack_delay(), Duration::from_millis(100));
 }
 
 /// (Retry-pacer gate, round-3 F-NEW-A) A decodable Input that stages ZERO
@@ -8184,4 +8299,143 @@ fn pre_ack_batches_from_a_nonzero_first_frame_decode() {
         assert_eq!(receiver.last_recv_frame(), Frame::new(first + 2));
         assert_eq!(decoded(&receiver), expected, "first frame {first}");
     }
+}
+
+/// #1035: steady traffic brings one new frame per Input, so its ack can ride
+/// the next Input. A packet that brings several new frames is a sender
+/// draining a backlog after loss: it must be acknowledged at once, as every
+/// packet was before, or the sender can reach `pending_output_limit` and
+/// disconnect while the ack waits for this endpoint's next Input.
+#[test]
+fn a_packet_that_recovers_lost_frames_is_acknowledged_at_once() {
+    let running = || {
+        let mut protocol: UdpProtocol<TestConfig> =
+            create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
+        protocol.synchronize().unwrap();
+        complete_test_sync(&mut protocol);
+        protocol.send_queue.clear();
+        protocol.event_queue.clear();
+        protocol
+    };
+    let acks = |protocol: &UdpProtocol<TestConfig>| -> Vec<Frame> {
+        protocol
+            .send_queue
+            .iter()
+            .filter_map(|message| match message.body {
+                MessageBody::InputAck(InputAck { ack_frame }) => Some(ack_frame),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut sender = running();
+    let mut receiver = running();
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    let mut send = |frame: i32| {
+        let mut inputs: BTreeMap<PlayerHandle, PlayerInput<TestInput>> = BTreeMap::new();
+        inputs.insert(
+            PlayerHandle::new(0),
+            PlayerInput::new(Frame::new(frame), TestInput { inp: 7 }),
+        );
+        sender.send_input(&inputs, &connect_status);
+        sender
+            .send_queue
+            .drain(..)
+            .find_map(|message| match message.body {
+                MessageBody::Input(input) => Some(input),
+                _ => None,
+            })
+            .expect("the sender queues an Input")
+    };
+
+    // One new frame: the ack is owed, not sent.
+    receiver.on_input(&send(0));
+    assert!(receiver.input_ack_owed);
+    assert_eq!(acks(&receiver), Vec::<Frame>::new());
+
+    // Frames 1..=3 are lost; the batch carrying 1..=4 recovers four frames.
+    for frame in 1..=3 {
+        let _lost = send(frame);
+    }
+    receiver.on_input(&send(4));
+    assert_eq!(receiver.last_recv_frame(), Frame::new(4));
+    assert_eq!(
+        acks(&receiver),
+        vec![Frame::new(4)],
+        "a recovering batch is acknowledged in the same poll"
+    );
+    assert!(
+        !receiver.input_ack_owed,
+        "the sent ack settles the owed one"
+    );
+}
+
+/// #1035: a sender disconnects once its unacknowledged backlog reaches
+/// `pending_output_limit`, and an owed ack spends part of the round trip that
+/// limit allows. A batch starts one past the last ack its sender saw, so it
+/// shows that backlog: once it reaches half this session's limit the ack goes
+/// out at once, as before #1035, and a small limit keeps its round-trip budget.
+#[test]
+fn a_batch_showing_half_the_pending_output_limit_is_acknowledged_at_once() {
+    let running = |pending_output_limit: usize| {
+        let mut protocol: UdpProtocol<TestConfig> =
+            create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
+        protocol.protocol_config.pending_output_limit = pending_output_limit;
+        protocol.synchronize().unwrap();
+        complete_test_sync(&mut protocol);
+        protocol.send_queue.clear();
+        protocol.event_queue.clear();
+        protocol
+    };
+    let acks = |protocol: &UdpProtocol<TestConfig>| -> Vec<Frame> {
+        protocol
+            .send_queue
+            .iter()
+            .filter_map(|message| match message.body {
+                MessageBody::InputAck(InputAck { ack_frame }) => Some(ack_frame),
+                _ => None,
+            })
+            .collect()
+    };
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    let send = |sender: &mut UdpProtocol<TestConfig>, frame: i32| {
+        let mut inputs: BTreeMap<PlayerHandle, PlayerInput<TestInput>> = BTreeMap::new();
+        inputs.insert(
+            PlayerHandle::new(0),
+            PlayerInput::new(Frame::new(frame), TestInput { inp: 7 }),
+        );
+        sender.send_input(&inputs, &connect_status);
+        sender
+            .send_queue
+            .drain(..)
+            .find_map(|message| match message.body {
+                MessageBody::Input(input) => Some(input),
+                _ => None,
+            })
+            .expect("the sender queues an Input")
+    };
+
+    // A limit of 4: a backlog of one frame is owed, two is half the limit.
+    let mut sender = running(4);
+    let mut receiver = running(4);
+    receiver.on_input(&send(&mut sender, 0));
+    assert!(receiver.input_ack_owed);
+    assert_eq!(acks(&receiver), Vec::<Frame>::new());
+    let unacked = send(&mut sender, 1);
+    assert_eq!(
+        unacked.start_frame,
+        Frame::new(0),
+        "frame 0 is still unacked"
+    );
+    receiver.on_input(&unacked);
+    assert_eq!(
+        acks(&receiver),
+        vec![Frame::new(1)],
+        "a backlog of half the limit is acknowledged in the same poll"
+    );
+
+    // A limit of 1: every batch, as before #1035.
+    let mut sender = running(1);
+    let mut receiver = running(1);
+    receiver.on_input(&send(&mut sender, 0));
+    assert_eq!(acks(&receiver), vec![Frame::new(0)]);
 }
