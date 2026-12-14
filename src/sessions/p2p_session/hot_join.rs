@@ -4342,7 +4342,9 @@ impl<T: Config> P2PSession<T> {
                 &buffered.snapshot.bridge_statuses,
             ) {
                 endpoint.resume_input_processing_from(buffered.activation_frame);
-                if !endpoint.is_running() && !endpoint.is_synchronized() {
+                // `is_synchronized` covers `Running`, so this is every endpoint
+                // that has not finished its handshake (#1061).
+                if !endpoint.is_synchronized() {
                     pending_backfill.insert(addr.clone());
                 }
             } else {

@@ -645,9 +645,18 @@ mod tests {
             as std::sync::Arc<dyn crate::telemetry::ViolationObserver>);
         let reported = std::sync::atomic::AtomicBool::new(false);
         report_os_entropy_failure(&"no entropy source", &reported);
+        assert_eq!(
+            observer.violations().len(),
+            1,
+            "the first failure is reported"
+        );
         report_os_entropy_failure(&"no entropy source", &reported);
         let violations = observer.violations();
-        assert_eq!(violations.len(), 1, "reported once: {violations:?}");
+        assert_eq!(
+            violations.len(),
+            1,
+            "a later failure is not: {violations:?}"
+        );
         let violation = &violations[0];
         assert_eq!(
             violation.kind,
