@@ -599,6 +599,8 @@ where
     portability_risk_messages_sent: u64,
     portability_warning_sent: bool,
     fragmentation_risk_messages_sent: u64,
+    /// See [`PeerMetrics::inputs_held_past_activation`].
+    inputs_held_past_activation: u64,
     fragmentation_alarm_sent: bool,
     round_trip_time: u128,
     /// Origin instant for quality-report `ping` timestamps, captured from the
@@ -736,6 +738,17 @@ where
     /// at its activation frame (#953).
     #[cfg(feature = "hot-join")]
     deferred_input_start: Option<Frame>,
+    /// The activation frame of a hot-joiner that resumed `Input` processing
+    /// after applying its snapshot. Until this endpoint has received an input,
+    /// one that does not cover this frame (it starts past it, or ends before
+    /// it) is held back and counted in
+    /// [`PeerMetrics::inputs_held_past_activation`] (#1045). The sender queued
+    /// its inputs from this frame at the commit, but an Input sent before that
+    /// can still arrive first. Accepting one that starts later would make the
+    /// stream from this frame look stale, and one that ends earlier would make
+    /// it look like a gap, so the joiner could never confirm the frame.
+    #[cfg(feature = "hot-join")]
+    first_input_frame: Option<Frame>,
 }
 
 impl<T: Config> PartialEq for UdpProtocol<T> {
@@ -1195,6 +1208,7 @@ impl<T: Config> UdpProtocol<T> {
             portability_risk_messages_sent: 0,
             portability_warning_sent: false,
             fragmentation_risk_messages_sent: 0,
+            inputs_held_past_activation: 0,
             fragmentation_alarm_sent: false,
             round_trip_time: 0,
             ping_epoch_base: now,
@@ -1234,6 +1248,8 @@ impl<T: Config> UdpProtocol<T> {
             defer_input_processing: false,
             #[cfg(feature = "hot-join")]
             deferred_input_start: None,
+            #[cfg(feature = "hot-join")]
+            first_input_frame: None,
         })
     }
 
@@ -1355,6 +1371,7 @@ impl<T: Config> UdpProtocol<T> {
             input_bytes_post_compression: self.input_bytes_post_compression,
             portability_risk_messages_sent: self.portability_risk_messages_sent,
             fragmentation_risk_messages_sent: self.fragmentation_risk_messages_sent,
+            inputs_held_past_activation: self.inputs_held_past_activation,
             pending_output_len: u64::try_from(self.pending_output.len()).unwrap_or(u64::MAX),
             pending_checksums_len: u64::try_from(self.pending_checksums.len()).unwrap_or(u64::MAX),
             ping_ms: self.round_trip_time,
@@ -2375,6 +2392,18 @@ impl<T: Config> UdpProtocol<T> {
         // because we don't have the reference frame. This is normal UDP behavior -
         // packets can be lost or reordered. We just drop it and wait for retransmission.
         let last_recv_frame = self.last_recv_frame();
+        // A hot-joiner waits for each stream from its activation frame (#1045).
+        // Holding back an Input that starts later is an expected step of a
+        // join, not a loss, so it is counted rather than reported.
+        #[cfg(feature = "hot-join")]
+        if last_recv_frame == Frame::NULL
+            && self
+                .first_input_frame
+                .is_some_and(|first| first < body.start_frame)
+        {
+            self.inputs_held_past_activation = self.inputs_held_past_activation.saturating_add(1);
+            return;
+        }
         let next_expected =
             safe_frame_add!(last_recv_frame, 1, "UdpProtocol::on_input next_expected");
         if last_recv_frame != Frame::NULL && next_expected < body.start_frame {
@@ -2505,6 +2534,22 @@ impl<T: Config> UdpProtocol<T> {
                     input_data,
                     player_inputs,
                 });
+            }
+
+            // A first batch that ends before the activation frame is useless
+            // to a hot-joiner, and accepting it would move the receive cursor
+            // below that frame, so the stream from it would look like a gap
+            // (#1045). Hold it back too, before it is acked or staged.
+            #[cfg(feature = "hot-join")]
+            if last_recv_frame == Frame::NULL {
+                if let (Some(first), Some(newest)) = (self.first_input_frame, staged_frames.last())
+                {
+                    if newest.input_data.frame < first {
+                        self.inputs_held_past_activation =
+                            self.inputs_held_past_activation.saturating_add(1);
+                        return;
+                    }
+                }
             }
 
             if ack_disposition == AckDisposition::Apply {
@@ -3312,6 +3357,15 @@ impl<T: Config> UdpProtocol<T> {
     pub(crate) fn set_defer_input_processing(&mut self, defer: bool) {
         self.defer_input_processing = defer;
         self.deferred_input_start = None;
+    }
+
+    /// Resumes `Input` processing on a hot-joiner's endpoint once its snapshot
+    /// is applied at `activation_frame`. Until an input arrives, one that
+    /// starts past `activation_frame` is held back. See `first_input_frame`.
+    #[cfg(feature = "hot-join")]
+    pub(crate) fn resume_input_processing_from(&mut self, activation_frame: Frame) {
+        self.set_defer_input_processing(false);
+        self.first_input_frame = Some(activation_frame);
     }
 
     /// Drains the `start_frame` of the newest non-empty `Input` that arrived

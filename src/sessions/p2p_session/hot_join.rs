@@ -3350,11 +3350,13 @@ impl<T: Config> P2PSession<T> {
         }
 
         // Ack the loaded frame so the host reactivates + emits PeerJoined, and
-        // resume input processing now that the activation frame is known: the
-        // host's pending_output still holds frames >= F (the joiner never acked
-        // while HotJoining, and the host was paused so it did not trim them), so
-        // the joiner will receive and accept the host's inputs from F onward via
-        // the normal protocol path.
+        // resume input processing now that the activation frame is known. The
+        // host queues its inputs from F when it commits (the joiner never acked
+        // while HotJoining, so the host trimmed none of them). An Input it sent
+        // before that can start past F and arrive first, when the host's
+        // endpoint started running after F, as sparse saving or a host input
+        // delay of at least 4 allows: the endpoint holds that one back until
+        // the stream from F arrives (#1045).
         //
         // MINOR-1: `defer_input_processing` was set on every joiner remote at
         // build time but is cleared here only on the host endpoint. That is
@@ -3364,7 +3366,7 @@ impl<T: Config> P2PSession<T> {
         // (`apply_buffered_npeer_snapshot`) un-defers ALL remote endpoints
         // (audit finding F1).
         if let Some(endpoint) = self.player_reg.remotes.get_mut(&host_addr) {
-            endpoint.set_defer_input_processing(false);
+            endpoint.resume_input_processing_from(activation_frame);
             endpoint.send_state_snapshot_ack(activation_frame);
         }
 
@@ -4323,8 +4325,24 @@ impl<T: Config> P2PSession<T> {
         // [`poll_npeer_joiner_late_backfill`](Self::poll_npeer_joiner_late_backfill)
         // (S34 fix round 1, discovered finding F2).
         let mut pending_backfill = std::collections::BTreeSet::new();
+        // Each live survivor's stream must reach this joiner from F, so an
+        // Input sent before its backfill that starts later is held back
+        // (#1045). An endpoint whose slot the snapshot carries as dead gets no
+        // floor: a later joiner of that slot streams from its own, later
+        // activation frame.
         for (addr, endpoint) in self.player_reg.remotes.iter_mut() {
-            endpoint.set_defer_input_processing(false);
+            let live = endpoint.handle_slice().iter().all(|handle| {
+                buffered
+                    .snapshot
+                    .bridge_statuses
+                    .get(handle.as_usize())
+                    .is_some_and(|status| !status.disconnected)
+            });
+            if live {
+                endpoint.resume_input_processing_from(buffered.activation_frame);
+            } else {
+                endpoint.set_defer_input_processing(false);
+            }
             if !endpoint.is_running() && !endpoint.is_synchronized() {
                 pending_backfill.insert(addr.clone());
             }

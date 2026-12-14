@@ -1163,6 +1163,19 @@ pub struct PeerMetrics {
     /// quantity across connected endpoints when deciding whether to emit a
     /// `WaitRecommendation`.
     pub average_frame_advantage: i32,
+
+    /// `Input` packets a hot-joiner held back from this endpoint because they
+    /// arrived before the endpoint's stream from its activation frame and did
+    /// not cover that frame: they started past it, or ended before it.
+    ///
+    /// The peer queues its inputs from the activation frame when the join
+    /// commits, but an `Input` it sent before then can arrive later. The joiner
+    /// waits for the retransmitted stream instead. A few during a join are
+    /// expected; a count that keeps rising while the joiner's confirmed frame
+    /// stays below its activation frame means this peer never sent its stream
+    /// from that frame. Zero without the `hot-join` feature and on any session
+    /// that did not hot-join.
+    pub inputs_held_past_activation: u64,
 }
 
 impl PeerMetrics {
