@@ -5241,6 +5241,18 @@ fn run_spectated_two_peer_join(
     save_mode: fortress_rollback::SaveMode,
     take_replay_at: Option<i32>,
 ) -> Result<SpectatedJoin, FortressError> {
+    run_spectated_two_peer_join_at(12, host_delay, joiner_delay, save_mode, take_replay_at)
+}
+
+/// [`run_spectated_two_peer_join`], with the joiner built once the host
+/// reaches `join_at`.
+fn run_spectated_two_peer_join_at(
+    join_at: i32,
+    host_delay: usize,
+    joiner_delay: usize,
+    save_mode: fortress_rollback::SaveMode,
+    take_replay_at: Option<i32>,
+) -> Result<SpectatedJoin, FortressError> {
     let clock = TestClock::new();
     let (host_socket, joiner_socket, spectator_socket, host_addr, joiner_addr, spectator_addr) =
         crate::common::create_channel_triple();
@@ -5314,7 +5326,7 @@ fn run_spectated_two_peer_join(
                 early_replay = Some(host.take_replay()?);
             }
         }
-        if joiner.is_none() && host.current_frame().as_i32() >= 12 {
+        if joiner.is_none() && host.current_frame().as_i32() >= join_at {
             joiner = Some(
                 SessionBuilder::<StubConfig>::new()
                     .with_protocol_config(protocol_config(&clock))
@@ -5678,4 +5690,51 @@ fn a_rejoin_after_a_graceful_drop_keeps_the_departed_players_frames() -> Result<
         );
     }
     Ok(())
+}
+
+/// #1045: a sparse-saving host can serve a join at a saved frame `F` below the
+/// frame its endpoint toward the joiner started running at, so the Input it
+/// sent before the commit starts past `F`. One of those can reach the joiner
+/// after it applies the snapshot and before the commit's backfill from `F`.
+/// The joiner accepted it, which made the backfill look stale, so it never
+/// received the host's input at `F` and both peers stopped at the prediction
+/// window with no violation reported.
+#[test]
+fn a_two_peer_join_survives_host_input_sent_past_the_activation_frame() {
+    use fortress_rollback::SaveMode;
+    for (join_at, host_delay, save_mode) in [
+        (8, 0, SaveMode::Sparse),
+        (8, 2, SaveMode::Sparse),
+        (10, 0, SaveMode::Sparse),
+        (10, 2, SaveMode::Sparse),
+        (11, 2, SaveMode::Sparse),
+        (2, 0, SaveMode::Sparse),
+        (8, 2, SaveMode::EveryFrame),
+    ] {
+        let case = format!("join at host frame {join_at}, host delay {host_delay}, {save_mode:?}");
+        let run = run_spectated_two_peer_join_at(join_at, host_delay, 0, save_mode, None)
+            .unwrap_or_else(|error| panic!("{case}: {error}"));
+        let joined_at = run.joined_at.as_i32();
+        let confirmed = run.host_confirmed.as_i32();
+        assert!(
+            confirmed > joined_at + 400,
+            "{case}: the host confirms past the join (joined at {joined_at}, confirmed {confirmed})"
+        );
+        let spectator_mismatches: Vec<_> = run
+            .spectator_slot
+            .iter()
+            .filter(|(frame, value)| run.host_slot.get(frame) != Some(value))
+            .map(|(frame, _)| *frame)
+            .take(4)
+            .collect();
+        assert!(
+            spectator_mismatches.is_empty(),
+            "{case}: spectator frames {spectator_mismatches:?}"
+        );
+        assert!(
+            run.host_violations.is_empty(),
+            "{case}: {:?}",
+            run.host_violations
+        );
+    }
 }
