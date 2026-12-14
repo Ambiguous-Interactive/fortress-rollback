@@ -25,7 +25,7 @@ use crate::common::{
 use fortress_rollback::telemetry::CollectingObserver;
 use fortress_rollback::{
     DesyncDetection, FortressError, FortressEvent, FortressRequest, Frame, MessageKind, P2PSession,
-    PlayerHandle, PlayerType, ProtocolConfig, SaveMode, SessionBuilder, SessionState,
+    PlayerHandle, PlayerType, ProtocolConfig, RequestVec, SaveMode, SessionBuilder, SessionState,
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -742,6 +742,193 @@ fn sparse_save_mode_without_rollbacks_saves_over_stale_checksum_cells() -> Resul
             run.compared
         );
     }
+    Ok(())
+}
+
+/// Executes `requests` like [`GameStub::handle_requests`], except that a save
+/// of frame `bare` carries no checksum.
+fn handle_requests_without_checksum_at(
+    stub: &mut GameStub,
+    requests: RequestVec<StubConfig>,
+    bare: Frame,
+) {
+    for request in requests {
+        if let FortressRequest::SaveGameState { cell, frame } = &request {
+            if *frame == bare {
+                assert!(cell.save(*frame, Some(stub.gs), None));
+                continue;
+            }
+        }
+        let mut one = RequestVec::new();
+        one.push(request);
+        stub.handle_requests(one);
+    }
+}
+
+/// Two synchronized peers with `DesyncDetection::On { interval: 2 }`, both
+/// reporting violations to `observer`.
+fn checksum_interval_two_pair(
+    clock: &TestClock,
+    observer: &Arc<CollectingObserver>,
+    save_mode: SaveMode,
+    max_prediction: usize,
+) -> Result<(P2PSession<StubConfig>, P2PSession<StubConfig>), FortressError> {
+    let (s1, s2, a1, a2) = create_channel_pair();
+    let desync_mode = DesyncDetection::On { interval: 2 };
+    let mut sess1 = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(clock))
+        .with_violation_observer(observer.clone())
+        .with_save_mode(save_mode)
+        .with_max_prediction_window(max_prediction)
+        .add_player(PlayerType::Local, PlayerHandle::new(0))?
+        .add_player(PlayerType::Remote(a2), PlayerHandle::new(1))?
+        .with_desync_detection_mode(desync_mode)
+        .start_p2p_session(s1)?;
+    let mut sess2 = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(clock))
+        .with_violation_observer(observer.clone())
+        .with_save_mode(save_mode)
+        .with_max_prediction_window(max_prediction)
+        .add_player(PlayerType::Remote(a1), PlayerHandle::new(0))?
+        .add_player(PlayerType::Local, PlayerHandle::new(1))?
+        .with_desync_detection_mode(desync_mode)
+        .start_p2p_session(s2)?;
+    synchronize_sessions_deterministic(&mut sess1, &mut sess2, clock, &SyncConfig::default())
+        .expect("Sessions should synchronize");
+    drain_sync_events(&mut sess1, &mut sess2);
+    Ok((sess1, sess2))
+}
+
+/// Asserts that each peer counted and reported the bare frame 4 once as a
+/// skip, and that no cell miss was reported for it.
+fn assert_bare_frame_four_skipped(
+    label: &str,
+    observer: &CollectingObserver,
+    sessions: [&P2PSession<StubConfig>; 2],
+) {
+    assert_eq!(
+        sessions.map(|sess| sess.metrics().checksum_frames_saved_without_checksum),
+        [1, 1],
+        "{label}: each peer counts the bare frame once"
+    );
+    let violations = observer.violations();
+    let skipped = violations
+        .iter()
+        .filter(|violation| {
+            violation
+                .message
+                .contains("Checksum frame 4 was saved without a checksum")
+        })
+        .count();
+    assert_eq!(skipped, 2, "{label}: each peer reports the bare frame once");
+    assert!(
+        !violations
+            .iter()
+            .any(|violation| violation.message.contains("Cell not found")),
+        "{label}: the bare frame's cell was present, so it is not a cell miss"
+    );
+}
+
+/// #1069: a scheduled checksum frame saved without a checksum must not block
+/// later reports. The send cursor advanced only past a cell that held a
+/// checksum, so it stayed on the bare frame until that cell was overwritten.
+/// `recover_confirmed_inputs` confirms frames without advancing, so nothing
+/// overwrites it: frame 6 was confirmed and saved on both peers but never
+/// reported, and desync detection stopped.
+#[test]
+fn a_checksumless_save_does_not_block_later_checksum_reports() -> Result<(), FortressError> {
+    let bare = Frame::new(4);
+    for save_mode in [SaveMode::EveryFrame, SaveMode::Sparse] {
+        let clock = TestClock::new();
+        let observer = Arc::new(CollectingObserver::new());
+        let (mut sess1, mut sess2) = checksum_interval_two_pair(&clock, &observer, save_mode, 8)?;
+
+        let (mut stub1, mut stub2) = (GameStub::new(), GameStub::new());
+        for frame in 0..8 {
+            poll_with_advance(&mut sess1, &mut sess2, &clock, 3);
+            sess1.add_local_input(PlayerHandle::new(0), StubInput { inp: frame })?;
+            sess2.add_local_input(PlayerHandle::new(1), StubInput { inp: frame })?;
+            handle_requests_without_checksum_at(&mut stub1, sess1.advance_frame()?, bare);
+            handle_requests_without_checksum_at(&mut stub2, sess2.advance_frame()?, bare);
+        }
+        assert_eq!(
+            [sess1.current_frame(), sess2.current_frame()],
+            [Frame::new(8); 2]
+        );
+
+        // Hold both peers at frame 8: recovery confirms and reports, but
+        // never advances, so no checksum cell is overwritten.
+        for _ in 0..40 {
+            poll_with_advance(&mut sess1, &mut sess2, &clock, 3);
+            handle_requests_without_checksum_at(
+                &mut stub1,
+                sess1.recover_confirmed_inputs()?,
+                bare,
+            );
+            handle_requests_without_checksum_at(
+                &mut stub2,
+                sess2.recover_confirmed_inputs()?,
+                bare,
+            );
+        }
+        assert_eq!(
+            [sess1.current_frame(), sess2.current_frame()],
+            [Frame::new(8); 2],
+            "{save_mode:?}: recovery must not advance"
+        );
+        assert!(
+            sess1.confirmed_frame() >= Frame::new(7) && sess2.confirmed_frame() >= Frame::new(7),
+            "{save_mode:?}: recovery must confirm through frame 7, got {:?}",
+            [sess1.confirmed_frame(), sess2.confirmed_frame()]
+        );
+        assert_eq!(
+            [sess1.last_verified_frame(), sess2.last_verified_frame()],
+            [Some(Frame::new(6)); 2],
+            "{save_mode:?}: frame 6 is confirmed and saved with a checksum on both peers, so \
+             it must be reported and verified past the bare frame 4"
+        );
+        assert_bare_frame_four_skipped(&format!("{save_mode:?}"), &observer, [&sess1, &sess2]);
+    }
+    Ok(())
+}
+
+/// #1069, lockstep: a scheduled frame saved without a checksum used to hold
+/// the cursor until its cell was overwritten, then report a lockstep cell
+/// miss. It is now skipped at once, and the next scheduled frame verifies.
+#[test]
+fn a_checksumless_lockstep_save_is_skipped_not_reported_missing() -> Result<(), FortressError> {
+    let bare = Frame::new(4);
+    let clock = TestClock::new();
+    let observer = Arc::new(CollectingObserver::new());
+    let (mut sess1, mut sess2) =
+        checksum_interval_two_pair(&clock, &observer, SaveMode::EveryFrame, 0)?;
+    assert!(sess1.in_lockstep_mode() && sess2.in_lockstep_mode());
+
+    let (mut stub1, mut stub2) = (GameStub::new(), GameStub::new());
+    let target = Frame::new(12);
+    for step in 0..200_u32 {
+        if sess1.current_frame() >= target && sess2.current_frame() >= target {
+            break;
+        }
+        sess1.add_local_input(PlayerHandle::new(0), StubInput { inp: step })?;
+        sess2.add_local_input(PlayerHandle::new(1), StubInput { inp: step })?;
+        poll_with_advance(&mut sess1, &mut sess2, &clock, 3);
+        handle_requests_without_checksum_at(&mut stub1, sess1.advance_frame()?, bare);
+        handle_requests_without_checksum_at(&mut stub2, sess2.advance_frame()?, bare);
+        poll_with_advance(&mut sess1, &mut sess2, &clock, 2);
+    }
+    assert!(
+        sess1.current_frame() >= target && sess2.current_frame() >= target,
+        "both lockstep peers must reach frame {target:?}"
+    );
+    let verified = [sess1.last_verified_frame(), sess2.last_verified_frame()];
+    assert!(
+        verified
+            .iter()
+            .all(|frame| frame.is_some_and(|frame| frame >= Frame::new(6))),
+        "lockstep peers must verify past the bare frame 4, got {verified:?}"
+    );
+    assert_bare_frame_four_skipped("lockstep", &observer, [&sess1, &sess2]);
     Ok(())
 }
 

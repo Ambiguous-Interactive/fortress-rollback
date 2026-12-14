@@ -2,8 +2,8 @@
 # rustdoc-toolchain=nightly-2026-08-26
 # all-features-excludes=z3-verification,z3-verification-bundled (test/build-only)
 # generated-by=scripts/api/public_api_census.py
-# symbols=2973
-# textual-paths=2967
+# symbols=2975
+# textual-paths=2969
 path	kind	availability	documented	owner	usage-evidence	risk	disposition	alias-of	source
 fortress_rollback	module	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/lib.rs
 fortress_rollback::BlankPrediction	struct	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/input_queue/prediction.rs
@@ -790,6 +790,7 @@ fortress_rollback::SessionBuilder::with_telemetry	function	no-default+all-featur
 fortress_rollback::SessionBuilder::with_time_sync_config	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/builder.rs
 fortress_rollback::SessionBuilder::with_violation_observer	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/builder.rs
 fortress_rollback::SessionMetrics	struct	no-default+all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/metrics.rs
+fortress_rollback::SessionMetrics::checksum_frames_saved_without_checksum	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::SessionMetrics::checksum_history_high_water	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::SessionMetrics::checksums_compared	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::SessionMetrics::checksums_matched	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
@@ -1575,6 +1576,7 @@ fortress_rollback::metrics::RollbackDepthHistogram::BUCKETS	assoc_const	no-defau
 fortress_rollback::metrics::RollbackDepthHistogram::bucket	function	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::RollbackDepthHistogram::bucket	src/metrics.rs
 fortress_rollback::metrics::RollbackDepthHistogram::total	function	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::RollbackDepthHistogram::total	src/metrics.rs
 fortress_rollback::metrics::SessionMetrics	alias	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::SessionMetrics	src/metrics.rs
+fortress_rollback::metrics::SessionMetrics::checksum_frames_saved_without_checksum	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::SessionMetrics::checksum_frames_saved_without_checksum	src/metrics.rs
 fortress_rollback::metrics::SessionMetrics::checksum_history_high_water	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::SessionMetrics::checksum_history_high_water	src/metrics.rs
 fortress_rollback::metrics::SessionMetrics::checksums_compared	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::SessionMetrics::checksums_compared	src/metrics.rs
 fortress_rollback::metrics::SessionMetrics::checksums_matched	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::SessionMetrics::checksums_matched	src/metrics.rs

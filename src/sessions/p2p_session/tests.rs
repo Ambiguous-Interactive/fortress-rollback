@@ -21434,13 +21434,17 @@ fn checksum_harvest_sparse_exact_match_miss_skips_no_stale_read() {
     );
 }
 
-/// A saved cell can legitimately have no checksum when the application did
-/// not provide one. The send cursor must then remain stationary so the frame
-/// can be retried, but checksum-history retention must still run against the
-/// scheduled frame. This pins the size-cap contract independently of peer
+/// A saved cell has no checksum when the application did not provide one. The
+/// cell is confirmed and final, so no retry can bring one, and the send cursor
+/// skips the frame (#1069). Checksum-history retention must still run against
+/// the scheduled frame. This pins the size-cap contract independently of peer
 /// verification cursors and covers the skipped-insert/stale-prune arm.
 #[test]
 fn missing_local_checksum_still_prunes_history_by_scheduled_frame() {
+    let observer = Arc::new(crate::telemetry::CollectingObserver::new());
+    // `check_checksum_send_interval` runs here outside `drive_frame`'s
+    // observer scope, so install the observer for the test's thread.
+    let _scope = crate::telemetry::push_violation_observer(observer.clone());
     let mut session: P2PSession<TestConfig> = SessionBuilder::new()
         .with_num_players(3)
         .expect("num_players")
@@ -21487,8 +21491,21 @@ fn missing_local_checksum_still_prunes_history_by_scheduled_frame() {
 
     assert_eq!(
         session.last_sent_checksum_frame,
-        Frame::new(2),
-        "missing checksum must leave the send cursor ready to retry frame 3"
+        Frame::new(3),
+        "a checksum-less frame 3 is skipped, not retried (#1069)"
+    );
+    assert_eq!(session.metrics().checksum_frames_saved_without_checksum, 1);
+    assert_eq!(
+        observer
+            .violations()
+            .iter()
+            .filter(|violation| violation.kind == ViolationKind::StateManagement
+                && violation
+                    .message
+                    .contains("Checksum frame 3 was saved without a checksum"))
+            .count(),
+        1,
+        "the skip is reported"
     );
     assert_eq!(
         session
@@ -21554,6 +21571,56 @@ fn missing_local_checksum_still_prunes_history_by_scheduled_frame() {
         vec![Frame::new(3), Frame::new(4)],
         "the basis-token map must keep the same insertion-high-water window"
     );
+}
+
+/// #1069: every scheduled frame saved without a checksum is counted, but only
+/// the first is reported, so an application that never supplies checksums at
+/// `interval: 1` gets one warning rather than one per frame.
+#[test]
+fn checksumless_saves_warn_once_and_count_every_frame() {
+    let observer = Arc::new(crate::telemetry::CollectingObserver::new());
+    // `check_checksum_send_interval` runs here outside `drive_frame`'s
+    // observer scope, so install the observer for the test's thread.
+    let _scope = crate::telemetry::push_violation_observer(observer.clone());
+    let mut session: P2PSession<TestConfig> = SessionBuilder::new()
+        .with_num_players(2)
+        .expect("num_players")
+        .with_desync_detection_mode(DesyncDetection::On { interval: 1 })
+        .add_player(PlayerType::Local, PlayerHandle::new(0))
+        .expect("local player")
+        .add_player(PlayerType::Remote(test_addr(8080)), PlayerHandle::new(1))
+        .expect("remote player")
+        .start_p2p_session(DummySocket)
+        .expect("session");
+
+    for f in 0..=4 {
+        let request = session.sync_layer.save_current_state();
+        if let FortressRequest::SaveGameState { cell, frame } = request {
+            assert_eq!(frame, Frame::new(f));
+            assert!(cell.save(frame, Some(0u8), None));
+        }
+        session.sync_layer.advance_frame();
+    }
+    session
+        .sync_layer
+        .set_last_confirmed_frame(Frame::new(4), session.save_mode);
+
+    for expected in 1..=3 {
+        session.check_checksum_send_interval();
+        assert_eq!(session.last_sent_checksum_frame, Frame::new(expected));
+    }
+
+    assert_eq!(session.metrics().checksum_frames_saved_without_checksum, 3);
+    let reported = observer
+        .violations()
+        .iter()
+        .filter(|violation| violation.message.contains("was saved without a checksum"))
+        .count();
+    assert_eq!(
+        reported, 1,
+        "only the first checksum-less frame is reported"
+    );
+    assert!(session.local_checksum_history.is_empty());
 }
 
 /// #892: the resume frame for a stalled checksum cursor is the next scheduled

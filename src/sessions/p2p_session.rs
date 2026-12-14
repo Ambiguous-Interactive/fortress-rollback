@@ -553,6 +553,10 @@ where
     /// violation to one per overflow episode; the counters in `metrics` keep the
     /// full history regardless.
     event_discard_warned: bool,
+    /// Whether this session has already reported a scheduled checksum frame
+    /// saved without a checksum. The warning goes out once; the counter in
+    /// `metrics` counts every such frame.
+    checksumless_save_warned: bool,
     /// Whether this session has already reported its one unknown-source
     /// diagnostic. The cumulative metric preserves the full count.
     unknown_source_warned: bool,
@@ -1599,6 +1603,7 @@ impl<T: Config> P2PSession<T> {
             coordinated_drop_backfill_chunks: 0,
             metrics: SessionMetrics::new(),
             event_discard_warned: false,
+            checksumless_save_warned: false,
             unknown_source_warned: false,
             #[cfg(feature = "hot-join")]
             hot_join: HotJoinState {
@@ -5339,9 +5344,8 @@ impl<T: Config> P2PSession<T> {
                     // — causing a false DesyncDetected when a survivor's correct
                     // post-convergence checksum arrives — and (b) gossip a stale
                     // checksum to peers. Defer: `last_sent_checksum_frame` is not
-                    // advanced (the advance happens only inside the
-                    // `if let Some(checksum)` block below), so the same frame is
-                    // re-attempted next `advance_frame` once the cell has been
+                    // advanced (this return precedes every advance below), so the
+                    // same frame is re-attempted next `advance_frame` once the cell has been
                     // re-simulated with the dropped slot frozen at the agreed frame.
                     // Bounded: `disconnect_frame` is non-null only on a frame
                     // actively processing a drop (F8's clamp makes `adjust_gamestate`
@@ -5376,7 +5380,7 @@ impl<T: Config> P2PSession<T> {
                         if self.max_prediction == 0 {
                             // Lockstep reads each scheduled cell on the next drive,
                             // so a missing cell almost always means the application
-                            // ignored the checksum save or saved no checksum (#905).
+                            // ignored the checksum save (#905).
                             report_violation!(
                                 ViolationSeverity::Warning,
                                 ViolationKind::StateManagement,
@@ -5419,28 +5423,53 @@ impl<T: Config> P2PSession<T> {
                             .retain(|&frame, _token| frame >= oldest_frame_to_keep);
                     }
 
-                    if let Some(checksum) = cell.checksum() {
-                        let Some(basis_token) = self.checksum_basis.token_at(frame_to_send) else {
-                            // Defensive: live checksum frames are above every
-                            // folded floor, so this is unreachable in a correct
-                            // session. Advance the schedule without storing an
-                            // unverifiable comparison basis.
-                            self.last_sent_checksum_frame = frame_to_send;
-                            return;
-                        };
-                        for remote in self.player_reg.remotes.values_mut() {
-                            remote.send_checksum_report(frame_to_send, checksum, basis_token);
+                    let Some(checksum) = cell.checksum() else {
+                        // The application saved this scheduled frame without a
+                        // checksum, and waiting will not bring one. Only the
+                        // application writes cells. A rollback never re-saves
+                        // the frame it loads, and replays only frames above the
+                        // confirmed one; a coordinated drop never cuts below
+                        // it; a hot-join re-simulation arms `disconnect_frame`,
+                        // which the deferral above catches. Any later save of
+                        // this frame would come from the same application under
+                        // the same checksum policy. Skip the measurement:
+                        // waiting held the cursor here until the cell was
+                        // overwritten, and forever while
+                        // `recover_confirmed_inputs` kept the session still, so
+                        // no later frame was reported (#1069).
+                        self.metrics.record_checksum_frame_saved_without_checksum();
+                        if !self.checksumless_save_warned {
+                            self.checksumless_save_warned = true;
+                            report_violation!(
+                                ViolationSeverity::Warning,
+                                ViolationKind::StateManagement,
+                                "Checksum frame {} was saved without a checksum: include one in SaveGameState, or set DesyncDetection::Off - skipping it (SessionMetrics::checksum_frames_saved_without_checksum counts every such frame)",
+                                frame_to_send
+                            );
                         }
                         self.last_sent_checksum_frame = frame_to_send;
-                        // Pre-pruning above keeps the configured cap as a hard
-                        // allocation bound, including the insertion high-water.
-                        self.local_checksum_history.insert(frame_to_send, checksum);
-                        self.checksum_basis
-                            .history_tokens
-                            .insert(frame_to_send, Some(basis_token));
-                        self.metrics
-                            .observe_checksum_history_len(self.local_checksum_history.len());
+                        return;
+                    };
+                    let Some(basis_token) = self.checksum_basis.token_at(frame_to_send) else {
+                        // Defensive: live checksum frames are above every
+                        // folded floor, so this is unreachable in a correct
+                        // session. Advance the schedule without storing an
+                        // unverifiable comparison basis.
+                        self.last_sent_checksum_frame = frame_to_send;
+                        return;
+                    };
+                    for remote in self.player_reg.remotes.values_mut() {
+                        remote.send_checksum_report(frame_to_send, checksum, basis_token);
                     }
+                    self.last_sent_checksum_frame = frame_to_send;
+                    // Pre-pruning above keeps the configured cap as a hard
+                    // allocation bound, including the insertion high-water.
+                    self.local_checksum_history.insert(frame_to_send, checksum);
+                    self.checksum_basis
+                        .history_tokens
+                        .insert(frame_to_send, Some(basis_token));
+                    self.metrics
+                        .observe_checksum_history_len(self.local_checksum_history.len());
                 }
             },
             DesyncDetection::Off => (),
