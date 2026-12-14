@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pre-existing:** a 2-peer hot-join no longer wedges both peers when a host input sent before the commit, starting past the activation frame, reaches the joiner first, as with sparse saving; the joiner holds it back until the host's inputs from that frame arrive (#1045).
 - **Pre-existing:** a 2-peer hot-join host no longer streams to spectators or records frames that a join then re-simulates, at or past its activation frame with an input delay or sparse saving, or a departed player's frames on a rejoin; both trail while a slot is reserved (#1037).
 - **Pre-existing:** a receiver no longer drops a peer's batches sent before its first ack lands when the stream starts past frame 0, as with an input delay of 1 or more or a hot-join activation stream, which held each such start back about a round trip (#1040).
 - **Pre-existing:** an advance that fails without a rollback no longer counts the save it dropped, so the retry requests it again; a `SyncTestSession` keeps its staged inputs for the retry; and a fail-closed rollback no longer exports mispredicted replay checksums (#933).
