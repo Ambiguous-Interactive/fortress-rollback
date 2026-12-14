@@ -16479,6 +16479,7 @@ fn p2p_session_modules_keep_mapped_entry_points_test_visible() {
     let _ = P2PSession::<TestConfig>::push_checksum_cell_save;
     let _ = P2PSession::<TestConfig>::pessimistic_floor_relay_topology;
     let _ = P2PSession::<TestConfig>::remote_slot_confirmed_bound;
+    let _ = P2PSession::<TestConfig>::confirmed_frame_fold;
     let _ = P2PSession::<TestConfig>::local_player_handles_iter;
     let _ = P2PSession::<TestConfig>::local_player_handles;
     let _ = P2PSession::<TestConfig>::local_player_handle;
@@ -23968,10 +23969,12 @@ fn remote_slot_confirmed_bound_skips_reserved_hot_join_endpoint() {
         None,
         "a reserved endpoint must not resurrect a dropped slot's confirmed contribution"
     );
-    // And the host's confirmed frame falls back to its own (local) slot.
+    // And the host's confirmation fold falls back to its own (local) slot.
+    // The public accessor additionally holds a 2-peer host below the frame a
+    // serve would activate at (#1046); this pins the fold itself.
     host.local_connect_status[0].last_frame = Frame::new(12);
     assert_eq!(
-        host.confirmed_frame(),
+        host.confirmed_frame_fold(),
         Frame::new(12),
         "a solo host with a reserved slot must confirm on its local slot alone"
     );

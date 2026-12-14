@@ -1886,7 +1886,7 @@ impl<T: Config> P2PSession<T> {
         let confirmed_frame = self
             .confirmed_frame_cache
             .take()
-            .unwrap_or_else(|| self.confirmed_frame());
+            .unwrap_or_else(|| self.confirmed_frame_fold());
 
         // send confirmed inputs to spectators BEFORE any rollback mutates the
         // sync layer. The flush consumes only already-confirmed inputs, so it
@@ -2372,7 +2372,7 @@ impl<T: Config> P2PSession<T> {
             self.handle_event(event, handles, addr);
         }
         if staging_failed {
-            self.enter_fail_closed_disconnect_state_at(self.confirmed_frame());
+            self.enter_fail_closed_disconnect_state_at(self.confirmed_frame_fold());
             return;
         }
 
@@ -3296,11 +3296,31 @@ impl<T: Config> P2PSession<T> {
     /// [`DisconnectBehavior::Halt`] drop, an error while applying disconnect
     /// knowledge, a hot-join disconnect fold below the snapshot baseline, and
     /// an error after an advance already completed a rollback.
+    ///
+    /// # 2-peer hot-join hosts
+    ///
+    /// While a 2-peer session holds a reserved slot it can serve, the value
+    /// stays below the frame a serve would activate the slot at (the last
+    /// saved frame). A join re-simulates from that frame with the joiner's
+    /// inputs, so frames past it are not final yet even though every input
+    /// the session waits for has arrived. The value therefore trails the
+    /// current frame by the input delay, and by more under
+    /// [`SaveMode::Sparse`]. N-peer sessions are
+    /// unaffected (#1046).
     #[must_use]
     pub fn confirmed_frame(&self) -> Frame {
-        // This public accessor can itself emit a violation (the all-disconnected
-        // fallback below), and it is also reachable directly (not only via the
-        // already-scoped `advance_frame`/`poll_remote_clients`), so it installs
+        self.below_two_peer_activation(self.confirmed_frame_fold())
+    }
+
+    /// The confirmation fold behind [`confirmed_frame`](Self::confirmed_frame),
+    /// without its 2-peer hot-join cap. The session's own machinery (input
+    /// discard, disconnect and drop barriers, fail-closed ceilings, hot-join
+    /// serving) runs on this value; only what is reported as final to the
+    /// application, the spectators or the replay is capped (#1037, #1046).
+    fn confirmed_frame_fold(&self) -> Frame {
+        // The public accessor reaches this fold directly and it can itself emit
+        // a violation (the all-disconnected fallback below), not only via the
+        // already-scoped `advance_frame`/`poll_remote_clients`, so it installs
         // the per-session observer scope too. When no observer is configured this
         // is a cheap `Option` check (no push), so it adds no cost to the common
         // path; nested under a driver method's scope it is a harmless re-push.
@@ -3541,12 +3561,11 @@ impl<T: Config> P2PSession<T> {
     /// ```
     #[must_use = "confirmed inputs should be used for game state computation"]
     pub fn confirmed_inputs_for_frame(&self, frame: Frame) -> Result<Vec<T::Input>, FortressError> {
-        if frame > self.confirmed_frame() {
+        let confirmed_frame = self.confirmed_frame();
+        if frame > confirmed_frame {
             return Err(FortressError::InvalidFrameStructured {
                 frame,
-                reason: InvalidFrameReason::NotConfirmed {
-                    confirmed_frame: self.confirmed_frame(),
-                },
+                reason: InvalidFrameReason::NotConfirmed { confirmed_frame },
             });
         }
         self.sync_layer
@@ -3777,9 +3796,9 @@ impl<T: Config> P2PSession<T> {
         self.record_confirmed_inputs_through(self.below_two_peer_activation(last_frame));
     }
 
-    /// Caps a frame about to become final for spectators or the replay below
-    /// the earliest frame a 2-peer hot-join serve could still activate a
-    /// reserved slot at (#1037).
+    /// Caps a frame about to become final for spectators, the replay or the
+    /// public confirmed accessors below the earliest frame a 2-peer hot-join
+    /// serve could still activate a reserved slot at (#1037, #1046).
     ///
     /// Such a serve activates at `F = last_saved_frame` and the players then
     /// re-simulate `[F, ..)` with the joiner's inputs. The confirmation fold
@@ -3809,7 +3828,7 @@ impl<T: Config> P2PSession<T> {
     /// While the session continues, frames a 2-peer hot-join serve could
     /// still re-simulate stay out (#1037).
     fn record_deferred_replay_frames(&mut self, session_continues: bool) {
-        let mut bound = self.replay_confirmed_bound.min(self.confirmed_frame());
+        let mut bound = self.replay_confirmed_bound.min(self.confirmed_frame_fold());
         if session_continues {
             bound = self.below_two_peer_activation(bound);
         }
@@ -4652,7 +4671,7 @@ impl<T: Config> P2PSession<T> {
             Event::Disconnected | Event::Goodbye => {
                 // Capture before the hot-join pending-close path or ordinary
                 // disconnect machinery mutates endpoint/status/freeze state.
-                let confirmed_before_disconnect = self.confirmed_frame();
+                let confirmed_before_disconnect = self.confirmed_frame_fold();
                 // N-peer survivor: a REOPENED pending reactivation whose JOINER
                 // endpoint died is closed locally FIRST — the abort-evidence
                 // arm re-freezes + re-reserves the slot (the reserved-slot
@@ -4991,7 +5010,7 @@ impl<T: Config> P2PSession<T> {
                             }
                             return;
                         }
-                        let confirmed_before_failure = self.confirmed_frame();
+                        let confirmed_before_failure = self.confirmed_frame_fold();
                         self.enter_fail_closed_disconnect_state_at(confirmed_before_failure);
                         return;
                     }

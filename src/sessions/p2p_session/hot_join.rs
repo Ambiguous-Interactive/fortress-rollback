@@ -1059,7 +1059,7 @@ impl<T: Config> P2PSession<T> {
         // per attempt — never a wrong `F`.
         if serve.snapshot.is_none()
             && !owed_readjust
-            && self.confirmed_frame() >= serve.snapshot_frame
+            && self.confirmed_frame_fold() >= serve.snapshot_frame
             && self
                 .sync_layer
                 .check_simulation_consistency(self.disconnect_frame)
@@ -1508,7 +1508,7 @@ impl<T: Config> P2PSession<T> {
         // Inputs arriving for frames the paused coordinator never requested
         // cannot create mispredictions (prediction episodes only cover
         // requested frames), so this repairs strictly pre-pause speculation.
-        let confirmed_frame = self.confirmed_frame();
+        let confirmed_frame = self.confirmed_frame_fold();
 
         // Spectator/replay flush before the rollback section (no input discard:
         // `set_last_confirmed_frame` is deliberately NOT called while paused, so
@@ -2051,7 +2051,7 @@ impl<T: Config> P2PSession<T> {
     #[cfg(feature = "hot-join")]
     pub(super) fn npeer_attempt_commit_evidence(&self, handle: PlayerHandle, frame: Frame) -> bool {
         if std::cmp::max(
-            self.confirmed_frame(),
+            self.confirmed_frame_fold(),
             self.sync_layer.last_confirmed_frame(),
         ) >= frame
         {
@@ -2292,7 +2292,7 @@ impl<T: Config> P2PSession<T> {
         !frame.is_null()
             && frame.as_i32() >= 0
             && frame > frozen_bound
-            && frame > self.confirmed_frame()
+            && frame > self.confirmed_frame_fold()
             && frame > self.sync_layer.last_confirmed_frame()
     }
 
@@ -2545,7 +2545,7 @@ impl<T: Config> P2PSession<T> {
                 sender,
                 frame,
                 status.last_frame,
-                self.confirmed_frame(),
+                self.confirmed_frame_fold(),
                 self.sync_layer.last_confirmed_frame()
             );
             return;
@@ -2746,7 +2746,7 @@ impl<T: Config> P2PSession<T> {
                 handle,
                 frame,
                 frozen_bound,
-                self.confirmed_frame(),
+                self.confirmed_frame_fold(),
                 self.sync_layer.last_confirmed_frame()
             );
             self.hot_join.pending_reactivation = None;
@@ -2989,7 +2989,7 @@ impl<T: Config> P2PSession<T> {
                     body.frame,
                     sender,
                     frozen_bound,
-                    self.confirmed_frame(),
+                    self.confirmed_frame_fold(),
                     self.sync_layer.last_confirmed_frame()
                 );
                 self.hot_join.pending_reactivation = None;
@@ -3234,7 +3234,7 @@ impl<T: Config> P2PSession<T> {
                     joiner.ack_resends_remaining = ack_resends;
                 }
             }
-            let host_progressed = self.confirmed_frame() >= frame;
+            let host_progressed = self.confirmed_frame_fold() >= frame;
             let mut stop = host_progressed;
             if let Some(joiner) = self.hot_join.joiner.as_mut() {
                 if joiner.ack_resends_remaining == 0 {
@@ -4075,7 +4075,7 @@ impl<T: Config> P2PSession<T> {
                             activation_frame,
                             addr
                         );
-                        self.enter_fail_closed_disconnect_state_at(self.confirmed_frame());
+                        self.enter_fail_closed_disconnect_state_at(self.confirmed_frame_fold());
                         self.teardown_npeer_joiner_terminal();
                         return;
                     }

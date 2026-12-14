@@ -1439,7 +1439,7 @@ impl<T: Config> P2PSession<T> {
         // `exposed_confirmed` clamps "nothing confirmed" to frame 0, so read
         // the unclamped high-water to tell it from a confirmed frame 0.
         let nothing_confirmed = std::cmp::max(
-            self.confirmed_frame(),
+            self.confirmed_frame_fold(),
             Frame::new(self.exposed_confirmed_high_water.load(Ordering::Relaxed)),
         )
         .is_null();
@@ -1968,7 +1968,7 @@ impl<T: Config> P2PSession<T> {
             })?;
         }
         let quorum = Self::coordinated_drop_quorum(participants.len());
-        let held_at = self.confirmed_frame();
+        let held_at = self.confirmed_frame_fold();
         let held_at = std::cmp::max(
             held_at,
             Frame::new(self.exposed_confirmed_high_water.load(Ordering::Relaxed)),
@@ -2594,7 +2594,7 @@ impl<T: Config> P2PSession<T> {
                 .ok_or(DropAbortReason::ResourceLimit)?,
         )?;
 
-        let held_at = self.confirmed_frame();
+        let held_at = self.confirmed_frame_fold();
         let held_at = std::cmp::max(
             held_at,
             Frame::new(self.exposed_confirmed_high_water.load(Ordering::Relaxed)),
@@ -3843,7 +3843,7 @@ impl<T: Config> P2PSession<T> {
                     // quorum at start time rather than trusting the check made
                     // when the intent was queued.
                     if !self.automatic_drop_survivor_quorum_met(handle) {
-                        self.enter_fail_closed_disconnect_state_at(self.confirmed_frame());
+                        self.enter_fail_closed_disconnect_state_at(self.confirmed_frame_fold());
                         return;
                     }
                 }
@@ -3855,7 +3855,7 @@ impl<T: Config> P2PSession<T> {
                         handle,
                         error
                     );
-                    self.enter_fail_closed_disconnect_state_at(self.confirmed_frame());
+                    self.enter_fail_closed_disconnect_state_at(self.confirmed_frame_fold());
                 }
             }
         }
