@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797221152387,
+  "lastUpdate": 1797225540388,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "00ccaba628f4ca9535c4032eddc970a3657ab581",
-          "message": "fix(sync): size P2P input rings so legal asymmetric delays never fail closed (#894) (#930)\n\n## Description\n\n> [!IMPORTANT]\n> **Maintainer decisions recorded (wallstop, 2026-12-09, on #894):**\n> 1. **H-RING census row (code-review rule 1G): approved.**\n`full_ring_receipt_stagger_fails_closed_at_retained_boundary` is\nre-pinned as `full_window_receipt_stagger_stays_retained`. The capacity\nfail-closed path then has no simulation witness; #929 tracks a\nmismatched-`queue_length` row (#912) to restore one.\n> 2. **Sometimes-state position 4: a `.v2` ID plus a physical-capacity\nbit**, as the reviewer recommended.\n\n**The bug (#894).** Each builder validates input delay only against its\nown queue (`max_prediction + delay <= queue_length - 1`), and the\nhandshake carries neither delay nor queue length. A peer stalled at its\nprediction cap must still hold every input the other peer sends: a span\nof up to `(P_A + d_A) + (max(P_B, 1) + d_B) <= 2L - 1` frames, and\nretained occupancy can exceed the span by one input. A ring of\n`queue_length` frames overflows, and the session fails closed\nmid-session (\"Input queue capacity … exhausted\"), although both\nconfigurations are legal. Red on `main`:\n- 2 peers at queue 32 and prediction 8, with delays (0, 23), (13, 23),\n(23, 23), and (23, 0);\n- the lockstep case, prediction 0 with both delays 31;\n- a 3-peer partition.\n\n**The fix.**\n- `SyncLayer::try_for_p2p` builds P2P input rings at `2 * queue_length`\nframes. Delay limits stay at the configured `queue_length - 1`.\n`InputQueue::try_with_ring_capacity` takes both lengths, so the delay\nlimit has a single source of truth.\n- Ring memory doubles for P2P sessions. SyncTest and spectator sessions\nare unchanged.\n- The tightest legal case (lockstep, both delays `queue_length - 1`)\nfills all `2L` slots exactly; the stalled-peer test pins it.\n- Only peers with the same `InputQueueConfig` are covered. Different\n`queue_length` values are #912.\n\n**Sometimes-state position 4 (decision 2).**\n- The doc-hidden `diagnostic_sometimes_state_vector() -> [bool; 5]`\nkeeps its length and its position-4 latch, the configured boundary. It\nis a keep-compatibility surface in the public API snapshot.\n- A new monotonic bit records the physical boundary (`queue_length - 1`\nof the doubled ring). The new doc-hidden\n`P2PSession::diagnostic_input_ring_physical_capacity_seen` reports it;\nthe snapshot gains 3 rows.\n- Census registry:\n  - Position 4 becomes `input_ring.within_one_slot_of_capacity.v2`.\n- New position 5 is\n`input_ring.within_one_slot_of_physical_capacity.v1`. It is\norganic-eligible, because the nightly rare-state rows (`queue_length` 2,\na 4-slot ring) retain 3 inputs; the coverage-cell test now asserts this.\nIt is not ratchet-retained until seven schema-2 windows show it. The\nlockstep maximum-delay case is its targeted witness at the default size.\n  - `CENSUS_SCHEMA_VERSION` becomes 2.\n- `RATCHET_RETAINED_IDS` keeps `.v2` on the `.v1` evidence. `.v1`\nlatched at `length == queue_length - 1` and `.v2` at `length >=\nconfigured_length - 1`; occupancy grows one input at a time, so both\nlatch at the same count. The only organic row uses `queue_length` 2,\nwhere both latch on the first retained input.\n- Schema-20 final trace identity keeps exactly the five v1 positions.\nFailure artifacts record `trace_hash`, and corpus promotion rejects a\nreproduction whose hash differs.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none`: `model-impact.py affected --base origin/main` reports no\nmapped verification impact. The `p2p_session.rs` edits (the constructor\ncall and the new sometimes-state mask) are outside every mapped symbol.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [x] My changes generate no new compiler warnings\n- [x] The public API snapshot is regenerated\n(`scripts/api/public_api_census.py --write`)\n\n## Testing\n\n**Red-first:** ec80a6d9, 2ce21647, and 3adfbe6e add only tests, and each\nfails on `main` with a capacity-exhausted fail-closed. The lockstep case\nfails alone: \"capacity 32 exhausted: oldest frame 20 … floor 19\".\n\n**Tests added or changed:**\n- `asymmetric_legal_input_delays_survive_a_stalled_peer`: five delay\npairs. A must not raise a Critical violation or fail closed, and must\npass the configured boundary. Only lockstep 31/31 reaches the physical\nboundary; the other four pairs are the adjacent negatives.\n-\n`asymmetric_legal_input_delays_survive_a_stalled_three_peer_partition`.\n- `physical_capacity_observation_latches_one_slot_below_the_ring` and\n`configured_length_ring_latches_both_observations_together`: the exact\nlatch points.\n- `schema_v20_final_trace_identity_excludes_census_only_positions`:\nposition 5 leaves the hash unchanged; position 4 does not.\n-\n`nightly_rare_state_coverage_cell_is_present_and_exercises_ring_and_prediction_states`\nnow also asserts position 5.\n- `seven_window_ratchet_never_retains_targeted_only_evidence`: full\npresence retains exactly the organic-eligible IDs, never sparse-earlier,\nand keeps every checked-in retained ID.\n- The H-RING row is re-pinned (decision 1).\n`remote_capacity_refusal_does_not_advance_receipt_state` and the\nconstruction delay guard move with the ring.\n\n**Mutations, each caught by at least one test:**\n- the physical latch removed;\n- `>=` → `>`;\n- the latch at the configured length;\n- the trace-identity prefix widened to six.\n\n**Full tier on 339ff8d9** (rebased onto `main` 7b7a3cf3):\n- fmt, and clippy with `-D warnings`;\n- `cargo tfull`, 3900 passed;\n- doctests, 168;\n- `--features hot-join --lib`, 2422;\n- `public_api_census.py --check`;\n- `agent-preflight.py --full --auto-fix`, passed;\n- rustdoc with `-D warnings`.\n\n**Fresh-context review** of the position-4 commits found no code bug:\n- every path that grows occupancy goes through the latch;\n- monotonicity holds;\n- the first nightly after merge passes (the census schema is checked\nwithin one run).\n\nIt found that the physical bit is reached organically, contrary to the\n\"targeted-only\" label, and that two stated reasons for the `.v2`\nevidence transfer were imprecise. Both are fixed in 339ff8d9, along with\nstale comment wording.\n\n## Related Issues\n\nFixes #894. Relates to #912, #929, #903.\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-09T04:45:38Z",
-          "tree_id": "f75a9f4ae8a0e15401461512402815f3eed43acf",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/00ccaba628f4ca9535c4032eddc970a3657ab581"
-        },
-        "date": 1796792285638,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 27159,
-            "range": "± 830",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 14825,
-            "range": "± 439",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 497,
-            "range": "± 12",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 608,
-            "range": "± 25",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5663,
-            "range": "± 153",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5114,
             "range": "± 257",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ef673fdfa3ff461c60c51ce13b986ced83a670f2",
+          "message": "fix(hot-join): keep spectators and the replay below a 2-peer join's activation frame (#1037) (#1048)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1037.\n\n## Problem (P1: a spectator diverges from the players)\n\nA 2-peer hot-join serve activates a reserved slot at `F =\nlast_saved_frame`. The players then re-simulate `[F, ..)` with the\njoiner's inputs. The host's confirmed frame leaves the reserved slot\nout, so it runs to the local slot's last frame. That is past F by the\ninput delay, and further under sparse saving.\n\nAs a result, the spectator stream and the replay recorder finalized\nframes at or after F with the reserved slot's frozen value, and the\nplayers then changed those frames.\n\nReproduced on main:\n\n| Host setting | Frames that diverged |\n| --- | --- |\n| Input delay 1 | {16} |\n| Input delay 2 | {16, 17} |\n| Input delay 3 | {16, 17, 18} |\n| Sparse saving, input delay 0 | {14, 15} |\n\nThe review found two more paths with the same effect:\n\n- A mid-session `take_replay` recorded frames at or past the next F.\n- A sparse-saving rejoin after a graceful drop activated at `F ≤` the\ndeparted player's last frame. Those frames were already confirmed,\nstreamed and recorded with that player's inputs. Frame 58: players 3153,\nspectator and replay 1134.\n\n## Fix\n\n- While a slot is reserved and at most one remote exists, the spectator\nflush and the replay recorder trail the earliest frame a serve could\nactivate at, `last_saved_frame - 1` (`below_two_peer_activation`).\n- `take_replay` applies the same cap. `into_replay` doesn't need it,\nbecause it ends the session.\n- When a serve opens, the host flushes spectators and records the replay\nthrough `F - 1` before the commit blanks the slot's history below F.\nWithout this, sparse saving lost owed frames, and the spectator stream\nended.\n- A 2-peer serve is deferred while `F ≤` the reserved slot's\n`last_frame`, which is the departed player's last frame. A\nnever-occupied slot's last frame is NULL, so it is never deferred. The\njoiner re-sends, and the host saves past that frame within\n`max_prediction` frames.\n\n## Telemetry (operator direction)\n\nThe eight `trace!` lines at hot-join serve-deferral sites (2-peer and\nN-peer) are replaced by `SessionMetrics::hot_join_serves_deferred`,\nwhich applications can read. It counts one per held-back request per\npoll, also when no state is saved or capturable yet. Outright refusals\nare not counted. It's documented in `docs/telemetry.md`, the public-API\nsnapshot is regenerated, and the rejoin test asserts it. #1047 tracks\nthe remaining 35 log-macro sites and a lint to keep new ones out.\n\n## Tests (each red on main first)\n\n-\n`spectator_stream_matches_the_players_across_a_two_peer_join_with_input_delay`:\nhost input delay 0–3, `EveryFrame` and `Sparse`, with and without a\n`take_replay` at frame 17. It asserts a contiguous spectator stream, no\nmismatch against the players in the spectator stream or the replay, no\nskipped replay frames, and no host violations.\n- `a_rejoin_after_a_graceful_drop_keeps_the_departed_players_frames`:\nsparse saving with delay 1 or 2, and `EveryFrame` with delay 2. It also\nasserts the deferral count: zero before the rejoin, positive for the\nrejoin under sparse saving, and zero under `EveryFrame`.\n\n## Validation\n\n- fmt and clippy, with all features and with no `hot-join` (as CI's\nclippy job builds).\n- nextest: full feature set 4038/4038, hot-join set 4037/4037, sessions\n346, lib 2533, simulation (hot-join) 502. Simulation digests and the\nsweep baseline didn't move.\n- `agent-preflight --full` passes, including the violation-site baseline\n(new site: the serve-open spectator flush failure) and the public-API\ncensus.\n- Model impact: none.\n\n## Follow-ups filed from review\n\n- #1045: a 2-peer sparse join started at host frame 10 wedges both\npeers. Suspected P1, reproduced once in review, and already on main.\n- #1046: the public `confirmed_frame()` reports frames a 2-peer join\nre-simulates.\n- #1047: structured telemetry in place of log macros.\n\nA second fresh-context review of the later commits found no Critical or\nMajor problems. Its Minor findings (counter coverage and docs, the\n`take_replay` rustdoc, CHANGELOG wording, and tying the test count to\nthe rejoin) are fixed in the last commit.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-14T05:04:51Z",
+          "tree_id": "fe681e530c996d3f7cb82bc929b7dc099eef25f2",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/ef673fdfa3ff461c60c51ce13b986ced83a670f2"
+        },
+        "date": 1797225538591,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 60742,
+            "range": "± 1030",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 29354,
+            "range": "± 550",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1861,
+            "range": "± 112",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1573,
+            "range": "± 114",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3091,
+            "range": "± 370",
             "unit": "ns/iter"
           }
         ]
