@@ -4331,14 +4331,10 @@ impl<T: Config> P2PSession<T> {
         // floor: a later joiner of that slot streams from its own, later
         // activation frame.
         for (addr, endpoint) in self.player_reg.remotes.iter_mut() {
-            let live = endpoint.handle_slice().iter().all(|handle| {
-                buffered
-                    .snapshot
-                    .bridge_statuses
-                    .get(handle.as_usize())
-                    .is_some_and(|status| !status.disconnected)
-            });
-            if live {
+            if endpoint_carries_a_live_slot(
+                endpoint.handle_slice(),
+                &buffered.snapshot.bridge_statuses,
+            ) {
                 endpoint.resume_input_processing_from(buffered.activation_frame);
             } else {
                 endpoint.set_defer_input_processing(false);
@@ -4465,4 +4461,21 @@ impl<T: Config> P2PSession<T> {
             .certified_dropped
             .remove(&local_handle);
     }
+}
+
+/// Whether an N-peer joiner holds the endpoint carrying `handles` to its
+/// activation frame, given the per-slot statuses its snapshot carried (#1045).
+/// A slot carried live belongs to a survivor that streams from that frame.
+/// An endpoint whose slots are all carried dead gets no floor: a later joiner
+/// of one of them streams from its own, later activation frame.
+#[cfg(feature = "hot-join")]
+pub(super) fn endpoint_carries_a_live_slot(
+    handles: &[PlayerHandle],
+    carried: &[ConnectionStatus],
+) -> bool {
+    handles.iter().all(|handle| {
+        carried
+            .get(handle.as_usize())
+            .is_some_and(|status| !status.disconnected)
+    })
 }
