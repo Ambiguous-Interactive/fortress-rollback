@@ -735,12 +735,14 @@ impl<T: Config> SpectatorSession<T> {
     /// Installs the session's configured violation observer (if any) as the
     /// current thread's scoped observer for the duration of a public entry
     /// point, so every `report_violation!` emitted beneath it routes to the
-    /// per-session observer. Returns `None` (a no-op — violations fall back to
-    /// the default [`TracingObserver`]) when no observer was configured.
+    /// per-session observer; without one, violations fall back to the default
+    /// [`TracingObserver`]. It also opens the thread's clock lease, so the call
+    /// shares one protocol-clock reading (#1036).
     ///
     /// Mirrors the scoping in [`P2PSession`] and [`SyncTestSession`]. Nested
     /// entry points (e.g. `advance_frame` calling `poll_remote_clients`) push
-    /// the same observer twice and pop in LIFO order, which is harmless. Sites
+    /// the same observer twice and pop in LIFO order, which is harmless, and
+    /// share the outer call's clock reading. Sites
     /// that already hold the observer in hand use `report_violation_to!` and
     /// route directly regardless of this scope.
     ///
@@ -748,11 +750,12 @@ impl<T: Config> SpectatorSession<T> {
     /// [`P2PSession`]: crate::P2PSession
     /// [`SyncTestSession`]: crate::SyncTestSession
     #[inline]
-    #[must_use]
-    fn scoped_violation_observer(&self) -> Option<crate::telemetry::ScopedObserverGuard> {
-        self.violation_observer
-            .as_ref()
-            .map(|observer| crate::telemetry::push_violation_observer(Arc::clone(observer)))
+    fn scoped_violation_observer(&self) -> crate::clock_lease::CallScope {
+        crate::clock_lease::CallScope::open(
+            self.violation_observer
+                .as_ref()
+                .map(|observer| crate::telemetry::push_violation_observer(Arc::clone(observer))),
+        )
     }
 
     /// Computes the request-batch preallocation capacity for [`advance_frame`].

@@ -223,6 +223,8 @@ pub mod checksum;
 pub mod prelude;
 
 // Internal modules - made pub for re-export in __internal, but doc(hidden) for API cleanliness
+/// One protocol-clock reading per session call (#1036).
+pub(crate) mod clock_lease;
 #[doc(hidden)]
 pub mod error;
 #[doc(hidden)]

@@ -49,6 +49,12 @@ fn advance_mesh(sessions: &mut [P2PSession<StubConfig>], stubs: &mut [GameStub],
 /// Returns how many times peer 0 read its clock over one warmed frame: its own
 /// input and advance, the other peers' advances, and the poll that receives
 /// their inputs.
+///
+/// # Panics
+///
+/// Panics if `num_players` is outside `2..=1000` (the range
+/// `create_channel_mesh` accepts), or if the mesh fails to synchronize or
+/// advance.
 fn clock_reads_per_warmed_frame(num_players: usize) -> usize {
     let (sockets, addrs) = create_channel_mesh(num_players);
     let at = web_time::Instant::now();
@@ -125,13 +131,16 @@ fn clock_reads_per_warmed_frame(num_players: usize) -> usize {
     reads[0].load(Ordering::Relaxed) - before
 }
 
+/// One reading per session call: `advance_frame` (whose own poll shares its
+/// call's reading) and `poll_remote_clients`. `add_local_input` reads none.
 #[test]
 fn clock_reads_per_frame_do_not_grow_with_the_remote_count() {
     let two = clock_reads_per_warmed_frame(2);
     let eight = clock_reads_per_warmed_frame(8);
-    assert!(
-        eight <= two && eight <= 3,
-        "a warmed frame must read the clock O(1) times, not once per remote \
-         endpoint and message: 2 players read it {two} times, 8 players {eight}"
+    assert_eq!(
+        (two, eight),
+        (2, 2),
+        "a warmed frame must read the clock once per session call, not once \
+         per remote endpoint, message and send"
     );
 }

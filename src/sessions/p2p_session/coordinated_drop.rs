@@ -27,11 +27,10 @@ pub(super) fn coordinated_drop_relay_start(journal_cursor: usize, journal_len: u
 }
 
 impl<T: Config> P2PSession<T> {
+    /// The current instant on the session's protocol clock: inside a session
+    /// call, the call's one shared reading (#1036).
     pub(super) fn coordinated_drop_now(&self) -> web_time::Instant {
-        self.protocol_config
-            .clock
-            .as_ref()
-            .map_or_else(web_time::Instant::now, |clock| clock())
+        crate::clock_lease::now(self.protocol_config.clock.as_ref())
     }
 
     pub(super) fn coordinated_drop_target_digest(targets: &[DropTarget]) -> u64 {

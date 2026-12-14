@@ -614,6 +614,12 @@ pub struct ProtocolConfig {
     ///
     /// When `None` (the default), the protocol uses [`Instant::now()`] directly.
     ///
+    /// The per-frame entry points (`add_local_input`, `advance_frame` and
+    /// `poll_remote_clients`) read the clock at most once per call, and every
+    /// endpoint in that call shares the reading. A clock that advances on each
+    /// read therefore advances once per such call, not once per endpoint,
+    /// message or send.
+    ///
     /// # Example
     ///
     /// ```
