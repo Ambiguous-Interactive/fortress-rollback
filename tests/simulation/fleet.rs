@@ -5670,52 +5670,108 @@ fn nightly_rare_state_coverage_cell_is_present_and_exercises_ring_and_prediction
 /// failing a survivor that reached that freeze and never observed a stable
 /// `Disconnected` run.
 ///
-/// Later protocol changes moved this interleaving so it no longer reaches that
-/// oracle arm (making the arm fail unconditionally leaves this row green); it
-/// now only detects schedule changes. The arm itself is pinned by
+/// The oracle judges the final state, so the arm is reachable only when a run
+/// ends just after the first survivor commits the freeze while another is
+/// still below it. A 750-step run lets every survivor catch up, which left the
+/// row vacuous: making the arm fail unconditionally kept it green (#990). These
+/// interleavings end 21 to 30 steps after the remove at step 618. They came
+/// from a search over end steps 624 to 750 in strides of 3, PCT seeds `0..24`
+/// and 0 to 2 priority changes, which reached the arm in 76 of 3,096 runs, all
+/// ending between steps 639 and 654. Each run must pass, and together they
+/// must reach the arm (`lagging_freeze_observations_skipped`), so a protocol
+/// change that moves them all out of that window fails here instead of
+/// passing vacuously. The arm is also pinned by
 /// `oracle_ignores_lagging_survivor_before_the_freeze_frame`.
+///
+/// A full-length run with the same PCT parameters then checks the other side:
+/// every survivor finishes the remove, confirms past the freeze, and recovers
+/// after the heal, so a survivor stalled below the freeze cannot hide in the
+/// arm the short runs exercise.
 #[test]
 fn pct_lagging_survivor_does_not_fake_a_freeze_divergence() {
-    let mut schedule: Schedule = serde_json::from_str(include_str!(
+    let base: Schedule = serde_json::from_str(include_str!(
         "known_failures/d14-lossy-graceful-remove.json"
     ))
     .expect("checked-in D14 schedule must deserialize");
-    // The strict-majority certificate adds a coordinator cut announcement and
-    // a Ready quorum round; under Rough loss the remove needs more than the
-    // original 32 post-remove steps to commit.
-    schedule.config.steps = 750;
-    schedule.heal_at = 750;
-    validate_schedule(&schedule).expect("checked-in D14 schedule must be valid");
-    let options = RunOptions {
+    let pct = |seed, priority_changes| RunOptions {
         pct: Some(PctOptions {
-            seed: 9,
-            priority_changes: 1,
+            seed,
+            priority_changes,
         }),
         ..RunOptions::default()
     };
-    let report = run(&schedule, &options);
-    assert_eq!(
-        report.final_confirmed,
-        vec![409, 408, 409, 410, 298],
-        "the PCT seed-9 schedule changed (the failover relay, commit-adoption, and \
-         provisional-Ready paths, #979's per-frame floor rounds, then #1035's coalesced acks, each \
-         shifted it; today four survivors finish within two frames with the removed target frozen \
-         below them)"
-    );
-    assert!(
-        !report
-            .verdict
-            .failures
-            .iter()
-            .any(|failure| matches!(failure, OracleFailure::FreezeFrameDivergence { .. })),
-        "a survivor that has not reached the freeze cannot disagree: {:?}",
-        report.verdict.failures
-    );
-    report.expect_pass(&schedule);
+    // (end step, PCT seed, priority changes). The first uses the original
+    // row's PCT parameters; PCT draws its change step modulo the run length,
+    // so the interleaving itself differs from the original 750-step one.
+    let interleavings = [
+        (639_u32, 9_u64, 1_u32),
+        (642, 14, 0),
+        (645, 13, 2),
+        (648, 1, 0),
+    ];
+    let mut skipped = 0;
+    let mut runs = Vec::new();
+    for (steps, seed, priority_changes) in interleavings {
+        let mut schedule = base.clone();
+        schedule.config.steps = steps;
+        // End before the schedule's step-649 heal, so the run stops inside the
+        // window right after the remove commits.
+        schedule.heal_at = steps;
+        schedule.events.retain(|(step, _)| *step < steps);
+        validate_schedule(&schedule).expect("shortened D14 schedule must be valid");
+        let options = pct(seed, priority_changes);
+        let report = run(&schedule, &options);
+        assert!(
+            !report
+                .verdict
+                .failures
+                .iter()
+                .any(|failure| matches!(failure, OracleFailure::FreezeFrameDivergence { .. })),
+            "steps {steps}, PCT seed {seed}/{priority_changes}: a survivor that has not \
+             reached the freeze cannot disagree: {:?}",
+            report.verdict.failures
+        );
+        report.expect_pass(&schedule);
+        skipped += report.verdict.lagging_freeze_observations_skipped;
+        runs.push((
+            steps,
+            seed,
+            priority_changes,
+            report.verdict.lagging_freeze_observations_skipped,
+            report.final_confirmed.clone(),
+        ));
 
-    let replay = run(&schedule, &options);
+        let replay = run(&schedule, &options);
+        assert_eq!(
+            report.trace_hash, replay.trace_hash,
+            "steps {steps}, PCT seed {seed}/{priority_changes}: PCT interleaving must replay \
+             exactly"
+        );
+    }
+    assert!(
+        skipped > 0,
+        "no interleaving left a survivor below the freeze frame when the run ended, so the \
+         lagging-survivor arm went unexercised. Per run (end step, seed, changes, skipped, \
+         final confirmed): {runs:?}. If every survivor is already past the freeze, search \
+         earlier end steps; if the remove has not committed, search later ones (#990)"
+    );
+
+    // 900 steps leaves 251 after the step-649 heal, enough for the oracle's
+    // post-heal liveness check to run.
+    let mut schedule = base;
+    schedule.config.steps = 900;
+    validate_schedule(&schedule).expect("lengthened D14 schedule must be valid");
+    let report = run(&schedule, &pct(9, 1));
+    report.expect_pass(&schedule);
     assert_eq!(
-        report.trace_hash, replay.trace_hash,
-        "PCT interleaving must replay exactly"
+        report.verdict.lagging_freeze_observations_skipped, 0,
+        "a full-length run must bring every survivor past the freeze: {:?}",
+        report.final_confirmed
+    );
+    assert_eq!(
+        report.verdict.recovered_within_b,
+        Some(true),
+        "every survivor recovers after the heal: {:?}",
+        report.final_confirmed
     );
 }

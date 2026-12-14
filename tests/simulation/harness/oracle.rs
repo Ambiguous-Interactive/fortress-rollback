@@ -483,6 +483,12 @@ pub struct Verdict {
     /// Empty when no allowlisted pattern was observed. Critical violations never
     /// appear here because they are not allowlistable.
     pub violation_allowlist_hits: Vec<ViolationAllowlistHit>,
+    /// Freeze-frame observations skipped because the survivor's confirmed
+    /// prefix ends before the earliest observed freeze frame: the
+    /// lagging-survivor arm of the freeze-frame check. A row that must
+    /// exercise that arm asserts this is non-zero, so a schedule shift that
+    /// stops reaching it fails instead of passing vacuously (#990).
+    pub lagging_freeze_observations_skipped: u64,
 }
 
 impl Verdict {
@@ -549,6 +555,8 @@ pub struct Oracle {
     violation_allowlist: &'static [ViolationAllowlistEntry],
     /// Hit counts parallel to [`Self::violation_allowlist`].
     violation_allowlist_hits: Vec<u64>,
+    /// See [`Verdict::lagging_freeze_observations_skipped`].
+    lagging_freeze_observations_skipped: u64,
 }
 
 impl Oracle {
@@ -567,6 +575,7 @@ impl Oracle {
             heal: HealLiveness::default(),
             violation_allowlist: DEFAULT_VIOLATION_ALLOWLIST,
             violation_allowlist_hits: vec![0; DEFAULT_VIOLATION_ALLOWLIST.len()],
+            lagging_freeze_observations_skipped: 0,
         }
     }
 
@@ -1180,7 +1189,12 @@ impl Oracle {
                                 actual: None,
                             });
                         },
-                        None => {},
+                        None => {
+                            // The survivor's confirmed prefix ends before the
+                            // freeze frame, so it has nothing to disagree with.
+                            self.lagging_freeze_observations_skipped =
+                                self.lagging_freeze_observations_skipped.saturating_add(1);
+                        },
                     }
                 }
             }
@@ -1307,6 +1321,7 @@ impl Oracle {
                     (count > 0).then_some(ViolationAllowlistHit { entry, count })
                 })
                 .collect(),
+            lagging_freeze_observations_skipped: self.lagging_freeze_observations_skipped,
         }
     }
 }
@@ -2656,6 +2671,10 @@ mod tests {
             )),
             "a survivor that has not reached the freeze frame cannot disagree: {:?}",
             verdict.failures
+        );
+        assert_eq!(
+            verdict.lagging_freeze_observations_skipped, 1,
+            "peer 0 is the one lagging observation the arm skips"
         );
     }
 

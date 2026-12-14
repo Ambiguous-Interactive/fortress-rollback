@@ -23,7 +23,7 @@ working this list in order; a P0/P1 fix still needs its red test or benchmark fi
 
 1. P2: #1044 (peers may disagree on `pending_output_limit`; agree it in the handshake). Exit:
    closed by a merged PR with a red test or counting witness.
-2. P3 follow-ups: #990 (PCT row vacuity), #1016 (restage the live floor-round simulation rows),
+2. P3 follow-ups: #1016 (restage the live floor-round simulation rows),
    #1074 (a survivor that reopens and then aborts keeps feeding a retrying occupant; a clean fix
    needs a stream identity on `Input`, so it waits on #1044's wire decision). Exit: each issue is
    closed by a merged PR whose test or check fails before the fix.

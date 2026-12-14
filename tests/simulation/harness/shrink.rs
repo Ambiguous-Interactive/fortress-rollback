@@ -1039,6 +1039,7 @@ mod tests {
                 failures,
                 recovered_within_b: None,
                 violation_allowlist_hits: Vec::new(),
+                lagging_freeze_observations_skipped: 0,
             },
             trace_hash,
             sometimes_state_by_peer: Vec::new(),
