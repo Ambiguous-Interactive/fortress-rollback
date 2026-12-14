@@ -289,7 +289,7 @@ impl<T: Config> P2PSession<T> {
                 Ok(snapshot) => snapshot,
                 Err(error) => return (Err(error), false),
             };
-        let confirmed_before_disconnect = self.confirmed_frame();
+        let confirmed_before_disconnect = self.confirmed_frame_fold();
 
         let mut graceful_drop_error = None;
         if behavior == DisconnectBehavior::ContinueWithout
@@ -480,7 +480,7 @@ impl<T: Config> P2PSession<T> {
         // the ceiling in a later fail-closed branch can expose speculative
         // post-mutation history as confirmed.
         #[cfg(feature = "hot-join")]
-        let confirmed_before_disconnect = self.confirmed_frame();
+        let confirmed_before_disconnect = self.confirmed_frame_fold();
         // N-peer joiner snapshot baseline (chunk N5, S34 R2 MINOR-B): a
         // committed N-peer joiner's entire history starts at the applied
         // snapshot frame `S` — the snapshot bytes are its oldest state, its
@@ -2350,7 +2350,7 @@ impl<T: Config> P2PSession<T> {
     /// whenever confirmation stalls at all, which is exactly the intended
     /// carrier semantics there.
     pub(super) fn gossip_holds_confirmation_below_receipts(&mut self) -> bool {
-        let confirmed = self.confirmed_frame();
+        let confirmed = self.confirmed_frame_fold();
         // Reuse this exact fold in `advance_frame` when no polling event
         // mutated a folding input in between.
         self.confirmed_frame_cache = Some(confirmed);
@@ -2877,7 +2877,7 @@ impl<T: Config> P2PSession<T> {
                             .is_some_and(|pending| !pending.reopened && pending.handle == handle)
                     {
                         let confirmed_before = *confirmed_before_disconnects
-                            .get_or_insert_with(|| self.confirmed_frame());
+                            .get_or_insert_with(|| self.confirmed_frame_fold());
                         self.converge_reserved_slot_freeze(
                             handle,
                             queue_min_confirmed,
@@ -2919,8 +2919,8 @@ impl<T: Config> P2PSession<T> {
                     "Missing representative handle for propagated disconnect at {:?}",
                     addr
                 );
-                let confirmed_ceiling =
-                    *confirmed_before_disconnects.get_or_insert_with(|| self.confirmed_frame());
+                let confirmed_ceiling = *confirmed_before_disconnects
+                    .get_or_insert_with(|| self.confirmed_frame_fold());
                 self.enter_fail_closed_disconnect_state_at(confirmed_ceiling);
                 continue;
             };
@@ -2934,7 +2934,7 @@ impl<T: Config> P2PSession<T> {
                 DisconnectEventPolicy::Suppress
             };
             let confirmed_ceiling =
-                *confirmed_before_disconnects.get_or_insert_with(|| self.confirmed_frame());
+                *confirmed_before_disconnects.get_or_insert_with(|| self.confirmed_frame_fold());
             changed = true;
             // #1003: a first-time adoption of gossiped disconnect knowledge is
             // a membership change no certificate covers: a certified drop is

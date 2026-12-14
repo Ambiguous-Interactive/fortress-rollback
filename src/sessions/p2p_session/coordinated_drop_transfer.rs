@@ -1008,7 +1008,7 @@ impl<T: Config> P2PSession<T> {
             ),
             (Some(active), false) if active != commit.operation
         ) {
-            self.enter_fail_closed_disconnect_state_at(self.confirmed_frame());
+            self.enter_fail_closed_disconnect_state_at(self.confirmed_frame_fold());
             self.coordinated_drop_ack_unknown_commit(commit);
             return Ok(());
         }
@@ -1032,7 +1032,7 @@ impl<T: Config> P2PSession<T> {
             {
                 return Ok(());
             }
-            self.enter_fail_closed_disconnect_state_at(self.confirmed_frame());
+            self.enter_fail_closed_disconnect_state_at(self.confirmed_frame_fold());
             self.coordinated_drop_ack_unknown_commit(commit);
             return Ok(());
         };

@@ -22,12 +22,12 @@ Refreshed 2026-12-13 from a four-lens pass (#903 comment 7667080449); #911, #979
 working this list in order; a P0/P1 fix still needs its red test or benchmark first.
 
 1. P2: #1036 (O(R) clock reads per frame), #1044 (peers may disagree on `pending_output_limit`;
-   agree it in the handshake), #1046 (public `confirmed_frame()` reports frames a 2-peer join
-   re-simulates), #1047 (operator direction: replace `trace!`/`debug!`/`warn!` sites with
-   structured telemetry and lint new ones out). Exit: each closed by a merged PR with a red test or
-   counting witness.
+   agree it in the handshake), #1047 (operator direction: replace `trace!`/`debug!`/`warn!` sites
+   with structured telemetry and lint new ones out). Exit: each closed by a merged PR with a red
+   test or counting witness.
 2. P3 follow-ups: #990 (PCT row vacuity), #1016 (restage the live floor-round simulation rows),
    #1042 (anchor the owed-ack deadline to the Input cadence; harden early-return acks), #1052
    (cover the N-peer survivor freeze-claim gate; a missed mutant), #1057 (an occupant bound to a
-   joiner's reserved endpoint long before the directive can hit its output limit). Exit: each issue
-   is closed by a merged PR whose test or check fails before the fix.
+   joiner's reserved endpoint long before the directive can hit its output limit), #1061 (cover the
+   #1049 reserved-slot freeze baseline guard; four missed mutants). Exit: each issue is closed by a
+   merged PR whose test or check fails before the fix.

@@ -5224,6 +5224,9 @@ struct SpectatedJoin {
     host_confirmed: Frame,
     host_slot: BTreeMap<i32, (u32, InputStatus)>,
     spectator_slot: BTreeMap<i32, (u32, InputStatus)>,
+    /// Slot 1 per frame as the host's public `confirmed_inputs_for_frame`
+    /// returned it the first time `confirmed_frame()` reported the frame.
+    public_confirmed_slot: BTreeMap<i32, u32>,
     /// Slot 1 per frame in the host's replay.
     replay_slot: Vec<u32>,
     replay_skipped_frames: usize,
@@ -5284,6 +5287,8 @@ fn run_spectated_two_peer_join_at(
     let mut joiner_socket = Some(joiner_socket);
     let mut joined_at = None;
     let mut early_replay = None;
+    let mut public_confirmed_slot = BTreeMap::new();
+    let mut public_confirmed_through = Frame::NULL;
     let mut step = 0_u32;
     for _ in 0..900 {
         step += 1;
@@ -5311,6 +5316,13 @@ fn run_spectated_two_peer_join_at(
                 Err(FortressError::PredictionThreshold | FortressError::NotSynchronized) => {},
                 Err(other) => return Err(other),
             }
+        }
+        // What an application reading the public accessors treats as final.
+        let reported = host.confirmed_frame();
+        while public_confirmed_through < reported {
+            public_confirmed_through = public_confirmed_through.saturating_next();
+            let inputs = host.confirmed_inputs_for_frame(public_confirmed_through)?;
+            public_confirmed_slot.insert(public_confirmed_through.as_i32(), inputs[1].inp);
         }
         if spectator.current_state() == SessionState::Running {
             match spectator.advance_frame() {
@@ -5367,6 +5379,7 @@ fn run_spectated_two_peer_join_at(
         host_confirmed,
         host_slot,
         spectator_slot,
+        public_confirmed_slot,
         replay_slot: replay.frames.iter().map(|inputs| inputs[1].inp).collect(),
         replay_skipped_frames: replay.metadata.skipped_frames,
         host_violations: observer
@@ -5474,6 +5487,46 @@ fn spectator_stream_matches_the_players_across_a_two_peer_join_with_input_delay(
             run.host_violations.is_empty(),
             "{case}: {:?}",
             run.host_violations
+        );
+    }
+    Ok(())
+}
+
+/// #1046: the host's public `confirmed_frame()` and `confirmed_inputs_for_frame`
+/// must not report a frame as confirmed that a 2-peer join later re-simulates.
+/// The confirmation fold excludes the reserved slot, so it ran past the frame a
+/// serve activates at (`F = last_saved_frame`) by the input delay, and further
+/// under sparse saving. An application treating those frames as final saw
+/// slot 1 change from the frozen value to the joiner's inputs.
+#[test]
+fn public_confirmed_inputs_stay_final_across_a_two_peer_join() -> Result<(), FortressError> {
+    use fortress_rollback::SaveMode;
+    for (host_delay, save_mode) in [
+        (0, SaveMode::EveryFrame),
+        (2, SaveMode::EveryFrame),
+        (0, SaveMode::Sparse),
+        (2, SaveMode::Sparse),
+    ] {
+        let case = format!("host delay {host_delay}, {save_mode:?}");
+        let run = run_spectated_two_peer_join(host_delay, 0, save_mode, None)?;
+        assert!(
+            run.public_confirmed_slot
+                .keys()
+                .any(|frame| *frame > run.joined_at.as_i32() + 8),
+            "{case}: the public confirmed prefix reaches past the activation window"
+        );
+        let changed: Vec<_> = run
+            .public_confirmed_slot
+            .iter()
+            .filter_map(|(frame, reported)| {
+                let simulated = run.host_slot.get(frame)?.0;
+                (simulated != *reported).then_some((*frame, *reported, simulated))
+            })
+            .collect();
+        assert!(
+            changed.is_empty(),
+            "{case}: frames reported confirmed changed after the join \
+             (frame, reported, finally simulated): {changed:?}"
         );
     }
     Ok(())
