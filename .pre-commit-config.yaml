@@ -155,6 +155,14 @@ repos:
         types: [rust]
         files: '^src/.*\.rs$'
 
+      - id: no-tracing-macros
+        name: check src/ calls no tracing macros outside the telemetry sink
+        priority: 10
+        entry: python scripts/hooks/check-no-tracing-macros.py
+        language: python
+        types: [rust]
+        files: '^src/.*\.rs$'
+
       - id: cargo-clippy
         name: cargo clippy
         entry: python scripts/build/run-cargo-clippy.py

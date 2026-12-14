@@ -722,6 +722,9 @@ def test_plan_checks_does_not_pass_deleted_rust_paths_to_scanners() -> None:
     unbounded_check = next(
         check for check in checks if check.check_id == "unbounded-alloc"
     )
+    no_tracing_check = next(
+        check for check in checks if check.check_id == "no-tracing-macros"
+    )
     assert advance_check.command == [
         PYTHON_EXECUTABLE,
         "scripts/hooks/check-advance-frame-error-handling.py",
@@ -729,6 +732,10 @@ def test_plan_checks_does_not_pass_deleted_rust_paths_to_scanners() -> None:
     assert unbounded_check.command == [
         PYTHON_EXECUTABLE,
         "scripts/hooks/check-unbounded-alloc.py",
+    ]
+    assert no_tracing_check.command == [
+        PYTHON_EXECUTABLE,
+        "scripts/hooks/check-no-tracing-macros.py",
     ]
 
 

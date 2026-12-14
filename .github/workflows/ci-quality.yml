@@ -135,6 +135,9 @@ jobs:
       - name: Check production violation-site baseline
         run: python3 scripts/simulation/violation_sites.py --check
 
+      - name: Check src/ calls no tracing macros outside the telemetry sink
+        run: python3 scripts/hooks/check-no-tracing-macros.py
+
   # ============================================================================
   # CARGO SHEAR - FAST UNUSED DEPENDENCY DETECTION
   # ============================================================================
