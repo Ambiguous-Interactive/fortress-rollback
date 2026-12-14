@@ -24,8 +24,8 @@ use crate::common::{
 };
 use fortress_rollback::telemetry::CollectingObserver;
 use fortress_rollback::{
-    DesyncDetection, FortressError, FortressEvent, FortressRequest, Frame, PlayerHandle,
-    PlayerType, ProtocolConfig, SaveMode, SessionBuilder, SessionState,
+    DesyncDetection, FortressError, FortressEvent, FortressRequest, Frame, MessageKind, P2PSession,
+    PlayerHandle, PlayerType, ProtocolConfig, SaveMode, SessionBuilder, SessionState,
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -212,6 +212,132 @@ fn disconnect_player_notifies_remote_without_timeout() -> Result<(), FortressErr
 /// Tests P2P frame advancement between two synchronized sessions.
 ///
 /// Uses the generic `run_p2p_frame_advancement_test_deterministic` helper.
+/// Two synchronized peers on an in-memory link, each local in its own slot.
+fn synchronized_pair(
+    clock: &TestClock,
+) -> Result<(P2PSession<StubConfig>, P2PSession<StubConfig>), FortressError> {
+    let (s1, s2, a1, a2) = create_channel_pair();
+    let mut sess1 = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(clock))
+        .add_player(PlayerType::Local, PlayerHandle::new(0))?
+        .add_player(PlayerType::Remote(a2), PlayerHandle::new(1))?
+        .start_p2p_session(s1)?;
+    let mut sess2 = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(clock))
+        .add_player(PlayerType::Remote(a1), PlayerHandle::new(0))?
+        .add_player(PlayerType::Local, PlayerHandle::new(1))?
+        .start_p2p_session(s2)?;
+    synchronize_sessions_deterministic(&mut sess1, &mut sess2, clock, &SyncConfig::default())
+        .expect("Sessions should synchronize");
+    drain_sync_events(&mut sess1, &mut sess2);
+    Ok((sess1, sess2))
+}
+
+/// Messages of `kind` that `session` has sent to the peer owning `remote`.
+fn sent(session: &P2PSession<StubConfig>, remote: usize, kind: MessageKind) -> u64 {
+    session
+        .peer_metrics(PlayerHandle::new(remote))
+        .expect("remote peer metrics")
+        .messages_sent_by_kind
+        .get(kind)
+}
+
+/// One poll and one advance of each peer: the steady game loop.
+fn steady_frame(
+    sess1: &mut P2PSession<StubConfig>,
+    sess2: &mut P2PSession<StubConfig>,
+    stubs: &mut (GameStub, GameStub),
+    clock: &TestClock,
+    frame: u32,
+) -> Result<(), FortressError> {
+    poll_with_advance(sess1, sess2, clock, 1);
+    sess1.add_local_input(PlayerHandle::new(0), StubInput { inp: frame })?;
+    sess2.add_local_input(PlayerHandle::new(1), StubInput { inp: frame })?;
+    stubs.0.handle_requests(sess1.advance_frame()?);
+    stubs.1.handle_requests(sess2.advance_frame()?);
+    Ok(())
+}
+
+/// #1035: a peer that sends an Input every frame acknowledges the inputs it
+/// received on that Input (`ack_frame`), so a steady mesh needs no standalone
+/// `InputAck`. Sending one per received packet doubled the datagrams of every
+/// steady frame.
+#[test]
+fn steady_frames_send_no_standalone_input_acks() -> Result<(), FortressError> {
+    let clock = TestClock::new();
+    let (mut sess1, mut sess2) = synchronized_pair(&clock)?;
+    let mut stubs = (GameStub::new(), GameStub::new());
+    for frame in 0..10 {
+        steady_frame(&mut sess1, &mut sess2, &mut stubs, &clock, frame)?;
+    }
+    let acks_before = [
+        sent(&sess1, 1, MessageKind::InputAck),
+        sent(&sess2, 0, MessageKind::InputAck),
+    ];
+    let inputs_before = [
+        sent(&sess1, 1, MessageKind::Input),
+        sent(&sess2, 0, MessageKind::Input),
+    ];
+    for frame in 10..110 {
+        steady_frame(&mut sess1, &mut sess2, &mut stubs, &clock, frame)?;
+    }
+    let acks = [
+        sent(&sess1, 1, MessageKind::InputAck) - acks_before[0],
+        sent(&sess2, 0, MessageKind::InputAck) - acks_before[1],
+    ];
+    let inputs = [
+        sent(&sess1, 1, MessageKind::Input) - inputs_before[0],
+        sent(&sess2, 0, MessageKind::Input) - inputs_before[1],
+    ];
+    assert!(
+        inputs.iter().all(|&count| count >= 100),
+        "each peer sends an Input every frame: {inputs:?}"
+    );
+    assert_eq!(acks, [0, 0], "no standalone InputAck in a steady mesh");
+    assert!(sess1.confirmed_frame() >= Frame::new(100));
+    assert!(sess2.confirmed_frame() >= Frame::new(100));
+    Ok(())
+}
+
+/// #1035 guard: a peer that stops advancing sends no Input to carry its acks,
+/// so it must still acknowledge with standalone `InputAck`s, and the other
+/// peer's retransmission queue must drain.
+#[test]
+fn a_peer_that_stops_advancing_still_acknowledges_inputs() -> Result<(), FortressError> {
+    let clock = TestClock::new();
+    let (mut sess1, mut sess2) = synchronized_pair(&clock)?;
+    let mut stubs = (GameStub::new(), GameStub::new());
+    for frame in 0..10 {
+        steady_frame(&mut sess1, &mut sess2, &mut stubs, &clock, frame)?;
+    }
+    let acks_before = sent(&sess2, 0, MessageKind::InputAck);
+    // Peer 2 stops advancing but keeps polling; peer 1 advances to its
+    // prediction limit.
+    for frame in 10..30 {
+        poll_with_advance(&mut sess1, &mut sess2, &clock, 1);
+        sess1.add_local_input(PlayerHandle::new(0), StubInput { inp: frame })?;
+        match sess1.advance_frame() {
+            Ok(requests) => stubs.0.handle_requests(requests),
+            Err(FortressError::PredictionThreshold) => {},
+            Err(error) => return Err(error),
+        }
+    }
+    poll_with_advance(&mut sess1, &mut sess2, &clock, 4);
+    assert!(
+        sent(&sess2, 0, MessageKind::InputAck) > acks_before,
+        "the stalled peer acknowledges with standalone InputAcks"
+    );
+    let pending = sess1
+        .peer_metrics(PlayerHandle::new(1))
+        .expect("remote peer metrics")
+        .pending_output_len;
+    assert_eq!(
+        pending, 0,
+        "every input the stalled peer received is acknowledged"
+    );
+    Ok(())
+}
+
 #[test]
 fn test_advance_frame_p2p_sessions() -> Result<(), FortressError> {
     use crate::common::run_p2p_frame_advancement_test_deterministic;
