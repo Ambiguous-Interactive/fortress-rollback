@@ -739,6 +739,18 @@ def test_plan_checks_does_not_pass_deleted_rust_paths_to_scanners() -> None:
     ]
 
 
+def test_plan_checks_runs_the_tracing_check_for_a_manifest_change() -> None:
+    checks = plan_checks({"Cargo.toml"}, existing_files={"Cargo.toml"})
+
+    no_tracing_check = next(
+        check for check in checks if check.check_id == "no-tracing-macros"
+    )
+    assert no_tracing_check.command == [
+        PYTHON_EXECUTABLE,
+        "scripts/hooks/check-no-tracing-macros.py",
+    ]
+
+
 def test_plan_checks_validates_collection_when_agent_skill_is_deleted() -> None:
     checks = plan_checks(
         {".agents/skills/deleted/SKILL.md"},

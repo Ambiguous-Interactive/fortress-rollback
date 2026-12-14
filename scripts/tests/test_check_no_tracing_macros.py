@@ -57,6 +57,8 @@ def test_a_tracing_macro_path_is_flagged(source: str) -> None:
         "#[instrument]\nfn f() {}\n",
         "#[tracing::instrument(skip(self))]\nfn f() {}\n",
         '#[cfg_attr(feature = "x", tracing::instrument)]\nfn f() {}\n',
+        '#[cfg_attr(all(feature = "a", test), allow(dead_code), instrument(skip(self)))]\nfn f() {}\n',
+        '#[instrument(level = "trace")]\nfn f() {}\n',
     ],
 )
 def test_an_instrument_attribute_is_flagged(source: str) -> None:
@@ -79,6 +81,7 @@ def test_an_instrument_attribute_is_flagged(source: str) -> None:
         "use crate::tracing::event;",
         "use r#tracing::r#event;",
         "pub(crate) use tracing::{Level, info_span as span_for};",
+        "use tracing::{Level as \u00c9, event};",
     ],
 )
 def test_an_import_that_reaches_a_macro_is_flagged(source: str) -> None:
@@ -128,6 +131,66 @@ def test_comments_and_strings_are_ignored(source: str) -> None:
 def test_a_quote_char_literal_does_not_hide_a_later_call() -> None:
     source = "let q = '\"';\ntracing::event!(Level::TRACE, \"x\");\n"
     assert _lines(source) == [2]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "#[doc = stringify!(instrument)]\nfn f() {}\n",
+        "#[cfg_attr(test, doc = stringify!(instrument))]\nfn f() {}\n",
+        "#[allow(dead_code)]\nfn instrument() {}\n",
+    ],
+)
+def test_an_attribute_that_only_mentions_instrument_is_allowed(source: str) -> None:
+    assert _lines(source) == []
+
+
+@pytest.mark.parametrize(
+    ("manifest", "lines"),
+    [
+        ('[dependencies]\ntrace_api = { package = "tracing", version = "0.1" }\n', [2]),
+        ("[dependencies.trace_api]\npackage = 'tracing'\nversion = \"0.1\"\n", [2]),
+        ('[dependencies]\ntracing = "0.1"\ntracing-subscriber = "0.3"\n', []),
+        ('[dependencies]\n# trace_api = { package = "tracing" }\n', []),
+    ],
+)
+def test_a_renamed_tracing_dependency_is_flagged(manifest: str, lines: list[int]) -> None:
+    assert hook.find_manifest_renames(manifest) == lines
+
+
+def test_main_checks_the_root_manifest(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "lib.rs").write_text("pub fn f() {}\n", encoding="utf-8")
+    (tmp_path / "Cargo.toml").write_text(
+        '[dependencies]\ntrace_api = { package = "tracing", version = "0.1" }\n',
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [sys.executable, str(HOOK_PATH)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "Cargo.toml:2: a renamed tracing dependency" in result.stderr
+
+
+def test_a_symlink_under_src_is_scanned(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    outside = tmp_path / "outside.rs"
+    outside.write_text('fn f() {\n    tracing::event!(Level::TRACE, "x");\n}\n', encoding="utf-8")
+    (tmp_path / "src" / "extra.rs").symlink_to(outside)
+    for argv in ([], ["src/extra.rs"]):
+        result = subprocess.run(
+            [sys.executable, str(HOOK_PATH), *argv],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 1, argv
+        assert "src/extra.rs:2:" in result.stderr
 
 
 def test_a_hex_escape_char_literal_does_not_hide_a_later_call() -> None:

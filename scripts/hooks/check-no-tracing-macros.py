@@ -15,7 +15,12 @@ expansions. This check closes the gap. A file in `src/` may not contain:
 - a `use` that imports a tracing macro, globs the tracing crate root, or
   renames the crate;
 - an `extern crate tracing` (its `#[macro_use]` or rename reaches the macros);
-- an `#[instrument]` attribute.
+- an `#[instrument]` attribute (also inside `cfg_attr`).
+
+The root `Cargo.toml` may not rename the tracing dependency
+(`trace_api = { package = "tracing" }`), which would hide calls behind another
+crate name. Selection is by the path as given, so a symlink under `src/` is
+scanned even when its target lies elsewhere.
 
 The sink, `src/telemetry.rs`, may call `tracing::event!` and nothing else.
 Types such as `tracing::Level` or `tracing::Subscriber` stay allowed: tests
@@ -29,6 +34,7 @@ skipped. Run elsewhere, it fails rather than scan nothing.
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -63,11 +69,16 @@ MACRO_NAMES = frozenset(
 # `tracing` at any position in a macro path, so a `crate::`, `super::` or
 # `$crate::` prefix cannot hide it; `my_tracing::` and `tracing_subscriber::`
 # are other names. Raw identifiers (`r#event`) are matched too.
+# Identifiers may be Unicode: `[^\W\d]` is a letter or underscore.
 MACRO_PATH = re.compile(
-    r"(?<!\w)tracing\s*::\s*(?:(?:r#)?[A-Za-z_]\w*\s*::\s*)*(?:r#)?([A-Za-z_]\w*)\s*!(?!=)"
+    r"(?<!\w)tracing\s*::\s*(?:(?:r#)?[^\W\d]\w*\s*::\s*)*(?:r#)?([^\W\d]\w*)\s*!(?!=)"
 )
 USE_DECL = re.compile(r"(?<![\w$])use\s+([^;]*);")
-USE_TOKEN = re.compile(r"\s*(r#[A-Za-z_]\w*|\$?[A-Za-z_]\w*|::|[{},*])")
+USE_TOKEN = re.compile(r"\s*(r#[^\W\d]\w*|\$?[^\W\d]\w*|::|[{},*])")
+ATTRIBUTE_PATH = re.compile(
+    r"\s*((?:::\s*)?(?:r#)?[^\W\d]\w*(?:\s*::\s*(?:r#)?[^\W\d]\w*)*)"
+)
+TRACING_RENAME = re.compile(r"""\bpackage\s*=\s*["']tracing["']""")
 EXTERN_CRATE = re.compile(r"(?<!\w)extern\s+crate\s+(?:r#)?tracing\b")
 ATTRIBUTE_OPEN = re.compile(r"#\s*!?\s*\[")
 
@@ -196,17 +207,53 @@ def blank_comments_and_strings(text: str) -> str:
     return "".join(out)
 
 
-def _attribute_body(masked: str, open_end: int) -> str:
-    """Return the text of an attribute from just past its `[` to its `]`."""
+def _closing(text: str, start: int) -> int:
+    """Return the index just past the bracket that closes `text[start - 1]`."""
     depth = 1
-    cursor = open_end
-    while cursor < len(masked) and depth > 0:
-        if masked[cursor] == "[":
+    cursor = start
+    while cursor < len(text) and depth > 0:
+        if text[cursor] in "([{":
             depth += 1
-        elif masked[cursor] == "]":
+        elif text[cursor] in ")]}":
             depth -= 1
         cursor += 1
-    return masked[open_end:cursor]
+    return cursor
+
+
+def _split_top_level(text: str) -> list[str]:
+    """Split `text` at the commas outside any brackets."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for index, ch in enumerate(text):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(text[start:index])
+            start = index + 1
+    parts.append(text[start:])
+    return parts
+
+
+def _attribute_paths(meta: str) -> list[str]:
+    """Return the paths an attribute applies, looking inside `cfg_attr`.
+
+    `#[doc = stringify!(instrument)]` applies `doc`; only a path such as
+    `instrument` or `tracing::instrument` applies the tracing attribute.
+    """
+    match = ATTRIBUTE_PATH.match(meta)
+    if match is None:
+        return []
+    path = re.sub(r"\s+|r#", "", match.group(1)).lstrip(":")
+    paths = [path]
+    rest = meta[match.end() :].lstrip()
+    if path == "cfg_attr" and rest.startswith("("):
+        arguments = rest[1 : _closing(rest, 1) - 1]
+        for attribute in _split_top_level(arguments)[1:]:
+            paths.extend(_attribute_paths(attribute))
+    return paths
 
 
 UsePath = tuple[tuple[str, ...], Optional[str], bool]
@@ -262,7 +309,12 @@ def _use_paths(tree: str) -> list[UsePath]:
             else:
                 position += 1
                 segments = (*segments, lexeme)
-                if peek() == "as" and position + 1 < len(tokens):
+                if (
+                    peek() == "as"
+                    and position + 1 < len(tokens)
+                    and USE_TOKEN.fullmatch(tokens[position + 1]) is not None
+                    and tokens[position + 1] not in ("::", "{", "}", ",", "*")
+                ):
                     position += 2
                     return [(segments, tokens[position - 1], False)]
         return [(segments, None, False)] if len(segments) > len(prefix) else []
@@ -317,18 +369,38 @@ def find_violations(text: str) -> list[tuple[int, str]]:
     for match in EXTERN_CRATE.finditer(masked):
         found.append((match.start(), "`extern crate tracing`"))
     for match in ATTRIBUTE_OPEN.finditer(masked):
-        if re.search(r"\binstrument\b", _attribute_body(masked, match.end())):
+        meta = masked[match.end() : _closing(masked, match.end()) - 1]
+        if any(path.split("::")[-1] == "instrument" for path in _attribute_paths(meta)):
             found.append((match.start(), "an `#[instrument]` attribute"))
 
     found.sort()
     return [(line_of(offset), message) for offset, message in found]
 
 
+def find_manifest_renames(text: str) -> list[int]:
+    """Return the lines of a Cargo manifest that rename the tracing crate."""
+    return [
+        number
+        for number, line in enumerate(text.splitlines(), start=1)
+        if TRACING_RENAME.search(line.split("#", 1)[0])
+    ]
+
+
 def _relative(path: Path, repo_root: Path) -> str | None:
-    try:
-        return path.resolve().relative_to(repo_root.resolve()).as_posix()
-    except (OSError, ValueError):
-        return None
+    """Return `path` relative to the root, lexically and then resolved.
+
+    The lexical form keeps a symlink under `src/` selected when its target
+    lies elsewhere; the resolved form matches a path given through a link.
+    """
+    for candidate, root in (
+        (os.path.normpath(path.absolute()), os.path.normpath(repo_root.absolute())),
+        (os.path.realpath(path), os.path.realpath(repo_root)),
+    ):
+        try:
+            return Path(candidate).relative_to(root).as_posix()
+        except ValueError:
+            continue
+    return None
 
 
 def _selected(relative: str | None) -> bool:
@@ -368,6 +440,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     errors: list[str] = []
+    manifest = repo_root / "Cargo.toml"
+    if manifest.is_file():
+        for line in find_manifest_renames(manifest.read_text(encoding="utf-8")):
+            errors.append(f"Cargo.toml:{line}: a renamed tracing dependency")
     for path in select_paths(sys.argv[1:] if argv is None else argv, repo_root):
         relative = path.relative_to(repo_root).as_posix()
         for line, message in check_text(relative, path.read_text(encoding="utf-8")):

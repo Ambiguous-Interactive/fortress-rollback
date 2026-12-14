@@ -212,7 +212,11 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
         "scripts/hooks/check-advance-frame-error-handling.py",
     ),
     "unbounded-alloc": ("src/", "scripts/hooks/check-unbounded-alloc.py"),
-    "no-tracing-macros": ("src/", "scripts/hooks/check-no-tracing-macros.py"),
+    "no-tracing-macros": (
+        "src/",
+        "Cargo.toml",
+        "scripts/hooks/check-no-tracing-macros.py",
+    ),
     "violation-site-baseline": (
         "src/",
         "tests/",
@@ -1568,7 +1572,7 @@ def plan_checks(
                 ),
             )
         )
-    if run_all or rust_source_changed:
+    if run_all or rust_source_changed or "Cargo.toml" in changed_files:
         no_tracing_command = [
             PYTHON_EXECUTABLE,
             "scripts/hooks/check-no-tracing-macros.py",
@@ -1579,8 +1583,8 @@ def plan_checks(
                 check_id="no-tracing-macros",
                 description=(
                     "reject tracing macro calls, macro imports and "
-                    "#[instrument] in src/ outside the src/telemetry.rs sink "
-                    "(#1047, #1065)"
+                    "#[instrument] in src/ outside the src/telemetry.rs sink, "
+                    "and a renamed tracing dependency (#1047, #1065)"
                 ),
                 command=no_tracing_command,
                 fix_hint=(

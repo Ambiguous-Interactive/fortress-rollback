@@ -160,8 +160,7 @@ repos:
         priority: 10
         entry: python scripts/hooks/check-no-tracing-macros.py
         language: python
-        types: [rust]
-        files: '^src/.*\.rs$'
+        files: '^(src/.*\.rs|Cargo\.toml)$'
 
       - id: cargo-clippy
         name: cargo clippy
