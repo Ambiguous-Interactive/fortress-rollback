@@ -6995,7 +6995,19 @@ fn n_player_majority_session_with_socket(
     num_players: usize,
     socket: impl NonBlockingSocket<SocketAddr> + 'static,
 ) -> P2PSession<TestConfig> {
+    // A frozen protocol clock. Coordinated-drop deadlines and silence
+    // verdicts read it, and on the wall clock a slow run (Miri runs with
+    // isolation disabled) can spread the endpoints' last-receive times across
+    // the one-second fallback grace: some endpoints then look silent, the
+    // attempt latches a deadline extension, and a test that elapses time by
+    // backdating `started_at` never reaches the deadline. Tests here move time
+    // by backdating state, never by waiting.
+    let frozen = web_time::Instant::now();
     let mut builder = SessionBuilder::<TestConfig>::new()
+        .with_protocol_config(ProtocolConfig {
+            clock: Some(Arc::new(move || frozen)),
+            ..ProtocolConfig::default()
+        })
         .with_num_players(num_players)
         .expect("player count")
         .add_player(PlayerType::Local, local)
@@ -7023,6 +7035,26 @@ fn n_player_majority_session_with_socket(
     }
     session.state = SessionState::Running;
     session
+}
+
+/// The n-player majority fixture runs on a frozen protocol clock, so no
+/// coordinated-drop deadline or silence verdict depends on how long the test
+/// itself takes. On the wall clock, a slow Miri run opened an attempt about a
+/// second before its first drive while one endpoint crossed the one-second
+/// fallback grace; the attempt latched a deadline extension, and
+/// `announced_donor_defers_missing_history_until_the_operation_deadline`
+/// stayed `Running` after backdating `started_at` by three seconds.
+#[test]
+fn n_player_majority_fixture_clock_never_advances() {
+    let session = five_player_majority_session(PlayerHandle::new(0));
+    let first = session.coordinated_drop_now();
+    // Deliberately real time: the point is that the clock ignores it.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert_eq!(
+        session.coordinated_drop_now(),
+        first,
+        "the fixture's protocol clock must not follow the wall clock"
+    );
 }
 
 fn five_player_majority_session(local: PlayerHandle) -> P2PSession<TestConfig> {
@@ -7073,9 +7105,10 @@ fn drive_one_poll_and_capture_journal(
 ) -> Vec<MessageBody> {
     flush_session_sends(session);
     sent.lock().expect("recording socket lock").clear();
-    // The drive path times out after two wall-clock seconds (#781). Pin the
-    // attempt after the setup flush and immediately before the drive so a
-    // loaded runner cannot turn this poll into a relayed `Timeout` (#829/#859).
+    // The drive path times out two seconds after the attempt opened (#781).
+    // The n-player fixture's clock is frozen (#1080); the pin still guards a
+    // session on the wall clock, where a loaded runner could turn this poll
+    // into a relayed `Timeout` (#829/#859).
     pin_active_drop_attempt_start(session);
     session.drive_coordinated_drop();
     flush_session_sends(session);
@@ -13565,8 +13598,8 @@ fn drive_coordinated_drop_fails_closed_when_only_unresponsive_reports_are_missin
         "inventory completeness is not a donor verdict"
     );
 
-    // Elapse the operation deadline deterministically (the fixture has no
-    // injected clock): backdate the attempt start.
+    // The fixture's clock is frozen (#1080): elapse the operation deadline by
+    // backdating the attempt start.
     let now = session.coordinated_drop_now();
     if let Some(active) = session.coordinated_drop.active.as_mut() {
         active.started_at = now
@@ -14320,7 +14353,12 @@ fn a_deferred_fallback_prepare_keeps_the_committed_attempts_deadline() {
         terminal_epoch: 0,
     };
     seed_inventory_attempt(&mut session, committed_operation, &committed_targets);
-    let committed_started_at = session.coordinated_drop_now();
+    // Backdated (well under the fallback grace) so a deferral that resets
+    // the committed attempt's start to `now` shows on the frozen clock.
+    let committed_started_at = session
+        .coordinated_drop_now()
+        .checked_sub(web_time::Duration::from_millis(100))
+        .expect("backdated start");
     if let Some(active) = session.coordinated_drop.active.as_mut() {
         active.phase = CoordinatedDropPhase::Committed;
         active.cut = Some(Frame::new(0));
@@ -15975,8 +16013,9 @@ fn ready_rejects_a_cut_below_the_admitted_hold() {
     // fail-closed outcome: the session stops confirming and applies no
     // certificate, so it never rewrites the confirmed history it held.
     let abort_sends_before = drop_abort_sends(&session);
-    // The drive path times out after two wall-clock seconds (#781). Pin the
-    // attempt immediately before the drive so a loaded runner cannot turn the
+    // The drive path times out two seconds after the attempt opened (#781).
+    // The n-player fixture's clock is frozen (#1080); the pin still guards a
+    // session on the wall clock, where a loaded runner could turn the
     // participant-local hold-gate refusal into a relayed `Timeout` (#829).
     pin_active_drop_attempt_start(&mut session);
     session.drive_coordinated_drop();
@@ -16566,10 +16605,11 @@ fn drive_coordinated_drop_keeps_a_granted_extension_when_the_start_moves_earlier
 }
 
 /// Pins the active attempt's operation clock immediately before a test
-/// drives it. `drive_coordinated_drop` fails closed with `Timeout` after
-/// two seconds of wall-clock time, so a loaded runner must not be able to
-/// turn a fixture into a timeout between construction and the drive call
-/// (issue #781).
+/// drives it. `drive_coordinated_drop` fails closed with `Timeout` two
+/// seconds after the attempt opened, so on the wall clock a loaded runner
+/// must not be able to turn a fixture into a timeout between construction
+/// and the drive call (issue #781). The n-player majority fixture's clock is
+/// frozen (#1080), which makes the pin redundant for its sessions.
 fn pin_active_drop_attempt_start(session: &mut P2PSession<TestConfig>) {
     let now = session.coordinated_drop_now();
     if let Some(active) = session.coordinated_drop.active.as_mut() {
