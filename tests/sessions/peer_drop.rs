@@ -8301,6 +8301,11 @@ mod npeer_hot_join_joiner_integration {
     /// PUBLIC `start_hot_join_session` (S35 guard lift) — no test bypass.
     struct Joiner {
         session: P2PSession<StubConfig>,
+        /// The slot this joiner refills (C for every single-join test).
+        local: PlayerHandle,
+        /// Every violation the joiner reports, so a test can name why it
+        /// failed closed.
+        violations: std::sync::Arc<fortress_rollback::telemetry::CollectingObserver>,
         stub: GameStub,
         events: Vec<FortressEvent<StubConfig>>,
         /// Per-frame `(value, InputStatus)` the joiner surfaces for the
@@ -8315,21 +8320,37 @@ mod npeer_hot_join_joiner_integration {
         /// Builds the joiner at C's (vacated) address over a fresh
         /// [`FilterBusSocket`] sharing the mesh bus + blocked-links handle.
         fn build(mesh: &Mesh5) -> Result<Self, FortressError> {
+            Self::build_at(mesh, H_C)
+        }
+
+        /// Builds a joiner that refills `local`'s (vacated) slot at that
+        /// slot's address, registering every other slot as a remote.
+        fn build_at(mesh: &Mesh5, local: PlayerHandle) -> Result<Self, FortressError> {
             let addrs = mesh.addrs;
-            let socket = FilterBusSocket::new(&mesh.bus, addrs[2], mesh.blocked.clone());
-            let session = SessionBuilder::<StubConfig>::new()
+            let socket =
+                FilterBusSocket::new(&mesh.bus, addrs[local.as_usize()], mesh.blocked.clone());
+            let violations =
+                std::sync::Arc::new(fortress_rollback::telemetry::CollectingObserver::new());
+            let mut builder = SessionBuilder::<StubConfig>::new()
+                .with_violation_observer(violations.clone())
                 .with_protocol_config(protocol_config(&mesh.clock))
                 .with_num_players(5)?
                 .with_desync_detection_mode(DesyncDetection::On { interval: 2 })
-                .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
-                .add_player(PlayerType::Remote(addrs[0]), H_A)?
-                .add_player(PlayerType::Remote(addrs[1]), H_B)?
-                .add_player(PlayerType::Local, H_C)?
-                .add_player(PlayerType::Remote(addrs[3]), H_D)?
-                .add_player(PlayerType::Remote(addrs[4]), H_E)?
-                .start_hot_join_session(socket, addrs[0])?;
+                .with_disconnect_behavior(DisconnectBehavior::ContinueWithout);
+            for (index, &addr) in addrs.iter().enumerate() {
+                let handle = PlayerHandle::new(index);
+                let player = if handle == local {
+                    PlayerType::Local
+                } else {
+                    PlayerType::Remote(addr)
+                };
+                builder = builder.add_player(player, handle)?;
+            }
+            let session = builder.start_hot_join_session(socket, addrs[0])?;
             Ok(Self {
                 session,
+                local,
+                violations,
                 stub: GameStub::new(),
                 events: Vec::new(),
                 d_slot: BTreeMap::new(),
@@ -8369,7 +8390,10 @@ mod npeer_hot_join_joiner_integration {
         /// Drives one local-input + advance on the joiner, recording D's slot.
         /// Tolerates the prediction cap (the fold still ran).
         fn advance_recording(&mut self, value: u32) {
-            match self.session.add_local_input(H_C, StubInput { inp: value }) {
+            match self
+                .session
+                .add_local_input(self.local, StubInput { inp: value })
+            {
                 Ok(()) => {},
                 Err(FortressError::PredictionThreshold | FortressError::NotSynchronized) => return,
                 Err(other) => panic!("joiner add_local_input error: {other:?}"),
@@ -8596,6 +8620,130 @@ mod npeer_hot_join_joiner_integration {
             joiner.session.current_frame().as_i32() > serve_s.as_i32(),
             "joiner advanced past the snapshot frame (real from F={serve_s:?})"
         );
+        Ok(())
+    }
+
+    /// Two slots dropped in turn can both be refilled while the first refill
+    /// stays up (#1049). D drops symmetrically and C drops cleanly; a joiner
+    /// refills C with D carried dead in its snapshot, and a second joiner
+    /// refills D, either after the first join finished or while it is still
+    /// in progress. The first joiner used to fail closed on slot D's fold
+    /// ("converged freeze frame NULL_FRAME ... below the joiner's snapshot
+    /// baseline") and tear down.
+    #[test]
+    fn npeer_second_join_refills_a_carried_dead_slot_while_the_first_joiner_runs(
+    ) -> Result<(), FortressError> {
+        let errors = |joiner: &Joiner| -> Vec<String> {
+            joiner
+                .violations
+                .violations()
+                .iter()
+                .filter(|violation| {
+                    violation.severity == fortress_rollback::telemetry::ViolationSeverity::Error
+                })
+                .map(|violation| violation.message.clone())
+                .collect()
+        };
+        for concurrent in [false, true] {
+            let mut mesh = build_mesh5()?;
+            for i in 0..8_u32 {
+                mesh.poll_all(3);
+                mesh.advance_all(i);
+            }
+            drop_d_symmetric(&mut mesh);
+            drop_c_cleanly(&mut mesh);
+
+            let mut joiner_c = Joiner::build_at(&mesh, H_C)?;
+            let mut c_started = false;
+            if !concurrent {
+                drive_joiner_to_running(&mut mesh, &mut joiner_c);
+                run_mesh_and_joiner(&mut mesh, &mut joiner_c, 30);
+                assert_eq!(joiner_c.session.current_state(), SessionState::Running);
+                c_started = true;
+            }
+            let mut joiner_d = Joiner::build_at(&mesh, H_D)?;
+            let mut d_started = false;
+            for i in 0..1500_u32 {
+                mesh.poll_all(1);
+                joiner_c.poll();
+                joiner_d.poll();
+                for (joiner, started) in [
+                    (&mut joiner_c, &mut c_started),
+                    (&mut joiner_d, &mut d_started),
+                ] {
+                    if !*started && joiner.session.current_state() == SessionState::Running {
+                        drive_first_advance(joiner);
+                        *started = true;
+                    }
+                }
+                if i % 3 == 2 {
+                    mesh.advance_all(120 + (i % 8));
+                    if c_started {
+                        joiner_c.advance_recording(125 + (i % 8));
+                    }
+                    if d_started {
+                        joiner_d.advance_recording(130 + (i % 8));
+                    }
+                }
+                if c_started && d_started {
+                    break;
+                }
+            }
+            assert!(
+                c_started && d_started,
+                "concurrent={concurrent}: both joiners reach Running (first {:?}, errors {:?}; second {:?}, errors {:?})",
+                joiner_c.session.current_state(),
+                errors(&joiner_c),
+                joiner_d.session.current_state(),
+                errors(&joiner_d)
+            );
+
+            let a_before = mesh.a.confirmed_frame();
+            let c_before = joiner_c.session.confirmed_frame();
+            let d_before = joiner_d.session.confirmed_frame();
+            for k in 0..60_u32 {
+                mesh.poll_all(2);
+                joiner_c.poll();
+                joiner_d.poll();
+                mesh.advance_all(150 + (k % 8));
+                joiner_c.advance_recording(155 + (k % 8));
+                joiner_d.advance_recording(160 + (k % 8));
+            }
+            for (name, joiner, before) in [
+                ("first", &joiner_c, c_before),
+                ("second", &joiner_d, d_before),
+            ] {
+                assert_eq!(
+                    joiner.session.current_state(),
+                    SessionState::Running,
+                    "concurrent={concurrent}: the {name} joiner stays Running (errors {:?})",
+                    errors(joiner)
+                );
+                assert!(
+                    joiner.session.confirmed_frame() > before + 20,
+                    "concurrent={concurrent}: the {name} joiner keeps confirming ({before:?} -> {:?})",
+                    joiner.session.confirmed_frame()
+                );
+                assert!(
+                    errors(joiner).is_empty(),
+                    "concurrent={concurrent}: the {name} joiner reports no errors: {:?}",
+                    errors(joiner)
+                );
+            }
+            assert!(
+                mesh.a.confirmed_frame() > a_before + 20,
+                "concurrent={concurrent}: the mesh keeps confirming with both refills (A {a_before:?} -> {:?})",
+                mesh.a.confirmed_frame()
+            );
+            assert!(
+                !joiner_c
+                    .events
+                    .iter()
+                    .chain(joiner_d.events.iter())
+                    .any(|event| matches!(event, FortressEvent::DesyncDetected { .. })),
+                "concurrent={concurrent}: neither refill desyncs"
+            );
+        }
         Ok(())
     }
 
