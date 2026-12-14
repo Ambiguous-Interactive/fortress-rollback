@@ -34,11 +34,11 @@ missing-docs-in-crate-items = true
 # Disallowed macros. The library reports conditions as structured telemetry an
 # embedding application can read and act on (SessionMetrics / PeerMetrics
 # counters, FortressEvents, or report_violation!), never as log lines (#1047).
-# The level macros are disallowed. The TracingObserver sink in src/telemetry.rs,
-# which an application installs to receive violations as tracing events, calls
-# the `tracing::event!` primitive instead: clippy resolves this lint at the crate
-# root for tracing expansions in the library, so a scoped allow there is
-# ignored. Test-harness diagnostics carry a scoped allow.
+# The level macros are disallowed. The default TracingObserver violation sink in
+# src/telemetry.rs, the only tracing output the library keeps, calls the
+# `tracing::event!` primitive instead: clippy resolves this lint at the crate
+# root for tracing expansions, so a scoped allow is ignored. Test-harness
+# diagnostics call `tracing::event!` too.
 disallowed-macros = [
     { path = "std::dbg", reason = "Emit structured telemetry instead (#1047)" },
     { path = "std::print", reason = "Emit structured telemetry instead (#1047)" },

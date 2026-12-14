@@ -3663,6 +3663,15 @@ impl<T: Config> P2PSession<T> {
                 self.coordinated_drop.fallback_prepare = None;
                 let first_seen_at = candidate.first_seen_at;
                 let operation = candidate.prepare.operation;
+                let acting_locally = |active: &CoordinatedDropAttempt<T::Address>| {
+                    active.operation == operation
+                        && active.acting_coordinator == Some(active.local_participant)
+                };
+                let already_acting = self
+                    .coordinated_drop
+                    .active
+                    .as_ref()
+                    .is_some_and(acting_locally);
                 // The prepare may have arrived from the requester or a relay;
                 // the acting authority is the deterministic fallback, so admit
                 // it under that identity. A rejected candidate must not fail
@@ -3673,11 +3682,15 @@ impl<T: Config> P2PSession<T> {
                     .is_ok()
                 {
                     // Admitted under this peer's own fallback authority: it
-                    // took the drop over from the silent coordinator.
-                    if self.coordinated_drop.active.as_ref().is_some_and(|active| {
-                        active.operation == operation
-                            && active.acting_coordinator == Some(active.local_participant)
-                    }) {
+                    // took the drop over from the silent coordinator. Count
+                    // only a change, not an attempt it already acted for.
+                    if !already_acting
+                        && self
+                            .coordinated_drop
+                            .active
+                            .as_ref()
+                            .is_some_and(acting_locally)
+                    {
                         self.metrics.record_coordinated_drop_takeover();
                     }
                     // The fallback admission must not restart the operation

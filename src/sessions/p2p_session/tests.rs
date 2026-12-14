@@ -34269,12 +34269,13 @@ mod npeer_mesh {
     /// An own-handle message at or below the own activation frame is
     /// provably a straggler of the own attempt era (a pending can never
     /// reference the local slot, and the mesh holding this session live
-    /// means no later own-slot attempt can exist) — trace, no state
-    /// change. Frames ABOVE the own activation, and mismatches for other
-    /// slots, keep Warning severity.
+    /// means no later own-slot attempt can exist) — counted in
+    /// `hot_join_lifecycle_messages_ignored`, no state change (#1047).
+    /// Frames ABOVE the own activation, and mismatches for other slots,
+    /// keep Warning severity and are not counted.
     #[test]
-    fn npeer_former_joiner_own_attempt_lifecycle_stragglers_are_trace_not_warning() {
-        let (recorded, lifecycle_ignored) = record_tracing(|| {
+    fn npeer_former_joiner_own_attempt_lifecycle_stragglers_are_counted_not_warning() {
+        let (recorded, ()) = record_tracing(|| {
             let (mut c2, _snapshot_frame, activation_frame) = seam_staged_real_joiner();
             c2.coordinator_proto_mut()
                 .set_received_join_committed_for_test(JoinCommitted {
@@ -34305,8 +34306,9 @@ mod npeer_mesh {
             );
 
             // Own-handle stragglers of the concluded attempt (frame ==
-            // own activation): both lifecycle flavors — trace, pending
+            // own activation): both lifecycle flavors — counted, pending
             // untouched.
+            let ignored_before = c2.session.metrics().hot_join_lifecycle_messages_ignored;
             c2.coordinator_proto_mut()
                 .set_received_join_committed_for_test(JoinCommitted {
                     handle: 2,
@@ -34326,6 +34328,12 @@ mod npeer_mesh {
                     .as_ref()
                     .is_some_and(|p| p.handle == PlayerHandle::new(1) && p.frame == f2),
                 "own-attempt stragglers must not disturb the later attempt's pending"
+            );
+            assert_eq!(
+                c2.session.metrics().hot_join_lifecycle_messages_ignored,
+                ignored_before + 2,
+                "both own-attempt straggler flavors (committed + aborted) route \
+                     through the downgraded, counted path (#1047)"
             );
 
             // Boundary: an own-handle frame ABOVE the own activation
@@ -34349,7 +34357,11 @@ mod npeer_mesh {
                 c2.session.hot_join.pending_reactivation.is_some(),
                 "mismatched messages are ignored fail-closed"
             );
-            c2.session.metrics().hot_join_lifecycle_messages_ignored
+            assert_eq!(
+                c2.session.metrics().hot_join_lifecycle_messages_ignored,
+                ignored_before + 2,
+                "the Warning-severity mismatches are not counted as routine"
+            );
         });
 
         let stale_warnings: Vec<&RecordedEvent> = recorded
@@ -34370,11 +34382,6 @@ mod npeer_mesh {
                 .iter()
                 .map(|e| e.message.as_str())
                 .collect::<Vec<_>>()
-        );
-        assert!(
-            lifecycle_ignored >= 2,
-            "both own-attempt straggler flavors (committed + aborted) \
-                 route through the downgraded, counted path (#1047); got {lifecycle_ignored}"
         );
     }
 

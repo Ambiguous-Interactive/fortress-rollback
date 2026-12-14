@@ -116,8 +116,9 @@ pub trait SeedableRng: Sized {
     ///
     /// On Linux the OS read can block once, very early after boot, until the
     /// kernel's entropy pool is initialized. If OS randomness is unavailable the
-    /// seed falls back to the clock and process identity, and a warning is
-    /// logged once.
+    /// seed falls back to the clock and process identity, and the first failure
+    /// is reported once as a [`ViolationKind::Configuration`] warning through the
+    /// current violation observer.
     #[must_use]
     fn from_entropy() -> Self;
 }
@@ -495,8 +496,8 @@ fn timing_entropy_seed() -> u64 {
 /// Counts seed draws in this process; its address is also a seed source.
 static ENTROPY_DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Set once the first OS-randomness failure has been logged.
-static OS_ENTROPY_FAILURE_LOGGED: std::sync::atomic::AtomicBool =
+/// Set once the first OS-randomness failure has been reported.
+static OS_ENTROPY_FAILURE_REPORTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// 64 bits of OS randomness, or `None` when the platform cannot supply them
@@ -508,7 +509,7 @@ fn os_entropy() -> Option<u64> {
     match getrandom::u64() {
         Ok(value) => Some(value),
         Err(error) => {
-            report_os_entropy_failure(&error, &OS_ENTROPY_FAILURE_LOGGED);
+            report_os_entropy_failure(&error, &OS_ENTROPY_FAILURE_REPORTED);
             None
         },
     }

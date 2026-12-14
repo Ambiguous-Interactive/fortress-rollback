@@ -669,10 +669,9 @@ impl ViolationObserver for TracingObserver {
             format!("{{{}}}", pairs.join(", "))
         };
 
-        // The one log sink the library keeps (#1047): an application that
-        // installs this observer asks for violations as tracing events. It
-        // calls the `event!` primitive because the level macros are disallowed
-        // in clippy.toml.
+        // The default violation sink, and the only tracing output the library
+        // keeps (#1047). It calls the `event!` primitive because the level
+        // macros are disallowed in clippy.toml.
         match violation.severity {
             ViolationSeverity::Warning => {
                 tracing::event!(
