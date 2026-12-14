@@ -17,10 +17,19 @@ expansions. This check closes the gap. A file in `src/` may not contain:
 - an `extern crate tracing` (its `#[macro_use]` or rename reaches the macros);
 - an `#[instrument]` attribute (also inside `cfg_attr`).
 
-The root `Cargo.toml` may not rename the tracing dependency
-(`trace_api = { package = "tracing" }`), which would hide calls behind another
-crate name. Selection is by the path as given, so a symlink under `src/` is
-scanned even when its target lies elsewhere.
+The root `Cargo.toml` may not rename the tracing dependency in any dependency
+table (`trace_api = { package = "tracing" }`), which would hide calls behind
+another crate name. The manifest is parsed as TOML, so quoted keys, dotted keys
+and escaped values are read as Cargo reads them. Selection is by the path as
+given, and the whole-tree scan follows directory symlinks (once per real
+directory, by its real path when that lies under `src/`), so a file linked under `src/` is scanned
+wherever it lives; an unreadable directory fails the check. Pre-commit passes
+only changed `.rs` files, so a new directory symlink is caught by the
+whole-tree run in CI.
+
+Out of scope: a local wrapper crate that re-exports tracing
+(`pub use tracing::*;`) would let `wrapper::event!` through. Adding one is a
+new path or workspace dependency in `Cargo.toml`, which review sees.
 
 The sink, `src/telemetry.rs`, may call `tracing::event!` and nothing else.
 Types such as `tracing::Level` or `tracing::Subscriber` stay allowed: tests
@@ -37,8 +46,14 @@ from __future__ import annotations
 import os
 import re
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Optional
+
+try:
+    import tomllib  # type: ignore[import-not-found]
+except ImportError:  # Python < 3.11
+    import tomli as tomllib
 
 EVENT_CALL = "a `tracing::event!` call"
 # The default TracingObserver sink is the one place a tracing macro may run.
@@ -78,7 +93,13 @@ USE_TOKEN = re.compile(r"\s*(r#[^\W\d]\w*|\$?[^\W\d]\w*|::|[{},*])")
 ATTRIBUTE_PATH = re.compile(
     r"\s*((?:::\s*)?(?:r#)?[^\W\d]\w*(?:\s*::\s*(?:r#)?[^\W\d]\w*)*)"
 )
-TRACING_RENAME = re.compile(r"""\bpackage\s*=\s*["']tracing["']""")
+DEPENDENCY_TABLES = (
+    "dependencies",
+    "dev-dependencies",
+    "dev_dependencies",
+    "build-dependencies",
+    "build_dependencies",
+)
 EXTERN_CRATE = re.compile(r"(?<!\w)extern\s+crate\s+(?:r#)?tracing\b")
 ATTRIBUTE_OPEN = re.compile(r"#\s*!?\s*\[")
 
@@ -377,13 +398,69 @@ def find_violations(text: str) -> list[tuple[int, str]]:
     return [(line_of(offset), message) for offset, message in found]
 
 
-def find_manifest_renames(text: str) -> list[int]:
-    """Return the lines of a Cargo manifest that rename the tracing crate."""
-    return [
-        number
-        for number, line in enumerate(text.splitlines(), start=1)
-        if TRACING_RENAME.search(line.split("#", 1)[0])
-    ]
+def _dependency_tables(manifest: dict[str, object]) -> Iterator[tuple[str, object]]:
+    """Yield `(name, table)` for every dependency table of a Cargo manifest."""
+    for name in DEPENDENCY_TABLES:
+        if name in manifest:
+            yield name, manifest[name]
+    targets = manifest.get("target")
+    if isinstance(targets, dict):
+        for cfg, target in targets.items():
+            if isinstance(target, dict):
+                for name in DEPENDENCY_TABLES:
+                    if name in target:
+                        yield f"target.{cfg}.{name}", target[name]
+    workspace = manifest.get("workspace")
+    if isinstance(workspace, dict) and "dependencies" in workspace:
+        yield "workspace.dependencies", workspace["dependencies"]
+
+
+def find_manifest_renames(text: str) -> list[str]:
+    """Return `table.key` for each dependency that renames the tracing crate.
+
+    Raises `tomllib.TOMLDecodeError` for a manifest that is not valid TOML.
+    """
+    manifest: dict[str, object] = tomllib.loads(text)
+    renames: list[str] = []
+    for table_name, table in _dependency_tables(manifest):
+        if not isinstance(table, dict):
+            continue
+        for key, spec in table.items():
+            if isinstance(spec, dict) and spec.get("package") == "tracing" and key != "tracing":
+                renames.append(f"{table_name}.{key}")
+    return renames
+
+
+def _raise(error: OSError) -> None:
+    raise error
+
+
+def _iter_rust_files(src: Path) -> list[Path]:
+    """Return every `.rs` file under `src`, following directory symlinks.
+
+    The real tree is walked first, so a file reachable through a link is
+    reported by its real path whenever that path lies under `src/`. A second
+    walk follows links: it skips any alias of a directory in the real tree and
+    visits each other real directory once, which also stops a symlink cycle.
+    Raises `OSError` for a directory that cannot be read.
+    """
+    found: list[Path] = []
+    real_tree: dict[str, str] = {}
+    for directory, _subdirectories, files in os.walk(src, onerror=_raise):
+        real_tree[os.path.realpath(directory)] = directory
+        found.extend(Path(directory) / name for name in files if name.endswith(".rs"))
+
+    visited: set[str] = set()
+    for directory, subdirectories, files in os.walk(src, onerror=_raise, followlinks=True):
+        real = os.path.realpath(directory)
+        if real_tree.get(real, directory) != directory or real in visited:
+            subdirectories[:] = []
+            continue
+        visited.add(real)
+        subdirectories.sort()
+        if real not in real_tree:
+            found.extend(Path(directory) / name for name in files if name.endswith(".rs"))
+    return sorted(found)
 
 
 def _relative(path: Path, repo_root: Path) -> str | None:
@@ -416,7 +493,7 @@ def check_text(relative: str, text: str) -> list[tuple[int, str]]:
 def select_paths(argv: list[str], repo_root: Path) -> list[Path]:
     """Return the `src/**/*.rs` files to scan."""
     if not argv:
-        candidates = sorted((repo_root / "src").rglob("*.rs"))
+        candidates = _iter_rust_files(repo_root / "src")
     else:
         candidates = [
             path if path.is_absolute() else repo_root / path for path in map(Path, argv)
@@ -442,9 +519,18 @@ def main(argv: list[str] | None = None) -> int:
     errors: list[str] = []
     manifest = repo_root / "Cargo.toml"
     if manifest.is_file():
-        for line in find_manifest_renames(manifest.read_text(encoding="utf-8")):
-            errors.append(f"Cargo.toml:{line}: a renamed tracing dependency")
-    for path in select_paths(sys.argv[1:] if argv is None else argv, repo_root):
+        try:
+            renames = find_manifest_renames(manifest.read_text(encoding="utf-8"))
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as read_error:
+            errors.append(f"Cargo.toml: not valid TOML ({read_error})")
+        else:
+            errors.extend(f"Cargo.toml: a renamed tracing dependency ({name})" for name in renames)
+    try:
+        paths = select_paths(sys.argv[1:] if argv is None else argv, repo_root)
+    except OSError as walk_error:
+        paths = []
+        errors.append(f"src/: a directory cannot be read ({walk_error})")
+    for path in paths:
         relative = path.relative_to(repo_root).as_posix()
         for line, message in check_text(relative, path.read_text(encoding="utf-8")):
             errors.append(f"{relative}:{line}: {message}")
