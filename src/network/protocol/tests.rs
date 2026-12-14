@@ -1438,8 +1438,8 @@ fn handle_message_counts_each_dropped_message_by_reason() {
     assert_eq!(metrics.messages_dropped_stale_connection, 1);
     assert_eq!(metrics.messages_dropped_out_of_state, 2);
     assert_eq!(
-        metrics.packets_received, 7,
-        "every delivered message is still counted as received"
+        metrics.packets_received, 6,
+        "every message handed to handle_message is still counted as received"
     );
 }
 

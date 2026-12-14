@@ -215,12 +215,10 @@ impl<T: Config> UdpProtocol<T> {
             return AckDisposition::Ignore;
         }
 
+        // Every Input repeats the newest ack, so an ack at or below the last
+        // one applied is routine; `PeerMetrics::pending_output_len` shows
+        // whether the backlog drains.
         if self.last_acked_input.frame.is_valid() && ack_frame <= self.last_acked_input.frame {
-            trace!(
-                "Ignoring stale ack frame {} (last_acked={})",
-                ack_frame,
-                self.last_acked_input.frame
-            );
             return AckDisposition::Ignore;
         }
 
@@ -293,10 +291,6 @@ impl<T: Config> UdpProtocol<T> {
         socket: &mut Box<dyn NonBlockingSocket<T::Address>>,
     ) {
         if self.state == ProtocolState::Shutdown {
-            trace!(
-                "Protocol is shutting down; dropping {} messages",
-                self.send_queue.len()
-            );
             self.send_queue.clear();
             return;
         }
@@ -306,7 +300,6 @@ impl<T: Config> UdpProtocol<T> {
             return;
         }
 
-        trace!("Sending {} messages over socket", self.send_queue.len());
         for msg in self.send_queue.drain(..) {
             socket.send_to(&msg, &self.peer_addr);
         }
@@ -650,11 +643,6 @@ impl<T: Config> UdpProtocol<T> {
             self.input_bytes_post_compression = self
                 .input_bytes_post_compression
                 .saturating_add(body.bytes.len() as u64);
-            trace!(
-                "Encoded {pre_compression_bytes} bytes from {batch_len} of {} pending output(s) into {} bytes",
-                self.pending_output.len(),
-                body.bytes.len()
-            );
 
             body.ack_frame = self.last_recv_frame();
             connect_status.clone_into(&mut body.peer_connect_status);
@@ -892,8 +880,6 @@ impl<T: Config> UdpProtocol<T> {
     }
 
     pub(super) fn queue_message(&mut self, body: MessageBody) {
-        trace!("Queuing message to {:?}: {:?}", self.peer_addr, body);
-
         // set the header
         let header = MessageHeader::new(self.conn_id);
         let msg = Message { header, body };

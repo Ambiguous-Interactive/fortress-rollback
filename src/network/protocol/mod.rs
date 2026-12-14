@@ -75,7 +75,6 @@ use crate::{
     Config, DesyncDetection, FortressError, Frame, IncompatibleSessionReason, InvalidRequestKind,
     NonBlockingSocket, PlayerHandle,
 };
-use tracing::trace;
 
 use smallvec::SmallVec;
 use std::collections::vec_deque::Drain;
@@ -1919,8 +1918,6 @@ impl<T: Config> UdpProtocol<T> {
     }
 
     pub(crate) fn handle_message(&mut self, msg: &Message) {
-        trace!("Handling message from {:?}: {:?}", self.peer_addr, msg);
-
         // Per-peer receive accounting (always-on, exact encoded Fortress
         // payload size). Counted for every message delivered to this endpoint
         // *before* any protocol-state filter below, so `bytes_received` reflects
@@ -1934,22 +1931,21 @@ impl<T: Config> UdpProtocol<T> {
 
         // don't handle messages if shutdown
         if self.state == ProtocolState::Shutdown {
-            trace!("Protocol is shutting down; ignoring message");
+            self.messages_dropped_after_shutdown =
+                self.messages_dropped_after_shutdown.saturating_add(1);
             return;
         }
 
         // filter packets that don't match the conn_id if we have set it already
         if self.remote_conn_id != 0 && msg.header.conn_id != self.remote_conn_id {
-            trace!("Received message with wrong conn_id; ignoring");
+            self.messages_dropped_stale_connection =
+                self.messages_dropped_stale_connection.saturating_add(1);
             return;
         }
 
         if !self.message_allowed_in_current_state(&msg.body) {
-            trace!(
-                "Dropping {:?} while protocol is in {:?}",
-                msg.body,
-                self.state
-            );
+            self.messages_dropped_out_of_state =
+                self.messages_dropped_out_of_state.saturating_add(1);
             return;
         }
 
@@ -1958,7 +1954,8 @@ impl<T: Config> UdpProtocol<T> {
         // Otherwise a delayed closure from an old era could disconnect a fresh
         // session while `remote_conn_id == 0` still acts as the sync wildcard.
         if matches!(msg.body, MessageBody::Goodbye(_)) && self.remote_conn_id == 0 {
-            trace!("Ignoring unbound Goodbye during synchronization");
+            self.messages_dropped_out_of_state =
+                self.messages_dropped_out_of_state.saturating_add(1);
             return;
         }
 
@@ -1967,7 +1964,6 @@ impl<T: Config> UdpProtocol<T> {
 
         // if the connection has been marked as interrupted, send an event to signal we are receiving again
         if self.disconnect_notify_sent && self.state == ProtocolState::Running {
-            trace!("Received message on interrupted protocol; sending NetworkResumed event");
             self.disconnect_notify_sent = false;
             self.event_queue.push_back(Event::NetworkResumed);
         }
@@ -2774,7 +2770,7 @@ impl<T: Config> UdpProtocol<T> {
     /// `round_seq` must not clobber a newer undrained one.
     fn on_floor_request(&mut self, body: &FloorRequest) {
         if body.round_seq == 0 {
-            trace!("Dropping FloorRequest with reserved round_seq 0");
+            self.floor_messages_rejected = self.floor_messages_rejected.saturating_add(1);
             return;
         }
         if self
@@ -2842,11 +2838,7 @@ impl<T: Config> UdpProtocol<T> {
     /// fold fall back to `last_frame`.
     fn on_floor_reply(&mut self, body: &FloorReply) {
         if !floor_round_seq_is_newer(body.round_seq, self.floor_reply_seq) {
-            trace!(
-                "Dropping stale/duplicate FloorReply round_seq {} (latest accepted {})",
-                body.round_seq,
-                self.floor_reply_seq
-            );
+            self.floor_replies_superseded = self.floor_replies_superseded.saturating_add(1);
             return;
         }
         let unsolicited = if self.floor_reply_seq == 0 {
@@ -2857,20 +2849,8 @@ impl<T: Config> UdpProtocol<T> {
         } else {
             floor_round_seq_is_newer(body.round_seq, self.floor_request_seq)
         };
-        if unsolicited {
-            trace!(
-                "Dropping unsolicited FloorReply round_seq {} (latest request {})",
-                body.round_seq,
-                self.floor_request_seq
-            );
-            return;
-        }
-        if body.floors.len() < self.round_floor.len() {
-            trace!(
-                "Dropping incomplete FloorReply: {} floors for {} slots",
-                body.floors.len(),
-                self.round_floor.len()
-            );
+        if unsolicited || body.floors.len() < self.round_floor.len() {
+            self.floor_messages_rejected = self.floor_messages_rejected.saturating_add(1);
             return;
         }
         for (slot, cached) in self.round_floor.iter_mut().enumerate() {
