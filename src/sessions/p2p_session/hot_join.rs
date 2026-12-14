@@ -366,6 +366,23 @@ impl<T: Config> P2PSession<T> {
                     polls_since_serve: 0,
                 },
             );
+            // Frames below `F` are final: every later serve activates at or past
+            // it. Spectators and the replay were held below the activation frame
+            // a serve could pick (`below_two_peer_activation`, #1037), and the
+            // commit blanks the slot's history below `F`, so flush them now while
+            // the frozen branch can still serve them.
+            let final_frame = activation_frame.saturating_prev();
+            if let Err(error) = self.send_confirmed_inputs_to_spectators(final_frame) {
+                report_violation!(
+                    ViolationSeverity::Error,
+                    ViolationKind::FrameSync,
+                    "Failed to flush spectator frames below hot-join activation frame {}: {}",
+                    activation_frame,
+                    error
+                );
+            }
+            self.replay_confirmed_bound = self.replay_confirmed_bound.max(final_frame);
+            self.record_confirmed_inputs_through(final_frame);
 
             self.enqueue_event(FortressEvent::JoinRequested { handle, addr });
         }

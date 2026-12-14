@@ -3763,7 +3763,29 @@ impl<T: Config> P2PSession<T> {
         } else {
             confirmed_frame.min(self.sync_layer.current_frame().saturating_prev())
         };
-        self.record_confirmed_inputs_through(last_frame);
+        self.record_confirmed_inputs_through(self.below_two_peer_activation(last_frame));
+    }
+
+    /// Caps a frame about to become final for spectators or the replay below
+    /// the earliest frame a 2-peer hot-join serve could still activate a
+    /// reserved slot at (#1037).
+    ///
+    /// Such a serve activates at `F = last_saved_frame` and the players then
+    /// re-simulate `[F, ..)` with the joiner's inputs. The confirmation fold
+    /// excludes the reserved slot, so it runs to the local slot's last frame:
+    /// past `F` by the input delay, and past it by more under sparse saving,
+    /// where `last_saved_frame` trails the current frame. Streaming or
+    /// recording those frames with the slot's frozen value would disagree with
+    /// the players. `last_saved_frame` never falls while the host runs solo, so
+    /// every later serve activates at or past today's value. An N-peer serve
+    /// (more than one remote endpoint) activates differently and flushes before
+    /// its commit, so it is left alone.
+    pub(super) fn below_two_peer_activation(&self, frame: Frame) -> Frame {
+        #[cfg(feature = "hot-join")]
+        if !self.hot_join.reserved_slots.is_empty() && self.player_reg.remotes.len() <= 1 {
+            return frame.min(self.sync_layer.last_saved_frame().saturating_prev());
+        }
+        frame
     }
 
     /// Records the frames an advance deferred because it had not simulated
