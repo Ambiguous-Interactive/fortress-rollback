@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A host counts each poll it holds a hot-join request back, rather than serving it, in `SessionMetrics::hot_join_serves_deferred`, which applications can read, instead of logging it at trace level (#1037).
 - A peer no longer sends a separate `InputAck` for every input packet it receives, since the `Input` it sends each frame carries the acknowledgement; a full frame over loopback UDP takes about a third less time at 8 and 16 players (#1035).
 - An ack goes out alone at once for a batch recovering lost frames, a stale retry, or one showing half of `pending_output_limit` unacknowledged, else on a poll 3/4 frame (at most half the retry interval) after it is first seen owed, or a stopped clock's 3rd poll (#1035).
 - Peers should share one `pending_output_limit`: a peer whose limit is below half of its peer's can lose up to 3/4 of a frame of round-trip budget to a deferred acknowledgement before it disconnects (#1035).
@@ -25,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pre-existing:** a 2-peer hot-join host no longer streams to spectators or records frames that a join then re-simulates, at or past its activation frame with an input delay or sparse saving, or a departed player's frames on a rejoin; both trail while a slot is reserved (#1037).
 - **Pre-existing:** a receiver no longer drops a peer's batches sent before its first ack lands when the stream starts past frame 0, as with an input delay of 1 or more or a hot-join activation stream, which held each such start back about a round trip (#1040).
 - **Pre-existing:** an advance that fails without a rollback no longer counts the save it dropped, so the retry requests it again; a `SyncTestSession` keeps its staged inputs for the retry; and a fail-closed rollback no longer exports mispredicted replay checksums (#933).
 - **Pre-existing:** `FrameDecoder` no longer reserves a frame's declared payload (up to 64 MiB) on its 4-byte length prefix. It grows the buffer only as payload bytes arrive, so a peer that sends a prefix and stalls holds no memory it never sent (#982).

@@ -593,6 +593,16 @@ mod tests {
             removed_stopped,
             "the stale-replay target must apply its certificate"
         );
+        // A rejoin activates past the departed player's confirmed frames
+        // (#1037), so the survivor keeps advancing on the frozen slot, as a
+        // running host does, to save a state past them.
+        host.add_local_input(PlayerHandle::new(0), BrowserInput { value: 99 })
+            .expect("stale-replay survivor input must be accepted");
+        apply_requests(
+            &mut host_state,
+            host.advance_frame()
+                .expect("stale-replay survivor must advance on the frozen slot"),
+        );
         drop(removed);
         bus.clear(BrowserPeer(1));
         let joiner_socket = bus.socket(BrowserPeer(1));

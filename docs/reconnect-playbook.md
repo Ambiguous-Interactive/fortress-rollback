@@ -79,7 +79,10 @@ Hot join is feature-gated and is not transparent reconnection:
    window of at least one, and the save-mode requirements documented by the builder. Leave
    `with_recording` off: a joiner has no history from frame 0, so recording is rejected. Record
    on a survivor instead.
-4. Keep polling every survivor and the joiner through snapshot transfer and activation.
+4. Keep polling every survivor and the joiner through snapshot transfer and activation. Keep
+   advancing the survivors too: a rejoin activates only after a frame the departed player never
+   confirmed, so a host first saves a state past that player's last frame. Each poll it holds the
+   request back counts in `SessionMetrics::hot_join_serves_deferred`.
 5. Treat the joiner as active only when its session reaches `Running`.
 6. Inspect `hot_join_metrics()`: `completed` must be true, while `polls_to_running` and
    `millis_to_running` provide the observed activation cost. Alert against a deployment-specific

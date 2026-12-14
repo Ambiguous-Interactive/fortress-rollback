@@ -197,6 +197,7 @@ site_id	kind	message_json
 9ec87df90ee7ea89	InternalError	"\"failed to start queued coordinated drop for {}: {}\""
 9f6efc841d4dddb0	InputQueue	"\"Frame {} doesn't match prediction frame {}\""
 a16c31e10578f3b3	NetworkProtocol	"\"N-peer joiner cannot backfill its activation window from frame {} to the survivor at {:?}; tearing down so the mesh drops this joiner\""
+a249176d68ac4408	FrameSync	"\"Failed to flush spectator frames below hot-join activation frame {}: {}\""
 a402abdef1b02b5b	NetworkProtocol	"\"Ignoring ReactivateSlot for non-remote slot {} from {:?}\""
 a5086ef34a1038bc	NetworkProtocol	"\"Cannot encode pending inputs: reference bytes {}, pending output limit {}, pending len {}\""
 a5dcf5dadb7058b9	NetworkProtocol	"\"Failing closed: a peer's gossip reports player {} disconnected with no \\\n                         committed drop certificate\""

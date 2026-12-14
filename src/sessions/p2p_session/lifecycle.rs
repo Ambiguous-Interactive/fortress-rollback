@@ -1113,6 +1113,7 @@ impl<T: Config> P2PSession<T> {
         if self.player_reg.spectators.is_empty() {
             return Ok(());
         }
+        let confirmed_frame = self.below_two_peer_activation(confirmed_frame);
 
         while self.next_spectator_frame <= confirmed_frame {
             let frame = self.next_spectator_frame;

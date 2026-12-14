@@ -263,10 +263,7 @@ impl<T: Config> P2PSession<T> {
             // the mixed case where every survivor died mid-serve and another
             // reserved handle's request races the open N-peer serve.
             if self.hot_join.npeer.is_some() {
-                trace!(
-                    "Ignoring 2-peer hot-join request for slot {} while an N-peer serve is open",
-                    handle
-                );
+                self.metrics.record_hot_join_serve_deferral();
                 continue;
             }
 
@@ -275,6 +272,21 @@ impl<T: Config> P2PSession<T> {
             let activation_frame = self.sync_layer.last_saved_frame();
             if activation_frame.is_null() {
                 // Nothing saved yet; the joiner will re-send. Skip this poll.
+                self.metrics.record_hot_join_serve_deferral();
+                continue;
+            }
+            // Never activate at or below the departed player's last frame (#1037).
+            // After a graceful drop the slot is reserved again, and the host has
+            // already confirmed, streamed and recorded that player's inputs
+            // through it. Under sparse saving the last saved frame can trail
+            // there; the joiner re-sends, and the host saves past it within
+            // `max_prediction` frames. A never-occupied slot's frame is NULL.
+            if self
+                .local_connect_status
+                .get(handle.as_usize())
+                .is_some_and(|status| activation_frame <= status.last_frame)
+            {
+                self.metrics.record_hot_join_serve_deferral();
                 continue;
             }
             // Defensive clamp: never serve a frame more than max_prediction
@@ -298,11 +310,7 @@ impl<T: Config> P2PSession<T> {
             // pause it again. Checked after the activation frame exists but before
             // capturing the (potentially large) snapshot.
             if !self.hot_join.serve_retry_allows(handle, activation_frame) {
-                trace!(
-                    "Deferring hot-join serve for slot {}: retry backoff has not elapsed at saved frame {}",
-                    handle,
-                    activation_frame
-                );
+                self.metrics.record_hot_join_serve_deferral();
                 continue;
             }
 
@@ -322,7 +330,11 @@ impl<T: Config> P2PSession<T> {
                 self.checksum_basis.snapshot(),
             ) {
                 Ok(Some(snapshot)) => snapshot,
-                Ok(None) => continue, // no valid saved state at F; retry next poll
+                Ok(None) => {
+                    // No valid saved state at F; the joiner re-sends next poll.
+                    self.metrics.record_hot_join_serve_deferral();
+                    continue;
+                },
                 Err(e) => {
                     report_violation!(
                         ViolationSeverity::Error,
@@ -366,6 +378,23 @@ impl<T: Config> P2PSession<T> {
                     polls_since_serve: 0,
                 },
             );
+            // Frames below `F` are final: every later serve activates at or past
+            // it. Spectators and the replay were held below the activation frame
+            // a serve could pick (`below_two_peer_activation`, #1037), and the
+            // commit blanks the slot's history below `F`, so flush them now while
+            // the frozen branch can still serve them.
+            let final_frame = activation_frame.saturating_prev();
+            if let Err(error) = self.send_confirmed_inputs_to_spectators(final_frame) {
+                report_violation!(
+                    ViolationSeverity::Error,
+                    ViolationKind::FrameSync,
+                    "Failed to flush spectator frames below hot-join activation frame {}: {}",
+                    activation_frame,
+                    error
+                );
+            }
+            self.replay_confirmed_bound = self.replay_confirmed_bound.max(final_frame);
+            self.record_confirmed_inputs_through(final_frame);
 
             self.enqueue_event(FortressEvent::JoinRequested { handle, addr });
         }
@@ -626,10 +655,7 @@ impl<T: Config> P2PSession<T> {
         // One join at a time, mesh-wide (R6): a single coordinator-side N-peer
         // serve, and never concurrently with a 2-peer serve.
         if self.hot_join.npeer.is_some() || !self.hot_join.joining.is_empty() {
-            trace!(
-                "Ignoring N-peer hot-join request for slot {} while another serve is open",
-                handle
-            );
+            self.metrics.record_hot_join_serve_deferral();
             return;
         }
 
@@ -664,16 +690,13 @@ impl<T: Config> P2PSession<T> {
         let snapshot_frame = self.sync_layer.last_saved_frame();
         if snapshot_frame.is_null() {
             // Nothing saved yet; the joiner will re-send. Skip this poll.
+            self.metrics.record_hot_join_serve_deferral();
             return;
         }
         // Retry backoff (shared with the 2-peer serve): an N-peer attempt that
         // timed out also demands growing host progress before the next pause.
         if !self.hot_join.serve_retry_allows(handle, snapshot_frame) {
-            trace!(
-                "Deferring N-peer hot-join serve for slot {}: retry backoff has not elapsed at saved frame {}",
-                handle,
-                snapshot_frame
-            );
+            self.metrics.record_hot_join_serve_deferral();
             return;
         }
         let mut local_handles = self.player_reg.local_player_handles_iter().peekable();
@@ -713,12 +736,7 @@ impl<T: Config> P2PSession<T> {
         if !self.hot_join.npeer_next_serve_min_frame.is_null()
             && snapshot_frame <= self.hot_join.npeer_next_serve_min_frame
         {
-            trace!(
-                "Deferring N-peer hot-join serve for slot {}: last_saved {} has not advanced past the previous attempt's frame {}",
-                handle,
-                snapshot_frame,
-                self.hot_join.npeer_next_serve_min_frame
-            );
+            self.metrics.record_hot_join_serve_deferral();
             return;
         }
 
@@ -746,8 +764,10 @@ impl<T: Config> P2PSession<T> {
         //   already merged), so this defers by about one tick.
         // A claim ABOVE the local freeze is fine: that survivor owes its own
         // re-adjust, which the directive acceptance gate on its side defers
-        // until ITS fold converges. Deferral is trace-level (transient
-        // network condition, like the R3 defer above), not a violation.
+        // until ITS fold converges. A deferral is a transient network
+        // condition, like the R3 defer above, so it is counted in
+        // `SessionMetrics::hot_join_serves_deferred`, not reported as a
+        // violation.
         //
         // NULL-freeze skip: a NULL local freeze (a build-time reserved slot
         // that was never occupied, or a drop with zero receipts) IS the
@@ -763,10 +783,7 @@ impl<T: Config> P2PSession<T> {
                 .filter(|status| status.disconnected)
                 .map(|status| status.last_frame)
             else {
-                trace!(
-                    "Deferring N-peer hot-join serve for slot {}: the slot is not locally frozen/disconnected",
-                    handle
-                );
+                self.metrics.record_hot_join_serve_deferral();
                 return;
             };
             if !local_freeze.is_null() {
@@ -776,13 +793,7 @@ impl<T: Config> P2PSession<T> {
                     };
                     let claim = endpoint.peer_connect_status(handle);
                     if !claim.disconnected || claim.last_frame < local_freeze {
-                        trace!(
-                            "Deferring N-peer hot-join serve for slot {}: survivor {:?}'s freeze claim {:?} has not converged with the local freeze {} (re-requested next poll)",
-                            handle,
-                            survivor,
-                            claim,
-                            local_freeze
-                        );
+                        self.metrics.record_hot_join_serve_deferral();
                         return;
                     }
                 }

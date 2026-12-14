@@ -3603,7 +3603,8 @@ impl<T: Config> P2PSession<T> {
     /// [`SessionBuilder::with_recording`]: crate::SessionBuilder::with_recording
     pub fn into_replay(mut self) -> FortressResult<Replay<T::Input>> {
         let _violation_scope = self.scoped_violation_observer();
-        self.record_deferred_replay_frames();
+        // The session ends here, so no later serve can re-simulate a frame.
+        self.record_deferred_replay_frames(false);
         self.finalize_pending_replay_checksums();
         self.recording
             .map(ReplayRecorder::into_replay)
@@ -3620,6 +3621,13 @@ impl<T: Config> P2PSession<T> {
     /// After calling this, the session continues but recording is disabled
     /// (the recorder has been taken).
     ///
+    /// With the `hot-join` feature, on a 2-peer host with a reserved slot, the
+    /// replay ends before the frame a join could still activate at (the last
+    /// saved frame), so it may stop short of
+    /// [`confirmed_frame`](Self::confirmed_frame). Those frames are not yet
+    /// final: a join would re-simulate them. [`into_replay`](Self::into_replay)
+    /// ends the session, so it records everything confirmed.
+    ///
     /// # Errors
     ///
     /// Returns [`InvalidRequestKind::NotSupported`] if recording was not enabled
@@ -3634,7 +3642,7 @@ impl<T: Config> P2PSession<T> {
     /// ```
     pub fn take_replay(&mut self) -> FortressResult<Replay<T::Input>> {
         let _violation_scope = self.scoped_violation_observer();
-        self.record_deferred_replay_frames();
+        self.record_deferred_replay_frames(true);
         self.finalize_pending_replay_checksums();
         self.recording
             .take()
@@ -3763,7 +3771,30 @@ impl<T: Config> P2PSession<T> {
         } else {
             confirmed_frame.min(self.sync_layer.current_frame().saturating_prev())
         };
-        self.record_confirmed_inputs_through(last_frame);
+        self.record_confirmed_inputs_through(self.below_two_peer_activation(last_frame));
+    }
+
+    /// Caps a frame about to become final for spectators or the replay below
+    /// the earliest frame a 2-peer hot-join serve could still activate a
+    /// reserved slot at (#1037).
+    ///
+    /// Such a serve activates at `F = last_saved_frame` and the players then
+    /// re-simulate `[F, ..)` with the joiner's inputs. The confirmation fold
+    /// excludes the reserved slot, so it runs to the local slot's last frame:
+    /// past `F` by the input delay, and past it by more under sparse saving,
+    /// where `last_saved_frame` trails the current frame. Streaming or
+    /// recording those frames with the slot's frozen value would disagree with
+    /// the players. `last_saved_frame` never falls while the host runs solo, so
+    /// every later serve activates at or past today's value. An N-peer serve
+    /// (more than one remote endpoint) activates differently and flushes before
+    /// its commit, so it is left alone.
+    #[cfg_attr(not(feature = "hot-join"), allow(clippy::unused_self))]
+    pub(super) fn below_two_peer_activation(&self, frame: Frame) -> Frame {
+        #[cfg(feature = "hot-join")]
+        if !self.hot_join.reserved_slots.is_empty() && self.player_reg.remotes.len() <= 1 {
+            return frame.min(self.sync_layer.last_saved_frame().saturating_prev());
+        }
+        frame
     }
 
     /// Records the frames an advance deferred because it had not simulated
@@ -3772,8 +3803,13 @@ impl<T: Config> P2PSession<T> {
     /// bound is capped at the current confirmed frame, so a frame whose
     /// confirmation was rolled back is left out rather than recorded as a
     /// placeholder.
-    fn record_deferred_replay_frames(&mut self) {
-        let bound = self.replay_confirmed_bound.min(self.confirmed_frame());
+    /// While the session continues, frames a 2-peer hot-join serve could
+    /// still re-simulate stay out (#1037).
+    fn record_deferred_replay_frames(&mut self, session_continues: bool) {
+        let mut bound = self.replay_confirmed_bound.min(self.confirmed_frame());
+        if session_continues {
+            bound = self.below_two_peer_activation(bound);
+        }
         self.record_confirmed_inputs_through(bound);
     }
 
