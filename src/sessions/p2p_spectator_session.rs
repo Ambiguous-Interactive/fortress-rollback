@@ -160,12 +160,16 @@ where
     /// it is NOT consumed (it is a monotone watermark, not per-cycle provenance).
     /// Index-parallel with [`Self::host_drop_witness`].
     host_status_epoch: Vec<Vec<u16>>,
-    /// Per-player frozen era that the latest followed reactivation closed:
-    /// the frames strictly between the prior freeze frame and the frame
-    /// whose commit followed the reactivation (#1033). `inputs_at_frame`
-    /// reads a slot's LATEST merged status, so without this a delayed or
-    /// catching-up spectator would relabel those already-committed frozen
-    /// frames `Confirmed` once the follow lands. The era records what the
+    /// Per-player frozen eras that followed reactivations closed, oldest
+    /// first: each covers the frames strictly between the prior freeze frame
+    /// and the frame whose commit followed the reactivation (#1033). Every
+    /// era with a frame still in the input ring is kept, so a frame plays
+    /// the same however many follows land before playback (or a seek)
+    /// reaches it; follows commit at strictly increasing frames, so at most
+    /// `buffer_size` eras per player are live. `inputs_at_frame` reads a
+    /// slot's LATEST merged status, so without this a delayed or catching-up
+    /// spectator would relabel those already-committed frozen frames
+    /// `Confirmed` once the follow lands. The era records what the
     /// spectator already committed, so it never relabels a frame the host
     /// sent connected. It covers exactly the frames the host sent with the
     /// slot disconnected before its first connected report: on an N-peer
@@ -175,14 +179,13 @@ where
     /// frames. The era freeze converges down with the latched one
     /// (`converge_latched_drop_status`).
     ///
-    /// Residuals: only the latest era is kept, so a `seek_to_frame` back
-    /// across two followed reactivations replays the older era `Confirmed`.
-    /// A follow the spectator could not witness or receive (every Input
-    /// message of the connected era lost until the slot dropped again) lands
-    /// late, and its era then covers the frames it missed. Frozen-era frames
+    /// Residuals (#1039): a follow the spectator could not witness or
+    /// receive (every Input message of the connected era lost until the slot
+    /// dropped again) lands late, and its era then covers the frames it
+    /// missed. Frozen-era frames
     /// that a host first sends after its reopen arrive labelled connected
     /// (one status per Input message) and are not covered.
-    frozen_eras: Vec<Option<FrozenEra>>,
+    frozen_eras: Vec<VecDeque<FrozenEra>>,
     canonical_hosts: Vec<Option<CanonicalFrameHost<T::Address>>>,
     event_queue: VecDeque<FortressEvent<T>>,
     current_frame: Frame,
@@ -345,7 +348,8 @@ impl<T: Config> SpectatorSession<T> {
             .try_reserve_exact(num_players)
             .map_err(|_err| allocation_failed("spectator.frozen_eras", num_players))?;
         for _ in 0..num_players {
-            frozen_eras.push(None);
+            // Empty until a follow: allocates nothing here.
+            frozen_eras.push(VecDeque::new());
         }
 
         let mut canonical_hosts = Vec::new();
@@ -1403,13 +1407,7 @@ impl<T: Config> SpectatorSession<T> {
                             .frozen_input_at(player_index, status.last_frame)
                             .unwrap_or(player_input.input);
                         (frozen, InputStatus::Disconnected)
-                    } else if let Some(era) = self
-                        .frozen_eras
-                        .get(player_index)
-                        .copied()
-                        .flatten()
-                        .filter(|era| era.covers(frame_to_grab))
-                    {
+                    } else if let Some(era) = self.frozen_era_at(player_index, frame_to_grab) {
                         // A frame the spectator committed inside the frozen
                         // era that a later reactivation closed keeps the label
                         // and value it had before the follow (#1033).
@@ -1774,6 +1772,13 @@ impl FrozenEra {
     fn covers(self, frame: Frame) -> bool {
         self.freeze < frame && frame < self.followed_at
     }
+}
+
+/// Index of the only era in `eras` (sorted by strictly increasing
+/// `followed_at`, disjoint) that can hold `frame`: the first one that
+/// follows after it.
+fn frozen_era_index(eras: &VecDeque<FrozenEra>, frame: Frame) -> usize {
+    eras.partition_point(|era| era.followed_at <= frame)
 }
 
 /// A host's most-recent forwarded drop of a slot, recorded in

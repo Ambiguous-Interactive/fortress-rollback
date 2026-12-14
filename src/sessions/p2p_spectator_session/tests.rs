@@ -2965,19 +2965,8 @@ fn followed_reactivation_keeps_the_frozen_era_committed_before_it() {
 /// reactivation (6..=8) and a second drop (9..=11 frozen at 8), delivered in
 /// two bursts, and returns every frame it plays in order.
 fn play_frozen_era_schedule(stream_delay: usize, port: u16) -> Vec<InputVec<u8>> {
-    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
-        .with_num_players(2)
-        .unwrap()
-        .with_spectator_config(crate::SpectatorConfig {
-            stream_delay,
-            ..crate::SpectatorConfig::default()
-        })
-        .start_spectator_session(test_addr(port), DummySocket)
-        .unwrap();
-    session.state = SessionState::Running;
-    let live = ConnectionStatus::default();
-    let slot_one = |frame: i32| match frame {
-        0..=2 => live,
+    play_slot_one_schedule(stream_delay, port, &[0..=5, 6..=11], |frame| match frame {
+        0..=2 => ConnectionStatus::default(),
         3..=5 => ConnectionStatus {
             disconnected: true,
             last_frame: Frame::new(2),
@@ -2993,9 +2982,30 @@ fn play_frozen_era_schedule(stream_delay: usize, port: u16) -> Vec<InputVec<u8>>
             last_frame: Frame::new(8),
             epoch: 3,
         },
-    };
+    })
+}
+
+/// Feeds one spectator the given bursts of frames, slot 1 reported with
+/// `slot_one(frame)`, and returns every frame it plays in order.
+fn play_slot_one_schedule(
+    stream_delay: usize,
+    port: u16,
+    bursts: &[std::ops::RangeInclusive<i32>],
+    slot_one: impl Fn(i32) -> ConnectionStatus,
+) -> Vec<InputVec<u8>> {
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .with_spectator_config(crate::SpectatorConfig {
+            stream_delay,
+            ..crate::SpectatorConfig::default()
+        })
+        .start_spectator_session(test_addr(port), DummySocket)
+        .unwrap();
+    session.state = SessionState::Running;
+    let live = ConnectionStatus::default();
     let mut played = Vec::new();
-    for burst in [0..=5_i32, 6..=11_i32] {
+    for burst in bursts.iter().cloned() {
         for frame in burst {
             queue_host_input(
                 &mut session,
@@ -3048,6 +3058,153 @@ fn frozen_era_plays_the_same_at_every_stream_delay() {
             [InputStatus::Disconnected; 3],
         ]
         .concat()
+    );
+}
+
+/// #1033 (review): every closed era a frame still needs is kept. Two
+/// drop-and-rejoin cycles are followed before a spectator at stream_delay 7
+/// plays the first era; it must still play it frozen, as an undelayed one does.
+#[test]
+fn frozen_eras_survive_a_second_follow_before_playback() {
+    let slot_one = |frame: i32| match frame {
+        3..=5 => ConnectionStatus {
+            disconnected: true,
+            last_frame: Frame::new(2),
+            epoch: 1,
+        },
+        6..=8 => ConnectionStatus {
+            disconnected: false,
+            last_frame: Frame::new(5),
+            epoch: 2,
+        },
+        9..=11 => ConnectionStatus {
+            disconnected: true,
+            last_frame: Frame::new(8),
+            epoch: 3,
+        },
+        12.. => ConnectionStatus {
+            disconnected: false,
+            last_frame: Frame::new(11),
+            epoch: 4,
+        },
+        _ => ConnectionStatus::default(),
+    };
+    let bursts = [0..=5, 6..=11, 12..=17];
+    let undelayed = play_slot_one_schedule(0, 7354, &bursts, slot_one);
+    let delayed = play_slot_one_schedule(7, 7355, &bursts, slot_one);
+    assert_eq!(undelayed.len(), 18);
+    assert_eq!(delayed.len(), 11);
+    for (frame, (expected, actual)) in undelayed.iter().zip(&delayed).enumerate() {
+        assert_eq!(
+            expected, actual,
+            "frame {frame} differs between stream delays"
+        );
+    }
+    let slot_one_status: Vec<InputStatus> = undelayed.iter().map(|inputs| inputs[1].1).collect();
+    assert_eq!(
+        slot_one_status,
+        [
+            [InputStatus::Confirmed; 3],
+            [InputStatus::Disconnected; 3],
+            [InputStatus::Confirmed; 3],
+            [InputStatus::Disconnected; 3],
+            [InputStatus::Confirmed; 3],
+            [InputStatus::Confirmed; 3],
+        ]
+        .concat()
+    );
+}
+
+/// #1033 (review): a late lower freeze also lowers an EMPTY closed era (the
+/// follow landed right after the freeze frame), so the freeze frame itself
+/// plays frozen at the converged value.
+#[test]
+fn late_lower_freeze_converges_an_empty_closed_era() {
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session_multi(&[test_addr(7425), test_addr(7426)], DummySocket)
+        .unwrap();
+    let dropped_at = |freeze: i32| {
+        vec![
+            ConnectionStatus::default(),
+            ConnectionStatus {
+                disconnected: true,
+                last_frame: Frame::new(freeze),
+                epoch: 1,
+            },
+        ]
+    };
+    let reactivated = vec![
+        ConnectionStatus::default(),
+        ConnectionStatus {
+            disconnected: false,
+            last_frame: Frame::new(2),
+            epoch: 2,
+        },
+    ];
+    // Host 0 froze player 1 at 2 and its next frame already follows the
+    // reactivation: the era (2, 3) holds no frame.
+    for (frame, p1, status) in [
+        (0, 40_u8, vec![ConnectionStatus::default(); 2]),
+        (1, 60, vec![ConnectionStatus::default(); 2]),
+        (2, 50, dropped_at(2)),
+        (3, 70, reactivated.clone()),
+        (4, 71, reactivated),
+    ] {
+        for (player, value) in [(0, 10 + frame as u8), (1, p1)] {
+            // test:
+            session.handle_host_input(
+                0,
+                PlayerInput::new(Frame::new(frame), value),
+                PlayerHandle::new(player),
+                status.clone(),
+                test_addr(7425),
+            );
+        }
+    }
+    assert_eq!(session.last_recv_frame, Frame::new(4));
+    assert_eq!(
+        session.inputs_at_frame(Frame::new(2)).unwrap()[1],
+        (50, InputStatus::Confirmed)
+    );
+
+    // Host 1, late, froze player 1 at 1 (value 60) and reports frame 2 frozen.
+    for frame in 0..=2_i32 {
+        let status = if frame <= 1 {
+            vec![ConnectionStatus::default(); 2]
+        } else {
+            dropped_at(1)
+        };
+        // test:
+        session.handle_host_input(
+            1,
+            PlayerInput::new(Frame::new(frame), 10 + frame as u8),
+            PlayerHandle::new(0),
+            status.clone(),
+            test_addr(7426),
+        );
+        if frame <= 1 {
+            let p1 = if frame == 0 { 40 } else { 60 };
+            // test:
+            session.handle_host_input(
+                1,
+                PlayerInput::new(Frame::new(frame), p1),
+                PlayerHandle::new(1),
+                status,
+                test_addr(7426),
+            );
+        }
+    }
+    assert!(session.spectator_divergence.is_none());
+    assert_eq!(
+        session.inputs_at_frame(Frame::new(2)).unwrap()[1],
+        (60, InputStatus::Disconnected),
+        "the freeze frame replays the converged freeze value"
+    );
+    assert_eq!(
+        session.inputs_at_frame(Frame::new(3)).unwrap()[1],
+        (70, InputStatus::Confirmed)
     );
 }
 
