@@ -8368,3 +8368,70 @@ fn a_packet_that_recovers_lost_frames_is_acknowledged_at_once() {
         "the sent ack settles the owed one"
     );
 }
+
+/// #1035: a sender disconnects once its unacknowledged backlog reaches
+/// `pending_output_limit`, and an owed ack spends part of the round trip that
+/// limit allows. A batch starts one past the last ack its sender saw, so it
+/// shows that backlog: once it reaches half this session's limit the ack goes
+/// out at once, as before #1035, and a small limit keeps its round-trip budget.
+#[test]
+fn a_batch_showing_half_the_pending_output_limit_is_acknowledged_at_once() {
+    let running = |pending_output_limit: usize| {
+        let mut protocol: UdpProtocol<TestConfig> =
+            create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
+        protocol.protocol_config.pending_output_limit = pending_output_limit;
+        protocol.synchronize().unwrap();
+        complete_test_sync(&mut protocol);
+        protocol.send_queue.clear();
+        protocol.event_queue.clear();
+        protocol
+    };
+    let acks = |protocol: &UdpProtocol<TestConfig>| -> Vec<Frame> {
+        protocol
+            .send_queue
+            .iter()
+            .filter_map(|message| match message.body {
+                MessageBody::InputAck(InputAck { ack_frame }) => Some(ack_frame),
+                _ => None,
+            })
+            .collect()
+    };
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    let send = |sender: &mut UdpProtocol<TestConfig>, frame: i32| {
+        let mut inputs: BTreeMap<PlayerHandle, PlayerInput<TestInput>> = BTreeMap::new();
+        inputs.insert(
+            PlayerHandle::new(0),
+            PlayerInput::new(Frame::new(frame), TestInput { inp: 7 }),
+        );
+        sender.send_input(&inputs, &connect_status);
+        sender
+            .send_queue
+            .drain(..)
+            .find_map(|message| match message.body {
+                MessageBody::Input(input) => Some(input),
+                _ => None,
+            })
+            .expect("the sender queues an Input")
+    };
+
+    // A limit of 4: a backlog of one frame is owed, two is half the limit.
+    let mut sender = running(4);
+    let mut receiver = running(4);
+    receiver.on_input(&send(&mut sender, 0));
+    assert!(receiver.input_ack_owed);
+    assert_eq!(acks(&receiver), Vec::<Frame>::new());
+    let unacked = send(&mut sender, 1);
+    assert_eq!(unacked.start_frame, Frame::new(0), "frame 0 is still unacked");
+    receiver.on_input(&unacked);
+    assert_eq!(
+        acks(&receiver),
+        vec![Frame::new(1)],
+        "a backlog of half the limit is acknowledged in the same poll"
+    );
+
+    // A limit of 1: every batch, as before #1035.
+    let mut sender = running(1);
+    let mut receiver = running(1);
+    receiver.on_input(&send(&mut sender, 0));
+    assert_eq!(acks(&receiver), vec![Frame::new(0)]);
+}
