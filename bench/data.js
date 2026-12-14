@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797210333513,
+  "lastUpdate": 1797214939229,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "4f2ea673aaa1665b7fbbc245e89e7a62fe56c471",
-          "message": "perf(sessions): encode local input once per frame for every endpoint (#893) (#910)\n\n## Description\n\n`drive_frame` serialized the same local inputs once for each remote\nendpoint, and each endpoint allocated a fresh buffer for its queued\ncopy. The spectator fan-out did the same for every spectator. #893 is\nqueue item 2 in #903.\n\n**Change:**\n- `InputBytes::encode_inputs_into` encodes one frame into a caller's\nbuffer and reuses its capacity. `try_from_inputs` now wraps it, so both\nproduce the same bytes. The protocol module exposes it to sessions as\n`encode_shared_input`, which reports a failed encode as the same\nviolation `send_input` did.\n- The session encodes the local inputs once per frame into\n`shared_input_bytes`, then passes the bytes to every remote endpoint's\nnew `UdpProtocol::send_encoded_input`. Spectators share one encoding per\nconfirmed frame, through the same buffer.\n- The encode is lazy. It runs at the first endpoint that passes its\nreadiness check (`ready_to_send_input`: Running, then the pending-output\nlimit). So every endpoint is checked before anything is encoded, as on\n`main`, and a peer at its limit is still disconnected even when the\ninputs cannot be encoded. A failed encode is reported once per frame\nrather than once per endpoint.\n- `send_encoded_input` copies the bytes into the buffer that the\nendpoint's last ack freed. `apply_classified_ack_frame` keeps the\nreplaced reference's `Vec` as a single `spare_input_bytes`. A warmed\nsend therefore allocates only its own delta/RLE output and its\nconnect-status copy. Both have to stay per endpoint, because each delta\nis taken against that peer's last acked input.\n- `send_input` keeps its order of checks: Running, then the\npending-output limit, then the reference length. It is now\n`#[cfg(test)]`, since production uses the shared path. Comments that\nnamed `send_input` as the production send now name `send_encoded_input`.\n- Wire bytes are unchanged.\n\n**Measured:**\n- Allocations on peer 0 of a warmed full mesh, per frame:\n\n  | Peers (N) | Before | After |\n  | --- | --- | --- |\n  | 2 | 3 ops / 58 B | 2 ops / 54 B |\n  | 4 | 9 ops / 174 B | 6 ops / 162 B |\n  | 8 | 22 ops / 694 B | 15 ops / 666 B |\n  | 16 | 46 ops / 2438 B | 31 ops / 2378 B |\n\n- The two-peer send contract tightens from 3/64, 3/84, and 4/440 to\n2/54, 2/66, and 3/362.\n- `cargo bench --bench h16p_mesh -- advance_frame`, \"H-16P\nadvance_frame/warmed_mesh\". Run on an 8-vCPU devcontainer with criterion\ndefaults, in the same worktree and target directory: first\n`--save-baseline pre893` with `src/` at 6a838e70, then `--baseline\npre893` on this head.\n\n  | Mesh | Before | After (final head) | Change |\n  | --- | --- | --- | --- |\n  | N=8 | 40.37 µs | 39.32 µs | −4.0% (CI −4.9% to −3.1%) |\n  | N=16 | 195.1 µs | 186.3 µs | −4.9% (CI −5.4% to −4.4%) |\n\nBoth have p = 0.00. An earlier run on the first commit, before the\nreview fix added the lazy encode, measured −7.4% and −5.4%. The gap at\nN=8 is mostly run-to-run noise on a shared devcontainer. The benchmark\ntimes every peer's whole advance, and the send is only part of that. By\nthe #903 rubric this is a P2/P3 speed gain, not the P1 (≥20%) that the\nissue estimated from reading the code. The firm result is the allocation\nreduction above.\n\n**Docs:**\n- A CHANGELOG `Changed` entry.\n- In the `bug-hunt` skill, lens 5 lists the encode-once send as known\nclean and narrows its coverage gap: R>1 meshes are now covered on the\nsend path.\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature). A performance change with identical behavior.\n\n## Verification Impact\n\n- [x] `none`: the Model-Impact Gate passes, and `model-impact.py\naffected --base origin/main` reports no mapped verification impact, with\nno waivers in the manifest.\n\nEarlier revisions of this PR tripped the gate because five\ncoordinated-drop components and double-failure-relay mapped all of\n`src/sessions/p2p_session.rs`. #923 and #925 scoped those components to\ntheir symbols, and #924 made comment-only edits non-impacts (#821,\n#879). This diff changes the `drive_frame` send loop, one new struct\nfield and its initializer in `P2PSession::new`, and comment renames\n(`send_input` → `send_encoded_input`). None of these is a mapped symbol.\n\n**Rebased onto `main` 2dd19c07 (153cb63c).** `git range-diff` shows the\nproduction patch unchanged; only CHANGELOG context and the\nallocation-contract harness context (`main`'s single-thread assertion in\n`measure()`) differ. Full tier on 153cb63c:\n- fmt, and clippy with `-D warnings`;\n- `cargo tfull`, 3894 passed;\n- doctests, 168;\n- `--features hot-join --lib`, 2420;\n- the release allocation contract;\n- rustdoc with `-D warnings`;\n- `agent-preflight.py --full --auto-fix`, passed.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**. A failed reserve\nreports a violation and skips the send, as an encode failure does.\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n- In `tests/allocation_contract.rs`:\n- A new full-mesh send contract, `warmed_mesh_p2p_send_stats`. It covers\none local player and N−1 remote endpoints at N=4, 8, and 16. Before\nmeasuring, it asserts that every warm-up input is acknowledged and that\npeer 0's inbox is empty. It then asserts one packet to every endpoint,\none application advance, and repeatable stats.\n  - Tightened two-peer send and settled-send ceilings.\n- In `src/network/protocol/tests.rs`:\n- `send_encoded_input_matches_send_input_across_acks`: two endpoints,\none fed by `send_input` and one by the shared encoding, over 8 frames\nwith a one-frame ack and a five-frame ack. They queue identical pending\noutput and identical wire bodies. After each ack the shared endpoint\nreuses the freed buffer, checked by pointer. Mutation probe: with the\nack dropping the replaced buffer, the test fails with \"an ack must keep\nthe replaced reference's buffer\".\n-\n`send_encoded_input_disconnects_without_mutating_when_pending_output_full`:\nthe readiness check alone queues the disconnect, and a send at the limit\nchanges nothing.\n- `send_encoded_input_when_not_running_does_nothing`: a refused send\nkeeps the spare buffer.\n- `scripts/simulation/violation-site-baseline.tsv`: adds the\nreserve-failure site in `send_encoded_input`.\n\n**Red-first:** commit 5641f34a adds only the contract. On 6a838e70 it\nfails: \"warmed 2-player networked P2P send used 3 allocation operations\n(ceiling 2)\".\n\n**Manual testing performed:**\n- `cargo nextest run --workspace --features tokio,json`: 3879 passed.\nWith `hot-join,tokio,json,sync-send,paranoid`: 3880 passed.\n- `cargo test --doc --features tokio,json`: 168 passed.\n- `cargo clippy --workspace --all-targets -- -D warnings`, clean with\n`tokio,json` and with the merge-queue set\n`hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census`.\n- `scripts/docs/check-rustdoc-links.py`, the private rustdoc pass: exit\n0.\n- `scripts/simulation/violation_sites.py --check`: 304 entries match.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: all checks\npassed. Its model-impact step runs `check` (manifest validity), not\n`affected`, so it does not catch the gate trip above.\n- **Cross-platform:** native wire golden and codec tests run in nextest.\nThe s390x big-endian runtime lane and the wasm runtime lanes are in\n`ci-rust.yml`, which runs in the merge queue (`merge_group`), so they\ngate this merge. Locally I ran `cargo check --lib` for\n`wasm32-unknown-unknown` and `wasm32-unknown-emscripten`. No wasm size\nor benchmark run: no local harness exists.\n\n**Fresh-context review** (a subagent, given the diff and not my\nconclusions): 3 CI blockers, 1 behaviour difference, and 4 nits. All are\nfixed in 3116ad80:\n- **CI blockers:** a stale violation baseline, rustdoc links to the now\ntest-only `send_input`, and a clippy redundant closure.\n- **Behaviour difference:** with the first commit's eager encode, a\nfailed encode skipped the pending-output-limit disconnect. It is fixed\nby the lazy encode above.\n- **Nits:** no unit test for `send_encoded_input`, the mesh fixture's\ninbox check, stale `send_input` comments, and helper placement.\n\nThe review confirmed the spare-buffer ownership, the shared-buffer\nordering, and that `num_players` is identical for every endpoint.\n\n## Related Issues\n\nFixes #893. Part of #903.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-09T01:18:53Z",
-          "tree_id": "bd8a2c92a3cf0729d2e0cac3a6e9b8f1fa281743",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/4f2ea673aaa1665b7fbbc245e89e7a62fe56c471"
-        },
-        "date": 1796779933701,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 41841,
-            "range": "± 332",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 25896,
-            "range": "± 1174",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1243,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2767,
-            "range": "± 176",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2769,
             "range": "± 168",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "170ab5f49ff2bc6e3a631590bf3743c5a136978e",
+          "message": "fix(protocol): decode pre-ack batches that restart at a nonzero first frame (#1040) (#1041)\n\nFixes #1040.\n\n## Problem\n\nUntil its first ack lands, a sender encodes every batch from its first\nframe `d` against the blank (zeroed) reference. The receiver decoded the\nfirst such batch against `recv_inputs[Frame::NULL]`. Every later batch\nit decoded against `recv_inputs[start_frame - 1]`.\n\nWith `input_delay >= 1`, `d >= 1`, and frame `d - 1` is never sent. So\nonce the receiver held frame `d`, each pre-ack batch missed its\nreference and took the stale-reference branch, and its new frames were\ndropped. Every session start therefore lost about a round trip of\ninputs, plus the ack's own latency, and the prediction window filled.\n\nThis came up while triaging #1035: delaying acks widened the gap and\ntripped the pacing gates.\n\n## Fix\n\n`UdpProtocol::on_input`: on the first decode that stages frames, the\nzeroed entry moves from key `Frame::NULL` to key `start_frame - 1`.\nStart frame 0 already shares the `NULL` key. Later pre-ack batches from\nthe same start then decode against the same bytes the sender used.\nHistory pruning drops the entry like any other frame. The change is one\n`BTreeMap` remove and insert per endpoint era, with no steady-state\nwork.\n\n## Evidence\n\n- **Red test.** `pre_ack_batches_from_a_nonzero_first_frame_decode`\n(af9d48f6) fails on main: the receiver stays at `last_recv = 1` while\nthe sender resends frames 1..3.\n- **60-seed sweep.** Same cell as the `pacing_cliff` clean control: 4\npeers, lossless, 10 ms RTT, 20 ms jitter, `max_prediction` 8,\n`input_delay` 1.\n\n  | Build | Prediction stalls | Seeds with a stall |\n  | --- | --- | --- |\n  | main | 16 | 13 / 60 |\n  | main + fix | 0 | 0 / 60 |\n\n- **Sweep gate.** Re-blessed `sweep-v3.json`. Every changed cell\nimproves:\n\n  | Cell | Stalls/min | Other changes |\n  | --- | --- | --- |\n  | 2p-mobile | 15 → 0 | — |\n  | 4p-wifi | 66.6 → 47.8 | — |\n  | 4p-severe | 2053 → 2023 | — |\n  | 2p-lan | — | max rollback depth 1 → 0; max confirmation lag 2 → 1 |\n  | 2p-wifi | — | max confirmation lag 8 → 5 |\n\n## Gates recalibrated (16569a6e)\n\nSeveral gates had pinned values or positive controls that were produced\nby this startup gap.\n\n- **`pacing_ablation_baseline_matches_gate_ledger`:**\n  - mobile stalls 8 → 0, final confirmed 947 → 951;\n  - severe stalls 2,190 → 2,158, final confirmed 316 → 326.\n- **`pacing_cliff_tracks_prediction_headroom`:** the mobile row is now\nstall-free at every window, so it can no longer show stalls falling with\nheadroom. It is now an explicit negative control: zero stalls at the\ndefault window, and extra headroom must not change its stalls,\nresimulation or rollbacks. The severe row still carries the headroom\nclaim; every assertion on it is unchanged and passes.\n- **`wait_recommendation_cannot_replace_prediction_headroom`:** the\nmobile row emitted no waits, so its positive control moves to the severe\nrow at a twelve-frame window. There, 2 recommendations are obeyed for 6\nframes and stalls stay at 1,457 of 1,459.\n- **`wait_rec_schedule`:** the slow direction moves from 120 ms to 200\nms. At 120 ms, the four-peer mesh recommended waits only while the gap\nskewed the peers; at 200 ms, both n=2 and n=4 do. The real stimulus is\nthe heal at step 650: without it, neither recommends a wait. The\ndocstring now says so instead of crediting the RTT/2 asymmetry. Every\nother caller overrides these delays.\n- **`h_asym_biases_throughput_without_wait_recommendations`:**\n  - the throughput split is 5 frames, down from 7 (stalls 5 vs 0);\n- the exact gauge pin (`[-1, 1]`, now `[1, -1]`) is replaced by the\nstated claim: every gauge stays inside the three-frame dead band.\n- **`smoke_traces_match_checked_in_cross_architecture_digests`:** new\ndigests. This is deterministic integer logic with no new arch-dependent\ncode; the cross-arch lanes recheck it.\n- **`docs/tuning.md`:** the pacing table, the mobile, WaitRecommendation\nand H-ASYM prose, and a note under the historical sweep table.\n\n## Validation\n\n- **Full tier** on 605d56a3:\n  - fmt and clippy with all features: pass;\n  - `cargo tfull`: 4,027 passed;\n  - hot-join nextest: 4,028 passed;\n  - `agent-preflight --full`: all checks passed.\n- **After the review fixes** (350926d9): fmt, clippy, simulation\n486/486, protocol 289/289 and preflight all pass.\n- **Mutation check:** the extended red test still fails on main (\"frame\n2 must decode from a batch that starts at 1\").\n- **`model-impact affected --base origin/main`:** no mapped verification\nimpact.\n\n## Review\n\nA fresh-context review found no Critical or Major issues. The Minors are\naddressed in 350926d9:\n\n- the wait schedule's stimulus;\n- the vacuous mobile rows, now a negative control;\n- the brittle gauge pin;\n- a complete sweep note in `docs/tuning.md`;\n- the changelog now covers hot-join activation streams;\n- test coverage for first frames 0, 1 and 5 and a reordered older batch.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-14T02:09:46Z",
+          "tree_id": "77e5f053cfbd368622c7bfc29370ec625755d6b2",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/170ab5f49ff2bc6e3a631590bf3743c5a136978e"
+        },
+        "date": 1797214937758,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 41261,
+            "range": "± 260",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 23726,
+            "range": "± 323",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1243,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2897,
+            "range": "± 296",
             "unit": "ns/iter"
           }
         ]
