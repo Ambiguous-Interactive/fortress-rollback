@@ -282,8 +282,9 @@ impl<T: Config> SyncLayer<T> {
     /// Consumed by the session's chunk-N5 noise downgrade: an out-of-sequence
     /// remote input STRICTLY BELOW an armed floor is a legitimate
     /// pre-activation replay (stale retransmits of frames the freeze/bridge
-    /// already covers) and is dropped at trace level instead of reporting an
-    /// Error-severity violation.
+    /// already covers) and is counted in
+    /// `SessionMetrics::remote_inputs_below_activation_floor` instead of
+    /// reporting an Error-severity violation.
     #[cfg(feature = "hot-join")]
     pub(crate) fn reactivation_floor_activation(&self, handle: PlayerHandle) -> Option<Frame> {
         self.reactivation_floors

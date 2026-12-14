@@ -612,9 +612,10 @@ pub trait ViolationObserver {
 ///
 /// # Log Levels
 ///
-/// - `Warning` severity → `tracing::warn!`
-/// - `Error` severity → `tracing::error!`
-/// - `Critical` severity → `tracing::error!` with additional context
+/// - `Warning` severity → a `WARN`-level tracing event
+/// - `Error` severity → an `ERROR`-level tracing event
+/// - `Critical` severity → an `ERROR`-level tracing event with
+///   `severity = "critical"`
 ///
 /// # Structured Output
 ///
@@ -668,9 +669,13 @@ impl ViolationObserver for TracingObserver {
             format!("{{{}}}", pairs.join(", "))
         };
 
+        // The default violation sink, and the only tracing output the library
+        // keeps (#1047). It calls the `event!` primitive because the level
+        // macros are disallowed in clippy.toml.
         match violation.severity {
             ViolationSeverity::Warning => {
-                tracing::warn!(
+                tracing::event!(
+                    tracing::Level::WARN,
                     severity,
                     kind,
                     location,
@@ -681,7 +686,8 @@ impl ViolationObserver for TracingObserver {
                 );
             },
             ViolationSeverity::Error => {
-                tracing::error!(
+                tracing::event!(
+                    tracing::Level::ERROR,
                     severity,
                     kind,
                     location,
@@ -692,7 +698,8 @@ impl ViolationObserver for TracingObserver {
                 );
             },
             ViolationSeverity::Critical => {
-                tracing::error!(
+                tracing::event!(
+                    tracing::Level::ERROR,
                     severity = "critical",
                     kind,
                     location,

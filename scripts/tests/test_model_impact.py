@@ -2835,6 +2835,8 @@ UNMAPPED_DROP_FUNCTIONS = {
     "accessor; name matching cannot tell them apart",
     "now": "drop code names web_time::Instant::now, not this hot-join clock",
     "num_players": "drop code names a num_players parameter, not this accessor",
+    "metrics": "drop code records counters on the metrics field, not this accessor; "
+    "name matching cannot tell them apart",
     "invalidate_checksum_mismatch_from": "mapped by checksum-basis and checksum-latch",
 }
 

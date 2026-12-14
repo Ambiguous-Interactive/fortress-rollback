@@ -592,6 +592,29 @@ pub struct SessionMetrics {
     /// feature, and on a session that never hosts a join.
     pub hot_join_serves_deferred: u64,
 
+    /// Remote inputs ignored because their frame sits below a hot-join
+    /// activation floor: the pre-activation window a joiner's snapshot and the
+    /// bridge inputs already cover, or a late retransmit below a reactivated
+    /// slot's floor. A few around each join are expected. Zero without the
+    /// `hot-join` feature and on a session that never takes part in a join.
+    pub remote_inputs_below_activation_floor: u64,
+
+    /// Hot-join lifecycle messages (`JoinCommitted`, `JoinAborted`) ignored as
+    /// routine because nothing this session holds matches them: a survivor's
+    /// copy with no pending reactivation, a joiner's copy with no buffered
+    /// snapshot, or a straggler of an attempt this session already concluded.
+    /// A copy that still matches, and only repeats an outcome already applied,
+    /// is not counted. The coordinator resends each several times, so a few
+    /// per join are expected. Zero without the `hot-join` feature.
+    pub hot_join_lifecycle_messages_ignored: u64,
+
+    /// Coordinated drops this peer took over as the acting coordinator because
+    /// the deterministic coordinator stayed silent for the failover grace,
+    /// either by admitting the drop under its own fallback authority or by
+    /// promoting an attempt already in progress. Each one means the
+    /// deterministic coordinator was unreachable while a drop was pending.
+    pub coordinated_drop_takeovers: u64,
+
     /// Cumulative adapter-level transport counters from the socket supplied to
     /// this session.
     ///
@@ -619,6 +642,26 @@ impl SessionMetrics {
     #[cfg(feature = "hot-join")]
     pub(crate) fn record_hot_join_serve_deferral(&mut self) {
         self.hot_join_serves_deferred = self.hot_join_serves_deferred.saturating_add(1);
+    }
+
+    /// Records one remote input ignored below a hot-join activation floor.
+    #[cfg(feature = "hot-join")]
+    pub(crate) fn record_remote_input_below_activation_floor(&mut self) {
+        self.remote_inputs_below_activation_floor =
+            self.remote_inputs_below_activation_floor.saturating_add(1);
+    }
+
+    /// Records one hot-join lifecycle message ignored as a resend or a
+    /// straggler of a concluded attempt.
+    #[cfg(feature = "hot-join")]
+    pub(crate) fn record_hot_join_lifecycle_message_ignored(&mut self) {
+        self.hot_join_lifecycle_messages_ignored =
+            self.hot_join_lifecycle_messages_ignored.saturating_add(1);
+    }
+
+    /// Records one coordinated drop this peer took over as acting coordinator.
+    pub(crate) fn record_coordinated_drop_takeover(&mut self) {
+        self.coordinated_drop_takeovers = self.coordinated_drop_takeovers.saturating_add(1);
     }
 
     /// Records one decoded packet whose source address is not registered with

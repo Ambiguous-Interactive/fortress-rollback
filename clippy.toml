@@ -31,13 +31,25 @@ allowed-idents-below-min-chars = ["x", "y", "z", "i", "j", "k", "n", "id"]
 # Documentation requirements
 missing-docs-in-crate-items = true
 
-# Disallowed macros (prevents accidental debug output in production)
+# Disallowed macros. The library reports conditions as structured telemetry an
+# embedding application can read and act on (SessionMetrics / PeerMetrics
+# counters, FortressEvents, or report_violation!), never as log lines (#1047).
+# The level macros are disallowed. The default TracingObserver violation sink in
+# src/telemetry.rs, the only tracing output the library keeps, calls the
+# `tracing::event!` primitive instead: clippy resolves this lint at the crate
+# root for tracing expansions, so a scoped allow is ignored. Test-harness
+# diagnostics call `tracing::event!` too.
 disallowed-macros = [
-    { path = "std::dbg", reason = "Use tracing macros instead" },
-    { path = "std::print", reason = "Use tracing macros instead" },
-    { path = "std::println", reason = "Use tracing macros instead" },
-    { path = "std::eprint", reason = "Use tracing macros instead" },
-    { path = "std::eprintln", reason = "Use tracing macros instead" },
+    { path = "std::dbg", reason = "Emit structured telemetry instead (#1047)" },
+    { path = "std::print", reason = "Emit structured telemetry instead (#1047)" },
+    { path = "std::println", reason = "Emit structured telemetry instead (#1047)" },
+    { path = "std::eprint", reason = "Emit structured telemetry instead (#1047)" },
+    { path = "std::eprintln", reason = "Emit structured telemetry instead (#1047)" },
+    { path = "tracing::trace", reason = "Emit a SessionMetrics/PeerMetrics counter, a FortressEvent or report_violation! instead (#1047)" },
+    { path = "tracing::debug", reason = "Emit a SessionMetrics/PeerMetrics counter, a FortressEvent or report_violation! instead (#1047)" },
+    { path = "tracing::info", reason = "Emit a SessionMetrics/PeerMetrics counter, a FortressEvent or report_violation! instead (#1047)" },
+    { path = "tracing::warn", reason = "Emit a SessionMetrics/PeerMetrics counter, a FortressEvent or report_violation! instead (#1047)" },
+    { path = "tracing::error", reason = "Emit a SessionMetrics/PeerMetrics counter, a FortressEvent or report_violation! instead (#1047)" },
 ]
 
 # Allow unwrap/expect in test code (#[cfg(test)] modules and #[test] functions)

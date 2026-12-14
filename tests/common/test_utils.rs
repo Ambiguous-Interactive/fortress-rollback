@@ -456,7 +456,8 @@ pub fn create_chaos_socket_ephemeral(
 ///
 /// These issues typically resolve after a short delay, so this function:
 /// - Retries up to 15 times with exponential backoff (100ms, 200ms, 400ms, ... 1000ms)
-/// - Logs retry attempts via tracing for debugging
+/// - Logs retry attempts as tracing events (test-harness diagnostics; the
+///   level macros are disallowed in clippy.toml, see #1047)
 /// - Retries on error codes 10013 (WSAEACCES) and 10048 (WSAEADDRINUSE)
 ///
 /// # Example
@@ -483,7 +484,7 @@ pub fn bind_socket_with_retry(port: u16) -> Result<UdpNonBlockingSocket, Fortres
                 kind: SocketErrorKind::BindFailed { port },
             }
         })?;
-        tracing::debug!(port, "Successfully bound socket");
+        tracing::event!(tracing::Level::DEBUG, port, "Successfully bound socket");
         return Ok(socket);
     }
 
@@ -495,13 +496,14 @@ pub fn bind_socket_with_retry(port: u16) -> Result<UdpNonBlockingSocket, Fortres
             match UdpNonBlockingSocket::bind_to_port(port) {
                 Ok(socket) => {
                     if attempt > 0 {
-                        tracing::debug!(
+                        tracing::event!(
+                            tracing::Level::DEBUG,
                             port,
                             attempts = attempt + 1,
                             "Successfully bound socket after retries"
                         );
                     } else {
-                        tracing::debug!(port, "Successfully bound socket");
+                        tracing::event!(tracing::Level::DEBUG, port, "Successfully bound socket");
                     }
                     return Ok(socket);
                 },
@@ -525,7 +527,8 @@ pub fn bind_socket_with_retry(port: u16) -> Result<UdpNonBlockingSocket, Fortres
                             Some(10048) => "WSAEADDRINUSE",
                             _ => "unknown",
                         };
-                        tracing::warn!(
+                        tracing::event!(
+                            tracing::Level::WARN,
                             attempt = attempt + 1,
                             port,
                             delay_ms,

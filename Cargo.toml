@@ -63,9 +63,9 @@ inefficient_to_string = "warn"
 todo = "deny"
 # No unimplemented!() in production code
 unimplemented = "deny"
-# No debug macros in production (use tracing)
+# No debug macros in production (emit structured telemetry instead, #1047)
 dbg_macro = "warn"
-# Use tracing instead of print statements
+# No print statements (emit structured telemetry instead, #1047)
 print_stdout = "warn"
 print_stderr = "warn"
 
