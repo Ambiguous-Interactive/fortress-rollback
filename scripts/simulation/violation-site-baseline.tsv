@@ -145,6 +145,7 @@ site_id	kind	message_json
 70c1eab4e3ffe6fa	NetworkProtocol	"\"Received input with {} connection-status entries, expected {}\""
 71581899a67988dd	InternalError	"\"Failed to reserve the rollback checkpoint for {} input queues\""
 72c5357548d9e808	InternalError	"\"Failed to apply the buffered N-peer hot-join snapshot at frame {}: {}\""
+73700fa79bc4edab	FrameSync	"\"N-peer hot-join joiner cannot comply with the mesh's freeze convergence for reserved slot {}: the converged freeze frame {} sits strictly below the joiner's snapshot baseline {}; failing closed and tearing down \u2014 rejoin with a fresh session\""
 7429ddb0a570d0e2	InternalError	"\"Remote endpoint at {:?} had no handles during disconnect; using requested handle {}\""
 76c353b7e1c9c14d	NetworkProtocol	"\"{} receive attempts reached per-poll cap of {} datagram(s)\""
 773178f453ee3d84	Configuration	"\"N-peer hot-join serve for slot {} requires at least one local player on the coordinator (the pause caps survivors via the local slots' gossiped last-input frames); ignoring the join request\""

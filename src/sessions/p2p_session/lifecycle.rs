@@ -504,13 +504,7 @@ impl<T: Config> P2PSession<T> {
         // uses): leave `Running`, surface `NotSynchronized`, let the app
         // tear down and rejoin with a fresh session.
         #[cfg(feature = "hot-join")]
-        let npeer_joiner_baseline: Frame = self
-            .hot_join
-            .joiner
-            .as_ref()
-            .filter(|joiner| joiner.npeer)
-            .and_then(|joiner| joiner.applied_frame)
-            .unwrap_or(Frame::NULL);
+        let npeer_joiner_baseline: Frame = self.npeer_joiner_snapshot_baseline();
         #[cfg(feature = "hot-join")]
         let mut npeer_baseline_violation: Option<(PlayerHandle, Frame)> = None;
 
@@ -2388,6 +2382,19 @@ impl<T: Config> P2PSession<T> {
         confirmed < receipt_fold
     }
 
+    /// The applied snapshot frame `S` of a committed N-peer joiner, or
+    /// [`Frame::NULL`] for any other session. The joiner holds no history
+    /// below `S`, so a disconnect fold may not lower a freeze under it.
+    #[cfg(feature = "hot-join")]
+    pub(super) fn npeer_joiner_snapshot_baseline(&self) -> Frame {
+        self.hot_join
+            .joiner
+            .as_ref()
+            .filter(|joiner| joiner.npeer)
+            .and_then(|joiner| joiner.applied_frame)
+            .unwrap_or(Frame::NULL)
+    }
+
     /// Applies a freeze-frame convergence re-adjust to a RESERVED (or
     /// pre-reopen-pending) hot-join slot WITHOUT the generic disconnect
     /// path's endpoint teardown (session-33 round-5 review Finding 1).
@@ -2423,12 +2430,44 @@ impl<T: Config> P2PSession<T> {
     /// (reserved and pre-reopen-pending slots are frozen + disconnected); it
     /// fails closed with no state change, and the recompute-per-call fold
     /// retries on the next advance.
+    ///
+    /// On a committed N-peer joiner, a lowering strictly below the applied
+    /// snapshot frame cannot be complied with, exactly as in
+    /// `disconnect_player_at_frames`: it fails closed at `confirmed_before`
+    /// (the caller's pre-mutation ceiling) and tears the joiner down instead
+    /// of re-rolling (#1049).
     #[cfg(feature = "hot-join")]
     pub(super) fn converge_reserved_slot_freeze(
         &mut self,
         handle: PlayerHandle,
         agreed_last_frame: Frame,
+        confirmed_before: Frame,
     ) {
+        // N-peer joiner snapshot baseline (#1049): a joiner reserves the slots
+        // its snapshot carried dead, so a lowering of one of their freezes
+        // arrives here rather than at `disconnect_player_at_frames`. The same
+        // rule applies: a freeze lowered strictly below the applied snapshot
+        // frame rewrites history the joiner never simulated, so it fails
+        // closed and tears down instead of re-rolling.
+        let joiner_baseline = self.npeer_joiner_snapshot_baseline();
+        if !joiner_baseline.is_null() {
+            if let Some(status) = self.local_connect_status.get(handle.as_usize()) {
+                let converged = std::cmp::min(status.last_frame, agreed_last_frame);
+                if converged < status.last_frame && converged < joiner_baseline {
+                    report_violation!(
+                        ViolationSeverity::Error,
+                        ViolationKind::FrameSync,
+                        "N-peer hot-join joiner cannot comply with the mesh's freeze convergence for reserved slot {}: the converged freeze frame {} sits strictly below the joiner's snapshot baseline {}; failing closed and tearing down — rejoin with a fresh session",
+                        handle,
+                        converged,
+                        joiner_baseline
+                    );
+                    self.enter_fail_closed_disconnect_state_at(confirmed_before);
+                    self.teardown_npeer_joiner_terminal();
+                    return;
+                }
+            }
+        }
         let converged_status = {
             let Some(status) = self.local_connect_status.get_mut(handle.as_usize()) else {
                 report_violation!(
@@ -2837,10 +2876,13 @@ impl<T: Config> P2PSession<T> {
                             .as_ref()
                             .is_some_and(|pending| !pending.reopened && pending.handle == handle)
                     {
-                        if confirmed_before_disconnects.is_none() {
-                            confirmed_before_disconnects = Some(self.confirmed_frame());
-                        }
-                        self.converge_reserved_slot_freeze(handle, queue_min_confirmed);
+                        let confirmed_before = *confirmed_before_disconnects
+                            .get_or_insert_with(|| self.confirmed_frame());
+                        self.converge_reserved_slot_freeze(
+                            handle,
+                            queue_min_confirmed,
+                            confirmed_before,
+                        );
                         changed = true;
                         continue;
                     }

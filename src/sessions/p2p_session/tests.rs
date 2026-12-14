@@ -1454,8 +1454,9 @@ fn converge_reserved_slot_freeze_reports_invalid_and_connected_slots() {
         .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
         .expect("session");
 
-    session.converge_reserved_slot_freeze(PlayerHandle::new(99), Frame::new(0));
-    session.converge_reserved_slot_freeze(PlayerHandle::new(0), Frame::new(0));
+    let ceiling = session.confirmed_frame();
+    session.converge_reserved_slot_freeze(PlayerHandle::new(99), Frame::new(0), ceiling);
+    session.converge_reserved_slot_freeze(PlayerHandle::new(0), Frame::new(0), ceiling);
 
     let messages: Vec<String> = observer
         .violations()
@@ -19814,7 +19815,8 @@ fn reserved_slot_convergence_ahead_of_simulation_records_the_basis() {
     behind.local_connect_status[handle.as_usize()].last_frame = Frame::new(8);
     // current frame 0 <= converged 7: no resimulation, but the frozen
     // history still starts at 8.
-    behind.converge_reserved_slot_freeze(handle, Frame::new(7));
+    let ceiling = behind.confirmed_frame();
+    behind.converge_reserved_slot_freeze(handle, Frame::new(7), ceiling);
 
     assert_eq!(
         behind.local_connect_status[handle.as_usize()].last_frame,
@@ -20613,7 +20615,8 @@ fn reserved_slot_freeze_convergence_clears_a_latched_mismatch_above_floor() {
     session.local_connect_status[handle_c.as_usize()].disconnected = true;
     session.local_connect_status[handle_c.as_usize()].last_frame = Frame::new(10);
 
-    session.converge_reserved_slot_freeze(handle_c, freeze_frame);
+    let ceiling = session.confirmed_frame();
+    session.converge_reserved_slot_freeze(handle_c, freeze_frame, ceiling);
 
     assert!(
         !session.local_checksum_history.contains_key(&rewritten),
