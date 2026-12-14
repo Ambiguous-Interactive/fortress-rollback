@@ -5016,7 +5016,10 @@ fn input_ack_delay_stays_below_the_retry_interval() {
     let (mut protocol, _clock) = running_nudge_protocol();
     protocol.sync_config.running_retry_interval = Duration::from_millis(200);
     protocol.fps = 60;
-    assert_eq!(protocol.input_ack_delay(), protocol.floor_request_interval());
+    assert_eq!(
+        protocol.input_ack_delay(),
+        protocol.floor_request_interval()
+    );
     protocol.fps = 1;
     assert_eq!(protocol.input_ack_delay(), Duration::from_millis(100));
 }

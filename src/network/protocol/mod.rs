@@ -105,10 +105,10 @@ fn floor_round_seq_is_newer(candidate: u32, baseline: u32) -> bool {
 /// Lower bound on [`UdpProtocol::floor_request_interval`]: at most 1,000
 /// `FloorRequest`s per second per relay, whatever the configured `fps` (#979).
 const MIN_FLOOR_REQUEST_INTERVAL: Duration = Duration::from_millis(1);
-/// Endpoint polls of a clock that has not moved after which an owed
-/// [`InputAck`] goes out anyway (#1035). A poll and the next advance's own poll
-/// make two, so a steady loop still carries the ack on its Input; a frozen or
-/// coarse injected clock cannot hold the ack past a third poll.
+/// Consecutive endpoint polls at one instant after which an owed [`InputAck`]
+/// goes out anyway (#1035). A poll and the next advance's own poll make two,
+/// so a steady loop still carries the ack on its Input; an injected clock that
+/// stops, wherever it stops, or a coarse one cannot hold the ack past a third.
 const INPUT_ACK_STOPPED_CLOCK_POLLS: u8 = 3;
 
 fn next_floor_round_seq(current: u32) -> u32 {
@@ -382,8 +382,11 @@ where
     /// it from `poll` once it has been owed for [`Self::input_ack_delay`], or
     /// for [`INPUT_ACK_STOPPED_CLOCK_POLLS`] polls of a clock that has not moved.
     input_ack_owed: bool,
-    /// Polls that have seen the current owed ack, and the time of the first.
+    /// Consecutive polls at one instant that have seen the current owed ack
+    /// (0 until a poll first sees it), the instant of the last of them, and
+    /// the time of the first poll that saw the ack.
     input_ack_owed_polls: u8,
+    input_ack_last_poll: Instant,
     input_ack_owed_since: Instant,
     disconnect_notify_sent: bool,
     disconnect_event_sent: bool,
@@ -1113,6 +1116,7 @@ impl<T: Config> UdpProtocol<T> {
             running_last_input_recv: now,
             input_ack_owed: false,
             input_ack_owed_polls: 0,
+            input_ack_last_poll: now,
             input_ack_owed_since: now,
             disconnect_notify_sent: false,
             disconnect_event_sent: false,
@@ -2600,7 +2604,9 @@ impl<T: Config> UdpProtocol<T> {
             if ack_disposition == AckDisposition::Apply {
                 self.apply_classified_ack_frame(body.ack_frame, ack_disposition);
             }
-            self.input_ack_owed = true;
+            // At once, not owed (#1035): this sender is retrying because our
+            // acks were lost, and its new frames stay undecodable until one lands.
+            self.send_input_ack();
         }
     }
 
@@ -2665,9 +2671,12 @@ impl<T: Config> UdpProtocol<T> {
 
     /// How long an owed [`InputAck`] may wait for an `Input` to carry it: the
     /// same sub-frame spacing as [`Self::floor_request_interval`], so a peer
-    /// that advances every frame never sends it alone (#1035).
+    /// that advances every frame and polls once per frame sends none alone
+    /// (#1035), and at most half the retry interval, so at a low `fps` the
+    /// sender's retry does not fire before the ack lands.
     pub(super) fn input_ack_delay(&self) -> Duration {
         self.floor_request_interval()
+            .min(self.sync_config.running_retry_interval / 2)
     }
 
     /// Bumps the monotonic per-request sequence number and queues a
