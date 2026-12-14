@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797259009965,
+  "lastUpdate": 1797261589158,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "243b104fa3f0e8a7caef63f799467c3f2b75b488",
-          "message": "fix(hot-join): commit a 2-peer join on the joiner's input; fail closed after an abort (#961) (#962)\n\n## Description\n\nCloses #961, the P0 from bug-hunt digest #953 (finding 1), which a red\ntest confirmed.\n\nA 2-peer hot-join joiner applies the snapshot and goes `Running` before\nthe host sees its `StateSnapshotAck`. If every ack was lost through the\nserve timeout, the host aborted the serve and resumed with the slot\nreserved and frozen, while the joiner kept playing its real input. The\npeers stayed connected and diverged at every confirmed frame. Desync\ndetection reported it, but the session never resolved it.\n\nWhile the serve was open, the host's endpoint discarded the joiner's\ninputs (`defer_input_processing`), so they could not rescue the join.\n\n### Fix\n\n1. **Implicit ack** (`UdpProtocol::on_input`, Phase 3 of\n`poll_hot_join_host`). The joiner sends input only after it applies the\nsnapshot. Its unacked stream starts at the activation frame `F`:\nhot-join requires input delay 0, and the apply aligns the queue at `F`.\n- A deferring endpoint now records the `start_frame` of the newest\ndeferred `Input` that carries data.\n- Phase 3 commits when that frame equals `F`, exactly as it does on the\nack.\n- Inputs cross the same link as the ack and are sent every frame, so ack\nloss alone no longer aborts a join whose joiner is running.\n2. **Fail closed on a split** (`abort_hot_join_serve`,\n`fail_closed_on_abandoned_joiners`, `fail_close_abandoned_joiner`).\n- The endpoint keeps deferring after an abort. A joiner that never\napplied sends no input, so input on a reserved slot with no open serve\nproves a split. The scan runs before Phase 1, so a late `JoinRequest`\nfrom that joiner cannot reopen a serve for it.\n- In Phase 3, an ack for another frame, or input that starts anywhere\nbut `F`, also proves a split: a joiner applies at most once. That serve\naborts at once instead of pausing the host until the timeout. This\nretires the old \"Ignoring hot-join ack\" branch, which this rule makes\nunreachable.\n- On a split, the host reports an Error violation, sends the joiner a\nGoodbye (`send_goodbye_now`), re-arms the endpoint (`rearm_for_rejoin`:\na fresh connection ID), and clears the retry backoff. That is the same\nrecovery as when a reserved slot's peer dies.\n- The joiner sees `Disconnected` instead of running a slot the host\nkeeps frozen. A rebuilt joiner session can join the slot again.\n\n**Scope:** only 2-peer serves defer a reserved slot's input; a 2-peer\nserve opens only when `remotes.len() <= 1`. N-peer joins already buffer\nthe snapshot until commit and are unchanged.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n\n## Verification Impact\n\n- [x] `none`: `model-impact.py affected --base origin/main` reports no\nmapped verification impact. No TLA spec models hot-join.\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (no doc describes the\nabort's input handling)\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n(**Pre-existing:**, since hot-join shipped in 0.10.0)\n- [ ] I have updated relevant examples in the `examples/` directory (not\nneeded)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\nRed first. Both integration tests fail on `main` with the `src/` change\nstashed:\n\n- `two_peer_lost_snapshot_acks_still_complete_the_join`: only the\njoiner's acks are lost, through a full 600-poll serve timeout.\n- On `main`: `peer_joined=false`, both peers `Running`, no disconnects.\nAn earlier draft of this test measured divergence at 695 of 696 common\nconfirmed frames, with 22 `DesyncDetected`.\n- Now: the join commits and the states match at every common confirmed\nframe from `F`.\n- `two_peer_serve_abort_after_apply_fails_closed`: every joiner packet\nis lost from the serve's opening for 30 polls. A 20-poll serve timeout\nfires, while the 2-second (40-poll) disconnect timeout does not.\n  - On `main`: diverged at 515 of 516 frames, both `Running`.\n- Now: the host's serve times out, the host resumes solo, and the peers\ntear down.\n- `two_peer_fail_closed_slot_rejoins_with_a_fresh_session`: after the\nfail-close, the joiner rebuilds its session at the same address and\njoins the slot. It fails on the first commit, where the joiner stayed\n`HotJoining`.\n- `two_peer_late_join_request_after_apply_fails_closed_at_once`: the\njoiner's last `JoinRequest` reaches the host only after the serve timed\nout, and its ack and input arrive two polls later. The host must resume\nwithin 2 polls of their release. With this change it resumes in 1 poll;\non the first commit it stayed paused for 6.\n-\n`staged_legacy_serve_reports_stale_ack_invalid_handle_and_missing_status`\n(unit): a mismatched ack now aborts the serve and reports the split,\ninstead of being ignored.\n- `deferred_input_records_only_framed_input_and_clears_on_toggle`\n(protocol unit test): empty and unframed packets are not evidence, the\nnewest framed one is, taking it drains it, and toggling deferral clears\nit.\n\nFull runs:\n\n- `cargo nextest run`: 3544 passed. With\n`tokio,json,hot-join,violation-census`: 3919 passed.\n- `cargo test --doc --features tokio,json,hot-join`: 169 passed.\n- `cargo clippy --workspace --all-targets -D warnings` with\n`tokio,json`, `+hot-join`, and `+violation-census,trace-validation`:\nclean.\n- `violation-site-baseline.tsv` regenerated: adds the split\n`NetworkProtocol` site and its re-arm `InternalError` site, and removes\nthe unreachable stale-ack site.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: all checks\npassed.\n\n## Review\n\n- **Fresh-context review, round 1.** Both findings are fixed in\n02fcb368.\n- Major: the first commit's `UdpProtocol::disconnect` raised no event,\nso the dead-endpoint re-arm never ran and the slot could not be joined\nagain.\n- Minor: a late `JoinRequest` reopened a serve that wiped the split\nevidence.\n- It checked and found sound: the implicit ack cannot be forged; no\nfail-close can fire falsely on N-peer meshes or on a joiner that never\napplied; and the joiner re-sends input from `F` after the implicit\ncommit.\n- **CI round 1:** Changelog Reminder failed because `[Unreleased]` had\n25 entries against a budget of 24. The #945 and #947 `ContinueWithout`\nentries, which describe the same case, are now one final-state entry.\n- **CodeRabbit:** its first review was on 1cbaef8c.\n  - The changelog-budget and re-join findings were fixed in 02fcb368.\n- The input-delay finding cannot happen in a working join. The builder\nrejects any non-zero delay, and a runtime delay set while `HotJoining`\nalready breaks the joiner's own first advance. That joiner-side gap is\nfiled as #963.\n  - It approved 02fcb368. OpenAI review: 0 findings on both commits.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-12T10:27:54Z",
-          "tree_id": "552e6e7d8f4c6c14640572e5481ec5382d2d2ffb",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/243b104fa3f0e8a7caef63f799467c3f2b75b488"
-        },
-        "date": 1797072100184,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60800,
-            "range": "± 1168",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 31133,
-            "range": "± 111",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1862,
-            "range": "± 130",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1555,
-            "range": "± 113",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3022,
-            "range": "± 220",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5422,
             "range": "± 446",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "86deeaea1decf15423f7a1fd68e83e0e57b85e6a",
+          "message": "fix(hot-join): a non-serving session withholds inputs from a reserved endpoint until its stream starts (#1057) (#1075)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1057.\n\n## Problem\n\nSince #1049, an N-peer joiner keeps a slot its snapshot carried dead\nreserved, with its endpoint open for the slot's next occupant. If that\noccupant connects to the endpoint well before the coordinator's\n`ReactivateSlot` reaches the joiner, the joiner sends it simulation\ninputs. The occupant is still joining, so it defers them and sends no\nacks. The endpoint's `pending_output` grows by one frame per advance.\n\nAt `pending_output_limit` (128) the endpoint disconnects. When the\ndirective arrives, the joiner re-arms the disconnected endpoint. The\noccupant is still bound to the old connection, so it filters the new\none, and it never joins until it rebuilds its session.\n\n## Fix\n\nA session that does not serve hot-joins now withholds simulation inputs,\ninput-delay gap-fill included, from a reserved endpoint whose input\nstream has not started. It uses the skip the coordinator already takes\nduring a serve's retry backoff\n(`HotJoinState::withholds_inputs_from_reserved`, ORed into that branch\nof the send loop), so the endpoint's other messages still flush.\n\n- **Non-serving only.** `rearm_dropped_slot_for_rejoin` runs only with\n`accept_hot_join`, and a joiner is built with `accept_hot_join: false`\nand no reserved slots. A non-serving session reserves a slot in three\nways: the joiner's carried-dead slots (#1049), a survivor's slot between\naccepting a `ReactivateSlot` and the reopen, and that slot again after a\n`JoinAborted`. None is live. A serving session is unchanged: it keeps\nbridging to its reserved endpoints outside a serve's retry backoff.\n- **Unstarted streams only** (new `UdpProtocol::input_stream_started`:\nan input queued, or one acknowledged, since the endpoint was built or\nre-armed). The reopen starts the stream with a backfill from the\noccupant's own activation frame (`plan_joiner_backfill`), so no input\nsent before it is needed. A started stream must stay contiguous: an\n`Input` message encodes `pending_output` as one run of consecutive\nframes from its oldest, and the backfill counts a queue whose oldest\nframe is at or below F as covered, so a gap would mislabel every later\nframe. After a reopen and then an abort, the occupant retries from the\nsame session, so the survivor keeps sending as before. The first tier\nrun without this guard stalled the `abort_then_retry_const` battery\nvariant: B left a gap that it could never send.\n\n## Tests\n\n\n`npeer_mesh::npeer_joiner_withholds_inputs_from_an_early_occupant_until_the_slot_reopens`.\nA quad mesh with D dead and C already joined. D's occupant is built\nagainst the joiner and cannot reach the coordinator A for\n`pending_output_limit + 32` frames, with its sync timeout raised so it\nkeeps waiting. Then the block lifts.\n\n- During the hold, the joiner raises its input delay by 2. Its D\nendpoint stays `Running`, and nothing is ever queued for it (peak\n`pending_output` 0). Without the gap-fill skip, the test fails.\n- After the hold, the occupant joins: the joiner reopens D, both sides\nconfirm 20 frames past the occupant's first confirmed frame, and the\noccupant never reports the joiner as interrupted or disconnected.\n\nRed on main: the joiner's D endpoint leaves `Running` at frame 129. With\nthe hold-phase assertions disabled, the occupant never joins on main. It\nstays `Synchronizing`, with `NetworkInterrupted` from C and then A.\n\n\n`network::protocol::tests::input_stream_started_tracks_a_queued_or_acknowledged_input`\npins each operand of the new predicate (a queued input; an acknowledged\none with nothing queued) and the re-arm reset.\n\nThe CHANGELOG folds #1057 into the #1049 entry, which keeps\n`[Unreleased]` within its 24-entry budget.\n\n## Review\n\nA fresh-context review found no Critical or Major issues. Fixed here:\nthe input-delay gap-fill could start a withheld stream (Minor), and the\ndocs now give the accurate reason a started stream must not pause (Nit).\nFiled as #1074: a survivor that reopens and then aborts keeps its\nstarted stream flowing to a retrying occupant. That predates this change\nand is unchanged by it.\n\n## Validation\n\n- `cargo fmt --check`, and clippy over all targets with\n`hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census`\nand `-D warnings`.\n- `cargo tfull`: 4066 passed. The hot-join workspace suite\n(`tokio,json,hot-join`): 4067 passed. Both new tests ran in both.\n- `scripts/ci/agent-preflight.py --full`: 34 checks passed, including\nchangelog-release-ready and no-tracing-macros.\n- `scripts/verification/model-impact.py affected --base origin/main`: no\nmapped verification impact.\n- Hand mutants, each killed by a new test: the `!` before\n`input_stream_started()` deleted, the `!` before `accept_hot_join`\ndeleted, the send loop's `||` turned to `&&`, and the predicate's `||`\nturned to `&&`. The first one first survived the red test's `peak < 8`\nbound (one input slips through), so the bound is now `peak == 0`.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-14T15:07:05Z",
+          "tree_id": "39e71175e64cefaf4f2c4c4f3e5d00e0f1f9bd6a",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/86deeaea1decf15423f7a1fd68e83e0e57b85e6a"
+        },
+        "date": 1797261587667,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 32099,
+            "range": "± 2630",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 16890,
+            "range": "± 598",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 684,
+            "range": "± 71",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 722,
+            "range": "± 52",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5414,
+            "range": "± 411",
             "unit": "ns/iter"
           }
         ]
