@@ -4306,7 +4306,8 @@ impl<T: Config> P2PSession<T> {
         }
 
         // Un-defer ALL remote endpoints (see the rustdoc argument above),
-        // and record which endpoints are NOT yet Running: the joiner's own
+        // and record which endpoints are still handshaking (not yet
+        // synchronized; `Disconnected`/`Shutdown` are left out): the joiner's own
         // inputs from F onward cannot reach them organically (`send_encoded_input`
         // no-ops pre-Running), so each gets the late-sync backfill at its
         // first observed Running — see

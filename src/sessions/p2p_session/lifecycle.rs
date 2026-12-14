@@ -2427,6 +2427,9 @@ impl<T: Config> P2PSession<T> {
     /// `disconnect_player_at_frames`: it fails closed at `confirmed_before`
     /// (the caller's pre-mutation ceiling) and tears the joiner down instead
     /// of re-rolling (#1049).
+    /// A call that lowers nothing on a freeze already below that frame
+    /// returns without arming a re-simulation, which would roll back below
+    /// the only saved history (#1061).
     #[cfg(feature = "hot-join")]
     pub(super) fn converge_reserved_slot_freeze(
         &mut self,
@@ -2444,7 +2447,15 @@ impl<T: Config> P2PSession<T> {
         if !joiner_baseline.is_null() {
             if let Some(status) = self.local_connect_status.get(handle.as_usize()) {
                 let converged = std::cmp::min(status.last_frame, agreed_last_frame);
-                if converged < status.last_frame && converged < joiner_baseline {
+                if converged < joiner_baseline {
+                    if converged == status.last_frame {
+                        // Nothing to lower: the agreed freeze is already this
+                        // slot's own. The caller never converges without a
+                        // lowering, but arming the re-simulation below would
+                        // roll back past the only saved history, which
+                        // `disconnect_player_at_frames` refuses too (#1061).
+                        return;
+                    }
                     report_violation!(
                         ViolationSeverity::Error,
                         ViolationKind::FrameSync,

@@ -37567,9 +37567,13 @@ mod npeer_mesh {
     /// #1061: a committed N-peer joiner's reserved-slot freeze convergence
     /// fails closed only for a lowering strictly below its snapshot baseline,
     /// matching the strict `<` in `disconnect_player_at_frames` (#1049).
-    /// Three cases: no lowering of a carried-dead freeze already below the
-    /// baseline (the normal case), a lowering exactly to the baseline (both
-    /// accepted), and a lowering below it (fails closed and tears down).
+    /// Three cases:
+    /// - a call that lowers nothing on a carried-dead freeze already below the
+    ///   baseline changes nothing and arms no re-simulation (the caller never
+    ///   makes it; arming one would roll back below the only saved history);
+    /// - a lowering exactly to the baseline is accepted;
+    /// - a lowering below it fails closed at the caller's ceiling and tears
+    ///   down.
     #[test]
     fn npeer_joiner_freeze_convergence_fails_closed_only_below_its_baseline() {
         let mut duo = quad_mesh_with_dead_d_and_dropped_c(600, 6);
@@ -37585,19 +37589,28 @@ mod npeer_mesh {
             "staging: slot 3 is carried dead below the baseline {baseline} ({carried:?})"
         );
         let ceiling = session.confirmed_frame_fold();
+        let disconnect_frame_before = session.disconnect_frame;
 
         session.converge_reserved_slot_freeze(dead, carried.last_frame, ceiling);
         assert_eq!(
             session.current_state(),
             SessionState::Running,
-            "no lowering of a freeze already below the baseline must not fail closed"
+            "a call that lowers nothing must not fail closed"
         );
         assert_eq!(
             session.local_connect_status[3].last_frame,
             carried.last_frame
         );
+        assert_eq!(
+            session.disconnect_frame, disconnect_frame_before,
+            "nor arm a re-simulation from below the baseline"
+        );
 
-        // A freeze above the baseline, lowered exactly to it.
+        // A freeze above the baseline, lowered exactly to it. The staging
+        // stands in for a slot that dropped after the join and is reserved
+        // (an accepted `ReactivateSlot`, or a pending reactivation not yet
+        // reopened): a carried-dead slot cannot be frozen above the
+        // snapshot frame, and the guard reads only the freeze and baseline.
         session.local_connect_status[3].last_frame = Frame::new(baseline.as_i32() + 2);
         session.converge_reserved_slot_freeze(dead, baseline, ceiling);
         assert_eq!(
@@ -37608,10 +37621,15 @@ mod npeer_mesh {
         assert_eq!(session.local_connect_status[3].last_frame, baseline);
 
         session.converge_reserved_slot_freeze(dead, Frame::new(baseline.as_i32() - 1), ceiling);
-        assert_ne!(
+        assert_eq!(
             session.current_state(),
-            SessionState::Running,
+            SessionState::Synchronizing,
             "a lowering strictly below the baseline fails closed"
+        );
+        assert_eq!(
+            session.halt_confirmed_ceiling,
+            Some(ceiling),
+            "at the caller's pre-mutation ceiling"
         );
         assert!(
             session
@@ -40597,9 +40615,12 @@ fn an_npeer_joiner_floors_an_endpoint_carrying_any_live_slot() {
 
 /// #1061: an N-peer activation frame must sit strictly above the confirmed
 /// fold, even where the fold runs ahead of the sync layer's last confirmed
-/// frame (here after an advance, before the next one discards inputs). An
-/// activation exactly at the fold would reposition the queue into confirmed
-/// history.
+/// frame (here by the input delay, since the sync layer clamps its value to
+/// the current frame). The fold is the last confirmed frame, inclusive, so an
+/// activation exactly at it would replace an input this session already
+/// confirmed with the frozen value. The predicate depends only on its inputs,
+/// so the staging uses a host with a reserved slot, although only survivors
+/// call it.
 #[cfg(feature = "hot-join")]
 #[test]
 fn npeer_activation_frame_must_sit_above_the_confirmed_fold() {
