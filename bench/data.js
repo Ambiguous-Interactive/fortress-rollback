@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797267655772,
+  "lastUpdate": 1797268529794,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "63a3284072425075dcbba6fe7bf0857dd0a3a9a1",
-          "message": "fix(hot-join): certify a dead joiner's drop from a snapshot at the freeze frame (#968) (#971)\n\n## Summary\n\nFixes the last open case of #964. The joiner of an N-peer hot-join dies\nright after the commit, before its input at the activation frame `F`\nspreads, and the serve's snapshot frame `S` equals the slot's freeze\nframe `f0`. The survivors must certify the slot's drop at `F - 1`.\n\nWhen the mesh is idle between a drop and the rejoin serve, `S == f0`, so\nthe reactivation floor's window `(f0, F)` is empty. Three things failed\nin that shape:\n\n- The inventory receipt reported nothing for the slot, so every\ninventory was discarded for `MissingHistory`.\n- The freeze at cut `F - 1` had no retained input to freeze with.\n- A certified cut re-simulates frame `cut` itself, and the floor failed\nclosed at frame `f0`, the slot's last live frame.\n\nBoth survivors timed out in Inventory and failed closed to\n`Synchronizing`.\n\nCloses #968.\n\n## Fix\n\n`ReactivationFloor` now records how frame `frozen_bound` was presented,\nbut only when the window is empty (`frozen_bound == F - 1`). It serves\nexactly that presentation for that frame.\n\n- **What is recorded.** If an earlier floor served the frame (a drop cut\ninside an earlier window, #964), its presentation is kept. Otherwise the\nframe was the slot's last live frame, which every survivor simulated\nwith the agreed frozen value as a real, `Confirmed` input. With no\ncaptured value, the frame stays unservable.\n- **One helper for all readers.**\n`ReactivationFloor::presentation(frame)` covers both the window and the\nbound. `synchronized_inputs`, `confirmed_inputs`,\n`reactivation_floor_input` (the drop's freeze fallback), the receipt\n(through the new `reactivation_floor_last_served`, which replaces\n`reactivation_floor_window`) and the rollback clamp\n`oldest_servable_input_frame` all use it.\n- **Frame stamps.** `confirmed_inputs` stamps a live bound with its\nframe, as the queue does, and a frozen one with `Frame::NULL`, as the\nfrozen branch does.\n- **What stays the same.** Frames below `f0` still fail closed. A\nnon-empty window records no bound, so #964's path is unchanged.\n\nThe joiner needs no change: at `f0 == S` it arms no floor and serves\nframe `S` from its seeded ring as `Confirmed`, which matches the\nsurvivors.\n\n## Tests\n\n- `npeer_idle_boundary_joiner_death_survivors_certify_the_drop`\n(`src/sessions/p2p_session/tests.rs`). It stages the idle boundary `S ==\nf0`, kills the joiner right after `Running`, and asserts:\n- both survivors emit `PeerDropped`, stay `Running` and confirm past\nwhat they held;\n  - neither raises `DesyncDetected`;\n- both freeze at the same cut `F - 1`, and A and B agree byte for byte;\n- each survivor's state@`F` after the drop's re-simulation of frame `f0`\nequals its first simulation. The shadows fold the disconnect bit into\nthe state, so this checks input and status.\n\nIt is red on `main` (\"survivor A must certify the dead slot's drop\"). It\nalso fails if the recorded status is mutated to `Disconnected`\n(\"re-simulating frame f0 reproduces its first simulation on A\").\n-\n`an_empty_reactivation_window_serves_its_bound_frame_as_first_presented`\nchecks the sync layer for this shape:\n  - `synchronized_inputs` and `confirmed_inputs` at `f0`;\n  - frames below `f0` still fail closed;\n  - the rollback clamp is not raised to `F`;\n  - the freeze at the bound cut.\n-\n`an_empty_reactivation_window_inherits_or_withholds_its_bound_presentation`\ncovers an earlier floor's `Disconnected` presentation carried over, and\na slot with no captured value staying unservable.\n- The idle-boundary staging moved into `stage_idle_boundary_join`,\nshared with\n`npeer_real_joiner_bridge_agrees_at_freeze_frame_equal_snapshot_frame_boundary`,\nwhich is otherwise unchanged.\n\n## Verification\n\n- `cargo nextest run`:\n  - with `tokio,json,hot-join,violation-census`: 3931 passed;\n  - with default features: 3544 passed.\n- Clippy with `-D warnings` on three feature sets.\n- Rustdoc with `-D warnings`; doc tests: 169 passed.\n- The violation-site baseline is unchanged (312).\n- `agent-preflight.py --full`.\n\n## Review\n\nThe fresh-context review found no Critical or Major issues. Its Minor\nfindings:\n\n- **Fixed:** stale \"frames at or below `f0` fail closed\" docs; the\ninherited-presentation branch is now documented as defense in depth,\nsince survivors reject a reopen at or below a committed activation\nframe; the `Confirmed` comment now notes that a survivor which predicted\nframe `f0` correctly ran it as `Predicted`, which differs only in a\nstatus the peers need not agree on; a line was reflowed; CHANGELOG\nwording.\n- **Recorded, not changed (pre-existing):**\n`oldest_servable_input_frame` lowers a floored queue's contribution\nunconditionally, even once the live ring has discarded frames neither it\nnor the floor can serve. The maximum over the other live queues hides\nthis in practice. A guard on `range.first <= activation_frame` would\nmake it exact.\n- **Noted:** within this fixture's horizon the \"no `DesyncDetected`\"\nassertion is likely vacuous (interval 60). The state@`F` and A/B byte\ncomparisons are the real checks.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-12T13:45:49Z",
-          "tree_id": "9d20ff5d9e0facb7f8b904acda12352fce509f7c",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/63a3284072425075dcbba6fe7bf0857dd0a3a9a1"
-        },
-        "date": 1797083939406,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60639,
-            "range": "± 497",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 32382,
-            "range": "± 2033",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1863,
-            "range": "± 111",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1554,
-            "range": "± 91",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3141,
-            "range": "± 181",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3199,
             "range": "± 251",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a88f304daafbf0bc0e9af5c1e92e7196a345c52b",
+          "message": "test(sessions): the n-player majority fixture runs on a frozen clock (#1080) (#1081)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1080.\n\n## Failure\n\n`announced_donor_defers_missing_history_until_the_operation_deadline`\nfailed once on main's `Miri (macOS - sessions)` job, run 49327737506 on\n1cd4ba94. The session was `Running` where the operation deadline should\nhave failed the attempt closed. A rerun of the job passed, so this is a\ntiming flake.\n\n## Cause\n\nThe n-player majority fixture ran on the wall clock, and CI runs Miri\nwith isolation disabled, so a slow run moves real time.\n\nWhen the attempt opened about a second before its first drive, and one\nendpoint crossed the 1 s `COORDINATED_DROP_FALLBACK_GRACE` in that\nwindow, `coordinated_drop_deadline` granted the #984 silence extension.\n`latch_deadline` latched it as an absolute instant, so the test's 3 s\nbackdate of `started_at` passed the base deadline but never the latch.\n\nThat state reproduces the CI assertion when set explicitly: `started_at`\n1 s back, one endpoint silent for 1.05 s. A uniform delay does not,\nbecause it silences every endpoint, which drops the answering count\nbelow quorum.\n\n## Fix\n\n- `n_player_majority_session_with_socket` injects a frozen protocol\nclock, so no time passes between construction, staging and the drives\nunless a test moves it.\n- Its 180 callers include\n`drive_coordinated_drop_fails_closed_when_only_unresponsive_reports_are_missing`.\nThat test was exposed to the opposite flake: a first drive more than 2 s\nafter the attempt opened would time out early.\n  - The library's deadline extension is intended and unchanged.\n- `n_player_majority_fixture_clock_never_advances` pins the frozen\nclock. It fails on the wall clock.\n- Review nits:\n- Comments that said these drives time out on the wall clock now note\nthe frozen fixture.\n- `a_deferred_fallback_prepare_keeps_the_committed_attempts_deadline`\nbackdates the committed start by 100 ms, so a deferral that reset it to\n`now` would still show.\n  - The new test's sleep is marked deliberate.\n\n## Validation\n\n- `cargo fmt --check`, and clippy over all targets with the full feature\nset and `-D warnings`.\n- `cargo tfull` and the hot-join workspace suite: 4074 and 4075 passed.\nPreflight `--full`: all checks passed.\n- After the review nits and a rebase onto 503225ed: clippy, and all 583\n`p2p_session::tests` tests.\n- `model-impact.py affected --base origin/main`: no mapped verification\nimpact.\n\n## Review\n\nA fresh-context review found nothing blocking. It worked the mechanism\nthrough `coordinated_drop_deadline` and `latch_deadline`, and confirmed\nthat every time read in these sessions goes through\n`ProtocolConfig.clock`. It also checked all 180 callers for vacuity:\nnone sleeps, polls endpoints or relies on timers, and every\ntime-dependent assertion backdates explicitly. Its three nits are fixed\nhere.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-14T17:04:05Z",
+          "tree_id": "2ba76bee423be7d507ab50d866ff636cf368c12e",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/a88f304daafbf0bc0e9af5c1e92e7196a345c52b"
+        },
+        "date": 1797268528498,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 24277,
+            "range": "± 1045",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 12998,
+            "range": "± 120",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 450,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 562,
+            "range": "± 17",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5113,
+            "range": "± 209",
             "unit": "ns/iter"
           }
         ]
