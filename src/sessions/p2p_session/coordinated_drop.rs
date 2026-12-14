@@ -3662,6 +3662,7 @@ impl<T: Config> P2PSession<T> {
             {
                 self.coordinated_drop.fallback_prepare = None;
                 let first_seen_at = candidate.first_seen_at;
+                let operation = candidate.prepare.operation;
                 // The prepare may have arrived from the requester or a relay;
                 // the acting authority is the deterministic fallback, so admit
                 // it under that identity. A rejected candidate must not fail
@@ -3674,8 +3675,15 @@ impl<T: Config> P2PSession<T> {
                     // The fallback admission must not restart the operation
                     // deadline: the prepare has been in flight since the first
                     // copy arrived, so the bounded attempt still ends at the
-                    // original deadline.
-                    if let Some(active) = self.coordinated_drop.active.as_mut() {
+                    // original deadline. `Ok` also covers a prepare that was
+                    // only deferred behind, or discarded by, another active
+                    // attempt; that attempt keeps its own deadline (#1054).
+                    if let Some(active) = self
+                        .coordinated_drop
+                        .active
+                        .as_mut()
+                        .filter(|active| active.operation == operation)
+                    {
                         active.started_at = std::cmp::min(active.started_at, first_seen_at);
                     }
                 }
