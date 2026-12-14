@@ -16,8 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- A peer no longer sends a separate `InputAck` for every input packet it receives, since the `Input` it sends each frame carries the acknowledgement; a full frame over loopback UDP takes 37% less time at 16 players and 33% less at 8 (#1035).
-- An acknowledgement still goes out alone when no `Input` follows within three quarters of a frame, such as at the prediction limit or to a spectator, or after three polls of an injected clock that has not moved (#1035).
+- A peer no longer sends a separate `InputAck` for every input packet it receives, since the `Input` it sends each frame carries the acknowledgement; a full frame over loopback UDP takes about a third less time at 8 and 16 players (#1035).
+- An acknowledgement still goes out alone at once for a batch that recovers lost frames, or when no `Input` follows within three quarters of a frame, such as at the prediction limit, to a spectator, or after three polls of a stopped injected clock (#1035).
 - After a drop is committed and every survivor reports it, survivors stop the double-failure floor round, so its `FloorRequest`/`FloorReply` traffic ends. A 16-player frame after one drop runs 36% fewer instructions (#995).
 - A hot-joined session, or one with a hot-join serve or reactivation in progress, keeps that floor round running (#995).
 - Once every drop has settled, a survivor's disconnect fold only applies the committed cuts instead of walking every slot and peer on each advance. A 16-player survivor's `advance_frame` runs 8% fewer instructions (#986).
