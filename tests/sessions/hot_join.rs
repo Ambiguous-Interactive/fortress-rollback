@@ -5692,13 +5692,14 @@ fn a_rejoin_after_a_graceful_drop_keeps_the_departed_players_frames() -> Result<
     Ok(())
 }
 
-/// #1045: a sparse-saving host can serve a join at a saved frame `F` below the
-/// frame its endpoint toward the joiner started running at, so the Input it
-/// sent before the commit starts past `F`. One of those can reach the joiner
-/// after it applies the snapshot and before the commit's backfill from `F`.
-/// The joiner accepted it, which made the backfill look stale, so it never
-/// received the host's input at `F` and both peers stopped at the prediction
-/// window with no violation reported.
+/// #1045: a host with sparse saving, or with an input delay of at least 4, can
+/// serve a join at a saved frame `F` below the frame its endpoint toward the
+/// joiner started running at, so the Input it sent before the commit starts
+/// past `F`. One of those can reach the joiner after it applies the snapshot
+/// and before the commit's backfill from `F`. The joiner accepted it, which
+/// made the backfill look stale, so it never received the host's input at `F`
+/// and both peers stopped at the prediction window, with no violation reported
+/// on the host.
 #[test]
 fn a_two_peer_join_survives_host_input_sent_past_the_activation_frame() {
     use fortress_rollback::SaveMode;
@@ -5709,6 +5710,7 @@ fn a_two_peer_join_survives_host_input_sent_past_the_activation_frame() {
         (10, 2, SaveMode::Sparse),
         (11, 2, SaveMode::Sparse),
         (2, 0, SaveMode::Sparse),
+        (8, 4, SaveMode::EveryFrame),
         (8, 2, SaveMode::EveryFrame),
     ] {
         let case = format!("join at host frame {join_at}, host delay {host_delay}, {save_mode:?}");

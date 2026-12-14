@@ -2188,6 +2188,15 @@ fn a_resumed_joiner_holds_back_a_first_input_past_its_activation_frame() {
         Frame::NULL,
         "a first input starting past the activation frame is held back"
     );
+    assert_eq!(
+        protocol.peer_metrics().inputs_held_past_activation,
+        1,
+        "the held-back input is counted"
+    );
+    assert!(
+        protocol.event_queue.is_empty(),
+        "a held-back input yields no event"
+    );
     let from_activation = input_from(&protocol, 7, &[7, 8, 9, 10, 11, 12]);
     protocol.on_input(&from_activation);
     assert_eq!(
@@ -2201,6 +2210,26 @@ fn a_resumed_joiner_holds_back_a_first_input_past_its_activation_frame() {
         Frame::new(12),
         "the late one is now stale"
     );
+    assert_eq!(
+        protocol.peer_metrics().inputs_held_past_activation,
+        1,
+        "a stale resend is not held back"
+    );
+    // From here the ordinary next-frame rule applies: a gap is dropped as
+    // undecodable, not counted against the activation frame.
+    // A gap is rejected before decoding, so its bytes are never read.
+    protocol.on_input(&Input {
+        start_frame: Frame::new(14),
+        ack_frame: Frame::NULL,
+        bytes: vec![1],
+        peer_connect_status: vec![ConnectionStatus::default(); 2],
+    });
+    assert_eq!(
+        protocol.last_recv_frame(),
+        Frame::new(12),
+        "a gap is not decodable"
+    );
+    assert_eq!(protocol.peer_metrics().inputs_held_past_activation, 1);
 
     let mut protocol = fresh(7);
     let earlier = input_from(&protocol, 5, &[5, 6, 7]);
@@ -2231,6 +2260,7 @@ fn a_resumed_joiner_holds_back_a_first_input_past_its_activation_frame() {
         Frame::new(9),
         "an endpoint that never resumed from a frame keeps accepting any first input"
     );
+    assert_eq!(protocol.peer_metrics().inputs_held_past_activation, 0);
 }
 
 /// Build a synced, running protocol whose `recv_inputs` holds frame 0, so

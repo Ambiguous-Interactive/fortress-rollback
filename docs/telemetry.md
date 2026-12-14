@@ -186,6 +186,7 @@ with the `json` feature.
 | `pending_output_len` | Unacknowledged per-peer input backlog |
 | `ping_ms` | Latest quality-report round-trip measurement |
 | `average_frame_advantage` | Exact per-endpoint rolling average used by the session's max-aggregated wait controller |
+| `inputs_held_past_activation` | Inputs a hot-joiner held back from this peer until its stream from the activation frame arrived; a rising count with no progress means that stream never came |
 | `portability_risk_messages_sent` | Messages at or above the conservative 1,200-byte path budget |
 | `fragmentation_risk_messages_sent` | Messages at or above the common 1,472-byte IPv4/UDP payload ceiling |
 | `socket.send_failures` | Adapter send calls that failed or dropped the packet (`WouldBlock`, closed socket, other adapter error) |
