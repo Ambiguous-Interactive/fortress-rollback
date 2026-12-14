@@ -2686,7 +2686,7 @@ fn game_loop_step<T: Config>(
     game_state: &mut T::State,
 ) -> FortressResult<()>
 where
-    T::State: Clone,
+    T::State: Clone + serde::Serialize,
 {
     // Poll for network data (no-op for SyncTestSession)
     session.poll_remote_clients();
@@ -2698,7 +2698,10 @@ where
     for request in session.advance_frame()? {
         match request {
             FortressRequest::SaveGameState { cell, frame } => {
-                cell.save(frame, Some(game_state.clone()), None);
+                // Desync detection is on by default and compares this
+                // checksum; a scheduled frame saved without one is skipped.
+                let checksum = fortress_rollback::compute_checksum(&*game_state).ok();
+                cell.save(frame, Some(game_state.clone()), checksum);
             }
             FortressRequest::LoadGameState { cell, .. } => {
                 if let Some(loaded) = cell.load() {
@@ -3144,13 +3147,16 @@ loop {
 
 Desync detection is **enabled by default** with `DesyncDetection::On { interval: 60 }` (once per second at 60fps). This means:
 
-- Checksums are computed and exchanged automatically
+- The checksums your application passes to `cell.save` are exchanged and compared automatically
 - `sync_health()` will report `SyncHealth::InSync` or `SyncHealth::DesyncDetected`
 - A confirmed mismatch stays latched while its local checksum basis remains in retained history. A
   freeze-convergence or certified-cut rewrite invalidates that basis at and above the rewritten
   frame, including any still-pending peer report there, so a stale pre-convergence mismatch clears
   while a genuine divergence below the floor stays latched
 - Desync bugs are detected early, before they cause visible gameplay issues
+- A `SaveGameState` at a scheduled checksum frame needs a checksum. A frame saved without one is
+  skipped and counted in `SessionMetrics::checksum_frames_saved_without_checksum` (the first also
+  reports a `StateManagement` violation), and the schedule moves on to the next scheduled frame
 
 If you need to disable detection (e.g., for performance benchmarking):
 

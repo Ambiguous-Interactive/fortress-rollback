@@ -22,12 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A peer no longer sends a separate `InputAck` for every input packet it receives, since the `Input` it sends each frame carries the acknowledgement; a full frame over loopback UDP takes about a third less time at 8 and 16 players (#1035).
 - An ack goes out alone at once for a recovering batch, a stale retry, or one showing half of `pending_output_limit` unacked, else once owed 3/4 frame with the peer's own next `Input` 3/4 frame late, after half the retry interval, or on a stopped clock's 3rd poll (#1035, #1042).
 - Peers should share one `pending_output_limit`: a peer whose limit is below half of its peer's can lose up to a frame and 3/4 of round-trip budget to a deferred acknowledgement before it disconnects (#1035, #1042).
-- After a drop is committed and every survivor reports it, survivors stop the double-failure floor round, so its `FloorRequest`/`FloorReply` traffic ends. A 16-player frame after one drop runs 36% fewer instructions (#995).
-- A hot-joined session, or one with a hot-join serve or reactivation in progress, keeps that floor round running (#995).
+- Once every survivor reports a committed drop, survivors stop the double-failure floor round and its `FloorRequest`/`FloorReply` traffic unless the session hot-joined or has a join serve or reactivation underway; after one drop a 16-player frame runs 36% fewer instructions (#995).
 - Once every drop has settled, a survivor's disconnect fold only applies the committed cuts instead of walking every slot and peer on each advance. A 16-player survivor's `advance_frame` runs 8% fewer instructions (#986).
 
 ### Fixed
 
+- **Pre-existing:** a scheduled checksum frame saved without a checksum is skipped and counted in `SessionMetrics::checksum_frames_saved_without_checksum`, with one warning. Later reports used to wait until its cell was overwritten, forever under `recover_confirmed_inputs` (#1069).
 - **Pre-existing:** on a 2-peer hot-join host with a reserved slot, `confirmed_frame()` and `confirmed_inputs_for_frame()` no longer report frames a join re-simulates, and a serve no longer activates at or below frames a failed advance recorded (#1046).
 - **Pre-existing:** a hot-join joiner built from a roster that declares a slot with `add_reserved_player` no longer tears down after the mesh commits its join; the joiner drops the declaration and learns dead slots from its snapshot (#1058).
 - **Pre-existing:** an N-peer joiner no longer tears down when a slot its snapshot carried dead is refilled, and sends that slot no inputs until it reopens, so an early occupant no longer hits `pending_output_limit` and fails to join (#1049, #1057).

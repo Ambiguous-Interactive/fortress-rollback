@@ -528,6 +528,13 @@ pub struct SessionMetrics {
     /// [`FortressEvent::DesyncDetected`]: crate::FortressEvent::DesyncDetected
     pub checksums_mismatched: u64,
 
+    /// Scheduled checksum frames the application saved without a checksum
+    /// while [`DesyncDetection`](crate::DesyncDetection) was on. Each is
+    /// skipped rather than compared, and the first also reports a
+    /// `StateManagement` warning. A count that keeps rising means the
+    /// application's `SaveGameState` handling omits the checksum.
+    pub checksum_frames_saved_without_checksum: u64,
+
     /// The high-water mark of the event-queue length: the largest the bounded
     /// event queue grew before the application drained it. Compare against the
     /// configured event-queue size to see how close overflow (and the resulting
@@ -636,6 +643,13 @@ impl SessionMetrics {
     pub(crate) fn record_event_discard(&mut self, kind: EventKind) {
         self.events_discarded_total = self.events_discarded_total.saturating_add(1);
         self.events_discarded_by_kind.record(kind);
+    }
+
+    /// Records one scheduled checksum frame saved without a checksum.
+    pub(crate) fn record_checksum_frame_saved_without_checksum(&mut self) {
+        self.checksum_frames_saved_without_checksum = self
+            .checksum_frames_saved_without_checksum
+            .saturating_add(1);
     }
 
     /// Records one hot-join request the host deferred instead of serving.

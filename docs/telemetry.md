@@ -180,6 +180,7 @@ with the `json` feature.
 | `stall_count` | Advances blocked by a full prediction window |
 | `confirmation_lag_current` / `max` | Speculative distance ahead of confirmed history |
 | `checksums_mismatched` | Confirmed desync incidents |
+| `checksum_frames_saved_without_checksum` | Scheduled checksum frames saved without a checksum and skipped; a rising count means `SaveGameState` handling omits the checksum |
 | `event_queue_high_water` / `events_discarded_total` | Whether the application drains events fast enough |
 | `unknown_source_packets` | Decoded traffic ignored because its source is not a configured endpoint |
 | `hot_join_serves_deferred` | Polls a host held a valid hot-join request back instead of serving it: no state saved or capturable yet, another serve open, retry backoff, a rejoined slot's departed frames, or an N-peer freeze not yet agreed |
