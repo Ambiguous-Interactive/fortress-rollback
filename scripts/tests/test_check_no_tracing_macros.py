@@ -2,9 +2,10 @@
 """Unit tests for scripts/hooks/check-no-tracing-macros.py (#1065).
 
 The clippy `disallowed-macros` ban covers the tracing level macros only; these
-lock in the source check that closes the rest of the gap: any `tracing::NAME!`
-invocation, a `use` of a tracing macro, `#[macro_use] extern crate tracing`, a
-crate rename and `#[instrument]`, in `src/` outside the `src/telemetry.rs` sink.
+lock in the source check that closes the rest of the gap: any tracing macro
+invocation, a `use` of a tracing macro, `extern crate tracing`, a crate rename
+and `#[instrument]`, in `src/`, where only the `src/telemetry.rs` sink may call
+`tracing::event!`.
 """
 from __future__ import annotations
 
@@ -39,6 +40,11 @@ def _lines(source: str) -> list[int]:
         'let _span = tracing::info_span!("s");',
         "if tracing::enabled!(Level::TRACE) {}",
         'tracing::warn!("level macros are clippy-banned, and flagged here too");',
+        'crate::tracing::event!(Level::TRACE, "x");',
+        "super::tracing::span!(Level::INFO, \"s\");",
+        "$crate::__private::tracing::event!(Level::TRACE);",
+        "tracing::r#event!(Level::TRACE);",
+        "r#tracing::event!(Level::TRACE);",
     ],
 )
 def test_a_tracing_macro_path_is_flagged(source: str) -> None:
@@ -69,6 +75,10 @@ def test_an_instrument_attribute_is_flagged(source: str) -> None:
         "use tracing as t;",
         "#[macro_use] extern crate tracing;",
         "extern crate tracing as t;",
+        "use {tracing::event, std::fmt};",
+        "use crate::tracing::event;",
+        "use r#tracing::r#event;",
+        "pub(crate) use tracing::{Level, info_span as span_for};",
     ],
 )
 def test_an_import_that_reaches_a_macro_is_flagged(source: str) -> None:
@@ -82,6 +92,10 @@ def test_an_import_that_reaches_a_macro_is_flagged(source: str) -> None:
         "use tracing::field::{Field, Visit};",
         "use tracing::span::{Attributes, Id};",
         "use tracing::{Level as Severity, Subscriber};",
+        "use tracing::field::{debug, display};",
+        "use tracing::span::{self as spans};",
+        "use tracing::field::*;",
+        "use {tracing::Level, std::fmt::Debug};",
         "use tracing::{self, Level};",
         "fn f(level: tracing::Level) -> bool { tracing::Level::WARN != level }",
         "let result = tracing::subscriber::with_default(subscriber, f);",
@@ -116,6 +130,11 @@ def test_a_quote_char_literal_does_not_hide_a_later_call() -> None:
     assert _lines(source) == [2]
 
 
+def test_a_hex_escape_char_literal_does_not_hide_a_later_call() -> None:
+    source = "let a = ['\\x41','\"'];\nfn f() { tracing::event!(Level::TRACE, x); }\n"
+    assert _lines(source) == [2]
+
+
 def test_a_lifetime_does_not_hide_a_later_call() -> None:
     source = "fn f<'a>(x: &'a str) {\n    tracing::event!(Level::TRACE, x);\n}\n"
     assert _lines(source) == [2]
@@ -133,7 +152,7 @@ def test_every_finding_reports_its_line() -> None:
     assert _lines(source) == [1, 3, 5]
 
 
-def test_only_src_rust_files_outside_the_sink_are_selected(tmp_path: Path) -> None:
+def test_only_src_rust_files_are_selected(tmp_path: Path) -> None:
     for relative in (
         "src/lib.rs",
         "src/sessions/p2p_session.rs",
@@ -149,6 +168,7 @@ def test_only_src_rust_files_outside_the_sink_are_selected(tmp_path: Path) -> No
     assert [p.relative_to(tmp_path).as_posix() for p in selected] == [
         "src/lib.rs",
         "src/sessions/p2p_session.rs",
+        "src/telemetry.rs",
     ]
 
     explicit = hook.select_paths(
@@ -159,12 +179,24 @@ def test_only_src_rust_files_outside_the_sink_are_selected(tmp_path: Path) -> No
         ],
         tmp_path,
     )
-    assert [p.relative_to(tmp_path).as_posix() for p in explicit] == ["src/lib.rs"]
+    assert [p.relative_to(tmp_path).as_posix() for p in explicit] == [
+        "src/telemetry.rs",
+        "src/lib.rs",
+    ]
 
 
-def test_the_sink_exemption_is_not_vacuous() -> None:
+def test_the_sink_may_call_tracing_event_and_nothing_else() -> None:
     sink = (REPO_ROOT / "src" / "telemetry.rs").read_text(encoding="utf-8")
     assert hook.find_violations(sink), "the sink calls tracing::event!"
+    assert hook.check_text("src/telemetry.rs", sink) == []
+
+    source = (
+        'tracing::event!(Level::WARN, "x");\n'
+        'let _s = tracing::span!(Level::INFO, "s");\n'
+        "#[instrument]\nfn f() {}\n"
+    )
+    assert [line for line, _ in hook.check_text("src/telemetry.rs", source)] == [2, 3]
+    assert [line for line, _ in hook.check_text("src/lib.rs", source)] == [1, 2, 3]
 
 
 def test_main_reports_findings_and_fails(tmp_path: Path) -> None:
@@ -182,6 +214,18 @@ def test_main_reports_findings_and_fails(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert "src/lib.rs:2:" in result.stderr
     assert "tracing::event!" in result.stderr
+
+
+def test_a_run_outside_the_repository_root_fails(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [sys.executable, str(HOOK_PATH)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "repository root" in result.stderr
 
 
 def test_the_repository_src_tree_passes() -> None:
