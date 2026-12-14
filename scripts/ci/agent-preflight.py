@@ -212,6 +212,11 @@ CHECK_INPUT_PREFIXES: dict[str, tuple[str, ...]] = {
         "scripts/hooks/check-advance-frame-error-handling.py",
     ),
     "unbounded-alloc": ("src/", "scripts/hooks/check-unbounded-alloc.py"),
+    "no-tracing-macros": (
+        "src/",
+        "Cargo.toml",
+        "scripts/hooks/check-no-tracing-macros.py",
+    ),
     "violation-site-baseline": (
         "src/",
         "tests/",
@@ -1564,6 +1569,29 @@ def plan_checks(
                     "pre-reservation before the loop (e.g. error::try_reserve_hint "
                     "from a size_hint), or mark the deliberate per-iteration "
                     "reserve with '// reserve-in-loop: <why>'."
+                ),
+            )
+        )
+    if run_all or rust_source_changed or "Cargo.toml" in changed_files:
+        no_tracing_command = [
+            PYTHON_EXECUTABLE,
+            "scripts/hooks/check-no-tracing-macros.py",
+        ]
+        no_tracing_command.extend(rust_source_files)
+        checks.append(
+            PlannedCheck(
+                check_id="no-tracing-macros",
+                description=(
+                    "reject tracing macro calls, macro imports and "
+                    "#[instrument] in src/ outside the src/telemetry.rs sink, "
+                    "and a renamed tracing dependency (#1047, #1065)"
+                ),
+                command=no_tracing_command,
+                fix_hint=(
+                    "Report the condition as structured telemetry instead: a "
+                    "SessionMetrics/PeerMetrics counter, a FortressEvent, or "
+                    "report_violation! for a local defect (see "
+                    "docs/telemetry.md)."
                 ),
             )
         )

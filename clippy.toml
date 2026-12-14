@@ -38,7 +38,10 @@ missing-docs-in-crate-items = true
 # src/telemetry.rs, the only tracing output the library keeps, calls the
 # `tracing::event!` primitive instead: clippy resolves this lint at the crate
 # root for tracing expansions, so a scoped allow is ignored. Test-harness
-# diagnostics call `tracing::event!` too.
+# diagnostics call `tracing::event!` too. scripts/hooks/check-no-tracing-macros.py
+# closes the rest of the gap: it rejects `tracing::event!`, `span!`, the other
+# tracing macros, their imports and `#[instrument]` in src/ outside
+# src/telemetry.rs (#1065).
 disallowed-macros = [
     { path = "std::dbg", reason = "Emit structured telemetry instead (#1047)" },
     { path = "std::print", reason = "Emit structured telemetry instead (#1047)" },
