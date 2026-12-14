@@ -37604,6 +37604,71 @@ mod npeer_mesh {
         );
     }
 
+    /// #1058: a joiner built from the shared roster, which declares a slot
+    /// reserved with `add_reserved_player` as every peer is told to, kept that
+    /// slot reserved after its snapshot carried the slot live. The live peer's
+    /// endpoint then stayed out of the confirmed-frame and disconnect folds
+    /// and its disconnect events were swallowed. The apply makes the joiner's
+    /// reservations exactly the slots its snapshot carries dead.
+    #[test]
+    fn npeer_joiner_releases_a_declared_reservation_its_snapshot_carries_live() {
+        let mut duo = quad_mesh_with_dead_d_and_dropped_c(600, 6);
+        let bus = duo.bus.clone();
+        let clock = duo.clock.clone();
+        let session = SessionBuilder::<TestConfig>::new()
+            .with_num_players(4)
+            .expect("num players")
+            .with_protocol_config(clock.protocol_config())
+            .with_desync_detection_mode(DesyncDetection::On { interval: 2 })
+            .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
+            .add_player(PlayerType::Remote(addr_a()), PlayerHandle::new(0))
+            .expect("joiner remote A")
+            .add_reserved_player(addr_b(), PlayerHandle::new(1))
+            .expect("joiner declares B reserved")
+            .add_player(PlayerType::Local, PlayerHandle::new(2))
+            .expect("joiner local")
+            .add_player(PlayerType::Remote(addr_d()), PlayerHandle::new(3))
+            .expect("joiner remote D")
+            .start_hot_join_session_skip_build_guards_for_test(bus.socket(addr_c()), addr_a())
+            .expect("quad joiner builds");
+        let mut c2 = RealJoiner {
+            session,
+            shadow: Shadow::default(),
+            events: Vec::new(),
+        };
+        let _ = drive_quad_join_to_running(&mut duo, &mut c2);
+
+        let carried_b = c2.session.local_connect_status[1];
+        assert!(
+            !carried_b.disconnected,
+            "staging: the snapshot carries B live"
+        );
+        assert!(
+            !c2.session
+                .hot_join
+                .reserved_slots
+                .contains(&PlayerHandle::new(1)),
+            "a slot the snapshot carries live must not stay reserved"
+        );
+        let endpoint_b = c2
+            .session
+            .player_reg
+            .remotes
+            .get(&addr_b())
+            .expect("joiner's B endpoint exists");
+        assert!(
+            !c2.session.hot_join.endpoint_is_reserved(endpoint_b),
+            "B's live endpoint is folded again"
+        );
+        assert!(
+            c2.session
+                .hot_join
+                .reserved_slots
+                .contains(&PlayerHandle::new(3)),
+            "the slot the snapshot carries dead stays reserved (#1049)"
+        );
+    }
+
     #[test]
     fn npeer_quad_committed_joiner_fold_below_snapshot_baseline_fails_closed_for_rejoin() {
         let mut duo = quad_mesh_with_dead_d_and_dropped_c(600, 6);
