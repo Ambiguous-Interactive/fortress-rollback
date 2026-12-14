@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797261589158,
+  "lastUpdate": 1797264220063,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "f50ea508ca5df3295f0f3b2879ce1babe8941f5f",
-          "message": "fix(hot-join): reject a raised delay while joining; tear down a failed post-commit apply (#965, #963) (#966)\n\n## Description\n\nCloses #965 and #963. Finding 2 from bug-hunt digest #953.\n\n**Defect.** The builder rejects a non-zero input delay for hot-join, but\n`P2PSession::set_input_delay` accepted one while the joiner was still\n`HotJoining`, for example from an app that adapts delay to its own\nlatency estimate. (The library itself never emits\n`InputDelayRecommendation`.) The snapshot apply positions every input\nqueue for delay 0, so a raised delay broke the join:\n\n- **N-peer (#965, P1):** the seed lands at `S + delay` and the apply\nfails. The failure happens on `JoinCommitted`, after the coordinator has\nalready committed the slot. The joiner reported a violation, stayed\n`HotJoining` and kept polling, so every link to the committed slot\nstayed alive. Over the wire with a 20 s disconnect timeout, A emitted\n`PeerJoined` at round 12. A, B and E then stayed at frame 22 from round\n29 to round 1599, 78 s in all, and the joiner stayed `HotJoining`.\n- **2-peer (#963, P3):** the joiner's first `advance_frame` after the\nload failed with `SynchronizedInputsFailed { frame: F }`.\n\n**Fix.**\n\n1. `set_input_delay` returns `NotSupported` for a non-zero delay while\nthe session is `HotJoining`, matching the builder. Delay 0 stays a\nno-op. Once the joiner runs, increases take the ordinary gap-fill path.\n2. Every error after the commit in `apply_buffered_npeer_snapshot` now\ncalls `teardown_npeer_joiner_terminal`. That covers the seed failure and\nthe two basis checks, which `apply_npeer_snapshot` already validates\nbefore mutating anything. The teardown disconnects the joiner's\nendpoints, raises the coordinator `Disconnected` cue, and stops the\njoiner from keeping the slot alive.\n3. The `set_input_delay` hot-join docs, the `apply_npeer_snapshot` docs,\nand the teardown's caller list are updated.\n\n**Out of scope: #964.** Verifying the survivors' recovery exposed a\nseparate survivor-side defect. A slot that dies within a few frames of\nits commit cannot be dropped: every survivor's coordinated drop times\nout in Inventory on `MissingHistory` and fails closed to\n`Synchronizing`. That happens even when an app drops a healthy joiner\nright after `PeerJoined`. With this PR the joiner side is correct, and\n#964 is the next item.\n\n**Scope:** `src/sessions/p2p_session.rs` (setter check and docs),\n`src/sessions/p2p_session/hot_join.rs` (teardown on post-commit apply\nfailure), `src/sessions/hot_join.rs` (docs), tests, and CHANGELOG.\n\n## Type of Change\n\n- [x] Bug fix (non-breaking change that fixes an issue)\n\n## Testing\n\nRed first; each test failed on `main` for its stated reason:\n\n- `hot_join_joiner_rejects_a_raised_input_delay_until_it_runs` (2-peer):\n`set_input_delay(1, 2)` returned `Ok` while `HotJoining`. The test then\nchecks that delay 0 is accepted, that the join completes, and that a\nraise to 2 once `Running` is accepted while the joiner advances 20\nframes.\n- `npeer_hot_join_joiner_rejects_a_raised_input_delay_and_the_mesh_runs`\n(5-peer over the wire): same rejection; then the join completes, the\nrunning joiner raises its delay to 2 with no `DesyncDetected`, and the\nmesh advances more than 20 frames past `S`.\n- `npeer_apply_failure_after_commit_tears_the_joiner_down` (unit):\nraises the frame delay on the sync layer directly, the only trigger\nleft, then delivers the matching commit. On `main` the apply failure was\nreported, but `torn_down` stayed unset. The test also asserts that every\nendpoint disconnects and that `Disconnected { addr: host }` is raised.\n\nValidation:\n\n- `cargo nextest run`: 3544 passed. With\n`tokio,json,hot-join,violation-census`: 3922 passed.\n- `cargo test --doc --features tokio,json,hot-join`: 169 passed.\n- `cargo clippy --workspace --all-targets -D warnings` with\n`tokio,json`, `tokio,json,hot-join`, and\n`tokio,json,hot-join,violation-census,trace-validation`: clean.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\ntokio,json,hot-join`: clean.\n- `agent-preflight.py --full --auto-fix`: passed.\n\n## Checklist\n\n- [x] Red test first; full tier run locally\n- [x] CHANGELOG: the #935 entry is rewritten as one final-state entry\nfor #935, #963 and #965, so `[Unreleased]` stays at 24 entries\n- [x] No new violation sites\n\n## Review\n\n- **Fresh-context review, round 1:** no Critical or Major findings. Its\nthree Minor findings are fixed in 1c75ebe0:\n  - three doc comments listed only the older teardown callers;\n- no test checked that a raise is accepted again once the joiner runs,\nso a guard covering the joiner's whole life would have passed;\n  - the apply-error comment named only one cause.\n  \n  It checked and found sound:\n  - only a joiner is ever `HotJoining`;\n  - the guard runs before any mutation;\n- the torn-down latch keeps the joiner from sending `JoinRequest`,\nacking, buffering or applying again;\n  - `advance_frame` never reads the partly reset layer;\n  - each new test fails with its fix removed.\n  \nIt also confirmed, in a scratch copy, that a raise right after `Running`\nworks for 2-peer (checksums verified, states byte-equal) and for N-peer\n(no desync over 120 rounds).\n- **CI round 1:** green. CodeRabbit approved 68026fdf. OpenAI review: 0\nfindings.\n- **Correction:** the library never emits `InputDelayRecommendation`, so\nthe reach is app code that changes delay during a join; #965's body is\nupdated to say so.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-12T11:08:07Z",
-          "tree_id": "7351f69e8298ab1b6d9302b6cfcb024fe05ba966",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/f50ea508ca5df3295f0f3b2879ce1babe8941f5f"
-        },
-        "date": 1797074531834,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 48437,
-            "range": "± 732",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 28214,
-            "range": "± 245",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 781,
-            "range": "± 86",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1002,
-            "range": "± 10",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 7827,
-            "range": "± 126",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5414,
             "range": "± 411",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "1cd4ba940c04d2455006216fd29633b876849845",
+          "message": "perf(network): an owed InputAck waits for the peer's own Input cadence; the gap path applies its ack (#1042) (#1076)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1042, a follow-up to #1035 (coalesced `InputAck`).\n\n## 1. An owed ack waits for the peer's own Input cadence\n\n`poll` sent an owed ack alone once a poll had seen it owed for\n`input_ack_delay()`, which is 3/4 of a frame. A game loop that polls\nseveral times per frame sees an `Input` that lands early in the frame at\nits first poll. By the poll before its next advance, the ack has waited\nlong enough and goes out alone, every frame, although that advance's\n`Input` was about to carry it. In a steady 2-peer mesh polling eight\ntimes a frame, one peer sent 100 standalone acks in 100 frames. The\nfull-frame bench polls only twice a frame, so it never saw this.\n\nThe ack now also waits until this endpoint's own next `Input` is overdue\n(`own_input_overdue`): either none has been queued yet, or the last was\nqueued at least a frame plus `input_ack_delay()` ago.\n\n- A peer that advances every frame sends no ack alone however often it\npolls, as long as its clock moves between polls.\n`INPUT_ACK_STOPPED_CLOCK_POLLS` still bounds a stopped one.\n- A peer that sends no `Input`, at the prediction limit, in lockstep, or\nas a spectator, acks after the same sub-frame delay as before.\n- The wait is still capped at `input_ack_max_wait()`, half the retry\ninterval, so the sender's retry does not fire first. An ack goes out at\nmost about a frame and three quarters after it is owed. The\n`pending_output_limit` rustdoc and the two #1035 CHANGELOG lines now say\nso.\n- `last_input_queued` reuses the time `queue_message` already reads for\n`last_send_time`, so there is no extra clock read. `rearm_for_rejoin`\nresets it by rebuilding the endpoint.\n\n## 2. The gap path applies its ack\n\nAn `Input` that starts past the next expected frame cannot be decoded.\nIts piggybacked `ack_frame` acknowledges this endpoint's own inputs and\ndoes not depend on them, so the gap-too-large return now applies the\nalready-classified ack, as the stale-reference branch does. The same\nclassification ignores null, already-acknowledged and future acks. The\nhot-join deferral and held-past-activation returns still drop it on\npurpose.\n\n## Tests\n\n| Test | On main | Here |\n| --- | --- | --- |\n| `sessions::p2p::frequent_polls_send_no_standalone_input_acks` (8 polls\na frame, 100 frames) | standalone acks `[100, 0]` | `[0, 0]` |\n|\n`network::protocol::tests::owed_input_ack_waits_for_the_endpoints_own_input_cadence`\n| ack sent before the next Input is due | sent once overdue by the delay\n|\n|\n`network::protocol::tests::an_undecodable_gap_still_applies_its_piggybacked_ack`\n| acked frame stays at -1 | 1 |\n|\n`network::protocol::tests::owed_input_ack_waits_at_most_half_the_retry_interval`\n| passes (guards the cap) | passes |\n\nHand mutants, each killed: the cadence `&&` turned to `||`, the cap\nremoved, `is_none_or` turned to `is_some_and`, and the anchor never set.\n\n## Validation\n\n- `cargo fmt --check`, and clippy over all targets with\n`hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census`\nand `-D warnings`.\n- `cargo tfull`: 4070 passed. The hot-join workspace suite: 4071 passed.\nAll 83 simulation fleet tests passed, so no pinned schedule moved.\n- `scripts/ci/agent-preflight.py --full`: 34 checks passed, run again\nafter the review's doc fixes.\n- `scripts/verification/model-impact.py affected --base origin/main`: no\nmapped verification impact.\n\n## Review\n\nA fresh-context review found no correctness or performance issue, and it\nreproduced the red results on main. Fixed here: the\n`pending_output_limit` rustdoc's bound was stated from the previous\n`Input` instead of from when the ack is owed (Minor), \"however often it\npolls\" is now qualified for coarse clocks, and \"more than\" is now \"at\nleast\" (Nits). Not changed: above 750 fps, the 1 ms floor on the delay\nmakes \"3/4 frame\" longer than 3/4 of a frame. That predates this change.\n\nPLAN.md drops #1042 and notes that #1074 waits on #1044's wire decision.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-14T15:49:25Z",
+          "tree_id": "10f7085b3bc07b72877e5cbea8b46fe580154c98",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/1cd4ba940c04d2455006216fd29633b876849845"
+        },
+        "date": 1797264218272,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 46712,
+            "range": "± 1508",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 27199,
+            "range": "± 833",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 806,
+            "range": "± 79",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1036,
+            "range": "± 17",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 8003,
+            "range": "± 129",
             "unit": "ns/iter"
           }
         ]
