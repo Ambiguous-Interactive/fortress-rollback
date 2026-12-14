@@ -35564,8 +35564,9 @@ mod npeer_mesh {
     /// pause cap while its handshake with the joiner is held, so B owes the
     /// joiner an activation window `[F, last_added]` of `window` frames.
     /// Returns the mesh, the joiner, the attempt's activation frame, and the
-    /// window size. `pending_output_limit` applies to A, B, and C's old
-    /// session.
+    /// window size. `pending_output_limit` applies to A, B, C's old session,
+    /// and the joiner: the handshake rejects peers on different limits
+    /// (#1044).
     fn stage_survivor_backfill_window(
         pending_output_limit: usize,
     ) -> (Duo, RealJoiner, Frame, i32) {
@@ -35583,7 +35584,11 @@ mod npeer_mesh {
         // joiner stays Synchronizing, so B cannot reopen yet and keeps
         // advancing under the pause cap.
         duo.bus.block(addr_c(), addr_b(), "SyncReply");
-        let mut c2 = RealJoiner::new(&duo.bus.clone(), &duo.clock.clone());
+        let mut c2 = RealJoiner::with_pending_output_limit(
+            &duo.bus.clone(),
+            &duo.clock.clone(),
+            pending_output_limit,
+        );
         // Hold until a serve is open and B has advanced to its cap under it
         // (a serve that times out meanwhile is retried at a later `F`).
         let mut serve_f = None;
@@ -35787,7 +35792,18 @@ mod npeer_mesh {
     /// and agree byte for byte.
     #[test]
     fn npeer_joiner_late_backfill_capacity_failure_tears_down_and_the_mesh_drops_it() {
-        let mut duo = mesh_with_dropped_slot(600, 6);
+        // Every peer shares the joiner's limit: the handshake rejects peers
+        // on different limits (#1044).
+        let (mut duo, _) = mesh_with_dropped_slot_opts(
+            600,
+            6,
+            false,
+            false,
+            DropStaging {
+                pending_output_limit: Some(6),
+                ..DropStaging::default()
+            },
+        );
         // B's replies to the joiner's sync requests are lost: B goes live
         // toward the joiner, but the joiner's endpoint to B stays
         // synchronizing through the commit.
@@ -35818,12 +35834,17 @@ mod npeer_mesh {
             SessionState::Running,
             "the join commits"
         );
+        // B holds still here. Its endpoint toward the joiner is live, but the
+        // joiner's endpoint to B is still synchronizing and acks none of B's
+        // inputs, so every frame B advanced would deepen B's own unacked
+        // stream toward the joiner. With one limit on every peer (#1044), B
+        // would then drop the joiner at its limit before the joiner's window
+        // toward B outgrew the joiner's.
         for k in 0..12_u8 {
             for _ in 0..3 {
                 poll_round_real(&mut duo, &mut c2);
             }
             try_advance_capped(&mut duo.a, 0, 90 + k, &mut duo.a_shadow, apply_requests);
-            try_advance_capped(&mut duo.b, 1, 91 + k, &mut duo.b_shadow, apply_requests);
             try_advance_capped(&mut c2.session, 2, 70 + k, &mut c2.shadow, apply_requests);
         }
         assert!(
@@ -38880,8 +38901,9 @@ mod npeer_mesh {
         // Default joiner-side poll budget (600): the chunk-N5 buffered
         // timeout must NOT fire first — this test pins the
         // pending-output bound, which trips within a few post-commit
-        // advances at the staged limit.
-        let mut c2 = RealJoiner::new(&duo.bus.clone(), &duo.clock.clone());
+        // advances at the staged limit. The joiner shares that limit: the
+        // handshake rejects peers on different limits (#1044).
+        let mut c2 = RealJoiner::with_pending_output_limit(&duo.bus.clone(), &duo.clock.clone(), 6);
 
         // Drive to: joiner buffered + serve committed on A. Advancing
         // stops once the joiner buffers (the abort-staging pattern): the

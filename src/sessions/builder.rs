@@ -2314,7 +2314,8 @@ impl<T: Config> SessionBuilder<T> {
             self.num_players,
             1, //should not matter since the spectator is never sending
             self.max_prediction,
-            // A spectator link does not compare input-queue lengths.
+            // A spectator link compares neither the input-queue length nor
+            // the pending-output limit (#1044).
             0,
             self.disconnect_timeout,
             self.disconnect_notify_start,
@@ -2484,7 +2485,8 @@ impl<T: Config> SessionBuilder<T> {
 
     /// `queue_length` is the input-queue length the handshake advertises and
     /// compares: the builder's own for a player link, `0` for a spectator link
-    /// (see `SessionConfigBlock::queue_length`).
+    /// (see `SessionConfigBlock::queue_length`). A spectator link's `0` also
+    /// leaves the pending-output limit out of the comparison (#1044).
     fn create_endpoint(
         &self,
         handles: Vec<PlayerHandle>,

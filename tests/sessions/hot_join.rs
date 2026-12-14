@@ -2555,8 +2555,13 @@ fn two_peer_host_window_beyond_the_output_limit_ends_the_join() -> Result<(), Fo
         .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
         .start_p2p_session(host_socket)?;
     host.poll_remote_clients();
+    // The joiner shares the host's limit: the handshake rejects peers on
+    // different limits (#1044).
     let mut joiner = SessionBuilder::<StubConfig>::new()
-        .with_protocol_config(protocol_config(&clock))
+        .with_protocol_config(ProtocolConfig {
+            pending_output_limit: 4,
+            ..protocol_config(&clock)
+        })
         .with_num_players(2)?
         .add_player(PlayerType::Remote(host_addr), PlayerHandle::new(0))?
         .add_player(PlayerType::Local, PlayerHandle::new(1))?

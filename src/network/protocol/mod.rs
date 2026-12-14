@@ -277,6 +277,12 @@ impl HandshakeConfig {
                 theirs: theirs.config.queue_length,
             });
         }
+        if self.config.pending_output_limit != theirs.config.pending_output_limit {
+            return Some(IncompatibleSessionReason::PendingOutputLimit {
+                ours: self.config.pending_output_limit,
+                theirs: theirs.config.pending_output_limit,
+            });
+        }
         if self.features != theirs.features {
             return Some(IncompatibleSessionReason::Features {
                 ours: self.features,
@@ -302,6 +308,7 @@ fn config_digest(config: SessionConfigBlock, features: u32) -> u64 {
     hasher.write(&config.max_prediction.to_le_bytes());
     hasher.write(&config.desync_interval.to_le_bytes());
     hasher.write(&config.queue_length.to_le_bytes());
+    hasher.write(&config.pending_output_limit.to_le_bytes());
     hasher.write(&features.to_le_bytes());
     hasher.finish()
 }
@@ -1071,6 +1078,14 @@ impl<T: Config> UdpProtocol<T> {
             },
             DesyncDetection::On { interval } => interval,
         };
+        // A spectator link advertises queue length 0 and compares neither the
+        // queue length (#912) nor the pending-output limit (#1044); see
+        // `SessionConfigBlock`. A player link's queue length is at least 2.
+        let pending_output_limit = if queue_length == 0 {
+            0
+        } else {
+            narrow_u32("pending_output_limit", protocol_config.pending_output_limit)?
+        };
         let local_handshake = HandshakeConfig::new(SessionConfigBlock {
             num_players: narrow_u16("num_players", num_players)?,
             input_bytes_per_player: narrow_u16("input_bytes_per_player", input_size)?,
@@ -1078,6 +1093,7 @@ impl<T: Config> UdpProtocol<T> {
             max_prediction: narrow_u16("max_prediction", max_prediction)?,
             desync_interval,
             queue_length: narrow_u32("queue_length", queue_length)?,
+            pending_output_limit,
         });
 
         // Initialize protocol RNG if a deterministic seed is provided

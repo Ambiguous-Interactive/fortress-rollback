@@ -548,12 +548,13 @@ handshake_failed != None →
 ```
 
 `SessionConfigBlock` contains fixed-width player count, serialized input width,
-FPS, maximum prediction, desync interval, and input-queue length fields. A
-player link sends its `InputQueueConfig::queue_length`; a spectator link sends
-`0` on both ends. Compatibility floor and feature bits are compared before the
+FPS, maximum prediction, desync interval, input-queue length, and pending-output
+limit fields. A player link sends its `InputQueueConfig::queue_length` and
+`ProtocolConfig::pending_output_limit`; a spectator link sends `0` for both on
+both ends. Compatibility floor and feature bits are compared before the
 canonical digest. Mismatch precedence is protocol floor, player count, input
-width, FPS, maximum prediction, desync interval, input-queue length, feature
-bits, then digest.
+width, FPS, maximum prediction, desync interval, input-queue length,
+pending-output limit, feature bits, then digest.
 
 ### Message Types
 
@@ -634,7 +635,7 @@ inside the unambiguous half range.
 
 The 1,200- and 1,472-byte rules are telemetry, not acceptance bounds: endpoints still queue a
 valid message, while diagnosing each threshold once per endpoint era. The stream prefix is a transport envelope and therefore does
-not alter the deterministic protocol-v4 message format.
+not alter the deterministic protocol-v5 message format.
 
 ### SAFE-2: No Invalid Frame Access
 
@@ -713,7 +714,7 @@ the conforming (non-folding) case (2 peers, 2 frames), and the five Kani
 harnesses on the extracted `ChecksumBasisTracker` cover the freeze transition,
 the fold, and the adopt/retained-token kernel (`src/sessions/checksum_basis.rs`).
 
-The equality above covers conforming v4 sessions that never fold. A host with
+The equality above covers conforming v5 sessions that never fold. A host with
 more simultaneously frozen slots than the wire event cap folds below-floor terms
 into the adopted `checksum_basis_base` (`record_checksum_freeze`), and
 `adopt_checksum_basis` cannot subtract an inherited folded term. A peer on that
@@ -784,7 +785,7 @@ does not model the rewrite.
 
 ### SAFE-12: Coordinated graceful-drop history immutability
 
-The protocol-v4 graceful-removal implementation under review is a distributed
+The protocol-v5 graceful-removal implementation under review is a distributed
 barrier, not an immediate local freeze. Each survivor first holds its
 exposed-confirmed high-water and reports that value plus every target's receipt
 and retained input range. The certified cut is the maximum over every reported
@@ -859,7 +860,7 @@ strict-majority ready quorum. `AtMostOneCommittedCut` is therefore preserved by
 an admission filter over the same operations; the epoch adds no new commit path
 and does not require a new TLA+ model. The guard is pinned by the deterministic
 eviction/replay tests, the reactivation and coordinator-generation freshness
-tests, and the `wire_golden_v4` exact-byte fixtures; the epoch is scoped to the
+tests, and the `wire_golden_v5` exact-byte fixtures; the epoch is scoped to the
 coordinator identity, so a new coordinator generation or a hot-join authority
 change starts a fresh space rather than importing agreed state. A fallback that
 has no local state for the coordinator generation (for example after

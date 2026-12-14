@@ -336,8 +336,8 @@ the notification delay is greater than the disconnect timeout.
 - `InvalidRequestStructured { kind: NotEnoughPlayers { expected, actual } }` - not all player handles `0..num_players` have been registered
 - `InvalidRequestStructured { kind: ConfigValueOutOfRange { .. } }` - a
   player count, serialized input width, FPS, prediction window, desync
-  interval, or input-queue length cannot be represented by the fixed
-  protocol-v4 handshake
+  interval, input-queue length, or pending-output limit cannot be represented
+  by the fixed protocol-v5 handshake
 
 **Panics:** Never
 

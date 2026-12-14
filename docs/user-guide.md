@@ -3575,9 +3575,12 @@ protocol endpoints.
 - `SyncConfig::extreme()` - Extreme burst loss survival (20 packets, 250ms, 30s timeout)
 - `SyncConfig::stress_test()` - Automated testing only (40 packets, 150ms, 60s timeout)
 
-Protocol v3 also verifies the deterministic settings on both endpoints before
+Protocol v5 also verifies the deterministic settings on both endpoints before
 the session can run. Player count, serialized input width, FPS, maximum
 prediction, desync-check interval, and compiled protocol features must match.
+Between player peers, `InputQueueConfig::queue_length` and
+`ProtocolConfig::pending_output_limit` must match too; a spectator link does
+not compare them.
 If they do not, each endpoint emits one
 `FortressEvent::IncompatibleSession { addr, reason }`, stops its sync retries,
 and remains in `SessionState::Synchronizing`. Treat this event as terminal for
@@ -3585,8 +3588,8 @@ that session and rebuild it after correcting the reported field. A mismatch
 does not later produce `SyncTimeout`.
 
 Network-session values must fit the fixed handshake fields: player count,
-serialized input width, and maximum prediction fit `u16`; FPS and the desync
-interval fit `u32`. `DesyncDetection::On { interval: 0 }` is invalid because
+serialized input width, and maximum prediction fit `u16`; FPS, the desync
+interval, the input-queue length, and the pending-output limit fit `u32`. `DesyncDetection::On { interval: 0 }` is invalid because
 wire value zero means detection is off. `DisconnectBehavior` may differ because
 it is local policy rather than deterministic simulation configuration.
 
@@ -3612,7 +3615,7 @@ let config = ProtocolConfig {
 
 The `clock` field accepts an `Option<ClockFn>` for injecting a custom time source. When `None` (the default), the protocol uses the platform's monotonic `web_time::Instant::now()`. See [Custom Clock (Time Control)](#custom-clock-time-control) for details and test examples.
 
-`pending_output_limit` also caps how many input frames a received packet may decode into. Values above `ProtocolConfig::MAX_PENDING_OUTPUT_LIMIT` are rejected during configuration validation.
+`pending_output_limit` also caps how many input frames a received packet may decode into. Values above `ProtocolConfig::MAX_PENDING_OUTPUT_LIMIT` are rejected during configuration validation. Every player peer must use the same limit: the handshake rejects a mismatch with `IncompatibleSessionReason::PendingOutputLimit`. The presets differ here (`high_latency()` and `mobile()` use 256, `debug()` 64, the rest 128), so give every player peer the same preset or set the limit explicitly. Give spectators their host's value too: the handshake does not compare it on a spectator link, and a host whose limit is under half its spectator's can drop the spectator sooner.
 
 **Presets:**
 

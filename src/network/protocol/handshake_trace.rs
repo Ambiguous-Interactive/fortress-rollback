@@ -28,6 +28,8 @@ pub struct HandshakeTraceConfig {
     pub desync_interval: u32,
     /// Player-link input-queue length, or zero on a spectator link.
     pub queue_length: u32,
+    /// Player-link pending-output limit, or zero on a spectator link.
+    pub pending_output_limit: u32,
     /// Canonical digest over the complete compatibility block.
     pub config_digest: u64,
 }
@@ -43,6 +45,7 @@ impl From<HandshakeConfig> for HandshakeTraceConfig {
             max_prediction: value.config.max_prediction,
             desync_interval: value.config.desync_interval,
             queue_length: value.config.queue_length,
+            pending_output_limit: value.config.pending_output_limit,
             config_digest: value.config_digest,
         }
     }

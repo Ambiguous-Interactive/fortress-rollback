@@ -98,6 +98,13 @@ pub(crate) struct SessionConfigBlock {
     /// field is compared only between player links. A real queue length is
     /// at least 2, so `0` never matches a player link.
     pub queue_length: u32,
+    /// The player link's pending-output limit
+    /// ([`crate::ProtocolConfig::pending_output_limit`]), which sets how long a
+    /// receiver may defer an input acknowledgement (#1044). Spectator links
+    /// send `0`, as for `queue_length`, so the field is compared only between
+    /// player links. A real limit is at least 1, so `0` never matches a player
+    /// link.
+    pub pending_output_limit: u32,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -783,7 +790,7 @@ impl MessageBody {
                 4 // random token: u32
                     + 1 // min_compat_version: u8
                     + 4 // features: u32
-                    + 18 // SessionConfigBlock
+                    + 22 // SessionConfigBlock
                     + 8 // config_digest: u64
             },
             Self::Input(input) => {
