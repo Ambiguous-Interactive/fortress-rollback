@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pre-existing:** a coordinator holding a committed drop no longer halts when more prepares arrive than its deferred-prepare bound, from a flooding peer or several honest requesters; the overflow is discarded as a reported peer artifact and resent (#1034).
 - **Pre-existing:** a hot-join no longer wedges when a peer input sent before the commit starts past the activation frame and reaches the joiner first, as with sparse saving or input delay 4+; the joiner waits for the stream from that frame (#1045, #1051).
 - **Pre-existing:** a 2-peer hot-join host no longer streams to spectators or records frames that a join then re-simulates, at or past its activation frame with an input delay or sparse saving, or a departed player's frames on a rejoin; both trail while a slot is reserved (#1037).
 - **Pre-existing:** a receiver no longer drops a peer's batches sent before its first ack lands when the stream starts past frame 0, as with an input delay of 1 or more or a hot-join activation stream, which held each such start back about a round trip (#1040).

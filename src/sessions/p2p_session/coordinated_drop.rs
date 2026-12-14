@@ -2436,7 +2436,19 @@ impl<T: Config> P2PSession<T> {
                     .any(|pending| pending.prepare.operation == prepare.operation)
                 {
                     if self.coordinated_drop.deferred_prepares.len() >= self.num_players {
-                        return Err(DropAbortReason::ResourceLimit);
+                        // Failing the Committed attempt closed here would let
+                        // a flooding peer halt the coordinator, and honest
+                        // traffic can reach the bound too: each requester
+                        // resends one live identity, and stale entries stay
+                        // queued until the drain (#1034). A deferred copy is
+                        // not state, so dropping one is equivalent to losing
+                        // it in transit. Discard it as a peer-controlled
+                        // artifact (#505); its requester resends every poll.
+                        Self::coordinated_drop_discard_artifact(
+                            "prepare",
+                            DropAbortReason::ResourceLimit,
+                        );
+                        return Ok(());
                     }
                     self.coordinated_drop
                         .deferred_prepares
