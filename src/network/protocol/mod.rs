@@ -601,6 +601,16 @@ where
     fragmentation_risk_messages_sent: u64,
     /// See [`PeerMetrics::inputs_held_past_activation`].
     inputs_held_past_activation: u64,
+    /// See [`PeerMetrics::messages_dropped_after_shutdown`].
+    messages_dropped_after_shutdown: u64,
+    /// See [`PeerMetrics::messages_dropped_stale_connection`].
+    messages_dropped_stale_connection: u64,
+    /// See [`PeerMetrics::messages_dropped_out_of_state`].
+    messages_dropped_out_of_state: u64,
+    /// See [`PeerMetrics::floor_replies_superseded`].
+    floor_replies_superseded: u64,
+    /// See [`PeerMetrics::floor_messages_rejected`].
+    floor_messages_rejected: u64,
     fragmentation_alarm_sent: bool,
     round_trip_time: u128,
     /// Origin instant for quality-report `ping` timestamps, captured from the
@@ -1209,6 +1219,11 @@ impl<T: Config> UdpProtocol<T> {
             portability_warning_sent: false,
             fragmentation_risk_messages_sent: 0,
             inputs_held_past_activation: 0,
+            messages_dropped_after_shutdown: 0,
+            messages_dropped_stale_connection: 0,
+            messages_dropped_out_of_state: 0,
+            floor_replies_superseded: 0,
+            floor_messages_rejected: 0,
             fragmentation_alarm_sent: false,
             round_trip_time: 0,
             ping_epoch_base: now,
@@ -1372,6 +1387,11 @@ impl<T: Config> UdpProtocol<T> {
             portability_risk_messages_sent: self.portability_risk_messages_sent,
             fragmentation_risk_messages_sent: self.fragmentation_risk_messages_sent,
             inputs_held_past_activation: self.inputs_held_past_activation,
+            messages_dropped_after_shutdown: self.messages_dropped_after_shutdown,
+            messages_dropped_stale_connection: self.messages_dropped_stale_connection,
+            messages_dropped_out_of_state: self.messages_dropped_out_of_state,
+            floor_replies_superseded: self.floor_replies_superseded,
+            floor_messages_rejected: self.floor_messages_rejected,
             pending_output_len: u64::try_from(self.pending_output.len()).unwrap_or(u64::MAX),
             pending_checksums_len: u64::try_from(self.pending_checksums.len()).unwrap_or(u64::MAX),
             ping_ms: self.round_trip_time,

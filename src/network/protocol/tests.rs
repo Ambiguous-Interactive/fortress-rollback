@@ -1389,6 +1389,60 @@ fn handle_message_filters_wrong_conn_id_after_sync() {
     );
 }
 
+/// #1047: each message `handle_message` drops is counted by reason in the
+/// endpoint's `PeerMetrics`, where an application can read it, instead of a
+/// trace line it cannot.
+#[test]
+fn handle_message_counts_each_dropped_message_by_reason() {
+    let keep_alive = |conn_id| Message {
+        header: MessageHeader::new(conn_id),
+        body: MessageBody::KeepAlive,
+    };
+
+    // Out of state: a KeepAlive while synchronizing, and a Goodbye before the
+    // endpoint bound the sender's connection id.
+    let mut protocol: UdpProtocol<TestConfig> =
+        create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
+    protocol.synchronize().unwrap();
+    protocol.handle_message(&keep_alive(77));
+    protocol.handle_message(&Message {
+        header: MessageHeader::new(77),
+        body: MessageBody::Goodbye(Goodbye { reason: 0 }),
+    });
+    let metrics = protocol.peer_metrics();
+    assert_eq!(metrics.messages_dropped_out_of_state, 2);
+    assert_eq!(metrics.messages_dropped_stale_connection, 0);
+    assert_eq!(metrics.messages_dropped_after_shutdown, 0);
+
+    // Stale connection: once bound to 999, a message carrying 123.
+    for _ in 0..TEST_NUM_SYNC_PACKETS {
+        let random = *protocol.sync_random_requests.iter().next().unwrap();
+        protocol.on_sync_reply(
+            MessageHeader::new(999),
+            matching_sync_reply(&protocol, random),
+        );
+    }
+    assert_eq!(protocol.remote_conn_id, 999);
+    protocol.handle_message(&keep_alive(123));
+    protocol.handle_message(&keep_alive(999));
+    let metrics = protocol.peer_metrics();
+    assert_eq!(metrics.messages_dropped_stale_connection, 1);
+    assert_eq!(metrics.messages_dropped_out_of_state, 2);
+
+    // After shutdown, whatever the connection id.
+    protocol.state = ProtocolState::Shutdown;
+    protocol.handle_message(&keep_alive(999));
+    protocol.handle_message(&keep_alive(123));
+    let metrics = protocol.peer_metrics();
+    assert_eq!(metrics.messages_dropped_after_shutdown, 2);
+    assert_eq!(metrics.messages_dropped_stale_connection, 1);
+    assert_eq!(metrics.messages_dropped_out_of_state, 2);
+    assert_eq!(
+        metrics.packets_received, 7,
+        "every delivered message is still counted as received"
+    );
+}
+
 #[test]
 fn handle_message_accepts_correct_conn_id() {
     let (config, clock) = mutable_clock_config();
@@ -2817,6 +2871,38 @@ fn on_floor_reply_incomplete_floors_is_dropped() {
     });
     assert_eq!(protocol.round_floor(slot1), Frame::new(2));
     assert_eq!(protocol.round_floor(slot2), Frame::new(3));
+}
+
+/// #1047: each floor-round message the endpoint drops is counted in its
+/// `PeerMetrics`: a superseded reply as routine reorder noise, and a malformed
+/// or unsolicited message as a sign of an incompatible or misbehaving peer.
+#[test]
+fn floor_round_drops_are_counted_as_superseded_or_rejected() {
+    let mut protocol = running_protocol_three_slots();
+    let reply = |round_seq, floors: &[i32]| FloorReply {
+        round_seq,
+        floors: floors.iter().copied().map(Frame::new).collect(),
+    };
+
+    protocol.on_floor_request(&FloorRequest { round_seq: 0 });
+    for _ in 0..3 {
+        protocol.send_floor_request();
+    }
+    protocol.on_floor_reply(&reply(4, &[0, 0, 9])); // unsolicited: only 3 issued
+    protocol.on_floor_reply(&reply(3, &[0, 0])); // incomplete
+    protocol.on_floor_reply(&reply(3, &[0, 0, 4])); // accepted
+    protocol.on_floor_reply(&reply(3, &[0, 0, 5])); // duplicate
+    protocol.on_floor_reply(&reply(2, &[0, 0, 6])); // reordered, older
+    let metrics = protocol.peer_metrics();
+    assert_eq!(
+        metrics.floor_messages_rejected, 3,
+        "round 0 request, unsolicited reply, incomplete reply"
+    );
+    assert_eq!(
+        metrics.floor_replies_superseded, 2,
+        "a duplicate and an older reply"
+    );
+    assert_eq!(protocol.round_floor(PlayerHandle::new(2)), Frame::new(4));
 }
 
 /// FLOOR-ROUND excess-entries tolerance: a complete-but-LONGER `floors` vector
