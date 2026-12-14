@@ -22,7 +22,14 @@ table (`trace_api = { package = "tracing" }`), which would hide calls behind
 another crate name. The manifest is parsed as TOML, so quoted keys, dotted keys
 and escaped values are read as Cargo reads them. Selection is by the path as
 given, and the whole-tree scan follows directory symlinks (once per real
-directory), so a file linked under `src/` is scanned wherever it lives.
+directory, preferring the real path), so a file linked under `src/` is scanned
+wherever it lives; an unreadable directory fails the check. Pre-commit passes
+only changed `.rs` files, so a new directory symlink is caught by the
+whole-tree run in CI.
+
+Out of scope: a local wrapper crate that re-exports tracing
+(`pub use tracing::*;`) would let `wrapper::event!` through. Adding one is a
+new path or workspace dependency in `Cargo.toml`, which review sees.
 
 The sink, `src/telemetry.rs`, may call `tracing::event!` and nothing else.
 Types such as `tracing::Level` or `tracing::Subscriber` stay allowed: tests
@@ -424,19 +431,27 @@ def find_manifest_renames(text: str) -> list[str]:
     return renames
 
 
+def _raise(error: OSError) -> None:
+    raise error
+
+
 def _iter_rust_files(src: Path) -> list[Path]:
     """Return every `.rs` file under `src`, following directory symlinks.
 
     Each real directory is walked once, which also stops a symlink cycle.
+    Subdirectories are visited in name order with real directories before
+    links, so a directory reachable both ways is reported by its real path.
+    Raises `OSError` for a directory that cannot be read.
     """
     found: list[Path] = []
     seen: set[str] = set()
-    for directory, subdirectories, files in os.walk(src, followlinks=True):
+    for directory, subdirectories, files in os.walk(src, onerror=_raise, followlinks=True):
         real = os.path.realpath(directory)
         if real in seen:
             subdirectories[:] = []
             continue
         seen.add(real)
+        subdirectories.sort(key=lambda name: (os.path.islink(os.path.join(directory, name)), name))
         found.extend(Path(directory) / name for name in files if name.endswith(".rs"))
     return sorted(found)
 
@@ -499,11 +514,16 @@ def main(argv: list[str] | None = None) -> int:
     if manifest.is_file():
         try:
             renames = find_manifest_renames(manifest.read_text(encoding="utf-8"))
-        except tomllib.TOMLDecodeError as decode_error:
-            errors.append(f"Cargo.toml: not valid TOML ({decode_error})")
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as read_error:
+            errors.append(f"Cargo.toml: not valid TOML ({read_error})")
         else:
             errors.extend(f"Cargo.toml: a renamed tracing dependency ({name})" for name in renames)
-    for path in select_paths(sys.argv[1:] if argv is None else argv, repo_root):
+    try:
+        paths = select_paths(sys.argv[1:] if argv is None else argv, repo_root)
+    except OSError as walk_error:
+        paths = []
+        errors.append(f"src/: a directory cannot be read ({walk_error})")
+    for path in paths:
         relative = path.relative_to(repo_root).as_posix()
         for line, message in check_text(relative, path.read_text(encoding="utf-8")):
             errors.append(f"{relative}:{line}: {message}")

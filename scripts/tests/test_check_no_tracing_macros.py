@@ -10,6 +10,7 @@ and `#[instrument]`, in `src/`, where only the `src/telemetry.rs` sink may call
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -180,6 +181,21 @@ def test_an_attribute_that_only_mentions_instrument_is_allowed(source: str) -> N
                 "workspace.dependencies.w",
             ],
         ),
+        (
+            "[target.'cfg(windows)'.dev-dependencies]\nt = { package = \"tracing\" }\n"
+            '[dev_dependencies]\nu = { package = "tracing" }\n'
+            '[build_dependencies]\nv = { package = "tracing" }\n',
+            [
+                "build_dependencies.v",
+                "dev_dependencies.u",
+                "target.cfg(windows).dev-dependencies.t",
+            ],
+        ),
+        (
+            'dependencies = "x"\ntarget = 5\nworkspace = 1\n'
+            '[dev-dependencies]\nt = { package = 5 }\nu = "0.1"\n',
+            [],
+        ),
         ('[dependencies]\ntracing = "0.1"\ntracing-subscriber = "0.3"\n', []),
         ('[dependencies]\ntracing = { package = "tracing", version = "0.1" }\n', []),
         ('[dependencies]\n# trace_api = { package = "tracing" }\n', []),
@@ -223,6 +239,40 @@ def test_an_invalid_manifest_fails(tmp_path: Path) -> None:
     result = _run(tmp_path)
     assert result.returncode == 1
     assert "Cargo.toml: not valid TOML" in result.stderr
+
+
+def test_a_manifest_that_is_not_utf8_fails(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "Cargo.toml").write_bytes(b"[package]\nname = \"\xff\"\n")
+    result = _run(tmp_path)
+    assert result.returncode == 1
+    assert "Cargo.toml: not valid TOML" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 directory")
+def test_an_unreadable_directory_under_src_fails(tmp_path: Path) -> None:
+    locked = tmp_path / "src" / "locked"
+    locked.mkdir(parents=True)
+    (locked / "bad.rs").write_text("tracing::event!(Level::TRACE);\n", encoding="utf-8")
+    locked.chmod(0)
+    try:
+        result = _run(tmp_path)
+    finally:
+        locked.chmod(0o755)
+    assert result.returncode == 1
+    assert "a directory cannot be read" in result.stderr
+
+
+def test_a_directory_reachable_twice_is_reported_by_its_real_path(tmp_path: Path) -> None:
+    real = tmp_path / "src" / "zreal"
+    real.mkdir(parents=True)
+    (real / "bad.rs").write_text("tracing::event!(Level::TRACE);\n", encoding="utf-8")
+    (tmp_path / "src" / "alias").symlink_to(real, target_is_directory=True)
+    result = _run(tmp_path)
+    assert result.returncode == 1
+    assert "src/zreal/bad.rs:1:" in result.stderr
+    assert "src/alias/" not in result.stderr
 
 
 def test_a_directory_symlink_under_src_is_scanned(tmp_path: Path) -> None:
