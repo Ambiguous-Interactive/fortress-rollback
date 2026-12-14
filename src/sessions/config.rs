@@ -530,6 +530,13 @@ pub struct ProtocolConfig {
     /// joiner may retry), a 2-peer host disconnects the joiner, and a running
     /// N-peer joiner tears down.
     ///
+    /// Use the same value on every peer; the handshake does not compare it. A
+    /// peer acknowledges an input batch at once only when the batch shows
+    /// half of its own limit unacknowledged, and otherwise lets the
+    /// acknowledgement wait up to three quarters of a frame for its next
+    /// input. A peer whose limit is below half of its peer's can lose that
+    /// much of its round-trip budget before it disconnects.
+    ///
     /// Default: 128
     pub pending_output_limit: usize,
 
