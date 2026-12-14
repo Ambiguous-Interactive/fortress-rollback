@@ -377,8 +377,9 @@ where
     /// Whether this endpoint owes its peer an [`InputAck`] (#1035): set when
     /// an `Input` that brings at most one new frame arrives, cleared when any
     /// `Input` (whose `ack_frame` carries the same cumulative acknowledgement)
-    /// or `InputAck` is queued. A batch that recovers lost frames, or a stale
-    /// retry, is acked at once instead. A peer that sends an `Input` every
+    /// or `InputAck` is queued. A batch that recovers lost frames or shows
+    /// half of `pending_output_limit` unacknowledged, or a stale retry, is
+    /// acked at once instead. A peer that sends an `Input` every
     /// frame and polls once per frame sends no ack alone; one that sends none
     /// (at the prediction limit, in lockstep, or a spectator) sends it from
     /// `poll` once it has been owed for [`Self::input_ack_delay`], or for
