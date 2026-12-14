@@ -618,10 +618,13 @@ where
     /// here so the host can resume solo and the joiner can retry.
     ///
     /// Populated from [`add_reserved_player`](crate::SessionBuilder::add_reserved_player)
-    /// at build time, **and** re-populated at runtime when a slot is cleanly
+    /// at build time on a session that is not a joiner (a joiner starts with
+    /// none), **and** re-populated at runtime when a slot is cleanly
     /// gracefully dropped on a hot-join-serving host (see
     /// [`rearm_dropped_slot_for_rejoin`](P2PSession::rearm_dropped_slot_for_rejoin)),
-    /// which is what makes a dropped slot re-joinable.
+    /// which is what makes a dropped slot re-joinable. Survivors also add a
+    /// slot when they accept its reactivation, and an N-peer joiner adds the
+    /// slots its applied snapshot carries dead.
     reserved_slots: std::collections::BTreeSet<PlayerHandle>,
     /// Whether this session serves hot-joins (host role).
     accept_hot_join: bool,

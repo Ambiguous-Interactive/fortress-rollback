@@ -584,10 +584,14 @@ impl<T: Config> SessionBuilder<T> {
     /// the serving host opens the snapshot handshake. Registering it as an
     /// ordinary remote on a non-host peer makes that peer wait for the absent
     /// joiner during synchronization, and local reserved state is part of the
-    /// agreed coordinated-drop epoch. A session started with
-    /// [`start_hot_join_session`](Self::start_hot_join_session) ignores the
-    /// declaration: a joiner learns which slots are dead from the snapshot it
-    /// applies, so a roster shared by every peer can be reused for it.
+    /// agreed coordinated-drop epoch.
+    ///
+    /// A session started with
+    /// [`start_hot_join_session`](Self::start_hot_join_session) registers a
+    /// declared slot as an ordinary remote and drops the reservation and the
+    /// serving it implies: a joiner learns which slots are dead from the
+    /// snapshot it applies. A joiner can therefore reuse the shared roster,
+    /// with its own slot registered as [`PlayerType::Local`].
     ///
     /// This is feature-gated behind the `hot-join` feature.
     ///
@@ -2022,11 +2026,12 @@ impl<T: Config> SessionBuilder<T> {
         }
 
         let hot_join = crate::sessions::p2p_session::HotJoinConfig {
-            // A joiner does not serve hot-joins, and it learns which slots are
-            // dead from the snapshot it applies, so a reservation declared in a
-            // roster every peer shares carries no meaning here. Kept, one that
-            // named a live slot stranded the join and then left that live
-            // peer's endpoint out of the folds (#1058).
+            // A joiner does not serve hot-joins, and an N-peer joiner reserves
+            // the slots its applied snapshot carries dead (#1049), so a
+            // reservation declared in a roster every peer shares carries no
+            // meaning here. Kept, it froze the slot's queue at construction and
+            // the snapshot apply failed its fresh-layer check, tearing the
+            // joiner down after the mesh had committed its join (#1058).
             reserved_slots: std::collections::BTreeSet::new(),
             accept_hot_join: false,
             joiner: Some(crate::sessions::p2p_session::JoinerStateInit {
