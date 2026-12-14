@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797228319536,
+  "lastUpdate": 1797229775544,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "1e00d3539fed7cea4e5bdd0e240a02b41c31cb5c",
-          "message": "perf(replay): stop re-running the confirmation fold for each recorded frame (#937) (#938)\n\n## Description\n\nWith replay recording on, `record_confirmed_inputs_through` called the\npublic `confirmed_inputs_for_frame` for every recorded frame. Each call\nre-runs `confirmed_frame()`, the O(N·R) mesh fold (740 ns at N=16 on the\n#896 baseline), and runs it twice on the error path. It also staged\nframes in a per-advance `Vec` before recording them.\n\nEvery caller already bounds the range by that fold:\n- `drive_frame` passes its own fold;\n- the paused hot-join path passes a fresh `confirmed_frame()`;\n- `record_deferred_replay_frames` passes `min(replay_confirmed_bound,\nconfirmed_frame())`.\n\n**Change.** Read `sync_layer.confirmed_inputs` directly and record each\nframe inline. The recorder, sync layer, and status rows are disjoint\nfields, so the staging `Vec` is gone. Unchanged: the recorded inputs (in\norder), the checksums (the same `saved_state_by_frame` read),\nskipped-frame handling, and the `last_recorded_frame` update. The public\n`confirmed_inputs_for_frame` is unchanged.\n\n## Type of Change\n\n- [x] ⚡ Performance improvement\n\n## Verification Impact\n\n- [x] `none`: `model-impact.py affected --base origin/main` reports no\nmapped impact. `record_confirmed_inputs_through` is not a mapped symbol.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] Zero-panic policy: no `unwrap`, `expect`, or panics in production\ncode\n- [x] I have added tests that prove the change is effective\n- [x] fmt, clippy `-D warnings`, the test tier, and the preflight pass\n(see Testing)\n\n### If Applicable\n\n- [x] CHANGELOG updated (Unreleased → Changed)\n\n## Testing\n\n**Red-first.** `recording_does_not_rerun_the_confirmation_fold` advances\ntwo identical one-player sessions, one recording and one not, six frames\neach, and compares their `confirmed_frame` fold counts. On `main` the\nrecording session ran **11 folds against 6**: one extra per recorded\nframe. After the change both run 6. The recording session records frames\n0 to 4, so the test is not vacuous.\n\n**Why a fold count rather than a benchmark.** On this machine,\nwall-clock `h16p_mesh` cannot resolve changes below about 15%; #896\nrecords the noise run. A recording-session allocation contract doesn't\nfit either: the recorder's own frame storage grows by doubling, so\nallocations differ between repetitions. The fold count is deterministic.\nEach recorded frame saves one full fold, about 740 ns at N=16, against a\nper-session advance of about 12.7 µs. The per-advance staging `Vec`\nallocation is also gone.\n\nAll 83 recording and replay unit tests pass, along with\n`record_confirmed_inputs_advances_past_failed_frame`, whose comment now\nnames the real failure mechanism (the empty queue).\n\n**Tier** (run on `main` 3021cee8 in an 8-core devcontainer, then rebased\nonto f08b0377 (#936); after the rebase, fmt, all-features clippy, 92\nrecording, replay, and hot-join apply tests, the changelog and\nviolation-site checks, and PLAN.md hygiene pass):\n- `cargo fmt --check` passes.\n- `cargo clippy --all-targets --all-features -- -D warnings` and `cargo\nclippy --all-targets -- -D warnings` are clean.\n- `cargo nextest run --workspace --features tokio,json --profile ci`:\n3905 passed.\n- `cargo nextest run --features hot-join --lib`: 2427 passed.\n- `cargo test --doc --features tokio,json,hot-join` passes, and\n`RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps --all-features` builds\nclean.\n- `violation_sites.py --check` passes with no change to the baseline.\n- `check-changelog-release-ready.py` passes.\n- `agent-preflight.py --full --auto-fix` passes.\n\n**Fresh-context review** (one round, before opening). No material\nfindings. It checked by reading that, between each caller's fold and the\nrecording, nothing writes any fold input. That covers the\n`last_confirmed_frame` cap, the halt ceiling, coordinated-drop state,\nand cache invalidation. So the old `NotConfirmed` skip branch could not\nfire, and the output is identical. It also confirmed there is no borrow\nor `report_violation!` hazard. Its one Minor finding, the stale test\ncomment, is fixed.\n\n## Related Issues\n\nFixes #937. Part of #901 (the bundle's recording line). Relates to #903.\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-09T06:37:13Z",
-          "tree_id": "a93856ea0667fb43d71e3739d0f41466dffebaef",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/1e00d3539fed7cea4e5bdd0e240a02b41c31cb5c"
-        },
-        "date": 1796798921273,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 24765,
-            "range": "± 484",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 13424,
-            "range": "± 892",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 464,
-            "range": "± 14",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 588,
-            "range": "± 10",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5336,
-            "range": "± 142",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5380,
             "range": "± 104",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "888f6e21f3a24ebd63bef769edf73725312636c6",
+          "message": "fix(coordinated-drop): discard a deferred-prepare overflow instead of halting the coordinator (#1034) (#1055)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1034.\n\n## Problem (P2: a faulty or hostile peer halts the coordinator, failing\nclosed)\n\nWhile the coordinator holds a Committed coordinated-drop attempt, it\ndefers prepares for other targets in `deferred_prepares`, which holds at\nmost `num_players` entries and dedupes by operation id. Past that bound,\n`coordinated_drop_accept_prepare_with_act` returned\n`Err(ResourceLimit)`. `poll_coordinated_drop` turned that into\n`coordinated_drop_fail_closed`, which failed the Committed attempt\nclosed and halted the coordinator.\n\nThe overflow is peer-controlled. One participant that keeps proposing\nnew prepare identities during the Committed window could halt the\ncoordinator.\n\nReview found the bound is reachable by honest traffic as well, with 6 or\nmore players. Each requester resends one live identity, and stale\nentries stay queued until the drain, giving about 2R−1 entries for R\nrequesters. So on main an honest session could halt its coordinator,\ntoo.\n\n## Fix\n\nA deferred copy is not state, so dropping one is equivalent to losing it\nin transit. The overflow is now discarded through\n`coordinated_drop_discard_artifact` (a Warning violation, the #505 rule\nfor peer-controlled artifacts), and the call returns `Ok`.\n\nThe coordinator keeps running, and the Committed attempt resolves\nnormally. A requester resends its live prepare every poll, so a dropped\ncopy comes back.\n\nI chose this over the alternatives:\n\n- `note_rejected` would send `Superseded`, so the requester would mint a\nnew identity at once and the rejections would repeat. Under trace\nvalidation it would also record a rejection the model allows only for a\ncomparator loss.\n- Evicting the oldest entry would let a flooder push out honest entries.\n\nThis reuses an existing violation site, so the site baseline is\nunchanged.\n\n## Test (red first)\n\n\n`a_deferred_prepare_overflow_is_discarded_without_halting_the_coordinator`\nsets up a 5-player coordinator with a seeded Committed attempt on target\n3, then sends six distinct prepares for target 4. It asserts:\n\n- every call returns `Ok`;\n- the queue stays at 5;\n- the attempt is still Committed;\n- the discard is reported.\n\nIt failed on main: prepare 6 returned `Err(ResourceLimit)`. It also\nasserts the queue holds sequences 1–5 exactly, no halt ceiling is set,\nand the violation names `ResourceLimit`.\n\n## Validation\n\n- fmt, and clippy with all features and with no `hot-join`.\n- nextest: the full feature set 4042 and the hot-join set 4041; lib\n2536, sessions 347, simulation (hot-join) 502. No simulation digest\nmoved.\n- `agent-preflight --full`, including the violation-site baseline.\n- Model impact: none.\n\n## Review\n\nA fresh-context review found no Critical or Major problems. It confirmed\nred then green, and that safety doesn't depend on a deferred entry:\ndeferral runs after validation and the epoch gate, before any state is\ninstalled. It also confirmed no TLA spec models the bound or its abort.\n\nIts Minor findings (the rationale comment, the CHANGELOG wording and the\ntest tightening) are fixed. #1054 tracks a fallback deadline rewind that\nthis fix makes reachable in one more case.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-14T06:14:51Z",
+          "tree_id": "48a04e3a9cc9a8a3380869e3f6211b260185a0bf",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/888f6e21f3a24ebd63bef769edf73725312636c6"
+        },
+        "date": 1797229773844,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 60926,
+            "range": "± 552",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 28390,
+            "range": "± 495",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1863,
+            "range": "± 109",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1556,
+            "range": "± 114",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3006,
+            "range": "± 189",
             "unit": "ns/iter"
           }
         ]
