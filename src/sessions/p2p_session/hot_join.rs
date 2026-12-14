@@ -4465,10 +4465,12 @@ impl<T: Config> P2PSession<T> {
 /// Whether an N-peer joiner holds the endpoint carrying `handles` to its
 /// activation frame, given the per-slot statuses its snapshot carried (#1045).
 /// Any slot carried live belongs to a survivor that streams from that frame,
-/// even when the same endpoint also carries a dead slot (#1051): that dead
-/// slot can only be rejoined through this same peer. An endpoint whose slots
-/// are all carried dead gets no floor: a later joiner of one of them streams
-/// from its own, later activation frame.
+/// even when the same endpoint also carries a dead slot (#1051). That dead
+/// slot can only be rejoined from this endpoint's address after its live peer
+/// leaves; the departure disconnects the whole endpoint, and the rejoin
+/// rebuilds it (`rearm_for_rejoin`), which clears the floor. An endpoint
+/// whose slots are all carried dead gets no floor: a later joiner of one of
+/// them streams from its own, later activation frame.
 #[cfg(feature = "hot-join")]
 pub(super) fn endpoint_carries_a_live_slot(
     handles: &[PlayerHandle],
