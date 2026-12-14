@@ -3253,13 +3253,13 @@ fn on_input_decode_guard_false_only_for_stale_pruned_reference() {
     // No inputs were staged (decode still gated; stale frames are redundant).
     let keys_after: Vec<Frame> = protocol.recv_inputs.keys().copied().collect();
     assert_eq!(keys_after, keys_before, "stale packet stages nothing");
-    // The re-ack is owed (#1035): the next Input carries it, or `poll` sends
-    // it alone. Emit it as `poll` would.
+    // The re-ack goes out at once (#1035): this sender is retrying because
+    // our earlier acks were lost, so waiting for an Input to carry it would
+    // leave its new frames undecodable for longer.
     assert!(
-        protocol.input_ack_owed,
-        "a stale retransmission with a pruned reference must owe a re-ack"
+        !protocol.input_ack_owed,
+        "a stale retransmission with a pruned reference is re-acked at once"
     );
-    protocol.send_input_ack();
     assert!(matches!(
             protocol.send_queue.back().map(|message| &message.body),
             Some(MessageBody::InputAck(InputAck { ack_frame })) if *ack_frame == Frame::new(100)
@@ -4986,6 +4986,39 @@ fn owed_input_ack_goes_out_after_bounded_polls_of_a_frozen_clock() {
             .count(),
         1
     );
+}
+
+/// #1035: a clock that moves once and then stops cannot hold an owed ack
+/// either. The bound counts polls that see no time pass since the previous
+/// poll, not since the poll that first saw the ack.
+#[test]
+fn owed_input_ack_goes_out_when_the_clock_stops_after_moving() {
+    let (mut protocol, clock) = running_nudge_protocol();
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    protocol.input_ack_owed = true;
+    let _ = protocol.poll(&connect_status).count();
+    *clock.lock().unwrap() += Duration::from_millis(1);
+    assert!(Duration::from_millis(1) < protocol.input_ack_delay());
+    for _ in 0..INPUT_ACK_STOPPED_CLOCK_POLLS {
+        let _ = protocol.poll(&connect_status).count();
+    }
+    assert!(
+        !protocol.input_ack_owed,
+        "polls of a stopped clock bound the wait wherever it stopped"
+    );
+}
+
+/// #1035: at a low `fps` three quarters of a frame outlasts the retry
+/// interval, and the sender would resend before the ack arrived. The wait is
+/// capped at half the retry interval.
+#[test]
+fn input_ack_delay_stays_below_the_retry_interval() {
+    let (mut protocol, _clock) = running_nudge_protocol();
+    protocol.sync_config.running_retry_interval = Duration::from_millis(200);
+    protocol.fps = 60;
+    assert_eq!(protocol.input_ack_delay(), protocol.floor_request_interval());
+    protocol.fps = 1;
+    assert_eq!(protocol.input_ack_delay(), Duration::from_millis(100));
 }
 
 /// (Retry-pacer gate, round-3 F-NEW-A) A decodable Input that stages ZERO
