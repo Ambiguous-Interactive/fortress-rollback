@@ -2888,6 +2888,75 @@ fn multi_host_later_canonical_snapshot_does_not_raise_disconnect_freeze_frame() 
     );
 }
 
+/// #1033: following a reactivation must not relabel the frozen era the
+/// spectator committed before the follow. A spectator that reads a frame
+/// after it already merged a later frame's status (any `stream_delay`, or
+/// catch-up) used to see the slot's latest, connected status for every
+/// frozen-era frame it had not yet consumed, and reported them `Confirmed`
+/// with the forwarded value where every player reports `Disconnected` with
+/// the frozen one.
+#[test]
+fn followed_reactivation_keeps_the_frozen_era_committed_before_it() {
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session_multi(&[test_addr(7351)], DummySocket)
+        .unwrap();
+    let live = ConnectionStatus {
+        disconnected: false,
+        last_frame: Frame::new(0),
+        epoch: 0,
+    };
+    let status = |slot_one: ConnectionStatus| vec![live, slot_one];
+    // Frames 0..=2 live, 3..=5 frozen at 2 (epoch 1), 6..=8 reactivated
+    // (epoch 2, last_frame F - 1 = 5), as a reopen or commit gossips it.
+    for frame in 0..=8_i32 {
+        let slot_one = match frame {
+            0..=2 => live,
+            3..=5 => ConnectionStatus {
+                disconnected: true,
+                last_frame: Frame::new(2),
+                epoch: 1,
+            },
+            _ => ConnectionStatus {
+                disconnected: false,
+                last_frame: Frame::new(5),
+                epoch: 2,
+            },
+        };
+        queue_host_input(
+            &mut session,
+            0,
+            Frame::new(frame),
+            [10 + frame as u8, 20 + frame as u8],
+            status(slot_one),
+        );
+    }
+    session.poll_remote_clients();
+    assert_eq!(session.last_recv_frame, Frame::new(8));
+    assert!(
+        !session.host_connect_status[1].disconnected,
+        "the spectator followed the reactivation"
+    );
+
+    for frame in 3..=5_i32 {
+        let inputs = session.inputs_at_frame(Frame::new(frame)).unwrap();
+        assert_eq!(
+            inputs[1],
+            (22, InputStatus::Disconnected),
+            "frame {frame} is in the frozen era: the frozen value at 2, Disconnected"
+        );
+    }
+    for frame in 6..=8_i32 {
+        let inputs = session.inputs_at_frame(Frame::new(frame)).unwrap();
+        assert_eq!(
+            inputs[1],
+            (20 + frame as u8, InputStatus::Confirmed),
+            "frame {frame} is live again after the reactivation"
+        );
+    }
+}
+
 #[test]
 fn spectator_follows_host_reactivation_after_disconnect() {
     // No-regression guard for the reviewer's Major finding: a hot-join host that
