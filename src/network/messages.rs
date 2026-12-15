@@ -130,6 +130,16 @@ pub(crate) struct Input {
     pub peer_connect_status: Vec<ConnectionStatus>,
     pub start_frame: Frame,
     pub ack_frame: Frame,
+    /// Whether `bytes` are encoded against the blank input rather than the
+    /// receiver's input at `start_frame - 1`. The sender sets it while it holds
+    /// no acknowledgment from the receiver (#1074). The receiver decodes by
+    /// this flag, not by what it has received: a sender with no ack can
+    /// discard its stream and restart it from the blank at a later frame, as a
+    /// hot-join survivor does when a reopened attempt aborts, so a batch from
+    /// the discarded stream can arrive first and leave the receiver holding a
+    /// real input at the restarted stream's reference frame. Both streams
+    /// carry the sender's inputs, so a stale batch decodes to true values.
+    pub blank_reference: bool,
     pub bytes: Vec<u8>,
 }
 
@@ -139,6 +149,7 @@ impl Default for Input {
             peer_connect_status: Vec::new(),
             start_frame: Frame::NULL,
             ack_frame: Frame::NULL,
+            blank_reference: false,
             bytes: Vec::new(),
         }
     }
@@ -151,6 +162,7 @@ impl std::fmt::Debug for Input {
             peer_connect_status,
             start_frame,
             ack_frame,
+            blank_reference,
             bytes,
         } = self;
 
@@ -158,6 +170,7 @@ impl std::fmt::Debug for Input {
             .field("peer_connect_status", peer_connect_status)
             .field("start_frame", start_frame)
             .field("ack_frame", ack_frame)
+            .field("blank_reference", blank_reference)
             .field("bytes", &BytesDebug(bytes))
             .finish()
     }
@@ -798,6 +811,7 @@ impl MessageBody {
                     + input.peer_connect_status.len() * ConnectionStatus::WIRE_LEN
                     + FRAME // start_frame
                     + FRAME // ack_frame
+                    + 1 // blank_reference: bool
                     + LEN_PREFIX
                     + input.bytes.len() // bytes: Vec<u8>
             },
@@ -1144,6 +1158,7 @@ mod tests {
             peer_connect_status: vec![ConnectionStatus::default()],
             start_frame: Frame::new(10),
             ack_frame: Frame::new(5),
+            blank_reference: false,
             bytes: vec![0xDE, 0xAD, 0xBE, 0xEF],
         };
         let debug = format!("{:?}", input);
@@ -1326,6 +1341,7 @@ mod tests {
             ],
             start_frame: Frame::new(100),
             ack_frame: Frame::new(50),
+            blank_reference: true,
             bytes: vec![1, 2, 3, 4, 5],
         };
 
@@ -1344,8 +1360,9 @@ mod tests {
 
         assert_eq!(
             message.encoded_len(),
-            36,
-            "v1 Input is header(8) + tag(4) + status-len(8) + start(4) + ack(4) + bytes-len(8)"
+            37,
+            "v5 Input is header(8) + tag(4) + status-len(8) + start(4) + ack(4) \
+             + blank-reference(1) + bytes-len(8)"
         );
     }
 
@@ -1355,6 +1372,7 @@ mod tests {
             peer_connect_status: vec![],
             start_frame: Frame::NULL,
             ack_frame: Frame::NULL,
+            blank_reference: false,
             bytes: vec![],
         };
         let debug = format!("{:?}", input);

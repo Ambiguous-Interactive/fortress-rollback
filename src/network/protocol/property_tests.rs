@@ -1043,6 +1043,7 @@ proptest! {
         let input = Input {
             start_frame: Frame::new(0),
             ack_frame: Frame::NULL,
+            blank_reference: false,
             bytes: encoded,
             peer_connect_status: vec![ConnectionStatus::default(); 2],
         };
@@ -1267,6 +1268,7 @@ proptest! {
         let input = Input {
             start_frame: Frame::new(0),
             ack_frame: Frame::NULL,
+            blank_reference: false,
             bytes: encoded,
             // alloc-bound: property-test peer status table at the generated bounded player count.
             peer_connect_status: vec![ConnectionStatus::default(); num_players],
@@ -1372,6 +1374,7 @@ proptest! {
         let input = Input {
             start_frame: Frame::new(gap_frame),
             ack_frame: Frame::NULL,
+            blank_reference: false,
             bytes: vec![1, 2, 3, 4], // Won't be decoded
             peer_connect_status: vec![ConnectionStatus::default(); 2],
         };
@@ -1459,6 +1462,7 @@ proptest! {
         let input = Input {
             start_frame: Frame::new(next_frame),
             ack_frame: Frame::NULL,
+            blank_reference: false,
             bytes: encoded,
             peer_connect_status: vec![ConnectionStatus::default(); 2],
         };
@@ -1530,6 +1534,7 @@ proptest! {
         let input = Input {
             start_frame: Frame::new(start_frame),
             ack_frame: Frame::NULL,
+            blank_reference: false,
             bytes: encoded,
             peer_connect_status: vec![ConnectionStatus::default(); 2],
         };

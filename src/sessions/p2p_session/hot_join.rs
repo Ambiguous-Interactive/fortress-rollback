@@ -1637,7 +1637,10 @@ impl<T: Config> P2PSession<T> {
     ///   this very poll, before any `advance_frame` ran) → backfill
     ///   `[F, last_added]`;
     /// - oldest pending `<= F` (a persisted endpoint whose organic stream
-    ///   already covers the window, e.g. a fast same-endpoint retry) → no-op;
+    ///   already covers the window, e.g. a retry after an attempt this
+    ///   survivor closed without hearing its `JoinAborted`, or after one whose
+    ///   stream the joiner acknowledged; a heard abort discards an
+    ///   unacknowledged stream, #1074) → no-op;
     /// - oldest pending `> F` (a persisted endpoint with a genuine gap) →
     ///   clear the queue and backfill `[F, last_added]` in full — every
     ///   cleared entry's frame/value is also in the local input queue (the
@@ -3138,6 +3141,7 @@ impl<T: Config> P2PSession<T> {
         let pre_freeze_status = pending.pre_freeze_status;
         let pre_freeze_input = pending.pre_freeze_input;
         let reopened = pending.reopened;
+        let joiner_addr = pending.joiner_addr.clone();
         self.hot_join.pending_reactivation = None;
         // The attempt is closed: arm the stale-straggler guard against the
         // directive duplicates still in flight.
@@ -3156,6 +3160,20 @@ impl<T: Config> P2PSession<T> {
         // state (captured frozen value, verbatim status, reserved membership,
         // forced re-simulation from F) — see the shared helper.
         self.restore_pre_reopen_frozen_state(handle, frame, pre_freeze_status, pre_freeze_input);
+        // The reopen started this survivor's input stream to the joiner with
+        // its activation-window backfill. The coordinator's abort is final,
+        // so the joiner never applied this attempt's snapshot: it acked none
+        // of the stream and retries from the same session. Discard the stream
+        // so the endpoint is unstarted again and withholds inputs until the
+        // retry's reopen backfills from its own activation frame (#1057).
+        // Kept, it grew one frame per advance across the coordinator's
+        // doubling retry backoff and overflowed `pending_output_limit`,
+        // stranding the joiner (#1074). An acknowledged stream is kept.
+        if let Some(endpoint) = self.player_reg.remotes.get_mut(&joiner_addr) {
+            if endpoint.last_acked_input_frame().is_null() {
+                endpoint.clear_pending_output();
+            }
+        }
     }
 
     /// Joiner side of hot-join: once synchronized with the host, request a

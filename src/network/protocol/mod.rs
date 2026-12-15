@@ -542,6 +542,10 @@ where
     spare_input_bytes: Option<Vec<u8>>,
     max_prediction: usize,
     recv_inputs: BTreeMap<Frame, InputBytes>,
+    /// The blank input a remote batch flagged
+    /// [`blank_reference`](Input::blank_reference) decodes against, built
+    /// once at construction (#1074).
+    recv_blank_reference: Vec<u8>,
 
     // connect-status nudge (see `send_connect_status_nudge`)
     /// When `true` (set by the session each poll via
@@ -808,6 +812,7 @@ fn draw_valid_conn_id(mut draw: impl FnMut() -> u32) -> u32 {
 pub fn fuzz_protocol_input_packet(
     start_frame: i32,
     ack_frame: i32,
+    blank_reference: bool,
     peer_connect_status: &[(bool, i32)],
     bytes: &[u8],
     pending_frames: &[i32],
@@ -895,6 +900,7 @@ pub fn fuzz_protocol_input_packet(
         peer_connect_status: status,
         start_frame: Frame::new(start_frame),
         ack_frame: Frame::new(ack_frame),
+        blank_reference,
         bytes: packet_bytes,
     };
     protocol.on_input(&body);
@@ -1132,7 +1138,9 @@ impl<T: Config> UdpProtocol<T> {
 
         // received input history - may fail if serialization is broken
         let mut recv_inputs = BTreeMap::new();
-        recv_inputs.insert(Frame::NULL, InputBytes::zeroed::<T>(recv_player_num)?);
+        let recv_blank = InputBytes::zeroed::<T>(recv_player_num)?;
+        let recv_blank_reference = recv_blank.bytes.clone();
+        recv_inputs.insert(Frame::NULL, recv_blank);
 
         // last acked input - may fail if serialization is broken
         let last_acked_input = InputBytes::zeroed::<T>(local_players)?;
@@ -1213,6 +1221,7 @@ impl<T: Config> UdpProtocol<T> {
             spare_input_bytes: None,
             max_prediction,
             recv_inputs,
+            recv_blank_reference,
 
             // connect-status nudge
             connect_status_nudge: false,
@@ -2477,18 +2486,30 @@ impl<T: Config> UdpProtocol<T> {
             return;
         }
 
-        // if we did not receive any input yet, we decode with the blank input,
-        // otherwise we use the input previous to the start of the encoded inputs
+        // Decode against the reference the sender used. A batch flagged
+        // `blank_reference` was encoded against the blank input, whatever this
+        // endpoint has received: its sender holds no ack from us and may have
+        // restarted its stream at a later frame, after a batch of the
+        // discarded stream reached us (#1074). Any other batch was encoded
+        // against our input at the frame before it, which the sender's ack
+        // shows we received; before we receive anything that is the blank.
         let decode_frame = if last_recv_frame == Frame::NULL {
             Frame::NULL
         } else {
             safe_frame_sub!(body.start_frame, 1, "UdpProtocol::on_input decode_frame")
         };
+        let decode_reference = if body.blank_reference {
+            Some(self.recv_blank_reference.as_slice())
+        } else {
+            self.recv_inputs
+                .get(&decode_frame)
+                .map(|input| input.bytes.as_slice())
+        };
 
         // if we have the necessary input saved, we decode
-        if let Some(decode_inp) = self.recv_inputs.get(&decode_frame) {
+        if let Some(decode_reference) = decode_reference {
             let max_decoded_input_bytes = match input_batch_decoded_byte_limit(
-                decode_inp.bytes.len(),
+                decode_reference.len(),
                 self.protocol_config.pending_output_limit,
             ) {
                 Some(max) => max,
@@ -2497,7 +2518,7 @@ impl<T: Config> UdpProtocol<T> {
                         ViolationSeverity::Error,
                         ViolationKind::NetworkProtocol,
                         "Input decode limit overflow: reference bytes {} * pending output limit {}",
-                        decode_inp.bytes.len(),
+                        decode_reference.len(),
                         self.protocol_config.pending_output_limit
                     );
                     return;
@@ -2519,7 +2540,7 @@ impl<T: Config> UdpProtocol<T> {
                 .unwrap_or(0)
             };
             let recv_inputs = match decode_with_max_len_from(
-                &decode_inp.bytes,
+                decode_reference,
                 &body.bytes,
                 max_decoded_input_bytes,
                 stale_frames,
@@ -2640,28 +2661,6 @@ impl<T: Config> UdpProtocol<T> {
             let new_frames = staged_frames.len();
             if !staged_frames.is_empty() {
                 self.running_last_input_recv = self.now();
-                // The first decode read the blank reference under
-                // `Frame::NULL`. Until our ack reaches the sender, it keeps
-                // encoding from this start frame against that same blank, so
-                // file it where those batches look: the frame before the start.
-                // With an input delay the start is past zero, and that frame
-                // never arrives as an input of its own; without this, every
-                // pre-ack batch takes the stale-reference path below and its
-                // new frames wait a round trip. History pruning drops it as
-                // for any other frame.
-                if last_recv_frame == Frame::NULL {
-                    let reference_frame = safe_frame_sub!(
-                        body.start_frame,
-                        1,
-                        "UdpProtocol::on_input blank reference"
-                    );
-                    if reference_frame != Frame::NULL {
-                        if let Some(mut blank) = self.recv_inputs.remove(&Frame::NULL) {
-                            blank.frame = reference_frame;
-                            self.recv_inputs.insert(reference_frame, blank);
-                        }
-                    }
-                }
                 // Every event decoded from this packet observes the same immutable
                 // status snapshot, reused while the gossip is unchanged. Only
                 // endpoints that read it (spectator hosts) build it (#899).
@@ -3595,8 +3594,13 @@ impl<T: Config> UdpProtocol<T> {
     /// inputs (a future join loads a snapshot), so discarding them is safe and
     /// stops the disconnect spam. `last_acked_input` is left intact so the
     /// reference byte-length used to validate later sends stays valid.
+    ///
+    /// An N-peer survivor also discards a joiner's unacknowledged stream when
+    /// the coordinator aborts a reopened attempt (#1074). The next stream
+    /// starts again from the blank, which its batches flag in
+    /// [`Input::blank_reference`], so a batch of the discarded stream that
+    /// arrives first cannot change how the joiner decodes the new one.
     #[cfg(feature = "hot-join")]
-    #[allow(dead_code)]
     pub(crate) fn clear_pending_output(&mut self) {
         self.pending_output.clear();
     }

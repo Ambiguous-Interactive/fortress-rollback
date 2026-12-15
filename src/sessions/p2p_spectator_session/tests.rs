@@ -275,6 +275,7 @@ fn spectator_input_message(
             peer_connect_status,
             start_frame: frame,
             ack_frame: Frame::NULL,
+            blank_reference: false,
             bytes: encoded,
         }),
     }
