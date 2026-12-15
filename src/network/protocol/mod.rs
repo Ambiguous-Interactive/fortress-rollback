@@ -2694,9 +2694,14 @@ impl<T: Config> UdpProtocol<T> {
             // ack would spend round-trip budget the sender lacks, so it goes out
             // at once as before (always, for a limit of 1 or 2). An older
             // reordered batch can only overstate it, which only acks sooner.
+            // On a spectator link this endpoint is normally the spectator,
+            // which queues no `Input` to carry the ack: owing it would only delay it, and
+            // spend round-trip budget the host measures against its own limit,
+            // which the handshake does not compare on that link (#1082).
             let sender_backlog = stale_frames.saturating_add(new_frames);
             if new_frames > 1
                 || sender_backlog.saturating_mul(2) >= self.protocol_config.pending_output_limit
+                || self.on_spectator_link()
             {
                 self.send_input_ack();
             } else {
@@ -2787,6 +2792,13 @@ impl<T: Config> UdpProtocol<T> {
             .ok()
             .and_then(|fps| Duration::from_secs(1).checked_div(fps))
             .unwrap_or(Duration::ZERO)
+    }
+
+    /// Whether this endpoint is one end of a spectator link, which advertises
+    /// input-queue length 0 (#912); a player link's is at least 2. Of its two
+    /// ends only the spectator's receives `Input`, and it sends none.
+    fn on_spectator_link(&self) -> bool {
+        self.local_handshake.config.queue_length == 0
     }
 
     /// How long an owed [`InputAck`] may wait for an `Input` to carry it: the

@@ -8936,6 +8936,109 @@ fn a_packet_that_recovers_lost_frames_is_acknowledged_at_once() {
     );
 }
 
+/// #1082: an endpoint on a spectator link (it advertises queue length 0)
+/// never queues an `Input` of its own, so an owed ack could only go out
+/// alone, after `input_ack_delay`. That wait saves nothing and spends round-
+/// trip budget that the host measures against its own
+/// `pending_output_limit`, which the handshake does not compare on a
+/// spectator link (#1044). Such an endpoint acknowledges every batch at once;
+/// a player link still owes the ack of a one-frame batch.
+#[test]
+fn a_spectator_link_acknowledges_every_batch_at_once() {
+    let running = |queue_length: usize, pending_output_limit: usize| {
+        let mut protocol: UdpProtocol<TestConfig> = UdpProtocol::new(
+            vec![PlayerHandle::new(0)],
+            test_addr(),
+            2,
+            1,
+            8,
+            queue_length,
+            Duration::from_secs(5),
+            Duration::from_secs(3),
+            60,
+            DesyncDetection::Off,
+            SyncConfig::default(),
+            ProtocolConfig {
+                pending_output_limit,
+                ..ProtocolConfig::default()
+            },
+            TimeSyncConfig::default(),
+        )
+        .expect("a representable configuration constructs");
+        protocol.synchronize().unwrap();
+        complete_test_sync(&mut protocol);
+        protocol.send_queue.clear();
+        protocol.event_queue.clear();
+        protocol
+    };
+    let acks = |protocol: &mut UdpProtocol<TestConfig>| -> Vec<InputAck> {
+        protocol
+            .send_queue
+            .drain(..)
+            .filter_map(|message| match message.body {
+                MessageBody::InputAck(ack) => Some(ack),
+                _ => None,
+            })
+            .collect()
+    };
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    let default_limit = ProtocolConfig::default().pending_output_limit;
+    // The host's limit, 2, is under half the spectator's: the spectator's own
+    // limit never asks for an ack at once.
+    for (queue_length, spectator_link, host_limit) in [
+        (0, true, 2),
+        (crate::input_queue::INPUT_QUEUE_LENGTH, false, default_limit),
+    ] {
+        let mut sender = running(queue_length, host_limit);
+        let mut receiver = running(queue_length, default_limit);
+        for frame in 0..6 {
+            let mut inputs: BTreeMap<PlayerHandle, PlayerInput<TestInput>> = BTreeMap::new();
+            inputs.insert(
+                PlayerHandle::new(0),
+                PlayerInput::new(Frame::new(frame), TestInput { inp: 7 }),
+            );
+            sender.send_input(&inputs, &connect_status);
+            assert!(
+                !sender
+                    .event_queue
+                    .iter()
+                    .any(|event| matches!(event, Event::Disconnected)),
+                "queue length {queue_length}, frame {frame}: the host reached its limit"
+            );
+            let input = sender
+                .send_queue
+                .drain(..)
+                .find_map(|message| match message.body {
+                    MessageBody::Input(input) => Some(input),
+                    _ => None,
+                })
+                .expect("the sender queues an Input");
+            receiver.on_input(&input);
+            assert_eq!(receiver.last_recv_frame(), Frame::new(frame));
+            let sent = acks(&mut receiver);
+            assert_eq!(
+                receiver.input_ack_owed, !spectator_link,
+                "queue length {queue_length}, frame {frame}"
+            );
+            if !spectator_link {
+                assert!(sent.is_empty(), "frame {frame}: a player link owes the ack");
+                // The player link's ack would ride its own next Input; this
+                // test stops at the owed state.
+                break;
+            }
+            assert_eq!(
+                sent.iter().map(|ack| ack.ack_frame).collect::<Vec<_>>(),
+                vec![Frame::new(frame)],
+                "frame {frame}: a spectator link acks at once"
+            );
+            for ack in sent {
+                sender.on_input_ack(ack);
+            }
+            assert!(sender.pending_output.is_empty(), "frame {frame}");
+        }
+    }
+}
+
 /// #1042: an `Input` that starts past the next expected frame cannot be
 /// decoded, but its piggybacked ack acknowledges this endpoint's own inputs
 /// and does not depend on them. It is applied, so the acknowledged inputs
