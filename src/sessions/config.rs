@@ -542,10 +542,11 @@ pub struct ProtocolConfig {
     /// sender's own budget.
     ///
     /// A spectator link does not compare it, as with the input-queue length.
-    /// A spectator sends no inputs, so it acknowledges within about three
-    /// quarters of a frame; a host whose limit is under half its spectator's
-    /// can lose that much of the link's round-trip budget and drop the
-    /// spectator sooner. Give spectators their host's value.
+    /// A spectator sends no inputs to carry an ack, so it acknowledges each
+    /// host batch at once and never defers (#1082). Its own limit still caps
+    /// how many frames a host batch may decode into, so give a spectator at
+    /// least its host's value: a smaller one cannot decode a backlog the host
+    /// may send, and the host drops it at its own limit.
     ///
     /// Default: 128
     pub pending_output_limit: usize,

@@ -3615,7 +3615,7 @@ let config = ProtocolConfig {
 
 The `clock` field accepts an `Option<ClockFn>` for injecting a custom time source. When `None` (the default), the protocol uses the platform's monotonic `web_time::Instant::now()`. See [Custom Clock (Time Control)](#custom-clock-time-control) for details and test examples.
 
-`pending_output_limit` also caps how many input frames a received packet may decode into. Values above `ProtocolConfig::MAX_PENDING_OUTPUT_LIMIT` are rejected during configuration validation. Every player peer must use the same limit: the handshake rejects a mismatch with `IncompatibleSessionReason::PendingOutputLimit`. The presets differ here (`high_latency()` and `mobile()` use 256, `debug()` 64, the rest 128), so give every player peer the same preset or set the limit explicitly. Give spectators their host's value too: the handshake does not compare it on a spectator link, and a host whose limit is under half its spectator's can drop the spectator sooner.
+`pending_output_limit` also caps how many input frames a received packet may decode into. Values above `ProtocolConfig::MAX_PENDING_OUTPUT_LIMIT` are rejected during configuration validation. Every player peer must use the same limit: the handshake rejects a mismatch with `IncompatibleSessionReason::PendingOutputLimit`. The presets differ here (`high_latency()` and `mobile()` use 256, `debug()` 64, the rest 128), so give every player peer the same preset or set the limit explicitly. A spectator link does not compare it, and a spectator, which sends no inputs, acknowledges each host batch at once. Give a spectator at least its host's value: its own limit caps how many frames a host batch may decode into, so a smaller one cannot decode a backlog the host may send.
 
 **Presets:**
 
