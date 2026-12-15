@@ -1008,9 +1008,22 @@ impl<T: Config> P2PSession<T> {
                 continue;
             };
             if ack.concluded {
-                // A survivor acknowledging an earlier attempt's outcome, still
-                // in flight when this serve opened (#1084). Never a reopen ack.
-                self.metrics.record_hot_join_lifecycle_message_ignored();
+                // Never a reopen ack (#1084). One for an earlier attempt was
+                // still in flight when this serve opened; one for this open
+                // attempt cannot come from an honest survivor, which has
+                // heard no outcome for it.
+                if ack.handle == serve.handle.as_usize() && ack.frame == serve.activation_frame {
+                    report_violation!(
+                        ViolationSeverity::Warning,
+                        ViolationKind::NetworkProtocol,
+                        "Ignoring concluded ReactivateSlotAck for the open serve of slot {} frame {} from {:?}",
+                        ack.handle,
+                        ack.frame,
+                        addr
+                    );
+                } else {
+                    self.metrics.record_hot_join_lifecycle_message_ignored();
+                }
                 continue;
             }
             if ack.handle == serve.handle.as_usize() && ack.frame == serve.activation_frame {
@@ -1368,13 +1381,15 @@ impl<T: Config> P2PSession<T> {
 
     /// Drives the post-serve lifecycle announcer one poll: re-sends the
     /// concluded attempt's `JoinCommitted`/`JoinAborted` while the resend
-    /// budget lasts, and responds to stragglers past the budget — a duplicate
-    /// joiner `StateSnapshotAck` (committed case) or a survivor's
-    /// `ReactivateSlotAck` convergence ping (either case) proves the sender
-    /// has not yet observed the lifecycle outcome and re-arms one resend.
-    /// Together with the survivor-side re-ack loop this makes lifecycle
-    /// delivery reliable-until-converged for every reopened participant; the
-    /// memo lives until the next N-peer serve supersedes it.
+    /// budget lasts, then to each survivor that has not yet acknowledged it
+    /// with a concluded `ReactivateSlotAck`, every poll for up to the serve
+    /// timeout (#1084). It also responds to stragglers: a duplicate joiner
+    /// `StateSnapshotAck` (committed case) or a survivor's waiting
+    /// `ReactivateSlotAck` ping (either case) proves the sender has not yet
+    /// observed the lifecycle outcome and re-arms one resend. Together with
+    /// the survivor-side re-ack loop this makes lifecycle delivery
+    /// reliable-until-converged for every reopened participant; the memo
+    /// lives until the next N-peer serve supersedes it.
     #[cfg(feature = "hot-join")]
     pub(super) fn poll_npeer_post_serve(&mut self) {
         let Some(mut post) = self.hot_join.npeer_post.take() else {
@@ -1409,8 +1424,8 @@ impl<T: Config> P2PSession<T> {
         }
 
         // Survivor responder: a reopened survivor keeps re-acking until it
-        // hears the lifecycle outcome; answer a matching straggler ack with
-        // one more resend.
+        // hears the lifecycle outcome; answer a matching waiting ping with one
+        // more resend. A concluded ack ends the survivor's until-acked resends.
         for addr in &post.survivors {
             let Some(endpoint) = self.player_reg.remotes.get_mut(addr) else {
                 continue;
@@ -1438,7 +1453,9 @@ impl<T: Config> P2PSession<T> {
         if burst {
             post.resends_left -= 1;
         }
-        let until_acked = post.ack_wait_polls_left > 0 && !post.awaiting_ack.is_empty();
+        // The until-acked budget counts only polls past the burst, so even a
+        // serve timeout shorter than the burst leaves a phase after it.
+        let until_acked = !burst && post.ack_wait_polls_left > 0 && !post.awaiting_ack.is_empty();
         if until_acked {
             post.ack_wait_polls_left -= 1;
         }
@@ -2954,8 +2971,10 @@ impl<T: Config> P2PSession<T> {
     /// Tells a lifecycle message's sender that nothing for `(handle, frame)`
     /// is pending here any more, so it can stop re-sending the outcome
     /// (#1084). Every such message is acknowledged, duplicates included, so
-    /// the next resend answers a lost acknowledgment. A message that leaves
-    /// the matching attempt pending is not acknowledged.
+    /// the next resend answers a lost acknowledgment. The coordinator awaits
+    /// survivors only, so a joiner's copies of its own attempt go unanswered.
+    /// Defensive: never acknowledges while the attempt it names is still
+    /// pending here (every matching handler clears it today).
     #[cfg(feature = "hot-join")]
     fn acknowledge_concluded_lifecycle(
         &mut self,
@@ -2963,6 +2982,9 @@ impl<T: Config> P2PSession<T> {
         handle: usize,
         frame: Frame,
     ) {
+        if self.is_own_concluded_attempt_straggler(handle, frame) {
+            return;
+        }
         let still_pending = self
             .hot_join
             .pending_reactivation

@@ -1351,8 +1351,8 @@ fn hot_join_trace_matches_checked_in_cross_architecture_digest() {
     // Protocol v5's one-byte `Input::blank_reference` (#1074) moved this hash
     // through the summary's `max_encoded_input_bytes` alone. Survivors'
     // concluded `ReactivateSlotAck`s answering the commit burst (#1084) moved
-    // it through the network send and delivery counters alone (+14 datagrams).
-    const EXPECTED_HASH: u64 = 0x8688_8a76_c46a_ab63;
+    // it through the network send and delivery counters alone (+10 datagrams).
+    const EXPECTED_HASH: u64 = 0x73df_fe22_38a9_0f7a;
     const EXPECTED_CONFIRMED: [i32; 4] = [861, 862, 862, 862];
 
     let schedule = super::census::clean_npeer_hot_join_schedule(4);

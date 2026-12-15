@@ -994,9 +994,9 @@ where
     /// `ReactivateSlotAck`. Past the burst, the outcome is re-sent to them
     /// every poll while `ack_wait_polls_left` lasts (#1084).
     awaiting_ack: std::collections::BTreeSet<T::Address>,
-    /// Remaining polls of the until-acknowledged phase. Starts at the serve
-    /// timeout: the coordinator waits as long on an outcome's acks as on a
-    /// serve's.
+    /// Remaining polls of the until-acknowledged phase, counted only past
+    /// the burst. Starts at the serve timeout: the coordinator waits as long
+    /// on an outcome's acks as on a serve's.
     ack_wait_polls_left: usize,
 }
 

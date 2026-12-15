@@ -40038,6 +40038,71 @@ mod npeer_mesh {
                 "only a concluded ack ends A's wait on B (concluded: {concluded})"
             );
         }
+        let lost = duo.bus.drop_count(addr_a(), addr_b(), "JoinAborted");
+        for _ in 0..8 {
+            duo.poll_round(Some(&mut c2));
+        }
+        assert_eq!(
+            duo.bus.drop_count(addr_a(), addr_b(), "JoinAborted"),
+            lost,
+            "A stops re-sending the abort to B once B acknowledged it"
+        );
+    }
+
+    /// #1084: the until-acknowledged resends end after the serve timeout's
+    /// worth of polls past the burst, even if the survivor never acknowledges.
+    /// B is pending but not reopened, so it sends no pings that would re-arm
+    /// a resend.
+    #[test]
+    fn npeer_outcome_resends_to_a_silent_survivor_stop_at_the_serve_timeout() {
+        const SERVE_TIMEOUT_POLLS: usize = 14;
+        let mut duo = mesh_with_dropped_slot(SERVE_TIMEOUT_POLLS, 6);
+        let mut c2 = ManualJoiner::new(&duo.bus.clone(), addr_c(), duo.a.desync_detection);
+        c2.connect(addr_a(), 0, &duo.clock.clone());
+        sync_joiner_with(&mut duo, &mut c2, addr_a());
+        c2.proto_mut(addr_a()).send_join_request(2);
+        c2.pump();
+        duo.poll_round(Some(&mut c2));
+        assert!(duo.a.hot_join.npeer.is_some(), "N-peer serve opens");
+        duo.bus.block(addr_a(), addr_b(), "JoinAborted");
+        for _ in 0..40 {
+            duo.poll_round(Some(&mut c2));
+            if duo.a.hot_join.npeer.is_none() {
+                break;
+            }
+        }
+        assert!(
+            duo.a.hot_join.npeer.is_none(),
+            "the serve times out and aborts"
+        );
+
+        for _ in 0..(NPEER_JOIN_LIFECYCLE_RESENDS + SERVE_TIMEOUT_POLLS + 4) {
+            duo.poll_round(Some(&mut c2));
+        }
+        let sent = duo.bus.drop_count(addr_a(), addr_b(), "JoinAborted");
+        for _ in 0..20 {
+            duo.poll_round(Some(&mut c2));
+        }
+        assert_eq!(
+            duo.bus.drop_count(addr_a(), addr_b(), "JoinAborted"),
+            sent,
+            "the resends to a silent survivor stop"
+        );
+        assert_eq!(
+            sent,
+            u64::try_from(NPEER_JOIN_LIFECYCLE_RESENDS + SERVE_TIMEOUT_POLLS).expect("small"),
+            "the burst, then one resend per poll of the serve timeout"
+        );
+        assert!(
+            duo.a
+                .hot_join
+                .npeer_post
+                .as_ref()
+                .is_some_and(
+                    |post| post.awaiting_ack.contains(&addr_b()) && post.ack_wait_polls_left == 0
+                ),
+            "B never acknowledged; the budget ran out"
+        );
     }
 
     /// Battery part 3: abort-then-retry and lost-commit variants.
