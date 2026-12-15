@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797268529794,
+  "lastUpdate": 1797293239923,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "07ca04807586b728548d78d7a55cc881d3e601d0",
-          "message": "test(hot-join): catch the mutants the recent hot-join merges left on main (#973)\n\n## Summary\n\nAfter #962, #967, #970 and #971 merged, CI's diff-scoped mutation\ntesting on `main` (`CI - Mutation Testing`, runs only on push) reported\nmutants that no test caught. #967's two were in code #971 has since\nreplaced. This PR catches the three still live, plus one more found in\nreview, and removes one equivalent mutant.\n\n| Mutant | From | Now caught by |\n| --- | --- | --- |\n| `src/sync_layer/mod.rs:305` `<` → `<=` in\n`ReactivationFloor::presentation` | #971 | Both floor unit tests assert\n`reactivation_floor_input(slot, F) == None`: `F` belongs to the reopened\nring, not the floor. |\n| `hot_join.rs` `delete !` in `clear: !oldest_pending.is_null()`\n(`plan_joiner_backfill`) | #970 | New\n`joiner_backfill_replaces_organic_output_that_starts_after_f`, which\ncovers the gap case: the joiner endpoint already holds organic output\nstarting after `F`. The queue must restart at `F` and hold exactly the\nwindow. |\n| `hot_join.rs` `>` → `>=` in `needed > capacity` (found by review) |\n#970 | The same test sets the session's `pending_output_limit` to the\nwindow size. That pins the exact-fit boundary and the whole-limit\ncapacity used when clearing. |\n| `hot_join.rs` `fail_closed_on_abandoned_joiners` → `()` | #962, #970 |\n`SplitScenario` records whether the host itself reported the fail-close,\nand how many serves it opened.\n`two_peer_serve_abort_after_apply_fails_closed` asserts one serve and\nthe host's fail-close. Before, it asserted only that something tore\ndown, and with the function gone a much later, unrelated teardown\nsatisfied it (127 diverged frames instead of 25).\n`two_peer_lost_snapshot_acks_still_complete_the_join` asserts a\ncommitted join is never failed closed. |\n\n**Production change, no behavior change:** `plan_joiner_backfill`'s\nceiling is now an `Option<Frame>` minimum. `Frame::NULL` sorts below\nevery frame, so a local queue with nothing recorded still makes the\nwindow \"covered\". This removes a match arm whose guard mutation\n(`!frame.is_null()` → `true`) was equivalent.\n\nNo CHANGELOG entry: nothing a user can observe changes.\n\n## Verification\n\n- `cargo mutants --file src/sync_layer/mod.rs --file\nsrc/sessions/p2p_session/hot_join.rs`, run over every mutant in\n`presentation`, `plan_joiner_backfill`, `apply_joiner_backfill` and\n`fail_closed_on_abandoned_joiners`: 31 mutants, 22 caught, 9 unviable\n(whole-body replacements that don't compile), 0 missed.\n- `cargo nextest run`:\n  - with `tokio,json,hot-join,violation-census`: 3932 passed;\n  - with default features: 3544 passed.\n- Clippy with `-D warnings` on three feature sets.\n- Rustdoc with `-D warnings`; doc tests: 169 passed.\n- The violation-site baseline is unchanged (312).\n- `agent-preflight.py --full`.\n\n## Review\n\nThe fresh-context review found no Critical or Major issues. Its Minor\nfindings are applied: the exact-fit mutant, the equivalent guard mutant,\nand a serve-count check so that only the abandoned-joiner path can\nsatisfy the fail-close assertion. Its low-confidence suggestion of a\nbehavior-level `freeze_players_at_cuts` check at `F` is not included;\nthe floor-level assertion already catches the mutant.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-12T23:44:04Z",
-          "tree_id": "6953c967d4648dee7f1d0396f203909b3c09b56c",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/07ca04807586b728548d78d7a55cc881d3e601d0"
-        },
-        "date": 1797119807216,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39673,
-            "range": "± 2179",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 20879,
-            "range": "± 124",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 616,
-            "range": "± 91",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 843,
-            "range": "± 10",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 6240,
-            "range": "± 140",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5113,
             "range": "± 209",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ebb1309a4630094f1a92e9e189f8d2b223061e52",
+          "message": "fix(protocol): agree pending_output_limit at the handshake (#1044) (#1083)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1044.\n\n## Problem\n\nSince #1035/#1042, a receiver with no `Input` of its own to send defers\nthe input ack. It acks at once only when a batch shows half of the\n**receiver's own** `pending_output_limit` unacknowledged. The sync\nhandshake did not carry the limit, so peers could disagree on it. A\nsender whose limit was under half its peer's could lose up to about a\nframe and three quarters of its round-trip budget to a deferred ack, and\ndisconnect sooner.\n\n## Change\n\nThe operator chose option 1 on 2026-12-14: agree the limit in the\nhandshake.\n\n**Protocol v5:**\n\n- `SessionConfigBlock` gains the player link's `pending_output_limit`\n(u32). It is part of the canonical config digest, and it is compared\nafter the input-queue length and before the feature bits.\n- A mismatch fails the handshake with the new\n`IncompatibleSessionReason::PendingOutputLimit { ours, theirs }`, so\nneither session runs.\n- Released v4 peers are rejected at the header check.\n\n**Spectator links send `0` on both ends.** As with `queue_length`\n(#912), a spectator link carries queue length `0`, and\n`UdpProtocol::new` derives the advertised limit from that. Every P2P and\nhot-join entry point validates `queue_length >= 2` before building a\nplayer endpoint, and `rearm_for_rejoin` keeps both values.\n\n**Golden suites:** v4 shipped in v0.15.0.\n\n- `wire_golden_v4.rs` joins the frozen text-read corpus, and each of its\npackets must be rejected at the version gate. The file is unchanged, and\n`check-wire-golden-immutable.py` passes.\n- `wire_golden_v5.rs` is the active suite, and the s390x lane runs it.\nAgainst v4, the only differences are the version and\n`min_compat_version` bytes and 4 new bytes (`40 00 00 00`) in\nSyncRequest and SyncReply.\n- The codec digests, which the replay fixture and the wasm and Godot\nprobes read, are re-pinned.\n\n**Breaking for users:**\n\n- Player peers must now share one limit. The `ProtocolConfig` presets\ndiffer here: `high_latency()` and `mobile()` use 256, `debug()` 64, and\nthe rest 128. Peers on different presets fail the handshake unless each\nsets the same limit. This is documented on the presets, in\n`docs/migration.md` and in the user guide.\n- Exhaustive matches on `IncompatibleSessionReason` need a new arm.\n- The `[Unreleased]` CHANGELOG carries a `**Breaking:**` entry, which\nreplaces the old \"peers should share one limit\" caveat.\n\n**Spectator residual:** a host whose limit is under half its spectator's\ncan still lose about three quarters of a frame of that link's budget,\nbecause spectators send no inputs and ack after `input_ack_delay`. This\nis documented on `ProtocolConfig::pending_output_limit` and filed as\n#1082.\n\n## Tests\n\n- **Red on `main`:**\n`sessions::compat::mismatched_pending_output_limits_fail_the_handshake_before_running`\nruns limits 16 and 128, and saw the pair synchronize with 0\nincompatibilities. It now sees exactly one `PendingOutputLimit { ours,\ntheirs }` on each side, no `Synchronized`, and both sessions stay\n`Synchronizing`.\n- `sessions::compat::spectator_link_ignores_the_pending_output_limit`: a\nhost at 16 and a spectator at 128 still synchronize.\n- `handshake_mismatch_reports_each_field_in_locked_precedence_order`\npins `QueueLength`, then `PendingOutputLimit`, then `Features`.\n`config_digest_uses_exact_canonical_bytes` pins the digest and checks\nthat a limit change alters it. `rearm_keeps_the_advertised_queue_length`\nnow uses a non-default limit (48), and checks that a spectator link\nadvertises 0.\n- **Hand mutants:** removing the comparison turns the compat and\nprecedence tests red. Letting a spectator link advertise its real limit\nturns the spectator test red.\n- **Five hot-join tests** ran peers on different limits, which is now a\nhandshake mismatch:\n  - Four now give the joiner the mesh's limit.\n-\n`npeer_joiner_late_backfill_capacity_failure_tears_down_and_the_mesh_drops_it`\nruns every peer at 6 and holds survivor B still while the joiner's\nwindow grows. Otherwise B's own unacked stream toward the joiner, whose\nendpoint to B is still synchronizing, overflows first: B dropped the\njoiner during staging.\n- A mutant that skips the joiner's late-backfill teardown turns that\ntest red, so it still reaches the path it targets.\n\n## Validation\n\n- `cargo fmt --check`, and clippy over all targets with the full feature\nset and `-D warnings`.\n- `cargo tfull`: 4076 passed. Hot-join workspace suite: 4077 passed.\nThis includes `fortress-replay-fixture` `wire_codec_digest_is_pinned`.\n- Preflight `--full`: all checks passed. Public API census: matches,\n2983 symbols. Protocol-version claims: OK. Wire-golden immutability: rc\n0. `test_ci_rust_workflow.py` and `test_check_wire_golden_immutable.py`:\n109 passed.\n\n## Verification Impact\n\n- [x] `updated: sync-handshake`. `HandshakeTraceConfig`, in the mapped\n`handshake_trace.rs`, gains `pending_output_limit`.\n`handshake_trace_config_copies_every_field` pins it, and\n`specs/tla/README.md` lists `PendingOutputLimit` among the reasons the\nRust tests must cover. The TLA projection keeps omitting the reason,\nlike `QueueLength`. Mapped commands, all run locally and all pass:\n- `verify-tla.sh` for `SyncHandshakeV1`, `SyncHandshakeV1Fair`,\n`SyncHandshakeV1Mismatch` and `SyncHandshakeV1TraceContract`.\n- `cargo kani` for `proof_state_index_domain` and\n`proof_event_partial_eq_symmetric`.\n  - The precedence test and the handshake-trace tests.\n\n## Review\n\nOne fresh-context review round. It flagged the five hot-join tests as\nCritical, since they would fail CI's hot-join lane; all five are fixed\nas above. It also flagged as Minor the preset mismatch and the stale\nuser-guide handshake section, both documented and updated now. Its nits\nare fixed: a builder comment, the rearm test's default limit, and a long\ndoc line. It found the wire change complete against the #912 precedent\nand the spectator doc claim accurate.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-14T23:54:07Z",
+          "tree_id": "0599a821467270bd6ef9344207eea759f1d87c65",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/ebb1309a4630094f1a92e9e189f8d2b223061e52"
+        },
+        "date": 1797293238211,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 25982,
+            "range": "± 1379",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 13693,
+            "range": "± 418",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 471,
+            "range": "± 23",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 592,
+            "range": "± 20",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5373,
+            "range": "± 196",
             "unit": "ns/iter"
           }
         ]
