@@ -105,6 +105,13 @@ jobs:
       - name: Run full Linux test suite
         run: cargo nextest run --profile ci --features tokio,json
 
+      # Listing a bench target runs its setup, and no other PR step runs
+      # bench code. A setup that panicked, such as a hand-built wire packet
+      # after a layout change (#1086), used to fail only the merge-group
+      # mutation baseline and main's Benchmarks lane (#1087).
+      - name: List bench targets (runs bench setup)
+        run: cargo nextest list --profile ci --benches --features tokio,json
+
       - name: Response-time budget note
         run: 'echo "Fast gate target: under 10 minutes wall time."'
 
