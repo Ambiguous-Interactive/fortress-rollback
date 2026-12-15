@@ -461,6 +461,24 @@ def test_tla_pin_change_classifier_fails_closed(tmp_path: Path) -> None:
     )
 
 
+def test_pr_gate_runs_bench_setup() -> None:
+    """#1087: listing bench targets runs each bench's setup.
+
+    The fast gate compiles benches with clippy but never ran one, so a bench
+    whose setup panicked failed only post-merge lanes (#1086).
+    """
+    steps = _load(PR_GATE)["jobs"]["fast"]["steps"]
+    bench_steps = [step for step in steps if "--benches" in step.get("run", "")]
+
+    assert [step["run"].strip() for step in bench_steps] == [
+        "cargo nextest list --profile ci --benches --features tokio,json"
+    ], "the fast gate must list (and so set up) every bench target"
+    for step in bench_steps:
+        assert "continue-on-error" not in step
+        assert "||" not in step["run"]
+        assert "; true" not in step["run"]
+
+
 def test_pr_gate_does_not_run_deep_assurance() -> None:
     text = PR_GATE.read_text(encoding="utf-8")
 
