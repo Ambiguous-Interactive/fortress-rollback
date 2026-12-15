@@ -354,6 +354,7 @@ fn bench_metrics_and_wire_length(c: &mut Criterion) {
     }
     wire.extend_from_slice(&0_i32.to_le_bytes()); // start_frame
     wire.extend_from_slice(&(-1_i32).to_le_bytes()); // ack_frame
+    wire.push(1); // blank_reference: a first batch is a delta from the blank (#1074)
     wire.extend_from_slice(&96_u64.to_le_bytes()); // compressed input bytes
     wire.extend(0_u8..96);
     let (input_message, consumed) = codec::decode_message(&wire).expect("decode benchmark Input");
