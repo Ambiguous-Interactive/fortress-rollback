@@ -3315,15 +3315,22 @@ impl<T: Config> UdpProtocol<T> {
         }));
     }
 
-    /// Queues a `ReactivateSlotAck` for `handle` at `frame`. No-op unless `Running`.
+    /// Queues a `ReactivateSlotAck` for `handle` at `frame`; `concluded` says
+    /// nothing for the attempt is pending here any more. No-op unless `Running`.
     #[cfg(feature = "hot-join")]
-    pub(crate) fn send_reactivate_slot_ack(&mut self, handle: usize, frame: Frame) {
+    pub(crate) fn send_reactivate_slot_ack(
+        &mut self,
+        handle: usize,
+        frame: Frame,
+        concluded: bool,
+    ) {
         if self.state != ProtocolState::Running {
             return;
         }
         self.queue_message(MessageBody::ReactivateSlotAck(ReactivateSlotAck {
             handle,
             frame,
+            concluded,
         }));
     }
 

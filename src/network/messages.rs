@@ -505,6 +505,11 @@ pub(crate) struct ReactivateSlotAck {
     pub handle: usize,
     /// The activation frame the survivor acknowledged.
     pub frame: Frame,
+    /// `false`: the survivor reopened the slot and awaits the attempt's
+    /// outcome. `true`: nothing for `(handle, frame)` is pending at the
+    /// survivor any more; it acknowledges a `JoinCommitted` or `JoinAborted`,
+    /// so the coordinator stops re-sending the outcome to it (#1084).
+    pub concluded: bool,
 }
 
 /// Coordinator → joiner + survivors: the N-peer join for `handle` at activation
@@ -845,12 +850,12 @@ impl MessageBody {
                     + LEN_PREFIX // checksum_basis.events.len
                     + snapshot.checksum_basis.events.len() * (FRAME + 4) // (Frame, u32)
             },
-            Self::StateSnapshotAck(_) => FRAME,      // frame
-            Self::ReactivateSlot(_) => 8 + FRAME,    // handle: usize, frame
-            Self::ReactivateSlotAck(_) => 8 + FRAME, // handle: usize, frame
-            Self::JoinCommitted(_) => 8 + FRAME,     // handle: usize, frame
-            Self::JoinAborted(_) => 8 + FRAME,       // handle: usize, frame
-            Self::Goodbye(_) => 1,                   // reason: u8
+            Self::StateSnapshotAck(_) => FRAME,          // frame
+            Self::ReactivateSlot(_) => 8 + FRAME,        // handle: usize, frame
+            Self::ReactivateSlotAck(_) => 8 + FRAME + 1, // handle: usize, frame, concluded: bool
+            Self::JoinCommitted(_) => 8 + FRAME,         // handle: usize, frame
+            Self::JoinAborted(_) => 8 + FRAME,           // handle: usize, frame
+            Self::Goodbye(_) => 1,                       // reason: u8
             Self::DropPrepare(prepare) => {
                 28 // DropOperationId
                     + LEN_PREFIX
@@ -1510,6 +1515,7 @@ mod tests {
                     MessageBody::ReactivateSlotAck(ReactivateSlotAck {
                         handle: 0,
                         frame: Frame::NULL,
+                        concluded: false,
                     }),
                     MessageKind::ReactivateSlotAck,
                 ),

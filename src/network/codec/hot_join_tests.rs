@@ -553,6 +553,7 @@ fn decode_message_roundtrips_reactivate_slot_ack() {
         body: MessageBody::ReactivateSlotAck(ReactivateSlotAck {
             handle: 2,
             frame: Frame::new(42),
+            concluded: true,
         }),
     });
 }
@@ -611,6 +612,7 @@ fn decode_message_rejects_trailing_bytes_after_reactivate_slot_ack() {
         body: MessageBody::ReactivateSlotAck(ReactivateSlotAck {
             handle: 1,
             frame: Frame::new(7),
+            concluded: false,
         }),
     };
     let mut bytes = encode(&original).unwrap();
@@ -619,6 +621,43 @@ fn decode_message_rejects_trailing_bytes_after_reactivate_slot_ack() {
     let result = decode_message(&bytes);
 
     assert!(matches!(result, Err(CodecError::DecodeError { .. })));
+}
+
+#[test]
+fn decode_message_rejects_a_non_boolean_reactivate_slot_ack_concluded() {
+    let packet = |flag: u8| {
+        let mut bytes = encode(&Message {
+            header: MessageHeader::new(0xABCD),
+            body: MessageBody::ReactivateSlotAck(ReactivateSlotAck {
+                handle: 1,
+                frame: Frame::new(7),
+                concluded: false,
+            }),
+        })
+        .unwrap();
+        *bytes.last_mut().unwrap() = flag; // concluded is the body's last byte
+        bytes
+    };
+
+    for flag in [2_u8, 0x80, u8::MAX] {
+        assert!(
+            matches!(
+                decode_message(&packet(flag)),
+                Err(CodecError::DecodeError { .. })
+            ),
+            "flag byte {flag}"
+        );
+    }
+    for (flag, expected) in [(0_u8, false), (1, true)] {
+        let (decoded, _) = decode_message(&packet(flag)).expect("a boolean flag decodes");
+        assert!(
+            matches!(
+                decoded.body,
+                MessageBody::ReactivateSlotAck(ReactivateSlotAck { concluded, .. }) if concluded == expected
+            ),
+            "flag byte {flag}"
+        );
+    }
 }
 
 #[test]

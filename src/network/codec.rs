@@ -242,6 +242,7 @@ pub fn wire_codec_digest_hot_join() -> u64 {
         MessageBody::ReactivateSlotAck(ReactivateSlotAck {
             handle: 2,
             frame: Frame::new(41),
+            concluded: true,
         }),
         MessageBody::JoinCommitted(JoinCommitted {
             handle: 2,
@@ -1825,6 +1826,7 @@ pub fn decode_message(bytes: &[u8]) -> CodecResult<(Message, usize)> {
         14 => MessageBody::ReactivateSlotAck(ReactivateSlotAck {
             handle: read_player_domain(bytes, &mut cursor, "reactivate_slot_ack.handle")?,
             frame: Frame::new(read_i32(bytes, &mut cursor, "reactivate_slot_ack.frame")?),
+            concluded: read_bool(bytes, &mut cursor, "reactivate_slot_ack.concluded")?,
         }),
         #[cfg(feature = "hot-join")]
         15 => MessageBody::JoinCommitted(JoinCommitted {
