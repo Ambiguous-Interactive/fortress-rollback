@@ -607,6 +607,11 @@ impl<T: Config> UdpProtocol<T> {
                 return;
             }
 
+            // With no ack from the peer, the reference is the blank input, and
+            // the batch says so: the peer decodes by this flag rather than by
+            // what it has received, which keeps a stream restarted after
+            // `clear_pending_output` decodable (#1074).
+            body.blank_reference = self.last_acked_input.frame.is_null();
             // encode all pending inputs to a byte buffer, reusing this
             // endpoint's delta scratch so only the queued RLE output allocates.
             let encoded = {
@@ -784,6 +789,8 @@ impl<T: Config> UdpProtocol<T> {
             peer_connect_status: Vec::new(),
             start_frame: self.last_acked_input.frame,
             ack_frame: self.last_recv_frame(),
+            // Encoded against the acknowledged frame, not the blank.
+            blank_reference: false,
             bytes,
         };
         connect_status.clone_into(&mut body.peer_connect_status);

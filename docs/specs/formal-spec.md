@@ -564,7 +564,8 @@ MessageBody =
                     config: SessionConfigBlock, config_digest: u64 }
     | SyncReply { random_reply: u32, min_compat_version: u8, features: u32,
                   config: SessionConfigBlock, config_digest: u64 }
-    | Input { peer_connect_status: Vec<ConnectionStatus>, start_frame: Frame, ack_frame: Frame, bytes: Vec<u8> }
+    | Input { peer_connect_status: Vec<ConnectionStatus>, start_frame: Frame, ack_frame: Frame,
+              blank_reference: bool, bytes: Vec<u8> }
     | InputAck { ack_frame: Frame }
     | QualityReport { frame_advantage: i16, ping: u128 }
     | QualityReply { pong: u128 }
@@ -583,6 +584,18 @@ MessageBody =
     | JoinAborted { frame: Frame }
     | Goodbye { reason: u8 }                            -- fixed wire tag 17
 ```
+
+`Input.bytes` is a delta chain from a reference the batch names. With
+`blank_reference` set, the reference is the blank input: the sender holds no
+acknowledgment from the receiver. Otherwise it is the receiver's input at
+`start_frame - 1`, which the sender's last acknowledgment shows the receiver
+holds. A sender flags every batch it encodes against the blank, so the
+receiver decodes a flagged batch against the blank whatever it has received. A
+sender without an acknowledgment can discard its stream and restart it from
+the blank at a later frame, as a hot-join survivor does when a reopened
+attempt aborts, and a batch of the discarded stream can still arrive first.
+Every stream on a link carries the sender's own inputs, so such a batch decodes
+to true values (#1074).
 
 Floor-round serial zero means “no round yet.” Emitted serials advance from
 `1` through `u32::MAX`, then return to `1`; half-range serial comparison orders

@@ -803,6 +803,7 @@ fn decode_input(bytes: &[u8], cursor: &mut usize) -> CodecResult<Input> {
 
     let start_frame = Frame::new(read_i32(bytes, cursor, "input.start_frame")?);
     let ack_frame = Frame::new(read_i32(bytes, cursor, "input.ack_frame")?);
+    let blank_reference = read_bool(bytes, cursor, "input.blank_reference")?;
 
     let byte_len = read_usize(bytes, cursor, "input.bytes.len")?;
     let byte_slice = take_bytes(bytes, cursor, byte_len, "input.bytes")?;
@@ -816,6 +817,7 @@ fn decode_input(bytes: &[u8], cursor: &mut usize) -> CodecResult<Input> {
         peer_connect_status,
         start_frame,
         ack_frame,
+        blank_reference,
         bytes: input_bytes,
     })
 }

@@ -159,6 +159,7 @@ fn frame_decoder_grows_payload_with_delivered_bytes() {
             peer_connect_status: vec![ConnectionStatus::default(); 2],
             start_frame: Frame::new(3),
             ack_frame: Frame::new(2),
+            blank_reference: false,
             // alloc-bound: `payload_len` is a constant, 16 KiB or 1 MiB.
             bytes: vec![0x5A; payload_len],
         }),
@@ -214,6 +215,7 @@ fn frame_decoder_reserves_a_whole_frame_exactly() {
             peer_connect_status: vec![ConnectionStatus::default(); 2],
             start_frame: Frame::new(3),
             ack_frame: Frame::new(2),
+            blank_reference: false,
             bytes: vec![0xA5; 10_000],
         }),
     };
@@ -619,6 +621,7 @@ fn decode_message_roundtrips_every_body_variant() {
                 ],
                 start_frame: Frame::new(100),
                 ack_frame: Frame::new(50),
+                blank_reference: true,
                 bytes: vec![1, 2, 3, 4, 5],
             }),
         },
@@ -1107,16 +1110,20 @@ fn arb_message() -> impl proptest::strategy::Strategy<Value = Message> {
             pvec(arb_connection_status(), 0..8),
             any::<i32>(),
             any::<i32>(),
+            any::<bool>(),
             pvec(any::<u8>(), 0..64),
         )
-            .prop_map(|(peer_connect_status, start, ack, bytes)| {
-                MessageBody::Input(Input {
-                    peer_connect_status,
-                    start_frame: Frame::new(start),
-                    ack_frame: Frame::new(ack),
-                    bytes,
-                })
-            })
+            .prop_map(
+                |(peer_connect_status, start, ack, blank_reference, bytes)| {
+                    MessageBody::Input(Input {
+                        peer_connect_status,
+                        start_frame: Frame::new(start),
+                        ack_frame: Frame::new(ack),
+                        blank_reference,
+                        bytes,
+                    })
+                },
+            )
             .boxed(),
         any::<i32>()
             .prop_map(|f| {
@@ -1465,6 +1472,7 @@ fn size_of_val_is_constant_while_wire_size_is_not_d1() {
             peer_connect_status: vec![ConnectionStatus::default(); 16],
             start_frame: Frame::new(10_000),
             ack_frame: Frame::new(9_999),
+            blank_reference: false,
             bytes: vec![0xAB; 128],
         }),
     };
@@ -1507,6 +1515,7 @@ fn decode_message_roundtrips_input_without_generic_vec_decode() {
             ],
             start_frame: Frame::new(100),
             ack_frame: Frame::new(50),
+            blank_reference: true,
             bytes: vec![1, 2, 3, 4, 5],
         }),
     };
@@ -1534,11 +1543,46 @@ fn decode_message_rejects_input_bytes_length_that_exceeds_packet_bytes() {
     bytes.extend_from_slice(&0_u64.to_le_bytes()); // peer_connect_status len
     bytes.extend_from_slice(&100_i32.to_le_bytes()); // start_frame
     bytes.extend_from_slice(&50_i32.to_le_bytes()); // ack_frame
+    bytes.push(0); // blank_reference
     bytes.extend_from_slice(&u64::MAX.to_le_bytes()); // input.bytes len
 
     let result = decode_message(&bytes);
 
     assert!(matches!(result, Err(CodecError::DecodeError { .. })));
+}
+
+/// #1074: `Input::blank_reference` is one byte that must be 0 or 1.
+#[test]
+fn decode_message_rejects_a_non_boolean_input_blank_reference() {
+    let packet = |flag: u8| {
+        let mut bytes = wire_prefix(0xABCD, 2);
+        bytes.extend_from_slice(&0_u64.to_le_bytes()); // peer_connect_status len
+        bytes.extend_from_slice(&100_i32.to_le_bytes()); // start_frame
+        bytes.extend_from_slice(&50_i32.to_le_bytes()); // ack_frame
+        bytes.push(flag); // blank_reference
+        bytes.extend_from_slice(&0_u64.to_le_bytes()); // input.bytes len
+        bytes
+    };
+
+    for flag in [2_u8, 0x80, u8::MAX] {
+        assert!(
+            matches!(
+                decode_message(&packet(flag)),
+                Err(CodecError::DecodeError { .. })
+            ),
+            "flag byte {flag}"
+        );
+    }
+    for (flag, expected) in [(0_u8, false), (1, true)] {
+        let (decoded, _) = decode_message(&packet(flag)).expect("a boolean flag decodes");
+        assert!(
+            matches!(
+                decoded.body,
+                MessageBody::Input(Input { blank_reference, .. }) if blank_reference == expected
+            ),
+            "flag byte {flag}"
+        );
+    }
 }
 
 #[test]

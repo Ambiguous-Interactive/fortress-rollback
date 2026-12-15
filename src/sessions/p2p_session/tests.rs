@@ -39707,6 +39707,108 @@ mod npeer_mesh {
         }
     }
 
+    /// #1074: a survivor's reopen starts its input stream to the joiner with
+    /// the activation-window backfill. When the coordinator aborts the
+    /// attempt, the joiner, which never applied the snapshot and acked
+    /// nothing, retries from the same session. The survivor kept that
+    /// unacknowledged stream, so it grew one frame per advance across the
+    /// coordinator's doubling retry backoff. At `pending_output_limit` the
+    /// overflow disconnect re-armed the survivor's endpoint and stranded the
+    /// joiner. The survivor now discards the stream on the abort and
+    /// withholds inputs until the retry's reopen, and the join completes.
+    ///
+    /// Staging: B's `ReactivateSlotAck` to A is lost for nine attempts, so
+    /// each serve times out and A's backoff doubles to 256 frames, past the
+    /// 128-frame limit.
+    #[test]
+    fn npeer_survivor_discards_its_unacked_stream_when_a_reopened_attempt_aborts() {
+        let mut duo = mesh_with_dropped_slot_opts(
+            40,
+            6,
+            false,
+            false,
+            DropStaging {
+                settle_polls_before_drop: 0,
+                post_drop_rounds: 4,
+                pending_output_limit: None,
+                disconnect_folding_shadows: true,
+                desync_detection: DesyncDetection::On { interval: 2 },
+                public_api_build: false,
+            },
+        )
+        .0;
+        let mut c2 = RealJoiner::with_options(
+            &duo.bus.clone(),
+            &duo.clock.clone(),
+            600,
+            DesyncDetection::On { interval: 2 },
+        );
+        duo.bus.block(addr_b(), addr_a(), "ReactivateSlotAck");
+        let limit = ProtocolConfig::default().pending_output_limit;
+        let mut blocked = true;
+        let mut serve_open = false;
+        let mut aborts = 0_u32;
+        let mut b_reached_joiner = false;
+        let mut peak = 0_u64;
+        for i in 0..4000_u32 {
+            battery_poll(&mut duo, &mut c2, true);
+            let open = duo.a.hot_join.npeer.is_some();
+            if serve_open && !open && blocked {
+                aborts += 1;
+                if aborts == 9 {
+                    duo.bus.unblock(addr_b(), addr_a(), "ReactivateSlotAck");
+                    blocked = false;
+                }
+            }
+            serve_open = open;
+            let endpoint = duo
+                .b
+                .player_reg
+                .remotes
+                .get(&addr_c())
+                .expect("B's endpoint toward the joiner");
+            if endpoint.is_running() {
+                b_reached_joiner = true;
+                peak = peak.max(endpoint.peer_metrics().pending_output_len);
+            } else {
+                assert!(
+                    !b_reached_joiner,
+                    "poll {i}, abort {aborts}: B's endpoint toward the joiner left Running \
+                     (peak pending output {peak}, limit {limit})"
+                );
+            }
+            if c2.buffered_frames().is_none()
+                && c2.session.current_state() == SessionState::HotJoining
+                && i % 3 == 2
+            {
+                #[allow(clippy::cast_possible_truncation)]
+                // test: bounded loop counter.
+                battery_advance(&mut duo, true, 40 + (i % 8) as u8, 41 + (i % 8) as u8);
+            }
+            if c2.session.current_state() != SessionState::HotJoining {
+                break;
+            }
+        }
+        assert_eq!(aborts, 9, "every staged attempt timed out and aborted");
+        assert_eq!(
+            c2.session.current_state(),
+            SessionState::Running,
+            "the joiner's retry joins (events {:?})",
+            c2.events
+                .iter()
+                .filter(|event| !matches!(event, FortressEvent::Synchronizing { .. }))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            peak > 0,
+            "B's reopens started its stream to the joiner (peak pending output {peak})"
+        );
+        assert!(
+            peak < 16,
+            "B discarded each aborted attempt's stream (peak pending output {peak}, limit {limit})"
+        );
+    }
+
     /// Battery part 3: abort-then-retry and lost-commit variants.
     #[test]
     fn npeer_no_desync_battery_abort_and_commit_loss_variants() {

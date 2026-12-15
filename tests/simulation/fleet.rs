@@ -1311,13 +1311,15 @@ fn same_schedule_produces_identical_trace() {
 /// the x86_64 reference. The constants were captured on x86_64 Linux and
 /// verified to match natively on i686 and under qemu-aarch64 before being
 /// checked in; changing simulation behavior intentionally requires updating
-/// them together with the trace contract.
+/// them together with the trace contract. Protocol v5's one-byte
+/// `Input::blank_reference` (#1074) moved them through the summary's
+/// `max_encoded_input_bytes` alone; every step snapshot was unchanged.
 #[test]
 fn smoke_traces_match_checked_in_cross_architecture_digests() {
     const EXPECTED: [(u64, u64, [i32; 3]); 3] = [
-        (7, 0xbe10_4f22_0174_7e5c, [578, 579, 579]),
-        (0x5EED_CAFE, 0xa674_959c_3ec4_161b, [528, 529, 528]),
-        (41, 0xf017_1e29_18f9_decc, [547, 547, 547]),
+        (7, 0x1e44_4271_eaf8_a706, [578, 579, 579]),
+        (0x5EED_CAFE, 0x2433_9339_cbd6_3f35, [528, 529, 528]),
+        (41, 0xbee3_f7be_a8e9_6f4e, [547, 547, 547]),
     ];
 
     for (seed, expected_hash, expected_confirmed) in EXPECTED {
@@ -1346,7 +1348,9 @@ fn smoke_traces_match_checked_in_cross_architecture_digests() {
 #[cfg(feature = "hot-join")]
 #[test]
 fn hot_join_trace_matches_checked_in_cross_architecture_digest() {
-    const EXPECTED_HASH: u64 = 0x91f8_c666_e231_381d;
+    // Protocol v5's one-byte `Input::blank_reference` (#1074) moved this hash
+    // through the summary's `max_encoded_input_bytes` alone.
+    const EXPECTED_HASH: u64 = 0xa92a_58ef_9bbc_bbf9;
     const EXPECTED_CONFIRMED: [i32; 4] = [861, 862, 862, 862];
 
     let schedule = super::census::clean_npeer_hot_join_schedule(4);

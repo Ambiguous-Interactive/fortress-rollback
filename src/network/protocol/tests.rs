@@ -1534,6 +1534,7 @@ fn handle_message_drops_gameplay_messages_while_synchronizing_without_side_effec
                 ],
                 start_frame: Frame::new(0),
                 ack_frame: Frame::new(0),
+                blank_reference: false,
                 bytes: vec![1, 2, 3],
             }),
         },
@@ -1831,6 +1832,7 @@ fn on_input_rejects_invalid_start_frame() {
     protocol.on_input(&Input {
         start_frame: Frame::NULL,
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: Vec::new(),
         peer_connect_status: vec![ConnectionStatus::default(); 2],
     });
@@ -1860,6 +1862,7 @@ fn on_input_reports_decoded_frame_overflow() {
     protocol.on_input(&Input {
         start_frame: Frame::new(i32::MAX),
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: encoded,
         peer_connect_status: vec![ConnectionStatus::default(); 2],
     });
@@ -1893,6 +1896,7 @@ fn on_input_ignores_future_ack_but_accepts_valid_input() {
     protocol.on_input(&Input {
         start_frame: Frame::new(0),
         ack_frame: Frame::new(99),
+        blank_reference: false,
         bytes: encoded,
         peer_connect_status: vec![ConnectionStatus::default(); 2],
     });
@@ -1932,6 +1936,7 @@ fn on_input_mixed_stale_and_new_batch_stages_only_new_frames() {
         Input {
             start_frame: Frame::new(start),
             ack_frame: Frame::NULL,
+            blank_reference: false,
             bytes: crate::network::compression::encode(&reference, frames.iter()),
             peer_connect_status: vec![ConnectionStatus::default(); 2],
         }
@@ -2178,6 +2183,7 @@ fn deferred_input_records_only_framed_input_and_clears_on_toggle() {
     let input = |start_frame: Frame, bytes: Vec<u8>| Input {
         start_frame,
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes,
         peer_connect_status: vec![ConnectionStatus::default(); 2],
     };
@@ -2260,6 +2266,7 @@ fn a_resumed_joiner_holds_back_a_first_input_past_its_activation_frame() {
         Input {
             start_frame: Frame::new(start),
             ack_frame: Frame::NULL,
+            blank_reference: false,
             bytes: crate::network::compression::encode(&zeroed_bytes, encoded_values.iter()),
             peer_connect_status: vec![ConnectionStatus::default(); 2],
         }
@@ -2306,6 +2313,7 @@ fn a_resumed_joiner_holds_back_a_first_input_past_its_activation_frame() {
     protocol.on_input(&Input {
         start_frame: Frame::new(14),
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: vec![1],
         peer_connect_status: vec![ConnectionStatus::default(); 2],
     });
@@ -2387,6 +2395,7 @@ fn running_protocol_with_frame_zero() -> UdpProtocol<TestConfig> {
     protocol.on_input(&Input {
         start_frame: Frame::new(0),
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: encoded,
         peer_connect_status: vec![ConnectionStatus::default(); 2],
     });
@@ -2409,6 +2418,7 @@ fn gossip_slot_one(protocol: &mut UdpProtocol<TestConfig>, disconnected: bool, l
     protocol.on_input(&Input {
         start_frame: Frame::new(0),
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: encoded,
         peer_connect_status: vec![
             ConnectionStatus::default(),
@@ -3432,6 +3442,7 @@ fn on_input_fresh_gossip_too_far_ahead_merges_before_gap_return() {
     protocol.on_input(&Input {
         start_frame: Frame::new(10),
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: encode_one_frame(&bytes, 99),
         peer_connect_status: status_slot2(true, 5),
     });
@@ -3491,6 +3502,7 @@ fn on_input_decode_guard_false_only_for_stale_pruned_reference() {
     let stale = Input {
         start_frame: Frame::new(50),
         ack_frame: Frame::new(0),
+        blank_reference: false,
         bytes: encode_one_frame(&bytes, 1),
         peer_connect_status: status_slot2(true, 49),
     };
@@ -3576,6 +3588,7 @@ fn on_input_low_start_frame_with_present_reference_applies_fresh_gossip() {
     protocol.on_input(&Input {
         start_frame: Frame::new(3),
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: encode_one_frame(&bytes, 42),
         peer_connect_status: status_slot2(true, 4),
     });
@@ -3611,6 +3624,7 @@ fn on_input_hoisted_merge_does_not_un_converge_freeze_from_stale_packet() {
     protocol.on_input(&Input {
         start_frame: Frame::new(1),
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: encode_one_frame(&bytes, 1),
         peer_connect_status: status_slot2(true, 4),
     });
@@ -3633,6 +3647,7 @@ fn on_input_hoisted_merge_does_not_un_converge_freeze_from_stale_packet() {
     protocol.on_input(&Input {
         start_frame: Frame::new(50),
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: encode_one_frame(&bytes, 2),
         peer_connect_status: status_slot2(true, 8),
     });
@@ -4046,6 +4061,7 @@ fn input_body_with_message_len<T: Config>(
         peer_connect_status: Vec::new(),
         start_frame: Frame::new(0),
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: Vec::new(),
     };
     let base_len = Message {
@@ -5119,6 +5135,10 @@ fn receiver_merges_gossip_from_nudge_shaped_packet_without_staging_inputs() {
         MessageBody::Input(body) => body.clone(),
         other => panic!("expected Input, got {other:?}"),
     };
+    assert!(
+        !body.blank_reference,
+        "a nudge is encoded against the acknowledged frame (#1074)"
+    );
 
     // Receiver: Running with contiguous receipts 0..=5, so the nudge's
     // start frame 3 is a duplicate and its decode reference (frame 2) is
@@ -5405,6 +5425,7 @@ fn on_input_resets_retry_pacer_only_when_new_frames_staged() {
         peer_connect_status: connect_status.clone(),
         start_frame: Frame::new(3),
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: try_encode(&dup_reference, std::iter::once(&dup_reference))
             .expect("duplicate encode succeeds"),
     };
@@ -5430,6 +5451,7 @@ fn on_input_resets_retry_pacer_only_when_new_frames_staged() {
         peer_connect_status: connect_status,
         start_frame: Frame::new(6),
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: try_encode(&fresh_reference, std::iter::once(&fresh_bytes))
             .expect("fresh encode succeeds"),
     };
@@ -5703,6 +5725,7 @@ fn on_input_rejects_input_with_too_large_gap() {
     let input = Input {
         start_frame: Frame::new(5), // Gap of 5 when max is 1
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: vec![1, 2, 3, 4],
         peer_connect_status: vec![ConnectionStatus::default(); 2],
     };
@@ -5765,6 +5788,7 @@ fn on_input_accepts_consecutive_frame() {
     let input = Input {
         start_frame: Frame::new(1), // Consecutive - gap of 1 is ok
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: encoded,
         peer_connect_status: vec![ConnectionStatus::default(); 2],
     };
@@ -5830,6 +5854,7 @@ fn on_input_accepts_first_input_with_null_frame() {
     let input = Input {
         start_frame: Frame::new(0),
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: encoded,
         peer_connect_status: vec![ConnectionStatus::default(); 2],
     };
@@ -5870,6 +5895,7 @@ fn on_input_classifies_the_piggybacked_ack_exactly_once() {
     let input = Input {
         start_frame: Frame::new(0),
         ack_frame: Frame::new(0),
+        blank_reference: false,
         bytes: encoded,
         peer_connect_status: vec![ConnectionStatus::default(); 2],
     };
@@ -5919,6 +5945,7 @@ fn on_input_boundary_gap_of_one_is_acceptable() {
     let input = Input {
         start_frame: Frame::new(6), // last_recv_frame() + 1 = 6, so 6 >= 6 is ok
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: encoded,
         peer_connect_status: vec![ConnectionStatus::default(); 2],
     };
@@ -5970,6 +5997,7 @@ fn on_input_drops_packet_when_configured_decode_limit_overflows() {
     let input = Input {
         start_frame: Frame::new(1),
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: vec![1, 2, 3],
         peer_connect_status: vec![ConnectionStatus::default(); 2],
     };
@@ -6017,6 +6045,7 @@ fn on_input_clamps_configured_decode_limit_to_rle_default_cap() {
     let input = Input {
         start_frame: Frame::new(1),
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: bomb,
         peer_connect_status: vec![ConnectionStatus::default(); 2],
     };
@@ -6043,6 +6072,7 @@ fn on_input_rejects_wrong_status_length_atomically() {
     let input = Input {
         start_frame: Frame::new(0),
         ack_frame: Frame::new(0),
+        blank_reference: false,
         bytes: vec![0],
         peer_connect_status: vec![ConnectionStatus::default()],
     };
@@ -6104,6 +6134,7 @@ fn on_input_rejects_malformed_per_player_decode_atomically() {
     let input = Input {
         start_frame: Frame::new(0),
         ack_frame: Frame::new(0),
+        blank_reference: false,
         bytes: crate::network::compression::encode(&reference, std::iter::once(&malformed_frame)),
         peer_connect_status: vec![ConnectionStatus::default(); 2],
     };
@@ -6148,6 +6179,7 @@ fn on_input_boundary_gap_of_two_is_rejected() {
     let input = Input {
         start_frame: Frame::new(7), // last_recv_frame() + 1 = 6, but we have 7 < 6 is false
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: vec![1, 2, 3, 4], // Won't be decoded anyway
         peer_connect_status: vec![ConnectionStatus::default(); 2],
     };
@@ -8034,6 +8066,7 @@ fn on_input_without_opt_in_builds_no_status_snapshot() {
         protocol.on_input(&Input {
             start_frame: Frame::new(frame),
             ack_frame: Frame::NULL,
+            blank_reference: false,
             bytes: crate::network::compression::encode(
                 &reference,
                 std::iter::once(&vec![0_u8; reference.len()]),
@@ -8091,6 +8124,7 @@ fn on_input_reuses_status_snapshot_across_unchanged_packets() {
     protocol.on_input(&Input {
         start_frame: Frame::new(0),
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: crate::network::compression::encode(&reference, std::iter::once(&first_frame)),
         peer_connect_status: statuses.clone(),
     });
@@ -8102,6 +8136,7 @@ fn on_input_reuses_status_snapshot_across_unchanged_packets() {
     protocol.on_input(&Input {
         start_frame: Frame::new(1),
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: crate::network::compression::encode(&first_frame, std::iter::once(&second_frame)),
         peer_connect_status: statuses.clone(),
     });
@@ -8117,6 +8152,7 @@ fn on_input_reuses_status_snapshot_across_unchanged_packets() {
     protocol.on_input(&Input {
         start_frame: Frame::new(2),
         ack_frame: Frame::NULL,
+        blank_reference: false,
         bytes: crate::network::compression::encode(&second_frame, std::iter::once(&second_frame)),
         peer_connect_status: changed,
     });
@@ -8541,6 +8577,7 @@ fn peer_disconnected_count_tracks_every_write() {
         peer_connect_status,
         start_frame: Frame::new(0),
         ack_frame: Frame::new(0),
+        blank_reference: false,
         bytes: vec![],
     };
     // Checked builds fall back to a recount when the stored count drifts, so
@@ -8667,6 +8704,168 @@ fn pre_ack_batches_from_a_nonzero_first_frame_decode() {
         assert_eq!(receiver.last_recv_frame(), Frame::new(first + 2));
         assert_eq!(decoded(&receiver), expected, "first frame {first}");
     }
+}
+
+/// #1074: a sender that holds no ack can discard its stream and restart it
+/// at a later frame, as a hot-join survivor does when the coordinator aborts
+/// a reopened attempt. Both streams are encoded against the blank input. A
+/// batch from the discarded stream can still arrive first and be accepted, so
+/// the receiver holds the restarted stream's first reference frame as a real
+/// input. Each restarted batch must still decode against the blank its sender
+/// used: decoded against that real input, every frame past the old batch
+/// would decode wrong, be acknowledged, and never be resent. Once the
+/// receiver's ack lands, the sender's batches decode against the acked frame.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_restarted_unacked_stream_decodes_against_its_blank_after_an_old_batch() {
+    let running = || {
+        let mut protocol: UdpProtocol<TestConfig> =
+            create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
+        protocol.synchronize().unwrap();
+        complete_test_sync(&mut protocol);
+        protocol.send_queue.clear();
+        protocol.event_queue.clear();
+        protocol
+    };
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    let value = |frame: i32| u32::try_from(frame).unwrap() * 7 + 3;
+    let send = |sender: &mut UdpProtocol<TestConfig>, frame: i32| -> Input {
+        let mut inputs: BTreeMap<PlayerHandle, PlayerInput<TestInput>> = BTreeMap::new();
+        inputs.insert(
+            PlayerHandle::new(0),
+            PlayerInput::new(Frame::new(frame), TestInput { inp: value(frame) }),
+        );
+        sender.send_input(&inputs, &connect_status);
+        sender
+            .send_queue
+            .drain(..)
+            .find_map(|message| match message.body {
+                MessageBody::Input(input) => Some(input),
+                _ => None,
+            })
+            .expect("the sender queues an Input")
+    };
+    let decoded = |receiver: &UdpProtocol<TestConfig>| -> Vec<(Frame, u32)> {
+        receiver
+            .event_queue
+            .iter()
+            .filter_map(|event| match event {
+                Event::Input { input, .. } => Some((input.frame, input.input.inp)),
+                _ => None,
+            })
+            .collect()
+    };
+    let expected = |frames: std::ops::RangeInclusive<i32>| -> Vec<(Frame, u32)> {
+        frames
+            .map(|frame| (Frame::new(frame), value(frame)))
+            .collect()
+    };
+
+    let mut sender = running();
+    let mut receiver = running();
+    // The discarded stream: frames 2..=6 from the blank, never acked.
+    let mut old_batch = None;
+    for frame in 2..=6 {
+        old_batch = Some(send(&mut sender, frame));
+    }
+    let old_batch = old_batch.expect("five frames were sent");
+    assert_eq!(old_batch.start_frame, Frame::new(2));
+    assert!(
+        old_batch.blank_reference,
+        "no ack: the blank is the reference"
+    );
+    // The restart: no ack has landed, so the stream starts again from the
+    // blank, at frame 4.
+    assert!(sender.last_acked_input_frame().is_null());
+    sender.clear_pending_output();
+    let mut restarted = None;
+    for frame in 4..=8 {
+        restarted = Some(send(&mut sender, frame));
+    }
+    let restarted = restarted.expect("five frames were sent");
+    assert_eq!(restarted.start_frame, Frame::new(4));
+    assert!(restarted.blank_reference);
+
+    // The old batch arrives first; frame 3, the restart's first reference
+    // frame, is now a real input on the receiver.
+    receiver.on_input(&old_batch);
+    assert_eq!(decoded(&receiver), expected(2..=6));
+    receiver.on_input(&restarted);
+    assert_eq!(
+        decoded(&receiver),
+        expected(2..=8),
+        "the restarted batch decodes against its sender's blank"
+    );
+
+    // The receiver's ack of frame 8 reaches the sender, whose next batch is
+    // encoded against frame 8 and decodes against the receiver's frame 8.
+    receiver.send_queue.clear();
+    receiver.send_input_ack();
+    let ack = receiver
+        .send_queue
+        .drain(..)
+        .find_map(|message| match message.body {
+            MessageBody::InputAck(ack) => Some(ack),
+            _ => None,
+        })
+        .expect("the receiver acks");
+    assert_eq!(ack.ack_frame, Frame::new(8));
+    sender.on_input_ack(ack);
+    assert_eq!(sender.last_acked_input_frame(), Frame::new(8));
+    let next = send(&mut sender, 9);
+    assert_eq!(next.start_frame, Frame::new(9));
+    assert!(!next.blank_reference, "acked: frame 8 is the reference");
+    receiver.on_input(&next);
+    assert_eq!(decoded(&receiver), expected(2..=9));
+
+    // The ack can also be of old-stream frames the restarted stream has not
+    // reached. The old stream ran to frame 8 and the restart is at 4..=6, so
+    // the ack of 8 is ahead of the restarted queue and changes nothing; once
+    // the restart reaches 8, a later ack pops it, and the next batch decodes
+    // against the receiver's frame 8, which holds the same input.
+    let mut sender = running();
+    let mut receiver = running();
+    let mut old_batch = None;
+    for frame in 2..=8 {
+        old_batch = Some(send(&mut sender, frame));
+    }
+    sender.clear_pending_output();
+    for frame in 4..=6 {
+        let _ = send(&mut sender, frame);
+    }
+    receiver.on_input(&old_batch.expect("seven frames were sent"));
+    assert_eq!(decoded(&receiver), expected(2..=8));
+    receiver.send_queue.clear();
+    receiver.send_input_ack();
+    let ack = receiver
+        .send_queue
+        .drain(..)
+        .find_map(|message| match message.body {
+            MessageBody::InputAck(ack) => Some(ack),
+            _ => None,
+        })
+        .expect("the receiver acks");
+    assert_eq!(ack.ack_frame, Frame::new(8));
+    sender.on_input_ack(ack);
+    assert!(
+        sender.last_acked_input_frame().is_null(),
+        "an ack past the restarted queue pops nothing"
+    );
+    let _ = send(&mut sender, 7);
+    let caught_up = send(&mut sender, 8);
+    assert!(caught_up.blank_reference);
+    receiver.on_input(&caught_up);
+    assert_eq!(
+        decoded(&receiver),
+        expected(2..=8),
+        "frames 4..=8 are stale"
+    );
+    sender.on_input_ack(ack);
+    assert_eq!(sender.last_acked_input_frame(), Frame::new(8));
+    let next = send(&mut sender, 9);
+    assert!(!next.blank_reference);
+    receiver.on_input(&next);
+    assert_eq!(decoded(&receiver), expected(2..=9));
 }
 
 /// #1035: steady traffic brings one new frame per Input, so its ack can ride

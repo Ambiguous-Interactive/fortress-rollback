@@ -21,6 +21,7 @@ struct StatusInput {
 struct ProtocolInputPacket {
     start_frame: i32,
     ack_frame: i32,
+    blank_reference: bool,
     peer_connect_status: Vec<StatusInput>,
     bytes: Vec<u8>,
     pending_frames: Vec<i32>,
@@ -39,6 +40,7 @@ fuzz_target!(|packet: ProtocolInputPacket| {
     fuzz_protocol_input_packet(
         packet.start_frame,
         packet.ack_frame,
+        packet.blank_reference,
         &statuses,
         &packet.bytes,
         &packet.pending_frames,

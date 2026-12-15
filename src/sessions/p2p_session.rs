@@ -802,7 +802,9 @@ impl<T: Config> HotJoinState<T> {
     /// overflow disconnect re-armed the endpoint under the occupant,
     /// stranding it.
     ///
-    /// A started stream (a reopen before an abort) keeps flowing. An `Input`
+    /// A started stream keeps flowing, unless the coordinator's `JoinAborted`
+    /// for a reopened attempt finds it unacknowledged: that discards it, so
+    /// the endpoint reads as not started again (#1074). An `Input`
     /// message encodes `pending_output` as one run of consecutive frames from
     /// its oldest, and the backfill counts a queue whose oldest frame is at
     /// or below the activation frame as already covering it, so a gap left

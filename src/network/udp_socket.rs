@@ -527,6 +527,7 @@ mod tests {
                 peer_connect_status: vec![crate::network::messages::ConnectionStatus::default(); 2],
                 start_frame: crate::Frame::new(0),
                 ack_frame: crate::Frame::NULL,
+                blank_reference: false,
                 bytes: vec![0; IDEAL_MAX_UDP_PACKET_SIZE + 64],
             }),
         };
