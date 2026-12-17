@@ -27921,8 +27921,10 @@ mod npeer_mesh {
                 })
                 .count()
         };
-        // Serve budget: outlasts the pre-abort assertions (~11 polls) and
-        // expires inside the exhaust loop below.
+        // Serve budget: 18 polls is the least that keeps the serve open
+        // through the "joiner ack alone must NOT commit" check (about poll
+        // 17), with no slack: a poll added before that check needs a larger
+        // budget. It still expires inside the exhaust loop below.
         let mut duo = mesh_with_dropped_slot(18, 6);
 
         let f_pre = duo.b.local_connect_status[2];
@@ -28015,6 +28017,14 @@ mod npeer_mesh {
                 .expect("B holds the attempt pending")
                 .coordinator_addr = coordinator;
         };
+        let original_coordinator = duo
+            .b
+            .hot_join
+            .pending_reactivation
+            .as_ref()
+            .expect("B holds the attempt pending")
+            .coordinator_addr;
+        assert_eq!(original_coordinator, addr_a(), "A directed the attempt");
         duo.bus.block(addr_b(), addr_a(), "ReactivateSlotAck");
         for (coordinator, frame, acked) in [
             (addr_a(), serve_f, false),
@@ -28030,7 +28040,7 @@ mod npeer_mesh {
                 "B acks A's outcome for frame {frame} (pending coordinator {coordinator}): {acked}"
             );
         }
-        set_pending_coordinator(&mut duo, addr_a());
+        set_pending_coordinator(&mut duo, original_coordinator);
         duo.bus.unblock(addr_b(), addr_a(), "ReactivateSlotAck");
 
         // B is pending but never reopens (the joiner never syncs to B).
