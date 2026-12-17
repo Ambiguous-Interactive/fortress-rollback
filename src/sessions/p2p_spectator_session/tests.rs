@@ -6266,7 +6266,7 @@ fn a_report_at_a_closed_eras_freeze_does_not_relabel_it() {
         session.inputs_at_frame(Frame::new(4)).unwrap()[1],
         (42, InputStatus::Disconnected)
     );
-    late_host_one_report(&mut session, 3, 1);
+    late_host_one_report(&mut session, 1, 1);
     assert_eq!(session.relabel_stats.era_passes, 1, "lower freeze");
     assert!(session.spectator_divergence.is_none());
     for frame in 2..=4 {
@@ -6305,12 +6305,13 @@ fn a_report_at_or_below_its_own_freeze_lowers_the_closed_era() {
         session.inputs_at_frame(Frame::new(7)).unwrap()[1],
         (45, InputStatus::Disconnected)
     );
-    // Host 1 froze the slot at 3 and reports it on frame 3 itself.
-    for (player, value) in [(0, 13), (1, 43)] {
+    // Host 1 froze the slot at 3 and reports it on frame 2, below its
+    // freeze, with the input it played there.
+    for (player, value) in [(0, 12), (1, 42)] {
         // test:
         session.handle_host_input(
             1,
-            PlayerInput::new(Frame::new(3), value),
+            PlayerInput::new(Frame::new(2), value),
             PlayerHandle::new(player),
             slot_one_status(true, 3, 1),
             test_addr(7486),
@@ -6343,6 +6344,9 @@ fn a_drop_frozen_before_any_input_relabels_frame_zero() {
             slot_one_status(false, frame, 0),
         );
     }
+    // A freeze of `Frame::NULL` (no input ever received) after a connected
+    // report is not a sequence a host sends; it is the least freeze there is,
+    // which makes the relabel start at the ring floor, frame 0.
     feed_host_zero_frame(&mut session, 3, [13, 0], slot_one_status(true, -1, 1));
     for frame in 0..=3 {
         assert_eq!(
