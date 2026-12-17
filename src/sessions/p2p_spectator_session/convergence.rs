@@ -410,9 +410,8 @@ impl<T: Config> SpectatorSession<T> {
             let status =
                 self.converged_drop_status(host_index, frame, player_index, canonical_status);
             let provenance = self.reactivation_provenance(host_index, player_index, status.epoch);
-            let prior_freeze = self
-                .host_connect_status
-                .get(player_index)
+            let prior_latch = self.host_connect_status.get(player_index).copied();
+            let prior_freeze = prior_latch
                 .filter(|slot| slot.disconnected)
                 .map(|slot| slot.last_frame);
             let outcome = self.host_connect_status.get_mut(player_index).map_or(
@@ -472,7 +471,14 @@ impl<T: Config> SpectatorSession<T> {
                 },
                 MergeOutcome::NoTransition => {},
             }
+            // An adopted drop, or a freeze lowered by this commit, relabels
+            // the frames it froze (#1039).
+            if self.latch_froze_more(player_index, prior_latch) {
+                self.relabel_current_cycle(player_index);
+            }
         }
+
+        self.label_committed_frame(frame);
 
         if let Some(host) = self.hosts.get_mut(host_index) {
             host.update_local_frame_advantage(frame);
@@ -615,15 +621,6 @@ impl<T: Config> SpectatorSession<T> {
         }
     }
 
-    /// The closed frozen era of `player_index` that covers `frame`, if any.
-    pub(super) fn frozen_era_at(&self, player_index: usize, frame: Frame) -> Option<FrozenEra> {
-        let eras = self.frozen_eras.get(player_index)?;
-        eras.eras
-            .get(eras.index_of(frame))
-            .copied()
-            .filter(|era| era.covers(frame))
-    }
-
     /// Records the frozen era a follow at `followed_at` closed, first
     /// discarding eras whose frames have all left the input ring.
     fn record_frozen_era(&mut self, player_index: usize, freeze: Frame, followed_at: Frame) {
@@ -703,6 +700,7 @@ impl<T: Config> SpectatorSession<T> {
             } else if let Some(slot) = self.host_connect_status.get_mut(player_index) {
                 if slot.disconnected && host_freeze_frame < slot.last_frame {
                     slot.last_frame = host_freeze_frame;
+                    self.relabel_current_cycle(player_index);
                 }
             }
         }
@@ -721,12 +719,237 @@ impl<T: Config> SpectatorSession<T> {
             .checked_sub(1)
             .and_then(|previous| eras.eras.get(previous))
             .map_or(eras.pruned_follow, |previous| previous.followed_at);
-        if let Some(era) = eras.eras.get_mut(index) {
-            if host_freeze_frame < era.freeze
-                && host_freeze_frame < frame
-                && previous_follow <= host_freeze_frame
-            {
-                era.freeze = host_freeze_frame;
+        let next_freeze = eras
+            .eras
+            .get(index.saturating_add(1))
+            .map(|next| next.freeze);
+        let Some(era) = eras.eras.get_mut(index) else {
+            return;
+        };
+        if host_freeze_frame < era.freeze
+            && host_freeze_frame < frame
+            && previous_follow <= host_freeze_frame
+        {
+            era.freeze = host_freeze_frame;
+            let era = *era;
+            self.relabel_frozen_era(player_index, era, next_freeze);
+        }
+    }
+
+    /// Whether the latch of `player_index` now freezes frames it did not
+    /// before this change: it adopted a drop, or lowered its freeze frame.
+    fn latch_froze_more(&self, player_index: usize, prior: Option<ConnectionStatus>) -> bool {
+        let Some(latch) = self.host_connect_status.get(player_index) else {
+            return false;
+        };
+        latch.disconnected
+            && prior.is_none_or(|prior| !prior.disconnected || latch.last_frame < prior.last_frame)
+    }
+
+    /// What `frame`, committed in the current cycle, plays for `player_index`
+    /// under the latched status: the committed input, or past a latched
+    /// freeze frame `F` the frozen value, `Disconnected`. `None` if `frame`
+    /// is not in the input ring.
+    ///
+    /// Frozen-slot value convergence (audit finding F9). A host's player-side
+    /// stream surfaces a dropped peer's input at the AGREED freeze frame `F`
+    /// (`status.last_frame`), not the value it forwarded for the frame:
+    /// `synchronized_inputs` and `confirmed_inputs` both return
+    /// `last_confirmed_input()`, re-rolled to `F` by `set_frozen_value_at`
+    /// each time gossip lowers `F`. The spectator stream is append-only (the
+    /// host forwards each frame once and never re-sends one a later gossip
+    /// lowered), so a host that froze high forwarded a stale value. The
+    /// latched `F` converges down (`merge_connection_status`,
+    /// `converge_latched_drop_status`), and the frozen value is the input
+    /// the spectator committed at `F`, kept in
+    /// [`Self::latched_frozen_inputs`] once `F` leaves the ring. When `F`
+    /// had already left the ring when it was latched, the frame plays the
+    /// forwarded value: the same `F`-evicted residual the host tolerates.
+    pub(super) fn frame_label(
+        &self,
+        player_index: usize,
+        frame: Frame,
+    ) -> Option<FrameLabel<T::Input>> {
+        let committed = self.committed_input_at(player_index, frame)?;
+        let Some(status) = self.host_connect_status.get(player_index) else {
+            // `host_connect_status` is sized to every host player by
+            // construction; surface a shorter table rather than silently
+            // labelling the input Confirmed.
+            report_violation!(
+                ViolationSeverity::Error,
+                ViolationKind::InternalError,
+                "spectator: host_connect_status missing for player_index {} (host_connect_status.len()={})",
+                player_index,
+                self.host_connect_status.len()
+            );
+            return Some(FrameLabel {
+                frame,
+                input: committed,
+                status: InputStatus::Confirmed,
+            });
+        };
+        if status.disconnected && status.last_frame < frame {
+            let input = self
+                .latched_frozen_input(player_index, status.last_frame)
+                .unwrap_or(committed);
+            return Some(FrameLabel {
+                frame,
+                input,
+                status: InputStatus::Disconnected,
+            });
+        }
+        Some(FrameLabel {
+            frame,
+            input: committed,
+            status: InputStatus::Confirmed,
+        })
+    }
+
+    /// The input at a latched freeze frame `freeze`: read from the ring, or
+    /// the one kept when `freeze` was latched.
+    fn latched_frozen_input(&self, player_index: usize, freeze: Frame) -> Option<T::Input> {
+        self.committed_input_at(player_index, freeze).or_else(|| {
+            self.latched_frozen_inputs
+                .get(player_index)
+                .copied()
+                .flatten()
+                .filter(|kept| kept.freeze == freeze)
+                .map(|kept| kept.input)
+        })
+    }
+
+    /// Re-reads the input at the latched freeze frame of `player_index`
+    /// while it is still readable, and forgets it once the slot is live.
+    fn refresh_latched_frozen_input(&mut self, player_index: usize) {
+        let kept = self
+            .host_connect_status
+            .get(player_index)
+            .filter(|status| status.disconnected)
+            .and_then(|status| {
+                self.latched_frozen_input(player_index, status.last_frame)
+                    .map(|input| FrozenInput {
+                        freeze: status.last_frame,
+                        input,
+                    })
+            });
+        if let Some(slot) = self.latched_frozen_inputs.get_mut(player_index) {
+            *slot = kept;
+        }
+    }
+
+    fn write_label(&mut self, player_index: usize, label: FrameLabel<T::Input>) {
+        if let Some(slot) = label
+            .frame
+            .buffer_index(self.buffer_size)
+            .and_then(|index| self.labels.get_mut(index))
+            .and_then(|row| row.get_mut(player_index))
+        {
+            *slot = label;
+        }
+    }
+
+    /// Labels `frame`, whose inputs this commit just wrote, for every player.
+    pub(super) fn label_committed_frame(&mut self, frame: Frame) {
+        for player_index in 0..self.num_players {
+            self.refresh_latched_frozen_input(player_index);
+            if let Some(label) = self.frame_label(player_index, frame) {
+                self.write_label(player_index, label);
+            }
+        }
+    }
+
+    /// The oldest frame the input ring can still hold, given the newest
+    /// committed frame.
+    fn oldest_ring_frame(&self) -> i32 {
+        let window = i32::try_from(self.buffer_size).unwrap_or(i32::MAX);
+        self.last_recv_frame
+            .as_i32()
+            .saturating_sub(window)
+            .saturating_add(1)
+            .max(0)
+    }
+
+    /// Relabels the committed frames of `player_index` past its latched
+    /// freeze frame, after a drop was adopted or the freeze lowered. Visits
+    /// at most `buffer_size` frames.
+    ///
+    /// The new drop owns every frame above its freeze, including frames of
+    /// the latest closed era: after a late follow (#1097) an honest freeze
+    /// can lie inside that era, and the mesh plays the new freeze's value
+    /// there. It never relabels the latest closed cycle's frames at or below
+    /// that era's freeze, which were live
+    /// ([`FrozenEras::current_cycle_floor`]).
+    fn relabel_current_cycle(&mut self, player_index: usize) {
+        self.refresh_latched_frozen_input(player_index);
+        let Some(latch) = self
+            .host_connect_status
+            .get(player_index)
+            .copied()
+            .filter(|latch| latch.disconnected)
+        else {
+            return;
+        };
+        let floor = self
+            .frozen_eras
+            .get(player_index)
+            .map_or(Frame::NULL, FrozenEras::current_cycle_floor);
+        let first = latch
+            .last_frame
+            .as_i32()
+            .saturating_add(1)
+            .max(floor.as_i32())
+            .max(self.oldest_ring_frame());
+        for frame in first..=self.last_recv_frame.as_i32() {
+            if let Some(label) = self.frame_label(player_index, Frame::new(frame)) {
+                self.write_label(player_index, label);
+            }
+        }
+    }
+
+    /// Relabels the frames of a closed era whose freeze was just lowered:
+    /// each plays the input at the era's new freeze frame, or its own
+    /// committed input when that frame has left the ring. Frames above a
+    /// later drop's freeze stay with that drop: the next kept era's
+    /// `next_freeze`, or a live drop's latched freeze. After a late follow
+    /// (#1097) either can lie inside this era. Visits at most `buffer_size`
+    /// frames.
+    fn relabel_frozen_era(
+        &mut self,
+        player_index: usize,
+        era: FrozenEra,
+        next_freeze: Option<Frame>,
+    ) {
+        let frozen = self.committed_input_at(player_index, era.freeze);
+        let later_drop_owns_above = next_freeze
+            .or_else(|| {
+                self.host_connect_status
+                    .get(player_index)
+                    .filter(|latch| latch.disconnected)
+                    .map(|latch| latch.last_frame)
+            })
+            .map_or(i32::MAX, Frame::as_i32);
+        let first = era
+            .freeze
+            .as_i32()
+            .saturating_add(1)
+            .max(self.oldest_ring_frame());
+        let last = era
+            .followed_at
+            .as_i32()
+            .saturating_sub(1)
+            .min(later_drop_owns_above)
+            .min(self.last_recv_frame.as_i32());
+        for frame in first..=last {
+            let frame = Frame::new(frame);
+            if let Some(committed) = self.committed_input_at(player_index, frame) {
+                self.write_label(
+                    player_index,
+                    FrameLabel {
+                        frame,
+                        input: frozen.unwrap_or(committed),
+                        status: InputStatus::Disconnected,
+                    },
+                );
             }
         }
     }

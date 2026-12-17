@@ -106,7 +106,37 @@ where
     state: SessionState,
     num_players: usize,
     buffer_size: usize,
+    /// The canonical host's forwarded input per committed frame and player,
+    /// indexed by `frame.buffer_index(buffer_size)`. A frozen value is read
+    /// from here (the input at the freeze frame); playback reads
+    /// [`Self::labels`].
     inputs: Vec<Vec<PlayerInput<T::Input>>>,
+    /// What each committed frame plays, per player: the `(input, status)`
+    /// pair [`Self::inputs_at_frame`] returns (#1039). Parallel to
+    /// [`Self::inputs`] and tagged with its frame, so a slot the ring reused
+    /// is never misread. A frame is labelled when it commits, from the
+    /// latched [`Self::host_connect_status`] at that point; a later change
+    /// to the latch relabels only the frames that change affects:
+    ///
+    /// - adopting a drop at `F`, or lowering the latched freeze to `F`,
+    ///   relabels the current cycle's frames above `F` frozen
+    ///   (`relabel_current_cycle`);
+    /// - lowering a closed era's freeze relabels that era's frames
+    ///   (`relabel_frozen_era`);
+    /// - following a reactivation relabels nothing: the frames before it
+    ///   keep what they played.
+    ///
+    /// So a frame plays the same however many follows land before playback,
+    /// or a seek, reaches it.
+    labels: Vec<Vec<FrameLabel<T::Input>>>,
+    /// Per player, the input at the latched freeze frame, kept while the
+    /// slot stays dropped at that frame, so frames committed after the
+    /// freeze frame leaves the input ring still play the frozen value
+    /// rather than the canonical host's own forwarded one (#1039). `None`
+    /// while the slot is live, while the freeze frame has not committed yet
+    /// (a host's status runs ahead of the frames it forwards), or when the
+    /// freeze frame had already left the ring when it was latched.
+    latched_frozen_inputs: Vec<Option<FrozenInput<T::Input>>>,
     host_connect_status: Vec<ConnectionStatus>,
     socket: Box<dyn NonBlockingSocket<T::Address>>,
     /// One or more redundant hosts feeding confirmed inputs to this spectator.
@@ -162,29 +192,23 @@ where
     host_status_epoch: Vec<Vec<u16>>,
     /// Per-player frozen eras that followed reactivations closed, oldest
     /// first: each covers the frames strictly between the prior freeze frame
-    /// and the frame whose commit followed the reactivation (#1033). Every
-    /// era with a frame still in the input ring is kept, so a frame plays
-    /// the same however many follows land before playback (or a seek)
-    /// reaches it; follows commit at strictly increasing frames, so at most
-    /// `buffer_size` eras per player are live. `inputs_at_frame` reads a
-    /// slot's LATEST merged status, so without this a delayed or catching-up
-    /// spectator would relabel those already-committed frozen frames
-    /// `Confirmed` once the follow lands. The era records what the
-    /// spectator already committed, so it never relabels a frame the host
-    /// sent connected. It covers exactly the frames the host sent with the
-    /// slot disconnected before its first connected report: on an N-peer
-    /// coordinator or reopened survivor that is below the activation frame
-    /// `F`, since both reopen before any peer confirms `F`. The frozen value
-    /// it reports is the one a stream-delay-0 spectator reports for the same
-    /// frames. The era freeze converges down with the latched one
-    /// (`converge_latched_drop_status`).
+    /// and the frame whose commit followed the reactivation (#1033). The
+    /// labels of those frames already say what they play ([`Self::labels`]);
+    /// the eras only bound convergence. A late report that lowers a closed
+    /// cycle's freeze lowers its era (`converge_frozen_era`) and relabels the
+    /// era's frames, never the current cycle's, and never to or below the
+    /// follow before it. Follows commit at strictly increasing frames, and an
+    /// era is pruned once all its frames have left the input ring, so at most
+    /// `buffer_size` eras per player are live.
     ///
-    /// Residuals (#1039): a follow the spectator could not witness or
-    /// receive (every Input message of the connected era lost until the slot
-    /// dropped again) lands late, and its era then covers the frames it
-    /// missed. Frozen-era frames
-    /// that a host first sends after its reopen arrive labelled connected
-    /// (one status per Input message) and are not covered.
+    /// Residual (#1039): a host's Input message carries one status per
+    /// player, never the frame a slot reopened at. A follow the spectator
+    /// could not witness or receive (every Input message of the connected
+    /// era lost until the slot dropped again) lands late, and the frames it
+    /// missed stay labelled frozen. Frames of a frozen era that a host first
+    /// sends after its reopen arrive under a connected status and are
+    /// labelled `Confirmed`. Closing either needs the reopen frame on the
+    /// wire (#1097).
     frozen_eras: Vec<FrozenEras>,
     canonical_hosts: Vec<Option<CanonicalFrameHost<T::Address>>>,
     event_queue: VecDeque<FortressEvent<T>>,
@@ -343,6 +367,29 @@ impl<T: Config> SpectatorSession<T> {
             host_status_epoch.push(row);
         }
 
+        let mut labels = Vec::new();
+        labels
+            .try_reserve_exact(actual_buffer_size)
+            .map_err(|_err| allocation_failed("spectator.labels", actual_buffer_size))?;
+        for _ in 0..actual_buffer_size {
+            let mut frame_labels = Vec::new();
+            // reserve-in-loop: one label row per ring slot, reserved once to its exact bounded size (`num_players`).
+            let reserved = frame_labels.try_reserve_exact(num_players);
+            reserved.map_err(|_err| allocation_failed("spectator.frame_labels", num_players))?;
+            for _ in 0..num_players {
+                frame_labels.push(FrameLabel::unwritten());
+            }
+            labels.push(frame_labels);
+        }
+
+        let mut latched_frozen_inputs = Vec::new();
+        latched_frozen_inputs
+            .try_reserve_exact(num_players)
+            .map_err(|_err| allocation_failed("spectator.latched_frozen_inputs", num_players))?;
+        for _ in 0..num_players {
+            latched_frozen_inputs.push(None);
+        }
+
         let mut frozen_eras = Vec::new();
         frozen_eras
             .try_reserve_exact(num_players)
@@ -383,6 +430,8 @@ impl<T: Config> SpectatorSession<T> {
             num_players,
             buffer_size: actual_buffer_size,
             inputs,
+            labels,
+            latched_frozen_inputs,
             host_connect_status,
             socket,
             hosts,
@@ -1370,93 +1419,51 @@ impl<T: Config> SpectatorSession<T> {
             return Err(FortressError::PredictionThreshold);
         }
 
-        let host_connect_status_len = self.host_connect_status.len();
+        let labels =
+            self.labels
+                .get(buffer_index)
+                .ok_or(FortressError::InternalErrorStructured {
+                    kind: InternalErrorKind::BufferIndexOutOfBounds,
+                })?;
         Ok(player_inputs
             .iter()
             .enumerate()
             .map(|(player_index, player_input)| {
-                if let Some(status) = self.host_connect_status.get(player_index) {
-                    if status.disconnected && status.last_frame < frame_to_grab {
-                        // Frozen-slot value convergence (audit finding F9).
-                        //
-                        // The host's player-side stream surfaces a dropped peer's
-                        // input at the AGREED FREEZE FRAME `F` (=
-                        // `status.last_frame`), NOT the value it happened to have
-                        // forwarded for `frame_to_grab`: `synchronized_inputs` /
-                        // `confirmed_inputs` both return `last_confirmed_input()`,
-                        // the queue value re-rolled to `F` by `set_frozen_value_at`
-                        // every time 3rd-peer gossip mines `F` down (sync_layer
-                        // mod.rs frozen-slot bypass). The spectator stream, however,
-                        // is append-only: the host forwards each frame exactly once
-                        // (`next_spectator_frame` is monotonic) and never re-sends a
-                        // frame whose dropped-slot value a later gossip lowered. So
-                        // if the host had directly detected the drop and frozen
-                        // "high" — forwarding `frame_to_grab`'s pre-convergence
-                        // value before the lower gossip arrived — the spectator's
-                        // committed buffer value for `frame_to_grab` is stale and
-                        // would silently diverge from the mesh.
-                        //
-                        // Fix: surface the value the spectator committed at `F`
-                        // itself (when that slot was still Confirmed), mirroring the
-                        // host's frozen-value semantics. `host_connect_status`
-                        // converges `F` DOWN via `merge_connection_status` (S22), so
-                        // this self-corrects as gossip lowers `F` — no host re-send
-                        // path needed. If the buffered value at `F` is unavailable
-                        // (evicted from the ring, or `F` predates this spectator's
-                        // history), fall back to the forwarded value: that is the
-                        // same `F`-evicted residual the host tolerates, and it
-                        // preserves the prior behaviour for the common case where
-                        // `F` equals the last forwarded frame.
-                        let frozen = self
-                            .frozen_input_at(player_index, status.last_frame)
-                            .unwrap_or(player_input.input);
-                        (frozen, InputStatus::Disconnected)
-                    } else if let Some(era) = self.frozen_era_at(player_index, frame_to_grab) {
-                        // A frame the spectator committed inside the frozen
-                        // era that a later reactivation closed keeps the label
-                        // and value it had before the follow (#1033).
-                        let frozen = self
-                            .frozen_input_at(player_index, era.freeze)
-                            .unwrap_or(player_input.input);
-                        (frozen, InputStatus::Disconnected)
-                    } else {
+                match labels.get(player_index) {
+                    Some(label) if label.frame == frame_to_grab => (label.input, label.status),
+                    _ => {
+                        // Every commit labels the frame it writes, so an
+                        // input without its label means the two rings fell
+                        // out of step. Surface it rather than guess a
+                        // frozen status.
+                        report_violation!(
+                            ViolationSeverity::Error,
+                            ViolationKind::InternalError,
+                            "spectator: player {} has no label for committed frame {}",
+                            player_index,
+                            frame_to_grab
+                        );
                         (player_input.input, InputStatus::Confirmed)
-                    }
-                } else {
-                    // `host_connect_status` is sized by construction to
-                    // cover every host player; reaching this branch means
-                    // the spectator's snapshot of the host's connect-status
-                    // table is shorter than the host's player list. Surface
-                    // the mismatch rather than silently treating the input
-                    // as Confirmed.
-                    report_violation!(
-                        ViolationSeverity::Error,
-                        ViolationKind::InternalError,
-                        "spectator: host_connect_status missing for player_index {} (host_connect_status.len()={})",
-                        player_index,
-                        host_connect_status_len
-                    );
-                    (player_input.input, InputStatus::Confirmed)
+                    },
                 }
             })
             .collect())
     }
 
-    /// Returns the dropped slot's committed input value at the agreed freeze frame
-    /// `freeze_frame` (= `host_connect_status[player_index].last_frame`), or `None`
-    /// if that frame is not in the ring buffer (evicted or never committed).
+    /// Returns the input the spectator committed for `player_index` at
+    /// `frame`, or `None` if that frame is not in the ring buffer (evicted or
+    /// never committed).
     ///
-    /// This is the spectator analog of the host's frozen-slot bypass (the dropped
-    /// peer's input at the agreed freeze frame `F`). See the call site in
-    /// [`Self::inputs_at_frame`] for the F9 convergence rationale. The lookup
-    /// validates the buffered entry's frame so a ring-buffer slot reused for a
-    /// later frame is rejected rather than misread.
-    fn frozen_input_at(&self, player_index: usize, freeze_frame: Frame) -> Option<T::Input> {
+    /// A frozen slot plays the input at its freeze frame (see
+    /// [`Self::frame_label`]). The lookup validates the buffered entry's frame
+    /// so a ring-buffer slot reused for a later frame is rejected rather than
+    /// misread.
+    fn committed_input_at(&self, player_index: usize, frame: Frame) -> Option<T::Input> {
         // `buffer_index` already returns `None` for null/negative frames
         // (`Frame::NULL == -1`), so no separate guard is needed.
-        let buffer_index = freeze_frame.buffer_index(self.buffer_size)?;
+        let buffer_index = frame.buffer_index(self.buffer_size)?;
         let entry = self.inputs.get(buffer_index)?.get(player_index)?;
-        if entry.frame != freeze_frame {
+        if entry.frame != frame {
             return None;
         }
         Some(entry.input)
@@ -1762,6 +1769,35 @@ fn retain_surviving_hosts<E>(entries: &mut Vec<E>, disconnected_hosts: &[usize])
     });
 }
 
+/// What one player's committed frame plays: the `(input, status)` pair
+/// [`SpectatorSession::inputs_at_frame`] returns. See
+/// [`SpectatorSession::labels`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FrameLabel<I> {
+    /// The frame this label belongs to; [`Frame::NULL`] until first written.
+    frame: Frame,
+    input: I,
+    status: InputStatus,
+}
+
+impl<I: Default> FrameLabel<I> {
+    fn unwritten() -> Self {
+        Self {
+            frame: Frame::NULL,
+            input: I::default(),
+            status: InputStatus::Confirmed,
+        }
+    }
+}
+
+/// The input at a latched freeze frame. See
+/// [`SpectatorSession::latched_frozen_inputs`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FrozenInput<I> {
+    freeze: Frame,
+    input: I,
+}
+
 /// The frames a followed reactivation closed: strictly after `freeze` (the
 /// slot's latched freeze frame when the follow landed) and strictly before
 /// `followed_at` (the frame whose commit followed it). See
@@ -1770,12 +1806,6 @@ fn retain_surviving_hosts<E>(entries: &mut Vec<E>, disconnected_hosts: &[usize])
 struct FrozenEra {
     freeze: Frame,
     followed_at: Frame,
-}
-
-impl FrozenEra {
-    fn covers(self, frame: Frame) -> bool {
-        self.freeze < frame && frame < self.followed_at
-    }
 }
 
 /// One player's closed frozen eras (see [`SpectatorSession::frozen_eras`]).
@@ -1811,6 +1841,16 @@ impl FrozenEras {
         self.eras
             .back()
             .map_or(self.pruned_follow, |era| era.followed_at)
+    }
+
+    /// The lowest frame a live drop may relabel: just past the latest
+    /// closed era's freeze, whose frames at or below it were live in that
+    /// cycle. With no era kept (none recorded yet, or a record that failed
+    /// after pruning), the newest follow.
+    fn current_cycle_floor(&self) -> Frame {
+        self.eras.back().map_or(self.pruned_follow, |era| {
+            Frame::new(era.freeze.as_i32().saturating_add(1))
+        })
     }
 }
 
