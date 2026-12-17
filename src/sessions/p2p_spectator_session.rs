@@ -133,8 +133,9 @@ where
     /// slot stays dropped at that frame, so frames committed after the
     /// freeze frame leaves the input ring still play the frozen value
     /// rather than the canonical host's own forwarded one (#1039). `None`
-    /// while the slot is live, or when the freeze frame had already left
-    /// the ring when it was latched.
+    /// while the slot is live, while the freeze frame has not committed yet
+    /// (a host's status runs ahead of the frames it forwards), or when the
+    /// freeze frame had already left the ring when it was latched.
     latched_frozen_inputs: Vec<Option<FrozenInput<T::Input>>>,
     host_connect_status: Vec<ConnectionStatus>,
     socket: Box<dyn NonBlockingSocket<T::Address>>,
@@ -207,7 +208,7 @@ where
     /// missed stay labelled frozen. Frames of a frozen era that a host first
     /// sends after its reopen arrive under a connected status and are
     /// labelled `Confirmed`. Closing either needs the reopen frame on the
-    /// wire.
+    /// wire (#1097).
     frozen_eras: Vec<FrozenEras>,
     canonical_hosts: Vec<Option<CanonicalFrameHost<T::Address>>>,
     event_queue: VecDeque<FortressEvent<T>>,
@@ -1840,6 +1841,16 @@ impl FrozenEras {
         self.eras
             .back()
             .map_or(self.pruned_follow, |era| era.followed_at)
+    }
+
+    /// The lowest frame a live drop may relabel: just past the latest
+    /// closed era's freeze, whose frames at or below it were live in that
+    /// cycle. With no era kept (none recorded yet, or the newest pruned),
+    /// the newest follow.
+    fn current_cycle_floor(&self) -> Frame {
+        self.eras.back().map_or(self.pruned_follow, |era| {
+            Frame::new(era.freeze.as_i32().saturating_add(1))
+        })
     }
 }
 

@@ -5737,7 +5737,8 @@ fn converged_freeze_value_outlives_the_input_ring() {
 }
 
 /// #1039: a seek back across two followed reactivations replays every frame
-/// with the same (value, status) as the first pass.
+/// with the (value, status) it played the first time, though both follows
+/// landed after those frames played.
 #[test]
 fn seek_back_across_two_follows_replays_the_same_frames() {
     let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
@@ -5794,18 +5795,28 @@ fn seek_back_across_two_follows_replays_the_same_frames() {
         }
         played
     };
-    for frame in 0..=17_i32 {
-        queue_host_input(
-            &mut session,
-            0,
-            Frame::new(frame),
-            [10 + frame as u8, 20 + frame as u8],
-            vec![ConnectionStatus::default(), slot_one(frame)],
-        );
+    // Each drop's frames play before the follow that closes it arrives.
+    let mut first = Vec::new();
+    for frames in [0..=5_i32, 6..=11, 12..=17] {
+        for frame in frames {
+            feed_host_zero_frame(
+                &mut session,
+                frame,
+                [10 + frame as u8, 20 + frame as u8],
+                vec![ConnectionStatus::default(), slot_one(frame)],
+            );
+        }
+        first.extend(play(&mut session));
     }
-    session.poll_remote_clients();
-    let first = play(&mut session);
     assert_eq!(first.len(), 18);
+    for (frame, inputs) in first.iter().enumerate() {
+        let expected = match frame {
+            3..=5 => (22, InputStatus::Disconnected),
+            9..=11 => (28, InputStatus::Disconnected),
+            _ => (20 + frame as u8, InputStatus::Confirmed),
+        };
+        assert_eq!(inputs[1], expected, "frame {frame} on the first pass");
+    }
     session
         .seek_to_frame(Frame::new(2))
         .expect("frame 2 is in the rewind window");
@@ -5884,36 +5895,6 @@ fn a_freeze_lowered_at_commit_relabels_the_frames_it_froze() {
     }
 }
 
-/// #1039: a drop latched below the latest follow (a freeze no honest host
-/// reports: it lies inside the closed era) relabels only the current
-/// cycle's frames, never the closed era's.
-#[test]
-fn a_drop_latched_below_the_latest_follow_leaves_the_closed_era() {
-    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
-        .with_num_players(2)
-        .unwrap()
-        .start_spectator_session(test_addr(7441), DummySocket)
-        .unwrap();
-    for frame in 0..=8 {
-        let (p1, status) = match frame {
-            0..=2 => (40 + frame as u8, slot_one_status(false, frame, 0)),
-            3..=4 => (30 + frame as u8, slot_one_status(true, 2, 1)),
-            5..=7 => (50 + frame as u8, slot_one_status(false, 4, 2)),
-            _ => (33, slot_one_status(true, 3, 3)),
-        };
-        feed_host_zero_frame(&mut session, frame, [10 + frame as u8, p1], status);
-    }
-    assert_eq!(session.last_recv_frame, Frame::new(8));
-    assert_eq!(session.host_connect_status[1].last_frame, Frame::new(3));
-    for frame in 3..=4 {
-        assert_eq!(
-            session.inputs_at_frame(Frame::new(frame)).unwrap()[1],
-            (42, InputStatus::Disconnected),
-            "closed-era frame {frame} keeps its era's frozen value"
-        );
-    }
-}
-
 /// #1039: a freeze frame latched before it commits (a host's status is
 /// current when it forwards an older frame), then lowered by a second
 /// host's report, keeps the frozen value once that frame leaves the ring.
@@ -5970,6 +5951,155 @@ fn a_freeze_latched_ahead_of_commits_keeps_its_value_past_the_ring() {
             session.inputs_at_frame(Frame::new(frame)).unwrap()[1],
             (43, InputStatus::Disconnected),
             "frame {frame} plays the value at the freeze frame latched before it committed"
+        );
+    }
+}
+
+/// #1039, #1097: after a late follow closed the era (2, 5), the slot drops
+/// again at 3, inside that era: the mesh freezes frames past 3 at the input
+/// at 3, so frame 4 plays it, while frame 3 keeps its era label. A later
+/// report lowering the era to 1 relabels the era's frames up to 3 only.
+#[test]
+fn a_drop_inside_a_closed_era_owns_the_frames_above_its_freeze() {
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session_multi(&[test_addr(7441), test_addr(7442)], DummySocket)
+        .unwrap();
+    let p1_at = |frame: i32| match frame {
+        3..=4 => 30 + frame as u8,
+        5..=7 => 50 + frame as u8,
+        8 => 33,
+        _ => 40 + frame as u8,
+    };
+    for frame in 0..=8 {
+        let status = match frame {
+            0..=2 => slot_one_status(false, frame, 0),
+            3..=4 => slot_one_status(true, 2, 1),
+            5..=7 => slot_one_status(false, 4, 2),
+            _ => slot_one_status(true, 3, 3),
+        };
+        feed_host_zero_frame(
+            &mut session,
+            frame,
+            [10 + frame as u8, p1_at(frame)],
+            status,
+        );
+    }
+    assert_eq!(session.last_recv_frame, Frame::new(8));
+    assert_eq!(session.host_connect_status[1].last_frame, Frame::new(3));
+    let played = |session: &SpectatorSession<TestConfig>, frame: i32| {
+        session.inputs_at_frame(Frame::new(frame)).unwrap()[1]
+    };
+    assert_eq!(played(&session, 3), (42, InputStatus::Disconnected));
+    for frame in 4..=8 {
+        assert_eq!(
+            played(&session, frame),
+            (33, InputStatus::Disconnected),
+            "frame {frame} plays the new drop's frozen value"
+        );
+    }
+
+    // Host 1's late frame-3 report froze the slot at 1.
+    for (player, value) in [(0, 13), (1, p1_at(3))] {
+        // test:
+        session.handle_host_input(
+            1,
+            PlayerInput::new(Frame::new(3), value),
+            PlayerHandle::new(player),
+            slot_one_status(true, 1, 1),
+            test_addr(7442),
+        );
+    }
+    assert!(session.spectator_divergence.is_none());
+    for frame in 2..=3 {
+        assert_eq!(
+            played(&session, frame),
+            (41, InputStatus::Disconnected),
+            "era frame {frame} plays the lowered era value"
+        );
+    }
+    assert_eq!(
+        played(&session, 4),
+        (33, InputStatus::Disconnected),
+        "frame 4 stays with the live drop"
+    );
+}
+
+/// #1039: a drop latched below the latest closed era's freeze (a freeze no
+/// honest host reports: the slot was live there) never relabels the frames
+/// that were live in that closed cycle.
+#[test]
+fn a_drop_below_a_closed_eras_freeze_leaves_that_cycles_live_frames() {
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session(test_addr(7441), DummySocket)
+        .unwrap();
+    for frame in 0..=8 {
+        let (p1, status) = match frame {
+            0..=3 => (40 + frame as u8, slot_one_status(false, frame, 0)),
+            4..=5 => (43, slot_one_status(true, 3, 1)),
+            6..=7 => (50 + frame as u8, slot_one_status(false, 5, 2)),
+            _ => (41, slot_one_status(true, 1, 3)),
+        };
+        feed_host_zero_frame(&mut session, frame, [10 + frame as u8, p1], status);
+    }
+    assert_eq!(session.host_connect_status[1].last_frame, Frame::new(1));
+    for frame in 2..=3 {
+        assert_eq!(
+            session.inputs_at_frame(Frame::new(frame)).unwrap()[1],
+            (40 + frame as u8, InputStatus::Confirmed),
+            "frame {frame} was live before the closed era"
+        );
+    }
+}
+
+/// #1039: a relabel outside a commit (a second host's late report lowers
+/// the latched freeze) reaches the oldest frame still in the input ring.
+#[test]
+fn a_late_lowering_relabels_the_oldest_frame_in_the_ring() {
+    const RING: usize = 8;
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .with_spectator_config(crate::SpectatorConfig {
+            buffer_size: RING,
+            ..crate::SpectatorConfig::default()
+        })
+        .start_spectator_session_multi(&[test_addr(7461), test_addr(7462)], DummySocket)
+        .unwrap();
+    for frame in 0..=12 {
+        feed_host_zero_frame(
+            &mut session,
+            frame,
+            [10 + frame as u8, 40 + frame as u8],
+            slot_one_status(false, frame, 0),
+        );
+    }
+    feed_host_zero_frame(&mut session, 13, [23, 52], slot_one_status(true, 12, 1));
+    assert_eq!(session.last_recv_frame, Frame::new(13));
+    assert_eq!(
+        session.inputs_at_frame(Frame::new(6)).unwrap()[1],
+        (46, InputStatus::Confirmed)
+    );
+    // Host 1 froze the slot at 3, below the ring's oldest frame, 6.
+    for (player, value) in [(0, 23), (1, 52)] {
+        // test:
+        session.handle_host_input(
+            1,
+            PlayerInput::new(Frame::new(13), value),
+            PlayerHandle::new(player),
+            slot_one_status(true, 3, 1),
+            test_addr(7462),
+        );
+    }
+    assert_eq!(session.host_connect_status[1].last_frame, Frame::new(3));
+    for frame in 6..=13 {
+        assert_eq!(
+            session.inputs_at_frame(Frame::new(frame)).unwrap()[1].1,
+            InputStatus::Disconnected,
+            "frame {frame} is past the lowered freeze"
         );
     }
 }

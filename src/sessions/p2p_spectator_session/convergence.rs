@@ -772,7 +772,7 @@ impl<T: Config> SpectatorSession<T> {
             // construction; surface a shorter table rather than silently
             // labelling the input Confirmed.
             report_violation!(
-                                ViolationSeverity::Error,
+                ViolationSeverity::Error,
                 ViolationKind::InternalError,
                 "spectator: host_connect_status missing for player_index {} (host_connect_status.len()={})",
                 player_index,
@@ -865,10 +865,16 @@ impl<T: Config> SpectatorSession<T> {
             .max(0)
     }
 
-    /// Relabels the current cycle's committed frames of `player_index` past
-    /// its latched freeze frame, after a drop was adopted or the freeze
-    /// lowered. Never reaches below the latest follow: frames before it
-    /// belong to a closed cycle. Visits at most `buffer_size` frames.
+    /// Relabels the committed frames of `player_index` past its latched
+    /// freeze frame, after a drop was adopted or the freeze lowered. Visits
+    /// at most `buffer_size` frames.
+    ///
+    /// The new drop owns every frame above its freeze, including frames of
+    /// the latest closed era: after a late follow (#1097) an honest freeze
+    /// can lie inside that era, and the mesh plays the new freeze's value
+    /// there. It never relabels the latest closed cycle's frames at or below
+    /// that era's freeze, which were live
+    /// ([`FrozenEras::current_cycle_floor`]).
     fn relabel_current_cycle(&mut self, player_index: usize) {
         self.refresh_latched_frozen_input(player_index);
         let Some(latch) = self
@@ -879,15 +885,15 @@ impl<T: Config> SpectatorSession<T> {
         else {
             return;
         };
-        let closed_until = self
+        let floor = self
             .frozen_eras
             .get(player_index)
-            .map_or(Frame::NULL, FrozenEras::closed_until);
+            .map_or(Frame::NULL, FrozenEras::current_cycle_floor);
         let first = latch
             .last_frame
             .as_i32()
             .saturating_add(1)
-            .max(closed_until.as_i32())
+            .max(floor.as_i32())
             .max(self.oldest_ring_frame());
         for frame in first..=self.last_recv_frame.as_i32() {
             if let Some(label) = self.frame_label(player_index, Frame::new(frame)) {
@@ -898,10 +904,16 @@ impl<T: Config> SpectatorSession<T> {
 
     /// Relabels the frames of a closed era whose freeze was just lowered:
     /// each plays the input at the era's new freeze frame, or its own
-    /// committed input when that frame has left the ring. Visits at most
-    /// `buffer_size` frames.
+    /// committed input when that frame has left the ring. Frames above a
+    /// live drop's freeze stay with that drop (`relabel_current_cycle`).
+    /// Visits at most `buffer_size` frames.
     fn relabel_frozen_era(&mut self, player_index: usize, era: FrozenEra) {
         let frozen = self.committed_input_at(player_index, era.freeze);
+        let live_drop_owns_above = self
+            .host_connect_status
+            .get(player_index)
+            .filter(|latch| latch.disconnected)
+            .map_or(i32::MAX, |latch| latch.last_frame.as_i32());
         let first = era
             .freeze
             .as_i32()
@@ -911,6 +923,7 @@ impl<T: Config> SpectatorSession<T> {
             .followed_at
             .as_i32()
             .saturating_sub(1)
+            .min(live_drop_owns_above)
             .min(self.last_recv_frame.as_i32());
         for frame in first..=last {
             let frame = Frame::new(frame);
