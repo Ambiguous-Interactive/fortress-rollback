@@ -732,9 +732,65 @@ impl<T: Config> SpectatorSession<T> {
             return;
         };
         if host_freeze_frame < era.freeze && previous_follow <= host_freeze_frame {
+            let unfrozen_until = era.freeze;
             era.freeze = host_freeze_frame;
             let era = *era;
             self.relabel_frozen_era(player_index, era, next_freeze);
+            self.hand_over_unfrozen_frames(player_index, era, unfrozen_until, next_freeze);
+        }
+    }
+
+    /// After a closed era's freeze was lowered from `unfrozen_until`, hands
+    /// the frames that were live in that era and now lie above a later
+    /// drop's freeze to that drop: the next kept era's `next_freeze`, or a
+    /// live drop's latched freeze. [`Self::relabel_frozen_era`] stops at that
+    /// freeze, and the later drop relabelled only frames above the era's old
+    /// freeze, so without this the labels of these frames would depend on
+    /// whether the late report or the later drop arrived first. Visits at
+    /// most `buffer_size` frames.
+    fn hand_over_unfrozen_frames(
+        &mut self,
+        player_index: usize,
+        era: FrozenEra,
+        unfrozen_until: Frame,
+        next_freeze: Option<Frame>,
+    ) {
+        let owner_freeze = next_freeze.or_else(|| {
+            self.host_connect_status
+                .get(player_index)
+                .filter(|latch| latch.disconnected)
+                .map(|latch| latch.last_frame)
+        });
+        let Some(owner_freeze) = owner_freeze else {
+            return;
+        };
+        let owner_input = match next_freeze {
+            Some(freeze) => self.committed_input_at(player_index, freeze),
+            None => self.latched_frozen_input(player_index, owner_freeze),
+        };
+        let first = era
+            .freeze
+            .max(owner_freeze)
+            .as_i32()
+            .saturating_add(1)
+            .max(self.oldest_ring_frame());
+        let last = unfrozen_until
+            .as_i32()
+            .min(era.followed_at.as_i32().saturating_sub(1))
+            .min(self.last_recv_frame.as_i32());
+        self.relabel_stats.visit(first, last);
+        for frame in first..=last {
+            let frame = Frame::new(frame);
+            if let Some(committed) = self.committed_input_at(player_index, frame) {
+                self.write_label(
+                    player_index,
+                    FrameLabel {
+                        frame,
+                        input: owner_input.unwrap_or(committed),
+                        status: InputStatus::Disconnected,
+                    },
+                );
+            }
         }
     }
 

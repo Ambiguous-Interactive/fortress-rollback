@@ -6352,3 +6352,82 @@ fn a_drop_frozen_before_any_input_relabels_frame_zero() {
         );
     }
 }
+
+/// #1100 review: a late report that lowers a closed era's freeze below a
+/// later drop's own freeze hands the frames it unfroze above that drop's
+/// freeze to the drop, whichever of the two arrives first.
+#[test]
+fn a_lowered_era_hands_frames_above_a_later_drop_to_it_in_either_order() {
+    let labels = |report_first: bool, later_freeze: i32| {
+        let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+            .with_num_players(2)
+            .unwrap()
+            .start_spectator_session_multi(&[test_addr(7491), test_addr(7492)], DummySocket)
+            .unwrap();
+        for frame in 0..=11 {
+            let status = match frame {
+                0..=5 => slot_one_status(false, frame, 0),
+                6..=9 => slot_one_status(true, 5, 1),
+                _ => slot_one_status(false, 9, 2),
+            };
+            feed_host_zero_frame(
+                &mut session,
+                frame,
+                [10 + frame as u8, 40 + frame as u8],
+                status,
+            );
+        }
+        let late_report = |session: &mut SpectatorSession<TestConfig>| {
+            for (player, value) in [(0, 13), (1, 43)] {
+                // test:
+                session.handle_host_input(
+                    1,
+                    PlayerInput::new(Frame::new(3), value),
+                    PlayerHandle::new(player),
+                    slot_one_status(true, 3, 1),
+                    test_addr(7492),
+                );
+            }
+        };
+        if report_first {
+            late_report(&mut session);
+        }
+        feed_host_zero_frame(
+            &mut session,
+            12,
+            [22, 52],
+            slot_one_status(true, later_freeze, 3),
+        );
+        if !report_first {
+            late_report(&mut session);
+        }
+        assert!(session.spectator_divergence.is_none());
+        (0..=12)
+            .map(|frame| session.inputs_at_frame(Frame::new(frame)).unwrap()[1])
+            .collect::<Vec<_>>()
+    };
+    // The later drop froze below the era's new freeze 3: frames 4 and 5,
+    // live before the report, play its frozen input.
+    let drop_first = labels(false, 2);
+    assert_eq!(
+        labels(true, 2),
+        drop_first,
+        "arrival order changed the labels"
+    );
+    for frame in [4, 5] {
+        assert_eq!(
+            drop_first[frame],
+            (42, InputStatus::Disconnected),
+            "frame {frame} belongs to the later drop"
+        );
+    }
+    // It froze at 4, above the era's new freeze: frame 4 stays the era's.
+    let drop_first = labels(false, 4);
+    assert_eq!(
+        labels(true, 4),
+        drop_first,
+        "arrival order changed the labels"
+    );
+    assert_eq!(drop_first[4], (43, InputStatus::Disconnected), "frame 4");
+    assert_eq!(drop_first[5].1, InputStatus::Disconnected, "frame 5");
+}
