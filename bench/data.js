@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797527015188,
+  "lastUpdate": 1797531660525,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "6be416291836b8c5060e4010dbc0cb68689abbf8",
-          "message": "fix(sessions): require a pre-removal-epoch majority for removal certificates (#980) (#991)\n\n## Description\n\nFixes #980 (P0): a split brain in `ContinueWithout` removal.\n\nAt four players, a staggered 2|2 partition let **both** halves certify\nthe other half dropped and keep running, each on its own confirmed\nhistory.\n\n**Cause.** A removal certificate needed a strict majority of the\n**survivors** only (`participants / 2 + 1` = 2 of 3). Two excuses then\nwaived the missing third:\n- the fallback-coordinator excuse;\n- the unresponsive-reporter excuse.\n\nSo {A,B} certified removing C and D, while {C,D} certified removing A\nand B.\n\nThe automatic-timeout path already required a whole-epoch majority. The\nexplicit `remove_player` path did not.\n\n**Why the old argument failed.** `consensus-posture.md` borrowed Raft's\nsingle-server-change overlap. That overlap suffices only because Raft\nserializes every change through one elected leader. Here each operation\nhas its own deterministic coordinator, so two removals over one epoch\ncan race. Nothing but the certificate quorum keeps them from both\ncompleting.\n\n**Fix.** A removal certificate needs Ready witnesses from a strict\nmajority of the **pre-removal epoch**, target included:\n\n| Epoch | Quorum (before) | Quorum (now) |\n| --- | --- | --- |\n| 3 | 2 | 2 |\n| 4 | 2 | **3** |\n| 5 | 3 | 3 |\n| 6 | 3 | **4** |\n| 16 | 8 | **9** |\n\n- Any two certificates over one epoch then share a witness. A Ready is\ndurable: it is released only by applying the commit or by failing\nclosed, which is permanent. So at most one removal per epoch can\ncertify.\n- The quorum never exceeds the survivor count, so a removal with every\nsurvivor reachable still completes.\n- A two-member epoch keeps its documented one-survivor certificate.\n\n**Change.** New pure kernel `removal_certificate_quorum` in\n`src/sessions/coordinated_drop.rs`. `coordinated_drop_quorum` now\ndelegates to it. Every gate inherits it through `active.quorum`:\n- cut selection;\n- the per-node commit apply;\n- participant loss;\n- closure;\n- fallback promotion.\n\nThe excuse predicates, fallback guards, apply path and wire format are\nunchanged.\n\n**Mixed versions.** Released peers cannot join a mesh with this build at\nall: Unreleased already bumps the wire protocol to v4, and\n`src/network/codec.rs:336` requires an exact version match.\nIndependently, a participant applies a commit only if its own Ready\ncount reaches its own quorum\n(`src/sessions/p2p_session/coordinated_drop.rs:3149`).\n\n## CAP / liveness cost (accepted: membership is CP)\n\nThe change only removes certificates that needed an excuse at an even\npre-removal epoch. An even epoch of 2k now tolerates k − 2 other\nsurvivors down instead of k − 1. These cases now fail closed:\n- At N=4, removing a peer while a second survivor is down or\npartitioned. Two of four is half the epoch. In practice, two players\nlost at once (within the 2 s operation window) now halt the other two,\nwho previously kept playing. A serialized second removal still works (2\nof 3).\n- At N=4, an unreachable coordinator. The quorum is every survivor, so a\nfallback takeover can complete only from five players up. Promotion\n(`quorum < participants.len()`) is off at four. The retained-candidate\nand adoption paths can still install an acting coordinator there; it is\ninert, because the quorum blocks it. Gating them too is a follow-up.\n- A 3|3 split at N=6.\n\n**Review round 1 (relay liveness).** The early participant-loss abort\ncounted only directly running endpoints. At N=4, where the quorum is\nevery participant, one direct-link timeout would have failed a removal\nclosed even though the journal relay could still carry the missing\nReady. A participant whose report or Ready for this attempt reached us,\ndirectly or by relay, now counts as live. This only delays the early\nabort until the operation deadline; certification still needs `quorum`\nReady transcripts, so it cannot mint a certificate. No pin moved.\n\nOdd epochs are unaffected, as is every removal whose survivors can all\nreach the coordinator.\n\n## Red evidence\n\nRed evidence was recorded on #980 before the fix.\n\n-\n`peer_drop::p2p_four_player_staggered_two_two_partition_certifies_neither_half`:\n- Four schedules: staggered, staggered with a timeout-driven removal,\nexplicit-only, and simultaneous.\n  - On `main`, both halves certify each other (split brain).\n- It now asserts that no peer emits any `PeerDropped`, and that every\npeer fails closed. That also proves each removal opened and ran, not\nmerely that `remove_player` returned `Ok`. It previously asserted \"not\nboth halves\".\n- Under the old rule, schedules 1 and 1b split brain, and schedules 2\nand 3 certify C/D only. All four schedules fail the new assertions.\n- `MembershipEpochChain_ParticipantQuorum.cfg` (model-level red): TLC\nfinds two certificates over the epoch {p1..p4} that remove different\nmembers, voted by disjoint pairs.\n-\n`census::same_step_multi_drop_after_asymmetric_block_fails_closed_without_an_epoch_majority`\n(restated):\n- #445 (#458) turned this row from fail-closed into \"commits majority\":\ntwo of four peers removed the other two. That is exactly the certificate\n#980 forbids.\n  - It now pins the outcome its own docstring always described:\n    - both removers fail closed;\n    - no peer emits `PeerDropped` for either target;\n- only liveness failures (`EndProgress`, `PostHealLiveness`) occur, with\nno divergence or fork class;\n    - no target confirms past the removers;\n    - the trace replays exactly.\n- On `main` it fails, because both removers emit the drops and keep\nrunning.\n\n## Verification\n\n- **TLA+:** `specs/tla/MembershipEpochChain.tla` (new).\n- Five peers and four chained removals (down to one member, so the\ntwo-member exception is exercised), adversarial delivery, durable votes,\nsymmetry reduction.\n- `NoForkedEpoch` and `SuccessorsChain` hold (28,646 distinct states, 6\ns).\n- The expected-fail `_ParticipantQuorum` config is registered in\n`verify-tla.sh`.\n- `_Witness` must reach a two-member epoch (enforced in `verify-tla.sh`\nas an expected `NeverReachesMinEpoch` violation), so a guard that stops\nchained removals early cannot pass both checks.\n- **Kani:**\n`proof_removal_certificate_quorum_is_pre_removal_epoch_majority`,\ncovering 2q > E (so two witness sets over one epoch overlap), q ≤ E − 1\nand q(1) = 1. Verified locally in 0.13 s.\n- The local Kani is 0.68.0, while CI pins 0.67.0. Under 0.68 an\nunchanged `const _: () = assert!(..)` in `src/sync_layer/mod.rs:1228`\ntrips `#![deny(warnings)]`, so I ran it with `--cap-lints=warn`.\nFollow-up below.\n- **Manifest:** new component `removal-witness-quorum` maps both symbols\nto the spec, proof and tests. `model-impact.py check` passes and the\nalignment table is re-rendered.\n\n## Tests\n\n- **New:**\n- `removal_certificate_quorum_is_a_majority_of_the_pre_removal_epoch`:\nthe kernel table, plus strict-majority and reachability checks.\n- `four_player_removal_fails_closed_when_a_second_participant_is_down`:\nat N=4, with one more participant down and nothing heard from it, the\noperation fails closed immediately with `ParticipantLost`.\n-\n`four_player_removal_keeps_a_participant_whose_report_arrived_by_relay`:\nthe same, except the down participant's report arrived, so the attempt\nstays open.\n- **Updated:**\n  - `coordinated_drop_quorum_is_strict_majority`: 3→3, 5→4.\n-\n`drive_coordinated_drop_fails_closed_when_only_unresponsive_reports_are_missing`:\nmoved to N=5. At N=4 an unresponsive participant now ends the operation\nearly, before the scenario under test is reached.\n- Three fixtures (two donor tests and the kernel's attempt fixture)\nderive their quorum from production instead of hard-coding 2.\n- **Re-pinned:** the hot-join cross-arch digest\n(`0xb146_7b98_feae_8207`). The N=4 removal waits for one more Ready.\nConfirmed frames are unchanged at `[861, 862, 862, 862]`. Re-verified\nnatively on i686 and under qemu-aarch64.\n\n## Docs\n\n- `consensus-posture.md`: the Raft analogy, the \"serialized\" claim, the\ndecision-matrix rows, and the workload and CAP sections corrected.\n- `formal-spec.md`: SAFE-12b (its chain claim scoped to eras between\nhot-join activations) and v1.13.\n- `specs/tla/README.md` and the trace README: the old formula and a dead\nline reference replaced.\n- `reconnect-playbook.md` and `user-guide.md`: the quorum with worked\nnumbers, and the two-player exception stated explicitly.\n- The `remove_player` rustdoc: replaced the stale \"all-survivor\ncertificate\" wording.\n- The module and field docs.\n- CHANGELOG: one new entry. To stay inside the 24-entry budget, the two\nre-simulation entries (#900, #918) are folded into one.\n\n## Follow-ups\n\n- Gate the retained-candidate and adoption fallback paths on `quorum <\nparticipants.len()`, so an inert acting coordinator is never installed\nat N=4.\n- `CoordinatedReadyDigest.tla` and `CoordinatorSplitView.tla` still use\na survivor-majority `Quorum`. That is sound there, as an\nover-approximation, but stale.\n- #992: Kani 0.68 rejects `src/sync_layer/mod.rs:1228` under\n`#![deny(warnings)]`. CI breaks on the next `.kani-version` bump unless\nthe `const` assertion is rewritten.\n\n## Validation\n\n- fmt, clippy, `cargo tfull` (3952/3952), doctests, rustdoc with `-D\nwarnings`, and `agent-preflight.py --full --auto-fix`.\n- `verify-tla.sh MembershipEpochChain`: the spec and its mutation.\n- `CoordinatedDropTraceContract`: passes under the new quorum.\n- Cross-arch digests on i686 and aarch64.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `modeled` — new component `removal-witness-quorum`\n(`removal_certificate_quorum`, `coordinated_drop_quorum`).\n`model-impact.py affected` reports the verification update present:\n`verify-tla.sh MembershipEpochChain`, the Kani harness, and four mapped\ntests.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n(`removal_certificate_quorum` is a `const fn` using `saturating_add`;\nKani-proved for every `participants ≤ 4096`)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (consensus posture,\nformal spec SAFE-12b, reconnect playbook, user guide, rustdoc)\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n(`**Pre-existing:**`; explicit removal shipped in released versions)\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Related Issues\n\nFixes #980\nRelates to #903, #445\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-13T08:05:48Z",
-          "tree_id": "0978047c5e6d4b2e0f6f01a1e181da5cd233d665",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/6be416291836b8c5060e4010dbc0cb68689abbf8"
-        },
-        "date": 1797149899946,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 38904,
-            "range": "± 323",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 23197,
-            "range": "± 749",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 9",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1244,
-            "range": "± 16",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2776,
-            "range": "± 281",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5371,
             "range": "± 467",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "f6500a4e0e4409cdfb9269bc758db0e224b1e047",
+          "message": "fix(spectator): store what each committed frame plays (#1039) (#1098)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Summary\n\nCloses #1039.\n\nThe spectator now stores what each committed frame plays, as a `(input,\nstatus)` label per player in a ring parallel to its input ring.\n`inputs_at_frame` reads only those labels. It no longer works the label\nout at read time from the latest merged status and the closed frozen\neras.\n\nA frame is labelled when it commits, from the latched status at that\npoint. Later changes to the latch relabel only the frames they affect:\n\n- **Adopting a drop at `F`, or lowering the latched freeze to `F`** (at\ncommit or on a late report): relabels the committed frames above `F` as\nfrozen. This can reach into the latest closed era: after a late follow,\nan honest freeze can lie inside that era, and the mesh then plays the\nnew freeze's value there, as main did. It never reaches the latest\nclosed cycle's frames at or below that era's freeze, which were live.\n- **Lowering a closed era's freeze:** relabels that era's frames up to a\nlater drop's freeze. A later drop keeps the frames above its freeze,\nwhether it is still live or closed into the next era.\n- **Following a reactivation:** relabels nothing. The frames before it\nkeep what they played.\n\n`FrozenEras` stays, but only to bound convergence. The read-time\n`frozen_era_at` and `FrozenEra::covers` are removed.\n\n## What this fixes, and what it does not\n\nOperator decision: per-frame labels, after being told that residual (2)\nstays open.\n\n| #1039 residual | Result |\n| --- | --- |\n| (1) A seek across several follows replays the same frames | Already\nheld on main. Now pinned. |\n| (2) A late follow, where the spectator first sees the slot connected\nafter it reopened | **Still open.** A host's `Input` message carries one\nstatus per player, never the frame the slot reopened at. A spectator\nthat first sees a later drop's status cannot tell which frames were\nstill frozen and which were live. Labels cannot recover that; it needs\nthe reopen frame on the wire. Filed as #1097, and the field docs point\nthere. |\n| (3) The F9 converged value after the freeze frame leaves the ring |\n**Fixed.** `latched_frozen_inputs` keeps the input at the latched freeze\nframe while that frame is in the ring. Frames committed after it leaves\nstill play the converged value. On main they played the canonical host's\nown frozen value. |\n\nThe redesign also fixes a defensive case. On main, a drop latched\n*below* the latest closed era's freeze relabelled frames that were live\nin that cycle. Only a host reporting a freeze where the slot was still\nlive can cause this. Now those frames keep their `Confirmed` label.\n\n## Allocation and complexity\n\n- **Allocation:** the label ring (`buffer_size × num_players`) and\n`latched_frozen_inputs` (`num_players`) are reserved fallibly at\nconstruction. Nothing new allocates at runtime.\n- **Reads:** `inputs_at_frame` is O(players), with no era search.\n- **Commit:** labels its frame in O(players).\n- **Relabel:** visits at most `buffer_size` frames. It runs only when a\nplayer's latch adopts a drop or its freeze strictly decreases, at most\nonce per player per staged `Input`.\n- **Frame-tagged labels:** a ring slot reused for a later frame is never\nmisread. An input without its label reports an `InternalError` violation\nand plays `Confirmed`, so a frozen status is never guessed.\n\n## Tests\n\nRed on main, green here:\n- `converged_freeze_value_outlives_the_input_ring`: hosts froze at 4 and\n2 with a ring of 8. On main, frames 17–24 played 44; now they play 42.\n- `a_freeze_latched_ahead_of_commits_keeps_its_value_past_the_ring`: the\nlatch freeze was set before its frame committed (a host's status is\ncurrent when it forwards an older frame), then lowered by a second host.\nOn main it played 44; now 43.\n- `a_drop_below_a_closed_eras_freeze_leaves_that_cycles_live_frames`: on\nmain, live frames 2–3 played `(41, Disconnected)`; now they keep `(42,\nConfirmed)` and `(43, Confirmed)`.\n\nPins, green on main and here:\n- `seek_back_across_two_follows_replays_the_same_frames`: each drop's\nframes play before the follow that closes them arrives. The test asserts\nthe first pass's statuses and an identical replay after seeking back\nacross both follows.\n- `a_freeze_lowered_at_commit_relabels_the_frames_it_froze`: same-host\nreordering puts the lower freeze on the latch only at commit.\n- `a_drop_inside_a_closed_era_owns_the_frames_above_its_freeze`: a late\nfollow closes the era (2, 5), then a drop at 3 follows. Frame 4 plays\nthe new drop's value. A later lowering of the era to 1 relabels the era\nonly up to 3.\n- `a_late_lowering_relabels_the_oldest_frame_in_the_ring`\n\nRed on main, from the second review round:\n-\n`a_closed_drop_inside_an_earlier_era_keeps_the_frames_above_its_freeze`:\nafter a late follow, a drop at 6 lies inside the era (2, 10), and a\nlater follow closes it. Frames 7–14 keep playing that drop's value, 46.\nOn main, frames 7–9 fell back to the earlier era's value once the second\nfollow landed. A late lowering of the earlier era to 1 relabels frames\n2–6 only.\n\nOther test changes:\n- New `spectator_inputs_at_frame_reports_an_unlabelled_frame`.\n- `spectator_inputs_at_frame_reports_missing_host_connect_status` now\nlabels through `label_committed_frame`, where the status read moved.\n- Four drain tests that write the input ring by hand now label what they\nwrite. A temporary panic in the unlabelled branch showed these five\ntests were its only readers.\n\nHand mutants in `convergence.rs`, each caught by the spectator suite:\n\n| Mutant | Caught by |\n| --- | --- |\n| No current-cycle relabel | `converged_freeze…`,\n`spectator_asymmetric_freeze_frame_nonoverlapping…` |\n| No kept frozen input | `converged_freeze…` |\n| No era relabel | 3 `late_*` era tests |\n| Relabel floor at the latest follow, instead of the era's freeze |\n`a_drop_inside_a_closed_era…` |\n| No relabel floor | `a_drop_below_a_closed_era…` |\n| Era relabel not capped at the live drop's freeze |\n`a_drop_inside_a_closed_era…` |\n| A follow relabels its closed era `Confirmed` | the seek test,\n`a_drop_inside…`, and 4 #1033 tests |\n| Relabel skips the oldest ring frame | `a_late_lowering_relabels…` |\n| Era relabel not capped at the next kept era's freeze |\n`a_closed_drop_inside_an_earlier_era…` |\n| Commit-time lowering does not relabel | `a_freeze_lowered_at_commit…`\n|\n| Late-arrival lowering does not relabel | 2 tests |\n| Commit never labels | 6 tests |\n| Commit does not refresh the kept input | `a_freeze_latched_ahead…` |\n\n## Review\n\nA fresh-context review found nothing Critical or Major. Its Minors are\nfixed here:\n\n- **Clamp too high:** I had first clamped the relabel at the latest\nfollow. That regressed the honest late-follow case: the new drop's value\nis right for the era frames above its freeze, and main had it right. The\nfloor is now the latest era's freeze + 1.\n- **Seek test pinned nothing:** all its frames committed before the\nfirst pass. It now feeds and plays in turn, and asserts statuses.\n- **Unpinned behaviour:** the current-cycle relabel and the ring\nboundary are now pinned.\n\nA second review round also found nothing Critical or Major. Its one\nMinor is fixed here. An era relabel stopped at a later drop's freeze\nonly while that drop was live. It now also stops at the next kept era's\nfreeze, so a drop closed by a later follow keeps its frames.\n\nThat review also named a played-value change that only arises after a\nlate follow (#1097). Frames above a drop latched inside an earlier era\nkeep that drop's value after its follow lands. Main fell back to the\nearlier era's value. This follows the PR's rule that a follow relabels\nnothing, and the test above pins it.\n\nNits left as they are:\n- Lowering a freeze to a frame that has left the ring falls back to the\nforwarded value, as on main.\n- A relabel is O(`buffer_size`) on each strict lowering. Honest hosts\nlower a few times per drop. A host lowering by one every frame costs\nO(players × `buffer_size`) per message, with no allocation.\n\n## CHANGELOG\n\n`[Unreleased]` is at its 24-entry cap. The #1036 and #986 performance\nentries are merged into one line to make room for the #1039 entry.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T18:06:31Z",
+          "tree_id": "d06fecafe6fe3a0661391efbecae13cb22533af5",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/f6500a4e0e4409cdfb9269bc758db0e224b1e047"
+        },
+        "date": 1797531658595,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 62082,
+            "range": "± 625",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 32370,
+            "range": "± 133",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1862,
+            "range": "± 111",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1555,
+            "range": "± 61",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2999,
+            "range": "± 184",
             "unit": "ns/iter"
           }
         ]
