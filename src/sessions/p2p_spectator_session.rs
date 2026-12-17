@@ -255,6 +255,11 @@ where
     /// Constructor-reserved to the immutable host-count bound. Draining with
     /// `pop_front` preserves host order and retains the allocation for reuse.
     host_event_batches: VecDeque<HostEventBatch<T>>,
+    /// How often, and how widely, the label ring was rewritten. Tests pin
+    /// that a relabel runs only when a latch or era actually freezes more,
+    /// and never visits more than `buffer_size` frames. Zero-sized outside
+    /// tests.
+    relabel_stats: RelabelStats,
 }
 
 impl<T: Config> SpectatorSession<T> {
@@ -457,6 +462,7 @@ impl<T: Config> SpectatorSession<T> {
             disconnecting_hosts,
             disconnected_hosts,
             host_event_batches,
+            relabel_stats: RelabelStats::new(),
         })
     }
 
@@ -1788,6 +1794,63 @@ impl<I: Default> FrameLabel<I> {
             status: InputStatus::Confirmed,
         }
     }
+}
+
+/// Test-only counts of label-ring rewrites. See
+/// [`SpectatorSession::relabel_stats`].
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+struct RelabelStats {
+    /// Calls to `relabel_current_cycle`.
+    current_cycle_passes: usize,
+    /// Calls to `relabel_frozen_era`.
+    era_passes: usize,
+    /// The most frames any one pass visited.
+    max_frames_visited: usize,
+}
+
+#[cfg(test)]
+impl RelabelStats {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn current_cycle_pass(&mut self) {
+        self.current_cycle_passes += 1;
+    }
+
+    fn era_pass(&mut self) {
+        self.era_passes += 1;
+    }
+
+    fn visit(&mut self, first: i32, last: i32) {
+        let span = i64::from(last) - i64::from(first) + 1;
+        let span = usize::try_from(span.max(0)).unwrap_or(usize::MAX);
+        self.max_frames_visited = self.max_frames_visited.max(span);
+    }
+}
+
+/// Outside tests the relabel counts are not kept.
+#[cfg(not(test))]
+#[derive(Clone, Copy, Debug)]
+struct RelabelStats;
+
+#[cfg(not(test))]
+#[allow(clippy::unused_self)] // no-op stand-ins for the test-only counters
+impl RelabelStats {
+    #[inline]
+    const fn new() -> Self {
+        Self
+    }
+
+    #[inline]
+    fn current_cycle_pass(&self) {}
+
+    #[inline]
+    fn era_pass(&self) {}
+
+    #[inline]
+    fn visit(&self, _first: i32, _last: i32) {}
 }
 
 /// The input at a latched freeze frame. See

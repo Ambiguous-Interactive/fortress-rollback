@@ -6102,6 +6102,11 @@ fn a_late_lowering_relabels_the_oldest_frame_in_the_ring() {
             "frame {frame} is past the lowered freeze"
         );
     }
+    assert!(
+        session.relabel_stats.max_frames_visited <= RING,
+        "a relabel visits at most the ring ({} frames)",
+        session.relabel_stats.max_frames_visited
+    );
 }
 
 /// #1039, #1097: a drop latched inside a closed era (after a late follow)
@@ -6170,4 +6175,263 @@ fn a_closed_drop_inside_an_earlier_era_keeps_the_frames_above_its_freeze() {
             "frame {frame} stays with the drop at 6"
         );
     }
+}
+
+/// #1098 mutation gaps: a dropped slot's latch relabels the ring only when
+/// it adopts a drop or lowers its freeze, not on every commit.
+#[test]
+fn a_steady_drop_relabels_only_when_its_latch_changes() {
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session(test_addr(7481), DummySocket)
+        .unwrap();
+    for frame in 0..=4 {
+        feed_host_zero_frame(
+            &mut session,
+            frame,
+            [10 + frame as u8, 40 + frame as u8],
+            slot_one_status(false, frame, 0),
+        );
+    }
+    assert_eq!(
+        session.relabel_stats.current_cycle_passes, 0,
+        "live commits"
+    );
+    for frame in 5..=12 {
+        feed_host_zero_frame(
+            &mut session,
+            frame,
+            [10 + frame as u8, 44],
+            slot_one_status(true, 4, 1),
+        );
+    }
+    assert_eq!(
+        session.relabel_stats.current_cycle_passes, 1,
+        "only the adopting commit relabels"
+    );
+    feed_host_zero_frame(&mut session, 13, [23, 42], slot_one_status(true, 2, 1));
+    assert_eq!(session.last_recv_frame, Frame::new(13));
+    assert_eq!(
+        session.relabel_stats.current_cycle_passes, 2,
+        "the lowering relabels once"
+    );
+    for frame in 3..=13 {
+        assert_eq!(
+            session.inputs_at_frame(Frame::new(frame)).unwrap()[1],
+            (42, InputStatus::Disconnected),
+            "frame {frame}"
+        );
+    }
+}
+
+/// #1098 mutation gaps: a late report at a closed era's own freeze changes
+/// nothing, so it does not relabel the era; a lower one does.
+#[test]
+fn a_report_at_a_closed_eras_freeze_does_not_relabel_it() {
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session_multi(&[test_addr(7483), test_addr(7484)], DummySocket)
+        .unwrap();
+    for frame in 0..=6 {
+        let status = match frame {
+            0..=2 => slot_one_status(false, frame, 0),
+            3..=4 => slot_one_status(true, 2, 1),
+            _ => slot_one_status(false, 4, 2),
+        };
+        feed_host_zero_frame(
+            &mut session,
+            frame,
+            [10 + frame as u8, 40 + frame as u8],
+            status,
+        );
+    }
+    let late_host_one_report =
+        |session: &mut SpectatorSession<TestConfig>, frame: i32, freeze: i32| {
+            for (player, value) in [(0, 10 + frame as u8), (1, 40 + frame as u8)] {
+                // test:
+                session.handle_host_input(
+                    1,
+                    PlayerInput::new(Frame::new(frame), value),
+                    PlayerHandle::new(player),
+                    slot_one_status(true, freeze, 1),
+                    test_addr(7484),
+                );
+            }
+        };
+    late_host_one_report(&mut session, 4, 2);
+    assert_eq!(session.relabel_stats.era_passes, 0, "same freeze");
+    assert_eq!(
+        session.inputs_at_frame(Frame::new(4)).unwrap()[1],
+        (42, InputStatus::Disconnected)
+    );
+    late_host_one_report(&mut session, 1, 1);
+    assert_eq!(session.relabel_stats.era_passes, 1, "lower freeze");
+    assert!(session.spectator_divergence.is_none());
+    for frame in 2..=4 {
+        assert_eq!(
+            session.inputs_at_frame(Frame::new(frame)).unwrap()[1],
+            (41, InputStatus::Disconnected),
+            "frame {frame}"
+        );
+    }
+}
+
+/// #1098 mutation gaps, #1097: a host that reopened before forwarding its
+/// frozen frames reports its lower freeze only on frames at or below it.
+/// That report still lowers the closed era.
+#[test]
+fn a_report_at_or_below_its_own_freeze_lowers_the_closed_era() {
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session_multi(&[test_addr(7485), test_addr(7486)], DummySocket)
+        .unwrap();
+    for frame in 0..=11 {
+        let status = match frame {
+            0..=5 => slot_one_status(false, frame, 0),
+            6..=9 => slot_one_status(true, 5, 1),
+            _ => slot_one_status(false, 9, 2),
+        };
+        feed_host_zero_frame(
+            &mut session,
+            frame,
+            [10 + frame as u8, 40 + frame as u8],
+            status,
+        );
+    }
+    assert_eq!(
+        session.inputs_at_frame(Frame::new(7)).unwrap()[1],
+        (45, InputStatus::Disconnected)
+    );
+    // Host 1 froze the slot at 3 and reports it on frame 2, below its
+    // freeze, with the input it played there.
+    for (player, value) in [(0, 12), (1, 42)] {
+        // test:
+        session.handle_host_input(
+            1,
+            PlayerInput::new(Frame::new(2), value),
+            PlayerHandle::new(player),
+            slot_one_status(true, 3, 1),
+            test_addr(7486),
+        );
+    }
+    assert!(session.spectator_divergence.is_none());
+    for frame in 4..=9 {
+        assert_eq!(
+            session.inputs_at_frame(Frame::new(frame)).unwrap()[1],
+            (43, InputStatus::Disconnected),
+            "frame {frame} plays the lowered freeze"
+        );
+    }
+}
+
+/// #1098 mutation gaps: a drop latched before the slot's first input
+/// (freeze `Frame::NULL`) relabels from frame 0.
+#[test]
+fn a_drop_frozen_before_any_input_relabels_frame_zero() {
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session(test_addr(7487), DummySocket)
+        .unwrap();
+    for frame in 0..=2 {
+        feed_host_zero_frame(
+            &mut session,
+            frame,
+            [10 + frame as u8, 0],
+            slot_one_status(false, frame, 0),
+        );
+    }
+    // A freeze of `Frame::NULL` (no input ever received) after a connected
+    // report is not a sequence a host sends; it is the least freeze there is,
+    // which makes the relabel start at the ring floor, frame 0.
+    feed_host_zero_frame(&mut session, 3, [13, 0], slot_one_status(true, -1, 1));
+    for frame in 0..=3 {
+        assert_eq!(
+            session.inputs_at_frame(Frame::new(frame)).unwrap()[1].1,
+            InputStatus::Disconnected,
+            "frame {frame}"
+        );
+    }
+}
+
+/// #1100 review: a late report that lowers a closed era's freeze below a
+/// later drop's own freeze hands the frames it unfroze above that drop's
+/// freeze to the drop, whichever of the two arrives first.
+#[test]
+fn a_lowered_era_hands_frames_above_a_later_drop_to_it_in_either_order() {
+    let labels = |report_first: bool, later_freeze: i32| {
+        let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+            .with_num_players(2)
+            .unwrap()
+            .start_spectator_session_multi(&[test_addr(7491), test_addr(7492)], DummySocket)
+            .unwrap();
+        for frame in 0..=11 {
+            let status = match frame {
+                0..=5 => slot_one_status(false, frame, 0),
+                6..=9 => slot_one_status(true, 5, 1),
+                _ => slot_one_status(false, 9, 2),
+            };
+            feed_host_zero_frame(
+                &mut session,
+                frame,
+                [10 + frame as u8, 40 + frame as u8],
+                status,
+            );
+        }
+        let late_report = |session: &mut SpectatorSession<TestConfig>| {
+            for (player, value) in [(0, 13), (1, 43)] {
+                // test:
+                session.handle_host_input(
+                    1,
+                    PlayerInput::new(Frame::new(3), value),
+                    PlayerHandle::new(player),
+                    slot_one_status(true, 3, 1),
+                    test_addr(7492),
+                );
+            }
+        };
+        if report_first {
+            late_report(&mut session);
+        }
+        feed_host_zero_frame(
+            &mut session,
+            12,
+            [22, 52],
+            slot_one_status(true, later_freeze, 3),
+        );
+        if !report_first {
+            late_report(&mut session);
+        }
+        assert!(session.spectator_divergence.is_none());
+        (0..=12)
+            .map(|frame| session.inputs_at_frame(Frame::new(frame)).unwrap()[1])
+            .collect::<Vec<_>>()
+    };
+    // The later drop froze below the era's new freeze 3: frames 4 and 5,
+    // live before the report, play its frozen input.
+    let drop_first = labels(false, 2);
+    assert_eq!(
+        labels(true, 2),
+        drop_first,
+        "arrival order changed the labels"
+    );
+    for frame in [4, 5] {
+        assert_eq!(
+            drop_first[frame],
+            (42, InputStatus::Disconnected),
+            "frame {frame} belongs to the later drop"
+        );
+    }
+    // It froze at 4, above the era's new freeze: frame 4 stays the era's.
+    let drop_first = labels(false, 4);
+    assert_eq!(
+        labels(true, 4),
+        drop_first,
+        "arrival order changed the labels"
+    );
+    assert_eq!(drop_first[4], (43, InputStatus::Disconnected), "frame 4");
+    assert_eq!(drop_first[5].1, InputStatus::Disconnected, "frame 5");
 }
