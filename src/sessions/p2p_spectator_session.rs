@@ -1845,8 +1845,8 @@ impl FrozenEras {
 
     /// The lowest frame a live drop may relabel: just past the latest
     /// closed era's freeze, whose frames at or below it were live in that
-    /// cycle. With no era kept (none recorded yet, or the newest pruned),
-    /// the newest follow.
+    /// cycle. With no era kept (none recorded yet, or a record that failed
+    /// after pruning), the newest follow.
     fn current_cycle_floor(&self) -> Frame {
         self.eras.back().map_or(self.pruned_follow, |era| {
             Frame::new(era.freeze.as_i32().saturating_add(1))

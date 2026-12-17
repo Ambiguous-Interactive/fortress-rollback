@@ -6103,3 +6103,71 @@ fn a_late_lowering_relabels_the_oldest_frame_in_the_ring() {
         );
     }
 }
+
+/// #1039, #1097: a drop latched inside a closed era (after a late follow)
+/// keeps the frames above its freeze once a later follow closes it too: a
+/// late report lowering the earlier era relabels that era only up to the
+/// later drop's freeze. Main played the earlier era's value there once the
+/// second follow landed.
+#[test]
+fn a_closed_drop_inside_an_earlier_era_keeps_the_frames_above_its_freeze() {
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session_multi(&[test_addr(7471), test_addr(7472)], DummySocket)
+        .unwrap();
+    for frame in 0..=16 {
+        let status = match frame {
+            0..=2 => slot_one_status(false, frame, 0),
+            3..=9 => slot_one_status(true, 2, 1),
+            10..=11 => slot_one_status(false, 9, 2),
+            12..=14 => slot_one_status(true, 6, 3),
+            _ => slot_one_status(false, 14, 4),
+        };
+        feed_host_zero_frame(
+            &mut session,
+            frame,
+            [10 + frame as u8, 40 + frame as u8],
+            status,
+        );
+    }
+    assert_eq!(session.last_recv_frame, Frame::new(16));
+    assert!(!session.host_connect_status[1].disconnected);
+    let played = |session: &SpectatorSession<TestConfig>, frame: i32| {
+        session.inputs_at_frame(Frame::new(frame)).unwrap()[1]
+    };
+    for frame in 7..=14 {
+        assert_eq!(
+            played(&session, frame),
+            (46, InputStatus::Disconnected),
+            "frame {frame} plays the drop at 6"
+        );
+    }
+
+    // Host 1's late frame-8 report froze the first drop at 1.
+    for (player, value) in [(0, 18), (1, 48)] {
+        // test:
+        session.handle_host_input(
+            1,
+            PlayerInput::new(Frame::new(8), value),
+            PlayerHandle::new(player),
+            slot_one_status(true, 1, 1),
+            test_addr(7472),
+        );
+    }
+    assert!(session.spectator_divergence.is_none());
+    for frame in 2..=6 {
+        assert_eq!(
+            played(&session, frame),
+            (41, InputStatus::Disconnected),
+            "frame {frame} plays the lowered first drop"
+        );
+    }
+    for frame in 7..=14 {
+        assert_eq!(
+            played(&session, frame),
+            (46, InputStatus::Disconnected),
+            "frame {frame} stays with the drop at 6"
+        );
+    }
+}

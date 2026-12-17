@@ -719,6 +719,10 @@ impl<T: Config> SpectatorSession<T> {
             .checked_sub(1)
             .and_then(|previous| eras.eras.get(previous))
             .map_or(eras.pruned_follow, |previous| previous.followed_at);
+        let next_freeze = eras
+            .eras
+            .get(index.saturating_add(1))
+            .map(|next| next.freeze);
         let Some(era) = eras.eras.get_mut(index) else {
             return;
         };
@@ -728,7 +732,7 @@ impl<T: Config> SpectatorSession<T> {
         {
             era.freeze = host_freeze_frame;
             let era = *era;
-            self.relabel_frozen_era(player_index, era);
+            self.relabel_frozen_era(player_index, era, next_freeze);
         }
     }
 
@@ -905,15 +909,25 @@ impl<T: Config> SpectatorSession<T> {
     /// Relabels the frames of a closed era whose freeze was just lowered:
     /// each plays the input at the era's new freeze frame, or its own
     /// committed input when that frame has left the ring. Frames above a
-    /// live drop's freeze stay with that drop (`relabel_current_cycle`).
-    /// Visits at most `buffer_size` frames.
-    fn relabel_frozen_era(&mut self, player_index: usize, era: FrozenEra) {
+    /// later drop's freeze stay with that drop: the next kept era's
+    /// `next_freeze`, or a live drop's latched freeze. After a late follow
+    /// (#1097) either can lie inside this era. Visits at most `buffer_size`
+    /// frames.
+    fn relabel_frozen_era(
+        &mut self,
+        player_index: usize,
+        era: FrozenEra,
+        next_freeze: Option<Frame>,
+    ) {
         let frozen = self.committed_input_at(player_index, era.freeze);
-        let live_drop_owns_above = self
-            .host_connect_status
-            .get(player_index)
-            .filter(|latch| latch.disconnected)
-            .map_or(i32::MAX, |latch| latch.last_frame.as_i32());
+        let later_drop_owns_above = next_freeze
+            .or_else(|| {
+                self.host_connect_status
+                    .get(player_index)
+                    .filter(|latch| latch.disconnected)
+                    .map(|latch| latch.last_frame)
+            })
+            .map_or(i32::MAX, Frame::as_i32);
         let first = era
             .freeze
             .as_i32()
@@ -923,7 +937,7 @@ impl<T: Config> SpectatorSession<T> {
             .followed_at
             .as_i32()
             .saturating_sub(1)
-            .min(live_drop_owns_above)
+            .min(later_drop_owns_above)
             .min(self.last_recv_frame.as_i32());
         for frame in first..=last {
             let frame = Frame::new(frame);
