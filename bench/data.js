@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797531660525,
+  "lastUpdate": 1797532783867,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "980739cbb2eaa6129e0ebb300d5da9045ab9eac5",
-          "message": "fix(protocol): latch floor-round freshness at accept time (#989) (#994)\n\n## Description\n\nFixes #989: floor-round freshness flips stale after 2^31 rounds.\n\nAfter a prune, the double-failure-relay floor round trusts a relay's\n`round_floor` only once it is **post-prune fresh**, meaning the relay\nanswered a request issued after the prune (the spec's `ackFresh`). The\nruntime recomputed this on every poll as:\n\n```rust\nfloor_round_seq_is_newer(self.floor_reply_seq, self.floor_prune_seq)\n```\n\n`floor_prune_seq` stays fixed until the next prune, while requests keep\nadvancing. Since #988, requests go out about once per frame. An\nanswering relay therefore passes half of the u32 serial space after a\nprune in about 414 days at 60 fps. At that point:\n- The serial comparison reads the prune as newer than the latest reply,\nso the round flips **stale** on a healthy relay.\n- The slot holds (`slot_round_incomplete`), and confirmation for it\nstops.\n- The debug/paranoid invariant checker reports a Critical \"floor prune\nseq exceeds request seq\".\n\nFor an answering relay this fails closed: it holds confirmation. The\nrecomputed rule could also fail **open** (found in review). A relay that\nwent silent for more than half the serial space and was then pruned read\nas fresh, because its last, pre-prune reply serial compared as newer\nthan the wrapped prune baseline. The slot hold then released on a\npre-prune floor. Before #988 both needed about 13.6 years of\nkeepalive-paced rounds, so they are reachable only through the\nunreleased per-frame cadence.\n\n**Fix.** Latch freshness the way the spec models it, as a boolean:\n- `on_floor_reply` sets `floor_round_fresh` when it accepts a reply\nwhose seq is serial-newer than `floor_prune_seq`. Replies are accepted\nin serial order, so this is decided at the first accepted post-prune\nreply, while the gap since the prune is small and the comparison is\nunambiguous.\n- `reset_floor_freshness` (every prune) clears it.\n- `floor_round_is_fresh` returns the latch.\n- Invariant 2 (prune serial not newer than request serial) is checked\nonly while the latch is open. Once a fresh reply is latched, the prune\nserial is spent, and requests may legitimately run more than half the\nserial space past it.\n\n- New invariant: a fresh round must have an accepted reply\n(`floor_reply_seq != 0`). The latch is stored state, so this catches a\nfuture partial reset that zeroes the serials but leaves the latch set.\n\nWhat does not change: wire format, request cadence, and reply acceptance\n(serial order, solicitation, completeness). Within half the serial space\nof the prune, freshness is gained and lost exactly as before. Beyond it,\nthe latch removes both the false-stale expiry and the false-fresh read.\n`DoubleFailureRelay.tla` (`AsyncAckSoundRoundSeq`) already models\n`ackFresh` as a boolean, so the runtime now matches the spec directly.\n\n**Residual.**\n- A relay that answers nothing for more than half the serial space after\nits last accepted reply is still cut off. The reorder guard in\n`on_floor_reply` drops its late reply as stale against that last reply,\nand invariants 1 and 2 report Critical. Such a slot has held the whole\ntime.\n- How long that takes: rounds outpace frames only with more than one\npoll per frame (up to 4/3×, about 310 days at 60 fps), during stalls, or\nat 1,334 fps and above. At those rates the 1 ms spacing floor gives\n1,000 rounds/s, so the wrap comes after about 25 days. For an answering\nrelay, the latch makes that harmless.\n\n## Red evidence\n\n\n`network::protocol::tests::floor_round_stays_fresh_past_half_the_serial_space_after_a_prune`\n(commit 9c7e890f, before the fix):\n- The test prunes, takes a fresh reply, then models a relay that keeps\nanswering for three quarters of the serial space, in steps of 2^30\nissued and answered rounds. Each step's reply is accepted in serial\norder.\n- On `main` it fails: `an answering relay must stay fresh 2147483648\nrounds after the prune`.\n- It also asserts that no invariant violation is reported. The next\nprune must still reset freshness, and only a reply to a later request\nmay restore it.\n\nReview round 1 added:\n- `prune_after_a_long_silent_relay_is_never_fresh`: the fail-open case.\nIt fails with the old recomputed rule and passes with the latch.\n- `floor_round_invariant_checker_reports_fresh_without_a_reply`: the new\ninvariant.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none`. `model-impact.py affected --base origin/main` reports \"No\nmapped verification impact\". The freshness symbols are unmapped, and the\nchange aligns the runtime with the existing `ackFresh` boolean in\n`DoubleFailureRelay.tla`.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no new fallible paths;\none boolean field)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (field,\n`on_floor_reply`, `floor_round_is_fresh`, and invariant rustdoc; PLAN.md\nqueue refreshed: #980 and #989 removed, #984 flagged for a re-check\nagainst #991, P3 follow-ups listed)\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n(folded into the unreleased #979 entry, since the wraparound is\nreachable only through #988's per-frame cadence)\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n- `cargo tfull` (3956/3956), all 58 floor-round unit tests, doctests,\nrustdoc with `-D warnings`, and `agent-preflight.py --full --auto-fix`.\n- Existing serial-wrap tests\n(`floor_round_serial_wrap_accepts_post_wrap_reply_and_rejects_stale_pre_wrap_reply`,\n`floor_round_invariant_checker_reports_prune_and_length_drift`) pass\nunchanged.\n\n## Related Issues\n\nFixes #989\nRelates to #979, #988, #903\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-13T08:26:29Z",
-          "tree_id": "c2daad59b385d92816a7f626d615c6d476fa07ad",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/980739cbb2eaa6129e0ebb300d5da9045ab9eac5"
-        },
-        "date": 1797151172255,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 26295,
-            "range": "± 1710",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 13992,
-            "range": "± 159",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 480,
-            "range": "± 13",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 592,
-            "range": "± 9",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5345,
-            "range": "± 553",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2999,
             "range": "± 184",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "61061db60c452b2658b9f214b08be96b8202e819",
+          "message": "test(hot-join): pin the concluded-ack checks #1091's mutation run missed (#1099)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Summary\n\nFollow-up to #1091 (#1084). The merge-group mutation run for #1091 ([run\n50106257020](https://github.com/Ambiguous-Interactive/fortress-rollback/actions/runs/50106257020))\nreported 9 missed mutants in its concluded-ack code. That lane does not\ngate merges, so they reached main. This PR pins each one with assertions\nin the existing #1084 tests.\n\nProduction code is unchanged except one visibility change:\n`acknowledge_concluded_lifecycle` becomes `pub(super)`, so the session's\ntests can call it directly.\n\n| Missed mutants | What now pins them |\n| --- | --- |\n| `hot_join.rs:1015` (3): whether a concluded ack during a serve warns\nor counts as ignored |\n`npeer_pre_ack_abort_leaves_survivor_reserved_and_guards_next_serve`\ninjects both kinds and checks the Warning count and\n`hot_join_lifecycle_messages_ignored`. One names the open serve's own\n`(h, F)`; only a forged ack can do that, so it raises a\n`NetworkProtocol` Warning and leaves the metric unchanged. The other\nbelongs to another attempt of the same slot; it is an earlier outcome's\nack still in flight, so it counts as ignored and raises no Warning. |\n| `hot_join.rs:1436` (1): the post-serve match of an ack's frame |\n`npeer_only_a_concluded_ack_ends_the_outcome_resends` injects a\nconcluded ack for the same slot at another frame and asserts the\ncoordinator still awaits B. |\n| `hot_join.rs:2993–2995` (5): the survivor's `still_pending` check |\nThe pre-ack test calls `acknowledge_concluded_lifecycle` on B while B\nreally holds the attempt pending, and counts the acks B sends to A on\nthe bus. An outcome of the pending attempt from its coordinator: no ack.\nAnother frame: an ack. The pending attempt pointed at another\ncoordinator for the call: an ack. (B's endpoint for the dropped C is not\nrunning, so C cannot be the sender.) |\n\nThe pre-ack test's serve budget rises from 16 to 18 polls, to cover the\nextra poll rounds the new assertions take.\n\n## Review\n\nA fresh-context review found nothing Critical or Major. It replayed all\n9 mutants: each fails at the intended assertion, none flakily or\nvacuously.\n- **Minor, fixed:** the serve-budget comment now gives the exact\nconstraint. 18 polls is the least budget that keeps the serve open\nthrough the commit-barrier check, with no slack.\n- **Nit, fixed:** the `still_pending` probe now saves and restores B's\noriginal pending coordinator, and asserts it is A.\n\n## Validation\n\n- Each of the 9 mutants, applied by hand, fails a test. The originals\npass.\n- Tier: fmt, clippy, full suite 4084, hot-join suite 4085, preflight all\npass.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T18:26:34Z",
+          "tree_id": "dd97266519a312b9ac0b55d316140d4550ccd75f",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/61061db60c452b2658b9f214b08be96b8202e819"
+        },
+        "date": 1797532781936,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 62218,
+            "range": "± 748",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 32032,
+            "range": "± 715",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1863,
+            "range": "± 123",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1554,
+            "range": "± 76",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2839,
+            "range": "± 188",
             "unit": "ns/iter"
           }
         ]
