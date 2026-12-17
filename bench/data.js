@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797303035385,
+  "lastUpdate": 1797527015188,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "14c4f1dd5949fa772e71435707ed3feaef07a940",
-          "message": "fix(sessions): pipeline floor rounds so survivors keep full rate after a drop (#979) (#988)\n\n## Description\n\n**Goal:** after a peer drops from a session of four or more players, the\nsurvivors keep running at the rate the mesh had before the drop (#979).\n\n**Cause:**\n- After any drop at N≥4, the session stays in the double-failure-relay\ntopology for the rest of the session: the dropped endpoint never runs\nagain and two or more remotes still run.\n- Each live slot then confirms through `min(last_frame, round_floor)`.\n- `poll` re-issued a `FloorRequest` only once per `keepalive_interval`\n(200 ms by default), so confirmation trailed past the default 8-frame\nprediction window at 60 Hz. Every survivor stalled once per round.\n\n**Fix:**\n- While an endpoint is a folded relay, a `FloorRequest` goes out every\n`floor_request_interval`, whether or not earlier ones have been\nanswered.\n- The interval is three quarters of a frame, so a once-per-frame poll\nloop issues one round per poll despite jitter. Its floor is 1 ms, so the\nrate is at most 1,000 rounds per second per relay whatever `fps` is.\n- The keepalive-interval re-issue is gone: the next frame's request\ncovers a lost request or reply.\n- A live slot's floor now trails by about one RTT plus a frame, instead\nof up to `keepalive_interval + RTT`.\n\n**Results** (frames advanced out of 600 measured ticks per survivor, 4\npeers at 60 Hz, default config; SimNet probe from the review):\n\n| RTT | `main`, after drop | round 1 (reply-gated) | this PR, after drop\n| same 4-peer mesh, no drop | 3-peer control |\n|---|---|---|---|---|---|\n| 0–32 ms | 368–370 | 600 | **600** | — | 600 |\n| 50 ms | 339 | 540 | **600** | 600 | 600 |\n| 70 ms | 293 | 400 | **600** | 600 | 600 |\n| 100 ms | 244 | 300 | **480** | 480 | 600 |\n| 150 ms | 231 | 240 | **400** | 400 | 600 |\n\nAfter the drop, survivors run exactly as fast as the same mesh with no\ndrop. At 100 ms RTT and above, the remaining gap to the 3-peer control\nis the 4-peer mesh's own one-hop lag, which a drop does not change.\n\n**Why it stays sound (CAP: confirmation is PC/EC):**\n- Only the request timing changes. A reply still carries the relay's\ncurrent pessimistic floor, accepted through the same serial checks\n(`on_floor_reply`: newer than the last accepted, solicited, complete).\n- A relay answers only its newest pending request (`on_floor_request`,\nnewest-serial-wins). Overlapping requests therefore never let an older\nfloor replace a newer one.\n- Overlapping requests were already reachable before this PR, whenever a\nkeepalive re-issue overtook a slow reply.\n- Post-prune freshness is unchanged. A prune snapshots `floor_prune_seq\n= floor_request_seq`, so replies to requests in flight at the prune are\nnever fresh.\n- In `specs/tla/DoubleFailureRelay.tla` (mode `AsyncAckSoundRoundSeq`),\n`SendAck` is an untimed action, so any request timing is inside the\nverified behaviours.\n\n**Cost (bounded; reduction tracked on\n[#986](https://github.com/Ambiguous-Interactive/fortress-rollback/issues/986#issuecomment-7667665836)):**\n- While the relay topology is engaged, each survivor sends about 2·R·fps\nextra small datagrams: R requests and R replies.\n- At N=16 after one drop, a survivor sends 3,649 datagrams/s in total,\nagainst 1,356 on `main`, which was running at about 62% speed.\n- Allocations: about 2R+1 per frame per survivor (reply `to_vec`,\ndecoded `Vec`, one `pessimistic_floors` per poll).\n- Outside the relay topology nothing changes, so 2- and 3-player\nsessions and meshes without a drop are unaffected.\n\n**Follow-ups filed from review:**\n- #989: freshness is a u32 serial window. Faster rounds reach its 2^31\nlimit after about 414 days of continuous post-drop play at 60 fps; the\nfix is to track it as a boolean, like the spec.\n- #990: the PCT lagging-survivor row is a change detector only (this\nvacuity predates this PR).\n\n**Approval:** P1 under the `bug-hunt` rule, with red evidence on\n[#979](https://github.com/Ambiguous-Interactive/fortress-rollback/issues/979#issuecomment-7667111923).\nThe operator's session prompt (2026-12-13) also directs this queue.\n\n**Also in this PR:**\n- `PLAN.md` gets the ranked queue from the [#903\nrefresh](https://github.com/Ambiguous-Interactive/fortress-rollback/issues/903#issuecomment-7667080449),\nled by the confirmed P0 #980.\n- Two receive-allocation CHANGELOG entries (#898, #899) are merged into\none to keep `[Unreleased]` within its 24-entry budget.\n- The #897/#911 seed entry now says \"far less likely … (unless OS\nrandomness is unavailable)\" instead of \"no longer\". This is CodeRabbit's\nwording note on #978, deferred here so #978 stayed within its CI-round\ncap\n([thread](https://github.com/Ambiguous-Interactive/fortress-rollback/pull/978#discussion_r4902754383)).\n\n**Risks:** the higher post-drop floor traffic above. Rollback: revert;\nthe wire format is unchanged, so peers on either side interoperate.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed (`python3\nscripts/verification/model-impact.py affected --base origin/main`: \"No\nmapped verification impact\"). Only request timing changes, and `SendAck`\nin `DoubleFailureRelay.tla` is untimed.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n(`floor_request_interval` uses `checked_div`/`saturating_mul` with a\nconstant floor)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (floor-round cadence\nrustdoc in `protocol/mod.rs`, `transport.rs`, `lifecycle.rs`)\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n(`**Pre-existing:**`; the floor round shipped in released versions)\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `sessions::peer_drop::four_peer_survivors_keep_full_rate_after_a_drop`\n(new): 4 in-process peers at 60 Hz with links delivered on the next\npoll. After `remove_player(D)` and a 600-tick settle, each survivor must\nadvance at least 95% of 600 ticks.\n- **Red** on `main`: `survivor 0 advanced 370 of 600 ticks after the\ndrop settled (230 prediction stalls)`.\n  - **Green:** 600/600, 0 stalls.\n-\n`sessions::peer_drop::four_peer_survivors_keep_full_rate_after_a_drop_at_70ms_rtt`\n(new): SimNet at 35 ms one-way. A 3-peer control must advance 600/600,\nand 4-peer survivors at least 95%.\n- **Red** under the round-1 reply-gated design: `[400, 400, 400]` of\n600. On `main`: 293.\n  - **Green:** 600/600.\n- `network::protocol::tests`:\n- `floor_request_interval_is_three_quarters_of_a_frame_with_a_floor` (60\nfps → 12.499999 ms; extreme or zero `fps` → 1 ms);\n  - `poll_floor_request_fires_at_the_spacing_boundary_not_before`;\n-\n`poll_floor_request_issues_one_round_per_frame_while_replies_are_in_flight`:\nno request under busy polling inside the spacing; requests 2 and 3 go\nout while 1 is unanswered; a late reply to an older request is rejected\nafter a newer one;\n  - `poll_floor_request_idle_outside_the_relay_topology`.\n- These replace\n`poll_floor_request_waits_until_strictly_after_interval`, which pinned\nthe removed keepalive cadence.\n- **Re-pinned artifacts** (all moved because extra floor rounds change\nthe simulated wire statistics and interleavings):\n  - `tests/simulation/baselines/sweep-v3.json`:\n- In `4p-wifi` (seed 1) stalls/min goes 69.4 → 66.6 and min confirmed\n939 → 940. These cells engage the relay topology briefly at startup,\nwhile one endpoint is still `Synchronizing`.\n- The re-bless also picks up `main`'s existing `bytes_sent` drift on the\n2-player cells (+18.5 B/s, reproduced by blessing clean `main`).\n- In round 1 the same cell moved to 89.1 on seed 1. A 24-seed mean\nshowed that was noise: 91.25 on the branch vs 93.40 on `main`.\n-\n`simulation::fleet::hot_join_trace_matches_checked_in_cross_architecture_digest`:\n- Digest `0x5032_9e65_34ec_cab7` → `0x4deb_c9e3_6415_1793`; confirmed\nframes `[859, 860, 860, 860]` → `[861, 862, 862, 862]`.\n- Checked per the test's contract with the merge-queue lane's command,\nnatively on `i686-unknown-linux-gnu` and under `qemu-aarch64` (3/3 each,\nwith the smoke digests and `partition_sweep_pr_gate`).\n- The 3-peer smoke digests are unchanged: 3 peers can never enter the\nrelay topology.\n-\n`simulation::pacing_cliff::pacing_ablation_baseline_matches_gate_ledger`:\n- In `4p-severe` (seed 1) stalls go 2,202 → 2,190 and min confirmed 309\n→ 316, consistent with the re-blessed ledger (2,064.375 → 2,053.125\nstalls/min).\n- The seed-1 ablation table in `docs/tuning.md` and the prose quoting it\nare updated to the new rows.\n- Some seed-1 rows moved the other way (severe mp12 stalls 1,436 →\n1,520; clean 10 ms cell resim 3,721 → 4,861). A 24-seed mean on both\nbuilds shows the branch equal or better on every cell:\n      - clean 10 ms: resim 5,851 → 5,577, lag 4.31 → 4.24;\n      - 10 ms 15%: resim 4,499 → 4,347;\n      - severe: stalls 2,223 → 2,192, final 314 → 321;\n      - lossless 200 ms: equal.\n-\n`simulation::census::partition_lands_during_open_floor_round_and_hot_join_then_recovers`:\nthe staging assertion \"no older floor request outstanding / exactly one\nnew request\" encoded the old one-in-flight cadence. It now requires what\nthe scenario needs: a request opened just before the partition and still\nunanswered when the partition lands. The rest of the row (partition,\nrecovery, censused warning, replay identity) is unchanged and passes.\n-\n`simulation::fleet::pct_lagging_survivor_does_not_fake_a_freeze_divergence`:\n    - `[386, 379, 379, 379, 316]` → `[431, 430, 430, 431, 319]`.\n- Turning its oracle arm into an unconditional failure leaves it green\non `main` as well as here (pre-existing vacuity, #990). The arm is\npinned by `oracle_ignores_lagging_survivor_before_the_freeze_frame`,\nwhich goes red under that change. The docstring now says so.\n\n**Manual testing performed:**\n\n- `cargo tfull` (3949/3949), `cargo test --doc`, rustdoc with `-D\nwarnings`, `agent-preflight.py --full --auto-fix`.\n- The review's RTT and N=16 probes, rerun on the final design; the\ntables above come from those runs.\n\n## Related Issues\n\nFixes #979\nRelates to #903, #980, #986, #989, #990\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-13T06:57:06Z",
-          "tree_id": "e031755e6f6476ed1c88c4b55a8f0987cb994e85",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/14c4f1dd5949fa772e71435707ed3feaef07a940"
-        },
-        "date": 1797145743827,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 25565,
-            "range": "± 399",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 13724,
-            "range": "± 743",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 478,
-            "range": "± 21",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 594,
-            "range": "± 27",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5362,
-            "range": "± 482",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5540,
             "range": "± 335",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "b04886fcfd145d481f5f1510ee29d93d32c0f76b",
+          "message": "fix(hot-join): re-send a join's outcome until each survivor acks it (#1084) (#1091)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1084.\n\n## Problem\n\nAfter an N-peer join attempt concludes, the coordinator sends\n`JoinCommitted`/`JoinAborted` as a 10-poll burst. After that, it\nre-sends only when a reopened survivor's `ReactivateSlotAck` ping\nreaches it. A survivor that loses the burst therefore hears the outcome\nonly once one of its pings and the resend it triggers both get through:\nabout 1/(q_AB × q_BA) polls under loss, where q is a direction's\ndelivery rate. A survivor that is pending but has not reopened sends no\npings, so it never hears.\n\nThe harm is worse than #1084 described. A deaf survivor does not\noverflow its stream to the joiner; it **freezes the mesh**. Its reopened\nslot holds its confirmed frame below the activation frame `F` until the\njoiner's inputs arrive, so it stalls within its prediction window. The\ncoordinator then cannot advance the frame-based retry backoff it owes.\nThe new red test shows this on main:\n- after the fifth abort, no serve ever opens again;\n- the survivor sits reopened at F=26 for 3,000+ polls (A at frame 36, B\nat 31);\n- the joiner stays stranded in `HotJoining`.\n\n## Change\n\nThe coordinator now re-sends the outcome to each survivor until that\nsurvivor acknowledges it. The survivor never guesses the outcome: the\ncoordinator stays the only authority, and the ack only ends the\nre-sending. This was the operator's suggestion; the exploration is on\n#1084.\n\n- **Wire (v5, unreleased):** `ReactivateSlotAck` gains a one-byte\n`concluded` flag. `false` is today's \"reopened, waiting\" ping. `true`\nmeans nothing for `(h, F)` is pending at the survivor. The struct is\ncrate-private, so there is no public API change. A new message kind\nwould have touched the public `MessageKind`.\n- **Survivor** (`acknowledge_concluded_lifecycle`): after handling each\n`JoinCommitted`/`JoinAborted`, it sends a concluded ack to the sender\nunless that same attempt is still pending. Duplicates are acknowledged\ntoo, so a lost ack is answered by the next resend. A joiner does not ack\ncopies of its own attempt, because the coordinator awaits survivors\nonly.\n- **Coordinator memo** (`NPeerPostServe`): it gains `awaiting_ack` (the\nsurvivors, cloned once per concluded serve) and `ack_wait_polls_left`,\nwhich starts at the serve timeout.\n- Past the burst, the outcome goes to each awaiting survivor every poll\nuntil it acks, its endpoint is gone, or the budget runs out. The budget\ncounts only polls past the burst, so even a serve timeout shorter than\nthe burst leaves a phase after it.\n  - A waiting ping still re-arms one burst, as before.\n  - The per-poll target `Vec` the announcer allocated is gone.\n- **Serve-time drain:** a concluded ack never counts as a reopen ack.\nOne still in flight from an earlier attempt is counted in\n`hot_join_lifecycle_messages_ignored`, with docs updated. One that names\nthe open serve's own `(h, F)` can only be forged; it raises a\n`NetworkProtocol` Warning, a new site registered in the violation-site\nbaseline.\n\nResiduals are filed as #1090:\n- The until-acked phase still ends when the next serve supersedes the\nmemo.\n- A directive reordered after a concluded ack can still be accepted.\n\n## Tests\n\n- `npeer_survivor_hears_an_abort_whose_burst_was_lost` (red on main):\nB→A pings blocked as in #1074's staging, and every A→B `JoinAborted`\ndropped from each serve's open until its burst is over.\n  - On main: 5 aborts, then the mesh freezes.\n  - With the fix: 9 aborts, then the retry joins.\n- In both: the survivor's peak pending output stays under a quarter of\nthe limit.\n- `npeer_only_a_concluded_ack_ends_the_outcome_resends`: past the burst,\nA keeps re-sending to B; a waiting ping keeps B awaited, and a concluded\nack ends the wait and the re-sends.\n-\n`npeer_outcome_resends_to_a_silent_survivor_stop_at_the_serve_timeout`:\na survivor that never acks gets exactly the burst plus one resend per\npoll of the serve timeout, and then nothing.\n- `npeer_pre_ack_abort_leaves_survivor_reserved_and_guards_next_serve`\ngains two checks:\n  - a concluded ack for the serve's own `(h, F)` is not a reopen ack;\n  - B's ack of the abort empties A's awaiting set.\n- Codec:\n`decode_message_rejects_a_non_boolean_reactivate_slot_ack_concluded`;\nthe proptest draws the flag. The v5 golden gains the byte.\n`wire_codec_hot_join_digest_is_pinned` and the replay fixture's\n`EXPECTED_WIRE_CODEC_DIGEST_HOT_JOIN` are re-pinned, since their sample\n`ReactivateSlotAck` gained the byte.\n- Fleet `hot_join_trace_matches_checked_in_cross_architecture_digest` is\nre-pinned. A per-step JSON diff of all 900 trace steps plus the summary\nagainst main shows only `net.sent` and `net.delivered` moving: +10\ndatagrams, the survivors' concluded acks to the commit burst. Confirmed\nframes, game states, session states and events are identical.\n- Hand mutants, each caught:\n  - a coordinator that ignores concluded acks;\n  - no until-acked phase;\n  - a survivor that never acks;\n  - a serve that counts concluded acks;\n  - any matching ack ending the wait;\n  - a frozen countdown;\n  - a budget that overlaps the burst.\n\nOne property is not pinned: re-sending past the burst only to awaiting\nsurvivors, not to ones that already acked. It needs two survivors, and\nthe fixtures here have one. Getting it wrong would add only bounded\nextra traffic.\n- Fresh-context review: no Critical or Major findings. Its Minors and\nNits are fixed above, except the reordered-directive path, filed as\n#1090.\n\n## CHANGELOG\n\nThe `[Unreleased]` budget is full (24 entries), so the two 2-peer\nre-simulation entries (#1037, #1046) are merged into one, which frees\nthe slot for #1084.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T16:51:15Z",
+          "tree_id": "199d7af4abe4d4e3ebb4ca59f4a76a7ea960cc54",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/b04886fcfd145d481f5f1510ee29d93d32c0f76b"
+        },
+        "date": 1797527013390,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 25962,
+            "range": "± 2447",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 14358,
+            "range": "± 828",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 476,
+            "range": "± 23",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 596,
+            "range": "± 19",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5371,
+            "range": "± 467",
             "unit": "ns/iter"
           }
         ]
