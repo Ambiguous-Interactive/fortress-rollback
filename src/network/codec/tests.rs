@@ -848,7 +848,7 @@ fn wire_codec_digest_is_pinned() {
 #[cfg(feature = "hot-join")]
 #[test]
 fn wire_codec_hot_join_digest_is_pinned() {
-    assert_eq!(wire_codec_digest_hot_join(), 4_490_718_915_717_274_703);
+    assert_eq!(wire_codec_digest_hot_join(), 7_883_598_283_640_275_553);
 }
 
 #[test]
@@ -1329,11 +1329,12 @@ fn arb_message() -> impl proptest::strategy::Strategy<Value = Message> {
                 .boxed(),
         );
         bodies.push(
-            (any::<usize>(), any::<i32>())
-                .prop_map(|(handle, f)| {
+            (any::<usize>(), any::<i32>(), any::<bool>())
+                .prop_map(|(handle, f, concluded)| {
                     MessageBody::ReactivateSlotAck(ReactivateSlotAck {
                         handle,
                         frame: Frame::new(f),
+                        concluded,
                     })
                 })
                 .boxed(),

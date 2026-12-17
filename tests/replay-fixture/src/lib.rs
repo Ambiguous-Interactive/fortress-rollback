@@ -69,7 +69,7 @@ pub fn check_wire_codec_digest() -> bool {
 /// wasip1 probes assert this when they exercise hot-join support, and the
 /// native fixture test pins it in the `hot-join` feature lane.
 #[cfg(feature = "hot-join")]
-pub const EXPECTED_WIRE_CODEC_DIGEST_HOT_JOIN: u64 = 4_490_718_915_717_274_703;
+pub const EXPECTED_WIRE_CODEC_DIGEST_HOT_JOIN: u64 = 7_883_598_283_640_275_553;
 
 /// Returns whether this target's hot-join wire codec matches the pinned digest.
 #[cfg(feature = "hot-join")]

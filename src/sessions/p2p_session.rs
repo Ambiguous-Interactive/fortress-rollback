@@ -242,10 +242,14 @@ pub(crate) const DEFAULT_HOT_JOIN_ACK_RESENDS: usize = 30;
 /// keeps re-acking `ReactivateSlotAck{h, F}` each poll until it hears the
 /// outcome, and the joiner re-sends its `StateSnapshotAck` likewise — the
 /// coordinator's post-serve responder answers each straggler with one more
-/// lifecycle resend. A survivor must never *guess* the outcome (observed input
-/// progress is not proof of a commit: a live joiner legally feeds a reopened
-/// queue between the reopen and an eventual abort), so the explicit message is
-/// the only close. Small and deterministic for tests.
+/// lifecycle resend. Past the burst, the coordinator also re-sends to each
+/// survivor every poll until its concluded `ReactivateSlotAck` arrives, for up
+/// to the serve timeout (#1084). One delivery then suffices rather than a ping
+/// and a resend, and it reaches a survivor that is pending but has not yet
+/// reopened, which sends no pings. A survivor must never *guess* the outcome
+/// (observed input progress is not proof of a commit: a live joiner legally
+/// feeds a reopened queue between the reopen and an eventual abort), so the
+/// explicit message is the only close. Small and deterministic for tests.
 #[cfg(feature = "hot-join")]
 pub(crate) const NPEER_JOIN_LIFECYCLE_RESENDS: usize = 10;
 
@@ -952,8 +956,15 @@ where
 ///
 /// Carries `JoinCommitted`/`JoinAborted{h, F}` to the joiner and every survivor
 /// for [`NPEER_JOIN_LIFECYCLE_RESENDS`] polls (best-effort; see the constant's
-/// rationale). The memo additionally outlives its resend budget as a
-/// responder in BOTH outcomes (S34 fix round 1, CRITICAL-1): a duplicate
+/// rationale), then to each survivor that has not acknowledged it, every poll
+/// until it does or the serve timeout's worth of polls runs out (#1084). A
+/// survivor that misses the outcome stays reopened, and its slot holds the
+/// whole mesh's confirmed frame below `F`; the coordinator cannot then advance
+/// the frame-based retry backoff it owes, so re-sending only on a survivor ping
+/// left the mesh frozen until a ping and a resend both got through.
+///
+/// The memo additionally outlives its resend budget as a responder in BOTH
+/// outcomes (S34 fix round 1, CRITICAL-1): a duplicate
 /// `StateSnapshotAck` from the joiner (which re-acks every poll until it
 /// observes the outcome) re-arms one more lifecycle send, making joiner-side
 /// lifecycle delivery effectively reliable for chunk N4 — committed AND
@@ -979,6 +990,14 @@ where
     survivors: std::collections::BTreeSet<T::Address>,
     /// Remaining announcer resends.
     resends_left: usize,
+    /// Survivors that have not acknowledged the outcome with a concluded
+    /// `ReactivateSlotAck`. Past the burst, the outcome is re-sent to them
+    /// every poll while `ack_wait_polls_left` lasts (#1084).
+    awaiting_ack: std::collections::BTreeSet<T::Address>,
+    /// Remaining polls of the until-acknowledged phase, counted only past
+    /// the burst. Starts at the serve timeout: the coordinator waits as long
+    /// on an outcome's acks as on a serve's.
+    ack_wait_polls_left: usize,
 }
 
 /// Survivor-side state for the single in-flight mesh join (chunk N3).

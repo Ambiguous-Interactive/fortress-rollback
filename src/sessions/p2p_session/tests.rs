@@ -3605,6 +3605,8 @@ fn every_hot_join_orchestration_field_invalidates_the_poll_fold() {
             joiner_addr: addr,
             survivors: std::collections::BTreeSet::new(),
             resends_left: 1,
+            awaiting_ack: std::collections::BTreeSet::new(),
+            ack_wait_polls_left: 0,
         });
     });
     assert_detected("pending reactivation", |hot_join| {
@@ -27904,9 +27906,9 @@ mod npeer_mesh {
     /// retry onto a strictly later activation frame.
     #[test]
     fn npeer_pre_ack_abort_leaves_survivor_reserved_and_guards_next_serve() {
-        // Serve budget: outlasts the pre-abort assertions (~7 polls) and
+        // Serve budget: outlasts the pre-abort assertions (~9 polls) and
         // expires inside the exhaust loop below.
-        let mut duo = mesh_with_dropped_slot(14, 6);
+        let mut duo = mesh_with_dropped_slot(16, 6);
 
         let f_pre = duo.b.local_connect_status[2];
         assert!(f_pre.disconnected, "slot 2 is dropped on B");
@@ -27932,7 +27934,7 @@ mod npeer_mesh {
             .remotes
             .get_mut(&addr_a())
             .expect("B's coordinator endpoint")
-            .send_reactivate_slot_ack(2, Frame::new(serve_f.as_i32() + 7));
+            .send_reactivate_slot_ack(2, Frame::new(serve_f.as_i32() + 7), false);
         for _ in 0..2 {
             duo.poll_round(Some(&mut c2));
         }
@@ -27943,6 +27945,26 @@ mod npeer_mesh {
                 .as_ref()
                 .is_some_and(|serve| serve.pending_acks.contains(&addr_b())),
             "a mismatched ReactivateSlotAck frame is ignored (B still pending)"
+        );
+
+        // A concluded ack, even for this attempt's (h, F), says only that
+        // nothing is pending at B: it never counts as a reopen ack (#1084).
+        duo.b
+            .player_reg
+            .remotes
+            .get_mut(&addr_a())
+            .expect("B's coordinator endpoint")
+            .send_reactivate_slot_ack(2, serve_f, true);
+        for _ in 0..2 {
+            duo.poll_round(Some(&mut c2));
+        }
+        assert!(
+            duo.a
+                .hot_join
+                .npeer
+                .as_ref()
+                .is_some_and(|serve| serve.pending_acks.contains(&addr_b())),
+            "a concluded ReactivateSlotAck is not a reopen ack (B still pending)"
         );
 
         // B is pending but never reopens (the joiner never syncs to B).
@@ -28032,6 +28054,18 @@ mod npeer_mesh {
         assert!(
             duo.b.hot_join.pending_reactivation.is_none(),
             "JoinAborted clears B's pre-ack pending attempt"
+        );
+        // B acknowledges the abort, so A stops re-sending it (#1084).
+        for _ in 0..3 {
+            duo.poll_round(Some(&mut c2));
+        }
+        assert!(
+            duo.a
+                .hot_join
+                .npeer_post
+                .as_ref()
+                .is_some_and(|post| post.awaiting_ack.is_empty()),
+            "B's concluded ack ends A's until-acknowledged resends"
         );
         assert!(
             duo.b.sync_layer.player_is_frozen(PlayerHandle::new(2)),
@@ -39806,6 +39840,268 @@ mod npeer_mesh {
         assert!(
             peak < 16,
             "B discarded each aborted attempt's stream (peak pending output {peak}, limit {limit})"
+        );
+    }
+
+    /// #1084: a survivor that loses an abort's whole lifecycle burst still
+    /// hears the abort, because the coordinator re-sends it until the survivor
+    /// acknowledges it. B's pings (`ReactivateSlotAck`) never reach A, as in the
+    /// #1074 staging, and every `JoinAborted` to B is dropped from each serve's
+    /// open until the abort's burst is over. Re-sending only on a ping left B
+    /// deaf to every abort: each retry closed the attempt unheard and kept the
+    /// stream, so it piled up across attempts and overflowed.
+    #[test]
+    fn npeer_survivor_hears_an_abort_whose_burst_was_lost() {
+        let mut duo = mesh_with_dropped_slot_opts(
+            40,
+            6,
+            false,
+            false,
+            DropStaging {
+                settle_polls_before_drop: 0,
+                post_drop_rounds: 4,
+                pending_output_limit: None,
+                disconnect_folding_shadows: true,
+                desync_detection: DesyncDetection::On { interval: 2 },
+                public_api_build: false,
+            },
+        )
+        .0;
+        let mut c2 = RealJoiner::with_options(
+            &duo.bus.clone(),
+            &duo.clock.clone(),
+            600,
+            DesyncDetection::On { interval: 2 },
+        );
+        duo.bus.block(addr_b(), addr_a(), "ReactivateSlotAck");
+        duo.bus.block(addr_a(), addr_b(), "JoinAborted");
+        let burst_polls = u32::try_from(NPEER_JOIN_LIFECYCLE_RESENDS).expect("small constant") + 4;
+        let limit = ProtocolConfig::default().pending_output_limit;
+        let mut blocked = true;
+        let mut serve_open = false;
+        let mut aborts = 0_u32;
+        let mut deaf_until: Option<u32> = None;
+        let mut b_reached_joiner = false;
+        let mut peak = 0_u64;
+        for i in 0..4000_u32 {
+            battery_poll(&mut duo, &mut c2, true);
+            let open = duo.a.hot_join.npeer.is_some();
+            if open && !serve_open {
+                duo.bus.block(addr_a(), addr_b(), "JoinAborted");
+            }
+            if serve_open && !open && blocked {
+                aborts += 1;
+                deaf_until = Some(i + burst_polls);
+                if aborts == 9 {
+                    duo.bus.unblock(addr_b(), addr_a(), "ReactivateSlotAck");
+                    blocked = false;
+                }
+            }
+            if deaf_until == Some(i) {
+                duo.bus.unblock(addr_a(), addr_b(), "JoinAborted");
+                deaf_until = None;
+            }
+            serve_open = open;
+            let endpoint = duo
+                .b
+                .player_reg
+                .remotes
+                .get(&addr_c())
+                .expect("B's endpoint toward the joiner");
+            if endpoint.is_running() {
+                b_reached_joiner = true;
+                peak = peak.max(endpoint.peer_metrics().pending_output_len);
+            } else {
+                assert!(
+                    !b_reached_joiner,
+                    "poll {i}, abort {aborts}: B's endpoint toward the joiner left Running \
+                     (peak pending output {peak}, limit {limit})"
+                );
+            }
+            if c2.buffered_frames().is_none()
+                && c2.session.current_state() == SessionState::HotJoining
+                && i % 3 == 2
+            {
+                #[allow(clippy::cast_possible_truncation)]
+                // test: bounded loop counter.
+                battery_advance(&mut duo, true, 40 + (i % 8) as u8, 41 + (i % 8) as u8);
+            }
+            if c2.session.current_state() != SessionState::HotJoining {
+                break;
+            }
+        }
+        assert_eq!(
+            aborts,
+            9,
+            "every staged attempt timed out and aborted (joiner {:?}, A at {:?}, B at {:?}, \
+             B pending {:?}, peak pending output {peak}, events {:?})",
+            c2.session.current_state(),
+            duo.a.current_frame(),
+            duo.b.current_frame(),
+            duo.b
+                .hot_join
+                .pending_reactivation
+                .as_ref()
+                .map(|p| (p.frame, p.reopened)),
+            c2.events
+                .iter()
+                .filter(|event| !matches!(event, FortressEvent::Synchronizing { .. }))
+                .collect::<Vec<_>>()
+        );
+        let lost = duo.bus.drop_count(addr_a(), addr_b(), "JoinAborted");
+        assert!(
+            lost >= u64::from(aborts) * NPEER_JOIN_LIFECYCLE_RESENDS as u64,
+            "every abort's burst to B was lost ({lost} dropped)"
+        );
+        assert_eq!(
+            c2.session.current_state(),
+            SessionState::Running,
+            "the joiner's retry joins (events {:?})",
+            c2.events
+                .iter()
+                .filter(|event| !matches!(event, FortressEvent::Synchronizing { .. }))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            peak > 0,
+            "B's reopens started its stream to the joiner (peak pending output {peak})"
+        );
+        assert!(
+            peak < limit as u64 / 4,
+            "B heard each abort and discarded its stream (peak pending output {peak}, limit {limit})"
+        );
+    }
+
+    /// #1084: past the burst, the coordinator re-sends an outcome to a
+    /// survivor until a concluded `ReactivateSlotAck` arrives from it. A
+    /// waiting ping (not concluded) re-arms a resend but does not end the
+    /// wait.
+    #[test]
+    fn npeer_only_a_concluded_ack_ends_the_outcome_resends() {
+        let mut duo = mesh_with_dropped_slot(14, 6);
+        let mut c2 = ManualJoiner::new(&duo.bus.clone(), addr_c(), duo.a.desync_detection);
+        c2.connect(addr_a(), 0, &duo.clock.clone());
+        sync_joiner_with(&mut duo, &mut c2, addr_a());
+        c2.proto_mut(addr_a()).send_join_request(2);
+        c2.pump();
+        duo.poll_round(Some(&mut c2));
+        let serve_f = duo
+            .a
+            .hot_join
+            .npeer
+            .as_ref()
+            .expect("N-peer serve opens")
+            .activation_frame;
+        // B never hears the outcome, so only the acks injected below reach A.
+        duo.bus.block(addr_a(), addr_b(), "JoinAborted");
+        for _ in 0..40 {
+            duo.poll_round(Some(&mut c2));
+            if duo.a.hot_join.npeer.is_none() {
+                break;
+            }
+        }
+        assert!(
+            duo.a.hot_join.npeer.is_none(),
+            "the serve times out and aborts"
+        );
+        let awaits_b = |duo: &Duo| {
+            duo.a
+                .hot_join
+                .npeer_post
+                .as_ref()
+                .is_some_and(|post| post.awaiting_ack.contains(&addr_b()))
+        };
+        for _ in 0..=NPEER_JOIN_LIFECYCLE_RESENDS {
+            duo.poll_round(Some(&mut c2));
+        }
+        assert!(awaits_b(&duo), "A awaits B's acknowledgment of the abort");
+        assert!(
+            duo.bus.drop_count(addr_a(), addr_b(), "JoinAborted")
+                > u64::try_from(NPEER_JOIN_LIFECYCLE_RESENDS).expect("small constant"),
+            "A kept re-sending the abort to B past the burst"
+        );
+
+        for concluded in [false, true] {
+            duo.b
+                .player_reg
+                .remotes
+                .get_mut(&addr_a())
+                .expect("B's coordinator endpoint")
+                .send_reactivate_slot_ack(2, serve_f, concluded);
+            // B flushes it during its poll, after A's: A reads it next round.
+            for _ in 0..2 {
+                duo.poll_round(Some(&mut c2));
+            }
+            assert_eq!(
+                awaits_b(&duo),
+                !concluded,
+                "only a concluded ack ends A's wait on B (concluded: {concluded})"
+            );
+        }
+        let lost = duo.bus.drop_count(addr_a(), addr_b(), "JoinAborted");
+        for _ in 0..8 {
+            duo.poll_round(Some(&mut c2));
+        }
+        assert_eq!(
+            duo.bus.drop_count(addr_a(), addr_b(), "JoinAborted"),
+            lost,
+            "A stops re-sending the abort to B once B acknowledged it"
+        );
+    }
+
+    /// #1084: the until-acknowledged resends end after the serve timeout's
+    /// worth of polls past the burst, even if the survivor never acknowledges.
+    /// B is pending but not reopened, so it sends no pings that would re-arm
+    /// a resend.
+    #[test]
+    fn npeer_outcome_resends_to_a_silent_survivor_stop_at_the_serve_timeout() {
+        const SERVE_TIMEOUT_POLLS: usize = 14;
+        let mut duo = mesh_with_dropped_slot(SERVE_TIMEOUT_POLLS, 6);
+        let mut c2 = ManualJoiner::new(&duo.bus.clone(), addr_c(), duo.a.desync_detection);
+        c2.connect(addr_a(), 0, &duo.clock.clone());
+        sync_joiner_with(&mut duo, &mut c2, addr_a());
+        c2.proto_mut(addr_a()).send_join_request(2);
+        c2.pump();
+        duo.poll_round(Some(&mut c2));
+        assert!(duo.a.hot_join.npeer.is_some(), "N-peer serve opens");
+        duo.bus.block(addr_a(), addr_b(), "JoinAborted");
+        for _ in 0..40 {
+            duo.poll_round(Some(&mut c2));
+            if duo.a.hot_join.npeer.is_none() {
+                break;
+            }
+        }
+        assert!(
+            duo.a.hot_join.npeer.is_none(),
+            "the serve times out and aborts"
+        );
+
+        for _ in 0..(NPEER_JOIN_LIFECYCLE_RESENDS + SERVE_TIMEOUT_POLLS + 4) {
+            duo.poll_round(Some(&mut c2));
+        }
+        let sent = duo.bus.drop_count(addr_a(), addr_b(), "JoinAborted");
+        for _ in 0..20 {
+            duo.poll_round(Some(&mut c2));
+        }
+        assert_eq!(
+            duo.bus.drop_count(addr_a(), addr_b(), "JoinAborted"),
+            sent,
+            "the resends to a silent survivor stop"
+        );
+        assert_eq!(
+            sent,
+            u64::try_from(NPEER_JOIN_LIFECYCLE_RESENDS + SERVE_TIMEOUT_POLLS).expect("small"),
+            "the burst, then one resend per poll of the serve timeout"
+        );
+        assert!(
+            duo.a
+                .hot_join
+                .npeer_post
+                .as_ref()
+                .is_some_and(
+                    |post| post.awaiting_ack.contains(&addr_b()) && post.ack_wait_polls_left == 0
+                ),
+            "B never acknowledged; the budget ran out"
         );
     }
 

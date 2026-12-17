@@ -1007,6 +1007,25 @@ impl<T: Config> P2PSession<T> {
             let Some(ack) = endpoint.take_received_reactivate_slot_ack() else {
                 continue;
             };
+            if ack.concluded {
+                // Never a reopen ack (#1084). One for an earlier attempt was
+                // still in flight when this serve opened; one for this open
+                // attempt cannot come from an honest survivor, which has
+                // heard no outcome for it.
+                if ack.handle == serve.handle.as_usize() && ack.frame == serve.activation_frame {
+                    report_violation!(
+                        ViolationSeverity::Warning,
+                        ViolationKind::NetworkProtocol,
+                        "Ignoring concluded ReactivateSlotAck for the open serve of slot {} frame {} from {:?}",
+                        ack.handle,
+                        ack.frame,
+                        addr
+                    );
+                } else {
+                    self.metrics.record_hot_join_lifecycle_message_ignored();
+                }
+                continue;
+            }
             if ack.handle == serve.handle.as_usize() && ack.frame == serve.activation_frame {
                 serve.pending_acks.remove(addr);
             } else {
@@ -1284,8 +1303,10 @@ impl<T: Config> P2PSession<T> {
             frame: activation_frame,
             snapshot_frame,
             joiner_addr: joiner_addr.clone(),
+            awaiting_ack: survivors.clone(), // alloc-bound: one registry-sized set per concluded serve.
             survivors,
             resends_left: NPEER_JOIN_LIFECYCLE_RESENDS,
+            ack_wait_polls_left: self.hot_join.serve_timeout_polls,
         });
 
         self.enqueue_event(FortressEvent::PeerJoined {
@@ -1325,8 +1346,10 @@ impl<T: Config> P2PSession<T> {
             frame: activation_frame,
             snapshot_frame,
             joiner_addr,
+            awaiting_ack: survivors.clone(), // alloc-bound: one registry-sized set per concluded serve.
             survivors,
             resends_left: NPEER_JOIN_LIFECYCLE_RESENDS,
+            ack_wait_polls_left: self.hot_join.serve_timeout_polls,
         });
         // npeer stays None: the coordinator un-pauses; the slot stays in
         // `reserved_slots` so the joiner can retry.
@@ -1358,13 +1381,15 @@ impl<T: Config> P2PSession<T> {
 
     /// Drives the post-serve lifecycle announcer one poll: re-sends the
     /// concluded attempt's `JoinCommitted`/`JoinAborted` while the resend
-    /// budget lasts, and responds to stragglers past the budget — a duplicate
-    /// joiner `StateSnapshotAck` (committed case) or a survivor's
-    /// `ReactivateSlotAck` convergence ping (either case) proves the sender
-    /// has not yet observed the lifecycle outcome and re-arms one resend.
-    /// Together with the survivor-side re-ack loop this makes lifecycle
-    /// delivery reliable-until-converged for every reopened participant; the
-    /// memo lives until the next N-peer serve supersedes it.
+    /// budget lasts, then to each survivor that has not yet acknowledged it
+    /// with a concluded `ReactivateSlotAck`, every poll for up to the serve
+    /// timeout (#1084). It also responds to stragglers: a duplicate joiner
+    /// `StateSnapshotAck` (committed case) or a survivor's waiting
+    /// `ReactivateSlotAck` ping (either case) proves the sender has not yet
+    /// observed the lifecycle outcome and re-arms one resend. Together with
+    /// the survivor-side re-ack loop this makes lifecycle delivery
+    /// reliable-until-converged for every reopened participant; the memo
+    /// lives until the next N-peer serve supersedes it.
     #[cfg(feature = "hot-join")]
     pub(super) fn poll_npeer_post_serve(&mut self) {
         let Some(mut post) = self.hot_join.npeer_post.take() else {
@@ -1399,8 +1424,8 @@ impl<T: Config> P2PSession<T> {
         }
 
         // Survivor responder: a reopened survivor keeps re-acking until it
-        // hears the lifecycle outcome; answer a matching straggler ack with
-        // one more resend.
+        // hears the lifecycle outcome; answer a matching waiting ping with one
+        // more resend. A concluded ack ends the survivor's until-acked resends.
         for addr in &post.survivors {
             let Some(endpoint) = self.player_reg.remotes.get_mut(addr) else {
                 continue;
@@ -1409,26 +1434,54 @@ impl<T: Config> P2PSession<T> {
                 continue;
             };
             if ack.handle == post.handle.as_usize() && ack.frame == post.frame {
-                post.resends_left = post.resends_left.max(1);
+                if ack.concluded {
+                    post.awaiting_ack.remove(addr);
+                } else {
+                    post.resends_left = post.resends_left.max(1);
+                }
             }
         }
+        // A survivor whose endpoint is gone is the drop machinery's to settle.
+        post.awaiting_ack.retain(|addr| {
+            self.player_reg
+                .remotes
+                .get(addr)
+                .is_some_and(UdpProtocol::is_running)
+        });
 
-        if post.resends_left > 0 {
+        let burst = post.resends_left > 0;
+        if burst {
             post.resends_left -= 1;
+        }
+        // The until-acked budget counts only polls past the burst, so even a
+        // serve timeout shorter than the burst leaves a phase after it.
+        let until_acked = !burst && post.ack_wait_polls_left > 0 && !post.awaiting_ack.is_empty();
+        if until_acked {
+            post.ack_wait_polls_left -= 1;
+        }
+        if burst || until_acked {
             let handle = post.handle.as_usize();
             let frame = post.frame;
             let committed = post.committed;
-            // Joiner first, then survivors in deterministic order.
-            let mut targets: Vec<&T::Address> = Vec::with_capacity(post.survivors.len() + 1); // alloc-bound: bounded by the registry-sized survivor set + 1.
-            targets.push(&post.joiner_addr);
-            targets.extend(post.survivors.iter());
-            for addr in targets {
+            let send = |endpoint: &mut UdpProtocol<T>| {
+                if committed {
+                    endpoint.send_join_committed(handle, frame);
+                } else {
+                    endpoint.send_join_aborted(handle, frame);
+                }
+            };
+            // Joiner first (burst only), then survivors in deterministic order.
+            if burst {
+                if let Some(endpoint) = self.player_reg.remotes.get_mut(&post.joiner_addr) {
+                    send(endpoint);
+                }
+            }
+            for addr in &post.survivors {
+                if !burst && !post.awaiting_ack.contains(addr) {
+                    continue;
+                }
                 if let Some(endpoint) = self.player_reg.remotes.get_mut(addr) {
-                    if committed {
-                        endpoint.send_join_committed(handle, frame);
-                    } else {
-                        endpoint.send_join_aborted(handle, frame);
-                    }
+                    send(endpoint);
                 }
             }
         }
@@ -1588,9 +1641,11 @@ impl<T: Config> P2PSession<T> {
         self.progress_pending_reactivation();
         for (sender, body) in committed {
             self.handle_join_committed_directive(&sender, &body);
+            self.acknowledge_concluded_lifecycle(&sender, body.handle, body.frame);
         }
         for (sender, body) in aborted {
             self.handle_join_aborted_directive(&sender, &body);
+            self.acknowledge_concluded_lifecycle(&sender, body.handle, body.frame);
         }
 
         // Lifecycle convergence ping: while reopened-and-pending, keep re-acking
@@ -1608,7 +1663,7 @@ impl<T: Config> P2PSession<T> {
                 let frame = pending.frame;
                 let coordinator = pending.coordinator_addr.clone();
                 if let Some(endpoint) = self.player_reg.remotes.get_mut(&coordinator) {
-                    endpoint.send_reactivate_slot_ack(handle, frame);
+                    endpoint.send_reactivate_slot_ack(handle, frame, false);
                 }
             }
         }
@@ -2384,7 +2439,7 @@ impl<T: Config> P2PSession<T> {
                 if pending.reopened {
                     let coordinator = pending.coordinator_addr.clone();
                     if let Some(endpoint) = self.player_reg.remotes.get_mut(&coordinator) {
-                        endpoint.send_reactivate_slot_ack(handle.as_usize(), frame);
+                        endpoint.send_reactivate_slot_ack(handle.as_usize(), frame, false);
                     }
                 }
                 return;
@@ -2909,7 +2964,41 @@ impl<T: Config> P2PSession<T> {
             p.reopened = true;
         }
         if let Some(endpoint) = self.player_reg.remotes.get_mut(&coordinator) {
-            endpoint.send_reactivate_slot_ack(handle.as_usize(), frame);
+            endpoint.send_reactivate_slot_ack(handle.as_usize(), frame, false);
+        }
+    }
+
+    /// Tells a lifecycle message's sender that nothing for `(handle, frame)`
+    /// is pending here any more, so it can stop re-sending the outcome
+    /// (#1084). Every such message is acknowledged, duplicates included, so
+    /// the next resend answers a lost acknowledgment. The coordinator awaits
+    /// survivors only, so a joiner's copies of its own attempt go unanswered.
+    /// Defensive: never acknowledges while the attempt it names is still
+    /// pending here (every matching handler clears it today).
+    #[cfg(feature = "hot-join")]
+    fn acknowledge_concluded_lifecycle(
+        &mut self,
+        sender: &T::Address,
+        handle: usize,
+        frame: Frame,
+    ) {
+        if self.is_own_concluded_attempt_straggler(handle, frame) {
+            return;
+        }
+        let still_pending = self
+            .hot_join
+            .pending_reactivation
+            .as_ref()
+            .is_some_and(|pending| {
+                pending.handle.as_usize() == handle
+                    && pending.frame == frame
+                    && pending.coordinator_addr == *sender
+            });
+        if still_pending {
+            return;
+        }
+        if let Some(endpoint) = self.player_reg.remotes.get_mut(sender) {
+            endpoint.send_reactivate_slot_ack(handle, frame, true);
         }
     }
 

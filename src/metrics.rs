@@ -610,9 +610,11 @@ pub struct SessionMetrics {
     /// routine because nothing this session holds matches them: a survivor's
     /// copy with no pending reactivation, a joiner's copy with no buffered
     /// snapshot, or a straggler of an attempt this session already concluded.
-    /// A copy that still matches, and only repeats an outcome already applied,
-    /// is not counted. The coordinator resends each several times, so a few
-    /// per join are expected. Zero without the `hot-join` feature.
+    /// A coordinator also counts a survivor's acknowledgment of an earlier
+    /// outcome that lands during its next serve. A copy that still matches,
+    /// and only repeats an outcome already applied, is not counted. The
+    /// coordinator resends each several times, so a few per join are expected.
+    /// Zero without the `hot-join` feature.
     pub hot_join_lifecycle_messages_ignored: u64,
 
     /// Coordinated drops this peer took over as the acting coordinator because

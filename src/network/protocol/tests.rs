@@ -8370,6 +8370,7 @@ fn handle_message_drops_hot_join_messages_while_synchronizing_without_side_effec
         MessageBody::ReactivateSlotAck(ReactivateSlotAck {
             handle: 1,
             frame: Frame::new(7),
+            concluded: false,
         }),
     );
     deliver(
@@ -8419,13 +8420,14 @@ fn send_reactivate_slot_queues_when_running() {
 fn send_reactivate_slot_ack_queues_when_running() {
     let mut protocol = running_protocol();
 
-    protocol.send_reactivate_slot_ack(3, Frame::new(42));
+    protocol.send_reactivate_slot_ack(3, Frame::new(42), true);
 
     assert_eq!(protocol.send_queue.len(), 1);
     match &protocol.send_queue.front().unwrap().body {
         MessageBody::ReactivateSlotAck(body) => {
             assert_eq!(body.handle, 3);
             assert_eq!(body.frame, Frame::new(42));
+            assert!(body.concluded);
         },
         other => panic!("expected ReactivateSlotAck, got {other:?}"),
     }
@@ -8439,7 +8441,7 @@ fn send_reactivate_slot_messages_are_noop_when_not_running() {
     assert!(!protocol.is_running());
 
     protocol.send_reactivate_slot(1, Frame::new(1));
-    protocol.send_reactivate_slot_ack(1, Frame::new(1));
+    protocol.send_reactivate_slot_ack(1, Frame::new(1), false);
 
     assert!(
         protocol.send_queue.is_empty(),
@@ -8470,6 +8472,7 @@ fn handle_message_stores_reactivate_slot_ack() {
     let body = ReactivateSlotAck {
         handle: 2,
         frame: Frame::new(77),
+        concluded: true,
     };
 
     deliver(&mut protocol, MessageBody::ReactivateSlotAck(body.clone()));
