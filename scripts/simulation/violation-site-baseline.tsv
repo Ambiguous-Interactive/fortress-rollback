@@ -321,5 +321,6 @@ fe72b455c3b9f49d	NetworkProtocol	"\"Ignoring stale JoinCommitted for slot {} fra
 fec8e719b0f0c837	NetworkProtocol	"\"Hot-join snapshot at frame {} carries a non-canonical checksum basis; rejecting it fail-closed\""
 ff00ac836decce2f	InternalError	"\"could not retain the promoted fallback's terminal epoch for {:?}; leaving the role unset\""
 ff3d39837aed682d	InternalError	"\"N-peer hot-join snapshot at frame {} captured with empty bridge inputs\""
+ff4360c0fe06bae3	InternalError	"\"spectator: player {} has no label for committed frame {}\""
 ff68392765d7cbfb	InternalError	"\"Failed to reactivate hot-join slot {} at frame {}: {}\""
 ffa51be1ff33f3f9	InputQueue	"\"Failed to advance tail {} by {} within queue length {}\""

@@ -1382,6 +1382,7 @@ fn spectator_inputs_at_frame_reports_missing_host_connect_status() {
     // construction; a shorter snapshot must be surfaced instead of silently
     // reporting the forwarded input as confirmed.
     session.host_connect_status.clear();
+    session.label_committed_frame(frame);
 
     let inputs = session
         .inputs_at_frame(frame)
@@ -1399,6 +1400,54 @@ fn spectator_inputs_at_frame_reports_missing_host_connect_status() {
         messages
             .iter()
             .any(|message| message.contains("host_connect_status missing for player_index 0")),
+        "{messages:?}"
+    );
+}
+
+/// #1039: a committed input whose label is missing (the two rings out of
+/// step) is surfaced as an internal error and plays `Confirmed`, never a
+/// guessed frozen status.
+#[test]
+fn spectator_inputs_at_frame_reports_an_unlabelled_frame() {
+    use crate::telemetry::{push_violation_observer, CollectingObserver};
+
+    let observer = Arc::new(CollectingObserver::new());
+    let _scope = push_violation_observer(
+        Arc::clone(&observer) as Arc<dyn crate::telemetry::ViolationObserver>
+    );
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session(test_addr(7302), DummySocket)
+        .unwrap();
+    let frame = Frame::new(3);
+    let buffer_index = frame.buffer_index(session.buffer_size).unwrap();
+    session.inputs[buffer_index][0] = PlayerInput::new(frame, 4);
+    session.inputs[buffer_index][1] = PlayerInput::new(frame, 5);
+    session.label_committed_frame(frame);
+    session.host_connect_status[1] = ConnectionStatus {
+        disconnected: true,
+        last_frame: Frame::new(1),
+        epoch: 1,
+    };
+    // Player 1's label belongs to an older frame the slot held.
+    session.labels[buffer_index][1].frame = Frame::new(2);
+
+    let inputs = session
+        .inputs_at_frame(frame)
+        .expect("frame 3 is committed");
+
+    assert_eq!(inputs[0], (4, InputStatus::Confirmed));
+    assert_eq!(inputs[1], (5, InputStatus::Confirmed));
+    let messages: Vec<String> = observer
+        .violations()
+        .into_iter()
+        .map(|violation| violation.message)
+        .collect();
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.contains("player 1 has no label for committed frame 3")),
         "{messages:?}"
     );
 }
@@ -1659,7 +1708,7 @@ fn spectator_nonoverlapping_divergent_late_stream_latches_divergence() {
 // Completeness-Critic #2 arbitration (B): the c25fc1f playback analog. Player 1
 // is the dropped slot. Two hosts froze it at DIFFERENT freeze frames and the
 // committed value at the AGREED freeze frame F is what the spectator's
-// freeze-bypass (`frozen_input_at`) plays back for every frame > F. This test
+// freeze-bypass (`frame_label`) plays back for every frame > F. This test
 // proves the freeze-bypass introduces no NEW silent divergence: the value
 // played back at frames > F is exactly `self.inputs[F]`, whose correctness is
 // guarded by the same disagreement detection at frame F. Host 1 commits the
@@ -5239,6 +5288,7 @@ fn spectator_all_hosts_dropped_drains_buffered_frames_then_terminal_truncation()
         session.inputs[buffer_index][0] = PlayerInput::new(frame, frame.as_i32() as u8);
         session.inputs[buffer_index][1] =
             PlayerInput::new(frame, frame.as_i32().saturating_add(10) as u8);
+        session.label_committed_frame(frame);
     }
 
     let first = session.advance_frame().unwrap();
@@ -5282,6 +5332,7 @@ fn spectator_at_the_catchup_threshold_advances_at_normal_speed() {
         session.inputs[buffer_index][0] = PlayerInput::new(frame, frame.as_i32() as u8);
         session.inputs[buffer_index][1] =
             PlayerInput::new(frame, frame.as_i32().saturating_add(10) as u8);
+        session.label_committed_frame(frame);
     }
 
     let requests = session.advance_frame().expect("boundary advance succeeds");
@@ -5331,6 +5382,7 @@ fn spectator_all_hosts_dropped_with_catchup_disabled_drains_then_reports_termina
         session.inputs[buffer_index][0] = PlayerInput::new(frame, frame.as_i32() as u8);
         session.inputs[buffer_index][1] =
             PlayerInput::new(frame, frame.as_i32().saturating_add(10) as u8);
+        session.label_committed_frame(frame);
     }
 
     for expected in [Frame::new(0), Frame::new(1), Frame::new(2)] {
@@ -5374,6 +5426,7 @@ fn spectator_stream_delay_releases_after_clean_all_hosts_disconnect() {
         session.inputs[buffer_index][0] = PlayerInput::new(frame, frame.as_i32() as u8);
         session.inputs[buffer_index][1] =
             PlayerInput::new(frame, frame.as_i32().saturating_add(10) as u8);
+        session.label_committed_frame(frame);
     }
 
     for expected in 0..=3 {
@@ -5593,4 +5646,330 @@ fn spectator_session_seek_max_frame_returns_arithmetic_overflow() {
             operation: "add"
         }) if frame == Frame::new(i32::MAX)
     ));
+}
+
+/// #1039: in the F9 case (hosts froze a slot at different frames), a slot
+/// that stays dropped longer than the input ring keeps playing the converged
+/// freeze value after that frame has left the ring, not the canonical host's
+/// own frozen value.
+#[test]
+fn converged_freeze_value_outlives_the_input_ring() {
+    const RING: usize = 8;
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .with_spectator_config(crate::SpectatorConfig {
+            buffer_size: RING,
+            ..crate::SpectatorConfig::default()
+        })
+        .start_spectator_session_multi(&[test_addr(7431), test_addr(7432)], DummySocket)
+        .unwrap();
+    let dropped_at = |freeze: i32| {
+        vec![
+            ConnectionStatus::default(),
+            ConnectionStatus {
+                disconnected: true,
+                last_frame: Frame::new(freeze),
+                epoch: 1,
+            },
+        ]
+    };
+    let live = || vec![ConnectionStatus::default(); 2];
+    let last = (3 * RING) as i32;
+    let feed = |session: &mut SpectatorSession<TestConfig>,
+                host: usize,
+                frames: std::ops::RangeInclusive<i32>| {
+        for frame in frames {
+            // Host 0 froze player 1 at 4 (forwarding 44 past it); host 1 at 2.
+            let (freeze, p1) = if host == 0 {
+                (4, 40 + frame.min(4) as u8)
+            } else {
+                (2, 40 + frame as u8)
+            };
+            let status = if frame <= freeze {
+                live()
+            } else {
+                dropped_at(freeze)
+            };
+            // test:
+            session.handle_host_input(
+                host,
+                PlayerInput::new(Frame::new(frame), 10 + frame as u8),
+                PlayerHandle::new(0),
+                status.clone(),
+                test_addr(7431 + host as u16),
+            );
+            if frame <= freeze || host == 0 {
+                // test:
+                session.handle_host_input(
+                    host,
+                    PlayerInput::new(Frame::new(frame), p1),
+                    PlayerHandle::new(1),
+                    status,
+                    test_addr(7431 + host as u16),
+                );
+            }
+        }
+    };
+    feed(&mut session, 0, 0..=5);
+    feed(&mut session, 1, 0..=5);
+    assert_eq!(
+        session.host_connect_status[1].last_frame,
+        Frame::new(2),
+        "the latch converged to the lower freeze"
+    );
+    assert_eq!(
+        session.inputs_at_frame(Frame::new(5)).unwrap()[1],
+        (42, InputStatus::Disconnected),
+        "while frame 2 is in the ring, the converged value plays"
+    );
+    feed(&mut session, 0, 6..=last);
+    feed(&mut session, 1, 6..=last);
+    assert!(session.spectator_divergence.is_none());
+    assert_eq!(session.last_recv_frame, Frame::new(last));
+    for frame in (last - RING as i32 + 1)..=last {
+        assert_eq!(
+            session.inputs_at_frame(Frame::new(frame)).unwrap()[1],
+            (42, InputStatus::Disconnected),
+            "frame {frame} plays the converged value after frame 2 left the ring"
+        );
+    }
+}
+
+/// #1039: a seek back across two followed reactivations replays every frame
+/// with the same (value, status) as the first pass.
+#[test]
+fn seek_back_across_two_follows_replays_the_same_frames() {
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .with_spectator_config(crate::SpectatorConfig {
+            enable_rewind: true,
+            ..crate::SpectatorConfig::default()
+        })
+        .start_spectator_session(test_addr(7433), DummySocket)
+        .unwrap();
+    session.state = SessionState::Running;
+    let slot_one = |frame: i32| match frame {
+        3..=5 => ConnectionStatus {
+            disconnected: true,
+            last_frame: Frame::new(2),
+            epoch: 1,
+        },
+        6..=8 => ConnectionStatus {
+            disconnected: false,
+            last_frame: Frame::new(5),
+            epoch: 2,
+        },
+        9..=11 => ConnectionStatus {
+            disconnected: true,
+            last_frame: Frame::new(8),
+            epoch: 3,
+        },
+        12.. => ConnectionStatus {
+            disconnected: false,
+            last_frame: Frame::new(11),
+            epoch: 4,
+        },
+        _ => ConnectionStatus::default(),
+    };
+    let play = |session: &mut SpectatorSession<TestConfig>| {
+        let mut played = Vec::new();
+        loop {
+            match session.advance_frame() {
+                Ok(requests) => {
+                    for request in requests {
+                        match request {
+                            FortressRequest::SaveGameState { cell, frame } => {
+                                cell.save(frame, Some(0), None);
+                            },
+                            FortressRequest::AdvanceFrame { inputs } => played.push(inputs),
+                            FortressRequest::LoadGameState { .. } => {},
+                        }
+                    }
+                },
+                Err(FortressError::PredictionThreshold) => break,
+                Err(error) => panic!("unexpected advance error: {error:?}"),
+            }
+        }
+        played
+    };
+    for frame in 0..=17_i32 {
+        queue_host_input(
+            &mut session,
+            0,
+            Frame::new(frame),
+            [10 + frame as u8, 20 + frame as u8],
+            vec![ConnectionStatus::default(), slot_one(frame)],
+        );
+    }
+    session.poll_remote_clients();
+    let first = play(&mut session);
+    assert_eq!(first.len(), 18);
+    session
+        .seek_to_frame(Frame::new(2))
+        .expect("frame 2 is in the rewind window");
+    let replay = play(&mut session);
+    assert_eq!(replay.len(), 15);
+    for (offset, (expected, actual)) in first[3..].iter().zip(&replay).enumerate() {
+        assert_eq!(
+            expected,
+            actual,
+            "frame {} differs on the replay",
+            offset + 3
+        );
+    }
+}
+
+/// Feeds host 0's frame `frame` for both players under one status.
+fn feed_host_zero_frame(
+    session: &mut SpectatorSession<TestConfig>,
+    frame: i32,
+    inputs: [u8; 2],
+    status: Vec<ConnectionStatus>,
+) {
+    for (player, value) in inputs.into_iter().enumerate() {
+        // test:
+        session.handle_host_input(
+            0,
+            PlayerInput::new(Frame::new(frame), value),
+            PlayerHandle::new(player),
+            status.clone(),
+            test_addr(7441),
+        );
+    }
+}
+
+fn slot_one_status(disconnected: bool, last_frame: i32, epoch: u16) -> Vec<ConnectionStatus> {
+    vec![
+        ConnectionStatus::default(),
+        ConnectionStatus {
+            disconnected,
+            last_frame: Frame::new(last_frame),
+            epoch,
+        },
+    ]
+}
+
+/// #1039: a lower freeze that reaches the latch only when its frame commits
+/// (the host's later frame was staged before the frame that adopted the
+/// drop) relabels every frame it froze, as the lazy read did.
+#[test]
+fn a_freeze_lowered_at_commit_relabels_the_frames_it_froze() {
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session(test_addr(7441), DummySocket)
+        .unwrap();
+    for frame in 0..=4 {
+        feed_host_zero_frame(
+            &mut session,
+            frame,
+            [10 + frame as u8, 40 + frame as u8],
+            slot_one_status(false, frame, 0),
+        );
+    }
+    // Frame 6 (freeze lowered to 2) arrives before frame 5 (freeze 4).
+    feed_host_zero_frame(&mut session, 6, [16, 42], slot_one_status(true, 2, 1));
+    assert_eq!(session.last_recv_frame, Frame::new(4));
+    feed_host_zero_frame(&mut session, 5, [15, 44], slot_one_status(true, 4, 1));
+    assert_eq!(session.last_recv_frame, Frame::new(6));
+    assert_eq!(session.host_connect_status[1].last_frame, Frame::new(2));
+    for frame in 3..=6 {
+        assert_eq!(
+            session.inputs_at_frame(Frame::new(frame)).unwrap()[1],
+            (42, InputStatus::Disconnected),
+            "frame {frame} plays the lowered freeze value"
+        );
+    }
+}
+
+/// #1039: a drop latched below the latest follow (a freeze no honest host
+/// reports: it lies inside the closed era) relabels only the current
+/// cycle's frames, never the closed era's.
+#[test]
+fn a_drop_latched_below_the_latest_follow_leaves_the_closed_era() {
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session(test_addr(7441), DummySocket)
+        .unwrap();
+    for frame in 0..=8 {
+        let (p1, status) = match frame {
+            0..=2 => (40 + frame as u8, slot_one_status(false, frame, 0)),
+            3..=4 => (30 + frame as u8, slot_one_status(true, 2, 1)),
+            5..=7 => (50 + frame as u8, slot_one_status(false, 4, 2)),
+            _ => (33, slot_one_status(true, 3, 3)),
+        };
+        feed_host_zero_frame(&mut session, frame, [10 + frame as u8, p1], status);
+    }
+    assert_eq!(session.last_recv_frame, Frame::new(8));
+    assert_eq!(session.host_connect_status[1].last_frame, Frame::new(3));
+    for frame in 3..=4 {
+        assert_eq!(
+            session.inputs_at_frame(Frame::new(frame)).unwrap()[1],
+            (42, InputStatus::Disconnected),
+            "closed-era frame {frame} keeps its era's frozen value"
+        );
+    }
+}
+
+/// #1039: a freeze frame latched before it commits (a host's status is
+/// current when it forwards an older frame), then lowered by a second
+/// host's report, keeps the frozen value once that frame leaves the ring.
+#[test]
+fn a_freeze_latched_ahead_of_commits_keeps_its_value_past_the_ring() {
+    const RING: usize = 8;
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .with_spectator_config(crate::SpectatorConfig {
+            buffer_size: RING,
+            ..crate::SpectatorConfig::default()
+        })
+        .start_spectator_session_multi(&[test_addr(7451), test_addr(7452)], DummySocket)
+        .unwrap();
+    let feed = |session: &mut SpectatorSession<TestConfig>,
+                host: usize,
+                frames: std::ops::RangeInclusive<i32>| {
+        // Host 0 froze player 1 at 4, host 1 at 3; both report the drop
+        // from frame 1 on.
+        let freeze = if host == 0 { 4 } else { 3 };
+        for frame in frames {
+            let status = slot_one_status(frame >= 1, if frame >= 1 { freeze } else { 0 }, 1);
+            // test:
+            session.handle_host_input(
+                host,
+                PlayerInput::new(Frame::new(frame), 10 + frame as u8),
+                PlayerHandle::new(0),
+                status.clone(),
+                test_addr(7451 + host as u16),
+            );
+            if host == 0 || frame <= freeze {
+                // test:
+                session.handle_host_input(
+                    host,
+                    PlayerInput::new(Frame::new(frame), 40 + frame.min(freeze) as u8),
+                    PlayerHandle::new(1),
+                    status,
+                    test_addr(7451 + host as u16),
+                );
+            }
+        }
+    };
+    feed(&mut session, 0, 0..=1);
+    feed(&mut session, 1, 0..=1);
+    assert_eq!(session.last_recv_frame, Frame::new(1));
+    assert_eq!(session.host_connect_status[1].last_frame, Frame::new(3));
+    let last = (3 * RING) as i32;
+    feed(&mut session, 0, 2..=last);
+    feed(&mut session, 1, 2..=last);
+    assert!(session.spectator_divergence.is_none());
+    for frame in (last - RING as i32 + 1)..=last {
+        assert_eq!(
+            session.inputs_at_frame(Frame::new(frame)).unwrap()[1],
+            (43, InputStatus::Disconnected),
+            "frame {frame} plays the value at the freeze frame latched before it committed"
+        );
+    }
 }
