@@ -710,6 +710,11 @@ impl<T: Config> SpectatorSession<T> {
     /// host's lower `host_freeze_frame`, even for an empty era, but never to
     /// or below the follow before it (kept or pruned): frames from there up
     /// to the era's freeze were live in that cycle.
+    ///
+    /// A report counts whether its own frame lies above or at or below the
+    /// freeze it carries. A host that reopened before forwarding its frozen
+    /// frames sends those under a connected status (#1097), so its frames at
+    /// or below the freeze may be the only ones that report it.
     fn converge_frozen_era(&mut self, player_index: usize, frame: Frame, host_freeze_frame: Frame) {
         let Some(eras) = self.frozen_eras.get_mut(player_index) else {
             return;
@@ -726,10 +731,7 @@ impl<T: Config> SpectatorSession<T> {
         let Some(era) = eras.eras.get_mut(index) else {
             return;
         };
-        if host_freeze_frame < era.freeze
-            && host_freeze_frame < frame
-            && previous_follow <= host_freeze_frame
-        {
+        if host_freeze_frame < era.freeze && previous_follow <= host_freeze_frame {
             era.freeze = host_freeze_frame;
             let era = *era;
             self.relabel_frozen_era(player_index, era, next_freeze);
@@ -880,6 +882,7 @@ impl<T: Config> SpectatorSession<T> {
     /// that era's freeze, which were live
     /// ([`FrozenEras::current_cycle_floor`]).
     fn relabel_current_cycle(&mut self, player_index: usize) {
+        self.relabel_stats.current_cycle_pass();
         self.refresh_latched_frozen_input(player_index);
         let Some(latch) = self
             .host_connect_status
@@ -899,6 +902,8 @@ impl<T: Config> SpectatorSession<T> {
             .saturating_add(1)
             .max(floor.as_i32())
             .max(self.oldest_ring_frame());
+        self.relabel_stats
+            .visit(first, self.last_recv_frame.as_i32());
         for frame in first..=self.last_recv_frame.as_i32() {
             if let Some(label) = self.frame_label(player_index, Frame::new(frame)) {
                 self.write_label(player_index, label);
@@ -919,6 +924,7 @@ impl<T: Config> SpectatorSession<T> {
         era: FrozenEra,
         next_freeze: Option<Frame>,
     ) {
+        self.relabel_stats.era_pass();
         let frozen = self.committed_input_at(player_index, era.freeze);
         let later_drop_owns_above = next_freeze
             .or_else(|| {
@@ -939,6 +945,7 @@ impl<T: Config> SpectatorSession<T> {
             .saturating_sub(1)
             .min(later_drop_owns_above)
             .min(self.last_recv_frame.as_i32());
+        self.relabel_stats.visit(first, last);
         for frame in first..=last {
             let frame = Frame::new(frame);
             if let Some(committed) = self.committed_input_at(player_index, frame) {
