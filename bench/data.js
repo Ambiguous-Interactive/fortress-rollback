@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797532783867,
+  "lastUpdate": 1797550431341,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "ef388a7993faed3f570a298d9d0218391898c0bb",
-          "message": "perf(sessions): skip the per-slot floor-round walk once every relay is fresh (#986) (#996)\n\n## Description\n\nPart of #986: after a drop, each confirmation fold walked every remote\nendpoint once per slot.\n\n**Mechanism.** A dropped endpoint stays in `remotes`, so the\ndouble-failure relay topology (`pessimistic_floor_relay_topology`) stays\nengaged for the rest of the session. Inside the topology,\n`confirmed_frame` called `slot_round_incomplete` for every remote slot.\nEach call walked the endpoint map to ask whether some fold endpoint\nreports the slot connected while its floor round is unfresh. That is the\nO(N × R) per-slot walk #950 removed from the healthy fold, and after a\ndrop it came back on every fold for the rest of the session.\n\n**Fix.** `confirmed_frame` already walks the fold endpoints once\n(`relay_topology_visiting_fold_endpoints`). That walk now also notes\nwhether any of them has an unfresh round.\n- `slot_round_incomplete(handle, topo)` is true only if some fold\nendpoint is unfresh and reports `handle` connected. The visitor sees\nexactly the walk's endpoint set: running and not hot-join-reserved. So\nwhen none is unfresh, the hold check is false for every slot, and the\nfold passes `relay_topology && any_round_unfresh` as the gate.\n- With every round fresh, which is the steady state between prunes, the\nper-slot walks are skipped. After a prune, freshness resets, so the\nwalks run exactly as before until the round completes.\n- `confirmed_frame` takes `&self` and the fields it reads have no\ninterior mutability, so nothing can change between the shared walk and\nthe per-slot checks.\n\n**Defense.** Under `debug_assertions` or `paranoid`, every slot\ncross-checks the shortcut against the full walk (`slot_round_walk`,\nsplit out of `slot_round_incomplete` unchanged). A disagreement is\nreported as a Critical invariant violation, so every test that reaches\nthe relay topology also checks the equivalence.\n\n**What does not change:** holds, confirmation values, wire traffic, and\nthe `update_player_disconnects` fold. The issue's second suggestion was\ngating that fold on a status-change counter. An ablation that skips the\nfold entirely saves only 0.5% of a post-drop frame, and a counter would\nhave to instrument every status write, where one missed site would\nsilently delay disconnect propagation. It is dropped.\n\n## Measurements\n\nCachegrind Ir per survivor session per frame (two polls plus one\nadvance), bench profile, the method #950 used. \"Healthy\" is a mesh of\nthe same survivor count.\n\n| Row | `main` 980739cb | This PR | Healthy |\n| --- | --- | --- | --- |\n| N=16 post-drop, full frame | 341,094 (+90%) | 316,838 (+76%) | 179,611\n(N=15) |\n| N=8 post-drop, full frame | 126,284 (+72%) | 121,623 (+66%) | 73,353\n(N=7) |\n| N=16 post-drop, `advance_frame` only | 178,033 | 166,139 | 98,374 |\n| N=16 post-drop, `confirmed_frame` inclusive | 28,116 | 16,132 | 9,775\n|\n\n**Why this does not meet #986's 5% exit.**\n- An ablation that forces the relay topology off brings the N=16 frame\nto 203,881 Ir (+13.5%).\n- So about 83% of the remaining gap is the floor round itself: per-frame\n`FloorRequest`/`FloorReply` traffic, `pessimistic_floors`, and the\nround-floor fold. All of it runs forever because the topology never\ndisengages.\n- Letting it disengage changes the double-failure consensus gate. The\ncurrent spec models one contested slot, so that needs a multi-failure\nTLA+ model first.\n- That work is #995, with these numbers. #986 stays open until then, or\nre-ranks.\n\n**Bench rows.** `benches/h16p_mesh.rs` gains a `H-16P post-drop\nadvance_frame` group with `post_drop_mesh/N=8|16` and healthy\n`survivor_mesh/N=7|15` baselines.\n- They are the issue's requested reproduction and are informational: no\nbudget is enforced. The group name keeps them out of the CI budget job,\nwhich filters on `H-16P advance_frame`. Each fixture is built on the\nroutine's first call, which Criterion makes only for a selected id, so\nthe gated run builds none of them; it selects only the two `warmed_mesh`\nrows.\n- Local criterion medians with this PR: post-drop N=16 about 178 µs vs\nN=15 healthy about 119 µs; N=8 about 41 µs vs N=7 about 21 µs. Wall time\nvaried about ±5% between runs on this machine, so the Ir table above is\nthe evidence.\n- The fixture removes the last player, discards traffic sent to it, and\ndrives the survivors until every one has seen `PeerDropped`, tolerating\nonly `PredictionThreshold` while the removal commits. It asserts that\nevery survivor saw the drop, then settles 64 frames with no error\ntolerated and asserts every survivor is still running. The existing rows\nnow pass `DisconnectBehavior::default()` explicitly and are otherwise\nunchanged.\n\n## Red evidence\n\n`confirmed_frame_skips_the_round_walk_once_every_relay_is_fresh`:\n- It pins zero per-slot walks once every relay is fresh, and that one\nrelay reset unfresh brings the walk back.\n- With the shortcut disabled (`main`'s gate) it fails: 3 walks where 0\nwere expected.\n\n`confirmed_frame_post_prune_holds_when_no_relay_has_replied`:\n- Every relay is unfresh and reports the slots connected, so\nconfirmation must hold at the last confirmed frame.\n- It catches an inverted freshness test in the visitor. That mutant\npasses the existing mixed fresh/unfresh test\n(`confirmed_frame_post_prune_unreplied_relay_holds_at_last_confirmed`)\nand was verified to fail here.\n\n## Type of Change\n\n- [x] ⚡ Performance improvement\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none` (model unchanged). `confirmed_frame` maps to\n`coordinated-barrier` and `double-failure-relay`. The change is an exact\nrewrite of the hold check `DoubleFailureRelay.tla` models\n(`AsyncAckSoundRoundSeq`'s `ackFresh` hold), so no spec changes. Both\nnew tests are registered on both components, as #950 did for its fold\nchange, and `model-impact.py affected` reports a verification update\npresent for each.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no new fallible paths)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (`confirmed_frame`\ncomments, `slot_round_walk` rustdoc, bench rustdoc)\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n(folded into the unreleased #979 post-drop speed entry; the changelog is\nat its 24-entry budget)\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n- `cargo tfull` (3958/3958), doctests, rustdoc with `-D warnings`,\nclippy, and `agent-preflight.py --full --auto-fix`.\n- All 79 `confirmed_frame`, `slot_round_incomplete`, fold-endpoint, and\nfloor-round unit tests. The debug cross-check ran through every\nrelay-topology test in the suite and reported no disagreement.\n- CI round 2 (fc04185d) addresses CodeRabbit's round-1 finding: the\npost-drop fixtures were still built under the gated filter.\n- Fresh-context review: 0 Critical/Major. Its two Minors are addressed:\nthe bench group is renamed out of the gated job, and the remainder is\nfiled as #995, with #986 referenced rather than closed. The\nchangelog-wording and TLA+ README nits are fixed.\n\n## Related Issues\n\nRefs #986 (the per-slot fold walk; the floor-round remainder is #995)\nRelates to #950, #979, #988, #903\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-13T09:11:02Z",
-          "tree_id": "efaa85a8242236777568d2901fdfce1a17db7f1e",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/ef388a7993faed3f570a298d9d0218391898c0bb"
-        },
-        "date": 1797153828945,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60814,
-            "range": "± 795",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 31799,
-            "range": "± 263",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1661,
-            "range": "± 112",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1556,
-            "range": "± 113",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2994,
-            "range": "± 182",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2839,
             "range": "± 188",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "48bc9d4bb809309a91d2cc61afb137637feb92d5",
+          "message": "test(spectator): pin the relabel guards #1098's mutation run missed; converge an era on any lower report (#1100)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Summary\n\nFollow-up to #1098 (#1039). Its merge-group mutation run\n([50121982251](https://github.com/Ambiguous-Interactive/fortress-rollback/actions/runs/50121982251))\nmissed 8 mutants in `src/sessions/p2p_spectator_session/convergence.rs`.\n\nMost of them could not change a played frame. A relabel is idempotent,\nso the guards that skip one save work rather than change output. And the\nring floor only bounds how many frames a relabel visits: frames that\nhave left the ring fail their frame-tag check either way. What those\nmutants would break is cost. Without the guards, a dropped slot rewrites\nthe ring on every commit. Without the floor, a relabel walks every frame\nsince frame 0.\n\nSo this PR adds `relabel_stats`, which counts relabel passes per path\nand the widest span any one pass visited. The new tests assert on it.\n\nIn test builds it is a real counter. Otherwise it is a zero-sized type\nwith inlined no-op methods, so production code and size are unchanged.\nIt does not use field-level `#[cfg(test)]`, because `violation_sites.py`\ntreats such an attribute as gating the next `{…}` block. On a struct\nfield, that block is the whole following `impl`, and the scan then\nreports its production sites as removed.\n\nOne mutant site was a real gap. `converge_frozen_era` lowered a closed\nera only on a report whose own frame lay above the freeze it carried\n(`host_freeze_frame < frame`). A host that reopened before forwarding\nits frozen frames sends them under a connected status (#1097). Its\nframes at or below its freeze can then be the only reports of that\nfreeze, so the era never converged. The check is removed. That matches\nthe current-cycle convergence (`converge_latched_drop_status`), which\nnever had it. The bound that keeps an era above the previous follow is\nunchanged.\n\n**Review round 1** (fresh-context reviewer and CodeRabbit, the same\nMajor). A late report that lowers a closed era's freeze relabelled only\nthe frames that era still owns: `relabel_frozen_era` stops at a later\ndrop's freeze. That later drop had relabelled only frames above the\nera's *old* freeze. So the frames between the two freezes kept\n`Confirmed` when the drop arrived first, and took the drop's frozen\nlabel when the report arrived first.\n\nThe class predates this PR (reports above their freeze), and removing\nthe frame check widened it. `hand_over_unfrozen_frames` now gives those\nframes to the later drop, so both orders agree:\n`a_lowered_era_hands_frames_above_a_later_drop_to_it_in_either_order`\nruns both orders and was red before the fix. The reviewer's Minor about\nepochs is pre-existing on main and is filed as #1101.\n\n| Missed mutant | Pinned by |\n| --- | --- |\n| `latch_froze_more` `&&`→`\\|\\|`, delete `!`, `<`→`<=` |\n`a_steady_drop_relabels_only_when_its_latch_changes`: only the adopting\ncommit and one lowering relabel, never a steady commit. |\n| `converge_frozen_era` `host_freeze_frame < era.freeze` → `<=` |\n`a_report_at_a_closed_eras_freeze_does_not_relabel_it`: a report at the\nera's own freeze makes no era pass. A lower one makes one pass and\nrelabels. |\n| `converge_frozen_era` `host_freeze_frame < frame` → `<=` | Condition\nremoved. `a_report_at_or_below_its_own_freeze_lowers_the_closed_era`\nreports on frame 2, below its freeze of 3. It fails on main and with a\n`<= frame` check: frame 4 stays `(44, Confirmed)`, where it should play\n`(43, Disconnected)`. |\n| `oldest_ring_frame` → `0`, `-1` |\n`a_late_lowering_relabels_the_oldest_frame_in_the_ring` now also asserts\nthat no pass visits more than the ring. |\n| `oldest_ring_frame` → `1` |\n`a_drop_frozen_before_any_input_relabels_frame_zero`: a drop with freeze\n`Frame::NULL` relabels frame 0. |\n\nThe CHANGELOG #1039 entry now also covers the era fix. `[Unreleased]`\nstays at 24 entries, none over 280 characters.\n\n## Validation\n\n- Each of the 7 mutants that still apply, applied by hand, fails the\ntest named above. The eighth's condition no longer exists.\n- Tier: fmt, clippy (test and non-test builds), full suite 4097,\nhot-join suite 4098, preflight, all-targets listing, API census and\nmodel impact all pass.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T23:20:32Z",
+          "tree_id": "3a3cbcc375c3c3d2c3482ce0232c2db15a368245",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/48bc9d4bb809309a91d2cc61afb137637feb92d5"
+        },
+        "date": 1797550429542,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 26284,
+            "range": "± 1908",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 14351,
+            "range": "± 1258",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 477,
+            "range": "± 9",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 607,
+            "range": "± 11",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5332,
+            "range": "± 277",
             "unit": "ns/iter"
           }
         ]
