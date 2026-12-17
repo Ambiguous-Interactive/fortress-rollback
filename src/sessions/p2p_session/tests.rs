@@ -27906,9 +27906,24 @@ mod npeer_mesh {
     /// retry onto a strictly later activation frame.
     #[test]
     fn npeer_pre_ack_abort_leaves_survivor_reserved_and_guards_next_serve() {
-        // Serve budget: outlasts the pre-abort assertions (~9 polls) and
+        let observer = Arc::new(crate::telemetry::CollectingObserver::new());
+        let _scope = crate::telemetry::push_violation_observer(
+            Arc::clone(&observer) as Arc<dyn crate::telemetry::ViolationObserver>
+        );
+        let open_serve_warnings = || {
+            observer
+                .violations()
+                .into_iter()
+                .filter(|violation| {
+                    violation
+                        .message
+                        .contains("concluded ReactivateSlotAck for the open serve")
+                })
+                .count()
+        };
+        // Serve budget: outlasts the pre-abort assertions (~11 polls) and
         // expires inside the exhaust loop below.
-        let mut duo = mesh_with_dropped_slot(16, 6);
+        let mut duo = mesh_with_dropped_slot(18, 6);
 
         let f_pre = duo.b.local_connect_status[2];
         assert!(f_pre.disconnected, "slot 2 is dropped on B");
@@ -27949,23 +27964,74 @@ mod npeer_mesh {
 
         // A concluded ack, even for this attempt's (h, F), says only that
         // nothing is pending at B: it never counts as a reopen ack (#1084).
-        duo.b
-            .player_reg
-            .remotes
-            .get_mut(&addr_a())
-            .expect("B's coordinator endpoint")
-            .send_reactivate_slot_ack(2, serve_f, true);
-        for _ in 0..2 {
-            duo.poll_round(Some(&mut c2));
+        // One naming the open serve can only be forged, so it warns; one for
+        // another attempt is an earlier outcome's ack still in flight, so it
+        // is counted as an ignored lifecycle message.
+        let ignored = |duo: &Duo| duo.a.metrics().hot_join_lifecycle_messages_ignored;
+        let ignored_before = ignored(&duo);
+        for (frame, warnings, ignored_after) in [
+            (serve_f, 1, ignored_before),
+            (Frame::new(serve_f.as_i32() + 7), 1, ignored_before + 1),
+        ] {
+            duo.b
+                .player_reg
+                .remotes
+                .get_mut(&addr_a())
+                .expect("B's coordinator endpoint")
+                .send_reactivate_slot_ack(2, frame, true);
+            for _ in 0..2 {
+                duo.poll_round(Some(&mut c2));
+            }
+            assert!(
+                duo.a
+                    .hot_join
+                    .npeer
+                    .as_ref()
+                    .is_some_and(|serve| serve.pending_acks.contains(&addr_b())),
+                "a concluded ReactivateSlotAck is not a reopen ack (B still pending, frame {frame})"
+            );
+            assert_eq!(open_serve_warnings(), warnings, "frame {frame}");
+            assert_eq!(ignored(&duo), ignored_after, "frame {frame}");
         }
-        assert!(
-            duo.a
+
+        // B acknowledges no outcome of the attempt it still holds pending,
+        // only one for another attempt or from another coordinator. The last
+        // case points B's pending attempt at C for the call (B's endpoint to
+        // the dropped C is not running, so it cannot be the sender).
+        let b_acks_sent_to_a = |duo: &mut Duo| {
+            let b = &mut duo.b;
+            b.player_reg
+                .remotes
+                .get_mut(&addr_a())
+                .expect("B's coordinator endpoint")
+                .send_all_messages(&mut b.socket);
+            duo.bus.drop_count(addr_b(), addr_a(), "ReactivateSlotAck")
+        };
+        let set_pending_coordinator = |duo: &mut Duo, coordinator: SocketAddr| {
+            duo.b
                 .hot_join
-                .npeer
-                .as_ref()
-                .is_some_and(|serve| serve.pending_acks.contains(&addr_b())),
-            "a concluded ReactivateSlotAck is not a reopen ack (B still pending)"
-        );
+                .pending_reactivation
+                .as_mut()
+                .expect("B holds the attempt pending")
+                .coordinator_addr = coordinator;
+        };
+        duo.bus.block(addr_b(), addr_a(), "ReactivateSlotAck");
+        for (coordinator, frame, acked) in [
+            (addr_a(), serve_f, false),
+            (addr_a(), Frame::new(serve_f.as_i32() + 1), true),
+            (addr_c(), serve_f, true),
+        ] {
+            set_pending_coordinator(&mut duo, coordinator);
+            let before = b_acks_sent_to_a(&mut duo);
+            duo.b.acknowledge_concluded_lifecycle(&addr_a(), 2, frame);
+            assert_eq!(
+                b_acks_sent_to_a(&mut duo) - before,
+                u64::from(acked),
+                "B acks A's outcome for frame {frame} (pending coordinator {coordinator}): {acked}"
+            );
+        }
+        set_pending_coordinator(&mut duo, addr_a());
+        duo.bus.unblock(addr_b(), addr_a(), "ReactivateSlotAck");
 
         // B is pending but never reopens (the joiner never syncs to B).
         for _ in 0..4 {
@@ -40019,6 +40085,21 @@ mod npeer_mesh {
             duo.bus.drop_count(addr_a(), addr_b(), "JoinAborted")
                 > u64::try_from(NPEER_JOIN_LIFECYCLE_RESENDS).expect("small constant"),
             "A kept re-sending the abort to B past the burst"
+        );
+
+        // A concluded ack for another attempt's frame does not end the wait.
+        duo.b
+            .player_reg
+            .remotes
+            .get_mut(&addr_a())
+            .expect("B's coordinator endpoint")
+            .send_reactivate_slot_ack(2, Frame::new(serve_f.as_i32() + 1), true);
+        for _ in 0..2 {
+            duo.poll_round(Some(&mut c2));
+        }
+        assert!(
+            awaits_b(&duo),
+            "a concluded ack for another frame leaves A awaiting B"
         );
 
         for concluded in [false, true] {
