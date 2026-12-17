@@ -2976,7 +2976,7 @@ impl<T: Config> P2PSession<T> {
     /// Defensive: never acknowledges while the attempt it names is still
     /// pending here (every matching handler clears it today).
     #[cfg(feature = "hot-join")]
-    fn acknowledge_concluded_lifecycle(
+    pub(super) fn acknowledge_concluded_lifecycle(
         &mut self,
         sender: &T::Address,
         handle: usize,
