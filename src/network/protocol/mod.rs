@@ -8,6 +8,7 @@ mod event;
 mod handshake_trace;
 mod input_bytes;
 mod state;
+mod status_runs;
 
 pub use event::Event;
 #[cfg(feature = "trace-validation")]
@@ -19,6 +20,7 @@ pub use handshake_trace::{
 };
 use input_bytes::{log_input_decode_error, InputBytes, InputSource};
 pub use state::ProtocolState;
+use status_runs::StatusRuns;
 
 use crate::error::{allocation_failed, SerializationErrorKind};
 use crate::frame_info::PlayerInput;
@@ -530,6 +532,10 @@ where
 
     // input compression
     pending_output: VecDeque<InputBytes>,
+    /// On a spectator link, the connect-status each frame of `pending_output`
+    /// was queued with, so a re-send keeps each frame's own (#1097). Empty on
+    /// a player link, whose re-sends carry the current status.
+    pending_status_runs: StatusRuns,
     /// Reusable XOR-delta scratch for [`Self::send_pending_output_with_decoded_byte_cap`]
     /// and the connect-status nudge. Cleared per encode and kept across sends so
     /// the intermediate delta buffer is not reallocated every packet.
@@ -1216,6 +1222,7 @@ impl<T: Config> UdpProtocol<T> {
 
             // input compression
             pending_output: VecDeque::new(),
+            pending_status_runs: StatusRuns::default(),
             encode_scratch: Vec::new(),
             last_acked_input,
             spare_input_bytes: None,
@@ -3622,6 +3629,7 @@ impl<T: Config> UdpProtocol<T> {
     #[cfg(feature = "hot-join")]
     pub(crate) fn clear_pending_output(&mut self) {
         self.pending_output.clear();
+        self.pending_status_runs.clear();
     }
 }
 

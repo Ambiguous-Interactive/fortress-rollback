@@ -712,9 +712,10 @@ impl<T: Config> SpectatorSession<T> {
     /// to the era's freeze were live in that cycle.
     ///
     /// A report counts whether its own frame lies above or at or below the
-    /// freeze it carries. A host that reopened before forwarding its frozen
-    /// frames sends those under a connected status (#1097), so its frames at
-    /// or below the freeze may be the only ones that report it.
+    /// freeze it carries. A host that froze lower forwarded its frozen value
+    /// for the frames above its freeze, which can disagree with the
+    /// canonical host's, so its frames at or below the freeze may be the
+    /// only ones that report it.
     fn converge_frozen_era(&mut self, player_index: usize, frame: Frame, host_freeze_frame: Frame) {
         let Some(eras) = self.frozen_eras.get_mut(player_index) else {
             return;

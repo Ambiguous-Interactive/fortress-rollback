@@ -289,6 +289,7 @@ ea19ea1215c1c68c	NetworkProtocol	"\"Rejecting N-peer hot-join snapshot at frame 
 ea8b0ddfe57a8d90	InternalError	"\"Failed to record skipped replay frame {}: {}\""
 eadf7981667e7a9d	NetworkProtocol	"\"Ignoring stale JoinAborted for slot {} frame {} from {:?} (pending attempt: slot {} frame {} from {:?})\""
 ebd96125cdbf7bb6	InputQueue	"\"Invalid previous_position {} in gap fill loop\""
+ec581602c7636ab9	NetworkProtocol	"\"spectator link could not record the connect status of frame {}; it is re-sent with the previous frame's\""
 ecf1850c5e8d2401	NetworkProtocol	"\"Failed to reserve ChaosSocket in-flight packet slot\""
 ed9dc93b9f8142d7	NetworkProtocol	"\"Failed to reserve ChaosSocket reorder buffer\""
 eea10f7c37ce0293	InternalError	"\"Invalid player handle {} in converge_reserved_slot_freeze - ignoring\""

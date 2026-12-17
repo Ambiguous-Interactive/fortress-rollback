@@ -9042,6 +9042,212 @@ fn a_spectator_link_acknowledges_every_batch_at_once() {
     }
 }
 
+/// A running endpoint of a spectator link (input-queue length 0, #912).
+fn running_spectator_link() -> UdpProtocol<TestConfig> {
+    let mut protocol: UdpProtocol<TestConfig> = UdpProtocol::new(
+        vec![PlayerHandle::new(0), PlayerHandle::new(1)],
+        test_addr(),
+        2,
+        2,
+        8,
+        0,
+        Duration::from_secs(5),
+        Duration::from_secs(3),
+        60,
+        DesyncDetection::Off,
+        SyncConfig::default(),
+        ProtocolConfig::default(),
+        TimeSyncConfig::default(),
+    )
+    .expect("a spectator link constructs");
+    protocol.synchronize().unwrap();
+    complete_test_sync(&mut protocol);
+    protocol.send_queue.clear();
+    protocol.event_queue.clear();
+    protocol
+}
+
+/// Two frames of input for a two-player spectator link.
+fn spectator_link_inputs(frame: i32) -> BTreeMap<PlayerHandle, PlayerInput<TestInput>> {
+    (0..2)
+        .map(|player| {
+            (
+                PlayerHandle::new(player),
+                PlayerInput::new(
+                    Frame::new(frame),
+                    TestInput {
+                        inp: 10 + frame as u32,
+                    },
+                ),
+            )
+        })
+        .collect()
+}
+
+fn drain_queued_inputs(protocol: &mut UdpProtocol<TestConfig>) -> Vec<Input> {
+    protocol
+        .send_queue
+        .drain(..)
+        .filter_map(|message| match message.body {
+            MessageBody::Input(input) => Some(input),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Each frame the spectator decodes, with player 1's input and its status
+/// from the packet that delivered it.
+fn delivered_statuses(
+    receiver: &mut UdpProtocol<TestConfig>,
+    inputs: &[Input],
+) -> Vec<(i32, u32, ConnectionStatus)> {
+    for input in inputs {
+        receiver.on_input(input);
+    }
+    receiver
+        .event_queue
+        .drain(..)
+        .filter_map(|event| match event {
+            Event::Input {
+                input,
+                player,
+                peer_connect_status,
+            } if player == PlayerHandle::new(1) => Some((
+                input.frame.as_i32(),
+                input.input.inp,
+                peer_connect_status.expect("the spectator keeps packet statuses")[1],
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// #1097: a host forwards each frame with the connect-status it had for
+/// that frame. A retransmit after the status changed keeps each frame's own
+/// status rather than stamping every queued frame with the newest one.
+#[test]
+fn a_spectator_link_resends_each_frame_with_its_own_status() {
+    let frozen = ConnectionStatus {
+        disconnected: true,
+        last_frame: Frame::new(0),
+        epoch: 1,
+    };
+    let reopened = ConnectionStatus {
+        disconnected: false,
+        last_frame: Frame::new(3),
+        epoch: 2,
+    };
+    let status = |slot_one| vec![ConnectionStatus::default(), slot_one];
+    let mut host = running_spectator_link();
+    let mut spectator = running_spectator_link();
+    spectator.enable_input_connect_status_snapshots();
+
+    // Frames 0..=3 go out under the drop, and every packet is lost.
+    for frame in 0..=3 {
+        host.send_input(&spectator_link_inputs(frame), &status(frozen));
+    }
+    host.send_queue.clear();
+    // The slot reopens at 4; frames 4..=5 go out connected.
+    for frame in 4..=5 {
+        host.send_input(&spectator_link_inputs(frame), &status(reopened));
+    }
+    // A later batch would be encoded against frame 3, which a spectator that
+    // has received nothing would read as the blank input: without an ack the
+    // host sends only the first.
+    let batches = drain_queued_inputs(&mut host);
+    assert_eq!(
+        batches
+            .iter()
+            .map(|batch| (batch.start_frame.as_i32(), batch.blank_reference))
+            .collect::<Vec<_>>(),
+        vec![(0, true), (0, true)],
+        "one first batch for each of frames 4 and 5"
+    );
+    let mut delivered = delivered_statuses(&mut spectator, &batches);
+    // Without an ack the host sends only the first run; the spectator acks it.
+    for message in spectator.send_queue.drain(..) {
+        if let MessageBody::InputAck(ack) = message.body {
+            host.on_input_ack(ack);
+        }
+    }
+    host.send_input(&spectator_link_inputs(6), &status(reopened));
+    delivered.extend(delivered_statuses(
+        &mut spectator,
+        &drain_queued_inputs(&mut host),
+    ));
+
+    let expected: Vec<(i32, u32, ConnectionStatus)> = (0..=6)
+        .map(|frame| {
+            let status = if frame <= 3 { frozen } else { reopened };
+            (frame, 10 + frame as u32, status)
+        })
+        .collect();
+    assert_eq!(delivered, expected);
+}
+
+/// #1097: with an ack held, a re-send spanning a status change goes out as
+/// one batch per status, the later encoded against the frame before it. A
+/// spectator that missed the earlier batch drops the later one as a gap
+/// rather than decoding it against the wrong reference.
+#[test]
+fn a_spectator_link_splits_a_resend_at_a_status_change() {
+    let frozen = ConnectionStatus {
+        disconnected: true,
+        last_frame: Frame::new(0),
+        epoch: 1,
+    };
+    let reopened = ConnectionStatus {
+        disconnected: false,
+        last_frame: Frame::new(3),
+        epoch: 2,
+    };
+    let status = |slot_one| vec![ConnectionStatus::default(), slot_one];
+    let mut host = running_spectator_link();
+    let mut spectator = running_spectator_link();
+    spectator.enable_input_connect_status_snapshots();
+    for frame in 0..=1 {
+        host.send_input(&spectator_link_inputs(frame), &status(frozen));
+    }
+    let delivered = delivered_statuses(&mut spectator, &drain_queued_inputs(&mut host));
+    assert_eq!(delivered.len(), 2);
+    for message in spectator.send_queue.drain(..) {
+        if let MessageBody::InputAck(ack) = message.body {
+            host.on_input_ack(ack);
+        }
+    }
+    for frame in 2..=3 {
+        host.send_input(&spectator_link_inputs(frame), &status(frozen));
+    }
+    for frame in 4..=5 {
+        host.send_input(&spectator_link_inputs(frame), &status(reopened));
+    }
+    host.send_queue.clear();
+
+    host.send_pending_output(&status(reopened));
+    let batches = drain_queued_inputs(&mut host);
+    assert_eq!(
+        batches
+            .iter()
+            .map(|batch| (batch.start_frame.as_i32(), batch.blank_reference))
+            .collect::<Vec<_>>(),
+        vec![(2, false), (4, false)]
+    );
+    assert!(
+        delivered_statuses(&mut spectator, &batches[1..]).is_empty(),
+        "without frames 2..=3 the later batch is a gap"
+    );
+    assert_eq!(spectator.last_recv_frame(), Frame::new(1));
+    let delivered = delivered_statuses(&mut spectator, &batches);
+    // Each batch decodes to the inputs sent: the later one against frame 3.
+    let expected: Vec<(i32, u32, ConnectionStatus)> = (2..=5)
+        .map(|frame| {
+            let status = if frame <= 3 { frozen } else { reopened };
+            (frame, 10 + frame as u32, status)
+        })
+        .collect();
+    assert_eq!(delivered, expected);
+}
+
 /// #1042: an `Input` that starts past the next expected frame cannot be
 /// decoded, but its piggybacked ack acknowledges this endpoint's own inputs
 /// and does not depend on them. It is applied, so the acknowledged inputs

@@ -511,11 +511,9 @@ impl<T: Config> P2PSession<T> {
                 );
                 continue;
             }
-            if let Some(status) = self.local_connect_status.get_mut(handle.as_usize()) {
-                Self::arm_status_epoch(status, false);
-                status.last_frame =
-                    safe_frame_sub!(activation_frame, 1, "P2PSession::poll_hot_join_host reopen");
-            } else {
+            let seeded_last_frame =
+                safe_frame_sub!(activation_frame, 1, "P2PSession::poll_hot_join_host reopen");
+            if !self.reopen_local_connect_status(handle, activation_frame, seeded_last_frame) {
                 report_violation!(
                     ViolationSeverity::Error,
                     ViolationKind::InternalError,
@@ -1257,11 +1255,9 @@ impl<T: Config> P2PSession<T> {
                 e
             );
         }
-        if let Some(status) = self.local_connect_status.get_mut(handle.as_usize()) {
-            Self::arm_status_epoch(status, false);
-            status.last_frame =
-                safe_frame_sub!(activation_frame, 1, "P2PSession::commit_npeer_serve");
-        } else {
+        let seeded_last_frame =
+            safe_frame_sub!(activation_frame, 1, "P2PSession::commit_npeer_serve");
+        if !self.reopen_local_connect_status(handle, activation_frame, seeded_last_frame) {
             report_violation!(
                 ViolationSeverity::Error,
                 ViolationKind::InternalError,
@@ -1966,6 +1962,7 @@ impl<T: Config> P2PSession<T> {
                 e
             );
         }
+        self.forget_spectator_reopen(handle);
         if let Some(status) = self.local_connect_status.get_mut(handle.as_usize()) {
             status.last_frame = pre_freeze_status.last_frame;
             Self::arm_status_epoch(status, pre_freeze_status.disconnected);
@@ -2891,11 +2888,9 @@ impl<T: Config> P2PSession<T> {
                 e
             );
         }
-        if let Some(status) = self.local_connect_status.get_mut(handle.as_usize()) {
-            Self::arm_status_epoch(status, false);
-            status.last_frame =
-                safe_frame_sub!(frame, 1, "P2PSession::progress_pending_reactivation");
-        } else {
+        let seeded_last_frame =
+            safe_frame_sub!(frame, 1, "P2PSession::progress_pending_reactivation");
+        if !self.reopen_local_connect_status(handle, frame, seeded_last_frame) {
             report_violation!(
                 ViolationSeverity::Error,
                 ViolationKind::InternalError,
@@ -3133,14 +3128,12 @@ impl<T: Config> P2PSession<T> {
                     e
                 );
             }
-            if let Some(status) = self.local_connect_status.get_mut(handle.as_usize()) {
-                Self::arm_status_epoch(status, false);
-                status.last_frame = safe_frame_sub!(
-                    frame,
-                    1,
-                    "P2PSession::handle_join_committed_directive reopen"
-                );
-            } else {
+            let seeded_last_frame = safe_frame_sub!(
+                frame,
+                1,
+                "P2PSession::handle_join_committed_directive reopen"
+            );
+            if !self.reopen_local_connect_status(handle, frame, seeded_last_frame) {
                 report_violation!(
                     ViolationSeverity::Error,
                     ViolationKind::InternalError,

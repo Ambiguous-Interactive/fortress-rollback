@@ -3288,6 +3288,229 @@ fn spectator_flush_skips_unservable_reactivation_gap_instead_of_wedging() {
     );
 }
 
+/// #1097: a two-peer host reopens a reserved slot at its activation frame
+/// before its spectator stream forwards every frame below that frame. Those
+/// frames go out under the drop the reopen ended, not the reopened status,
+/// so a spectator plays them frozen as the host did.
+#[test]
+#[cfg(feature = "hot-join")]
+fn spectator_frames_below_a_reopen_keep_the_drop_status() {
+    use crate::network::messages::{StateSnapshot, StateSnapshotAck};
+    use crate::sessions::config::SyncConfig;
+    use crate::time_sync::TimeSyncConfig;
+    use std::time::Duration;
+
+    /// Records each sent message with its destination.
+    struct AddressedSocket {
+        sent: Arc<std::sync::Mutex<Vec<(SocketAddr, Message)>>>,
+    }
+    impl NonBlockingSocket<SocketAddr> for AddressedSocket {
+        fn send_to(&mut self, msg: &Message, addr: &SocketAddr) {
+            self.sent
+                .lock()
+                .expect("socket lock")
+                .push((*addr, msg.clone()));
+        }
+        fn receive_all_messages(&mut self) -> Vec<(SocketAddr, Message)> {
+            Vec::new()
+        }
+    }
+
+    let joiner = test_addr(9131);
+    let spectator = test_addr(9132);
+    let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let local = PlayerHandle::new(0);
+    let reserved = PlayerHandle::new(1);
+    let mut host: P2PSession<TestConfig> = SessionBuilder::new()
+        .with_num_players(2)
+        .expect("num_players")
+        .add_player(PlayerType::Local, local)
+        .expect("local player")
+        .add_reserved_player(joiner, reserved)
+        .expect("reserved slot")
+        .add_player(PlayerType::Spectator(spectator), PlayerHandle::new(2))
+        .expect("spectator")
+        .start_p2p_session_skip_hot_join_build_guards_for_test(AddressedSocket {
+            sent: Arc::clone(&sent),
+        })
+        .expect("staged serving host");
+    host.poll_remote_clients();
+    host.player_reg
+        .spectators
+        .get_mut(&spectator)
+        .expect("spectator endpoint")
+        .force_running_for_tests();
+    let advance = |host: &mut P2PSession<TestConfig>| {
+        host.add_local_input(local, 1u8).expect("stage input");
+        for request in host.advance_frame().expect("advance") {
+            if let FortressRequest::SaveGameState { cell, frame } = request {
+                cell.save(frame, Some(0), Some(0));
+            }
+        }
+    };
+    for _ in 0..6 {
+        advance(&mut host);
+    }
+    let dropped = host.local_connect_status[reserved.as_usize()];
+    assert!(dropped.disconnected, "a reserved slot is frozen");
+
+    // The joiner acks a snapshot two frames ahead of the spectator cursor.
+    let activation = host.next_spectator_frame.try_add(2).expect("frame");
+    host.hot_join.joining.insert(
+        reserved,
+        JoinServe {
+            addr: joiner,
+            frame: activation,
+            snapshot: StateSnapshot {
+                frame: activation.saturating_prev(),
+                num_players: 2,
+                state_bytes: vec![0],
+                bridge_inputs: Vec::new(),
+                bridge_statuses: Vec::new(),
+                checksum: None,
+                certified_dropped: Vec::new(),
+                checksum_basis: crate::network::messages::ChecksumBasis::none(),
+            },
+            polls_since_serve: 0,
+        },
+    );
+    let endpoint = host.player_reg.remotes.get_mut(&joiner).expect("joiner");
+    endpoint.force_running_for_tests();
+    endpoint.handle_message(&Message {
+        header: MessageHeader::new(1),
+        body: MessageBody::StateSnapshotAck(StateSnapshotAck { frame: activation }),
+    });
+    host.poll_hot_join_host();
+    assert!(
+        !host.local_connect_status[reserved.as_usize()].disconnected,
+        "the serve reopened the slot"
+    );
+    let owed = host.next_spectator_frame;
+    assert!(
+        owed < activation,
+        "frames below the activation are still owed"
+    );
+
+    // The joiner's first input, at the activation frame, confirms the frames
+    // below it, which the next advance forwards.
+    let mut joiner_side: UdpProtocol<TestConfig> = UdpProtocol::new(
+        vec![reserved],
+        test_addr(9133),
+        2,
+        1,
+        8,
+        crate::input_queue::INPUT_QUEUE_LENGTH,
+        Duration::from_secs(5),
+        Duration::from_secs(3),
+        60,
+        DesyncDetection::Off,
+        SyncConfig::default(),
+        ProtocolConfig::default(),
+        TimeSyncConfig::default(),
+    )
+    .expect("joiner-side endpoint");
+    joiner_side.force_running_for_tests();
+    let mut joiner_input = BTreeMap::new();
+    joiner_input.insert(reserved, PlayerInput::new(activation, 2u8));
+    joiner_side.send_input(&joiner_input, &host.local_connect_status);
+    let from_joiner = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut joiner_socket: Box<dyn NonBlockingSocket<SocketAddr>> = Box::new(RecordingSocket {
+        sent: Arc::clone(&from_joiner),
+    });
+    joiner_side.send_all_messages(&mut joiner_socket);
+    for message in from_joiner.lock().expect("recording socket lock").iter() {
+        if let MessageBody::Input(input) = &message.body {
+            host.player_reg
+                .remotes
+                .get_mut(&joiner)
+                .expect("joiner")
+                .handle_message(&Message {
+                    header: MessageHeader::new(1),
+                    body: MessageBody::Input(input.clone()),
+                });
+        }
+    }
+    host.poll_remote_clients();
+    advance(&mut host);
+    assert!(
+        host.next_spectator_frame >= activation,
+        "the advance forwarded the frames below the activation (cursor {:?})",
+        host.next_spectator_frame
+    );
+    let last = sent
+        .lock()
+        .expect("socket lock")
+        .iter()
+        .rev()
+        .find_map(|(addr, message)| match &message.body {
+            MessageBody::Input(input) if *addr == spectator => Some(input.clone()),
+            _ => None,
+        })
+        .expect("the spectator was sent input");
+    assert_eq!(
+        last.peer_connect_status[reserved.as_usize()],
+        dropped,
+        "frames {owed:?}..{activation:?} were played frozen"
+    );
+}
+
+/// #1097: a reopen is recorded for the spectator stream only when it ended
+/// a drop. It is forgotten when reverted, and once the stream forwards its
+/// activation frame.
+#[test]
+#[cfg(feature = "hot-join")]
+fn a_spectator_reopen_is_kept_until_reverted_or_forwarded() {
+    let mut session = create_two_player_session();
+    let slot = PlayerHandle::new(1);
+    let dropped = ConnectionStatus {
+        disconnected: true,
+        last_frame: Frame::new(2),
+        epoch: 1,
+    };
+    let status_at = |session: &mut P2PSession<TestConfig>, frame: i32| {
+        session.fill_spectator_frame_status(Frame::new(frame));
+        session.spectator_frame_status[1]
+    };
+    session.local_connect_status[1] = dropped;
+    assert!(session.reopen_local_connect_status(slot, Frame::new(6), Frame::new(5)));
+    let reopened = session.local_connect_status[1];
+    assert_eq!(
+        reopened,
+        ConnectionStatus {
+            disconnected: false,
+            last_frame: Frame::new(5),
+            epoch: 2,
+        }
+    );
+    assert_eq!(status_at(&mut session, 5), dropped);
+    assert_eq!(status_at(&mut session, 6), reopened);
+
+    // Reopening a live slot ends no drop and keeps the record.
+    assert!(session.reopen_local_connect_status(slot, Frame::new(6), Frame::new(5)));
+    assert_eq!(status_at(&mut session, 5), dropped);
+
+    // Reverted: the slot's frames take its restored status.
+    session.forget_spectator_reopen(slot);
+    assert_eq!(status_at(&mut session, 5), reopened);
+
+    // Recorded again, then forwarded up to and past its activation frame.
+    session.local_connect_status[1] = dropped;
+    assert!(session.reopen_local_connect_status(slot, Frame::new(6), Frame::new(5)));
+    session.forget_forwarded_spectator_reopens(Frame::new(5));
+    assert_eq!(
+        status_at(&mut session, 5),
+        dropped,
+        "5 is below the activation"
+    );
+    session.forget_forwarded_spectator_reopens(Frame::new(6));
+    assert_eq!(status_at(&mut session, 5), session.local_connect_status[1]);
+
+    assert!(
+        !session.reopen_local_connect_status(PlayerHandle::new(9), Frame::new(6), Frame::new(5)),
+        "a handle with no status is refused"
+    );
+}
+
 fn test_addr(port: u16) -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
 }
