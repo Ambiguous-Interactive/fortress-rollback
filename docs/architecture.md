@@ -233,6 +233,7 @@ UdpProtocol
 ├── send_queue: VecDeque<Message>     // Outgoing messages
 ├── event_queue: VecDeque<Event<T>>   // Events for session
 ├── pending_output: VecDeque<InputBytes>  // Compressed inputs to send
+├── pending_status_runs: StatusRuns   // Spectator link: each queued frame's status
 ├── recv_inputs: BTreeMap<Frame, InputBytes>  // Received inputs by frame
 ├── last_acked_input: InputBytes      // Last acknowledged input
 │

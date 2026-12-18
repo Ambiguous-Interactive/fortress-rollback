@@ -201,14 +201,13 @@ where
     /// era is pruned once all its frames have left the input ring, so at most
     /// `buffer_size` eras per player are live.
     ///
-    /// Residual (#1039): a host's Input message carries one status per
-    /// player, never the frame a slot reopened at. A follow the spectator
-    /// could not witness or receive (every Input message of the connected
-    /// era lost until the slot dropped again) lands late, and the frames it
-    /// missed stay labelled frozen. Frames of a frozen era that a host first
-    /// sends after its reopen arrive under a connected status and are
-    /// labelled `Confirmed`. Closing either needs the reopen frame on the
-    /// wire (#1097).
+    /// A status never names the frame a slot reopened at, so hosts send each
+    /// frame under the status that held for it (#1097). Frames below a
+    /// reopened slot's activation frame go out under the drop the reopen
+    /// ended, even when the host forwards them after reopening. The slot's
+    /// first live frames go out connected, even when it dropped again before
+    /// they were forwarded. Each keeps that status on every re-send. A follow
+    /// therefore lands at the first live frame the spectator commits.
     frozen_eras: Vec<FrozenEras>,
     canonical_hosts: Vec<Option<CanonicalFrameHost<T::Address>>>,
     event_queue: VecDeque<FortressEvent<T>>,

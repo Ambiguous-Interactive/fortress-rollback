@@ -283,6 +283,11 @@ impl<T: Config> UdpProtocol<T> {
                 }
             }
         }
+        let oldest_queued = self.pending_output.front().map_or_else(
+            || self.last_acked_input.frame.saturating_next(),
+            |input| input.frame,
+        );
+        self.pending_status_runs.trim(oldest_queued);
     }
 
     /*
@@ -401,6 +406,18 @@ impl<T: Config> UdpProtocol<T> {
             return;
         }
 
+        // A spectator link keeps the status each frame was queued with, so a
+        // re-send does not stamp older frames with a newer status (#1097).
+        if self.on_spectator_link()
+            && self
+                .pending_status_runs
+                .record(endpoint_data.frame, connect_status)
+                .is_err()
+        {
+            self.close_unrecordable_spectator_link(endpoint_data.frame);
+            return;
+        }
+
         // register the input and advantages in the time sync layer
         self.time_sync_layer.advance_frame(
             endpoint_data.frame,
@@ -411,6 +428,24 @@ impl<T: Config> UdpProtocol<T> {
         self.pending_output.push_back(endpoint_data);
 
         self.send_pending_output(connect_status);
+    }
+
+    /// Closes a spectator link that could not record the connect status of
+    /// `frame`, without queueing it. Sent under the frames before it, the
+    /// spectator would keep the wrong label once it acked the frame, and
+    /// skipping it would shift every later frame's number (#1103). Closing
+    /// first means the frames after it are not sent either: the session
+    /// drops the spectator on the `Disconnected` event.
+    pub(super) fn close_unrecordable_spectator_link(&mut self, frame: Frame) {
+        report_violation!(
+            ViolationSeverity::Error,
+            ViolationKind::NetworkProtocol,
+            "spectator link could not record the connect status of frame {}; the link is closed rather than send the frame under another frame's status",
+            frame
+        );
+        self.disconnect();
+        self.event_queue.push_back(Event::Disconnected);
+        self.disconnect_event_sent = true;
     }
 
     /// Pushes a replicated input frame onto `pending_output` without advancing
@@ -561,26 +596,23 @@ impl<T: Config> UdpProtocol<T> {
         connect_status: &[ConnectionStatus],
         decoded_byte_cap: usize,
     ) {
-        let mut body = Input::default();
-
-        if let Some(input) = self.pending_output.front() {
+        if let Some(front_frame) = self.pending_output.front().map(|input| input.frame) {
             // Verify input frames are sequential relative to last acked
             let expected_frame = safe_frame_add!(
                 self.last_acked_input.frame,
                 1,
                 "UdpProtocol::send_pending_output"
             );
-            if self.last_acked_input.frame != Frame::NULL && expected_frame != input.frame {
+            if self.last_acked_input.frame != Frame::NULL && expected_frame != front_frame {
                 report_violation!(
                     ViolationSeverity::Error,
                     ViolationKind::NetworkProtocol,
                     "Input frame sequence violation: last_acked={}, pending_front={}",
                     self.last_acked_input.frame,
-                    input.frame
+                    front_frame
                 );
                 return;
             }
-            body.start_frame = input.frame;
 
             let batch_len = match self.pending_output_batch_len_with_cap(decoded_byte_cap) {
                 Some(batch_len) => batch_len,
@@ -607,59 +639,136 @@ impl<T: Config> UdpProtocol<T> {
                 return;
             }
 
+            // One Input per run of frames that share their statuses: a
+            // spectator link re-sends each frame with the status it was queued
+            // with (#1097). A player link records none and sends one batch.
+            let mut run = self.pending_status_runs.run_from(None, front_frame);
+            let mut status = Vec::new();
+            self.pending_status_runs
+                .effective_status(run, connect_status, &mut status);
+            let mut batches: SmallVec<[(usize, Vec<ConnectionStatus>); 2]> = SmallVec::new();
+            let mut batch_start = 0_usize;
+            for (index, input) in self
+                .pending_output
+                .iter()
+                .enumerate()
+                .take(batch_len)
+                .skip(1)
+            {
+                let input_run = self.pending_status_runs.run_from(run, input.frame);
+                if input_run == run {
+                    continue;
+                }
+                run = input_run;
+                let mut input_status = Vec::new();
+                self.pending_status_runs
+                    .effective_status(run, connect_status, &mut input_status);
+                if input_status == status {
+                    continue;
+                }
+                batches.push((batch_start, std::mem::replace(&mut status, input_status)));
+                batch_start = index;
+            }
+            batches.push((batch_start, status));
+            let mut batches = batches.into_iter().peekable();
+            while let Some((start, status)) = batches.next() {
+                // A later batch is encoded against the frame before it. A peer
+                // that acked nothing may hold no frame at all and would decode
+                // it against the blank input, so without an ack only the
+                // first batch goes out.
+                if start > 0 && self.last_acked_input.frame.is_null() {
+                    break;
+                }
+                let end = batches.peek().map_or(batch_len, |(next, _)| *next);
+                if !self.queue_input_batch(start, end, status) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Queues one `Input` holding the pending frames `start..end` (indexes
+    /// into `pending_output`) under `peer_connect_status`. The first batch is
+    /// encoded against the last acknowledged input, a later one against the
+    /// frame before it. Returns `false` if the batch could not be encoded.
+    fn queue_input_batch(
+        &mut self,
+        start: usize,
+        end: usize,
+        peer_connect_status: Vec<ConnectionStatus>,
+    ) -> bool {
+        let Some(first) = self.pending_output.get(start) else {
+            return false;
+        };
+        let mut body = Input {
+            start_frame: first.frame,
             // With no ack from the peer, the reference is the blank input, and
             // the batch says so: the peer decodes by this flag rather than by
             // what it has received, which keeps a stream restarted after
-            // `clear_pending_output` decodable (#1074).
-            body.blank_reference = self.last_acked_input.frame.is_null();
-            // encode all pending inputs to a byte buffer, reusing this
-            // endpoint's delta scratch so only the queued RLE output allocates.
-            let encoded = {
-                let reference = self.last_acked_input.bytes.as_slice();
-                let pending = &self.pending_output;
-                try_encode_with_scratch(
-                    reference,
-                    pending.iter().take(batch_len).map(|gi| &gi.bytes),
-                    &mut self.encode_scratch,
-                )
+            // `clear_pending_output` decodable (#1074). Only the first batch
+            // goes out without an ack, so a later one is never flagged.
+            blank_reference: self.last_acked_input.frame.is_null(),
+            ..Input::default()
+        };
+        let frames = end.saturating_sub(start);
+        // encode the batch to a byte buffer, reusing this endpoint's delta
+        // scratch so only the queued RLE output allocates.
+        let encoded = {
+            let reference = match start.checked_sub(1) {
+                None => Some(self.last_acked_input.bytes.as_slice()),
+                Some(previous) => self
+                    .pending_output
+                    .get(previous)
+                    .map(|input| input.bytes.as_slice()),
             };
-            body.bytes = match encoded {
-                Ok(bytes) => bytes,
-                Err(err) => {
-                    report_violation!(
-                        ViolationSeverity::Error,
-                        ViolationKind::NetworkProtocol,
-                        "Failed to encode pending inputs: {:?}",
-                        err
-                    );
-                    return;
-                },
+            let Some(reference) = reference else {
+                return false;
             };
-            // Input-compression accounting (always-on): the pre-compression size
-            // is the sum of the raw per-frame input bytes batched into this send;
-            // the post size is the delta/RLE-encoded `body.bytes`. Their ratio is
-            // the realized compression, surfaced via `peer_metrics()`.
-            let pre_compression_bytes: usize = self
-                .pending_output
-                .iter()
-                .take(batch_len)
-                .map(|gi| gi.bytes.len())
-                .sum();
-            self.input_bytes_pre_compression = self
-                .input_bytes_pre_compression
-                .saturating_add(pre_compression_bytes as u64);
-            self.input_bytes_post_compression = self
-                .input_bytes_post_compression
-                .saturating_add(body.bytes.len() as u64);
+            let pending = &self.pending_output;
+            try_encode_with_scratch(
+                reference,
+                pending.iter().skip(start).take(frames).map(|gi| &gi.bytes),
+                &mut self.encode_scratch,
+            )
+        };
+        body.bytes = match encoded {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                report_violation!(
+                    ViolationSeverity::Error,
+                    ViolationKind::NetworkProtocol,
+                    "Failed to encode pending inputs: {:?}",
+                    err
+                );
+                return false;
+            },
+        };
+        // Input-compression accounting (always-on): the pre-compression size
+        // is the sum of the raw per-frame input bytes batched into this send;
+        // the post size is the delta/RLE-encoded `body.bytes`. Their ratio is
+        // the realized compression, surfaced via `peer_metrics()`.
+        let pre_compression_bytes: usize = self
+            .pending_output
+            .iter()
+            .skip(start)
+            .take(frames)
+            .map(|gi| gi.bytes.len())
+            .sum();
+        self.input_bytes_pre_compression = self
+            .input_bytes_pre_compression
+            .saturating_add(pre_compression_bytes as u64);
+        self.input_bytes_post_compression = self
+            .input_bytes_post_compression
+            .saturating_add(body.bytes.len() as u64);
 
-            body.ack_frame = self.last_recv_frame();
-            connect_status.clone_into(&mut body.peer_connect_status);
+        body.ack_frame = self.last_recv_frame();
+        body.peer_connect_status = peer_connect_status;
 
-            self.queue_message(MessageBody::Input(body));
-            // Real input traffic went out: the connect-status nudge (an
-            // input-idle substitute) stays silent for the next interval.
-            self.last_input_send_time = self.now();
-        }
+        self.queue_message(MessageBody::Input(body));
+        // Real input traffic went out: the connect-status nudge (an
+        // input-idle substitute) stays silent for the next interval.
+        self.last_input_send_time = self.now();
+        true
     }
 
     pub(super) fn send_input_ack(&mut self) {

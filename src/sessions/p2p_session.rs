@@ -386,6 +386,17 @@ where
 
     /// notes which inputs have already been sent to the spectators
     next_spectator_frame: Frame,
+    /// Per player slot, the hot-join reopens whose activation frames the
+    /// spectator stream has not yet forwarded, in activation order (#1097).
+    /// Bounded: one entry per player, each at most
+    /// `SPECTATOR_REOPEN_HISTORY` reopens, stored inline.
+    #[cfg(feature = "hot-join")]
+    spectator_reopens: Vec<spectator_status::SpectatorReopens>,
+    /// The connect-status of the frame being forwarded to spectators, refilled
+    /// per frame from `local_connect_status` and `spectator_reopens`. Bounded:
+    /// one entry per player.
+    #[cfg(feature = "hot-join")]
+    spectator_frame_status: Vec<ConnectionStatus>,
     /// The soonest frame on which the session can send a [`FortressEvent::WaitRecommendation`] again.
     next_recommended_sleep: Frame,
     /// How many frames we estimate we are ahead of every remote client
@@ -1376,6 +1387,11 @@ mod coordinated_drop_transfer;
 #[cfg(feature = "hot-join")]
 mod hot_join;
 
+/// The connect-status each confirmed frame is forwarded to spectators with
+/// around a hot-join reopen (#1097).
+#[cfg(feature = "hot-join")]
+mod spectator_status;
+
 /// Connection lifecycle, sync-health, and pessimistic-floor logic.
 ///
 /// Extracted from `p2p_session.rs` as a behavior-preserving module split
@@ -1432,6 +1448,21 @@ impl<T: Config> P2PSession<T> {
         for _ in 0..num_players {
             local_connect_status.push(ConnectionStatus::default());
         }
+        #[cfg(feature = "hot-join")]
+        let mut spectator_reopens = Vec::new();
+        #[cfg(feature = "hot-join")]
+        spectator_reopens
+            .try_reserve_exact(num_players)
+            .map_err(|_err| allocation_failed("p2p.spectator_reopens", num_players))?;
+        #[cfg(feature = "hot-join")]
+        // alloc-bound: one entry per player, reserved exactly above.
+        spectator_reopens.resize(num_players, spectator_status::SpectatorReopens::new());
+        #[cfg(feature = "hot-join")]
+        let mut spectator_frame_status = Vec::new();
+        #[cfg(feature = "hot-join")]
+        spectator_frame_status
+            .try_reserve_exact(num_players)
+            .map_err(|_err| allocation_failed("p2p.spectator_frame_status", num_players))?;
 
         // sync layer & set input delay
         let mut sync_layer = SyncLayer::try_for_p2p(num_players, max_prediction, queue_length)?;
@@ -1574,6 +1605,10 @@ impl<T: Config> P2PSession<T> {
             local_connect_status,
             next_recommended_sleep: Frame::new(0),
             next_spectator_frame: Frame::new(0),
+            #[cfg(feature = "hot-join")]
+            spectator_reopens,
+            #[cfg(feature = "hot-join")]
+            spectator_frame_status,
             frames_ahead: 0,
             sync_layer,
             disconnect_frame: Frame::NULL,

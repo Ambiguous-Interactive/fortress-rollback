@@ -1175,6 +1175,15 @@ impl<T: Config> P2PSession<T> {
                 }
             }
 
+            // Each frame goes out with the status each slot held for it, which
+            // around a hot-join reopen is not the status now (#1097).
+            #[cfg(feature = "hot-join")]
+            self.fill_spectator_frame_status(frame);
+            #[cfg(feature = "hot-join")]
+            let frame_status = &self.spectator_frame_status;
+            #[cfg(not(feature = "hot-join"))]
+            let frame_status = &self.local_connect_status;
+
             // Send it to every running spectator, encoded once, at the first
             // spectator ready for it (#893). A spectator's Running and
             // pending-output checks come first, so one at its limit is
@@ -1190,14 +1199,12 @@ impl<T: Config> P2PSession<T> {
                         )
                     });
                     if let Some(frame) = frame {
-                        endpoint.send_encoded_input(
-                            frame,
-                            &self.shared_input_bytes,
-                            &self.local_connect_status,
-                        );
+                        endpoint.send_encoded_input(frame, &self.shared_input_bytes, frame_status);
                     }
                 }
             }
+            #[cfg(feature = "hot-join")]
+            self.forget_forwarded_spectator_reopens(frame);
 
             // onto the next frame
             self.next_spectator_frame = self.next_spectator_frame.try_add(1)?;
