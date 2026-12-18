@@ -42,16 +42,24 @@ where
     stale: StaleSlots,
 }
 
-/// The slots of one host report whose [`ConnectionStatus::epoch`] was below
-/// that host's high-water for them when it arrived
+/// Whether connection-status epoch `a` is newer than `b` in serial-number
+/// order (RFC 1982): the forward distance from `b` to `a` is in `1..0x8000`.
+/// A host arms its epochs with `wrapping_add`, and the epochs one host
+/// reports stay within a short window of each other, so this order holds
+/// across the `u16` wrap where `>` does not (#1119). At a distance of exactly
+/// `0x8000` neither epoch is newer.
+fn epoch_newer(a: u16, b: u16) -> bool {
+    let distance = a.wrapping_sub(b);
+    distance != 0 && distance < 0x8000
+}
+
+/// The slots of one host report whose [`ConnectionStatus::epoch`] was older
+/// ([`epoch_newer`]) than that host's high-water for them when it arrived
 /// ([`SpectatorSession::host_status_epoch`]): an earlier cycle than the
 /// host's own stream had already reported, so its freeze must not lower a
 /// later cycle's (#1101). A bitset that stays empty, with no allocation,
 /// unless a slot is stale, and holds 64 slots inline.
 ///
-/// The epoch comparison is a plain `<`, as in the disconnect-witness table,
-/// so it does not survive a `u16` epoch wrap (65,536 transitions of one slot
-/// on one host); see #1119.
 #[derive(Debug, Default)]
 struct StaleSlots(SmallVec<[u64; 1]>);
 
@@ -223,17 +231,17 @@ where
     /// together in [`Self::remove_disconnected_hosts_from`]).
     host_drop_witness: Vec<Vec<Option<DropWitness>>>,
     /// Per-host high-water [`ConnectionStatus::epoch`] generation:
-    /// `host_status_epoch[host][player]` is the maximum epoch this spectator has
-    /// observed in that host's forwarded connect-status stream for the slot
-    /// (monotone non-decreasing, advanced by EVERY report — connected or
-    /// disconnected). It is the cross-cycle discriminator the consumed witness
+    /// `host_status_epoch[host][player]` is the newest epoch this spectator has
+    /// observed in that host's forwarded connect-status stream for the slot, in
+    /// serial-number order ([`epoch_newer`]), or `None` before the first report
+    /// (advanced by EVERY report — connected or disconnected). It is the cross-cycle discriminator the consumed witness
     /// table cannot provide: a reordered earlier-cycle drop report arriving after
     /// a follow consumed the witness re-arms it on a pre-epoch gate, but its
     /// epoch is strictly below this high-water (which the reactivation the host
     /// forwarded already advanced), so the re-arm is rejected. Unlike the witness
     /// it is NOT consumed (it is a monotone watermark, not per-cycle provenance).
     /// Index-parallel with [`Self::host_drop_witness`].
-    host_status_epoch: Vec<Vec<u16>>,
+    host_status_epoch: Vec<Vec<Option<u16>>>,
     /// Per-player frozen eras that followed reactivations closed, oldest
     /// first: each covers the frames strictly between the prior freeze frame
     /// and the frame whose commit followed the reactivation (#1033). The
@@ -411,7 +419,7 @@ impl<T: Config> SpectatorSession<T> {
             })?;
             // Fills the just-reserved exact capacity in place (no reallocation).
             // alloc-bound: `num_players` is the session-validated player count, bounded at construction (parallels the `host_drop_witness` row).
-            row.resize(num_players, 0_u16);
+            row.resize(num_players, None);
             host_status_epoch.push(row);
         }
 

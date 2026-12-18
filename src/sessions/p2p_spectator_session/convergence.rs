@@ -96,19 +96,22 @@ impl<T: Config> SpectatorSession<T> {
     /// discriminate.
     ///
     /// Returns the slots whose report was stale, which the staged snapshot keeps
-    /// so that freeze convergence ignores them too (#1101).
+    /// so that freeze convergence ignores them too (#1101), or `None` if a stale
+    /// slot could not be recorded: the caller then drops the report rather than
+    /// fold a stale freeze. Epochs are ordered by [`epoch_newer`], which holds
+    /// across the `u16` wrap (#1119).
     pub(super) fn witness_host_status_reports(
         &mut self,
         host_index: usize,
         status_snapshot: &[ConnectionStatus],
-    ) -> StaleSlots {
+    ) -> Option<StaleSlots> {
         let mut stale = StaleSlots::default();
         let mut unrecorded = None;
         let (Some(witness_row), Some(epoch_row)) = (
             self.host_drop_witness.get_mut(host_index),
             self.host_status_epoch.get_mut(host_index),
         ) else {
-            return stale;
+            return Some(stale);
         };
         for (player_index, status) in status_snapshot.iter().enumerate() {
             let Some(seen) = epoch_row.get_mut(player_index) else {
@@ -116,8 +119,10 @@ impl<T: Config> SpectatorSession<T> {
             };
             // A report whose epoch is strictly below the high-water is a
             // reordered earlier-cycle packet.
-            let is_stale = status.epoch < *seen;
-            *seen = (*seen).max(status.epoch);
+            let is_stale = seen.is_some_and(|seen| epoch_newer(seen, status.epoch));
+            if !is_stale {
+                *seen = Some(status.epoch);
+            }
             if is_stale && !stale.mark(player_index) {
                 unrecorded = unrecorded.or(Some(player_index));
             }
@@ -129,7 +134,7 @@ impl<T: Config> SpectatorSession<T> {
             };
             *slot = Some(match *slot {
                 // Strictly newer cycle: reset to this drop.
-                Some(witness) if status.epoch > witness.epoch => DropWitness {
+                Some(witness) if epoch_newer(status.epoch, witness.epoch) => DropWitness {
                     freeze: status.last_frame,
                     epoch: status.epoch,
                 },
@@ -152,12 +157,13 @@ impl<T: Config> SpectatorSession<T> {
                 &self.violation_observer,
                 ViolationSeverity::Error,
                 ViolationKind::InternalError,
-                "spectator could not record host {}'s stale status for player {}; its freeze may be folded",
+                "spectator could not record host {}'s stale status for player {}; the report is dropped",
                 host_index,
                 player_index
             );
+            return None;
         }
-        stale
+        Some(stale)
     }
 
     /// Classifies whether a `disconnected -> connected` report from
@@ -215,7 +221,7 @@ impl<T: Config> SpectatorSession<T> {
             Some(current)
                 if current.disconnected
                     && witness.freeze >= current.last_frame
-                    && incoming_epoch >= witness.epoch =>
+                    && !epoch_newer(witness.epoch, incoming_epoch) =>
             {
                 ReactivationProvenance::Witnessed
             },
@@ -275,7 +281,7 @@ impl<T: Config> SpectatorSession<T> {
             .and_then(|witness| witness.get_mut(player_index))
         {
             *slot = Some(match *slot {
-                Some(witness) if epoch > witness.epoch => DropWitness { freeze, epoch },
+                Some(witness) if epoch_newer(epoch, witness.epoch) => DropWitness { freeze, epoch },
                 Some(witness) if epoch == witness.epoch => DropWitness {
                     freeze: witness.freeze.max(freeze),
                     epoch: witness.epoch,
@@ -567,7 +573,9 @@ impl<T: Config> SpectatorSession<T> {
         // regardless of which host is canonical, of arrival order, and of the
         // first-writer-wins staged-snapshot policy below (which would mask a
         // retransmitted frame's newer status).
-        let stale = self.witness_host_status_reports(host_index, &status_snapshot);
+        let Some(stale) = self.witness_host_status_reports(host_index, &status_snapshot) else {
+            return;
+        };
 
         let Some(frame_index) = input.frame.buffer_index(self.buffer_size) else {
             return;
