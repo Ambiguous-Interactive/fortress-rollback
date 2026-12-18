@@ -23,9 +23,10 @@ pub struct ConnectionStatus {
     /// reactivation/hot-join re-open) of this slot in its own
     /// `local_connect_status`. It rides on the connect-status gossip carried by
     /// every input packet so a receiver can order a slot's reports by drop
-    /// cycle: a report with a strictly-lower `epoch` is from an earlier cycle
-    /// (a reordered or relay-lagged packet) and must not be mistaken for a fresh
-    /// one.
+    /// cycle: a report with an older `epoch` is from an earlier cycle (a
+    /// reordered or relay-lagged packet) and must not be mistaken for a fresh
+    /// one. Epochs are ordered in serial-number order (RFC 1982), not as plain
+    /// integers, so the order holds across the wrap.
     ///
     /// The spectator session is the only consumer today — it uses the epoch to
     /// close the two host->spectator reactivation fail-open corners (a stale
@@ -35,9 +36,10 @@ pub struct ConnectionStatus {
     /// `disconnected`/`last_frame`), so carrying the epoch is behavior-neutral
     /// there.
     ///
-    /// Wraps at [`u16::MAX`]; a single slot toggling 65535 times within one
-    /// session is unreachable in practice (the same astronomically-rare,
-    /// documented framing as the protocol packet-filter connection-ID era counter).
+    /// Wraps at [`u16::MAX`] (`wrapping_add`). A slot toggling 65,536 times in
+    /// one session is rare but reachable, and the serial order is unaffected,
+    /// since one host's reports for a slot stay far closer together than half
+    /// the epoch space (#1119).
     pub epoch: u16,
 }
 

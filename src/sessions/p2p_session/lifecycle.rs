@@ -456,8 +456,8 @@ impl<T: Config> P2PSession<T> {
     /// discriminate drop cycles (closing the host->spectator reactivation
     /// fail-open corners). The player-mesh confirmed/freeze folds ignore the
     /// epoch entirely, so arming it is behavior-neutral for player sessions —
-    /// only the spectator consumes it. Wraps at [`u16::MAX`] (a single slot
-    /// toggling 65535 times in one session is unreachable in practice).
+    /// only the spectator consumes it, in serial-number order, so it may wrap
+    /// at [`u16::MAX`] (#1119).
     ///
     /// Associated (not a `&mut self` method) so callers may invoke it on a
     /// `status` reborrowed from `self.local_connect_status` without a second

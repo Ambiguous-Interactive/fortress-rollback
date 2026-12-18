@@ -230,6 +230,9 @@ EpochNewer(g1, g2) ==
   IF FIX_MODE = "EpochWrapBlind"
   THEN Wire(g1) > Wire(g2)
   ELSE SerialNewer(Wire(g1), Wire(g2))
+(* `epoch_at_or_after`: the same epoch or newer. At exactly half the modulus  *)
+(* neither holds, so the gates fail closed there (unreachable at this bound). *)
+EpochAtOrAfter(g1, g2) == g1 = g2 \/ EpochNewer(g1, g2)
 
 (***************************************************************************)
 (* Frame values. A drop freeze frame is a real frame 1..MAX_FRAME; a         *)
@@ -374,7 +377,7 @@ ReceiveReport(h, g) ==
   /\ h \in HOSTS
   /\ g <= hostObs[h]
   /\ LET report == ReportAt(h, g)
-         isStale == HighWaterOn /\ EpochNewer(highWater[h], report.epoch)
+         isStale == HighWaterOn /\ ~EpochAtOrAfter(report.epoch, highWater[h])
          oldW == witness[h]
          newW ==
            IF report.disconnected /\ ~isStale
@@ -388,9 +391,9 @@ ReceiveReport(h, g) ==
                 ELSE [ freeze |-> report.lastFrame, epoch |-> report.epoch ]
            ELSE oldW
      IN /\ highWater' = [highWater EXCEPT ![h] =
-                             IF EpochNewer(highWater[h], report.epoch)
-                             THEN highWater[h]
-                             ELSE report.epoch]
+                             IF EpochAtOrAfter(report.epoch, highWater[h])
+                             THEN report.epoch
+                             ELSE highWater[h]]
         /\ witness' = [witness EXCEPT ![h] = newW]
         /\ staged' = [staged EXCEPT ![h] = report]
         /\ latch' =
@@ -421,7 +424,7 @@ Witnessed(c, incomingEpoch) ==
   /\ latch.disconnected
   /\ HasWitness(witness[c])
   /\ witness[c].freeze >= latch.lastFrame
-  /\ ( ProvClauseOn => ~EpochNewer(witness[c].epoch, incomingEpoch) )
+  /\ ( ProvClauseOn => EpochAtOrAfter(incomingEpoch, witness[c].epoch) )
 
 (* Re-arm the committing host's witness at the adopted freeze+epoch              *)
 (* (witness_adopted_drop, :1576): newer-resets / same-max-merges.               *)

@@ -84,11 +84,13 @@ impl<T: Config> SpectatorSession<T> {
     /// epoch watermark ([`Self::host_status_epoch`]) and disconnect-witness table
     /// ([`Self::host_drop_witness`]).
     ///
-    /// For every slot: advance the host's epoch high-water by the report's
-    /// [`ConnectionStatus::epoch`] (monotone max, ALL reports — connected or
-    /// disconnected). Then, for a slot the host reports **disconnected** whose
-    /// epoch is NOT strictly below that high-water (i.e. it is the current cycle,
-    /// not a reordered earlier one), record/refresh the witness: a strictly newer
+    /// For every slot: a report is stale unless its [`ConnectionStatus::epoch`]
+    /// is at or after the host's epoch high-water ([`epoch_at_or_after`]): a
+    /// reordered earlier-cycle packet, or one exactly half the epoch space away,
+    /// which serial order cannot place. A report that is not stale, connected
+    /// or disconnected, sets the high-water to its epoch. Then, for a slot the
+    /// host reports **disconnected** whose report is not stale (i.e. it is the
+    /// current cycle), record/refresh the witness: a strictly newer
     /// epoch resets it to the new drop cycle; the same epoch max-merges the freeze
     /// (retransmits / pre-convergence-high views). A drop report at a strictly
     /// older epoch is a reordered earlier-cycle packet and is ignored — closing
@@ -97,16 +99,33 @@ impl<T: Config> SpectatorSession<T> {
     ///
     /// Returns the slots whose report was stale, which the staged snapshot keeps
     /// so that freeze convergence ignores them too (#1101), or `None` if a stale
-    /// slot could not be recorded: the caller then drops the report rather than
-    /// fold a stale freeze. Epochs are ordered by [`epoch_newer`], which holds
-    /// across the `u16` wrap (#1119).
+    /// slot could not be recorded: the caller then drops the host rather than
+    /// fold a stale freeze, and this function has changed nothing, since it marks
+    /// every stale slot before it touches a witness or high-water. Epochs are
+    /// ordered by [`epoch_newer`], which holds across the `u16` wrap (#1119).
     pub(super) fn witness_host_status_reports(
         &mut self,
         host_index: usize,
         status_snapshot: &[ConnectionStatus],
     ) -> Option<StaleSlots> {
         let mut stale = StaleSlots::default();
-        let mut unrecorded = None;
+        if let Some(epoch_row) = self.host_status_epoch.get(host_index) {
+            for (player_index, (status, seen)) in status_snapshot.iter().zip(epoch_row).enumerate()
+            {
+                let is_stale = seen.is_some_and(|seen| !epoch_at_or_after(status.epoch, seen));
+                if is_stale && !stale.mark(player_index) {
+                    report_violation_to!(
+                        &self.violation_observer,
+                        ViolationSeverity::Error,
+                        ViolationKind::InternalError,
+                        "spectator could not record host {}'s stale status for player {}; dropping the host",
+                        host_index,
+                        player_index
+                    );
+                    return None;
+                }
+            }
+        }
         let (Some(witness_row), Some(epoch_row)) = (
             self.host_drop_witness.get_mut(host_index),
             self.host_status_epoch.get_mut(host_index),
@@ -117,16 +136,11 @@ impl<T: Config> SpectatorSession<T> {
             let Some(seen) = epoch_row.get_mut(player_index) else {
                 continue;
             };
-            // A report whose epoch is strictly below the high-water is a
-            // reordered earlier-cycle packet.
-            let is_stale = seen.is_some_and(|seen| epoch_newer(seen, status.epoch));
-            if !is_stale {
-                *seen = Some(status.epoch);
+            if stale.contains(player_index) {
+                continue;
             }
-            if is_stale && !stale.mark(player_index) {
-                unrecorded = unrecorded.or(Some(player_index));
-            }
-            if !status.disconnected || is_stale {
+            *seen = Some(status.epoch);
+            if !status.disconnected {
                 continue;
             }
             let Some(slot) = witness_row.get_mut(player_index) else {
@@ -143,25 +157,15 @@ impl<T: Config> SpectatorSession<T> {
                     freeze: witness.freeze.max(status.last_frame),
                     epoch: witness.epoch,
                 },
-                // Older than the witness — unreachable given `!is_stale`
-                // (high-water >= witness epoch), but never regress the witness.
+                // Neither newer nor the same — unreachable for a report that is
+                // not stale (the witness epoch is at or before the high-water),
+                // but never regress the witness.
                 Some(witness) => witness,
                 None => DropWitness {
                     freeze: status.last_frame,
                     epoch: status.epoch,
                 },
             });
-        }
-        if let Some(player_index) = unrecorded {
-            report_violation_to!(
-                &self.violation_observer,
-                ViolationSeverity::Error,
-                ViolationKind::InternalError,
-                "spectator could not record host {}'s stale status for player {}; the report is dropped",
-                host_index,
-                player_index
-            );
-            return None;
         }
         Some(stale)
     }
@@ -221,7 +225,7 @@ impl<T: Config> SpectatorSession<T> {
             Some(current)
                 if current.disconnected
                     && witness.freeze >= current.last_frame
-                    && !epoch_newer(witness.epoch, incoming_epoch) =>
+                    && epoch_at_or_after(incoming_epoch, witness.epoch) =>
             {
                 ReactivationProvenance::Witnessed
             },
@@ -268,7 +272,7 @@ impl<T: Config> SpectatorSession<T> {
     /// drop in its own stream, so following it merely undoes the spectator's
     /// own adopt. See the adopt-arm interaction notes on
     /// [`merge_connection_status`] for the analyzed soundness cost.
-    fn witness_adopted_drop(
+    pub(super) fn witness_adopted_drop(
         &mut self,
         host_index: usize,
         player_index: usize,
@@ -531,6 +535,13 @@ impl<T: Config> SpectatorSession<T> {
         self.last_recv_frame = frame;
     }
 
+    /// Stages one input `host_index` forwarded, with the connect-status
+    /// snapshot it carried, and commits any frames it completes.
+    ///
+    /// Returns `false` when the host must be dropped: the input was already
+    /// acked, so it will not be re-sent, but this spectator could not stage it
+    /// (an allocation failed), and its frame could never complete. Dropping the
+    /// host makes that visible, as for an input without a snapshot.
     pub(super) fn handle_host_input<S>(
         &mut self,
         host_index: usize,
@@ -538,7 +549,8 @@ impl<T: Config> SpectatorSession<T> {
         player: PlayerHandle,
         status_snapshot: S,
         addr: T::Address,
-    ) where
+    ) -> bool
+    where
         S: Into<Arc<[ConnectionStatus]>>,
     {
         let status_snapshot = status_snapshot.into();
@@ -551,7 +563,7 @@ impl<T: Config> SpectatorSession<T> {
                 input.frame,
                 player
             );
-            return;
+            return true;
         }
 
         // Validate player handle is in bounds
@@ -563,7 +575,7 @@ impl<T: Config> SpectatorSession<T> {
                 player,
                 self.num_players
             );
-            return;
+            return true;
         }
 
         // Record this host's own gossip into the per-host disconnect-witness
@@ -574,11 +586,11 @@ impl<T: Config> SpectatorSession<T> {
         // first-writer-wins staged-snapshot policy below (which would mask a
         // retransmitted frame's newer status).
         let Some(stale) = self.witness_host_status_reports(host_index, &status_snapshot) else {
-            return;
+            return false;
         };
 
         let Some(frame_index) = input.frame.buffer_index(self.buffer_size) else {
-            return;
+            return true;
         };
 
         let mut same_host_conflict = false;
@@ -590,7 +602,7 @@ impl<T: Config> SpectatorSession<T> {
                     "Received input from unknown host index {} - ignoring",
                     host_index
                 );
-                return;
+                return true;
             };
             let Some(slot) = host_ring.get_mut(frame_index) else {
                 report_violation!(
@@ -600,22 +612,30 @@ impl<T: Config> SpectatorSession<T> {
                     input.frame,
                     frame_index
                 );
-                return;
+                return true;
             };
             if !matches!(slot, Some(snapshot) if snapshot.frame == input.frame) {
                 let Ok(snapshot) =
                     HostFrameSnapshot::new(input.frame, self.num_players, status_snapshot, stale)
                 else {
-                    return;
+                    report_violation_to!(
+                        &self.violation_observer,
+                        ViolationSeverity::Error,
+                        ViolationKind::InternalError,
+                        "spectator could not stage host {}'s frame {}; dropping the host",
+                        host_index,
+                        input.frame
+                    );
+                    return false;
                 };
                 *slot = Some(snapshot);
             }
 
             let Some(snapshot) = slot.as_mut() else {
-                return;
+                return true;
             };
             let Some(player_slot) = snapshot.inputs.get_mut(player.as_usize()) else {
-                return;
+                return true;
             };
             if let Some(existing_input) = player_slot {
                 same_host_conflict = !existing_input.equal(&input, true);
@@ -626,7 +646,7 @@ impl<T: Config> SpectatorSession<T> {
 
         if same_host_conflict {
             self.latch_spectator_divergence(input.frame, player, addr.clone(), addr);
-            return;
+            return true;
         }
 
         let host_disconnect_pending = self.host_is_disconnect_pending(host_index);
@@ -640,7 +660,7 @@ impl<T: Config> SpectatorSession<T> {
                 compare_disconnect_pending,
             )
         {
-            return;
+            return true;
         }
 
         // Late-arrival convergence: if this host's dropped-slot freeze frame is
@@ -659,6 +679,7 @@ impl<T: Config> SpectatorSession<T> {
                 host_disconnect_pending.then_some(host_index),
             );
         }
+        true
     }
 
     /// Records the frozen era a follow at `followed_at` closed, first

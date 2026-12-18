@@ -6577,7 +6577,101 @@ fn epoch_order_is_serial() {
         (0, 0x8001, true),
     ] {
         assert_eq!(epoch_newer(a, b), newer, "{a} newer than {b}");
+        assert_eq!(
+            epoch_at_or_after(a, b),
+            newer || a == b,
+            "{a} at or after {b}"
+        );
     }
+}
+
+/// #1119: an epoch exactly half the `u16` space from the witness or the
+/// high-water is neither older nor newer, so the spectator fails closed: such
+/// a report cannot reopen the slot, and it is stale.
+#[test]
+fn a_report_half_the_epoch_space_away_is_refused() {
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session_multi(&[test_addr(7491)], DummySocket)
+        .unwrap();
+    let report = |disconnected: bool, epoch: u16| {
+        [
+            ConnectionStatus::default(),
+            ConnectionStatus {
+                disconnected,
+                last_frame: Frame::new(5),
+                epoch,
+            },
+        ]
+    };
+    assert!(session
+        .witness_host_status_reports(0, &report(true, 0))
+        .is_some_and(|stale| !stale.contains(1)));
+    session.host_connect_status[1] = report(true, 0)[1];
+    for (incoming, provenance) in [
+        (0, ReactivationProvenance::Witnessed),
+        (1, ReactivationProvenance::Witnessed),
+        (0x7fff, ReactivationProvenance::Witnessed),
+        (0x8000, ReactivationProvenance::Unwitnessed),
+        (0x8001, ReactivationProvenance::Unwitnessed),
+    ] {
+        assert_eq!(
+            session.reactivation_provenance(0, 1, incoming),
+            provenance,
+            "incoming epoch {incoming}"
+        );
+    }
+    assert!(
+        session
+            .witness_host_status_reports(0, &report(false, 0x8000))
+            .is_some_and(|stale| stale.contains(1)),
+        "a report half the space away is stale"
+    );
+    assert_eq!(session.host_status_epoch[0][1], Some(0));
+}
+
+/// #1119: a host's first report is never stale, whatever its epoch: with
+/// nothing seen from that host, there is nothing to be older than.
+#[test]
+fn a_first_report_past_half_the_epoch_space_is_not_stale() {
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session_multi(&[test_addr(7491)], DummySocket)
+        .unwrap();
+    let status = ConnectionStatus {
+        disconnected: false,
+        last_frame: Frame::new(3),
+        epoch: 40_000,
+    };
+    assert!(session
+        .witness_host_status_reports(0, &[status, status])
+        .is_some_and(|stale| !stale.contains(0) && !stale.contains(1)));
+    assert_eq!(session.host_status_epoch[0], [Some(40_000); 2]);
+}
+
+/// #1119: adopting a drop at epoch 1 resets the committing host's witness at
+/// epoch 65535: across the wrap, it is the newer cycle.
+#[test]
+fn adopting_a_drop_after_the_wrap_resets_the_witness() {
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session_multi(&[test_addr(7491)], DummySocket)
+        .unwrap();
+    session.host_drop_witness[0][1] = Some(DropWitness {
+        freeze: Frame::new(9),
+        epoch: u16::MAX,
+    });
+    session.witness_adopted_drop(0, 1, Frame::new(4), 1);
+    assert_eq!(
+        session.host_drop_witness[0][1],
+        Some(DropWitness {
+            freeze: Frame::new(4),
+            epoch: 1
+        })
+    );
 }
 
 /// #1119: across the wrap, a host's drop at epoch 1 is a newer cycle than its
@@ -6671,7 +6765,10 @@ fn a_follow_across_the_epoch_wrap_is_followed() {
 }
 
 /// #1119: after the wrap, host 1's lower freeze of the drop at epoch 1 is
-/// its newest report, not a stale one, and lowers the latch.
+/// its newest report, not a stale one, and lowers the latch. End to end, this
+/// needs the follow at epoch 0 first, so on main it fails there;
+/// `the_drop_witness_and_high_water_order_epochs_across_the_wrap` pins the
+/// staleness of the epoch-1 report on its own.
 #[test]
 fn a_lower_freeze_after_the_epoch_wrap_is_folded() {
     let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
@@ -6711,7 +6808,8 @@ fn a_lower_freeze_after_the_epoch_wrap_is_folded() {
 
 /// #1119: a host's first report can carry any epoch, for example one a
 /// hot-joined host carried from its snapshot. With nothing seen from that
-/// host yet, it is never stale, even above half the `u16` range.
+/// host yet, it is never stale, even above half the `u16` range. The end-to-end
+/// companion of `a_first_report_past_half_the_epoch_space_is_not_stale`.
 #[test]
 fn a_hosts_first_report_is_never_stale() {
     let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()

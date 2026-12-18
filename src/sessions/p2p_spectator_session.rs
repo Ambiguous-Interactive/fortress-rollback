@@ -53,13 +53,19 @@ fn epoch_newer(a: u16, b: u16) -> bool {
     distance != 0 && distance < 0x8000
 }
 
-/// The slots of one host report whose [`ConnectionStatus::epoch`] was older
-/// ([`epoch_newer`]) than that host's high-water for them when it arrived
-/// ([`SpectatorSession::host_status_epoch`]): an earlier cycle than the
+/// Whether connection-status epoch `a` is `b` or newer ([`epoch_newer`]). An
+/// epoch exactly half the space away from `b` is neither, so a gate that
+/// needs a report at or past `b` refuses it rather than guess (#1119).
+fn epoch_at_or_after(a: u16, b: u16) -> bool {
+    a == b || epoch_newer(a, b)
+}
+
+/// The slots of one host report whose [`ConnectionStatus::epoch`] was not at
+/// or after ([`epoch_at_or_after`]) that host's high-water for them when it
+/// arrived ([`SpectatorSession::host_status_epoch`]): an earlier cycle than the
 /// host's own stream had already reported, so its freeze must not lower a
 /// later cycle's (#1101). A bitset that stays empty, with no allocation,
 /// unless a slot is stale, and holds 64 slots inline.
-///
 #[derive(Debug, Default)]
 struct StaleSlots(SmallVec<[u64; 1]>);
 
@@ -233,13 +239,15 @@ where
     /// Per-host high-water [`ConnectionStatus::epoch`] generation:
     /// `host_status_epoch[host][player]` is the newest epoch this spectator has
     /// observed in that host's forwarded connect-status stream for the slot, in
-    /// serial-number order ([`epoch_newer`]), or `None` before the first report
-    /// (advanced by EVERY report — connected or disconnected). It is the cross-cycle discriminator the consumed witness
-    /// table cannot provide: a reordered earlier-cycle drop report arriving after
-    /// a follow consumed the witness re-arms it on a pre-epoch gate, but its
-    /// epoch is strictly below this high-water (which the reactivation the host
-    /// forwarded already advanced), so the re-arm is rejected. Unlike the witness
-    /// it is NOT consumed (it is a monotone watermark, not per-cycle provenance).
+    /// serial-number order ([`epoch_newer`]), or `None` before the first report.
+    /// Every report that is not stale, connected or disconnected, advances it;
+    /// a stale one leaves it alone. It is the cross-cycle discriminator the
+    /// consumed witness table cannot provide: a reordered earlier-cycle drop
+    /// report arriving after a follow consumed the witness re-arms it on a
+    /// pre-epoch gate, but its epoch is older than this high-water (which the
+    /// reactivation the host forwarded already advanced), so the re-arm is
+    /// rejected. Unlike the witness it is NOT consumed (it is a watermark that
+    /// only moves forward, not per-cycle provenance).
     /// Index-parallel with [`Self::host_drop_witness`].
     host_status_epoch: Vec<Vec<Option<u16>>>,
     /// Per-player frozen eras that followed reactivations closed, oldest
@@ -1785,7 +1793,16 @@ impl<T: Config> SpectatorSession<T> {
                 player,
                 peer_connect_status: Some(peer_connect_status),
             } => {
-                self.handle_host_input(host_index, input, player, peer_connect_status, addr);
+                if !self.handle_host_input(
+                    host_index,
+                    input,
+                    player,
+                    peer_connect_status,
+                    addr.clone(),
+                ) {
+                    disconnected_host = Some(host_index);
+                    self.enqueue_event(FortressEvent::Disconnected { addr });
+                }
             },
             // Unreachable: the builder enables snapshots on every host endpoint
             // (#899). Without one, this host's gossip can never be merged, and
@@ -2068,12 +2085,12 @@ enum MergeOutcome {
 /// - **Cross-cycle (CLOSED):** a drop-era report from an EARLIER cycle that
 ///   ARRIVES only after a follow consumed the witnesses can no longer re-arm
 ///   stale provenance — [`SpectatorSession::witness_host_status_reports`] only
-///   records a drop whose epoch is NOT strictly below the host's high-water, and
+///   records a drop whose epoch is at or after the host's high-water, and
 ///   a host that forwarded the intervening reactivation has already advanced its
 ///   high-water past the stale drop's generation, so the re-arm is rejected.
 /// - **Within-cycle (CLOSED):** a host's own REORDERED PRE-drop connected
 ///   snapshot carries the older pre-drop generation, so the
-///   `incoming_epoch >= witness.epoch` clause in
+///   incoming-epoch-at-or-after-the-witness clause in
 ///   [`SpectatorSession::reactivation_provenance`] rejects it (a genuine
 ///   reactivation strictly postdates the drop that bumped the generation).
 ///
