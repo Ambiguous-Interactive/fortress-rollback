@@ -2444,28 +2444,6 @@ impl<T: Config> P2PSession<T> {
             return;
         }
 
-        // A directive its sender already aborted: it arrived reordered behind
-        // the outcome, which this survivor acked as concluded, so the
-        // coordinator no longer awaits it here (#1090).
-        if let Some(&aborted) = self
-            .hot_join
-            .npeer_unmatched_aborts
-            .get(&(handle, sender.clone()))
-        {
-            if frame <= aborted {
-                report_violation!(
-                    ViolationSeverity::Warning,
-                    ViolationKind::NetworkProtocol,
-                    "Ignoring ReactivateSlot for slot {} from {:?}: frame {} is at or below the attempt that sender aborted at frame {}",
-                    handle,
-                    sender,
-                    frame,
-                    aborted
-                );
-                return;
-            }
-        }
-
         // Duplicate / conflicting attempt handling.
         if let Some(pending) = &self.hot_join.pending_reactivation {
             let matches = pending.handle == handle
@@ -2577,6 +2555,30 @@ impl<T: Config> P2PSession<T> {
                     pending.handle,
                     pending.frame,
                     pending.coordinator_addr
+                );
+                return;
+            }
+        }
+
+        // A directive its sender already aborted: it arrived reordered behind
+        // the outcome, which this survivor acked as concluded, so the
+        // coordinator no longer awaits it here (#1090). It runs after the
+        // pending-attempt handling, so a newer directive still concludes a
+        // pending attempt whose own outcome was lost.
+        if let Some(&aborted) = self
+            .hot_join
+            .npeer_unmatched_aborts
+            .get(&(handle, sender.clone()))
+        {
+            if frame <= aborted {
+                report_violation!(
+                    ViolationSeverity::Warning,
+                    ViolationKind::NetworkProtocol,
+                    "Ignoring ReactivateSlot for slot {} from {:?}: frame {} is at or below the attempt that sender aborted at frame {}",
+                    handle,
+                    sender,
+                    frame,
+                    aborted
                 );
                 return;
             }

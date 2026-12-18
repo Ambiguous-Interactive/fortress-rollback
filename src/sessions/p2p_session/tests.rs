@@ -1470,6 +1470,19 @@ fn an_abort_before_its_directive_closes_the_attempt() {
         Some(&Frame::new(10))
     );
 
+    // A pending attempt whose outcome was lost, then the abort of the
+    // sender's next attempt, then that attempt's reordered directive: the
+    // newer directive still concludes the stale pending attempt, and is not
+    // taken up itself.
+    let mut session = survivor_with_a_dropped_slot(coordinator, owner, other);
+    session.handle_reactivate_directive(&coordinator, &directive(10));
+    session.handle_join_aborted_directive(&coordinator, &abort(12));
+    session.handle_reactivate_directive(&coordinator, &directive(12));
+    assert!(
+        session.hot_join.pending_reactivation.is_none(),
+        "the stale attempt is concluded and the aborted one not taken up"
+    );
+
     // An abort from an unknown address, or for a slot out of range, is not
     // recorded: the record is bounded by slots and known remotes.
     let mut session = survivor_with_a_dropped_slot(coordinator, owner, other);
@@ -4148,6 +4161,14 @@ fn every_hot_join_orchestration_field_invalidates_the_poll_fold() {
             .npeer_closed_attempt_frames
             .insert(PlayerHandle::new(1), Frame::new(1));
     });
+    let mut hot_join = HotJoinState::<TestConfig>::default();
+    hot_join
+        .npeer_unmatched_aborts
+        .insert((PlayerHandle::new(1), addr), Frame::new(1));
+    assert!(
+        !hot_join.carries_orchestration_state(),
+        "an unmatched-abort record never changes connect status, so it keeps the fold"
+    );
     assert_detected("serve retry backoff", |hot_join| {
         hot_join.serve_retry.insert(
             PlayerHandle::new(1),
