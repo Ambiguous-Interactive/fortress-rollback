@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797572835928,
+  "lastUpdate": 1797574198004,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "89592018478a6e00f1ea7da64cbb0e9e714577d8",
-          "message": "fix(sessions): settle the advance error paths that drop a save or export stale checksums (#933) (#1014)\n\nFixes #933.\n\n#918 made a P2P advance fail closed when it returns `Err` after a\n**completed rollback**. This PR closes the three related error paths\n#933 lists. Each is reachable only through an internal-invariant break\nor a transient assembly failure, so this is P3 hardening, red test\nfirst.\n\n## 1. P2P Sparse: a dropped save was never requested again\n\n- **Bug:** `save_current_state` moves `last_saved_frame` as it builds\nthe `SaveGameState` request. When the advance then failed without a\nrollback, the `Err` dropped that request, yet `last_saved_frame` still\nnamed the frame.\n- The Sparse retry saw `current - last_saved == 0` and never\nre-requested the save.\n- A later misprediction rolled back to a cell the application never\nwrote, returning `WrongSavedFrame` on every advance while the session\nstayed `Running`.\n- **Fix:** `last_saved_at_entry` is captured before the request vector\nis built. The non-rollback branch of `fail_closed_if_rollback_dropped`\nrestores it through `SyncLayer::forget_dropped_saves`.\n- Every request is dropped on that path, so no save the application\nnever performed counts.\n  - `current_frame` did not move, so INV-8 holds.\n- **Test:**\n`failed_input_assembly_after_a_sparse_save_requests_the_save_again`. It\nuses a one-local-player Sparse session with input delay 1, so the save\nbranch runs without a rollback.\n\n## 2. P2P: mispredicted replay checksums after a #918 halt\n\n- **Bug:** the advance records confirmed frames after its rollback, and\nrefreshes their checksums only once the application has executed the\nrollback's saves. After a fail-closed halt those saves never run, yet\n`take_replay` and `into_replay` still re-read the cells, which hold the\nmispredicted states.\n- **Fix:** the fail-closed branch now clears the recorder's checksums\nfrom the pending refresh frame through the last recorded frame, floored\nat the re-simulation window (`replay_refresh_window_floor`, factored out\nof `finalize_pending_replay_checksums`). Playback does not validate a\nframe without a checksum.\n- **Test:**\n`halted_rollback_does_not_export_speculative_replay_checksums`. Frames 0\nand 1 keep their checksums; frames 2 and 3 carry none.\n\n## 3. SyncTest tail: a failed final assembly left the frame partly\napplied\n\n- **Bug:** the frame's inputs were queued, the staged inputs cleared and\nits save pushed before the final assembly.\n- **Fix:** a failed assembly now restores `last_saved_frame`, and the\nstaged inputs are cleared only after the assembly succeeds.\n- A retry re-adds them. The queue keeps the values already added for the\nframe, as a P2P retry must after sending them to peers.\n- The check-distance rollback that the `Err` drops is harmless here: the\napplication never loaded, and its cells already hold those frames.\n- **Test:** `failed_tail_input_assembly_keeps_the_frame_retryable`.\n\n## Validation\n\n- **Red first:** each test failed before its fix. For item 1 there were\ntwo independent failures: `last_saved_frame` was 4 for the dropped save,\nand the retry requested no save. For item 3, the exported checksums were\n`[Some(0), Some(0)]` instead of `None`. For the SyncTest tail,\n`last_saved_frame` was 6 instead of 5.\n- **Full tier:** fmt, CI's all-features clippy, `cargo tfull` (3991),\ndoctest, doc, `agent-preflight --full`.\n- **hot-join workspace:** 3991 passed.\n- **Model impact:** no mapped verification impact.\n- **Changelog and PLAN:** CHANGELOG entry added; PLAN drops #933.\n- **In-diff mutants (cargo-mutants, targeted):** 4 caught; 1 unviable\n(`forget_dropped_saves -> ()` leaves its parameter unused). The one\nmissed mutant, `replay_refresh_window_floor -> Default`, is killed by\n`replay_checksum_settling_stops_at_the_resimulation_window`, which\ncovers a pending frame below the window for both the refresh and the\ndiscard.\n- **Fresh-context review (round 1):** 0 Critical, 0 Major.\n- Reverting each fix makes its test fail. Reverting only the\n`fill(None)` move also fails.\n- INV-8 holds, the halt is terminal, and EveryFrame and checksum cells\nare unaffected.\n  - Its Minors are fixed in the docs:\n    - the checksum discard is conservative from the load target;\n- in Sparse mode the restore can leave `last_confirmed_frame` above\n`last_saved_frame` until the retry saves again, and a gossip-lowered\nretry behaves as before;\n- the spectator flush can drop only the frame-0 save, which re-pushes\nitself;\n- SyncTest's public `add_local_input` docs now state that the retry\nsimulates the queued values;\n    - the CHANGELOG and PLAN wording.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-13T14:37:16Z",
-          "tree_id": "123cd1bef06e2d396a732b669252506bb3dc9a72",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/89592018478a6e00f1ea7da64cbb0e9e714577d8"
-        },
-        "date": 1797173441792,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 38956,
-            "range": "± 1052",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 22391,
-            "range": "± 359",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1245,
-            "range": "± 11",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3062,
-            "range": "± 406",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5112,
             "range": "± 185",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "06a8445bebedf70d06e6f986a3712e03df6ff109",
+          "message": "test(spectator): reach the unstageable-input drop with a test-only growth refusal (#1123) (#1124)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nFixes #1123, the test-coverage item 3 of #1121, which was split out of\n#1122.\n\n## Gap\n\n`handle_event` drops a host when `handle_host_input` returns `false`.\nThat happens only when the spectator cannot stage an acked input: the\nstale mask (`StaleSlots`) cannot grow, or the frame snapshot cannot\nallocate. No test reached that call site. The tests reached the shared\ndrop helper only through the missing-snapshot arm. So a mutant that\nignored `handle_host_input`'s return, or skipped `drop_host_for_input`\non that path, passed every test.\n\n## Change\n\n- **Hook:** `StaleSlots::mark` asks `stale_growth_allowed()` before it\nreserves. Outside unit tests it always allows.\n- **Test refusal:** a unit test refuses growth through a thread-local in\nthe `tests` module and a RAII guard (`RefuseStaleGrowth`). It refuses\nevery growth, even into the inline word that a real allocator cannot\nfail, to reach the path a failed allocation takes past 64 slots.\n- **Guard behaviour:** the guard restores the previous setting on drop.\nIt is `#[must_use]`, and `!Send` because it must drop on the thread\nwhose flag it set.\n- **One function for both builds:** the hook mirrors\n`endpoint_in_relay_gate`, so no compiled-out variant leaves mutants that\nonly the other build could catch.\n- **Clippy:** the hook returns `!refused`, which keeps `let_and_return`\nquiet in the non-test build.\n\n## Test\n\n`a_host_whose_stale_report_cannot_be_recorded_is_dropped`:\n- **Setup:** two hosts commit frame 0 with slot 1 at epoch 6.\n- **Under test:** with growth refused, host 0's frame-1 report carries\nslot 1 at epoch 4, which is stale. In the same poll, host 1 leaves with\na `Goodbye` plus its frame-1 inputs.\n- **Asserts:**\n  - one Error violation: \"could not record host 0's stale status\";\n  - one `Disconnected` per host, and both hosts removed;\n  - frame 1 committed through the leaving host.\n\nMutants, each caught by this test (before it, the first two passed every\ntest):\n- ignoring `handle_host_input`'s return;\n- skipping `drop_host_for_input` on the `false` path;\n- returning `true` on the stale failure;\n- `||` to `&&` in `mark`;\n- the hook body replaced by `true`;\n- the hook body replaced by `false`, which also fails four other tests.\n\nNo CHANGELOG entry: this is test-only behaviour.\n\n## Validation\n\n- **Formatting and lints:** `cargo fmt` OK. `clippy` OK, both with\n`--all-targets --features hot-join,tokio,json` and without features.\n- **Tests:**\n  - full suite: 4,136 passed;\n  - hot-join suite: 4,137 passed;\n  - spectator tests: 214 passed;\n- `cargo nextest list --locked --all-targets --features\ntokio,json,hot-join,violation-census` OK.\n- **Preflight:** `preflight --full` OK.\n- **Checks:**\n  - public API census matches (2,983 symbols);\n  - violation baseline: 333, matching;\n  - model impact: no mapped verification impact.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T05:57:11Z",
+          "tree_id": "96a041339d969d1828754ef175d1d50ffdd3c4ac",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/06a8445bebedf70d06e6f986a3712e03df6ff109"
+        },
+        "date": 1797574196699,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 26332,
+            "range": "± 286",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 13004,
+            "range": "± 161",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 450,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 562,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5092,
+            "range": "± 198",
             "unit": "ns/iter"
           }
         ]
