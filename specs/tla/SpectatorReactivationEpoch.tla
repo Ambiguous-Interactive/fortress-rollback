@@ -42,8 +42,11 @@
 (*    (`arm_status_epoch`, p2p_session.rs:7266) -- a drop or a reactivation.    *)
 (*    Modeled as the generation index itself: a drop is an ODD generation, a   *)
 (*    connect/rejoin an EVEN one, so a report at generation g carries epoch g.  *)
-(*  - host_status_epoch[h][p] (p2p_spectator_session.rs:156): monotone        *)
-(*    high-water of EVERY epoch seen in host h's stream for slot p. Modeled    *)
+(*    On the wire it is Wire(g), wrapping at EPOCH_MOD, and the spectator       *)
+(*    orders wire epochs in serial-number order (`epoch_newer`, #1119).          *)
+(*  - host_status_epoch[h][p] (p2p_spectator_session.rs:156): newest-in-serial-*)
+(*    order high-water of EVERY epoch seen in host h's stream for slot p (a     *)
+(*    stale report leaves it alone; None before the first report). Modeled    *)
 (*    as `highWater[h]`.                                                       *)
 (*  - host_drop_witness[h][p] = Option<DropWitness{freeze,epoch}>             *)
 (*    (:144, :2057): host h's most-recent WITNESSED drop. Modeled as          *)
@@ -83,6 +86,12 @@
 (*                                 reports NoFalseResurrection VIOLATED,        *)
 (*                                 reproducing the WITHIN-CYCLE fail-open --      *)
 (*                                 proves the provenance clause is load-bearing.*)
+(*   - FIX_MODE = "EpochWrapBlind": both gates ON, but wire epochs compared as  *)
+(*                                 plain integers (pre-#1119). DEMO-FAIL cfg     *)
+(*                                 (SpectatorReactivationEpoch_EpochWrapBlind.cfg,*)
+(*                                 NOT registered): TLC reports                  *)
+(*                                 GateAcceptsBoundaryWitness VIOLATED -- a      *)
+(*                                 genuine rejoin after the wrap is frozen out.  *)
 (*                                                                         *)
 (* PROPERTIES VERIFIED (FIX_MODE = "Epoch")                                 *)
 (*   - NoFalseResurrection (THE headline): the latch never shows CONNECTED      *)
@@ -168,13 +177,20 @@ CONSTANTS HOSTS,        \* Ordered set of redundant hosts; canonical = min live.
           MAX_FRAME,    \* Maximum freeze frame value for model checking.
           NULL_FRAME,   \* Sentinel for "no witness" (-1 in impl).
           MAXGEN,       \* Maximum generation index (drops are odd, connects even).
-          FIX_MODE      \* "Epoch" (S46 gates ON) | "EpochBlind" (pre-S46 freeze-only).
+          EPOCH_MOD,    \* Wire-epoch modulus (u16 in production: 65536).
+          EPOCH_BASE,   \* Wire epoch of generation 0; near EPOCH_MOD puts the wrap mid-run.
+          FIX_MODE      \* "Epoch" (S46 gates ON) | "EpochBlind" (pre-S46 freeze-only)
+                        \* | "EpochProvOnly" | "EpochWrapBlind" (pre-#1119 plain order).
 
 ASSUME HOSTS \subseteq Nat /\ HOSTS # {}
 ASSUME MAX_FRAME \in Nat /\ MAX_FRAME > 0
 ASSUME NULL_FRAME \notin 0 .. MAX_FRAME
 ASSUME MAXGEN \in Nat /\ MAXGEN >= 1
-ASSUME FIX_MODE \in { "Epoch", "EpochProvOnly", "EpochBlind" }
+(* Every generation this model reaches is within half the modulus of every     *)
+(* other, as one host's epochs are in production, so serial order is exact.  *)
+ASSUME EPOCH_MOD \in Nat /\ EPOCH_MOD > 2 * MAXGEN
+ASSUME EPOCH_BASE \in 0 .. (EPOCH_MOD - 1)
+ASSUME FIX_MODE \in { "Epoch", "EpochProvOnly", "EpochBlind", "EpochWrapBlind" }
 
 (* The Session-46 fix has TWO gates. This spec lets each be toggled so their      *)
 (* contributions are isolated (mirroring DoubleFailureRelay.tla's FIX_MODE        *)
@@ -193,8 +209,30 @@ ASSUME FIX_MODE \in { "Epoch", "EpochProvOnly", "EpochBlind" }
 (*     honesty SpectatorFailover.tla applies to its consume/re-arm machinery). The *)
 (*     cross-cycle gate is exercised at the gate/unit level by the production test *)
 (*     cross_cycle_stale_drop_epoch_blocks_resurrect_after_consume.                *)
-ProvClauseOn == FIX_MODE \in { "Epoch", "EpochProvOnly" }
-HighWaterOn  == FIX_MODE = "Epoch"
+ProvClauseOn == FIX_MODE \in { "Epoch", "EpochProvOnly", "EpochWrapBlind" }
+HighWaterOn  == FIX_MODE \in { "Epoch", "EpochWrapBlind" }
+
+(***************************************************************************)
+(* Wire epochs (#1119). A status carries its generation g here, for the       *)
+(* ground-truth invariants, but production sends the u16 epoch, armed with    *)
+(* `wrapping_add`: Wire(g). The spectator orders epochs only by comparing     *)
+(* them, so every spectator-side comparison goes through EpochNewer, which    *)
+(* compares wire epochs in serial-number order (RFC 1982; `epoch_newer`).     *)
+(* Equality is unaffected: Wire is injective on GenRange. "EpochWrapBlind"    *)
+(* keeps both gates but compares wire epochs as plain integers, as the        *)
+(* spectator did before #1119.                                               *)
+(***************************************************************************)
+Wire(g) == (EPOCH_BASE + g) % EPOCH_MOD
+SerialNewer(a, b) ==
+  LET d == (a - b + EPOCH_MOD) % EPOCH_MOD
+  IN d # 0 /\ 2 * d < EPOCH_MOD
+EpochNewer(g1, g2) ==
+  IF FIX_MODE = "EpochWrapBlind"
+  THEN Wire(g1) > Wire(g2)
+  ELSE SerialNewer(Wire(g1), Wire(g2))
+(* `epoch_at_or_after`: the same epoch or newer. At exactly half the modulus  *)
+(* neither holds, so the gates fail closed there (unreachable at this bound). *)
+EpochAtOrAfter(g1, g2) == g1 = g2 \/ EpochNewer(g1, g2)
 
 (***************************************************************************)
 (* Frame values. A drop freeze frame is a real frame 1..MAX_FRAME; a         *)
@@ -339,12 +377,12 @@ ReceiveReport(h, g) ==
   /\ h \in HOSTS
   /\ g <= hostObs[h]
   /\ LET report == ReportAt(h, g)
-         isStale == HighWaterOn /\ report.epoch < highWater[h]
+         isStale == HighWaterOn /\ ~EpochAtOrAfter(report.epoch, highWater[h])
          oldW == witness[h]
          newW ==
            IF report.disconnected /\ ~isStale
            THEN IF HasWitness(oldW)
-                THEN IF report.epoch > oldW.epoch
+                THEN IF EpochNewer(report.epoch, oldW.epoch)
                      THEN [ freeze |-> report.lastFrame, epoch |-> report.epoch ]
                      ELSE IF report.epoch = oldW.epoch
                           THEN [ freeze |-> Max2(oldW.freeze, report.lastFrame),
@@ -352,7 +390,10 @@ ReceiveReport(h, g) ==
                           ELSE oldW   \* strictly older than the witness: never regress
                 ELSE [ freeze |-> report.lastFrame, epoch |-> report.epoch ]
            ELSE oldW
-     IN /\ highWater' = [highWater EXCEPT ![h] = Max2(highWater[h], report.epoch)]
+     IN /\ highWater' = [highWater EXCEPT ![h] =
+                             IF EpochAtOrAfter(report.epoch, highWater[h])
+                             THEN report.epoch
+                             ELSE highWater[h]]
         /\ witness' = [witness EXCEPT ![h] = newW]
         /\ staged' = [staged EXCEPT ![h] = report]
         /\ latch' =
@@ -383,14 +424,14 @@ Witnessed(c, incomingEpoch) ==
   /\ latch.disconnected
   /\ HasWitness(witness[c])
   /\ witness[c].freeze >= latch.lastFrame
-  /\ ( ProvClauseOn => incomingEpoch >= witness[c].epoch )
+  /\ ( ProvClauseOn => EpochAtOrAfter(incomingEpoch, witness[c].epoch) )
 
 (* Re-arm the committing host's witness at the adopted freeze+epoch              *)
 (* (witness_adopted_drop, :1576): newer-resets / same-max-merges.               *)
 RearmAdopt(c, fr, ep) ==
   LET oldW == witness[c]
   IN IF HasWitness(oldW)
-     THEN IF ep > oldW.epoch
+     THEN IF EpochNewer(ep, oldW.epoch)
           THEN [ freeze |-> fr, epoch |-> ep ]
           ELSE IF ep = oldW.epoch
                THEN [ freeze |-> Max2(oldW.freeze, fr), epoch |-> oldW.epoch ]
