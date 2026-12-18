@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797570750018,
+  "lastUpdate": 1797572835928,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "286903337d181667904282bb6a5a4289c9100aab",
-          "message": "test(codec): size the frame-decoder growth test for Miri (#1011) (#1013)\n\nFixes #1011.\n\n## Problem\n\nSince #999, every `CI - Rust` run on main, and every merge-group run,\nends `cancelled`.\n- **Which shards:** `Miri (Linux - network)` and `Miri (Windows -\nnetwork)` hit their 30-minute job timeout.\n- **Which test:** `frame_decoder_grows_payload_with_delivered_bytes`\nfeeds a 1 MiB frame in 1 KiB chunks.\n- **Why:** under Miri its cost grows faster than linearly, while the\nnative run is linear (58 ms at 1 MiB).\n\n| payload | Miri time per seed |\n| ---: | ---: |\n| 1 KiB | 1.4 s |\n| 4 KiB | 4.5 s |\n| 16 KiB | 21 s |\n| 64 KiB | 114 s |\n\nExtrapolated, 1 MiB takes about 55 minutes per seed. The Linux shard\nruns two seeds.\n\n## Fix\n\n- **Payload size:** under `cfg!(miri)` the frame is 16 KiB; native runs\nkeep 1 MiB.\n- **Growth bound:** derived from the chunk count as `ilog2(chunks) + 4`.\nDoubling takes `log2 + 2` growths.\n  - Natively at 1 MiB: 12 growths against a bound of 14.\n  - Under Miri at 16 KiB: 6 against 8.\n- Per-chunk exact growth takes 17 at 16 KiB, so the test still fails it.\n- **Why 16 KiB, not the issue's 32 KiB:** 16 KiB still tells doubling\nfrom per-chunk growth, at half the Miri time.\n- **Coverage kept:** unlike `#[cfg_attr(miri, ignore)]`, Miri still\nexercises the growth path.\n\n## Scope\n\n- **macOS core is a separate case.** `Miri (macOS - core)` also runs\n`network::`. It timed out intermittently before #999, and this change\nwill not make it reliable alone; #1011 tracks it.\n- **Proof is post-merge.** The Miri shards are not required checks and\ndo not run on pull requests, so this PR's merge-group run is the proof.\nI'll check the Linux and Windows network shard times after merging.\n\n## Validation\n\n- **Full tier:** fmt, CI's all-features clippy, `cargo tfull` (3988\npassed), doctest, doc, `agent-preflight --full`. No mapped model impact.\n- **Under Miri** (`-Zmiri-many-seeds=0..2\n-Zmiri-symbolic-alignment-check`): the test passes in 40 s and 38 s per\nseed. Every `frame_decoder_*` test finishes in 53 s for one seed.\n- **Fresh-context review:** 0 Critical, 0 Major.\n- It checked mutants of `reserve_payload`. Exact-`needed` growth and\nadd-2 growth both fail at 16 KiB, with 17 growths.\n- 1.5x growth passes at 16 KiB, but the native 1 MiB run rejects it with\n18 growths. Mutation testing runs natively.\n- Capacity is deterministic: `grow_exact` stores the requested capacity,\nnot the allocator's.\n  - It passes natively and on i686.\n  - Its comment Minors are fixed.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-13T13:53:59Z",
-          "tree_id": "334cd8fe41e3620ede0d0c9eeee2022bef0aa3f6",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/286903337d181667904282bb6a5a4289c9100aab"
-        },
-        "date": 1797170737068,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39076,
-            "range": "± 190",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 23535,
-            "range": "± 44",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1093,
-            "range": "± 9",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1243,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2764,
-            "range": "± 163",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2770,
             "range": "± 166",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "555a3be285e26aeb05a2ffc68a3523f27ad15a4a",
+          "message": "fix(spectator): report a dropped host once and stop it holding back commits (#1121) (#1122)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nFixes #1121, a follow-up to #1120's review.\n\n## Problem\n\nPR #1120 made the spectator drop a host whose acked input it cannot\nstage, as it already did for an input without a connect-status snapshot\n(#899). Both paths enqueued their own `Disconnected` event and returned\nthe host for removal at the end of the poll. That left two gaps, both\nreachable only when an allocation fails (or, for the missing-snapshot\narm, never from a builder-made host):\n\n1. **Duplicate `Disconnected` events.** The poll loop collapses repeated\n`Disconnected` and `Goodbye` events. It still processes later inputs,\nsince a final input can follow a `Goodbye`. Each failing input enqueued\nanother `Disconnected`, so `[Input(fail), Input(fail)]` or `[Goodbye,\nInput(fail)]` reported the host twice.\n2. **Held-back commits.** `disconnecting_hosts` is computed before the\nloop, so a host dropped mid-batch stayed canonical for the rest of the\npoll. Its snapshot for the failed frame can never complete, so commits\nwaited on it. A host leaving in the same poll, with a `Goodbye` and its\nfinal inputs, never committed its final frame before both hosts were\nremoved.\n\n## Fix\n\n- **Report once:** the loop now enqueues `Disconnected` when it first\nsees a host leave, whether it disconnected, said goodbye or was dropped\nfor an input. `handle_event` only returns the host.\n- **Stop being canonical:** `drop_host_for_input` marks a dropped host\nas disconnecting at once. It serves both drop paths. Its push stays\nwithin the capacity `poll` reserves for every host.\n- **Any host order:** batches run in host order, so a leaving host's\nbatch can run while a host dropped later in the poll is still canonical.\nWith no host surviving the poll, `process_host_event_batches` now\ncommits what each leaving host staged before removing them. When a host\nsurvives, nothing changes: the survivor stays canonical.\n- **`StaleSlots::mark` reserves exactly** (a mutation-lane follow-up to\n#1117). The lane missed two mutants of the reserve amount (`word + 1 -\nlen`). The `resize` that followed grew the vector to the right length\nwhatever was reserved, so a short reserve would have fallen through to\nan infallible allocation: the abort the reserve exists to prevent.\n`mark` now reserves `missing` words and extends by exactly `missing`, so\nthe amount decides the length, which the test pins after each growth.\n- **Testable seam:** the poll's batch handling moves into\n`process_host_event_batches`, with no change in behaviour, so tests can\ndrive it directly.\n- **Comment fix:** in `witness_host_status_reports`, the \"neither newer\nnor the same\" arm is reachable when the witness lags by half the epoch\nspace or more. It keeps the older witness, which is the safe direction.\n\nNo CHANGELOG entry: this changes allocation-failure paths only, and\nrefines #1120's unreleased drop path.\n\n## Tests (red first)\n\n| Test | On main |\n| --- | --- |\n| `a_host_dropped_for_its_input_is_reported_disconnected_once`: host 0\nsends `[Input(fail), Input(fail)]` and host 1 sends `[Goodbye,\nInput(fail)]` | **fails**: `[7161, 7161, 7162, 7162]` instead of `[7161,\n7162]` |\n|\n`a_host_dropped_for_its_input_does_not_hold_back_a_leaving_hosts_final_frame`:\nhost 0 sends `[Input(fail)]` and host 1 sends `[Goodbye, Input(0, 11),\nInput(0, 22)]` | **fails**: frame 0 is not committed (`Frame(-1)`) |\n|\n`a_host_dropped_after_a_leaving_hosts_final_frame_does_not_hold_it_back`:\nthe same batches with the hosts swapped | **fails**: frame 0 is not\ncommitted |\n| `stale_slots_mark_exactly_the_given_slots` (extended) pins the length\nafter each growth | catches both missed reserve mutants |\n\n`spectator_drops_a_host_whose_input_carries_no_status_snapshot` (#899)\nnow goes through the batch path, since `handle_event` no longer enqueues\nthe event itself.\n\nHand mutants, each caught:\n- no flush, or a flush only when a host survives;\n- the lane's two `StaleSlots` reserve mutants;\n- no dedupe;\n- a helper that does not mark the host;\n- a missing-snapshot arm that skips the helper;\n- a `Goodbye` that is not returned.\n\nThe unstageable-input call site (`!handle_host_input(..)`) needs an\nallocation failure to reach. The tests use the missing-snapshot input,\nwhich goes through the same helper. #1121 item 3, a test-only allocation\nrefusal to reach that call site, is split out to #1123.\n\n## Validation\n\n- **Formatting and lints:** `cargo fmt` OK. `clippy` OK, both with\n`--all-targets --features hot-join,tokio,json` and without features.\n- **Tests:**\n  - full suite: 4,135 passed;\n  - hot-join suite: 4,136 passed;\n  - spectator tests: 213 passed;\n- `cargo nextest list --locked --all-targets --features\ntokio,json,hot-join,violation-census` OK.\n- **Preflight:** `preflight --full` OK.\n- **Checks:**\n  - public API census matches (2,983 symbols);\n  - violation baseline: 333, matching;\n  - model impact: no mapped verification impact.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T05:32:15Z",
+          "tree_id": "8a3b77522e466911151a9a57bf5731f68656baa1",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/555a3be285e26aeb05a2ffc68a3523f27ad15a4a"
+        },
+        "date": 1797572834241,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 24394,
+            "range": "± 508",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 13016,
+            "range": "± 122",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 451,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 564,
+            "range": "± 104",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5112,
+            "range": "± 185",
             "unit": "ns/iter"
           }
         ]
