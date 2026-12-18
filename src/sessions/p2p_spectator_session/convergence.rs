@@ -11,8 +11,10 @@ use super::*;
 impl<T: Config> SpectatorSession<T> {
     /// Returns the dropped-slot freeze frame (`ConnectionStatus.last_frame`) that
     /// `host_index` reported for `player_index` in its staged snapshot at `frame`,
-    /// or `None` if there is no matching snapshot or the host does not report that
-    /// slot as disconnected there.
+    /// or `None` if there is no matching snapshot, the host does not report that
+    /// slot as disconnected there, or the report was stale on arrival: an
+    /// earlier drop cycle than the host's own stream had already reported, whose
+    /// freeze says nothing about the cycle at `frame` (#1101).
     fn snapshot_freeze_frame(
         &self,
         host_index: usize,
@@ -29,7 +31,7 @@ impl<T: Config> SpectatorSession<T> {
             return None;
         }
         let status = snapshot.status.get(player_index)?;
-        if !status.disconnected {
+        if !status.disconnected || snapshot.stale.contains(player_index) {
             return None;
         }
         Some(status.last_frame)
@@ -92,16 +94,21 @@ impl<T: Config> SpectatorSession<T> {
     /// older epoch is a reordered earlier-cycle packet and is ignored — closing
     /// the cross-cycle stale-re-arm fail-open that a freeze-only witness could not
     /// discriminate.
+    ///
+    /// Returns the slots whose report was stale, which the staged snapshot keeps
+    /// so that freeze convergence ignores them too (#1101).
     pub(super) fn witness_host_status_reports(
         &mut self,
         host_index: usize,
         status_snapshot: &[ConnectionStatus],
-    ) {
+    ) -> StaleSlots {
+        let mut stale = StaleSlots::default();
+        let mut unrecorded = None;
         let (Some(witness_row), Some(epoch_row)) = (
             self.host_drop_witness.get_mut(host_index),
             self.host_status_epoch.get_mut(host_index),
         ) else {
-            return;
+            return stale;
         };
         for (player_index, status) in status_snapshot.iter().enumerate() {
             let Some(seen) = epoch_row.get_mut(player_index) else {
@@ -111,6 +118,9 @@ impl<T: Config> SpectatorSession<T> {
             // reordered earlier-cycle packet.
             let is_stale = status.epoch < *seen;
             *seen = (*seen).max(status.epoch);
+            if is_stale && !stale.mark(player_index) {
+                unrecorded = unrecorded.or(Some(player_index));
+            }
             if !status.disconnected || is_stale {
                 continue;
             }
@@ -137,6 +147,17 @@ impl<T: Config> SpectatorSession<T> {
                 },
             });
         }
+        if let Some(player_index) = unrecorded {
+            report_violation_to!(
+                &self.violation_observer,
+                ViolationSeverity::Error,
+                ViolationKind::InternalError,
+                "spectator could not record host {}'s stale status for player {}; its freeze may be folded",
+                host_index,
+                player_index
+            );
+        }
+        stale
     }
 
     /// Classifies whether a `disconnected -> connected` report from
@@ -383,12 +404,17 @@ impl<T: Config> SpectatorSession<T> {
             // Re-borrow per player so `converged_drop_status` (which borrows
             // `&self.host_snapshots`/`&self.hosts`) does not conflict with the
             // mutable `host_connect_status` borrow below.
-            let Some(canonical_status) = self
+            let Some((canonical_status, stale)) = self
                 .host_snapshots
                 .get(host_index)
                 .and_then(|host| host.get(buffer_index))
                 .and_then(Option::as_ref)
-                .and_then(|snapshot| snapshot.status.get(player_index).copied())
+                .and_then(|snapshot| {
+                    snapshot
+                        .status
+                        .get(player_index)
+                        .map(|status| (*status, snapshot.stale.contains(player_index)))
+                })
             else {
                 report_violation_to!(
                     &self.violation_observer,
@@ -400,6 +426,12 @@ impl<T: Config> SpectatorSession<T> {
                 );
                 return;
             };
+            // The canonical host's own report for this slot is an earlier
+            // cycle's, which its stream had already moved past: the latch
+            // already holds what that host reported since (#1101).
+            if stale {
+                continue;
+            }
             // Converge a dropped slot's freeze frame DOWN to the global minimum
             // across every connected host with a staged snapshot at this frame —
             // not just the canonical host. Without this, a host that permanently
@@ -535,7 +567,7 @@ impl<T: Config> SpectatorSession<T> {
         // regardless of which host is canonical, of arrival order, and of the
         // first-writer-wins staged-snapshot policy below (which would mask a
         // retransmitted frame's newer status).
-        self.witness_host_status_reports(host_index, &status_snapshot);
+        let stale = self.witness_host_status_reports(host_index, &status_snapshot);
 
         let Some(frame_index) = input.frame.buffer_index(self.buffer_size) else {
             return;
@@ -564,7 +596,7 @@ impl<T: Config> SpectatorSession<T> {
             };
             if !matches!(slot, Some(snapshot) if snapshot.frame == input.frame) {
                 let Ok(snapshot) =
-                    HostFrameSnapshot::new(input.frame, self.num_players, status_snapshot)
+                    HostFrameSnapshot::new(input.frame, self.num_players, status_snapshot, stale)
                 else {
                     return;
                 };
