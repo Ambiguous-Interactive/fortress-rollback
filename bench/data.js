@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797567508190,
+  "lastUpdate": 1797568405064,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "683c9d658adb91297053a2d1ccd38870350576dc",
-          "message": "fix(sessions): fail closed on uncertified disconnect gossip (#1003) (#1010)\n\nFixes #1003. **P0: running peers could confirm divergent inputs.**\n\n## Problem\n\n`update_player_disconnects` folds every running endpoint's gossiped\nconnect-status. A running endpoint can report a slot disconnected while\nno coordinated-drop state covers that slot, meaning there is no live\nattempt, deferred prepare, queued or halted target, or committed fence.\nA `ContinueWithout` session then adopted the drop. It froze the slot at\nits own queue-min with **no certificate**, emitted `PeerDropped`, and\nkept running.\n\nA peer that calls the public legacy `disconnect_player` halts, but it\nkeeps polling and gossiping its status. With ordinary packet loss (its\nGoodbyes lost), that gossip alone drove the adoption. The repro uses\nonly the public API and blocked links:\n\n| Test | Before (on `main`) |\n| --- | --- |\n| `p2p_uncertified_gossip_adoption_fails_closed_instead_of_diverging`\n(N=3) | Kicked owner Y and adopter Z both `Running`. Slot Y for frames\n6–10 reads `1100..1104` on Y and `1005` (frozen) on Z. |\n| `p2p_n4_uncertified_relay_adoption_does_not_diverge_survivors` (the\n`DoubleFailureRelay` trace shape) | Survivors B and C confirm slot D as\n`3005` (frozen) on B and as D's real `3100..` on C, for frames 6–13. |\n| `p2p_uncertified_gossip_adoption_control_with_goodbye_delivered` |\nControl: the delivered Goodbye makes Y certify a removal of X first, and\nnothing diverges. |\n\nThe relay-topology gate (`>= 2` running remotes) is not the cause.\n- The N=3 case has no relay.\n- In an N=4 variant where B→C passes only `FloorRequest`s, the\ndivergence persists even with the floor round engaged at a single\nrunning remote, because C's floor for D is its own receipt.\n\n## Fix\n\nA first-time propagated adoption (`DisconnectEventPolicy::Emit`) now\nuses `DisconnectBehavior::Halt`. The adopter fails closed, emits\n`Disconnected` rather than `PeerDropped`, and skips the hot-join rearm,\nexactly as the legacy caller that produced the gossip does.\n- **Certified drops are unaffected.** They are skipped before the fold\nthrough their live attempt or committed fence.\n- **`Suppress` is unchanged.** It lowers a freeze the session already\nholds and keeps the configured behaviour.\n\nThis follows the membership posture, which is CP and fail-closed: a slot\nnever freezes from gossip alone. Routing gossip into a coordinated drop\nwould be the higher-availability alternative. It would need its own\nwitness and quorum, which is not available to a peer that only hears the\nclaim second-hand.\n\n**Behaviour change for `ContinueWithout` users of the legacy\n`disconnect_player`:** peers that learn of such a kick only from gossip\nnow halt instead of continuing. `remove_player` remains the way to drop\na peer and keep the mesh running. Both points are now stated in the\n`disconnect_player` and `DisconnectBehavior::ContinueWithout` docs.\n\n`same_advance_propagated_prune_resets_the_floor_round_before_the_fold`\nexercised exactly this uncertified prune. It now asserts that the\nadvance fails closed, that B is pruned, and that confirmation does not\nmove.\n\n## Model\n\n`pessimistic_floor_relay_topology`'s soundness note cited\n`DoubleFailureRelay.tla`. That model freezes locally without\ncertificates, and with the gate added it fails at N=4, as recorded on\n#1003. The note now says so: production no longer freezes a slot from\ngossip alone, but the model does not describe that certificate-only\nregime yet. That model is #995's prerequisite, and PLAN is updated.\n\n## Tests and review\n\n- **Red first:**\n`p2p_uncertified_gossip_adoption_fails_closed_instead_of_diverging` and\n`p2p_n4_uncertified_relay_adoption_does_not_diverge_survivors` fail on\n`main`. With the fix they also assert that the adopters fail closed and\nemit no `PeerDropped`. The control asserts that Z stays `Running` and\ndrops X through the certificate.\n- **Telemetry:** the new halt reports a `Warning` `NetworkProtocol`\nviolation that names uncertified gossip, so an application can tell why\nit halted. The violation-site baseline is updated.\n- **Fresh-context review: 0 Critical, 0 Major.**\n- The reviewer instrumented the propagated path across the full suite\nand the nightly removal and census simulations. `Emit` fired only in\ntests that kick with the legacy API or plant uncertified state, never in\ncertified removals.\n- The reviewer traced the race where gossip arrives before a commit. A\nparticipant's status flips only inside `coordinated_drop_apply_commit`,\nwhich sets the fence in the same call. A participant that never saw the\noperation already fails closed once the commit is corroborated, so the\nnew halt only arrives earlier.\n- **Fixed Minors:** outcome assertions in both multi-peer tests; the\nadapted test renamed to\n`same_advance_uncertified_propagated_prune_fails_closed_before_confirming`,\nwith the verification-manifest entry updated; docs scoped to \"newly\nfreezes a live slot\" and to remote players; the stale reactivation-floor\ncomment; the telemetry above.\n  - **Noted, not changed here:**\n- If the certified prepare reaches a third peer only after the legacy\ncaller's gossip, that peer fails closed too. A legacy kick under\n`ContinueWithout` may therefore halt the whole mesh, which is the CP\noutcome.\n- Two documented residuals still adjust an existing freeze from gossip\nwithout a certificate: `Suppress` lowering an unfenced freeze, and\n`converge_reserved_slot_freeze` after an aborted reactivation. Both are\noutside this change.\n\n## Validation (final tree, rebased on c4e5e535)\n\n| Check | Result |\n| --- | --- |\n| `cargo fmt --all -- --check` | OK |\n| `cargo c` | OK |\n| `cargo tfull --no-fail-fast` | 3988 passed |\n| `--workspace --features tokio,json,hot-join` | 3989 passed |\n| `cargo test --doc` / `cargo doc` (`-D warnings`) | OK |\n| `agent-preflight.py --full` | passed (after the manifest rename and\nviolation baseline) |\n| `model-impact.py affected` | no mapped verification impact |\n| Changelog release-ready check / `check-plan-hygiene.py` | OK |\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-13T13:02:05Z",
-          "tree_id": "58c01f7b4295bc70c2367688c4281003d2aec34a",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/683c9d658adb91297053a2d1ccd38870350576dc"
-        },
-        "date": 1797167648149,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 25140,
-            "range": "± 476",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 13239,
-            "range": "± 270",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 469,
-            "range": "± 9",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 567,
-            "range": "± 11",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5356,
-            "range": "± 192",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3001,
             "range": "± 199",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "72e4f3c52466aa97186e6a2e8e946e1920a29d8d",
+          "message": "fix(spectator): a host's earlier-cycle report does not lower a later freeze (#1101) (#1117)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nFixes #1101.\n\n## Problem\n\nA spectator lowers a dropped slot's freeze to the lowest freeze any host\nreports, on two paths:\n- `converge_latched_drop_status` → `converge_frozen_era`, when a report\narrives for a frame in a closed era;\n- `converged_drop_status`, when a frame commits.\n\nNeither checked which drop cycle the report belongs to. A host whose own\nstream had already reported a drop's follow (epoch 2) could then report\na later frame as still in that drop (epoch 1). The later era, or a later\ndrop, was lowered to that freeze, and its live frames played as frozen.\n\nThe disconnect-witness table already treats such a report as an earlier\ncycle's and ignores it: `witness_host_status_reports` compares each\nreport's epoch with that host's high-water.\n\n## Fix\n\nThe fix carries that arrival-time verdict to the staged snapshot:\n- `witness_host_status_reports` returns the slots whose report was below\nthe host's high-water on arrival, as `StaleSlots`. That is a bitset in a\n`SmallVec<[u64; 1]>`. It stays empty, with no allocation, unless a slot\nis stale, and holds 64 slots inline. Growth uses `try_reserve`; a\nfailure is reported as an `InternalError` violation.\n- `HostFrameSnapshot` keeps the set. `snapshot_freeze_frame`, the one\nreader behind both convergence paths, ignores a stale slot.\n- `commit_canonical_snapshot` skips the merge for a slot whose canonical\nreport was stale. That host's stream already moved past it, and the\nlatch holds what the host reported since. Without this, once host 0\nleft, host 1's earlier-cycle report lowered the latch through the\ndisconnected-to-disconnected arm.\n\nWhy it is sound:\n- **Order:** a host's frames reach the session in order. `on_input`\nrefuses a gap and skips frames at or below `last_recv_frame`. Each\nhost's epochs only grow, and per-frame status (#1097) keeps them\nnon-decreasing along the stream. So an honest host's first report for a\nframe is never below its own high-water.\n- **Per host only:** the comparison is never across hosts. As the issue\nwarns, hosts' epochs can differ; an aborted reopen, for example, bumps\nonly the hosts that reopened.\n- **First writer wins:** the snapshot for `(host, frame)` is staged from\nthe first report, so a later re-send of an old frame cannot mark it\nstale.\n\n**Residuals:**\n- A host whose stream never reported the later cycle is not caught, for\nexample when its only report is the stale one. Nothing in its own stream\ncontradicts it.\n- The epoch comparison is a plain `<`, as in the witness table, so it\ndoes not survive a `u16` epoch wrap (65,536 transitions of one slot on\none host). That is pre-existing, and filed as #1119.\n\nThe CHANGELOG folds this into the spectator entry for #1039, #1097 and\n#1103 (275 characters; 24 entries). `PLAN.md` drops #1101. One new\nviolation site takes the baseline to 332.\n\n## Tests (red first)\n\n| Test | Case | On main |\n| --- | --- | --- |\n| `a_hosts_earlier_cycle_report_does_not_lower_a_later_era` | Host 0\nsets up closed eras (2, 5) and (9, 13). Host 1 streams frames 0..=5\n(drop at epoch 1, follow at epoch 2), then reports frame 6 as dropped at\n6. With epoch 1, frames 7..=9 stay `Confirmed`; with epoch 3, the era's\nown cycle, they are lowered to `(46, Disconnected)` | **fails**: frames\n7..=9 play `(46, Disconnected)` at epoch 1 |\n| `a_staged_earlier_cycle_report_is_not_folded_into_a_later_drop` | Host\n1's epoch-1 report is staged at frame 11 before host 0's second drop\ncommits; the latch stays at 9 | **fails**: the latch is lowered to 6 |\n| `a_canonical_hosts_earlier_cycle_report_keeps_the_latch` | host 0\ncommits through its drop at 10 (latch 9), then leaves; host 1, now\ncanonical, commits its epoch-1 report at frame 11. The latch stays at 9\nand frames 7..=9 stay `Confirmed` | **fails**: the latch is lowered to 6\n|\n| `stale_slots_mark_exactly_the_given_slots` | the bitset across word\nboundaries (1, 63, 64, 130), inline for 64 slots | new type |\n\nHand mutants, each caught:\n- not consulting the mask: the dead field does not compile;\n- marking every slot: 14 existing tests fail, so honest reports must\nstay foldable;\n- marking none;\n- bit 0 always, `* 64` for the word, and `<` for `<=` in the growth\ncheck;\n- an inverted mark check (a violation on every mark), now caught by an\nobserver assertion;\n- no canonical skip.\n\n## Review\n\nA fresh-context review found no Critical or Major issues. It confirmed\nno honest host's first report for a frame can be marked stale, short of\nepoch wrap:\n- epochs rise only through `arm_status_epoch`, and a reverted reopen\nbumps;\n- reopen records and status runs keep epochs non-decreasing in frame\norder;\n- `on_input` delivers each frame once, in order;\n- the epoch table and snapshot ring re-index together.\n\nCodeRabbit approved eb4988a1, and the bot found nothing. Round 1\naddresses:\n- **Minor 1:** the canonical path, fixed above. The residual statement\nwas wrong, and is corrected.\n- **Minor 2:** a surviving inverted-mark mutant, now caught.\n- **Minor 3:** epoch wrap, filed as #1119.\n- **Nits:** the field doc, and unused derives.\n\n## Validation\n\n- Tier on eb4988a1 (after `cargo clean -p fortress-rollback`): fmt,\nclippy (with and without `hot-join`, all targets), full suite 4123,\nhot-join suite 4124, preflight `--full` (including the allocation hook\nand the CHANGELOG budget), all-targets listing, API census (2983\nsymbols), model impact (none mapped), and the violation baseline (332).\n- Tier again on 288e8a32 (round 1): fmt, clippy, full suite 4124,\nhot-join suite 4125, preflight, all-targets listing, model impact (none\nmapped), and the violation baseline (332).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T04:19:22Z",
+          "tree_id": "52f9ecbf2f41d4b8b7a089aa4709330ba2d20342",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/72e4f3c52466aa97186e6a2e8e946e1920a29d8d"
+        },
+        "date": 1797568403159,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39566,
+            "range": "± 255",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 24022,
+            "range": "± 552",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1242,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2768,
+            "range": "± 167",
             "unit": "ns/iter"
           }
         ]
