@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797567025185,
+  "lastUpdate": 1797567508190,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "c4e5e535286ceed6fbbea79e293e2485db005c73",
-          "message": "test: fix the red main from #1001 (i686 hint tests, missed mutants) (#1008) (#1009)\n\nFixes #1008.\n\nMain has been red since ad86e0ed (#1001). This is a test-only change; no\nproduction code changes.\n\n## 1. i686 cross-arch lane (CI - Rust, runs 49097763764 and e45821e8's)\n\nThree #983 size-hint tests declared a sequence length of 2^40. A 32-bit\n`usize` cannot hold that, so bincode returned `OutsideUsizeRange` before\nany hint was offered. Rejecting the length is correct behaviour; the\ntests just weren't portable.\n\nThey now declare `u32::MAX` elements, which is still far above the input\nlength on every target, so each test still shows the hint being clamped\nrather than rejected. The expected values are unchanged.\n\nThe nested row in `tests/allocation_contract.rs` used the same literal.\nOn 32-bit it would have passed without testing anything, so it is\nchanged too. CI runs that row on 64-bit hosts only.\n\nReproduced locally with `--target i686-unknown-linux-gnu`: the three\ntests failed before this change and pass after it.\n\n## 2. Mutation lane: missed mutants in main's diff scopes\n\n| Source run | Missed mutant | New test that kills it |\n| --- | --- | --- |\n| ad86e0ed push (#1001) | `depth + 1` → `- 1` / `* 1` in `visit_some`; →\n`* 1` in `visit_newtype_struct`, `visit_seq`, `visit_map` (5) |\n`each_nesting_path_charges_one_level` |\n| #1005 merge group | `==` → `!=` in `latch_deadline`'s per-operation\nguard | `latch_deadline_keeps_the_latest_grant_per_operation` |\n| #1005 merge group | `<` → `<=` in `silence_verdict_due` |\n`silence_verdict_due_counts_exactly_min_silence_as_silent` |\n| #1007 merge group, 948ae6ac push | `\\|\\|` → `&&` in the early\nnon-member return of `coordinated_drop_unseen_commit_corroborated` |\njournal-empty assertions in\n`unseen_commit_ignores_a_certified_dropped_source` and\n`unseen_commit_ignores_a_reserved_joiner_source` |\n\n- **Depth increments:** these are older lines next to #1001's edits. The\ndecode-depth limit is the decoder's stack-overflow guard, but the\nexisting recursive fixtures mostly cross two serde paths per level and\nnest well past the limit. If one path stopped counting, the other still\ntripped the guard. The new fixtures are transparent option, sequence and\nmap chains plus a named newtype chain, so each one exercises a single\npath. An `assert_depth_boundary` helper checks that the deepest accepted\nvalue decodes, that one level more is rejected, and that the rejected\nblob is well formed without the guard. The measured boundaries at limit\n6 are option 6, sequence 5, map 5 and newtype 2, and comments explain\neach.\n- **Latch:** the existing tests only let an extension fall back to the\nbase, which skips the latch's max. The new test shrinks an extension\nfrom 5 s to 3 s, which stays above the base, then switches operation.\n- **Early return:** the #1007 recount already refuses non-member sources\nas corroboration. The early return also keeps their copies out of the\nunseen-commit journal, which is capped at `num_players` and evicts its\noldest entry. The tests now assert that the journal stays empty.\n\nAll eight mutants were applied locally, and each fails its test.\n\n## Review\n\nFresh-context review: no Critical or Major findings. The reviewer re-ran\nthe five depth mutants, which were all killed. It also confirmed that\nthe `visit_enum` increment is already pinned exactly by `Nest`, that\n`u32::MAX` reaches the hint on i686 under bincode's fixint length path,\nthat the allocation-contract ceiling comments still hold, and that\nlittle-endian blobs are consistent with the codec config on s390x. Three\ncomment Minors were fixed. The review predates the last two commits,\nwhich only add tests.\n\n## Validation (final tree 4f634af2)\n\n| Check | Result |\n| --- | --- |\n| `cargo fmt --all -- --check` | OK |\n| `cargo c` | OK |\n| `cargo tfull --no-fail-fast` | 3985 passed |\n| `cargo test --doc` / `cargo doc` (`-D warnings`) | OK |\n| `agent-preflight.py --full` | passed |\n| i686: `codec_depth`, `latch_deadline`, `silence_verdict`,\n`unseen_commit` | 18 passed |\n| i686 + `hot-join`: `allocation_contract` | passed |\n\nNo CHANGELOG entry, since nothing user-facing changes.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-13T12:15:40Z",
-          "tree_id": "80d6428fef061d1b40a1aaded1bfc3d05bd06f04",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/c4e5e535286ceed6fbbea79e293e2485db005c73"
-        },
-        "date": 1797164953290,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 26440,
-            "range": "± 461",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 14657,
-            "range": "± 339",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 512,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 620,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5722,
-            "range": "± 374",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3138,
             "range": "± 177",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "49699333+dependabot[bot]@users.noreply.github.com",
+            "name": "dependabot[bot]",
+            "username": "dependabot[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "79c6e09841d94508cf0e1ba956efd73b9d72ff18",
+          "message": "chore(ci): bump the github-actions-all group with 3 updates (#1118)\n\nBumps the github-actions-all group with 3 updates:\n[Ambiguous-Interactive/review-tools/.github/workflows/agent-metrics.yml](https://github.com/ambiguous-interactive/review-tools),\n[taiki-e/install-action](https://github.com/taiki-e/install-action) and\n[Ambiguous-Interactive/review-tools/.github/workflows/dispatch-coordinated-review.yml](https://github.com/ambiguous-interactive/review-tools).\n\nUpdates\n`Ambiguous-Interactive/review-tools/.github/workflows/agent-metrics.yml`\nfrom 1.1.2 to 1.1.4\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/Ambiguous-Interactive/review-tools/commit/cb3cba76bff7f523329efe92d06809bf6de050f9\"><code>cb3cba7</code></a>\nKeep dispatch transport failures advisory (<a\nhref=\"https://redirect.github.com/ambiguous-interactive/review-tools/issues/12\">#12</a>)</li>\n<li><a\nhref=\"https://github.com/Ambiguous-Interactive/review-tools/commit/a9b91797c5b384f6f257c19d805075500b60f3e9\"><code>a9b9179</code></a>\nAdd the shared-budget review dispatcher (<a\nhref=\"https://redirect.github.com/ambiguous-interactive/review-tools/issues/11\">#11</a>)</li>\n<li>See full diff in <a\nhref=\"https://github.com/ambiguous-interactive/review-tools/compare/5aabfe60ec294f8160b70d0a712c561db5e3fa29...cb3cba76bff7f523329efe92d06809bf6de050f9\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\nUpdates `taiki-e/install-action` from 2.90.18 to 2.91.1\n<details>\n<summary>Release notes</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/taiki-e/install-action/releases\">taiki-e/install-action's\nreleases</a>.</em></p>\n<blockquote>\n<h2>2.91.1</h2>\n<ul>\n<li>\n<p>Update <code>uv@latest</code> to 0.13.14.</p>\n</li>\n<li>\n<p>Update <code>mdbook-d2@latest</code> to 0.3.11.</p>\n</li>\n</ul>\n<h2>2.91.0</h2>\n<ul>\n<li>\n<p>Fix an issue where the <code>oxfmt</code> version was referenced with\nthe <code>oxlint</code> version instead of the <code>oxfmt</code>\nversion. (<a\nhref=\"https://redirect.github.com/taiki-e/install-action/pull/2081\">#2081</a>,\nthanks <a\nhref=\"https://github.com/rami3l\"><code>@​rami3l</code></a>)</p>\n</li>\n<li>\n<p>Update <code>oxfmt@latest</code> to 0.82.0.</p>\n</li>\n<li>\n<p>Update <code>tombi@latest</code> to 1.12.0.</p>\n</li>\n<li>\n<p>Update <code>rclone@latest</code> to 1.76.1.</p>\n</li>\n<li>\n<p>Update <code>protoc@latest</code> to 3.37.0.</p>\n</li>\n<li>\n<p>Update <code>d2@latest</code> to 0.11.0.</p>\n</li>\n<li>\n<p>Update <code>cargo-hack@latest</code> to 0.6.48.</p>\n</li>\n</ul>\n<h2>2.90.19</h2>\n<ul>\n<li>\n<p>Work around <a\nhref=\"https://redirect.github.com/actions/runner-images/issues/15504\">GitHub\nActions runner issue that <code>unzip</code> command sometimes\nunavailable</a> by using <code>7z</code>. (<a\nhref=\"https://redirect.github.com/taiki-e/install-action/pull/2080\">#2080</a>)</p>\n</li>\n<li>\n<p>Update <code>mise@latest</code> to 2026.12.6.</p>\n</li>\n</ul>\n</blockquote>\n</details>\n<details>\n<summary>Changelog</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/taiki-e/install-action/blob/main/CHANGELOG.md\">taiki-e/install-action's\nchangelog</a>.</em></p>\n<blockquote>\n<h1>Changelog</h1>\n<p>All notable changes to this project will be documented in this\nfile.</p>\n<p>This project adheres to <a href=\"https://semver.org\">Semantic\nVersioning</a>.</p>\n<!-- raw HTML omitted -->\n<h2>[Unreleased]</h2>\n<h2>[2.91.3] - 2026-12-16</h2>\n<ul>\n<li>\n<p>Update <code>mise@latest</code> to 2026.12.9.</p>\n</li>\n<li>\n<p>Update <code>vacuum@latest</code> to 0.43.2.</p>\n</li>\n<li>\n<p>Update <code>protoc-gen-connect-openapi@latest</code> to 0.31.0.</p>\n</li>\n<li>\n<p>Update <code>cargo-nextest@latest</code> to 0.9.154.</p>\n</li>\n</ul>\n<h2>[2.91.2] - 2026-12-15</h2>\n<ul>\n<li>\n<p>Update <code>oxfmt@latest</code> to 0.83.0.</p>\n</li>\n<li>\n<p>Update <code>yq@latest</code> to 4.55.1.</p>\n</li>\n<li>\n<p>Update <code>uv@latest</code> to 0.13.15.</p>\n</li>\n<li>\n<p>Update <code>ubi@latest</code> to 0.14.0.</p>\n</li>\n<li>\n<p>Update <code>mise@latest</code> to 2026.12.8.</p>\n</li>\n<li>\n<p>Update <code>dprint@latest</code> to 0.67.1.</p>\n</li>\n<li>\n<p>Update <code>cargo-zigbuild@latest</code> to 0.25.0.</p>\n</li>\n<li>\n<p>Update <code>cargo-xwin@latest</code> to 0.25.0.</p>\n</li>\n<li>\n<p>Update <code>cargo-vet@latest</code> to 0.10.5.</p>\n</li>\n<li>\n<p>Update <code>cargo-binstall@latest</code> to 1.30.0.</p>\n</li>\n<li>\n<p>Update <code>biome@latest</code> to 2.6.11.</p>\n</li>\n</ul>\n<h2>[2.91.1] - 2026-12-12</h2>\n<ul>\n<li>Update <code>uv@latest</code> to 0.13.14.</li>\n</ul>\n<!-- raw HTML omitted -->\n</blockquote>\n<p>... (truncated)</p>\n</details>\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/taiki-e/install-action/commit/062d82859d20a0f57c83c675991076a8024f2d02\"><code>062d828</code></a>\nRelease 2.91.1</li>\n<li><a\nhref=\"https://github.com/taiki-e/install-action/commit/0606ed6fbda656ce1ff3fe8d96e9f5bfa6973a7b\"><code>0606ed6</code></a>\nUpdate mise manifest</li>\n<li><a\nhref=\"https://github.com/taiki-e/install-action/commit/066f068bdd36250bbe9e38213ae68443aa71bdc2\"><code>066f068</code></a>\nUpdate <code>uv@latest</code> to 0.13.14</li>\n<li><a\nhref=\"https://github.com/taiki-e/install-action/commit/8fa7a8578628fcf67caa3c3dd5ecbdd7662672ed\"><code>8fa7a85</code></a>\nUpdate <code>mdbook-d2@latest</code> to 0.3.11</li>\n<li><a\nhref=\"https://github.com/taiki-e/install-action/commit/2043f08db94444fab578425570c356c4765df8da\"><code>2043f08</code></a>\nUpdate cargo-vet manifest</li>\n<li><a\nhref=\"https://github.com/taiki-e/install-action/commit/6b1983e84476c97f6b18dcdbcd440e2c7b9cb579\"><code>6b1983e</code></a>\nRelease 2.91.0</li>\n<li><a\nhref=\"https://github.com/taiki-e/install-action/commit/cb6b54ad9db09ae337424ff21b63f140cfe33b00\"><code>cb6b54a</code></a>\nUpdate changelog</li>\n<li><a\nhref=\"https://github.com/taiki-e/install-action/commit/fc2700f75a9005c0e30e2195a158e5341bc9ff5e\"><code>fc2700f</code></a>\nFix release detection for <code>oxfmt</code> (<a\nhref=\"https://redirect.github.com/taiki-e/install-action/issues/2081\">#2081</a>)</li>\n<li><a\nhref=\"https://github.com/taiki-e/install-action/commit/13b45758d72ad3d1b853ee13e613a7457a108a0b\"><code>13b4575</code></a>\nUpdate uv manifest</li>\n<li><a\nhref=\"https://github.com/taiki-e/install-action/commit/b4aef5d2b6f8148840fd10544fe51c804d8d2084\"><code>b4aef5d</code></a>\nUpdate <code>tombi@latest</code> to 1.12.0</li>\n<li>Additional commits viewable in <a\nhref=\"https://github.com/taiki-e/install-action/compare/ddbdb3c12fbe943b2930a6348dda5ca57d70454f...062d82859d20a0f57c83c675991076a8024f2d02\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\nUpdates\n`Ambiguous-Interactive/review-tools/.github/workflows/dispatch-coordinated-review.yml`\nfrom b67ea0fcb1c571ff16e0d2a7f08b49aa729348c0 to\n1fefbc98d41f1ea68f39e6c6b8a7309e9d69694a\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/Ambiguous-Interactive/review-tools/commit/1fefbc98d41f1ea68f39e6c6b8a7309e9d69694a\"><code>1fefbc9</code></a>\nExpose the reusable dispatch job timeout</li>\n<li>See full diff in <a\nhref=\"https://github.com/ambiguous-interactive/review-tools/compare/b67ea0fcb1c571ff16e0d2a7f08b49aa729348c0...1fefbc98d41f1ea68f39e6c6b8a7309e9d69694a\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\n\nDependabot will resolve any conflicts with this PR as long as you don't\nalter it yourself. You can also trigger a rebase manually by commenting\n`@dependabot rebase`.\n\n[//]: # (dependabot-automerge-start)\n[//]: # (dependabot-automerge-end)\n\n---\n\n<details>\n<summary>Dependabot commands and options</summary>\n<br />\n\nYou can trigger Dependabot actions by commenting on this PR:\n- `@dependabot rebase` will rebase this PR\n- `@dependabot recreate` will recreate this PR, overwriting any edits\nthat have been made to it\n- `@dependabot show <dependency name> ignore conditions` will show all\nof the ignore conditions of the specified dependency\n- `@dependabot ignore <dependency name> major version` will close this\ngroup update PR and stop Dependabot creating any more for the specific\ndependency's major version (unless you unignore this specific\ndependency's major version or upgrade to it yourself)\n- `@dependabot ignore <dependency name> minor version` will close this\ngroup update PR and stop Dependabot creating any more for the specific\ndependency's minor version (unless you unignore this specific\ndependency's minor version or upgrade to it yourself)\n- `@dependabot ignore <dependency name>` will close this group update PR\nand stop Dependabot creating any more for the specific dependency\n(unless you unignore this specific dependency or upgrade to it yourself)\n- `@dependabot unignore <dependency name>` will remove all of the ignore\nconditions of the specified dependency\n- `@dependabot unignore <dependency name> <ignore condition>` will\nremove the ignore condition of the specified dependency and ignore\nconditions\n\n\n</details>\n\nSigned-off-by: dependabot[bot] <support@github.com>\nCo-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-18T04:03:49Z",
+          "tree_id": "be63517ba0d8fe50ee64afa998b28fa2d7629e1d",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/79c6e09841d94508cf0e1ba956efd73b9d72ff18"
+        },
+        "date": 1797567506207,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 60720,
+            "range": "± 483",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 29378,
+            "range": "± 366",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1862,
+            "range": "± 111",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1555,
+            "range": "± 114",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3001,
+            "range": "± 199",
             "unit": "ns/iter"
           }
         ]
