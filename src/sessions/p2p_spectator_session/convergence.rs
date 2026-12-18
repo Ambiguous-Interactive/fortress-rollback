@@ -301,7 +301,7 @@ impl<T: Config> SpectatorSession<T> {
         self.try_commit_ready_frames_with_pending_host(None);
     }
 
-    fn try_commit_ready_frames_with_pending_host(
+    pub(super) fn try_commit_ready_frames_with_pending_host(
         &mut self,
         pending_host_to_include: Option<usize>,
     ) {

@@ -197,6 +197,41 @@ fn a_host_dropped_for_its_input_does_not_hold_back_a_leaving_hosts_final_frame()
     assert_eq!(session.inputs[buffer_index][1].input, 22_u8);
 }
 
+/// #1121: the same, with the hosts the other way round: the leaving host's
+/// batch runs first, while the host dropped later in the poll is still
+/// canonical, and its final frame commits once no host survives the poll.
+#[test]
+fn a_host_dropped_after_a_leaving_hosts_final_frame_does_not_hold_it_back() {
+    use crate::network::protocol::Event;
+
+    let hosts = [test_addr(7165), test_addr(7166)];
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session_multi(&hosts, DummySocket)
+        .unwrap();
+    let staged = |player: usize, value: u8| Event::Input {
+        input: PlayerInput::new(Frame::new(0), value),
+        player: PlayerHandle::new(player),
+        peer_connect_status: Some(Arc::from(vec![ConnectionStatus::default(); 2])),
+    };
+    session.host_event_batches.push_back(HostEventBatch {
+        host_index: 0,
+        addr: hosts[0],
+        events: vec![Event::Goodbye, staged(0, 11), staged(1, 22)],
+    });
+    session.host_event_batches.push_back(HostEventBatch {
+        host_index: 1,
+        addr: hosts[1],
+        events: vec![unstageable_input(0)],
+    });
+    session.process_host_event_batches();
+
+    assert!(session.spectator_divergence.is_none());
+    assert_eq!(session.last_recv_frame, Frame::new(0));
+    assert!(session.hosts.is_empty());
+}
+
 #[test]
 fn spectator_input_guards_reject_malformed_frames_handles_and_staging() {
     use crate::telemetry::{push_violation_observer, CollectingObserver};
@@ -6424,6 +6459,7 @@ fn stale_slots_mark_exactly_the_given_slots() {
     assert!(!stale.0.spilled(), "64 slots fit inline");
     assert_eq!(stale.0.len(), 1);
     assert!(stale.mark(64));
+    assert_eq!(stale.0.len(), 2, "one word per 64 slots");
     assert!(stale.mark(130));
     assert_eq!(stale.0.len(), 3);
     assert!(stale.mark(1), "marking twice is idempotent");

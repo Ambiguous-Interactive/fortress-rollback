@@ -74,11 +74,13 @@ impl StaleSlots {
     fn mark(&mut self, player_index: usize) -> bool {
         let word = player_index / 64;
         if self.0.len() <= word {
-            if self.0.try_reserve(word + 1 - self.0.len()).is_err() {
+            let missing = word + 1 - self.0.len();
+            if self.0.try_reserve(missing).is_err() {
                 return false;
             }
-            // alloc-bound: one word per 64 slots, reserved just above.
-            self.0.resize(word + 1, 0);
+            // alloc-bound: one word per 64 slots. Exactly the words reserved
+            // just above, so this cannot allocate.
+            self.0.extend(std::iter::repeat_n(0, missing));
         }
         let Some(bits) = self.0.get_mut(word) else {
             return false;
@@ -1383,6 +1385,17 @@ impl<T: Config> SpectatorSession<T> {
             }
         }
 
+        // With no host surviving this poll, commit what the leaving hosts
+        // staged before they are removed. The batches ran in host order, so a
+        // host dropped for an input it could not stage may still have been
+        // canonical when an earlier batch's leaving host staged its final
+        // frame, which then waited on the dropped host's snapshot (#1121).
+        if !self.has_surviving_host() {
+            for host_index in 0..self.hosts.len() {
+                self.try_commit_ready_frames_with_pending_host(Some(host_index));
+            }
+        }
+
         // Remove any hosts that disconnected during this poll. host_index is only
         // used during event handling above (before removal), so removing entries now
         // is safe. The shared `host_connect_status` is not per-host, so removal does
@@ -1589,8 +1602,8 @@ impl<T: Config> SpectatorSession<T> {
     /// (#1121).
     fn drop_host_for_input(&mut self, host_index: usize) {
         if !self.disconnecting_hosts.contains(&host_index) {
-            // alloc-bound: distinct host indices, within the capacity reserved
-            // for every host at construction.
+            // alloc-bound: distinct indices below the poll's host count, within
+            // the capacity `poll` reserved for every host.
             self.disconnecting_hosts.push(host_index);
         }
     }
