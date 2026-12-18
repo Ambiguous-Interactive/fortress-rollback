@@ -83,17 +83,18 @@ fn spectator_drops_a_host_whose_input_carries_no_status_snapshot() {
         .expect("spectator session");
     drop(session.events());
 
-    let dropped = session.handle_event(
-        0,
-        Event::Input {
+    session.host_event_batches.push_back(HostEventBatch {
+        host_index: 0,
+        addr: host,
+        events: vec![Event::Input {
             input: PlayerInput::new(Frame::new(0), 0u8),
             player: PlayerHandle::new(0),
             peer_connect_status: None,
-        },
-        host,
-    );
+        }],
+    });
+    session.process_host_event_batches();
 
-    assert_eq!(dropped, Some(0));
+    assert!(session.hosts.is_empty());
     let messages: Vec<String> = observer
         .violations()
         .into_iter()
@@ -110,6 +111,90 @@ fn spectator_drops_a_host_whose_input_carries_no_status_snapshot() {
     assert!(session
         .events()
         .any(|event| matches!(event, FortressEvent::Disconnected { addr } if addr == host)));
+}
+
+/// An input event the spectator cannot stage: without a connect-status
+/// snapshot it drops the host, as when staging fails to allocate.
+fn unstageable_input(player: usize) -> crate::network::protocol::Event<TestConfig> {
+    crate::network::protocol::Event::Input {
+        input: PlayerInput::new(Frame::new(0), 0u8),
+        player: PlayerHandle::new(player),
+        peer_connect_status: None,
+    }
+}
+
+/// #1121: a host dropped for an input it cannot stage is reported
+/// `Disconnected` once, however many of its inputs in the poll fail, and also
+/// when its `Goodbye` came first.
+#[test]
+fn a_host_dropped_for_its_input_is_reported_disconnected_once() {
+    use crate::network::protocol::Event;
+
+    let hosts = [test_addr(7161), test_addr(7162)];
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session_multi(&hosts, DummySocket)
+        .unwrap();
+    drop(session.events());
+    session.host_event_batches.push_back(HostEventBatch {
+        host_index: 0,
+        addr: hosts[0],
+        events: vec![unstageable_input(0), unstageable_input(1)],
+    });
+    session.host_event_batches.push_back(HostEventBatch {
+        host_index: 1,
+        addr: hosts[1],
+        events: vec![Event::Goodbye, unstageable_input(0)],
+    });
+    session.process_host_event_batches();
+
+    let disconnects: Vec<_> = session
+        .events()
+        .filter_map(|event| match event {
+            FortressEvent::Disconnected { addr } => Some(addr),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(disconnects, hosts);
+    assert!(session.hosts.is_empty());
+}
+
+/// #1121: a host dropped for an input it cannot stage stops being canonical
+/// at once, so a host leaving in the same poll still commits its final frame
+/// rather than wait on the dropped host's snapshot, which can never complete.
+#[test]
+fn a_host_dropped_for_its_input_does_not_hold_back_a_leaving_hosts_final_frame() {
+    use crate::network::protocol::Event;
+
+    let hosts = [test_addr(7163), test_addr(7164)];
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session_multi(&hosts, DummySocket)
+        .unwrap();
+    let staged = |player: usize, value: u8| Event::Input {
+        input: PlayerInput::new(Frame::new(0), value),
+        player: PlayerHandle::new(player),
+        peer_connect_status: Some(Arc::from(vec![ConnectionStatus::default(); 2])),
+    };
+    session.host_event_batches.push_back(HostEventBatch {
+        host_index: 0,
+        addr: hosts[0],
+        events: vec![unstageable_input(0)],
+    });
+    session.host_event_batches.push_back(HostEventBatch {
+        host_index: 1,
+        addr: hosts[1],
+        events: vec![Event::Goodbye, staged(0, 11), staged(1, 22)],
+    });
+    session.process_host_event_batches();
+
+    assert!(session.spectator_divergence.is_none());
+    assert_eq!(session.last_recv_frame, Frame::new(0));
+    let buffer_index = Frame::new(0).buffer_index(session.buffer_size).unwrap();
+    assert_eq!(session.inputs[buffer_index][0].input, 11_u8);
+    assert_eq!(session.inputs[buffer_index][1].input, 22_u8);
 }
 
 #[test]

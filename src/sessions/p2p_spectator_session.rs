@@ -1323,6 +1323,17 @@ impl<T: Config> SpectatorSession<T> {
             });
         }
 
+        self.process_host_event_batches();
+
+        // send out all pending UDP messages
+        for host in &mut self.hosts {
+            host.send_all_messages(&mut self.socket);
+        }
+    }
+
+    /// Handles the event batches this poll drained, then removes the hosts
+    /// that disconnected during it and commits the frames that are ready.
+    fn process_host_event_batches(&mut self) {
         for batch in &self.host_event_batches {
             if !batch
                 .events
@@ -1353,10 +1364,18 @@ impl<T: Config> SpectatorSession<T> {
                 if disconnect_observed && matches!(&event, Event::Disconnected | Event::Goodbye) {
                     continue;
                 }
-                if let Some(_host_index) =
-                    self.handle_event(batch.host_index, event, batch.addr.clone())
+                // A host leaves once per poll: report it once, whether it
+                // disconnected, said goodbye, or was dropped for an input it
+                // could not stage, and however many of those follow (#1121).
+                if self
+                    .handle_event(batch.host_index, event, batch.addr.clone())
+                    .is_some()
+                    && !disconnect_observed
                 {
                     disconnect_observed = true;
+                    self.enqueue_event(FortressEvent::Disconnected {
+                        addr: batch.addr.clone(),
+                    });
                 }
             }
             if disconnect_observed && !self.disconnected_hosts.contains(&batch.host_index) {
@@ -1373,11 +1392,6 @@ impl<T: Config> SpectatorSession<T> {
         self.disconnected_hosts = disconnected_hosts;
         self.disconnecting_hosts.clear();
         self.try_commit_ready_frames();
-
-        // send out all pending UDP messages
-        for host in &mut self.hosts {
-            host.send_all_messages(&mut self.socket);
-        }
     }
 
     #[cfg(test)]
@@ -1567,6 +1581,20 @@ impl<T: Config> SpectatorSession<T> {
         self.disconnecting_hosts.contains(&host_index)
     }
 
+    /// Marks `host_index` as leaving this poll because it sent an input this
+    /// spectator could not stage; the caller returns it for removal. The input was
+    /// acked, so it will not be re-sent, and that frame can never complete
+    /// from this host's snapshots: the host stops being canonical at once, so
+    /// it does not hold back the other hosts' commits for the rest of the poll
+    /// (#1121).
+    fn drop_host_for_input(&mut self, host_index: usize) {
+        if !self.disconnecting_hosts.contains(&host_index) {
+            // alloc-bound: distinct host indices, within the capacity reserved
+            // for every host at construction.
+            self.disconnecting_hosts.push(host_index);
+        }
+    }
+
     fn has_surviving_host(&self) -> bool {
         (0..self.hosts.len()).any(|host_index| !self.host_is_disconnect_pending(host_index))
     }
@@ -1731,9 +1759,12 @@ impl<T: Config> SpectatorSession<T> {
 
     /// Handles a single protocol event originating from `host_index`.
     ///
-    /// Returns `Some(host_index)` if the event was an [`Event::Disconnected`],
-    /// signalling that this host should be removed from [`Self::hosts`] after all
-    /// events for this poll have been processed. Returns `None` otherwise.
+    /// Returns `Some(host_index)` if the event was an [`Event::Disconnected`] or
+    /// [`Event::Goodbye`], or if this host must be dropped for an input it could
+    /// not stage, signalling that this host should be removed from
+    /// [`Self::hosts`] after all events for this poll have been processed; the
+    /// caller reports it once as [`FortressEvent::Disconnected`]. Returns `None`
+    /// otherwise.
     fn handle_event(
         &mut self,
         host_index: usize,
@@ -1774,11 +1805,10 @@ impl<T: Config> SpectatorSession<T> {
                 self.state = SessionState::Running;
                 self.enqueue_event(FortressEvent::Synchronized { addr });
             },
-            // disconnect the host, then forward to user. The host is removed by the
-            // caller after all events have been handled.
+            // disconnect the host; the caller forwards it to the user and
+            // removes the host after all events have been handled.
             Event::Disconnected | Event::Goodbye => {
                 disconnected_host = Some(host_index);
-                self.enqueue_event(FortressEvent::Disconnected { addr });
             },
             // forward sync timeout to user
             Event::SyncTimeout { elapsed_ms } => {
@@ -1793,15 +1823,9 @@ impl<T: Config> SpectatorSession<T> {
                 player,
                 peer_connect_status: Some(peer_connect_status),
             } => {
-                if !self.handle_host_input(
-                    host_index,
-                    input,
-                    player,
-                    peer_connect_status,
-                    addr.clone(),
-                ) {
+                if !self.handle_host_input(host_index, input, player, peer_connect_status, addr) {
+                    self.drop_host_for_input(host_index);
                     disconnected_host = Some(host_index);
-                    self.enqueue_event(FortressEvent::Disconnected { addr });
                 }
             },
             // Unreachable: the builder enables snapshots on every host endpoint
@@ -1821,8 +1845,8 @@ impl<T: Config> SpectatorSession<T> {
                     player,
                     input.frame
                 );
+                self.drop_host_for_input(host_index);
                 disconnected_host = Some(host_index);
-                self.enqueue_event(FortressEvent::Disconnected { addr });
             },
         }
 
