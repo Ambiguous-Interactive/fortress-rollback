@@ -42682,6 +42682,7 @@ fn a_local_removal_request_is_recorded_unless_it_cannot_start() {
 
 /// #1125: a reopened slot has a new occupant, which no earlier request here
 /// named, so the reopen forgets the slot's request.
+#[cfg(feature = "hot-join")]
 #[test]
 fn a_reopened_slot_forgets_its_local_removal_request() {
     let mut session = five_player_majority_session(PlayerHandle::new(0));
