@@ -232,6 +232,104 @@ fn a_host_dropped_after_a_leaving_hosts_final_frame_does_not_hold_it_back() {
     assert!(session.hosts.is_empty());
 }
 
+thread_local! {
+    /// Refuses [`StaleSlots`] growth on this thread while set; see
+    /// `stale_growth_allowed` and [`RefuseStaleGrowth`].
+    pub(super) static STALE_GROWTH_REFUSED: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// Refuses [`StaleSlots`] growth on this thread until dropped, as a failing
+/// allocator would.
+struct RefuseStaleGrowth;
+
+impl RefuseStaleGrowth {
+    fn new() -> Self {
+        STALE_GROWTH_REFUSED.with(|refused| refused.set(true));
+        Self
+    }
+}
+
+impl Drop for RefuseStaleGrowth {
+    fn drop(&mut self) {
+        STALE_GROWTH_REFUSED.with(|refused| refused.set(false));
+    }
+}
+
+/// #1123: a host whose stale report this spectator cannot record (the stale
+/// mask cannot grow) is dropped through the unstageable-input path: one Error
+/// and one `Disconnected`. It stops being canonical at once, so the other host,
+/// leaving in the same poll, still commits the frame the dropped host can no
+/// longer complete before both are removed.
+#[test]
+fn a_host_whose_stale_report_cannot_be_recorded_is_dropped() {
+    use crate::network::protocol::Event;
+    use crate::telemetry::CollectingObserver;
+
+    let observer = Arc::new(CollectingObserver::new());
+    let hosts = [test_addr(7491), test_addr(7492)];
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .with_violation_observer(observer.clone())
+        .start_spectator_session_multi(&hosts, DummySocket)
+        .unwrap();
+    for host in 0..2 {
+        feed_host_frame(
+            &mut session,
+            host,
+            0,
+            [10, 40],
+            slot_one_status(false, 0, 6),
+        );
+    }
+    assert_eq!(session.last_recv_frame, Frame::new(0));
+    drop(session.events());
+
+    let input = |player: usize, value: u8, epoch: u16| Event::Input {
+        input: PlayerInput::new(Frame::new(1), value),
+        player: PlayerHandle::new(player),
+        peer_connect_status: Some(Arc::from(slot_one_status(false, 1, epoch))),
+    };
+    let refused = RefuseStaleGrowth::new();
+    // Host 0's report carries slot 1 at an epoch older than it reported.
+    session.host_event_batches.push_back(HostEventBatch {
+        host_index: 0,
+        addr: hosts[0],
+        events: vec![input(0, 11, 4)],
+    });
+    session.host_event_batches.push_back(HostEventBatch {
+        host_index: 1,
+        addr: hosts[1],
+        events: vec![Event::Goodbye, input(0, 11, 6), input(1, 41, 6)],
+    });
+    session.process_host_event_batches();
+    drop(refused);
+
+    let disconnects: Vec<_> = session
+        .events()
+        .filter_map(|event| match event {
+            FortressEvent::Disconnected { addr } => Some(addr),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(disconnects, hosts);
+    assert!(session.hosts.is_empty());
+    assert!(session.spectator_divergence.is_none());
+    assert_eq!(session.last_recv_frame, Frame::new(1));
+    let unrecorded: Vec<_> = observer
+        .violations()
+        .into_iter()
+        .filter(|violation| {
+            violation
+                .message
+                .contains("could not record host 0's stale status")
+        })
+        .collect();
+    assert_eq!(unrecorded.len(), 1, "{unrecorded:?}");
+    assert!(matches!(unrecorded[0].severity, ViolationSeverity::Error));
+}
+
 #[test]
 fn spectator_input_guards_reject_malformed_frames_handles_and_staging() {
     use crate::telemetry::{push_violation_observer, CollectingObserver};
