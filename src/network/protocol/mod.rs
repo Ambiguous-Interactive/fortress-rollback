@@ -1495,6 +1495,15 @@ impl<T: Config> UdpProtocol<T> {
         self.state == ProtocolState::Disconnected
     }
 
+    /// Whether the endpoint has stopped: `Disconnected` or `Shutdown`. One
+    /// still initializing or synchronizing has not.
+    pub(crate) fn has_stopped(&self) -> bool {
+        matches!(
+            self.state,
+            ProtocolState::Disconnected | ProtocolState::Shutdown
+        )
+    }
+
     /// Whether this endpoint has already emitted its silence-timeout
     /// `Event::Disconnected` verdict.
     ///

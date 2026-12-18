@@ -2163,11 +2163,10 @@ impl<T: Config> P2PSession<T> {
         {
             return true;
         }
-        self.player_reg.remotes.get(addr).is_none_or(|endpoint| {
-            // Synchronized but not running: `Disconnected` or `Shutdown`.
-            let stopped = endpoint.is_synchronized() && !endpoint.is_running();
-            stopped || endpoint.has_reported_disconnect()
-        })
+        self.player_reg
+            .remotes
+            .get(addr)
+            .is_none_or(|endpoint| endpoint.has_stopped() || endpoint.has_reported_disconnect())
     }
 
     /// Whether a deferred prepare still names exactly the current survivor set.

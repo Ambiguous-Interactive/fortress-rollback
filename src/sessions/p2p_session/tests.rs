@@ -42749,7 +42749,7 @@ fn a_synchronizing_endpoint_is_no_evidence_for_a_requeue() {
         .get(&test_addr(8080))
         .expect("shared endpoint");
     assert!(
-        !endpoint.is_synchronized(),
+        !endpoint.is_synchronized() && !endpoint.has_stopped(),
         "the endpoint is still synchronizing"
     );
     assert!(
