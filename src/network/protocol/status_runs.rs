@@ -200,6 +200,33 @@ mod tests {
         assert!(runs.run_from(None, Frame::new(9)).is_none());
     }
 
+    /// The runs describe the queue, so clearing the queue forgets them and a
+    /// restarted queue starts with one run (#1104).
+    #[test]
+    #[cfg(feature = "hot-join")]
+    fn clearing_forgets_every_run() {
+        let mut runs = StatusRuns::default();
+        runs.record(Frame::new(0), &status(true, 5, 1)).unwrap();
+        runs.record(Frame::new(1), &status(false, 6, 2)).unwrap();
+        runs.clear();
+        assert!(runs.run_from(None, Frame::new(1)).is_none());
+        runs.record(Frame::new(0), &status(false, 0, 2)).unwrap();
+        assert_eq!(runs.runs.len(), 1, "a restarted queue starts one run");
+    }
+
+    /// A run recorded under a status table of another length is not applied:
+    /// the current statuses go out as they are (#1104).
+    #[test]
+    fn a_run_of_another_table_length_is_ignored() {
+        let mut runs = StatusRuns::default();
+        runs.record(Frame::new(0), &status(true, 5, 1)).unwrap();
+        let mut current = status(false, 8, 2);
+        current.push(ConnectionStatus::default());
+        let mut out = Vec::new();
+        runs.effective_status(Some(0), &current, &mut out);
+        assert_eq!(out, current);
+    }
+
     #[test]
     fn a_slot_still_in_its_era_takes_the_current_status() {
         let mut runs = StatusRuns::default();
