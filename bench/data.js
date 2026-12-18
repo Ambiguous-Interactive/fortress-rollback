@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797566001631,
+  "lastUpdate": 1797567025185,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "948ae6ac0d9a4d07fed0f7841bdce9f586032f58",
-          "message": "fix(sessions): corroborate an unseen drop commit against epoch members (#985) (#1007)\n\nFixes #985.\n\n## Problem\n\nPrepares and reports skip removal targets. A still-running target\ntherefore never sees its own removal operation and handles the\ncertificate as an *unseen* commit.\n`coordinated_drop_unseen_commit_corroborated` required `if\nself.num_players <= 2 { 1 } else { 2 }` distinct sources, which counts\nconfigured roster slots, not voters.\n\nWith a three-slot roster whose epoch has two members, the target hears\nthe commit from only one survivor. That happens after a certified drop,\nor with a reserved hot-join slot. The target ignored every copy and kept\nrunning on a history that had already dropped it until its own\n`disconnect_timeout`, and the survivor never got a `TargetAck`.\n\n**Red on `main`**\n(`p2p_removed_target_learns_its_removal_when_one_survivor_remains`): A\nand B certify C's removal, then A alone removes B. A drops B within 50\nms, while B stays `Running` for the whole 3 s window. On this branch B\nfails closed within one poll of A's commit.\n\n## Fix\n\nThe threshold now counts the other members of the current membership\nepoch (`coordinated_drop_membership_epoch`: one representative per\nendpoint, minus certified-dropped and reserved slots):\n- at most one other member: one source is enough;\n- otherwise: two sources, as before.\n\nThe fresh review found that a lowered threshold must not accept *any*\nsource. A source now counts only if it is another epoch member, at both\ncall sites. Otherwise a reserved hot-join joiner whose link is already\nrunning could halt a member alone with a forged commit; on `main` that\ntook two sources. Certified-dropped endpoints are already limited to\n`TargetAck` by the protocol state filter, but the membership check\ncovers them too. Recorded sources are recounted against the current\nepoch on every copy, so a source certified dropped after it was recorded\nstops counting.\n\n## Tests\n\n| Test | Pins | Red when |\n| --- | --- | --- |\n| `p2p_removed_target_learns_its_removal_when_one_survivor_remains`\n(integration) | B fails closed within 1 s of A's sole certificate | on\n`main` |\n| `unseen_commit_needs_one_source_when_one_other_member_remains` | one\nmember source removes the target, and it sends `TargetAck` | on `main` |\n| `unseen_commit_still_needs_two_sources_with_two_other_members` |\ncontrol: a 3-member epoch still needs two | (passes on `main`) |\n| `unseen_commit_ignores_a_certified_dropped_source` | a non-member\nalone cannot halt | membership check removed |\n| `unseen_commit_ignores_a_reserved_joiner_source` (`hot-join`) | a\nreserved joiner alone cannot halt; the member alone can | membership\ncheck removed |\n| `unseen_commit_drops_a_source_that_left_the_epoch` | a recorded source\nlater certified dropped no longer corroborates | recount removed |\n\n## Review\n\n- **Fresh-context review, before opening:** 1 Major, fixed as above (a\nnon-member single source). The reviewer confirmed the call site fails\nclosed and acks both with and without another active attempt. The extra\n`Vec` per unseen commit is bounded by the 256-message per-endpoint poll\ncap and the `num_players` journal.\n- **OpenAI review, round 2 (CI round 1 green, 43 passed):** 1 finding,\nlabelled major. Recorded sources could outlive their epoch membership.\nValid; fixed in 0e7b9685 with a recount and a red-first test; thread\nresolved. This push is CI round 2.\n- **Minor filed as #1006:** reserved-slot timing during N-peer\nreactivation makes the epoch helper's \"configuration fact\" comment\ninaccurate. That predates this change.\n\n## Validation\n\nFinal tree 0e7b9685, rebased on #1005:\n\n| Check | Result |\n| --- | --- |\n| `cargo fmt --all -- --check` | OK |\n| `cargo c` (clippy, workspace) | OK |\n| `cargo tfull --no-fail-fast` | 3982 passed |\n| `cargo test --doc` | OK |\n| `cargo doc` (`-D warnings`, private items) | OK |\n| `agent-preflight.py --full` | passed |\n| `model-impact.py affected` | no mapped verification impact |\n| Changelog release-ready check | longest entry 267 chars |\n| `check-plan-hygiene.py` | OK |\n\n`PLAN.md` drops #985 and lists #1004 and #1006 under the P3 follow-ups.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-13T11:42:58Z",
-          "tree_id": "542091c4b10aa79480cc78749effc310a38b8e8e",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/948ae6ac0d9a4d07fed0f7841bdce9f586032f58"
-        },
-        "date": 1797162968265,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 62319,
-            "range": "± 696",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 31735,
-            "range": "± 430",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1693,
-            "range": "± 109",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1555,
-            "range": "± 63",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3001,
-            "range": "± 210",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2772,
             "range": "± 281",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "49699333+dependabot[bot]@users.noreply.github.com",
+            "name": "dependabot[bot]",
+            "username": "dependabot[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "6ff39976cba09e0ae900066d2de2d802c535e55a",
+          "message": "chore(deps): update pymdown-extensions requirement from ~=13.1.2 to ~=14.0.0 in the python-docs group (#1115)\n\nUpdates the requirements on\n[pymdown-extensions](https://github.com/facelessuser/pymdown-extensions)\nto permit the latest version.\nUpdates `pymdown-extensions` to 14.0\n<details>\n<summary>Release notes</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/facelessuser/pymdown-extensions/releases\">pymdown-extensions's\nreleases</a>.</em></p>\n<blockquote>\n<h2>14.0</h2>\n<ul>\n<li><strong>BREAK</strong>: BetterEm, Caret, Tilde, Mark: When\nCommonMark punctuation rules are enabled, escaped punctuation is now\ntreated as punctuation, as it is in CommonMark (e.g.\n<code>**a\\-**b</code> is no longer bold). Escaping punctuation is no\nlonger a way around the rules; disable <code>punctuation</code>\ninstead.</li>\n<li><strong>NEW</strong>: Caret, Tilde: <code>punctuation</code> now\ndefaults to <code>None</code>, which enables CommonMark punctuation\nrules only when\nsuperscript or subscript is disabled, just as before. An explicit\n<code>True</code> or <code>False</code> is now always respected.\nPreviously, <code>False</code> was ignored when superscript or subscript\nwas disabled.</li>\n<li><strong>NEW</strong>: Mark: Add a <code>punctuation</code> option to\nallow disabling CommonMark punctuation rules.</li>\n<li><strong>NEW</strong>: Snippets: Add the <code>url_max_time</code>\noption to limit the total time spent on a single URL, including retries.\nThe default is 60 seconds.</li>\n<li><strong>NEW</strong>: Require at least Python Markdown 3.11.0 for\nperformance improvements.</li>\n<li><strong>NEW</strong>: The <code>extra</code> install option now\nrequires at least Pygments 2.20.</li>\n<li><strong>NEW</strong>: Highlight: Require at least Pygments 2.20 when\nPygments is enabled. If using an older version, an error\nwill be raised.</li>\n<li><strong>FIX</strong>: Critic: Reject an invalid <code>mode</code>\ninstead of silently treating it as <code>reject</code>.</li>\n<li><strong>FIX</strong>: ProgressBar: Reject non-positive\n<code>progress_increment</code> values when <code>level_class</code> is\nenabled.</li>\n<li><strong>FIX</strong>: SuperFences, Highlight, Arithmatex: Preserve\ndouble quotes in HTML attribute values, including custom\nfences, without double-encoding existing character references.</li>\n<li><strong>FIX</strong>: Highlight: Fix character references (e.g.\n<code>&amp;quot;</code>) in <code>css_class</code> and in the IDs of\nline spans and line\nanchors being escaped twice with Pygments 2.20+.</li>\n<li><strong>FIX</strong>: Blocks: Fix a block that follows another block\nwith no blank line between them, in a list nested in a\nblock, being moved out of the list.</li>\n<li><strong>FIX</strong>: FancyLists: Numbered lists should only accept\nASCII digits.</li>\n<li><strong>FIX</strong>: PathConverter, B64: Fix Windows\n<code>file://</code> URLs that use backslashes raising a\n<code>ValueError</code> on\nPython 3.16.</li>\n<li><strong>FIX</strong>: PathConverter: Escape converted URLs so that\nquotes in a query or fragment cannot break out of the\nattribute and literal character references (e.g.\n<code>&amp;amp;copy;</code>) are preserved.</li>\n<li><strong>FIX</strong>: PathConverter: Keep an empty query or fragment\n(e.g. <code>page.html#</code>) when converting URLs.</li>\n<li><strong>FIX</strong>: PathConverter: Do not convert links that start\nwith <code>//</code> when a slash is written as a character\nreference.</li>\n<li><strong>FIX</strong>: PathConverter, B64: Fix an unescaped\n<code>&amp;</code> in a raw HTML URL being read as a character reference\nwhen it is\nfollowed by a name that only starts like one (e.g.\n<code>?a=1&amp;region=us</code> became <code>?a=1®ion=us</code>).</li>\n<li><strong>FIX</strong>: MagicLink: The <code>mention</code> label is\nnow used in the title of shortened user links.</li>\n<li><strong>FIX</strong>: StripHTML: Read attributes the way browsers\ndo, so attributes are no longer missed when they are separated\nby <code>/</code> (<code>&lt;img/onerror=...&gt;</code>) or by nothing\nafter a quoted value, or when the tag contains a name or unquoted value\nwith characters such as <code>@</code>, <code>.</code>, or\n<code>&quot;</code>. Text inside the value of another attribute is no\nlonger stripped, and\n<code>on*</code> attributes and attributes listed in\n<code>strip_attributes</code> are now also stripped when they have no\nvalue\n(<code>&lt;details open&gt;</code>).</li>\n<li><strong>FIX</strong>: StripHTML: End tags are read with their\nattributes, as browsers do, so a quoted value in an end tag no\nlonger hides the tags that follow it, and an end tag with attributes or\na slash (<code>&lt;/script x&gt;</code>) now ends the content\nof <code>script</code> and <code>style</code>.</li>\n<li><strong>FIX</strong>: StripHTML: Improve scanning time caused by\nlong runs of white space in a tag.</li>\n<li><strong>FIX</strong>: StripHTML: Fix a <code>KeyError</code> when a\ntag name only matches <code>script</code> or <code>style</code> through\nUnicode case folding\n(e.g. <code>&lt;ſcript&gt;</code>).</li>\n<li><strong>FIX</strong>: BetterEm, Caret, Tilde, Mark: Pair delimiters\nin the same order as the CommonMark reference\nimplementation. This fixes a number of cases that did not follow\nCommonMark, including the &quot;rule of 3&quot; when\nthe closer can also open, text after several spans that close at once\nending up in the wrong span, and\npairing resuming in the middle of a delimiter run that could not be\nused.</li>\n<li><strong>FIX</strong>: BetterEm, Caret, Tilde, Mark: Inline elements\n(code, HTML, links, etc.) next to a delimiter count as\npunctuation, as their source would in CommonMark, and hard line breaks\ncount as white space.</li>\n</ul>\n<!-- raw HTML omitted -->\n</blockquote>\n<p>... (truncated)</p>\n</details>\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/facelessuser/pymdown-extensions/commit/2c4865650bb91b9c75287ac4d102b1e7761614f4\"><code>2c48656</code></a>\nFormatting fixes</li>\n<li><a\nhref=\"https://github.com/facelessuser/pymdown-extensions/commit/162adf66d0fe88a735196564707836daf669e0f9\"><code>162adf6</code></a>\nMerge commit from fork</li>\n<li><a\nhref=\"https://github.com/facelessuser/pymdown-extensions/commit/0516fb7d8e9aa603ff16e4a6448e01c54d53b094\"><code>0516fb7</code></a>\nMerge commit from fork</li>\n<li><a\nhref=\"https://github.com/facelessuser/pymdown-extensions/commit/18e7b8221512371d639025c69fe99665d1c288b6\"><code>18e7b82</code></a>\nMerge commit from fork</li>\n<li><a\nhref=\"https://github.com/facelessuser/pymdown-extensions/commit/eca623256a6a9f4b8ad026934053790d35b4d1c7\"><code>eca6232</code></a>\nReject an invalid Critic mode instead of treating it as reject (<a\nhref=\"https://redirect.github.com/facelessuser/pymdown-extensions/issues/3109\">#3109</a>)</li>\n<li><a\nhref=\"https://github.com/facelessuser/pymdown-extensions/commit/22a1ffd5c6799ee06730319d1814be1e94162173\"><code>22a1ffd</code></a>\nTabbed: Fix exception when a tab follows HTML using tab group\nclasses</li>\n<li><a\nhref=\"https://github.com/facelessuser/pymdown-extensions/commit/c9d425dbad6feb4f15805d30246f6b1552fa7e1c\"><code>c9d425d</code></a>\nBlocks: Do not add duplicate classes when applying\n<code>attrs</code></li>\n<li><a\nhref=\"https://github.com/facelessuser/pymdown-extensions/commit/1725912b90144f640fd33f1d2ce99a6790f97230\"><code>1725912</code></a>\nMerge pull request <a\nhref=\"https://redirect.github.com/facelessuser/pymdown-extensions/issues/3108\">#3108</a>:\nKeep consecutive tab blocks together when the group...</li>\n<li><a\nhref=\"https://github.com/facelessuser/pymdown-extensions/commit/295ab400eaff93d0913f238172bce7483a7bb0e4\"><code>295ab40</code></a>\nFix other documented API inaccuracies</li>\n<li><a\nhref=\"https://github.com/facelessuser/pymdown-extensions/commit/5f9ab8d0f3ce7d8a5bc4edadb1969fea182324e8\"><code>5f9ab8d</code></a>\nFix the Blocks string validator examples and signatures (<a\nhref=\"https://redirect.github.com/facelessuser/pymdown-extensions/issues/3107\">#3107</a>)</li>\n<li>Additional commits viewable in <a\nhref=\"https://github.com/facelessuser/pymdown-extensions/compare/13.1.2...14.0\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\n\nDependabot will resolve any conflicts with this PR as long as you don't\nalter it yourself. You can also trigger a rebase manually by commenting\n`@dependabot rebase`.\n\n[//]: # (dependabot-automerge-start)\n[//]: # (dependabot-automerge-end)\n\n---\n\n<details>\n<summary>Dependabot commands and options</summary>\n<br />\n\nYou can trigger Dependabot actions by commenting on this PR:\n- `@dependabot rebase` will rebase this PR\n- `@dependabot recreate` will recreate this PR, overwriting any edits\nthat have been made to it\n- `@dependabot show <dependency name> ignore conditions` will show all\nof the ignore conditions of the specified dependency\n- `@dependabot ignore <dependency name> major version` will close this\ngroup update PR and stop Dependabot creating any more for the specific\ndependency's major version (unless you unignore this specific\ndependency's major version or upgrade to it yourself)\n- `@dependabot ignore <dependency name> minor version` will close this\ngroup update PR and stop Dependabot creating any more for the specific\ndependency's minor version (unless you unignore this specific\ndependency's minor version or upgrade to it yourself)\n- `@dependabot ignore <dependency name>` will close this group update PR\nand stop Dependabot creating any more for the specific dependency\n(unless you unignore this specific dependency or upgrade to it yourself)\n- `@dependabot unignore <dependency name>` will remove all of the ignore\nconditions of the specified dependency\n- `@dependabot unignore <dependency name> <ignore condition>` will\nremove the ignore condition of the specified dependency and ignore\nconditions\n\n\n</details>\n\nSigned-off-by: dependabot[bot] <support@github.com>\nCo-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-18T03:56:34Z",
+          "tree_id": "cac23e1535a5b9d59d4069a7af35a1a73a68a2dc",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/6ff39976cba09e0ae900066d2de2d802c535e55a"
+        },
+        "date": 1797567023342,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 60530,
+            "range": "± 891",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 29280,
+            "range": "± 833",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1862,
+            "range": "± 111",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1555,
+            "range": "± 90",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3138,
+            "range": "± 177",
             "unit": "ns/iter"
           }
         ]
