@@ -38,7 +38,7 @@ where
     frame: Frame,
     inputs: Vec<Option<PlayerInput<I>>>,
     status: Arc<[ConnectionStatus]>,
-    /// The slots whose `status` was stale when the host sent it (#1101).
+    /// The slots whose `status` was stale when it arrived (#1101).
     stale: StaleSlots,
 }
 
@@ -48,7 +48,11 @@ where
 /// host's own stream had already reported, so its freeze must not lower a
 /// later cycle's (#1101). A bitset that stays empty, with no allocation,
 /// unless a slot is stale, and holds 64 slots inline.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+///
+/// The epoch comparison is a plain `<`, as in the disconnect-witness table,
+/// so it does not survive a `u16` epoch wrap (65,536 transitions of one slot
+/// on one host); see #1119.
+#[derive(Debug, Default)]
 struct StaleSlots(SmallVec<[u64; 1]>);
 
 impl StaleSlots {

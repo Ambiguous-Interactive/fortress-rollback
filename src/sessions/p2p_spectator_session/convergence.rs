@@ -404,12 +404,17 @@ impl<T: Config> SpectatorSession<T> {
             // Re-borrow per player so `converged_drop_status` (which borrows
             // `&self.host_snapshots`/`&self.hosts`) does not conflict with the
             // mutable `host_connect_status` borrow below.
-            let Some(canonical_status) = self
+            let Some((canonical_status, stale)) = self
                 .host_snapshots
                 .get(host_index)
                 .and_then(|host| host.get(buffer_index))
                 .and_then(Option::as_ref)
-                .and_then(|snapshot| snapshot.status.get(player_index).copied())
+                .and_then(|snapshot| {
+                    snapshot
+                        .status
+                        .get(player_index)
+                        .map(|status| (*status, snapshot.stale.contains(player_index)))
+                })
             else {
                 report_violation_to!(
                     &self.violation_observer,
@@ -421,6 +426,12 @@ impl<T: Config> SpectatorSession<T> {
                 );
                 return;
             };
+            // The canonical host's own report for this slot is an earlier
+            // cycle's, which its stream had already moved past: the latch
+            // already holds what that host reported since (#1101).
+            if stale {
+                continue;
+            }
             // Converge a dropped slot's freeze frame DOWN to the global minimum
             // across every connected host with a staged snapshot at this frame —
             // not just the canonical host. Without this, a host that permanently

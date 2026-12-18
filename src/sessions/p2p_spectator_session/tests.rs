@@ -6391,10 +6391,14 @@ fn two_drop_cycle_status(frame: i32) -> Vec<ConnectionStatus> {
 /// epoch 3, the era's own cycle, it lowers the era.
 #[test]
 fn a_hosts_earlier_cycle_report_does_not_lower_a_later_era() {
+    use crate::telemetry::CollectingObserver;
+
+    let observer = Arc::new(CollectingObserver::new());
     let played = |late_epoch: u16| {
         let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
             .with_num_players(2)
             .unwrap()
+            .with_violation_observer(observer.clone())
             .start_spectator_session_multi(&[test_addr(7491), test_addr(7492)], DummySocket)
             .unwrap();
         for frame in 0..=16 {
@@ -6441,6 +6445,63 @@ fn a_hosts_earlier_cycle_report_does_not_lower_a_later_era() {
         [(46, InputStatus::Disconnected); 3],
         "the era's own cycle lowers it"
     );
+    assert!(
+        observer
+            .violations()
+            .iter()
+            .all(|violation| violation.kind != ViolationKind::InternalError),
+        "recording a stale slot reports nothing: {:?}",
+        observer.violations()
+    );
+}
+
+/// #1101, canonical path: once host 0 is leaving, host 1 is canonical, and
+/// its own earlier-cycle report at frame 11 must not lower the latch that
+/// host 0's drop at frame 10 set.
+#[test]
+fn a_canonical_hosts_earlier_cycle_report_keeps_the_latch() {
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session_multi(&[test_addr(7491), test_addr(7492)], DummySocket)
+        .unwrap();
+    for frame in 0..=10 {
+        feed_host_frame(
+            &mut session,
+            0,
+            frame,
+            [10 + frame as u8, 40 + frame as u8],
+            two_drop_cycle_status(frame),
+        );
+    }
+    for frame in 0..=5 {
+        feed_host_frame(
+            &mut session,
+            1,
+            frame,
+            [10 + frame as u8, 40 + frame as u8],
+            two_drop_cycle_status(frame),
+        );
+    }
+    feed_host_frame(&mut session, 1, 11, [21, 51], slot_one_status(true, 6, 1));
+    assert_eq!(session.last_recv_frame, Frame::new(10));
+    session.disconnecting_hosts.push(0);
+    session.try_commit_ready_frames();
+    assert_eq!(
+        session.last_recv_frame,
+        Frame::new(11),
+        "host 1 commits frame 11"
+    );
+    assert!(session.spectator_divergence.is_none());
+    assert!(session.host_connect_status[1].disconnected);
+    assert_eq!(session.host_connect_status[1].last_frame, Frame::new(9));
+    for frame in 7..=9 {
+        assert_eq!(
+            session.inputs_at_frame(Frame::new(frame)).unwrap()[1],
+            (40 + frame as u8, InputStatus::Confirmed),
+            "frame {frame} stays live"
+        );
+    }
 }
 
 /// #1101, commit-time path: host 1's earlier-cycle report is staged at frame
