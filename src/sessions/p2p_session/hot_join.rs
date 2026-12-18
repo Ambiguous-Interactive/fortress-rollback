@@ -1962,7 +1962,7 @@ impl<T: Config> P2PSession<T> {
                 e
             );
         }
-        self.forget_spectator_reopen(handle);
+        self.forget_spectator_reopen(handle, frame);
         if let Some(status) = self.local_connect_status.get_mut(handle.as_usize()) {
             status.last_frame = pre_freeze_status.last_frame;
             Self::arm_status_epoch(status, pre_freeze_status.disconnected);
@@ -4511,6 +4511,15 @@ impl<T: Config> P2PSession<T> {
                     status.last_frame = snapshot_frame;
                 },
             }
+        }
+        // The stream starts at `S`, which the mesh played with the joining
+        // slot still frozen: its spectators get `S` under the carried drop.
+        if let (Some(carried), Some(live)) = (
+            buffered.snapshot.bridge_statuses.get(local_idx),
+            self.local_connect_status.get(local_idx),
+        ) {
+            let (carried, live) = (*carried, *live);
+            self.record_spectator_reopen(local_handle, activation_frame, carried, live);
         }
         // Import the snapshot's certified membership exclusions. A fresh
         // joiner must derive the same participant set as existing survivors;

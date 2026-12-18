@@ -3,7 +3,7 @@
 //!
 //! An `Input` carries one connect-status table for all its frames. A host
 //! forwards each frame to a spectator with the status it had for that frame
-//! (`P2PSession::spectator_status_for_frame`). So when a re-send covers frames
+//! (`P2PSession::fill_spectator_frame_status`). So when a re-send covers frames
 //! queued under different statuses, such as frames below a reopened slot's
 //! activation frame and frames from it on, the sender splits the batch where
 //! the status changes. Each frame then reaches the spectator under its own
@@ -13,10 +13,12 @@
 //! connected slot's `last_frame` advances every frame. A run's statuses are
 //! the latest the host gave it. A slot that is still in the run's era (same
 //! `disconnected` and `epoch`) is sent with the sender's current status, so a
-//! freeze lowered since the run was queued reaches the spectator. Without a
-//! status change inside the unacknowledged window there is one run, every
-//! slot is in its era, and a re-send is byte-identical to one that stamps
-//! every frame with the current status.
+//! freeze lowered since the run was queued reaches the spectator. While every
+//! slot stays in the era of the unacknowledged frames there is one run, and a
+//! re-send is byte-identical to one that stamps every frame with the current
+//! status. After an era change, a re-send of frames queued before it keeps
+//! their era: a spectator reads a status only from the frames it newly
+//! receives, so those frames must carry their own.
 
 use std::collections::VecDeque;
 
@@ -100,9 +102,21 @@ impl StatusRuns {
     }
 
     /// The index of the run `frame` was queued in, or `None` if it was queued
-    /// before any recorded run (with no recorded status).
-    pub(super) fn run_of(&self, frame: Frame) -> Option<usize> {
-        self.runs.iter().rposition(|run| run.first <= frame)
+    /// before any recorded run (with no recorded status). The search starts
+    /// at `from`, the run of an earlier frame (`None`: the first run), so a
+    /// pass over increasing frames visits each run once.
+    pub(super) fn run_from(&self, from: Option<usize>, frame: Frame) -> Option<usize> {
+        let mut run = from;
+        let mut next = from.unwrap_or(0);
+        while self
+            .runs
+            .get(next)
+            .is_some_and(|candidate| candidate.first <= frame)
+        {
+            run = Some(next);
+            next = next.saturating_add(1);
+        }
+        run
     }
 
     /// The statuses to send run `run`'s frames with, given the sender's
@@ -171,9 +185,11 @@ mod tests {
             runs.record(Frame::new(frame), &status(false, frame, 2))
                 .unwrap();
         }
-        assert_eq!(runs.run_of(Frame::new(2)), Some(0));
-        assert_eq!(runs.run_of(Frame::new(3)), Some(1));
-        assert_eq!(runs.run_of(Frame::new(-1)), None);
+        assert_eq!(runs.run_from(None, Frame::new(2)), Some(0));
+        assert_eq!(runs.run_from(None, Frame::new(3)), Some(1));
+        assert_eq!(runs.run_from(Some(0), Frame::new(3)), Some(1));
+        assert_eq!(runs.run_from(Some(1), Frame::new(4)), Some(1));
+        assert_eq!(runs.run_from(None, Frame::new(-1)), None);
         runs.trim(Frame::new(2));
         assert_eq!(runs.runs.len(), 2, "frame 2 is still queued in run 0");
         runs.trim(Frame::new(3));
@@ -181,7 +197,7 @@ mod tests {
         runs.trim(Frame::new(9));
         assert_eq!(runs.runs.len(), 1, "the newest run is kept");
         runs.runs.clear();
-        assert!(runs.run_of(Frame::new(9)).is_none());
+        assert!(runs.run_from(None, Frame::new(9)).is_none());
     }
 
     #[test]

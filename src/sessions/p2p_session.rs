@@ -386,11 +386,12 @@ where
 
     /// notes which inputs have already been sent to the spectators
     next_spectator_frame: Frame,
-    /// Per player slot, the latest hot-join reopen whose activation frame the
-    /// spectator stream has not yet forwarded (#1097). Bounded: one entry per
-    /// player.
+    /// Per player slot, the hot-join reopens whose activation frames the
+    /// spectator stream has not yet forwarded, in activation order (#1097).
+    /// Bounded: one entry per player, each at most
+    /// `SPECTATOR_REOPEN_HISTORY` reopens, stored inline.
     #[cfg(feature = "hot-join")]
-    spectator_reopens: Vec<Option<spectator_status::SpectatorReopen>>,
+    spectator_reopens: Vec<spectator_status::SpectatorReopens>,
     /// The connect-status of the frame being forwarded to spectators, refilled
     /// per frame from `local_connect_status` and `spectator_reopens`. Bounded:
     /// one entry per player.
@@ -1455,7 +1456,7 @@ impl<T: Config> P2PSession<T> {
             .map_err(|_err| allocation_failed("p2p.spectator_reopens", num_players))?;
         #[cfg(feature = "hot-join")]
         // alloc-bound: one entry per player, reserved exactly above.
-        spectator_reopens.resize(num_players, None);
+        spectator_reopens.resize(num_players, spectator_status::SpectatorReopens::new());
         #[cfg(feature = "hot-join")]
         let mut spectator_frame_status = Vec::new();
         #[cfg(feature = "hot-join")]

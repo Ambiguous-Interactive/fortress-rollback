@@ -417,7 +417,7 @@ impl<T: Config> UdpProtocol<T> {
             report_violation!(
                 ViolationSeverity::Error,
                 ViolationKind::NetworkProtocol,
-                "spectator link could not record the connect status of frame {}; it is re-sent with the previous frame's",
+                "spectator link could not record the connect status of frame {}; it is sent with the status of the frames queued before it",
                 endpoint_data.frame
             );
         }
@@ -628,7 +628,7 @@ impl<T: Config> UdpProtocol<T> {
             // One Input per run of frames that share their statuses: a
             // spectator link re-sends each frame with the status it was queued
             // with (#1097). A player link records none and sends one batch.
-            let mut run = self.pending_status_runs.run_of(front_frame);
+            let mut run = self.pending_status_runs.run_from(None, front_frame);
             let mut status = Vec::new();
             self.pending_status_runs
                 .effective_status(run, connect_status, &mut status);
@@ -641,7 +641,7 @@ impl<T: Config> UdpProtocol<T> {
                 .take(batch_len)
                 .skip(1)
             {
-                let input_run = self.pending_status_runs.run_of(input.frame);
+                let input_run = self.pending_status_runs.run_from(run, input.frame);
                 if input_run == run {
                     continue;
                 }
