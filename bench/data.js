@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797556567546,
+  "lastUpdate": 1797559294691,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "291196754+bot-auto-commit[bot]@users.noreply.github.com",
-            "name": "bot-auto-commit[bot]",
-            "username": "bot-auto-commit[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "d3f6bdcffcae5fa99bbf4363fcb6ebd2972bd66a",
-          "message": "Prepare v0.15.0 release (#998)\n\nAutomated preparation for Fortress Rollback v0.15.0.\n\nCloses #227\n\nThe weekly release workflow waits for CI, merges this PR, and dispatches\npublication.\n\nCo-authored-by: github-actions[bot] <github-actions[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-13T09:33:11Z",
-          "tree_id": "28b5f1d285eab9f505989078043a76f3888177fc",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/d3f6bdcffcae5fa99bbf4363fcb6ebd2972bd66a"
-        },
-        "date": 1797155218051,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60720,
-            "range": "± 669",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 29251,
-            "range": "± 219",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1679,
-            "range": "± 113",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1555,
-            "range": "± 115",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3139,
-            "range": "± 184",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2775,
             "range": "± 167",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3684fe9da0fcad3425f097243e75510585ff72d2",
+          "message": "test(spectator): pin the status-runs mutants #1102's mutation run missed (#1104) (#1105)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1104. Test-only.\n\n#1102's merge-group mutation run (50197608941, on 4b7a1d8f) missed two\nmutants in `src/network/protocol/status_runs.rs`. Both sit on defensive\npaths that no test reached:\n\n| Missed mutant | Why nothing caught it | New test |\n| --- | --- | --- |\n| `replace StatusRuns::clear with ()` | `clear_pending_output` clears\nthe runs with the queue, but it is only called on player links today,\nand those never record runs | `clearing_forgets_every_run`: a cleared\nqueue keeps no run, and a restarted one starts a single run |\n| `replace match guard run.status.len() == current.len() with true in\nStatusRuns::effective_status` | the status table always has\n`num_players` entries | `a_run_of_another_table_length_is_ignored`: a\nrun recorded under a table of another length is not applied, so the\ncurrent statuses go out as they are |\n\n## Validation\n\n- Each test fails with its mutant applied by hand, and passes without\nit.\n- Tier on 85518c6f: fmt, clippy (with and without `hot-join`), full\nsuite 4113, hot-join suite 4114, preflight.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T01:48:24Z",
+          "tree_id": "71a8f38de0f263e3954cd399ee78546b71c13a55",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/3684fe9da0fcad3425f097243e75510585ff72d2"
+        },
+        "date": 1797559292778,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39539,
+            "range": "± 292",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 24848,
+            "range": "± 661",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1243,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2769,
+            "range": "± 164",
             "unit": "ns/iter"
           }
         ]
