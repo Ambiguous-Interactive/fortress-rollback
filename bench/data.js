@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797563390535,
+  "lastUpdate": 1797566001631,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "e45821e86591510a71c82d55b8cc5d5f288cf777",
-          "message": "fix(sessions): wait for a silent participant's verdict before failing a drop closed (#984) (#1005)\n\nFixes #984.\n\n## Problem\n\nA coordinated drop excuses a missing report or Ready only once its\nparticipant is locally unresponsive. For a silent peer, that means its\n`disconnect_timeout` verdict. The uncommitted deadline was a fixed two\nseconds, so a participant that went silent shortly before a removal\nbegan reached its verdict after the deadline. The whole reachable\nmajority then failed closed (`Synchronizing`, no `PeerDropped`) instead\nof removing the first peer and then the second.\n\n**Red on `main`**\n(`p2p_second_silent_participant_within_disconnect_timeout_does_not_halt_majority`,\nN=5, 5 s timeout, D isolated at 0 s, E at 3 s): A, B and C stay\n`Synchronizing`, with no `PeerDropped` for D or E and confirmed frame 4.\nOn this branch, all three certify D and then E and keep advancing.\n\n## Fix\n\n`coordinated_drop_deadline` keeps the two-second deadline (now\n`COORDINATED_DROP_OPERATION_DEADLINE`). It extends only when both of\nthese hold:\n\n1. the participants that can still answer form the quorum on their own.\nThose are this session, participants whose Ready already counts, and\nparticipants heard within the one-second grace;\n2. the coordinator or its fallback is among them, so someone can still\npick the cut.\n\nFor each remote participant that is running but silent for the grace,\nthe deadline extends to that participant's verdict plus one second. The\nextension is computed from its last receive time, so it is the same\nbefore and after the verdict fires. It is capped at `disconnect_timeout`\nplus one second after the attempt started.\n\n`drive_coordinated_drop` **latches** the latest extension granted to the\noperation (`CoordinatedDropState::latch_deadline`), as an absolute\ninstant. A fallback admission that moves `started_at` earlier still\npulls the base two-second deadline back to the first copy of the\nprepare, as before, but cannot shorten an extension already granted. A\nparticipant heard again, a reached verdict, or a quorum member's hiccup\ntherefore cannot pull the deadline back below the elapsed time. A late\ncommit keeps its attempt object, and so its commit rebroadcast, until\nthe latched deadline.\n\nAttempts that cannot commit keep the two-second deadline, such as either\nhalf of an even split, or an attempt whose coordinator and fallback are\nboth silent.\n\nWhile an attempt waits, the confirmed frontier stays held, as it did\nbefore. A long `disconnect_timeout` therefore lengthens that stall, up\nto `disconnect_timeout` plus one second; the user guide says so.\n\n## Safety\n\nThe deadline never creates a certificate or lowers the quorum. Commit\nstill needs `quorum` matching Ready transcripts.\n`CoordinatedPeerDrop.tla` models the timeout as nondeterministic ticks,\nso safety is unaffected and no spec change is needed. `model-impact.py\naffected` reports no mapped verification impact.\n\nA first draft extended unconditionally. It broke\n`p2p_n4_double_failure_certificate_partition_fails_closed` and\n`p2p_four_player_staggered_two_two_partition_certifies_neither_half`,\nbecause hopeless attempts waited out a 20 s timeout. The\nanswering-quorum gate restores both tests.\n\n## Tests\n\n| Test | Pins | Mutant that fails it |\n| --- | --- | --- |\n| `coordinated_drop_deadline_waits_for_a_silent_participants_verdict` |\n2 s when all are audible; 5 s for a participant silent 1 s before start\n| removing the cap |\n| `coordinated_drop_deadline_extension_is_capped` | silence after start\nis capped at 6 s | `min` → `max` |\n|\n`coordinated_drop_deadline_does_not_extend_without_an_answering_quorum`\n| two silent participants keep 2 s, and the drive fails closed |\ndropping the quorum gate |\n| `coordinated_drop_deadline_does_not_extend_without_a_driver` | N=7: a\nsilent fallback is waited for; a silent coordinator and fallback keep 2\ns | dropping the driver gate |\n|\n`drive_coordinated_drop_waits_past_two_seconds_for_a_silent_participant`\n| the attempt stays open at 2.5 s | removing the extension |\n|\n`drive_coordinated_drop_keeps_its_extension_when_the_silent_participant_is_heard_again`\n| the attempt stays open after everyone is heard again at 2.5 s, then\nfails closed at 5.1 s | removing the latch |\n|\n`drive_coordinated_drop_keeps_a_granted_extension_when_the_start_moves_earlier`\n| a backdated `started_at` keeps the granted end: open at 4.5 s, then\nclosed at 5.1 s | the round-1 duration latch |\n\nThe unit tests run on a manual clock, so a stalled runner cannot flip\nthem; the #781 flake class doesn't apply.\n\nThe integration test above is red on `main` and green here. It also\nasserts that D is certified at or after 7 s, past the old deadline, and\nbefore E.\n\n## Docs\n\nThe user guide, `remove_player` rustdoc, `docs/specs/api-contracts.md`\nand `docs/specs/consensus-posture.md` now describe the bounded\nextension. They also update the documented wait bound for a removal\naccepted before `Running`. There is a CHANGELOG `### Fixed`\n**Pre-existing:** entry. `PLAN.md` drops #984 and queues #1003 and #1002\nfrom this session's findings.\n\n## Review rounds\n\n- **Fresh-context review, before opening:** no Critical findings. The\nreviewer confirmed the deadline is read only to decide when to fail\nclosed, is never below 2 s, and leaves quorum and digest logic\nuntouched.\n- **1 Major, fixed in fd6bf24b:** the deadline was not monotone and\ncould collapse mid-wait. Fixed with the per-operation latch and pinned\nby the heard-again test.\n- **Minors fixed:** late commits closed immediately, now covered by the\nlatched committed close; stale no-donor and changelog wording; the\nwall-clock test fixture; the misplaced #781 doc comment; the integration\ntest's ordering and timing assertions.\n- **Minor filed as #1004:** the fallback's `Timeout` abort is\nauthoritative at the coordinator itself. Before this change that was\nharmless; now it can cap the coordinator's extension, which is liveness\nonly and no worse than `main`.\n- **OpenAI review, round 2 (CI round 1 green, 43 passed):** 1 finding,\nlabelled major. Backdating `started_at` shortened a latched duration.\nValid; fixed in 0734d63f by latching the extension as an instant; thread\nresolved. This push is CI round 2.\n- **Minor kept, and why:** the answering count ignores relayed reports.\nThat is conservative: a participant reachable only through the relay\ndoesn't enable an extension.\n\n## Validation (final tree, 0734d63f)\n\n| Check | Result |\n| --- | --- |\n| `cargo fmt --all -- --check` | OK |\n| `cargo c` (clippy, workspace) | OK |\n| `cargo tfull --no-fail-fast` | 3976 passed |\n| `cargo test --doc` | OK |\n| `cargo doc` (`-D warnings`, private items) | OK |\n| `agent-preflight.py --full` | passed |\n| `model-impact.py affected` | no mapped verification impact |\n| Changelog release-ready check | longest entry 267 chars |\n| `check-plan-hygiene.py` | OK |\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-13T11:23:18Z",
-          "tree_id": "28c3bf97111f002a67d51dcf0af590335b7ec9bf",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/e45821e86591510a71c82d55b8cc5d5f288cf777"
-        },
-        "date": 1797161693843,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 25275,
-            "range": "± 1461",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 13419,
-            "range": "± 1402",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 464,
-            "range": "± 9",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 585,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5440,
-            "range": "± 287",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2774,
             "range": "± 179",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "f6e0d99a5114c3ac67a4c69653948700230c1ba7",
+          "message": "fix(hot-join): a coordinator's later abort concludes its stale pending attempt (#1108) (#1109)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nFixes #1108, the optional follow-up from the review of #1107.\n\n## Problem\n\nA survivor holds a pending attempt `(h, F1)` from coordinator A, and A's\noutcome for it was lost. A then opens `(h', F2)` with `F2 > F1` and\naborts it. The survivor gets `JoinAborted{h', F2}` from A but no copy of\nthe `F2` directive. That abort only drew a warning.\n\nA serves one attempt at a time, and R3 (`abort_npeer_serve` raises\n`npeer_next_serve_min_frame` past every frame it served) makes its\nframes strictly increase. A later attempt's abort therefore proves `F1`\nconcluded.\n\nA reopened survivor kept sending waiting pings for `(h, F1)`. A's\nannouncer answers only the attempt it holds, so nothing answered them\nuntil A's next directive or the unheard close.\n\n## Fix\n\nThe mismatched arm of `handle_join_aborted_directive` now concludes the\npending attempt the way a strictly newer directive from the same\ncoordinator already does in `handle_reactivate_directive`. It applies\nonly when the sender is the pending attempt's coordinator and the frame\nis strictly higher:\n- **Reopened attempt:** closed by `close_unheard_reopened_attempt`. That\nuses the same commit-evidence check, restores the frozen slot or keeps\nit live accordingly, and records the closed attempt.\n- **Pre-reopen attempt:** dropped and recorded as a closed attempt, as a\nmatched abort would be. This survivor never acked it, so it aborted. The\nabort may name another slot, so its own #1090 record would not cover the\ndropped attempt's stale directive.\n- **Stream to the joiner:** without commit evidence,\n`close_unheard_reopened_attempt` now discards this survivor's unacked\nstream to the joiner, as the lifecycle abort does (#1074); both use\n`discard_unacked_joiner_stream`. This also covers the existing\ndirective-implied and unheard closes, which kept the stream growing\nacross the coordinator's retry backoff.\n\nA higher `JoinCommitted` needs no such arm. The coordinator commits only\nafter this survivor acked the later attempt, and that ack would have\nreplaced the pending one.\n\nThere is no new trust: the coordinator could already end its own attempt\nwith a matching `JoinAborted`.\n\n`npeer_survivor_ignores_mismatched_lifecycle_messages` staged a higher\nabort from the coordinator while its serve was still open, which the\nwire cannot produce (one serve at a time). Its stale-abort case now\nnames an earlier attempt, and a comment points to the new tests.\n\nThe CHANGELOG folds this into the #1084 / #1090 entry: 276 characters,\n24 entries. Two new violation sites take the baseline to 331.\n\n## Tests (red first)\n\n| Test | Case | On main |\n| --- | --- | --- |\n| `npeer_coordinators_higher_abort_closes_a_stale_reopened_attempt` | B\nreopened for attempt 1 (the joiner's inputs and acks to B blocked), its\nabort blocked; A Phase-4 aborts; B advances; A's abort at `F1 + 4`\nreaches B; no commit evidence. B closes, re-freezes, records the close,\nand its stream to the joiner is empty | **fails**: B keeps the stale\nattempt |\n|\n`npeer_coordinators_higher_abort_with_commit_evidence_keeps_the_slot_live`\n| same, with commit evidence, and the abort names another slot |\n**fails** |\n| `a_coordinators_higher_abort_drops_its_pre_reopen_pending_attempt` |\npre-reopen pending at 10; aborts from another peer, at 10 for another\nslot, and at 9 leave it; A's abort at 12 drops it with no restore\n(status, `disconnect_frame`, reserved slots unchanged) and no stale\nwarning; A's directive at 10 is then refused. A's abort at 12 for\nanother slot drops it too and records the closed attempt | **fails** |\n| `npeer_only_the_coordinators_higher_abort_closes_a_reopened_attempt` |\na lower abort from A, or a higher one from another peer, leaves a\nreopened attempt pending | passes (pins the conditions) |\n\nThe reopened tests share a new helper, `reopen_b_for_a_first_attempt`,\nwhich follows the setup of the existing implied-close tests.\n\nHand mutants, each caught:\n- `>` to `>=`, no frame check, no sender check, and a same-slot-only\ncheck;\n- always \"aborted\", always \"committed\", and `pending_reopened || true`;\n- not dropping a pre-reopen attempt, dropping it through the full\nrestore, not recording it, and no `return` after the close;\n- no stream discard on the implied abort.\n\n## Review\n\nA fresh-context review found no Critical or Major issues. It confirmed\nthe inference: the announcer is the only `JoinAborted` sender, opening a\nserve clears it, and R3 is one floor across slots. The bot's Major is\nthe reviewer's Minor 2. Round 1 addresses:\n- **Minor 2 / bot Major:** a cross-slot higher abort dropped a\npre-reopen attempt without covering its stale directive. It is now\nrecorded as closed.\n- **Minor 1:** the implied abort kept the unacked stream to the joiner.\nIt is now discarded, as on the lifecycle abort.\n- **Minor 3 and the nits:** the surviving mutants (a same-slot-only\ncheck, `pending_reopened || true`, a full restore on a pre-reopen drop,\na missing `return`) are now caught. The doc comment of the changed test\nmatches what it tests.\n\n## Validation\n\n- Tier on 59027743 (after `cargo clean -p fortress-rollback`):\n  - fmt and clippy;\n  - full suite 4120, hot-join suite 4121;\n- all-targets listing, API census (2983 symbols), model impact (none\nmapped), and the violation baseline (331).\n- Tier again on f8c55151 (round 1): fmt, clippy, full suite 4120,\nhot-join suite 4121, preflight, all-targets listing, model impact (none\nmapped).\n- Preflight `--full` on faf5cf75 passes after the CHANGELOG entry was\nshortened to the 280-character budget (the only change in the amend).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T03:37:28Z",
+          "tree_id": "9e604425bae7aa53c3fd8885ac6cd0c57e11eead",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/f6e0d99a5114c3ac67a4c69653948700230c1ba7"
+        },
+        "date": 1797565999715,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39766,
+            "range": "± 1457",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 23209,
+            "range": "± 1515",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 12",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1243,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2772,
+            "range": "± 281",
             "unit": "ns/iter"
           }
         ]
