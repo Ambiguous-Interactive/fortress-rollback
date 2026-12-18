@@ -414,12 +414,8 @@ impl<T: Config> UdpProtocol<T> {
                 .record(endpoint_data.frame, connect_status)
                 .is_err()
         {
-            report_violation!(
-                ViolationSeverity::Error,
-                ViolationKind::NetworkProtocol,
-                "spectator link could not record the connect status of frame {}; it is sent with the status of the frames queued before it",
-                endpoint_data.frame
-            );
+            self.close_unrecordable_spectator_link(endpoint_data.frame);
+            return;
         }
 
         // register the input and advantages in the time sync layer
@@ -432,6 +428,24 @@ impl<T: Config> UdpProtocol<T> {
         self.pending_output.push_back(endpoint_data);
 
         self.send_pending_output(connect_status);
+    }
+
+    /// Closes a spectator link that could not record the connect status of
+    /// `frame`, without queueing it. Sent under the frames before it, the
+    /// spectator would keep the wrong label once it acked the frame, and
+    /// skipping it would shift every later frame's number (#1103). Closing
+    /// first means the frames after it are not sent either: the session
+    /// drops the spectator on the `Disconnected` event.
+    pub(super) fn close_unrecordable_spectator_link(&mut self, frame: Frame) {
+        report_violation!(
+            ViolationSeverity::Error,
+            ViolationKind::NetworkProtocol,
+            "spectator link could not record the connect status of frame {}; the link is closed rather than send the frame under another frame's status",
+            frame
+        );
+        self.disconnect();
+        self.event_queue.push_back(Event::Disconnected);
+        self.disconnect_event_sent = true;
     }
 
     /// Pushes a replicated input frame onto `pending_output` without advancing

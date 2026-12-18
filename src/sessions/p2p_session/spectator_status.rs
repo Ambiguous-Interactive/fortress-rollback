@@ -55,6 +55,8 @@ impl SpectatorReopen {
     ///   spectator follows the reopen before it adopts the drop.
     /// - Otherwise: `end`.
     fn live_status(&self, frame: Frame, end: ConnectionStatus) -> ConnectionStatus {
+        // Every drop raises the epoch, so a disconnected `end` is never in the
+        // live epoch; the epoch check is a defensive guard.
         if end.disconnected && end.epoch != self.live.epoch && frame <= end.last_frame {
             return ConnectionStatus {
                 disconnected: false,
@@ -180,8 +182,9 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Forgets every reopen whose activation frame the stream has forwarded.
-    /// The spectator has seen the slot connected by then, so later frames of
-    /// that era take the status that ended it.
+    /// Later frames of that era take the status that ended it: the spectator
+    /// has seen the activation frame connected, or, when the era ended before
+    /// it, those frames are frozen either way.
     pub(super) fn forget_forwarded_spectator_reopens(&mut self, forwarded: Frame) {
         for reopens in &mut self.spectator_reopens {
             reopens.retain(|reopen| reopen.activation > forwarded);

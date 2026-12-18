@@ -3288,19 +3288,18 @@ fn spectator_flush_skips_unservable_reactivation_gap_instead_of_wedging() {
     );
 }
 
-/// #1097: a host forwards each confirmed frame to its spectators with the
-/// status that held for it. Slot 1 dropped at 2, reopened at 6 and dropped
-/// again at 7, all before the stream forwarded frame 0: frames below 6 go out
-/// under the first drop, and frame 6 connected in the reopen's epoch, so the
-/// spectator follows the reopen. Later frames go out under the second drop,
-/// whose freeze at 7 still plays frame 7 live.
-#[test]
+/// A two-player host with a spectator whose slot 1 dropped at 2, reopened at
+/// 6 and dropped again at 7, all before the stream forwarded frame 0, with
+/// confirmed inputs for frames 0..=9. Returns the first drop, the reopened
+/// status and the second drop.
 #[cfg(feature = "hot-join")]
-fn a_host_forwards_each_frame_with_the_status_it_had() {
-    use crate::network::messages::InputAck;
-
+fn host_owing_a_reopen_to_its_spectator() -> (
+    P2PSession<TestConfig>,
+    ConnectionStatus,
+    ConnectionStatus,
+    ConnectionStatus,
+) {
     let mut session = two_player_session_with_a_spectator();
-    let spectator = test_addr(9126);
     let slot = PlayerHandle::new(1);
     for frame in 0..=9 {
         session.sync_layer.add_local_input(
@@ -3331,39 +3330,51 @@ fn a_host_forwards_each_frame_with_the_status_it_had() {
     session
         .player_reg
         .spectators
-        .get_mut(&spectator)
+        .get_mut(&test_addr(9126))
         .expect("spectator endpoint")
         .force_running_for_tests();
     session.next_spectator_frame = Frame::new(0);
+    let live = ConnectionStatus {
+        disconnected: false,
+        last_frame: Frame::new(7),
+        epoch: live_epoch,
+    };
+    (session, first_drop, live, second_drop)
+}
 
-    // The spectator acks each frame, so each Input holds only the next one.
+/// Forwards `frame` and returns every `Input` the spectator endpoint sent for
+/// it, acking the last one's newest frame when `ack` is set.
+#[cfg(feature = "hot-join")]
+fn forward_to_spectator(
+    session: &mut P2PSession<TestConfig>,
+    frame: i32,
+    ack: bool,
+) -> Vec<crate::network::messages::Input> {
+    use crate::network::messages::InputAck;
+
+    session
+        .send_confirmed_inputs_to_spectators(Frame::new(frame))
+        .expect("forward the frame");
     let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut socket: Box<dyn NonBlockingSocket<SocketAddr>> = Box::new(RecordingSocket {
         sent: Arc::clone(&sent),
     });
-    let mut statuses = Vec::new();
-    for frame in 0..=8 {
-        session
-            .send_confirmed_inputs_to_spectators(Frame::new(frame))
-            .expect("forward the frame");
-        let endpoint = session
-            .player_reg
-            .spectators
-            .get_mut(&spectator)
-            .expect("spectator endpoint");
-        endpoint.send_all_messages(&mut socket);
-        let input = sent
-            .lock()
-            .expect("recording socket lock")
-            .drain(..)
-            .filter_map(|message| match message.body {
-                MessageBody::Input(input) => Some(input),
-                _ => None,
-            })
-            .next_back()
-            .expect("the frame was sent");
-        assert_eq!(input.start_frame, Frame::new(frame), "one frame per Input");
-        statuses.push(input.peer_connect_status[1]);
+    let endpoint = session
+        .player_reg
+        .spectators
+        .get_mut(&test_addr(9126))
+        .expect("spectator endpoint");
+    endpoint.send_all_messages(&mut socket);
+    let inputs: Vec<_> = sent
+        .lock()
+        .expect("recording socket lock")
+        .drain(..)
+        .filter_map(|message| match message.body {
+            MessageBody::Input(input) => Some(input),
+            _ => None,
+        })
+        .collect();
+    if ack {
         endpoint.handle_message(&Message {
             header: MessageHeader::new(1),
             body: MessageBody::InputAck(InputAck {
@@ -3371,15 +3382,78 @@ fn a_host_forwards_each_frame_with_the_status_it_had() {
             }),
         });
     }
-    let live = ConnectionStatus {
-        disconnected: false,
-        last_frame: Frame::new(7),
-        epoch: live_epoch,
-    };
+    inputs
+}
+
+/// #1097: a host forwards each confirmed frame to its spectators with the
+/// status that held for it. Frames below the activation at 6 go out under
+/// the first drop, and frame 6 connected in the reopen's epoch, so the
+/// spectator follows the reopen. Later frames go out under the second drop,
+/// whose freeze at 7 still plays frame 7 live.
+#[test]
+#[cfg(feature = "hot-join")]
+fn a_host_forwards_each_frame_with_the_status_it_had() {
+    let (mut session, first_drop, live, second_drop) = host_owing_a_reopen_to_its_spectator();
+    // The spectator acks each frame, so each Input holds only the next one.
+    let mut statuses = Vec::new();
+    for frame in 0..=8 {
+        let inputs = forward_to_spectator(&mut session, frame, true);
+        let input = inputs.last().expect("the frame was sent");
+        assert_eq!(input.start_frame, Frame::new(frame), "one frame per Input");
+        statuses.push(input.peer_connect_status[1]);
+    }
     assert_eq!(
         statuses,
         [vec![first_drop; 6], vec![live], vec![second_drop; 2]].concat()
     );
+}
+
+/// #1097: with frames 4..=8 unacknowledged, the host's re-send splits where
+/// the status changes, and each batch carries its own frames' status.
+#[test]
+#[cfg(feature = "hot-join")]
+fn a_host_resend_spanning_a_reopen_splits_by_status() {
+    let (mut session, first_drop, live, second_drop) = host_owing_a_reopen_to_its_spectator();
+    for frame in 0..=3 {
+        forward_to_spectator(&mut session, frame, true);
+    }
+    for frame in 4..=7 {
+        forward_to_spectator(&mut session, frame, false);
+    }
+    let batches: Vec<_> = forward_to_spectator(&mut session, 8, false)
+        .into_iter()
+        .map(|input| (input.start_frame.as_i32(), input.peer_connect_status[1]))
+        .collect();
+    assert_eq!(
+        batches,
+        vec![(4, first_drop), (6, live), (7, second_drop)],
+        "one batch per status, each from its first frame"
+    );
+}
+
+/// #1097: reverting a reopen forgets its record, so the frames below its
+/// activation go out under the restored drop.
+#[test]
+#[cfg(feature = "hot-join")]
+fn a_reverted_reopen_is_forgotten_by_the_spectator_stream() {
+    let mut session = two_player_session_with_a_spectator();
+    let slot = PlayerHandle::new(1);
+    let dropped = ConnectionStatus {
+        disconnected: true,
+        last_frame: Frame::new(2),
+        epoch: 1,
+    };
+    session.local_connect_status[1] = dropped;
+    assert!(session.reopen_local_connect_status(slot, Frame::new(6), Frame::new(5)));
+    assert_eq!(session.spectator_reopens[1].len(), 1);
+    session.restore_pre_reopen_frozen_state(slot, Frame::new(6), dropped, None);
+    assert!(
+        session.spectator_reopens[1].is_empty(),
+        "the reverted reopen is forgotten"
+    );
+    let restored = session.local_connect_status[1];
+    assert!(restored.disconnected);
+    assert_eq!(spectator_status_at(&mut session, 5), restored);
 }
 
 #[cfg(feature = "hot-join")]

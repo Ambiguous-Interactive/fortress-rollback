@@ -21,7 +21,10 @@ Refreshed 2026-12-13 from a four-lens pass (#903 comment 7667080449); #911, #979
 #983, #984, #985, #989, #1002 and #1003 landed that day (#903 comment 7668763974). The operator's prompt that day approves
 working this list in order; a P0/P1 fix still needs its red test or benchmark first.
 
-1. P3 follow-ups: #1016 (restage the live floor-round simulation rows), #1090 item 1 (a
+1. P2: #1103 (a spectator stream that skips an unservable frame after it has started shifts every
+   later frame's number). Exit: a merged PR whose red test shows a spectator never decoding an
+   input under a frame it was not played at.
+2. P3 follow-ups: #1016 (restage the live floor-round simulation rows), #1090 item 1 (a
    directive reordered after a concluded ack; item 2 is closed by operator decision: the unheard
    close is the bound), #1101 (a stale earlier-cycle drop report can lower a later closed
    spectator era; epochs are per host). Exit: each issue is closed by a merged PR whose test or

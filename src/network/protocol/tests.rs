@@ -9189,6 +9189,31 @@ fn a_spectator_link_resends_each_frame_with_its_own_status() {
 /// one batch per status, the later encoded against the frame before it. A
 /// spectator that missed the earlier batch drops the later one as a gap
 /// rather than decoding it against the wrong reference.
+/// #1097: a spectator link that cannot record a frame's status closes, and
+/// sends nothing more, rather than send the frame under another frame's
+/// status.
+#[test]
+fn a_spectator_link_that_cannot_record_a_status_closes() {
+    use crate::telemetry::{
+        push_violation_observer, CollectingObserver, ViolationKind, ViolationObserver,
+    };
+    let observer = Arc::new(CollectingObserver::new());
+    let _scope = push_violation_observer(Arc::clone(&observer) as Arc<dyn ViolationObserver>);
+    let mut host = running_spectator_link();
+    host.close_unrecordable_spectator_link(Frame::new(4));
+    assert!(host.is_disconnected());
+    assert!(!host.ready_to_send_input(), "no later frame goes out");
+    assert!(host
+        .event_queue
+        .iter()
+        .any(|event| matches!(event, Event::Disconnected)));
+    assert!(observer
+        .violations()
+        .iter()
+        .any(|violation| violation.kind == ViolationKind::NetworkProtocol
+            && violation.message.contains("the link is closed")));
+}
+
 #[test]
 fn a_spectator_link_splits_a_resend_at_a_status_change() {
     let frozen = ConnectionStatus {
