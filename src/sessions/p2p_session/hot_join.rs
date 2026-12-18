@@ -3253,7 +3253,48 @@ impl<T: Config> P2PSession<T> {
             let pending_handle = pending.handle;
             let pending_frame = pending.frame;
             let pending_coordinator = pending.coordinator_addr.clone();
+            let pending_reopened = pending.reopened;
             self.record_unmatched_npeer_abort(sender, body.handle, body.frame);
+            if pending_coordinator == *sender && body.frame > pending_frame {
+                // The pending attempt's coordinator aborted a strictly later
+                // attempt, so it concluded the pending one (one serve at a
+                // time, and R3 makes its attempts' frames strictly increase):
+                // its outcome was lost. Conclude it now, as a strictly newer
+                // directive from the same coordinator would (#1108), rather
+                // than wait for that directive or the unheard close. A
+                // higher commit needs no such arm: the coordinator commits
+                // only after this survivor acked the later attempt, which
+                // would have replaced this one.
+                if pending_reopened {
+                    let committed =
+                        self.npeer_attempt_commit_evidence(pending_handle, pending_frame);
+                    report_violation!(
+                        ViolationSeverity::Warning,
+                        ViolationKind::NetworkProtocol,
+                        "JoinAborted for slot {} frame {} from {:?} implies the reopened pending attempt for slot {} frame {} concluded (its outcome was missed); closing it locally as {}",
+                        body.handle,
+                        body.frame,
+                        sender,
+                        pending_handle,
+                        pending_frame,
+                        if committed { "committed" } else { "aborted" }
+                    );
+                    self.close_unheard_reopened_attempt(committed);
+                } else {
+                    report_violation!(
+                        ViolationSeverity::Warning,
+                        ViolationKind::NetworkProtocol,
+                        "JoinAborted for slot {} frame {} from {:?} implies the pre-reopen pending attempt for slot {} frame {} concluded; dropping it",
+                        body.handle,
+                        body.frame,
+                        sender,
+                        pending_handle,
+                        pending_frame
+                    );
+                    self.hot_join.pending_reactivation = None;
+                }
+                return;
+            }
             report_violation!(
                 ViolationSeverity::Warning,
                 ViolationKind::NetworkProtocol,
