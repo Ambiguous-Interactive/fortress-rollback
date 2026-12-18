@@ -406,6 +406,25 @@ impl<T: Config> UdpProtocol<T> {
             return;
         }
 
+        // An `Input` numbers its frames consecutively from the oldest queued,
+        // so on a started spectator stream a frame that does not follow it
+        // would reach the spectator under another frame's number (#1103).
+        if self.on_spectator_link() {
+            if let Some(expected) = self.next_stream_frame() {
+                if endpoint_data.frame != expected {
+                    report_violation!(
+                        ViolationSeverity::Error,
+                        ViolationKind::NetworkProtocol,
+                        "frame {} does not follow the spectator stream, which expects frame {}; the link is closed rather than send it under another frame's number",
+                        endpoint_data.frame,
+                        expected
+                    );
+                    self.close_spectator_link();
+                    return;
+                }
+            }
+        }
+
         // A spectator link keeps the status each frame was queued with, so a
         // re-send does not stamp older frames with a newer status (#1097).
         if self.on_spectator_link()
@@ -443,9 +462,28 @@ impl<T: Config> UdpProtocol<T> {
             "spectator link could not record the connect status of frame {}; the link is closed rather than send the frame under another frame's status",
             frame
         );
+        self.close_spectator_link();
+    }
+
+    /// Closes a spectator link the stream cannot continue on: a Goodbye, then
+    /// `Disconnected`, so `ready_to_send_input` refuses every later frame,
+    /// and an `Event::Disconnected` on which the session drops the spectator.
+    fn close_spectator_link(&mut self) {
         self.disconnect();
         self.event_queue.push_back(Event::Disconnected);
         self.disconnect_event_sent = true;
+    }
+
+    /// The frame a started stream must queue next: the one after its newest
+    /// queued frame, or after its last acknowledged one when nothing is
+    /// queued. `None` before the stream starts.
+    fn next_stream_frame(&self) -> Option<Frame> {
+        let newest = match self.pending_output.back() {
+            Some(input) => input.frame,
+            None if !self.last_acked_input.frame.is_null() => self.last_acked_input.frame,
+            None => return None,
+        };
+        Some(newest.saturating_next())
     }
 
     /// Pushes a replicated input frame onto `pending_output` without advancing

@@ -1114,6 +1114,8 @@ impl<T: Config> P2PSession<T> {
                 // never succeed and would wedge every later advance (and drop
                 // the rollback batch that advance already built). Skip the owed
                 // gap with a diagnostic and resume at the oldest servable frame.
+                // A spectator whose stream has started cannot take the frame
+                // after the gap, so its endpoint closes there (#1103).
                 Err(FortressError::InvalidRequestStructured {
                     kind: InvalidRequestKind::NoConfirmedInput { .. },
                 }) => {
