@@ -96,11 +96,12 @@ impl StaleSlots {
     }
 }
 
-/// Whether a [`StaleSlots`] may grow. Always outside unit tests; a unit test
-/// can refuse it, as a failing allocator would, to reach the drop of a host
-/// whose acked input cannot be staged (#1123). One function serves both
-/// builds, so no compiled-out variant leaves mutants only the other could
-/// catch.
+/// Whether a [`StaleSlots`] may grow. Always outside unit tests. A unit test
+/// can refuse every growth, even into the inline word that a real allocator
+/// cannot fail, to reach the drop of a host whose acked input cannot be
+/// staged: the path a failed allocation takes past 64 slots (#1123). One
+/// function serves both builds, so no compiled-out variant leaves mutants
+/// only the other could catch.
 fn stale_growth_allowed() -> bool {
     #[cfg(test)]
     let refused = tests::STALE_GROWTH_REFUSED.with(std::cell::Cell::get);

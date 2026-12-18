@@ -239,20 +239,27 @@ thread_local! {
         const { std::cell::Cell::new(false) };
 }
 
-/// Refuses [`StaleSlots`] growth on this thread until dropped, as a failing
-/// allocator would.
-struct RefuseStaleGrowth;
+/// Refuses [`StaleSlots`] growth on this thread until dropped, then restores
+/// the previous setting. `!Send`, because it must drop on the thread whose
+/// flag it set.
+#[must_use = "growth is refused only while the guard lives"]
+struct RefuseStaleGrowth {
+    previous: bool,
+    _not_send: std::marker::PhantomData<*const ()>,
+}
 
 impl RefuseStaleGrowth {
     fn new() -> Self {
-        STALE_GROWTH_REFUSED.with(|refused| refused.set(true));
-        Self
+        Self {
+            previous: STALE_GROWTH_REFUSED.with(|refused| refused.replace(true)),
+            _not_send: std::marker::PhantomData,
+        }
     }
 }
 
 impl Drop for RefuseStaleGrowth {
     fn drop(&mut self) {
-        STALE_GROWTH_REFUSED.with(|refused| refused.set(false));
+        STALE_GROWTH_REFUSED.with(|refused| refused.set(self.previous));
     }
 }
 
