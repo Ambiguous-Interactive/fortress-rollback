@@ -157,9 +157,10 @@ impl<T: Config> SpectatorSession<T> {
                     freeze: witness.freeze.max(status.last_frame),
                     epoch: witness.epoch,
                 },
-                // Neither newer nor the same — unreachable for a report that is
-                // not stale (the witness epoch is at or before the high-water),
-                // but never regress the witness.
+                // Neither newer nor the same: a report that is not stale gets
+                // here only if the witness lags it by half the epoch space or
+                // more (serial order is not transitive), which takes about 16k
+                // unseen drops. Keep the older witness, the safe direction.
                 Some(witness) => witness,
                 None => DropWitness {
                     freeze: status.last_frame,
@@ -300,7 +301,7 @@ impl<T: Config> SpectatorSession<T> {
         self.try_commit_ready_frames_with_pending_host(None);
     }
 
-    fn try_commit_ready_frames_with_pending_host(
+    pub(super) fn try_commit_ready_frames_with_pending_host(
         &mut self,
         pending_host_to_include: Option<usize>,
     ) {
