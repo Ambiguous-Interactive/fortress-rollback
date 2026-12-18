@@ -2128,7 +2128,9 @@ impl<T: Config> P2PSession<T> {
     ///   through [`remove_player`] or its own disconnect verdict (recorded by
     ///   [`Self::begin_coordinated_drop_with_origin`]); or
     /// - this peer has its own evidence against the target: the target's
-    ///   endpoint here has stopped running, or reported its silence timeout or
+    ///   endpoint here has stopped (`Disconnected` or `Shutdown`; one still
+    ///   initializing or synchronizing is no evidence), or reported its
+    ///   silence timeout or
     ///   goodbye.
     ///
     /// An attempt can come from another peer's prepare, possibly relayed, and
@@ -2161,10 +2163,11 @@ impl<T: Config> P2PSession<T> {
         {
             return true;
         }
-        self.player_reg
-            .remotes
-            .get(addr)
-            .is_none_or(|endpoint| !endpoint.is_running() || endpoint.has_reported_disconnect())
+        self.player_reg.remotes.get(addr).is_none_or(|endpoint| {
+            // Synchronized but not running: `Disconnected` or `Shutdown`.
+            let stopped = endpoint.is_synchronized() && !endpoint.is_running();
+            stopped || endpoint.has_reported_disconnect()
+        })
     }
 
     /// Whether a deferred prepare still names exactly the current survivor set.

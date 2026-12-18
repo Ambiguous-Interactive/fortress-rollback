@@ -42737,3 +42737,33 @@ fn an_explicit_request_for_any_handle_of_the_endpoint_stands() {
         "a request for handle 2 keeps the removal named by handle 1"
     );
 }
+
+/// #1125 review: an endpoint still synchronizing has not stopped, so it is no
+/// evidence against a connected target that this peer never asked to remove.
+#[test]
+fn a_synchronizing_endpoint_is_no_evidence_for_a_requeue() {
+    let mut session = create_multi_handle_remote_session();
+    let endpoint = session
+        .player_reg
+        .remotes
+        .get(&test_addr(8080))
+        .expect("shared endpoint");
+    assert!(
+        !endpoint.is_synchronized(),
+        "the endpoint is still synchronizing"
+    );
+    assert!(
+        !session.coordinated_drop_requeue_stands(PlayerHandle::new(1)),
+        "a synchronizing endpoint with no request"
+    );
+    session
+        .player_reg
+        .remotes
+        .get_mut(&test_addr(8080))
+        .expect("shared endpoint")
+        .disconnect();
+    assert!(
+        session.coordinated_drop_requeue_stands(PlayerHandle::new(1)),
+        "a stopped endpoint is evidence"
+    );
+}
