@@ -2157,7 +2157,8 @@ impl<T: Config> P2PSession<T> {
     /// evidence means the slot committed live mesh-wide — clear the pending,
     /// re-seed + arm the gossip floor, and leave the slot untouched; no
     /// commit evidence means the attempt aborted — apply the full pre-reopen
-    /// restore. Either way the close is recorded in the stale-directive
+    /// restore and discard an unacked stream to the joiner, as the lifecycle
+    /// abort does. Either way the close is recorded in the stale-directive
     /// guard.
     #[cfg(feature = "hot-join")]
     pub(super) fn close_unheard_reopened_attempt(&mut self, committed: bool) {
@@ -2212,6 +2213,9 @@ impl<T: Config> P2PSession<T> {
                 pending.pre_freeze_status,
                 pending.pre_freeze_input,
             );
+            // As the lifecycle abort does: an unacked stream would grow
+            // across the coordinator's retry backoff (#1074).
+            self.discard_unacked_joiner_stream(&pending.joiner_addr);
         }
     }
 
@@ -3253,7 +3257,53 @@ impl<T: Config> P2PSession<T> {
             let pending_handle = pending.handle;
             let pending_frame = pending.frame;
             let pending_coordinator = pending.coordinator_addr.clone();
+            let pending_reopened = pending.reopened;
             self.record_unmatched_npeer_abort(sender, body.handle, body.frame);
+            if pending_coordinator == *sender && body.frame > pending_frame {
+                // The pending attempt's coordinator aborted a strictly later
+                // attempt, so it concluded the pending one (one serve at a
+                // time, and R3 makes its attempts' frames strictly increase):
+                // its outcome was lost. Conclude it now, as a strictly newer
+                // directive from the same coordinator would (#1108), rather
+                // than wait for that directive or the unheard close. A
+                // higher commit needs no such arm: the coordinator commits
+                // only after this survivor acked the later attempt, which
+                // would have replaced this one.
+                if pending_reopened {
+                    let committed =
+                        self.npeer_attempt_commit_evidence(pending_handle, pending_frame);
+                    report_violation!(
+                        ViolationSeverity::Warning,
+                        ViolationKind::NetworkProtocol,
+                        "JoinAborted for slot {} frame {} from {:?} implies the reopened pending attempt for slot {} frame {} concluded (its outcome was missed); closing it locally as {}",
+                        body.handle,
+                        body.frame,
+                        sender,
+                        pending_handle,
+                        pending_frame,
+                        if committed { "committed" } else { "aborted" }
+                    );
+                    self.close_unheard_reopened_attempt(committed);
+                } else {
+                    report_violation!(
+                        ViolationSeverity::Warning,
+                        ViolationKind::NetworkProtocol,
+                        "JoinAborted for slot {} frame {} from {:?} implies the pre-reopen pending attempt for slot {} frame {} concluded; dropping it",
+                        body.handle,
+                        body.frame,
+                        sender,
+                        pending_handle,
+                        pending_frame
+                    );
+                    // This survivor never acked it, so it aborted. Record it as
+                    // a matched abort would: the abort names another slot or
+                    // frame, so its own record does not cover the dropped
+                    // attempt's stale directive.
+                    self.hot_join.pending_reactivation = None;
+                    self.record_closed_npeer_attempt(pending_handle, pending_frame);
+                }
+                return;
+            }
             report_violation!(
                 ViolationSeverity::Warning,
                 ViolationKind::NetworkProtocol,
@@ -3301,7 +3351,16 @@ impl<T: Config> P2PSession<T> {
         // Kept, it grew one frame per advance across the coordinator's
         // doubling retry backoff and overflowed `pending_output_limit`,
         // stranding the joiner (#1074). An acknowledged stream is kept.
-        if let Some(endpoint) = self.player_reg.remotes.get_mut(&joiner_addr) {
+        self.discard_unacked_joiner_stream(&joiner_addr);
+    }
+
+    /// Discards this survivor's input stream to an aborted attempt's joiner
+    /// if the joiner acked none of it, leaving the endpoint unstarted until
+    /// the retry's reopen backfills from its own activation frame (#1074).
+    /// Shared by the lifecycle abort and the implied abort close.
+    #[cfg(feature = "hot-join")]
+    fn discard_unacked_joiner_stream(&mut self, joiner_addr: &T::Address) {
+        if let Some(endpoint) = self.player_reg.remotes.get_mut(joiner_addr) {
             if endpoint.last_acked_input_frame().is_null() {
                 endpoint.clear_pending_output();
             }

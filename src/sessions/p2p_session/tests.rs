@@ -1497,6 +1497,119 @@ fn an_abort_before_its_directive_closes_the_attempt() {
     assert!(session.hot_join.npeer_unmatched_aborts.is_empty());
 }
 
+/// #1108: a pre-reopen pending attempt is dropped by its own coordinator's
+/// abort at a strictly higher frame, which proves the coordinator concluded
+/// it. Another peer's abort, or a lower one, leaves it pending; the
+/// coordinator's stale directive for it is then refused by the abort record.
+#[test]
+#[cfg(feature = "hot-join")]
+fn a_coordinators_higher_abort_drops_its_pre_reopen_pending_attempt() {
+    use crate::network::messages::{JoinAborted, ReactivateSlot};
+
+    let coordinator = test_addr(9145);
+    let owner = test_addr(9146);
+    let other = test_addr(9147);
+    let directive = ReactivateSlot {
+        handle: 2,
+        frame: Frame::new(10),
+    };
+    let abort = |frame: i32| JoinAborted {
+        handle: 2,
+        frame: Frame::new(frame),
+    };
+    let observer = Arc::new(crate::telemetry::CollectingObserver::new());
+    let _scope = crate::telemetry::push_violation_observer(
+        Arc::clone(&observer) as Arc<dyn ViolationObserver>
+    );
+    let warnings = |text: &str| {
+        observer
+            .violations()
+            .into_iter()
+            .filter(|violation| violation.message.contains(text))
+            .count()
+    };
+    let mut session = survivor_with_a_dropped_slot(coordinator, owner, other);
+    session.handle_reactivate_directive(&coordinator, &directive);
+    let pending = |session: &P2PSession<TestConfig>| {
+        session
+            .hot_join
+            .pending_reactivation
+            .as_ref()
+            .map(|pending| (pending.frame, pending.reopened))
+    };
+    assert_eq!(pending(&session), Some((Frame::new(10), false)));
+    session.handle_join_aborted_directive(&other, &abort(12));
+    assert_eq!(
+        pending(&session),
+        Some((Frame::new(10), false)),
+        "another peer's abort"
+    );
+    session.handle_join_aborted_directive(
+        &coordinator,
+        &JoinAborted {
+            handle: 3,
+            frame: Frame::new(10),
+        },
+    );
+    assert_eq!(
+        pending(&session),
+        Some((Frame::new(10), false)),
+        "an abort at the pending frame for another slot"
+    );
+    session.handle_join_aborted_directive(&coordinator, &abort(9));
+    assert_eq!(
+        pending(&session),
+        Some((Frame::new(10), false)),
+        "a lower abort"
+    );
+    let status = session.local_connect_status[2];
+    let disconnect_frame = session.disconnect_frame;
+    let reserved = session.hot_join.reserved_slots.clone();
+    let stale = warnings("Ignoring stale JoinAborted");
+    session.handle_join_aborted_directive(&coordinator, &abort(12));
+    assert_eq!(pending(&session), None, "the coordinator's higher abort");
+    assert_eq!(
+        warnings("Ignoring stale JoinAborted"),
+        stale,
+        "the concluding abort is not also reported as stale"
+    );
+    assert_eq!(warnings("implies the pre-reopen pending attempt"), 1);
+    assert_eq!(
+        session.local_connect_status[2], status,
+        "the slot never reopened, so nothing is restored"
+    );
+    assert_eq!(
+        session.disconnect_frame, disconnect_frame,
+        "no re-simulation"
+    );
+    assert_eq!(session.hot_join.reserved_slots, reserved);
+    assert!(session.sync_layer.player_is_frozen(PlayerHandle::new(2)));
+    session.handle_reactivate_directive(&coordinator, &directive);
+    assert_eq!(pending(&session), None, "the stale directive is refused");
+
+    // A higher abort for another slot concludes it too, and the dropped
+    // attempt is recorded as closed, so its stale directive is refused.
+    let mut session = survivor_with_a_dropped_slot(coordinator, owner, other);
+    session.handle_reactivate_directive(&coordinator, &directive);
+    session.handle_join_aborted_directive(
+        &coordinator,
+        &JoinAborted {
+            handle: 3,
+            frame: Frame::new(12),
+        },
+    );
+    assert_eq!(pending(&session), None, "a higher abort for another slot");
+    assert_eq!(
+        session
+            .hot_join
+            .npeer_closed_attempt_frames
+            .get(&PlayerHandle::new(2)),
+        Some(&Frame::new(10))
+    );
+    session.handle_reactivate_directive(&coordinator, &directive);
+    assert_eq!(pending(&session), None, "the dropped attempt's directive");
+}
+
 #[test]
 #[cfg(feature = "hot-join")]
 fn reactivate_directive_reports_owner_and_missing_status_guards() {
@@ -30220,9 +30333,10 @@ mod npeer_mesh {
         }
     }
 
-    /// Stale-attempt discrimination (R3): lifecycle messages whose
-    /// `(handle, frame)` or sender do not match the pending attempt are
-    /// ignored with no state change.
+    /// Stale-attempt discrimination (R3): lifecycle messages for an earlier
+    /// attempt, or from a sender other than the coordinator, are ignored
+    /// with no state change. (A higher-frame abort from the coordinator
+    /// instead concludes the attempt, #1108.)
     #[test]
     fn npeer_survivor_ignores_mismatched_lifecycle_messages() {
         let mut duo = mesh_with_dropped_slot(600, 6);
@@ -30305,9 +30419,11 @@ mod npeer_mesh {
 
         let wrong_frame = Frame::new(serve_f.as_i32() + 5);
 
-        // A JoinAborted with a mismatched F (staged via the test seam on
-        // the coordinator's endpoint — the genuine wire path cannot forge
-        // one) must be ignored: still pending, still reopened, still live.
+        // An earlier attempt's JoinAborted (a lower F, staged via the test
+        // seam on the coordinator's endpoint) must be ignored: still
+        // pending, still reopened, still live. A higher F from the
+        // coordinator instead proves this attempt concluded (#1108); see
+        // `npeer_coordinators_higher_abort_closes_a_stale_reopened_attempt`.
         duo.b
             .player_reg
             .remotes
@@ -30315,7 +30431,7 @@ mod npeer_mesh {
             .expect("B's coordinator endpoint")
             .set_received_join_aborted_for_test(JoinAborted {
                 handle: 2,
-                frame: wrong_frame,
+                frame: Frame::new(serve_f.as_i32() - 1),
             });
         duo.b.poll_remote_clients();
         assert!(
@@ -31429,6 +31545,194 @@ mod npeer_mesh {
             !duo.b.local_connect_status[2].disconnected,
             "the committed slot's status stays connected"
         );
+    }
+
+    /// Reaches a REOPENED pending attempt on B for A's first serve of slot
+    /// 2, with A's lifecycle messages to B blocked so the pending outlives
+    /// the attempt. Returns the joiner and the attempt's activation frame.
+    fn reopen_b_for_a_first_attempt(duo: &mut Duo) -> (ManualJoiner, Frame) {
+        duo.bus.block(addr_a(), addr_b(), "JoinAborted");
+        duo.bus.block(addr_a(), addr_b(), "JoinCommitted");
+        let mut c2 = ManualJoiner::new(&duo.bus.clone(), addr_c(), duo.a.desync_detection);
+        c2.connect(addr_a(), 0, &duo.clock.clone());
+        sync_joiner_with(duo, &mut c2, addr_a());
+        c2.proto_mut(addr_a()).send_join_request(2);
+        c2.pump();
+        duo.poll_round(Some(&mut c2));
+        let serve_f1 = duo
+            .a
+            .hot_join
+            .npeer
+            .as_ref()
+            .expect("attempt 1 opens")
+            .activation_frame;
+        for _ in 0..4 {
+            duo.poll_round(Some(&mut c2));
+        }
+        c2.connect(addr_b(), 1, &duo.clock.clone());
+        for _ in 0..60 {
+            duo.poll_round(Some(&mut c2));
+            if duo
+                .b
+                .hot_join
+                .pending_reactivation
+                .as_ref()
+                .is_some_and(|pending| pending.reopened)
+                && c2.is_running(addr_b())
+            {
+                break;
+            }
+        }
+        assert!(
+            duo.b
+                .hot_join
+                .pending_reactivation
+                .as_ref()
+                .is_some_and(|pending| pending.reopened && pending.frame == serve_f1),
+            "B reopened for attempt 1"
+        );
+        (c2, serve_f1)
+    }
+
+    /// Delivers A's `JoinAborted{handle, frame}` to B, as if it arrived over
+    /// the wire, and runs B's message pass.
+    fn deliver_abort_from_a(duo: &mut Duo, handle: usize, frame: Frame) {
+        duo.b
+            .player_reg
+            .remotes
+            .get_mut(&addr_a())
+            .expect("B's coordinator endpoint")
+            .set_received_join_aborted_for_test(JoinAborted { handle, frame });
+        duo.b.poll_remote_clients();
+    }
+
+    /// #1108, abort arm: B holds attempt 1 reopened, its outcome lost.
+    /// A's abort of a later attempt (no copy of its directive reached B)
+    /// proves attempt 1 concluded, so B closes it now rather than wait for
+    /// the unheard close. B has no commit evidence, so it restores the
+    /// pre-reopen frozen slot, records the closed attempt, and discards its
+    /// stream to the joiner, which acked none of it (#1074).
+    #[test]
+    fn npeer_coordinators_higher_abort_closes_a_stale_reopened_attempt() {
+        let mut duo = mesh_with_dropped_slot(40, 6);
+        duo.bus.block(addr_c(), addr_b(), "Input");
+        duo.bus.block(addr_c(), addr_b(), "InputAck");
+        let (mut c2, serve_f1) = reopen_b_for_a_first_attempt(&mut duo);
+        let stream_to_joiner = |duo: &Duo| {
+            duo.b
+                .player_reg
+                .remotes
+                .get(&addr_c())
+                .expect("B's endpoint toward the joiner")
+                .peer_metrics()
+                .pending_output_len
+        };
+        for _ in 0..60 {
+            duo.poll_round(Some(&mut c2));
+            if duo.a.hot_join.npeer.is_none() {
+                break;
+            }
+        }
+        assert!(duo.a.hot_join.npeer.is_none(), "attempt 1 Phase-4 aborts");
+        assert!(
+            duo.b.confirmed_frame() < serve_f1,
+            "no commit evidence at B"
+        );
+
+        for _ in 0..4 {
+            duo.advance_both(60, 61);
+        }
+        assert!(stream_to_joiner(&duo) > 0, "B streams to the joiner");
+
+        deliver_abort_from_a(&mut duo, 2, Frame::new(serve_f1.as_i32() + 4));
+        assert!(
+            duo.b.hot_join.pending_reactivation.is_none(),
+            "a later attempt's abort closes the stale reopened attempt"
+        );
+        assert!(
+            duo.b.sync_layer.player_is_frozen(PlayerHandle::new(2)),
+            "the implied abort restores the frozen slot"
+        );
+        assert_eq!(
+            stream_to_joiner(&duo),
+            0,
+            "the unacked stream to the joiner is discarded"
+        );
+        assert!(duo.b.local_connect_status[2].disconnected);
+        assert_eq!(
+            duo.b
+                .hot_join
+                .npeer_closed_attempt_frames
+                .get(&PlayerHandle::new(2)),
+            Some(&serve_f1),
+            "the closed attempt is recorded"
+        );
+    }
+
+    /// #1108, commit arm: with commit evidence for attempt 1, a later
+    /// attempt's abort from the same coordinator, here for another slot,
+    /// closes the stale reopened attempt as committed: the slot stays live.
+    #[test]
+    fn npeer_coordinators_higher_abort_with_commit_evidence_keeps_the_slot_live() {
+        let mut duo = mesh_with_dropped_slot(40, 6);
+        let (_c2, serve_f1) = reopen_b_for_a_first_attempt(&mut duo);
+        // The commit-evidence state, as in
+        // `npeer_newer_directive_with_commit_evidence_closes_stale_reopened_pending`.
+        let evidence = ConnectionStatus {
+            disconnected: false,
+            last_frame: Frame::new(serve_f1.as_i32() + 2),
+            epoch: 0,
+        };
+        for handle in 0..3 {
+            duo.b.local_connect_status[handle].disconnected = false;
+            duo.b.local_connect_status[handle].last_frame = evidence.last_frame;
+            for endpoint in duo.b.player_reg.remotes.values_mut() {
+                endpoint.set_peer_connect_status_for_tests(PlayerHandle::new(handle), evidence);
+            }
+        }
+        assert!(
+            duo.b.confirmed_frame() >= serve_f1,
+            "commit evidence in place"
+        );
+
+        deliver_abort_from_a(&mut duo, 0, Frame::new(serve_f1.as_i32() + 4));
+        assert!(
+            duo.b.hot_join.pending_reactivation.is_none(),
+            "a later attempt's abort closes the stale reopened attempt"
+        );
+        assert!(
+            !duo.b.sync_layer.player_is_frozen(PlayerHandle::new(2)),
+            "the implied commit keeps the slot live"
+        );
+        assert!(!duo.b.local_connect_status[2].disconnected);
+    }
+
+    /// #1108: only an abort from the pending attempt's own coordinator, at
+    /// a strictly higher frame, concludes it.
+    #[test]
+    fn npeer_only_the_coordinators_higher_abort_closes_a_reopened_attempt() {
+        let mut duo = mesh_with_dropped_slot(40, 6);
+        let (_c2, serve_f1) = reopen_b_for_a_first_attempt(&mut duo);
+        let still_pending = |duo: &Duo| {
+            duo.b
+                .hot_join
+                .pending_reactivation
+                .as_ref()
+                .is_some_and(|pending| pending.reopened && pending.frame == serve_f1)
+        };
+        deliver_abort_from_a(&mut duo, 2, Frame::new(serve_f1.as_i32() - 1));
+        assert!(still_pending(&duo), "a lower-frame abort");
+        duo.b
+            .player_reg
+            .remotes
+            .get_mut(&addr_c())
+            .expect("B's joiner endpoint")
+            .set_received_join_aborted_for_test(JoinAborted {
+                handle: 2,
+                frame: Frame::new(serve_f1.as_i32() + 4),
+            });
+        duo.b.poll_remote_clients();
+        assert!(still_pending(&duo), "another peer's higher-frame abort");
     }
 
     /// A replacement whose handshake completes before the coordinator's
