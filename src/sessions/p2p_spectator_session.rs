@@ -2,6 +2,8 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
 
+use smallvec::SmallVec;
+
 use crate::error::{allocation_failed, try_reserve_hint};
 #[cfg(test)]
 use crate::sessions::event_drain::remove_event_for_overflow;
@@ -36,6 +38,42 @@ where
     frame: Frame,
     inputs: Vec<Option<PlayerInput<I>>>,
     status: Arc<[ConnectionStatus]>,
+    /// The slots whose `status` was stale when the host sent it (#1101).
+    stale: StaleSlots,
+}
+
+/// The slots of one host report whose [`ConnectionStatus::epoch`] was below
+/// that host's high-water for them when it arrived
+/// ([`SpectatorSession::host_status_epoch`]): an earlier cycle than the
+/// host's own stream had already reported, so its freeze must not lower a
+/// later cycle's (#1101). A bitset that stays empty, with no allocation,
+/// unless a slot is stale, and holds 64 slots inline.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct StaleSlots(SmallVec<[u64; 1]>);
+
+impl StaleSlots {
+    /// Marks `player_index`; returns `false` if the bitset could not grow.
+    fn mark(&mut self, player_index: usize) -> bool {
+        let word = player_index / 64;
+        if self.0.len() <= word {
+            if self.0.try_reserve(word + 1 - self.0.len()).is_err() {
+                return false;
+            }
+            // alloc-bound: one word per 64 slots, reserved just above.
+            self.0.resize(word + 1, 0);
+        }
+        let Some(bits) = self.0.get_mut(word) else {
+            return false;
+        };
+        *bits |= 1_u64 << (player_index % 64);
+        true
+    }
+
+    fn contains(&self, player_index: usize) -> bool {
+        self.0
+            .get(player_index / 64)
+            .is_some_and(|bits| bits & (1_u64 << (player_index % 64)) != 0)
+    }
 }
 
 impl<I> HostFrameSnapshot<I>
@@ -46,6 +84,7 @@ where
         frame: Frame,
         num_players: usize,
         status: Arc<[ConnectionStatus]>,
+        stale: StaleSlots,
     ) -> Result<Self, FortressError> {
         let mut inputs = Vec::new();
         inputs
@@ -59,6 +98,7 @@ where
             frame,
             inputs,
             status,
+            stale,
         })
     }
 

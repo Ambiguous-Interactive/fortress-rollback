@@ -1472,6 +1472,7 @@ fn spectator_canonical_commit_reports_missing_input_slot_and_status() {
             Some(PlayerInput::new(frame, 8)),
         ],
         status: Arc::from(vec![ConnectionStatus::default(); 2]),
+        stale: StaleSlots::default(),
     });
 
     // The canonical snapshot is complete, but the destination ring lost its
@@ -6323,6 +6324,177 @@ fn a_report_at_or_below_its_own_freeze_lowers_the_closed_era() {
             session.inputs_at_frame(Frame::new(frame)).unwrap()[1],
             (43, InputStatus::Disconnected),
             "frame {frame} plays the lowered freeze"
+        );
+    }
+}
+
+/// #1101: the stale-slot bitset marks exactly the slots given, across word
+/// boundaries, and holds the first 64 slots inline.
+#[test]
+fn stale_slots_mark_exactly_the_given_slots() {
+    let mut stale = StaleSlots::default();
+    assert!(!stale.contains(0));
+    assert!(stale.mark(1));
+    assert!(stale.mark(63));
+    assert!(!stale.0.spilled(), "64 slots fit inline");
+    assert_eq!(stale.0.len(), 1);
+    assert!(stale.mark(64));
+    assert!(stale.mark(130));
+    assert_eq!(stale.0.len(), 3);
+    assert!(stale.mark(1), "marking twice is idempotent");
+    assert_eq!(stale.0.len(), 3);
+    for slot in 0..200 {
+        assert_eq!(
+            stale.contains(slot),
+            [1, 63, 64, 130].contains(&slot),
+            "slot {slot}"
+        );
+    }
+}
+
+/// Feeds one host's inputs for `frame` with `status`, as its stream would.
+fn feed_host_frame(
+    session: &mut SpectatorSession<TestConfig>,
+    host: usize,
+    frame: i32,
+    inputs: [u8; 2],
+    status: Vec<ConnectionStatus>,
+) {
+    for (player, value) in inputs.into_iter().enumerate() {
+        // test:
+        session.handle_host_input(
+            host,
+            PlayerInput::new(Frame::new(frame), value),
+            PlayerHandle::new(player),
+            status.clone(),
+            test_addr(7491 + host as u16),
+        );
+    }
+}
+
+/// Slot 1 drops at frame 3 (freeze 2) and frame 10 (freeze 9), and is
+/// followed at frames 5 and 13: closed eras (2, 5) and (9, 13).
+fn two_drop_cycle_status(frame: i32) -> Vec<ConnectionStatus> {
+    match frame {
+        0..=2 => slot_one_status(false, frame, 0),
+        3..=4 => slot_one_status(true, 2, 1),
+        5..=9 => slot_one_status(false, frame, 2),
+        10..=12 => slot_one_status(true, 9, 3),
+        _ => slot_one_status(false, frame, 4),
+    }
+}
+
+/// #1101: host 1 streams frames 0..=5, reporting the first drop (epoch 1) and
+/// the follow (epoch 2), then reports frame 6 as still in a drop. At epoch 1
+/// that is the first cycle's drop, which host 1's own stream already closed:
+/// it must not lower the later era, whose live frames 7..=9 stay confirmed. At
+/// epoch 3, the era's own cycle, it lowers the era.
+#[test]
+fn a_hosts_earlier_cycle_report_does_not_lower_a_later_era() {
+    let played = |late_epoch: u16| {
+        let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+            .with_num_players(2)
+            .unwrap()
+            .start_spectator_session_multi(&[test_addr(7491), test_addr(7492)], DummySocket)
+            .unwrap();
+        for frame in 0..=16 {
+            feed_host_frame(
+                &mut session,
+                0,
+                frame,
+                [10 + frame as u8, 40 + frame as u8],
+                two_drop_cycle_status(frame),
+            );
+        }
+        for frame in 0..=5 {
+            feed_host_frame(
+                &mut session,
+                1,
+                frame,
+                [10 + frame as u8, 40 + frame as u8],
+                two_drop_cycle_status(frame),
+            );
+        }
+        feed_host_frame(
+            &mut session,
+            1,
+            6,
+            [16, 46],
+            slot_one_status(true, 6, late_epoch),
+        );
+        assert!(session.spectator_divergence.is_none());
+        (7..=9)
+            .map(|frame| session.inputs_at_frame(Frame::new(frame)).unwrap()[1])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        played(1),
+        [
+            (47, InputStatus::Confirmed),
+            (48, InputStatus::Confirmed),
+            (49, InputStatus::Confirmed)
+        ],
+        "an earlier cycle's report leaves the later era's live frames"
+    );
+    assert_eq!(
+        played(3),
+        [(46, InputStatus::Disconnected); 3],
+        "the era's own cycle lowers it"
+    );
+}
+
+/// #1101, commit-time path: host 1's earlier-cycle report is staged at frame
+/// 11 before host 0's drop at frame 10 commits. Folding it into the commit's
+/// converged freeze would lower the second drop to 6.
+#[test]
+fn a_staged_earlier_cycle_report_is_not_folded_into_a_later_drop() {
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session_multi(&[test_addr(7491), test_addr(7492)], DummySocket)
+        .unwrap();
+    for frame in 0..=9 {
+        feed_host_frame(
+            &mut session,
+            0,
+            frame,
+            [10 + frame as u8, 40 + frame as u8],
+            two_drop_cycle_status(frame),
+        );
+    }
+    for frame in 0..=5 {
+        feed_host_frame(
+            &mut session,
+            1,
+            frame,
+            [10 + frame as u8, 40 + frame as u8],
+            two_drop_cycle_status(frame),
+        );
+    }
+    feed_host_frame(&mut session, 1, 11, [21, 51], slot_one_status(true, 6, 1));
+    for frame in 10..=12 {
+        feed_host_frame(
+            &mut session,
+            0,
+            frame,
+            [10 + frame as u8, 40 + frame as u8],
+            two_drop_cycle_status(frame),
+        );
+    }
+    assert!(session.spectator_divergence.is_none());
+    assert_eq!(session.host_connect_status[1].last_frame, Frame::new(9));
+    for frame in 7..=9 {
+        assert_eq!(
+            session.inputs_at_frame(Frame::new(frame)).unwrap()[1],
+            (40 + frame as u8, InputStatus::Confirmed),
+            "frame {frame} stays live"
+        );
+    }
+    for frame in 10..=12 {
+        assert_eq!(
+            session.inputs_at_frame(Frame::new(frame)).unwrap()[1],
+            (49, InputStatus::Disconnected),
+            "frame {frame} plays the drop at 9"
         );
     }
 }
