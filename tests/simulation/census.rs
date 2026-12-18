@@ -29,6 +29,8 @@ const MULTI_DROP_AT: u32 = 178;
 const MULTI_HEAL_AT: u32 = 300;
 const ASYMMETRIC_PARTITION_START: u32 = 140;
 const ASYMMETRIC_PARTITION_HEAL: u32 = 450;
+const SINGLE_FAILED_LINK_AT: u32 = 50;
+const SINGLE_FAILED_LINK_HEAL: u32 = 300;
 const REBIND_AT: u32 = 180;
 const REBIND_HEAL_AT: u32 = 300;
 const GILBERT_ELLIOTT_START: u32 = 140;
@@ -2183,6 +2185,126 @@ fn asymmetric_partition_schedule() -> Schedule {
         events,
         heal_at: ASYMMETRIC_PARTITION_HEAL,
     }
+}
+
+/// One link failing in both directions while each of its two peers still
+/// reaches every other peer, under `ContinueWithout`.
+fn single_failed_link_schedule(n: usize, a: usize, b: usize) -> Schedule {
+    let mut config = SimConfig::smoke(n);
+    config.steps = 650;
+    config.noise = BackgroundNoise::Clean;
+    config.disconnect_behavior = DropPolicy::ContinueWithout;
+    config.input_delay = 0;
+    config.max_prediction = 32;
+
+    Schedule {
+        schema_version: SCHEDULE_SCHEMA_VERSION,
+        seed: 0xCE45_1125,
+        link_seed: 0xCE45_1126,
+        config,
+        initial_links: clean_initial_links(n),
+        events: vec![
+            (
+                SINGLE_FAILED_LINK_AT,
+                ScheduleEvent::Block {
+                    from: a,
+                    to: b,
+                    blocked: true,
+                },
+            ),
+            (
+                SINGLE_FAILED_LINK_AT,
+                ScheduleEvent::Block {
+                    from: b,
+                    to: a,
+                    blocked: true,
+                },
+            ),
+            (SINGLE_FAILED_LINK_HEAL, ScheduleEvent::HealAll),
+        ],
+        heal_at: SINGLE_FAILED_LINK_HEAL,
+    }
+}
+
+/// #1125: one link failing in both directions removes exactly one of its two
+/// peers. Each times out on the other and starts a drop, and every other peer
+/// can still hear both. Before the fix a survivor deferred the second drop
+/// while the first was closing, then rebased it into its own explicit removal
+/// after the first commit. That removal came from a peer that was no longer a
+/// member, so it removed both peers. Where the second peer had already
+/// committed the first drop, it also confirmed a frame past the cut the
+/// survivors froze for it. The `0<->1` and `1<->3` rows already passed; they
+/// are the controls.
+#[test]
+fn one_failed_link_removes_exactly_one_of_its_peers() {
+    for (n, a, b) in [
+        (3, 0, 2),
+        (4, 0, 3),
+        (4, 1, 2),
+        (4, 0, 1),
+        (5, 0, 4),
+        (5, 1, 3),
+    ] {
+        let label = format!("N={n} {a}<->{b}");
+        let schedule = single_failed_link_schedule(n, a, b);
+        let report = run(&schedule, &RunOptions::default());
+
+        assert!(
+            blocked_drop_count(&report, a, b) > 0 && blocked_drop_count(&report, b, a) > 0,
+            "[{label}] both directions of the failed link must drop traffic: {:?}",
+            report.blocked_drops_by_link
+        );
+        let states = &report
+            .trace_tail
+            .last()
+            .expect("a non-empty run must retain a final trace snapshot")
+            .session_states;
+        let failed: Vec<usize> = (0..n)
+            .filter(|peer| states[*peer] != TraceSessionState::Running)
+            .collect();
+        assert!(
+            failed.len() == 1 && (failed[0] == a || failed[0] == b),
+            "[{label}] exactly one peer of the failed link may leave; the rest stay \
+             Running: states={states:?}"
+        );
+        let removed = failed[0];
+        for peer in (0..n).filter(|peer| *peer != removed) {
+            for target in 0..n {
+                let dropped = peer_event_payload_count(&report, peer, peer_dropped_key(target));
+                assert_eq!(
+                    dropped,
+                    u64::from(target == removed),
+                    "[{label}] survivor {peer} must drop exactly peer {removed}, once \
+                     (dropped {target} {dropped} times): {:?}",
+                    report.peer_event_payload_counts_by_peer
+                );
+            }
+        }
+        // The removed peer fails closed, so it misses the progress bars and
+        // may report its own drop attempt timing out (at N=3 it does).
+        // Nothing else may fail: in particular no confirmed history diverges.
+        assert!(
+            report.verdict.failures.iter().all(|failure| match failure {
+                OracleFailure::EndProgress { peer, .. }
+                | OracleFailure::PostHealLiveness { peer, .. } => *peer == removed,
+                OracleFailure::Violation { source, violation } => {
+                    *source == ViolationSource::Peer(removed)
+                        && violation.contains("coordinated graceful drop")
+                        && violation.contains("failed closed: Timeout")
+                },
+                _ => false,
+            }),
+            "[{label}] only the removed peer may fail an oracle check: {:?}",
+            report.verdict.failures
+        );
+    }
+
+    let schedule = single_failed_link_schedule(4, 0, 3);
+    assert_eq!(
+        run(&schedule, &RunOptions::default()).trace_hash,
+        run(&schedule, &RunOptions::default()).trace_hash,
+        "the single-failed-link row must replay exactly"
+    );
 }
 
 /// M3 §6.4 census: when RTT is far larger than `max_prediction`, peers should

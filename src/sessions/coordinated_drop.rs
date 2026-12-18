@@ -292,6 +292,13 @@ pub(crate) struct CoordinatedDropState<A> {
     /// Explicit `remove_player` requests in the same queue must not be gated
     /// by the automatic survivor-majority pre-check.
     pub(crate) queued_automatic: std::collections::BTreeSet<PlayerHandle>,
+    /// Handles this peer itself asked to remove: through `remove_player`, its
+    /// own disconnect verdict on the endpoint (a silence timeout, a send-queue
+    /// overflow or a goodbye), or a queued intent it started. A superseded or
+    /// rebased attempt is re-queued here only for one of these, or for a
+    /// target this peer has its own evidence against (#1125). Bounded by
+    /// `num_players`; a reopened or reactivated slot leaves.
+    pub(crate) local_requests: std::collections::BTreeSet<PlayerHandle>,
     pub(crate) deferred_prepares: VecDeque<DeferredDropPrepare>,
     /// At most one non-coordinator prepare waiting for the failover grace.
     pub(crate) fallback_prepare: Option<FallbackDropPrepare>,
@@ -368,6 +375,7 @@ impl<A> Default for CoordinatedDropState<A> {
             active: None,
             queued: std::collections::BTreeSet::new(),
             queued_automatic: std::collections::BTreeSet::new(),
+            local_requests: std::collections::BTreeSet::new(),
             deferred_prepares: VecDeque::new(),
             fallback_prepare: None,
             coordinator_heard_operations: VecDeque::new(),

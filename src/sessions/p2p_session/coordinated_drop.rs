@@ -570,6 +570,7 @@ impl<T: Config> P2PSession<T> {
         // intent queued for its previous generation.
         self.coordinated_drop.queued.remove(&handle);
         self.coordinated_drop.queued_automatic.remove(&handle);
+        self.coordinated_drop.local_requests.remove(&handle);
         let generation = self
             .coordinated_drop
             .committed
@@ -1782,7 +1783,27 @@ impl<T: Config> P2PSession<T> {
 
     /// Starts a coordinated drop and records whether it came from the
     /// automatic timeout path.
+    ///
+    /// Every caller is this peer asking for the removal itself: the
+    /// application's `remove_player`, its own disconnect verdict on the
+    /// endpoint, or a queued intent. The request is recorded so that it is
+    /// re-queued if another operation supersedes its attempt (#1125), and
+    /// forgotten again if it cannot start.
     pub(super) fn begin_coordinated_drop_with_origin(
+        &mut self,
+        player_handle: PlayerHandle,
+        automatic: bool,
+    ) -> Result<(), FortressError> {
+        // alloc-bound: one entry per player handle.
+        let recorded = self.coordinated_drop.local_requests.insert(player_handle);
+        let started = self.start_coordinated_drop(player_handle, automatic);
+        if started.is_err() && recorded {
+            self.coordinated_drop.local_requests.remove(&player_handle);
+        }
+        started
+    }
+
+    fn start_coordinated_drop(
         &mut self,
         player_handle: PlayerHandle,
         automatic: bool,
@@ -2095,6 +2116,57 @@ impl<T: Config> P2PSession<T> {
             attempt.committed_acks.len(),
             attempt.pending_commit
         );
+    }
+
+    /// Whether a removal of `target` that lost its attempt, superseded by
+    /// another operation or rebased after a commit changed the membership,
+    /// still has a reason to run here (#1125). Re-queueing it makes it this
+    /// peer's own removal, which no later check questions, so it stands only
+    /// while the target is connected here and either
+    ///
+    /// - this peer itself asked to remove any handle of the target's endpoint,
+    ///   through [`remove_player`] or its own disconnect verdict (recorded by
+    ///   [`Self::begin_coordinated_drop_with_origin`]); or
+    /// - this peer has its own evidence against the target: the target's
+    ///   endpoint here has stopped (`Disconnected` or `Shutdown`; one still
+    ///   initializing or synchronizing is no evidence), or reported its
+    ///   silence timeout or
+    ///   goodbye.
+    ///
+    /// An attempt can come from another peer's prepare, possibly relayed, and
+    /// that peer may be the one the superseding commit removed. Without this
+    /// check, one link failing in both directions removed both of its peers:
+    /// each asked to drop the other, and a survivor that could still hear both
+    /// re-queued the losing request and removed its target too. A genuinely
+    /// dead target is still removed, because every survivor times out on it and
+    /// queues its own automatic intent; a requester that is still a member keeps
+    /// its own attempt and resends it.
+    ///
+    /// [`remove_player`]: crate::P2PSession::remove_player
+    pub(super) fn coordinated_drop_requeue_stands(&self, target: PlayerHandle) -> bool {
+        if self
+            .local_connect_status
+            .get(target.as_usize())
+            .is_none_or(|status| status.disconnected)
+        {
+            return false;
+        }
+        let Some(PlayerType::Remote(addr)) = self.player_reg.handles.get(&target) else {
+            return false;
+        };
+        // An attempt names the endpoint's handles canonically, from its first
+        // one, so a request recorded for any of them counts.
+        if self
+            .player_reg
+            .handles_by_address_iter(addr)
+            .any(|handle| self.coordinated_drop.local_requests.contains(&handle))
+        {
+            return true;
+        }
+        self.player_reg
+            .remotes
+            .get(addr)
+            .is_none_or(|endpoint| endpoint.has_stopped() || endpoint.has_reported_disconnect())
     }
 
     /// Whether a deferred prepare still names exactly the current survivor set.
@@ -2542,9 +2614,10 @@ impl<T: Config> P2PSession<T> {
                 &superseded.targets,
             );
             if let Some(target) = superseded.targets.first() {
-                self.coordinated_drop
-                    .queued
-                    .insert(PlayerHandle::new(usize::from(target.handle)));
+                let handle = PlayerHandle::new(usize::from(target.handle));
+                if self.coordinated_drop_requeue_stands(handle) {
+                    self.coordinated_drop.queued.insert(handle);
+                }
             }
             self.coordinated_drop_record_terminal_targets(
                 superseded.operation,
@@ -3262,9 +3335,10 @@ impl<T: Config> P2PSession<T> {
             let attempt = self.coordinated_drop.active.take();
             if let Some(attempt) = attempt {
                 if let Some(target) = attempt.targets.first() {
-                    self.coordinated_drop
-                        .queued
-                        .insert(PlayerHandle::new(usize::from(target.handle)));
+                    let handle = PlayerHandle::new(usize::from(target.handle));
+                    if self.coordinated_drop_requeue_stands(handle) {
+                        self.coordinated_drop.queued.insert(handle);
+                    }
                 }
                 self.coordinated_drop_record_terminal_targets(attempt.operation, &attempt.targets);
                 self.coordinated_drop_close_operation(attempt.operation);
@@ -3793,11 +3867,7 @@ impl<T: Config> P2PSession<T> {
             if !self.coordinated_drop_prepare_matches_current_membership(&prepare) {
                 if let Some(target) = prepare.targets.first() {
                     let handle = PlayerHandle::new(usize::from(target.handle));
-                    if self
-                        .local_connect_status
-                        .get(handle.as_usize())
-                        .is_some_and(|status| !status.disconnected)
-                    {
+                    if self.coordinated_drop_requeue_stands(handle) {
                         self.coordinated_drop.queued.insert(handle);
                     }
                 }

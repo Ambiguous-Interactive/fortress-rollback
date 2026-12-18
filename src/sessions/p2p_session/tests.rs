@@ -42416,3 +42416,354 @@ fn npeer_serve_defers_while_a_survivor_claim_is_connected_or_below_the_local_fre
         "a NULL local freeze skips the gate"
     );
 }
+
+/// A one-target prepare whose deterministic coordinator is handle 0, over
+/// participants `0..num_players` minus the target.
+fn coordinator_zero_prepare(target: u16, num_players: u16) -> DropPrepare {
+    let targets = vec![DropTarget {
+        handle: target,
+        generation: 0,
+    }];
+    let participants: Vec<u16> = (0..num_players).filter(|peer| *peer != target).collect();
+    DropPrepare {
+        operation: DropOperationId {
+            coordinator: 0,
+            coordinator_generation: 0,
+            sequence: 1,
+            target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(&targets),
+            participant_set_digest: P2PSession::<TestConfig>::coordinated_drop_participant_digest(
+                &participants,
+            ),
+            terminal_epoch: 0,
+        },
+        targets,
+        participants,
+    }
+}
+
+/// Two prepares at coordinator 0 of a five-player session, the second sorting
+/// before the first so that it supersedes it during inventory.
+fn superseding_prepare_pair() -> (DropPrepare, DropPrepare) {
+    let candidates = [1_u16, 2, 3, 4].map(|target| coordinator_zero_prepare(target, 5));
+    let mut sorted = candidates.to_vec();
+    sorted.sort_by(|left, right| {
+        P2PSession::<TestConfig>::coordinated_drop_operation_cmp(left.operation, right.operation)
+    });
+    let later = sorted.pop().expect("four candidates");
+    let earlier = sorted.remove(0);
+    (later, earlier)
+}
+
+/// Why this peer might still want a removal that lost its attempt (#1125).
+#[derive(Clone, Copy, Debug)]
+enum RequeueReason {
+    None,
+    Explicit,
+    EndpointStopped,
+    Goodbye,
+}
+
+fn apply_requeue_reason(
+    session: &mut P2PSession<TestConfig>,
+    target: usize,
+    reason: RequeueReason,
+) {
+    use crate::network::messages::Goodbye;
+
+    let endpoint = session
+        .player_reg
+        .remotes
+        .get_mut(&majority_session_addr(target))
+        .expect("target endpoint");
+    match reason {
+        RequeueReason::None => {},
+        RequeueReason::Explicit => {
+            session
+                .coordinated_drop
+                .local_requests
+                .insert(PlayerHandle::new(target));
+        },
+        RequeueReason::EndpointStopped => endpoint.disconnect(),
+        RequeueReason::Goodbye => endpoint.handle_message(&Message {
+            header: MessageHeader::new(1),
+            body: MessageBody::Goodbye(Goodbye { reason: 0 }),
+        }),
+    }
+}
+
+const REQUEUE_CASES: [(RequeueReason, bool); 4] = [
+    (RequeueReason::None, false),
+    (RequeueReason::Explicit, true),
+    (RequeueReason::EndpointStopped, true),
+    (RequeueReason::Goodbye, true),
+];
+
+/// #1125: a removal that lost its attempt is re-queued only while its target
+/// is connected here and this peer asked for it or has its own evidence
+/// against it: a stopped endpoint, or a latched silence timeout or goodbye.
+#[test]
+fn a_lost_removal_stands_only_for_a_local_request_or_local_evidence() {
+    for (reason, stands) in REQUEUE_CASES {
+        let mut session = five_player_majority_session(PlayerHandle::new(0));
+        apply_requeue_reason(&mut session, 4, reason);
+        if matches!(reason, RequeueReason::Goodbye) {
+            let endpoint = &session.player_reg.remotes[&majority_session_addr(4)];
+            assert!(endpoint.is_running() && endpoint.has_reported_disconnect());
+        }
+        assert_eq!(
+            session.coordinated_drop_requeue_stands(PlayerHandle::new(4)),
+            stands,
+            "{reason:?}"
+        );
+        // A target already removed here never stands, whatever the reason.
+        session.local_connect_status[4].disconnected = true;
+        assert!(
+            !session.coordinated_drop_requeue_stands(PlayerHandle::new(4)),
+            "{reason:?}: a removed target"
+        );
+    }
+    // A handle with no remote endpoint has nothing to remove.
+    let session = five_player_majority_session(PlayerHandle::new(0));
+    assert!(!session.coordinated_drop_requeue_stands(PlayerHandle::new(0)));
+}
+
+/// #1125: when another prepare supersedes an inventory attempt, its target is
+/// re-queued only with a reason. The attempt came from another peer's
+/// proposal, which this peer must not adopt as its own removal.
+#[test]
+fn a_superseded_removal_is_requeued_only_with_a_reason() {
+    for (reason, requeued) in REQUEUE_CASES {
+        let mut session = five_player_majority_session(PlayerHandle::new(0));
+        let (later, earlier) = superseding_prepare_pair();
+        let target = later.targets[0].handle;
+        session
+            .coordinated_drop_accept_prepare(later, None)
+            .expect("a peer's proposal opens the first attempt");
+        apply_requeue_reason(&mut session, usize::from(target), reason);
+        session
+            .coordinated_drop_accept_prepare(earlier, None)
+            .expect("the lower operation supersedes it during inventory");
+        assert_eq!(
+            session
+                .coordinated_drop
+                .queued
+                .contains(&PlayerHandle::new(usize::from(target))),
+            requeued,
+            "{reason:?}"
+        );
+    }
+}
+
+/// #1125: a `Superseded` abort of an inventory attempt re-queues its target
+/// only with a reason.
+#[test]
+fn an_aborted_removal_is_requeued_only_with_a_reason() {
+    for (reason, requeued) in REQUEUE_CASES {
+        let mut session = five_player_majority_session(PlayerHandle::new(0));
+        let prepare = coordinator_zero_prepare(4, 5);
+        let operation = prepare.operation;
+        let targets = prepare.targets.clone();
+        session
+            .coordinated_drop_accept_prepare(prepare, None)
+            .expect("a peer's proposal opens the attempt");
+        apply_requeue_reason(&mut session, 4, reason);
+        session.coordinated_drop_accept_abort(
+            DropAbort {
+                operation,
+                reason: DropAbortReason::Superseded,
+                terminal_epoch: 0,
+                targets,
+            },
+            Some(0),
+        );
+        assert!(session.coordinated_drop.active.is_none(), "{reason:?}");
+        assert_eq!(
+            session
+                .coordinated_drop
+                .queued
+                .contains(&PlayerHandle::new(4)),
+            requeued,
+            "{reason:?}"
+        );
+    }
+}
+
+/// #1125: a deferred prepare that a commit left naming a removed participant
+/// is rebased into a removal here only with a reason. Its sender, here the
+/// removed peer itself, cannot carry the request into the new membership.
+#[test]
+fn a_rebased_deferred_removal_starts_only_with_a_reason() {
+    for (reason, starts) in REQUEUE_CASES {
+        let mut session = five_player_majority_session(PlayerHandle::new(0));
+        settle_committed_drop_for_tests(&mut session, 1, 5);
+        session
+            .coordinated_drop
+            .certified_dropped
+            .insert(PlayerHandle::new(1));
+        let stale = coordinator_zero_prepare(4, 5);
+        assert!(
+            !session.coordinated_drop_prepare_matches_current_membership(&stale),
+            "{reason:?}: the prepare must predate the removal of peer 1"
+        );
+        session
+            .coordinated_drop
+            .deferred_prepares
+            .push_back(DeferredDropPrepare {
+                prepare: stale,
+                source: Some(1),
+            });
+        apply_requeue_reason(&mut session, 4, reason);
+        session.drive_coordinated_drop();
+        let removing_four = session
+            .coordinated_drop
+            .active
+            .as_ref()
+            .is_some_and(|active| active.targets.iter().any(|target| target.handle == 4))
+            || session
+                .coordinated_drop
+                .queued
+                .contains(&PlayerHandle::new(4));
+        assert_eq!(removing_four, starts, "{reason:?}");
+        assert!(
+            session.coordinated_drop.deferred_prepares.is_empty(),
+            "{reason:?}: the stale prepare is consumed either way"
+        );
+    }
+}
+
+/// #1125: every removal this peer starts itself is recorded, whether its
+/// application asked or its own disconnect verdict did, and a request that
+/// cannot start is forgotten unless an earlier one recorded it.
+#[test]
+fn a_local_removal_request_is_recorded_unless_it_cannot_start() {
+    let mut session = five_player_majority_session(PlayerHandle::new(0));
+    session
+        .begin_coordinated_drop(PlayerHandle::new(4))
+        .expect("the explicit removal starts");
+    session
+        .begin_coordinated_drop_with_origin(PlayerHandle::new(3), true)
+        .expect("the automatic removal queues behind it");
+    for handle in [3, 4] {
+        assert!(
+            session
+                .coordinated_drop
+                .local_requests
+                .contains(&PlayerHandle::new(handle)),
+            "handle {handle}"
+        );
+    }
+
+    let mut session = five_player_majority_session(PlayerHandle::new(0));
+    assert!(session
+        .begin_coordinated_drop(PlayerHandle::new(9))
+        .is_err());
+    assert!(
+        !session
+            .coordinated_drop
+            .local_requests
+            .contains(&PlayerHandle::new(9)),
+        "a request that cannot start is not recorded"
+    );
+    session
+        .coordinated_drop
+        .local_requests
+        .insert(PlayerHandle::new(0));
+    assert!(session
+        .begin_coordinated_drop(PlayerHandle::new(0))
+        .is_err());
+    assert!(
+        session
+            .coordinated_drop
+            .local_requests
+            .contains(&PlayerHandle::new(0)),
+        "a failed retry keeps the entry an earlier request recorded"
+    );
+}
+
+/// #1125: a reopened slot has a new occupant, which no earlier request here
+/// named, so the reopen forgets the slot's request.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_reopened_slot_forgets_its_local_removal_request() {
+    let mut session = five_player_majority_session(PlayerHandle::new(0));
+    session
+        .coordinated_drop
+        .local_requests
+        .insert(PlayerHandle::new(4));
+    assert!(session.reopen_local_connect_status(
+        PlayerHandle::new(4),
+        Frame::new(20),
+        Frame::new(19)
+    ));
+    assert!(session.coordinated_drop.local_requests.is_empty());
+}
+
+/// #1125: a committed reactivation forgets the slot's request too, as the
+/// host side of a join never reopens through the survivor path.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_reactivated_slot_forgets_its_local_removal_request() {
+    let mut session = five_player_majority_session(PlayerHandle::new(0));
+    session
+        .coordinated_drop
+        .local_requests
+        .insert(PlayerHandle::new(4));
+    session.record_committed_reactivation(PlayerHandle::new(4), Frame::new(20));
+    assert!(session.coordinated_drop.local_requests.is_empty());
+}
+
+/// #1125 review: an attempt names a multi-handle endpoint from its first
+/// handle, so an explicit request for any of the endpoint's handles keeps the
+/// removal, while a healthy endpoint nobody here asked about does not.
+#[test]
+fn an_explicit_request_for_any_handle_of_the_endpoint_stands() {
+    let mut session = create_multi_handle_remote_session();
+    session
+        .player_reg
+        .remotes
+        .get_mut(&test_addr(8080))
+        .expect("shared endpoint")
+        .force_running_for_tests();
+    assert!(
+        !session.coordinated_drop_requeue_stands(PlayerHandle::new(1)),
+        "a healthy endpoint with no request"
+    );
+    session
+        .coordinated_drop
+        .local_requests
+        .insert(PlayerHandle::new(2));
+    assert!(
+        session.coordinated_drop_requeue_stands(PlayerHandle::new(1)),
+        "a request for handle 2 keeps the removal named by handle 1"
+    );
+}
+
+/// #1125 review: an endpoint still synchronizing has not stopped, so it is no
+/// evidence against a connected target that this peer never asked to remove.
+#[test]
+fn a_synchronizing_endpoint_is_no_evidence_for_a_requeue() {
+    let mut session = create_multi_handle_remote_session();
+    let endpoint = session
+        .player_reg
+        .remotes
+        .get(&test_addr(8080))
+        .expect("shared endpoint");
+    assert!(
+        !endpoint.is_synchronized() && !endpoint.has_stopped(),
+        "the endpoint is still synchronizing"
+    );
+    assert!(
+        !session.coordinated_drop_requeue_stands(PlayerHandle::new(1)),
+        "a synchronizing endpoint with no request"
+    );
+    session
+        .player_reg
+        .remotes
+        .get_mut(&test_addr(8080))
+        .expect("shared endpoint")
+        .disconnect();
+    assert!(
+        session.coordinated_drop_requeue_stands(PlayerHandle::new(1)),
+        "a stopped endpoint is evidence"
+    );
+}

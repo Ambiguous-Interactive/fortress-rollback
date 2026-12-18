@@ -8007,6 +8007,100 @@ fn p2p_four_player_staggered_two_two_partition_certifies_neither_half() -> Resul
     Ok(())
 }
 
+/// What one peer observed by the end of [`run_single_failed_link`].
+#[derive(Debug)]
+struct SingleLinkOutcome {
+    state: SessionState,
+    /// `(handle, ms after t0)` for every `PeerDropped` this peer emitted.
+    dropped: Vec<(usize, u64)>,
+}
+
+/// Warms up four peers, fails the `a`-`b` link in both directions at t0, and
+/// keeps every peer polling and advancing in 16 ms steps for 6 s. Every other
+/// link stays up, so `a` and `b` each still reach the other two peers.
+fn run_single_failed_link(a: usize, b: usize) -> Result<[SingleLinkOutcome; 4], FortressError> {
+    const WARMUP_ROUNDS: u64 = 30;
+    const STEP_MS: u64 = 16;
+    let (s0, s1, s2, s3, blocked, a0, a1, a2, a3, clock) =
+        build_filtered_four_player_sessions_with_timeouts_and_prediction(
+            [Duration::from_secs(2); 4],
+            8,
+        )?;
+    let mut sessions = [s0, s1, s2, s3];
+    let addrs = [a0, a1, a2, a3];
+    let mut stubs: [GameStub; 4] = std::array::from_fn(|_| GameStub::new());
+    let mut sinks: [BTreeMap<i32, StateStub>; 4] = std::array::from_fn(|_| BTreeMap::new());
+    let mut dropped: [Vec<(usize, u64)>; 4] = std::array::from_fn(|_| Vec::new());
+    let total_rounds = WARMUP_ROUNDS + 6_000 / STEP_MS;
+    for round in 0..total_rounds {
+        let elapsed_ms = STEP_MS * round.saturating_sub(WARMUP_ROUNDS);
+        if round == WARMUP_ROUNDS {
+            blocked.block(addrs[a], addrs[b]);
+            blocked.block(addrs[b], addrs[a]);
+        }
+        for session in &mut sessions {
+            session.poll_remote_clients();
+        }
+        clock.advance(Duration::from_millis(STEP_MS));
+        for (peer, session) in sessions.iter_mut().enumerate() {
+            let input = u32::try_from(round).unwrap() + 1000 * u32::try_from(peer).unwrap();
+            let handle = PlayerHandle::new(peer);
+            try_advance_recording(session, &mut stubs[peer], handle, input, &mut sinks[peer])?;
+            for event in session.events() {
+                if let FortressEvent::PeerDropped { handle, .. } = event {
+                    dropped[peer].push((handle.as_usize(), elapsed_ms));
+                }
+            }
+        }
+    }
+    let mut dropped = dropped.into_iter();
+    Ok(std::array::from_fn(|peer| SingleLinkOutcome {
+        state: sessions[peer].current_state(),
+        dropped: dropped.next().unwrap_or_default(),
+    }))
+}
+
+/// One link failing in both directions removes exactly one of its two peers
+/// (#1125).
+///
+/// Each peer of the failed link times out on the other and starts a drop,
+/// while the other two peers still hear both. Before the fix a survivor
+/// deferred the second drop while the first was closing, then rebased it into
+/// its own explicit removal after the first commit, so a peer that was no
+/// longer a member removed a peer every survivor could still hear. `A<->D`
+/// lost both peers before the fix; the other shapes cover the remaining
+/// pairs of coordinator and requester positions.
+#[test]
+fn p2p_four_player_single_failed_link_removes_exactly_one_peer() -> Result<(), FortressError> {
+    for (a, b) in [(0, 3), (1, 2), (0, 1), (2, 3)] {
+        // Act
+        let outcomes = run_single_failed_link(a, b)?;
+
+        // Assert
+        let failed: Vec<usize> = (0..4)
+            .filter(|peer| outcomes[*peer].state != SessionState::Running)
+            .collect();
+        assert!(
+            failed.len() == 1 && (failed[0] == a || failed[0] == b),
+            "[{a}<->{b}] exactly one peer of the failed link may leave; the rest stay \
+             Running: {outcomes:#?}"
+        );
+        let removed = failed[0];
+        for (peer, outcome) in outcomes.iter().enumerate() {
+            if peer == removed {
+                continue;
+            }
+            let handles: Vec<usize> = outcome.dropped.iter().map(|(handle, _)| *handle).collect();
+            assert_eq!(
+                handles,
+                vec![removed],
+                "[{a}<->{b}] survivor {peer} must drop exactly peer {removed}: {outcomes:#?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 // ============================================================================
 // Integration-level N-peer hot-join joiner lifecycle (toward fold-below-`S`)
 // ============================================================================

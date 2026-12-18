@@ -50,6 +50,13 @@ session reaches `Running` needs the same strict majority; if it cannot reach tha
 operation fails closed and latches the session's terminal halt state, so the caller must report or
 rebuild the session.
 
+When one link fails in both directions while both of its peers still reach everyone else, each of
+the two times out on the other and asks to remove it. The mesh commits one of those removals, and
+the other peer keeps playing with the survivors. A peer adopts another peer's removal request as its
+own only if it asked for that removal itself, through its application's `remove_player` or its own
+disconnect verdict on the target (a silence timeout, a send-queue overflow, or a goodbye), or if its
+endpoint for the target has stopped. A removed peer's request therefore does not outlive it (#1125).
+
 An asymmetric (one-way) partition is terminal for the isolated peer. Its outbound traffic stops
 while the majority's inputs keep arriving, so it can confirm up to its prediction window past the
 majority's certified cut before the dead path fails it closed. The contract discards that **bounded
