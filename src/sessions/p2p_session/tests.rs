@@ -3279,7 +3279,9 @@ fn a_started_spectator_stream_closes_at_a_skipped_frame() {
         .send_confirmed_inputs_to_spectators(Frame::new(1))
         .expect("frames 0 and 1 go out");
 
-    // Slot 1 reopened at 6 after freezing at 2: frame 2 is gone.
+    // Slot 1 reopened at 6 after freezing at 2: frame 2 is gone. A test
+    // seam: only the floor is armed, not a full reopen, which is enough to
+    // drive the stream's real skip branch.
     session
         .sync_layer
         .set_reactivation_floor(PlayerHandle::new(1), Frame::new(6), Frame::new(2))

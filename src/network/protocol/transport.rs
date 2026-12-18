@@ -468,6 +468,8 @@ impl<T: Config> UdpProtocol<T> {
     /// Closes a spectator link the stream cannot continue on: a Goodbye, then
     /// `Disconnected`, so `ready_to_send_input` refuses every later frame,
     /// and an `Event::Disconnected` on which the session drops the spectator.
+    /// The application sees the same `FortressEvent::Disconnected` as for a
+    /// lost link; the violation the caller reports names the cause.
     fn close_spectator_link(&mut self) {
         self.disconnect();
         self.event_queue.push_back(Event::Disconnected);
@@ -476,7 +478,8 @@ impl<T: Config> UdpProtocol<T> {
 
     /// The frame a started stream must queue next: the one after its newest
     /// queued frame, or after its last acknowledged one when nothing is
-    /// queued. `None` before the stream starts.
+    /// queued. `None` before the stream starts, the same test as
+    /// `input_stream_started`.
     fn next_stream_frame(&self) -> Option<Frame> {
         let newest = match self.pending_output.back() {
             Some(input) => input.frame,

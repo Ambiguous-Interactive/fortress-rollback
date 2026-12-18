@@ -9220,6 +9220,9 @@ fn a_spectator_link_that_cannot_record_a_status_closes() {
 /// under another frame's number.
 #[test]
 fn a_spectator_link_closes_at_a_frame_that_does_not_follow_its_stream() {
+    use crate::telemetry::{push_violation_observer, CollectingObserver, ViolationObserver};
+    let observer = Arc::new(CollectingObserver::new());
+    let _scope = push_violation_observer(Arc::clone(&observer) as Arc<dyn ViolationObserver>);
     let status = vec![ConnectionStatus::default(); 2];
 
     let mut host = running_spectator_link();
@@ -9255,6 +9258,27 @@ fn a_spectator_link_closes_at_a_frame_that_does_not_follow_its_stream() {
         host.is_disconnected(),
         "7 does not follow the acknowledged 5"
     );
+    assert!(host.pending_output.is_empty(), "7 is never queued");
+
+    // A frame sent twice does not follow the stream either.
+    let mut host = running_spectator_link();
+    host.send_input(&spectator_link_inputs(3), &status);
+    host.send_input(&spectator_link_inputs(3), &status);
+    assert!(
+        host.is_disconnected(),
+        "3 again does not follow the queued 3"
+    );
+
+    let refusals = observer
+        .violations()
+        .iter()
+        .filter(|violation| {
+            violation
+                .message
+                .contains("does not follow the spectator stream")
+        })
+        .count();
+    assert_eq!(refusals, 3, "each refusal is reported");
 }
 
 #[test]
