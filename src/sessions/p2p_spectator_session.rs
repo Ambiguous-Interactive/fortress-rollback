@@ -75,7 +75,7 @@ impl StaleSlots {
         let word = player_index / 64;
         if self.0.len() <= word {
             let missing = word + 1 - self.0.len();
-            if self.0.try_reserve(missing).is_err() {
+            if !stale_growth_allowed() || self.0.try_reserve(missing).is_err() {
                 return false;
             }
             // alloc-bound: one word per 64 slots. Exactly the words reserved
@@ -94,6 +94,20 @@ impl StaleSlots {
             .get(player_index / 64)
             .is_some_and(|bits| bits & (1_u64 << (player_index % 64)) != 0)
     }
+}
+
+/// Whether a [`StaleSlots`] may grow. Always outside unit tests. A unit test
+/// can refuse every growth, even into the inline word that a real allocator
+/// cannot fail, to reach the drop of a host whose acked input cannot be
+/// staged: the path a failed allocation takes past 64 slots (#1123). One
+/// function serves both builds, so no compiled-out variant leaves mutants
+/// only the other could catch.
+fn stale_growth_allowed() -> bool {
+    #[cfg(test)]
+    let refused = tests::STALE_GROWTH_REFUSED.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let refused = false;
+    !refused
 }
 
 impl<I> HostFrameSnapshot<I>
