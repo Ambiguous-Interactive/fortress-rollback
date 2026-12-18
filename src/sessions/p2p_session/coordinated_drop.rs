@@ -570,7 +570,7 @@ impl<T: Config> P2PSession<T> {
         // intent queued for its previous generation.
         self.coordinated_drop.queued.remove(&handle);
         self.coordinated_drop.queued_automatic.remove(&handle);
-        self.coordinated_drop.explicit_requests.remove(&handle);
+        self.coordinated_drop.local_requests.remove(&handle);
         let generation = self
             .coordinated_drop
             .committed
@@ -1778,25 +1778,32 @@ impl<T: Config> P2PSession<T> {
         &mut self,
         player_handle: PlayerHandle,
     ) -> Result<(), FortressError> {
-        // Recorded so that this removal is re-queued if another operation
-        // supersedes its attempt (#1125). alloc-bound: one entry per player
-        // handle.
-        let recorded = self
-            .coordinated_drop
-            .explicit_requests
-            .insert(player_handle);
-        let started = self.begin_coordinated_drop_with_origin(player_handle, false);
-        if started.is_err() && recorded {
-            self.coordinated_drop
-                .explicit_requests
-                .remove(&player_handle);
-        }
-        started
+        self.begin_coordinated_drop_with_origin(player_handle, false)
     }
 
     /// Starts a coordinated drop and records whether it came from the
     /// automatic timeout path.
+    ///
+    /// Every caller is this peer asking for the removal itself: the
+    /// application's `remove_player`, its own disconnect verdict on the
+    /// endpoint, or a queued intent. The request is recorded so that it is
+    /// re-queued if another operation supersedes its attempt (#1125), and
+    /// forgotten again if it cannot start.
     pub(super) fn begin_coordinated_drop_with_origin(
+        &mut self,
+        player_handle: PlayerHandle,
+        automatic: bool,
+    ) -> Result<(), FortressError> {
+        // alloc-bound: one entry per player handle.
+        let recorded = self.coordinated_drop.local_requests.insert(player_handle);
+        let started = self.start_coordinated_drop(player_handle, automatic);
+        if started.is_err() && recorded {
+            self.coordinated_drop.local_requests.remove(&player_handle);
+        }
+        started
+    }
+
+    fn start_coordinated_drop(
         &mut self,
         player_handle: PlayerHandle,
         automatic: bool,
@@ -2117,8 +2124,9 @@ impl<T: Config> P2PSession<T> {
     /// peer's own removal, which no later check questions, so it stands only
     /// while the target is connected here and either
     ///
-    /// - this peer's application asked for it ([`remove_player`], recorded by
-    ///   [`Self::begin_coordinated_drop`]); or
+    /// - this peer itself asked to remove any handle of the target's endpoint,
+    ///   through [`remove_player`] or its own disconnect verdict (recorded by
+    ///   [`Self::begin_coordinated_drop_with_origin`]); or
     /// - this peer has its own evidence against the target: the target's
     ///   endpoint here has stopped running, or reported its silence timeout or
     ///   goodbye.
@@ -2141,12 +2149,18 @@ impl<T: Config> P2PSession<T> {
         {
             return false;
         }
-        if self.coordinated_drop.explicit_requests.contains(&target) {
-            return true;
-        }
         let Some(PlayerType::Remote(addr)) = self.player_reg.handles.get(&target) else {
             return false;
         };
+        // An attempt names the endpoint's handles canonically, from its first
+        // one, so a request recorded for any of them counts.
+        if self
+            .player_reg
+            .handles_by_address_iter(addr)
+            .any(|handle| self.coordinated_drop.local_requests.contains(&handle))
+        {
+            return true;
+        }
         self.player_reg
             .remotes
             .get(addr)

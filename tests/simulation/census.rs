@@ -2281,14 +2281,17 @@ fn one_failed_link_removes_exactly_one_of_its_peers() {
             }
         }
         // The removed peer fails closed, so it misses the progress bars and
-        // may report its own drop attempt timing out. Nothing else may fail:
-        // in particular no confirmed history diverges.
+        // may report its own drop attempt timing out (at N=3 it does).
+        // Nothing else may fail: in particular no confirmed history diverges.
         assert!(
             report.verdict.failures.iter().all(|failure| match failure {
                 OracleFailure::EndProgress { peer, .. }
                 | OracleFailure::PostHealLiveness { peer, .. } => *peer == removed,
-                OracleFailure::Violation { source, .. } =>
-                    *source == ViolationSource::Peer(removed),
+                OracleFailure::Violation { source, violation } => {
+                    *source == ViolationSource::Peer(removed)
+                        && violation.contains("coordinated graceful drop")
+                        && violation.contains("failed closed: Timeout")
+                },
                 _ => false,
             }),
             "[{label}] only the removed peer may fail an oracle check: {:?}",

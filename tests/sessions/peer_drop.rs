@@ -8068,8 +8068,8 @@ fn run_single_failed_link(a: usize, b: usize) -> Result<[SingleLinkOutcome; 4], 
 /// deferred the second drop while the first was closing, then rebased it into
 /// its own explicit removal after the first commit, so a peer that was no
 /// longer a member removed a peer every survivor could still hear. `A<->D`
-/// and `B<->C` lost both peers; `A<->B` and `C<->D` already kept three and are
-/// the controls.
+/// lost both peers before the fix; the other shapes cover the remaining
+/// pairs of coordinator and requester positions.
 #[test]
 fn p2p_four_player_single_failed_link_removes_exactly_one_peer() -> Result<(), FortressError> {
     for (a, b) in [(0, 3), (1, 2), (0, 1), (2, 3)] {

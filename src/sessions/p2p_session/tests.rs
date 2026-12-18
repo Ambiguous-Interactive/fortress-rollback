@@ -42480,7 +42480,7 @@ fn apply_requeue_reason(
         RequeueReason::Explicit => {
             session
                 .coordinated_drop
-                .explicit_requests
+                .local_requests
                 .insert(PlayerHandle::new(target));
         },
         RequeueReason::EndpointStopped => endpoint.disconnect(),
@@ -42631,24 +42631,108 @@ fn a_rebased_deferred_removal_starts_only_with_a_reason() {
     }
 }
 
-/// #1125: an explicit removal is recorded while it can run, and forgotten
-/// when it cannot start.
+/// #1125: every removal this peer starts itself is recorded, whether its
+/// application asked or its own disconnect verdict did, and a request that
+/// cannot start is forgotten unless an earlier one recorded it.
 #[test]
-fn an_explicit_removal_is_recorded_only_when_it_starts() {
+fn a_local_removal_request_is_recorded_unless_it_cannot_start() {
     let mut session = five_player_majority_session(PlayerHandle::new(0));
     session
         .begin_coordinated_drop(PlayerHandle::new(4))
-        .expect("the removal starts");
-    assert!(session
-        .coordinated_drop
-        .explicit_requests
-        .contains(&PlayerHandle::new(4)));
+        .expect("the explicit removal starts");
+    session
+        .begin_coordinated_drop_with_origin(PlayerHandle::new(3), true)
+        .expect("the automatic removal queues behind it");
+    for handle in [3, 4] {
+        assert!(
+            session
+                .coordinated_drop
+                .local_requests
+                .contains(&PlayerHandle::new(handle)),
+            "handle {handle}"
+        );
+    }
 
     let mut session = five_player_majority_session(PlayerHandle::new(0));
-    let error = session.begin_coordinated_drop(PlayerHandle::new(0));
-    assert!(error.is_err(), "the local handle cannot be removed");
-    assert!(!session
+    assert!(session
+        .begin_coordinated_drop(PlayerHandle::new(9))
+        .is_err());
+    assert!(
+        !session
+            .coordinated_drop
+            .local_requests
+            .contains(&PlayerHandle::new(9)),
+        "a request that cannot start is not recorded"
+    );
+    session
         .coordinated_drop
-        .explicit_requests
-        .contains(&PlayerHandle::new(0)));
+        .local_requests
+        .insert(PlayerHandle::new(0));
+    assert!(session
+        .begin_coordinated_drop(PlayerHandle::new(0))
+        .is_err());
+    assert!(
+        session
+            .coordinated_drop
+            .local_requests
+            .contains(&PlayerHandle::new(0)),
+        "a failed retry keeps the entry an earlier request recorded"
+    );
+}
+
+/// #1125: a reopened slot has a new occupant, which no earlier request here
+/// named, so the reopen forgets the slot's request.
+#[test]
+fn a_reopened_slot_forgets_its_local_removal_request() {
+    let mut session = five_player_majority_session(PlayerHandle::new(0));
+    session
+        .coordinated_drop
+        .local_requests
+        .insert(PlayerHandle::new(4));
+    assert!(session.reopen_local_connect_status(
+        PlayerHandle::new(4),
+        Frame::new(20),
+        Frame::new(19)
+    ));
+    assert!(session.coordinated_drop.local_requests.is_empty());
+}
+
+/// #1125: a committed reactivation forgets the slot's request too, as the
+/// host side of a join never reopens through the survivor path.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_reactivated_slot_forgets_its_local_removal_request() {
+    let mut session = five_player_majority_session(PlayerHandle::new(0));
+    session
+        .coordinated_drop
+        .local_requests
+        .insert(PlayerHandle::new(4));
+    session.record_committed_reactivation(PlayerHandle::new(4), Frame::new(20));
+    assert!(session.coordinated_drop.local_requests.is_empty());
+}
+
+/// #1125 review: an attempt names a multi-handle endpoint from its first
+/// handle, so an explicit request for any of the endpoint's handles keeps the
+/// removal, while a healthy endpoint nobody here asked about does not.
+#[test]
+fn an_explicit_request_for_any_handle_of_the_endpoint_stands() {
+    let mut session = create_multi_handle_remote_session();
+    session
+        .player_reg
+        .remotes
+        .get_mut(&test_addr(8080))
+        .expect("shared endpoint")
+        .force_running_for_tests();
+    assert!(
+        !session.coordinated_drop_requeue_stands(PlayerHandle::new(1)),
+        "a healthy endpoint with no request"
+    );
+    session
+        .coordinated_drop
+        .local_requests
+        .insert(PlayerHandle::new(2));
+    assert!(
+        session.coordinated_drop_requeue_stands(PlayerHandle::new(1)),
+        "a request for handle 2 keeps the removal named by handle 1"
+    );
 }

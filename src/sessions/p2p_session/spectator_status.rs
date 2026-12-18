@@ -103,6 +103,9 @@ impl<T: Config> P2PSession<T> {
         let Some(status) = self.local_connect_status.get_mut(handle.as_usize()) else {
             return false;
         };
+        // The slot's new occupant is not the peer an earlier request here
+        // named (#1125).
+        self.coordinated_drop.local_requests.remove(&handle);
         let frozen = *status;
         Self::arm_status_epoch(status, false);
         status.last_frame = seeded_last_frame;
