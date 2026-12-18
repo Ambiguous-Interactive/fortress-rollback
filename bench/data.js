@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797574198004,
+  "lastUpdate": 1797631892641,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "2b5aa5fd95ced9f0556776271a3c9234b5d14e92",
-          "message": "fix(sessions): stop the double-failure floor round once a drop settles (#995) (#1017)\n\n## Summary\n\nCloses #995. After any drop, a pruned endpoint stays in `remotes`, so\nthe double-failure floor round ran for the rest of the session: one\n`FloorRequest`/`FloorReply` per relay per frame plus the round fold. The\nrelay gate (`relay_topology_visiting_fold_endpoints`) now also requires\nthat some drop is unsettled. A pruned endpoint stops counting once its\nslots are committed under a quorum certificate and mesh-agreed. Any\nrunning relay that reports a disconnect not settled here keeps the round\non, and a later prune re-engages it exactly as a first prune does.\n\n## Model first\n\n- `specs/tla/RelayDisengage.tla` models the certified regime (#1010):\nstrict-majority certificates, the cut at the quorum's maximum receipt,\n`held_at`, timeout quorum, fail-closed halts. `GateOnlyLowersTarget`\nshows every gate only lowers the target below `Off`, and\n`RelayDisengage_Off.cfg` passes, so the floor round is not needed for\nsafety once every running freeze is certified. `_UncertifiedFreeze`\ndiverges whatever the gate.\n- `DoubleFailureRelay.tla` gains three modes for the uncertified regime:\nthe rule, plus the two mutations from the issue (mesh agreement alone;\nno commit conjunct). Both mutations are enforced expected violations of\n`NoConfirmedDivergence`.\n- All are registered in `scripts/verification/verify-tla.sh` and the\nverification manifest.\n\n## Production\n\n- `every_drop_settled`: let S be the committed, locally disconnected\nslots. The drops are settled when every pruned endpoint's slots are in S\nand every running, non-reserved relay reports exactly S disconnected.\nThis is slightly stricter than the modeled rule.\n- `UdpProtocol::peer_disconnected_count` is an exact count kept at every\nwrite to the cached view. Checked builds (debug or `paranoid`) recount\nit, report any drift through `report_violation!`, and use the recount.\nWith it the check is one walk, `O(R * |S|)`, with no allocation.\n- The round also stays engaged while a hot-join reactivation or serve is\nin flight (`HotJoinState::reactivation_in_flight`). That includes the\nN-peer serve's own poll, which holds the serve outside `npeer` while its\ncapture gate folds `confirmed_frame` (`serve_polling`; CodeRabbit round\n1). Those paths can reopen, restore or reseed a slot's freeze without a\ncertificate, and neither model covers them; the manifest records this as\nresidual `relay-disengage-hot-join`.\n- When the gate turns off, `drive_floor_round` resets every relay's\nfloor freshness once. If the gate later re-engages without a prune, it\nwaits for a new round instead of trusting a reply from before the gate\nwent off. No request is sent while the gate is off, so a single reset at\nthe transition is enough.\n- `connect_status_nudge_needed` no longer evaluates the gate, because it\nreads only `is_some()`, which the gate never changes.\n`remote_slot_confirmed_bound` is now test-only, and its rustdoc moved to\nthe production `remote_slot_confirmed_bound_with_topology`.\n\n## Measurements (cachegrind Ir per survivor session per frame, bench\nprofile)\n\n| | post-drop N=16 | healthy N=15 | gap |\n| --- | --- | --- | --- |\n| full frame, `main` 89592018 | 306,802 | 173,164 | +77% |\n| full frame, this PR | 197,681 | 173,026 | **+14.2%** (bar: 20%) |\n| `advance_frame` only, this PR | 109,318 | 94,689 | +15.5% (bar: 5%,\n**not met**) |\n| full frame N=8, this PR | 79,276 | 70,448 (N=7) | +12.5% (main +66%) |\n\n#995's own ablation, with the gate forced off (unsound), measured +13.5%\nfull frame, so this PR captures the whole gate cost. The advance-only\nresidual is the `update_player_disconnects` walk and the gate's own\nwalk. #986 already tracks that work (measurements posted there; PLAN\nitem 1 now points at it). It is below the 20% P1 bar.\n\n## Test changes to review\n\n- `hostile_floor_reply_lie_has_bounded_wedge_and_release_effects`\nbecomes `hostile_floor_reply_lie_is_inert_after_the_drop_settles`. The\nschedule's round is now engaged for only about one step at the observer,\nbecause the commit prunes the endpoint and mesh-agrees at once. The row\nnow checks two things: the lied floor stays cached but unconsumed, so\nconfirmation equals the control; and the observer sends no floor request\nafter the drop settles. The fold gates for the live-round case stay\npinned by `diagnostic_hostile_gossip_applies_every_fold_gate`.\n- `partition_lands_during_open_floor_round_and_hot_join_then_recovers`\nbecomes\n`partition_lands_during_hot_join_after_a_settled_drop_then_recovers`. No\nfloor request is open in that window any more; the partition and\nrecovery assertions are unchanged.\n- The PCT seed-9 pin moves to `[434, 433, 433, 433, 319]` (survivors no\nlonger hold on the round), and its oracle still passes. The hot-join\ntrace digest moves to `0xae69_2536_59f9_3428`; its confirmed frames are\nunchanged. The cross-arch lanes re-verify it.\n\n## Validation\n\n- Red first: 27fa904e for the gate. The freshness reset's test,\n`relay_gate_reengaging_without_a_prune_requires_a_fresh_round`, fails\nwith the reset disabled.\n- Local runs:\n  - `cargo tfull`: 4000/4000.\n  - hot-join workspace suite: 4001/4001.\n  - clippy (CI command).\n  - doc with `-D warnings`.\n- `agent-preflight --full`. `tla-tools-digest` fails locally only on a\nGitHub API 401 and passes with a valid token.\n- `verify-tla.sh RelayDisengage`: 6 PASS; `verify-tla.sh\nDoubleFailureRelay`: pass, plus the two expected counterexamples.\n- A full local nightly organic census (8 shards, 1,000 schedules,\n`--features hot-join`): `floor_round.lower_floor_consumable.v1` still\nappears in 679 of 1,000 schedules, and every retained ratchet ID is\npresent.\n- Known scope, recorded as manifest residual `relay-disengage-hot-join`:\na hot-joined session keeps the round on, and the aborted-reopen gossip\nwindow is argued in Rust rather than modeled.\n- Fresh-context review of the full change found no Critical issues. Its\ntwo Major findings, the debug-only assertion and the hot-join coverage\nclaim, are fixed in b22c22d6. Its Minor finding, about coverage lost in\nthe two restaged simulation rows, is #1016.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-13T18:18:51Z",
-          "tree_id": "eab7f30efc452e97eb9cbfc7da8f920a96ad75f9",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/2b5aa5fd95ced9f0556776271a3c9234b5d14e92"
-        },
-        "date": 1797186676136,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 62382,
-            "range": "± 1157",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 32098,
-            "range": "± 648",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1672,
-            "range": "± 112",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1556,
-            "range": "± 65",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3144,
-            "range": "± 199",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5092,
             "range": "± 198",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "0f62e1a8f3e61168446de672acaa72d607c55c48",
+          "message": "fix(sessions): one failed link removes one of its peers, not both (#1125) (#1126)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nFixes #1125. When one link fails in both directions and both of its\npeers can still reach everyone else, the mesh now removes one of the two\npeers instead of both.\n\n**The bug.** Each peer of the failed link times out on the other and\nasks to remove it. Both requests reach the surviving peers. A survivor\nkeeps one attempt; the other loses its attempt in one of three ways:\n- a lower operation's prepare supersedes it during inventory;\n- a `Superseded` abort arrives for it during inventory;\n- it was deferred, and the commit that closed the first attempt changed\nthe membership, so it is rebased.\n\nIn all three cases the survivor re-queued the losing target into\n`queued` as its own explicit intent, as if its application had called\n`remove_player`. After the first removal committed, the survivor, now\nthe deterministic coordinator, certified the second removal with the\nremaining survivors. It removed a peer it could still hear, at the\nrequest of a peer that was no longer a member. Every certificate was a\nmajority of its epoch, so no quorum rule caught it.\n\nIn the shapes where the peer removed second had already committed the\nfirst drop, its confirmation was unpinned. It confirmed one more frame\nwith its own live input before the survivors froze its slot below that\nframe. The census row saw a `ConfirmedInputDivergence` at frame 76.\n\n**The fix.** A new guard, `coordinated_drop_requeue_stands`, runs at all\nthree sites. It re-queues a target only while the target is connected\nhere and either:\n- this peer itself asked to remove a handle of the target's endpoint.\n`begin_coordinated_drop_with_origin` records every removal this peer\nstarts in `CoordinatedDropState::local_requests`: the application's\n`remove_player`, its own disconnect verdict (silence timeout, send-queue\noverflow or goodbye), or a queued intent. An attempt names a\nmulti-handle endpoint from its first handle, so a request for any of the\nendpoint's handles counts.\n- this peer has its own evidence against the target: its endpoint has\nstopped (`Disconnected` or `Shutdown`; one still initializing or\nsynchronizing is no evidence), or has latched its silence timeout or\ngoodbye.\n\n**Why liveness is kept.**\n- A genuinely dead target is still removed, because every survivor times\nout on it and queues its own automatic intent.\n- A requester that is still a member keeps its own attempt and resends\nit.\n- The request of a removed peer no longer outlives that peer.\n\n**Bounds and clearing.** `local_requests` is a `BTreeSet<PlayerHandle>`\nbounded by `num_players`. A request that cannot start is forgotten,\nunless an earlier request recorded it. A slot forgets its request when\nit reopens (`reopen_local_connect_status`) or its reactivation commits,\nbecause its new occupant is not the peer the request named. No wire, API\nor allocation-path changes.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Testing\n\n**Red first** (recorded on #1125 before the fix):\n\n- **`one_failed_link_removes_exactly_one_of_its_peers`** (simulation\ncensus): six shapes, N=3/4/5 two-way blocks, under `ContinueWithout`. It\nasserts:\n- exactly one peer of the failed link leaves, and every other peer stays\n`Running`;\n  - every survivor drops exactly that peer, once;\n- only the removed peer may fail an oracle check: the progress bars, or\nits own drop timing out. Nothing else is allowed, so no confirmed\nhistory diverges.\n  - The run replays exactly.\n  - On main it fails at `N=3 0<->2`: two peers leave.\n- **`p2p_four_player_single_failed_link_removes_exactly_one_peer`**\n(session level, `FilterSocket`): four shapes. On main it fails at\n`0<->3`: peers 1 and 2 drop both 0 and 3.\n- The `0<->1` and `1<->3` (N=5) shapes already passed. They stay in as\ncontrols.\n\n**Unit tests:**\n- One for the guard.\n- One for each of the three re-queue sites, each run with no reason, an\nexplicit request, a stopped endpoint and a latched goodbye.\n- One for the request record: automatic and explicit removals are\nrecorded, a request that cannot start is forgotten, and an earlier entry\nsurvives a failed retry.\n- One each for the reopen and reactivation clear.\n- One for a multi-handle endpoint.\n- One for a synchronizing endpoint, which is no evidence until it stops.\n\n**Hand mutants, all killed:**\n- `||` to `&&` in the evidence check;\n- a deleted `!` on `is_running`;\n- the earlier `!is_running()` predicate, which counted a synchronizing\nendpoint as stopped;\n- a flipped connected check;\n- `&&` to `||` in the rollback;\n- `any` to `all` over the endpoint's handles;\n- a removed reopen clear.\n\n**Validation:**\n- `cargo fmt`, clippy (`--all-targets --features hot-join,tokio,json`);\n- nextest full and hot-join;\n- `agent-preflight.py --full`;\n- the violation-site baseline (unchanged, 333);\n- `model-impact.py affected --base origin/main` (no mapped impact);\n- the public API census.\n\n## Docs\n\n- `docs/specs/consensus-posture.md`: a **Removal legitimacy** bullet in\nthe CAP posture.\n- `docs/reconnect-playbook.md`: what a single failed link does.\n- `CHANGELOG.md`: the Unreleased section is at its 24-entry cap, so the\nfix is folded into the related coordinated-drop entry for #1034.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T21:56:45Z",
+          "tree_id": "5ced243a856f3c5e82536f1c553e27781be6b5b6",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/0f62e1a8f3e61168446de672acaa72d607c55c48"
+        },
+        "date": 1797631890475,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 41422,
+            "range": "± 3987",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 25642,
+            "range": "± 735",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 7",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1243,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2818,
+            "range": "± 224",
             "unit": "ns/iter"
           }
         ]
