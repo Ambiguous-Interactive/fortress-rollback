@@ -151,6 +151,13 @@ Membership is **CP** by design:
   without a reachable authority, or a majority that cannot assemble the required
   reports and backfill does not certify. The grace never authorizes any other
   participant.
+- **Removal legitimacy**: a removal that loses its attempt, to a lower operation or to
+  a commit that changed the membership, is re-queued only by a peer whose application
+  asked for it or that has its own evidence against the target (its endpoint stopped,
+  timed out, or received a goodbye). A removed peer's request does not outlive it, so one
+  link failing in both directions removes one of its two peers, not both (#1125). Every
+  certificate was already a majority of its epoch; this keeps the second one from being
+  minted for a peer no surviving member wanted gone.
 - **Confirmed-history hold**: a participant that already exposed a confirmed frame
   above the locked cut does not rewind it. The Ready and commit gates reject
   `cut < held_at`, and a late inventory report above an already-locked cut is
