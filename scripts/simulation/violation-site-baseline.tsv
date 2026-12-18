@@ -48,6 +48,7 @@ site_id	kind	message_json
 2a28197adc00ee33	NetworkProtocol	"\"Input encode limit overflow: reference bytes {} * pending output limit {}\""
 2a7ff42d34d1894e	InternalError	"\"Failed to initiate coordinated graceful drop for timed-out endpoint at {:?} (target={}, handles={:?}): {}\""
 2a8ae3ce311fb79e	NetworkProtocol	"\"Input sequence violation: expected frame {}, got {}\""
+2af3eef3f52b6954	NetworkProtocol	"\"frame {} does not follow the spectator stream, which expects frame {}; the link is closed rather than send it under another frame's number\""
 2b335f566680a6dc	StateManagement	"\"Attempted to save state with null frame\""
 2c9dcce86ec5efbf	InternalError	"\"Remote endpoint at {:?} had no valid handle statuses during disconnect; using NULL frame\""
 2ceb8711e0645cb0	NetworkProtocol	"\"Socket not ready (WouldBlock) when sending to {}. \\\n                     Packet dropped. Consider using wait_writable() or send_to_async().\""

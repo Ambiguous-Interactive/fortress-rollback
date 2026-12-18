@@ -3232,6 +3232,85 @@ fn spectator_send_reports_truncated_confirmed_input_count() {
     );
 }
 
+/// #1103: a spectator whose stream has started is closed, not sent the
+/// frame after an unservable gap. An `Input` numbers its frames
+/// consecutively from its oldest, so that frame would reach the spectator
+/// under the number of the first skipped one, and every later frame too.
+#[test]
+#[cfg(feature = "hot-join")]
+fn a_started_spectator_stream_closes_at_a_skipped_frame() {
+    let observer = Arc::new(crate::telemetry::CollectingObserver::new());
+    let _scope = crate::telemetry::push_violation_observer(
+        Arc::clone(&observer) as Arc<dyn ViolationObserver>
+    );
+    let spectator = test_addr(9127);
+    let mut session: P2PSession<TestConfig> = SessionBuilder::new()
+        .with_num_players(2)
+        .expect("num_players")
+        .add_player(PlayerType::Local, PlayerHandle::new(0))
+        .expect("local player")
+        .add_player(PlayerType::Remote(test_addr(9128)), PlayerHandle::new(1))
+        .expect("remote player")
+        .add_player(PlayerType::Spectator(spectator), PlayerHandle::new(2))
+        .expect("spectator")
+        .start_p2p_session(DummySocket)
+        .expect("session");
+    for frame in 0..=6 {
+        session.sync_layer.add_local_input(
+            PlayerHandle::new(0),
+            PlayerInput::new(Frame::new(frame), 1_u8),
+        );
+        session.sync_layer.add_remote_input(
+            PlayerHandle::new(1),
+            PlayerInput::new(Frame::new(frame), 2_u8),
+        );
+        if frame < 6 {
+            session.sync_layer.advance_frame();
+        }
+    }
+    session
+        .player_reg
+        .spectators
+        .get_mut(&spectator)
+        .expect("spectator endpoint")
+        .force_running_for_tests();
+    session.next_spectator_frame = Frame::new(0);
+    session
+        .send_confirmed_inputs_to_spectators(Frame::new(1))
+        .expect("frames 0 and 1 go out");
+
+    // Slot 1 reopened at 6 after freezing at 2: frame 2 is gone. A test
+    // seam: only the floor is armed, not a full reopen, which is enough to
+    // drive the stream's real skip branch.
+    session
+        .sync_layer
+        .set_reactivation_floor(PlayerHandle::new(1), Frame::new(6), Frame::new(2))
+        .expect("arm the reactivation floor");
+    session
+        .send_confirmed_inputs_to_spectators(Frame::new(5))
+        .expect("the skip does not error the advance");
+
+    let endpoint = session
+        .player_reg
+        .spectators
+        .get(&spectator)
+        .expect("spectator endpoint");
+    assert!(
+        endpoint.is_disconnected(),
+        "the started stream closes at the gap"
+    );
+    assert!(observer.violations().iter().any(|violation| violation
+        .message
+        .contains("does not follow the spectator stream")));
+    session.poll_remote_clients();
+    assert!(
+        session.events().any(
+            |event| matches!(event, FortressEvent::Disconnected { addr } if addr == spectator)
+        ),
+        "the application hears the spectator dropped"
+    );
+}
+
 #[test]
 #[cfg(feature = "hot-join")]
 fn spectator_flush_skips_unservable_reactivation_gap_instead_of_wedging() {
