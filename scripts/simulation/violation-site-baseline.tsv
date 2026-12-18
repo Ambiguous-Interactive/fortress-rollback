@@ -17,6 +17,7 @@ site_id	kind	message_json
 11b5de0c88e48fc6	NetworkProtocol	"\"ignoring decoded message from unknown source address {:?}; this may indicate stale traffic, spoofing, or a peer NAT rebind. Further warnings are suppressed for this session; see SessionMetrics::unknown_source_packets for the running count\""
 123160ca75f65882	NetworkProtocol	"\"Coordinator endpoint at {:?} is gone while the reopened reactivation for slot {} frame {} was pending; closing the attempt locally as {}\""
 13a2b82b64c16b8d	InputQueue	"\"Prediction frame is null when it should be set\""
+13e3627d2d8a41eb	NetworkProtocol	"\"Ignoring ReactivateSlot for slot {} from {:?}: frame {} is at or below the attempt that sender aborted at frame {}\""
 14612c8973d17cff	InternalError	"\"Failed to reserve {} hot-join bridge inputs\""
 1499143700b131d5	InternalError	"\"Invalid player handle {} when handling input event - ignoring\""
 15a7b6cd02c03997	FrameSync	"\"Clamping confirmed frame {} to first_incorrect {} - this may indicate a bug\""

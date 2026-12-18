@@ -708,6 +708,17 @@ where
     /// so every genuine new attempt carries a strictly higher frame.
     /// Bounded: at most one entry per player handle.
     npeer_closed_attempt_frames: BTreeMap<PlayerHandle, Frame>,
+    /// Survivor-side high-water of `JoinAborted{h, F}` outcomes that matched
+    /// nothing pending here, per slot and sender. A directive from that
+    /// sender at or below `F` belongs to an attempt it already aborted: it
+    /// arrived reordered behind the outcome, which this survivor acked as
+    /// concluded, so the coordinator no longer awaits it (#1090). Keyed by
+    /// sender, so a peer can only close its own attempts, never block
+    /// another coordinator's. Bounded: one entry per slot and known remote.
+    /// It only refuses directives and never changes connect status, so it is
+    /// left out of `carries_orchestration_state`: one stray abort must not
+    /// cost a plain survivor its poll-time confirmed-frame fold.
+    npeer_unmatched_aborts: BTreeMap<(PlayerHandle, T::Address), Frame>,
     /// Per-handle serve-retry backoff. A serve that times out records the frame
     /// before which no new serve for that handle may open. The delay grows
     /// exponentially with consecutive timeouts, so a peer that can drive the
@@ -737,6 +748,7 @@ impl<T: Config> Default for HotJoinState<T> {
             npeer_next_serve_min_frame: Frame::NULL,
             pending_reactivation: None,
             npeer_closed_attempt_frames: BTreeMap::new(),
+            npeer_unmatched_aborts: BTreeMap::new(),
             serve_retry: BTreeMap::new(),
         }
     }
@@ -1687,6 +1699,7 @@ impl<T: Config> P2PSession<T> {
                 npeer_next_serve_min_frame: Frame::NULL,
                 pending_reactivation: None,
                 npeer_closed_attempt_frames: BTreeMap::new(),
+                npeer_unmatched_aborts: BTreeMap::new(),
                 serve_retry: BTreeMap::new(),
             },
             #[cfg(feature = "hot-join")]

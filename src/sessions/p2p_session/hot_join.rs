@@ -1925,6 +1925,25 @@ impl<T: Config> P2PSession<T> {
             .or_insert(frame);
     }
 
+    /// Records a `JoinAborted{handle, frame}` from `sender` that matched
+    /// nothing pending here (#1090). See
+    /// [`HotJoinState::npeer_unmatched_aborts`]. Only a valid slot and a known
+    /// remote are recorded, which bounds the map.
+    #[cfg(feature = "hot-join")]
+    fn record_unmatched_npeer_abort(&mut self, sender: &T::Address, handle: usize, frame: Frame) {
+        let handle = PlayerHandle::new(handle);
+        if !handle.is_valid_player_for(self.num_players)
+            || !self.player_reg.remotes.contains_key(sender)
+        {
+            return;
+        }
+        self.hot_join
+            .npeer_unmatched_aborts
+            .entry((handle, sender.clone()))
+            .and_modify(|aborted| *aborted = std::cmp::max(*aborted, frame))
+            .or_insert(frame);
+    }
+
     /// Restores a REOPENED slot to its captured pre-reopen reserved state —
     /// the `JoinAborted` restore, shared by the lifecycle handler, the
     /// implied-abort close (a strictly-newer same-coordinator directive with
@@ -2536,6 +2555,30 @@ impl<T: Config> P2PSession<T> {
                     pending.handle,
                     pending.frame,
                     pending.coordinator_addr
+                );
+                return;
+            }
+        }
+
+        // A directive its sender already aborted: it arrived reordered behind
+        // the outcome, which this survivor acked as concluded, so the
+        // coordinator no longer awaits it here (#1090). It runs after the
+        // pending-attempt handling, so a newer directive still concludes a
+        // pending attempt whose own outcome was lost.
+        if let Some(&aborted) = self
+            .hot_join
+            .npeer_unmatched_aborts
+            .get(&(handle, sender.clone()))
+        {
+            if frame <= aborted {
+                report_violation!(
+                    ViolationSeverity::Warning,
+                    ViolationKind::NetworkProtocol,
+                    "Ignoring ReactivateSlot for slot {} from {:?}: frame {} is at or below the attempt that sender aborted at frame {}",
+                    handle,
+                    sender,
+                    frame,
+                    aborted
                 );
                 return;
             }
@@ -3192,6 +3235,9 @@ impl<T: Config> P2PSession<T> {
     ) {
         let Some(pending) = &self.hot_join.pending_reactivation else {
             self.metrics.record_hot_join_lifecycle_message_ignored();
+            if !self.is_own_concluded_attempt_straggler(body.handle, body.frame) {
+                self.record_unmatched_npeer_abort(sender, body.handle, body.frame);
+            }
             return;
         };
         let matches = pending.handle.as_usize() == body.handle
@@ -3204,6 +3250,10 @@ impl<T: Config> P2PSession<T> {
                 self.metrics.record_hot_join_lifecycle_message_ignored();
                 return;
             }
+            let pending_handle = pending.handle;
+            let pending_frame = pending.frame;
+            let pending_coordinator = pending.coordinator_addr.clone();
+            self.record_unmatched_npeer_abort(sender, body.handle, body.frame);
             report_violation!(
                 ViolationSeverity::Warning,
                 ViolationKind::NetworkProtocol,
@@ -3211,9 +3261,9 @@ impl<T: Config> P2PSession<T> {
                 body.handle,
                 body.frame,
                 sender,
-                pending.handle,
-                pending.frame,
-                pending.coordinator_addr
+                pending_handle,
+                pending_frame,
+                pending_coordinator
             );
             return;
         }

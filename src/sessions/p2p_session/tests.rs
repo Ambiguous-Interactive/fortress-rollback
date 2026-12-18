@@ -1368,6 +1368,135 @@ fn disconnect_player_at_frame_reports_missing_handles_and_endpoints() {
     }
 }
 
+/// A four-player survivor (local slot 0) with remote peers at slots 1 and 3
+/// and slot 2 dropped: frozen and disconnected, so a directive to reopen it
+/// passes the slot gates.
+#[cfg(feature = "hot-join")]
+fn survivor_with_a_dropped_slot(
+    coordinator: SocketAddr,
+    owner: SocketAddr,
+    other: SocketAddr,
+) -> P2PSession<TestConfig> {
+    let mut session: P2PSession<TestConfig> = SessionBuilder::new()
+        .with_num_players(4)
+        .expect("num_players")
+        .add_player(PlayerType::Local, PlayerHandle::new(0))
+        .expect("local player")
+        .add_player(PlayerType::Remote(coordinator), PlayerHandle::new(1))
+        .expect("coordinator")
+        .add_player(PlayerType::Remote(owner), PlayerHandle::new(2))
+        .expect("dropped slot owner")
+        .add_player(PlayerType::Remote(other), PlayerHandle::new(3))
+        .expect("another peer")
+        .start_p2p_session(DummySocket)
+        .expect("session");
+    session.local_connect_status[2].disconnected = true;
+    session
+        .sync_layer
+        .freeze_player(PlayerHandle::new(2), Frame::new(0))
+        .expect("freeze the dropped slot");
+    session
+}
+
+/// #1090: a survivor that never accepted directive `(h, F)` gets the
+/// coordinator's `JoinAborted{h, F}` first, acks it as concluded, and then a
+/// reordered copy of the directive. The attempt is over, so the survivor must
+/// not take it up: the coordinator stopped awaiting this survivor when the
+/// concluded ack arrived. The record is the sender's own: another peer's
+/// directive, and the same sender's next attempt, are still taken up.
+#[test]
+#[cfg(feature = "hot-join")]
+fn an_abort_before_its_directive_closes_the_attempt() {
+    use crate::network::messages::{JoinAborted, ReactivateSlot};
+
+    let coordinator = test_addr(9141);
+    let owner = test_addr(9142);
+    let other = test_addr(9143);
+    let directive = |frame: i32| ReactivateSlot {
+        handle: 2,
+        frame: Frame::new(frame),
+    };
+    let abort = |frame: i32| JoinAborted {
+        handle: 2,
+        frame: Frame::new(frame),
+    };
+
+    // Baseline: the directive alone is taken up.
+    let mut session = survivor_with_a_dropped_slot(coordinator, owner, other);
+    session.handle_reactivate_directive(&coordinator, &directive(10));
+    assert!(
+        session.hot_join.pending_reactivation.is_some(),
+        "the directive alone is accepted"
+    );
+
+    let mut session = survivor_with_a_dropped_slot(coordinator, owner, other);
+    session.handle_join_aborted_directive(&coordinator, &abort(10));
+    session.handle_reactivate_directive(&coordinator, &directive(10));
+    assert!(
+        session.hot_join.pending_reactivation.is_none(),
+        "the reordered directive of an aborted attempt is not taken up"
+    );
+    // A delayed outcome of an older attempt keeps the high-water.
+    session.handle_join_aborted_directive(&coordinator, &abort(8));
+    session.handle_reactivate_directive(&coordinator, &directive(9));
+    assert!(
+        session.hot_join.pending_reactivation.is_none(),
+        "nor an older one"
+    );
+    session.handle_reactivate_directive(&other, &directive(10));
+    assert!(
+        session
+            .hot_join
+            .pending_reactivation
+            .as_ref()
+            .is_some_and(|pending| pending.coordinator_addr == other),
+        "another peer's directive is taken up"
+    );
+
+    let mut session = survivor_with_a_dropped_slot(coordinator, owner, other);
+    session.handle_join_aborted_directive(&coordinator, &abort(10));
+    session.handle_reactivate_directive(&coordinator, &directive(11));
+    assert!(
+        session.hot_join.pending_reactivation.is_some(),
+        "the sender's next attempt is taken up"
+    );
+    // An abort that matches another attempt pending here is recorded too.
+    session.handle_join_aborted_directive(&other, &abort(10));
+    assert_eq!(
+        session
+            .hot_join
+            .npeer_unmatched_aborts
+            .get(&(PlayerHandle::new(2), other)),
+        Some(&Frame::new(10))
+    );
+
+    // A pending attempt whose outcome was lost, then the abort of the
+    // sender's next attempt, then that attempt's reordered directive: the
+    // newer directive still concludes the stale pending attempt, and is not
+    // taken up itself.
+    let mut session = survivor_with_a_dropped_slot(coordinator, owner, other);
+    session.handle_reactivate_directive(&coordinator, &directive(10));
+    session.handle_join_aborted_directive(&coordinator, &abort(12));
+    session.handle_reactivate_directive(&coordinator, &directive(12));
+    assert!(
+        session.hot_join.pending_reactivation.is_none(),
+        "the stale attempt is concluded and the aborted one not taken up"
+    );
+
+    // An abort from an unknown address, or for a slot out of range, is not
+    // recorded: the record is bounded by slots and known remotes.
+    let mut session = survivor_with_a_dropped_slot(coordinator, owner, other);
+    session.handle_join_aborted_directive(&test_addr(9144), &abort(10));
+    session.handle_join_aborted_directive(
+        &coordinator,
+        &JoinAborted {
+            handle: 9,
+            frame: Frame::new(10),
+        },
+    );
+    assert!(session.hot_join.npeer_unmatched_aborts.is_empty());
+}
+
 #[test]
 #[cfg(feature = "hot-join")]
 fn reactivate_directive_reports_owner_and_missing_status_guards() {
@@ -4032,6 +4161,14 @@ fn every_hot_join_orchestration_field_invalidates_the_poll_fold() {
             .npeer_closed_attempt_frames
             .insert(PlayerHandle::new(1), Frame::new(1));
     });
+    let mut hot_join = HotJoinState::<TestConfig>::default();
+    hot_join
+        .npeer_unmatched_aborts
+        .insert((PlayerHandle::new(1), addr), Frame::new(1));
+    assert!(
+        !hot_join.carries_orchestration_state(),
+        "an unmatched-abort record never changes connect status, so it keeps the fold"
+    );
     assert_detected("serve retry backoff", |hot_join| {
         hot_join.serve_retry.insert(
             PlayerHandle::new(1),
