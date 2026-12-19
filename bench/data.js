@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797631892641,
+  "lastUpdate": 1797708623305,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "db9d0654e4dbda6456cea7a33deb2fd6566762c7",
-          "message": "fix(codec): charge every input-sized entry against one decode-wide budget (#1000) (#1018)\n\n## Summary\n\nCloses #1000. bincode yields as many sequence elements and map entries\nas a length prefix declares, and charges only their bytes against its\n`Limit`. Elements with an empty encoding (`()`, unit structs,\n`PhantomData`, structs whose fields are all skipped) cost no input, so\nan 8-byte prefix could drive up to 2^64 element decodes from a peer's\n`Config::State` snapshot (CPU) or, for non-zero-sized types, grow memory\nwithout bound.\n\n## Fix\n\n- `codec_depth` gives each decode one entry budget (`EntryBudget`, a\n`Cell` on the decode's stack; no allocation). Every element of an\ninput-sized sequence and every key of an input-sized map draws one\nentry. Tuples and structs take their field count from the type, so they\ndraw nothing.\n- Budget: one entry per input byte plus `EMPTY_ENTRY_ALLOWANCE` (4,096).\nEach entry with a non-empty encoding owns at least one input byte that\nno other entry owns (its tag, length prefix or scalar bytes), so only\nempty-encoded entries can exceed one per byte. A value holding up to\n4,096 of them always decodes. The error names the budget.\n- `decode_bounded_prefix_with_consumed` (replay files, bridge inputs)\nbudgets from the remaining stream while it decodes. It then checks the\nentries drawn against the bytes the value actually consumed. Without\nthat check, a replay of many short values could draw the whole stream's\nbudget once per value, which is quadratic.\n- Out of scope, as with allocation: a hand-written `Deserialize` that\npasses an input-derived length to `deserialize_tuple` is not charged.\nThe module docs and `docs/threat-model.md` say so.\n\n## Tests\n\n- Red first (42c1220b): `Vec<CountedUnit>` declaring 2^40 elements in 8\nbytes reached the test's 2^20-decode cap on every production path\n(`decode_bounded_prefix_with_consumed`, `decode_bounded_with_consumed`,\nhot-join `decode_bounded`).\n- Now each path fails after at most `len + 4096 + 1` element decodes,\nwith an entry-budget error. That covers the map case (`BTreeMap<(),\nCountedUnit>`).\n- Boundary and mutant tests:\n  - exactly `limit` entries decode and `limit + 1` fail;\n  - nested containers share one budget;\n  - type-sized containers draw nothing;\n  - dense values always fit;\n- the prefix post-check is pinned at its exact boundary (verified: it\nfails with the check removed or with `>` mutated to `>=`).\n- Existing transparency tests now decode through the production budget.\n\n## Cost\n\nFixed-width `Config::Input` decodes (the per-packet hot path) never open\nan input-sized container, so they draw nothing. The only added cost is\none `Cell` on the stack and a 16-byte `Limits` copy.\n\n## Validation\n\n- Local runs:\n  - fmt;\n  - clippy (CI command, all features);\n  - `cargo tfull`: 4007/4007;\n  - doctest;\n  - doc with `-D warnings`;\n  - `agent-preflight --full`;\n  - hot-join workspace suite: 4008/4008.\n- i686 (`--target i686-unknown-linux-gnu`): the codec tests pass, 115 of\n115. The hostile claim is capped at `usize::MAX`, so a 32-bit target\nreaches the budget instead of rejecting the length.\n- Fresh-context review: no Critical or Major findings. Its Minor\nfindings (quadratic replay work, a vacuous map assertion, doc precision,\nthe boundary mutant) are fixed in 7d0ce8b5 and ab956bd6, and a re-review\nconfirmed them.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-13T18:32:19Z",
-          "tree_id": "8498f5b44995af062a7b65a21c19720ea649c00a",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/db9d0654e4dbda6456cea7a33deb2fd6566762c7"
-        },
-        "date": 1797187456051,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39804,
-            "range": "± 737",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 25133,
-            "range": "± 140",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1244,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2787,
-            "range": "± 202",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2818,
             "range": "± 224",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "dfab09ad11a3fe3c58c835a71a0470069b36c60e",
+          "message": "test(simulation): recalibrate the nightly H-BLOAT probe for v5 and ack coalescing (#1131) (#1134)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nFixes #1131. `CI - Simulation Tests (Nightly)` has been red on `main`\nevery night since 2026-12-14. The ignored, nightly-only targeted probe\n`h_bloat_scale_fragmentation_interaction_is_bounded_and_recovers` fails.\n`merge_nightly_sometimes_state_census` then finds 3 of 4 targeted\nartifacts. No PR lane runs the probe, so neither drift below was caught\nat merge.\n\nTwo merged changes moved it. Each is attributed by running the probe at\nthe commit and at its parent (table on #1131):\n\n1. **#1043 (afc29fc2) carries the input ack on the next Input** instead\nof a standalone InputAck. Its parent, 170ab5f4, passes with the\nlast-green summary line; #1043 fails. At 8,750 B/s on `main`, the\nbandwidth-only Ignore control admits all 22,963 of its bytes within the\nrate plus the 8 KiB burst and never queues:\n- the zero-fragment Ignore control stopped queueing (`the zero-fragment\nIgnore control must activate the configured bucket`);\n- the matched run lost its congestion: 0 tail drops, a 1 KB peak queue,\nand Obey peers 2..15 never wait.\n2. **#1085 (ebda2d2f, protocol v5) adds `Input.blank_reference`, one\nbyte.** The probe at #1085's parent (ebb1309a) gives Ignore [1501, 1501]\nand Obey [1501, 1507]. At #1085 it gives [1502, 1502] and [1502, 1472].\n- Peer 1's last Obey Input below the boundary goes from 1,471 to 1,472\nbytes.\n- `queue_message` alarms at `>=` 1,472, so the alarm fires one Input\nearlier.\n\n## Change (test only)\n\n- The constrained-link rate goes from 8,750 to **7,925 B/s**. Burst\n(8,192) and queue (32,768) are unchanged.\n- The alarm bytes are re-pinned, with a comment naming the commit that\nmoved each value.\n- No assertion is removed or loosened. The lower rate makes the link\nmore constrained.\n\n**How 7,925 was chosen.** A temporary sweep test (not committed) set the\nbandwidth policy on the four bandwidth runs and checked approximations\nof the probe's bandwidth-dependent assertions. Only 7,925 has been\nthrough the real test. Results with burst and queue fixed:\n\n| Rate (B/s) | Result |\n| --- | --- |\n| 5,000–7,750 | fails: Obey queues in the zero-fragment control, alarms\nmultiply, findings lost |\n| 7,800 | fails: admitted reduction < 5%, amplification |\n| **7,825** | pass |\n| 7,850–7,875 | fails: admitted-byte reduction < 5% |\n| **7,900–7,950** | pass |\n| 7,975–8,025 | fails: no sampled Obey drain step |\n| 8,050–8,750 | fails: the zero-fragment control no longer queues |\n\nChanging only the burst at 8,750 (2,048 to 7,168) never passed. 7,925 is\nthe middle of the contiguous band. It also has the widest margin on the\ntightest finding: an 8.1% admitted-byte cut against the 5% bar.\n\nIts summary line closely matches the last green nightly (49065501349,\nbefore #1043):\n\n| `H-BLOAT-SCALE` | last green (8,750, v4) | this PR (7,925, v5) |\n| --- | --- | --- |\n| admitted bytes, Ignore→Obey | 66,360→60,931 | 64,108→58,907 |\n| tail-dropped bytes | 110,030→15,089 | 97,190→4,236 |\n| max queue bytes | 32,764→32,380 | 32,758→32,045 |\n| max queue delay | 1,227→664 ms | 1,173→579 ms |\n| drain step | 412→412 | 412→412 |\n| zero-fragment / Obey skips | [3,3,0…] / [6,6,3…] | [3,3,0…] / [6,6,3…]\n|\n| work / resimulation | 22,472→36,974 / 11,352→25,908 | 22,366→36,891 /\n11,246→25,825 |\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none`: no mapped production path or symbol changed\n(`model-impact.py affected --base origin/main`: \"No mapped verification\nimpact\").\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (test-only change)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (the probe is red on `main` and green here)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (also with no features)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (N/A)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(N/A: test only)\n- [ ] I have updated relevant examples in the `examples/` directory\n(N/A)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Red, on `main` (cd430ede), using the nightly command:**\n\n`cargo nextest run --profile ci-simulation-nightly --release\n--run-ignored ignored-only -E\n'test(simulation::census::h_bloat_scale_fragmentation_interaction_is_bounded_and_recovers)'\n--test simulation --features hot-join`\n\nIt fails with `unconstrained Ignore emitted an unexpected oracle\nfailure: … encoded_bytes=1502`, the same failure as the nightly.\n\n**Green:** the same command passes in 4.4 s.\n\n**Full nightly lane, run locally:**\n\n- every probe and shard in the fleet `-E` filter, with\n`FORTRESS_SIM_TIER=nightly` and the seed base of the last red run;\n- then `merge_nightly_sometimes_state_census`.\n\nAll 13 tests passed: 8 shards, the 2026-12 seed regression and 4\ntargeted probes, in 1,116 s. The census merge then passed with all four\ntargeted artifacts present. On `main` it fails with `expected 4 targeted\nprobe artifacts, found 3`.\n\n**Other checks:**\n\n- `cargo tfull`: 4,147 passed, 78 skipped.\n- `cargo test --doc`, rustdoc `-D warnings`, and `agent-preflight.py\n--full`: doctests 160 passed; rustdoc clean; preflight passes. `cargo\nclippy --workspace --all-targets -- -D warnings` is clean with no\nfeatures and with `tokio,json`.\n- `pytest scripts/tests`: 3,509 passed, 2 skipped.\n- `public_api_census.py --check`: matches (2,983 symbols).\n- `check-changelog-release-ready.py` and plan hygiene: pass.\n\n## Risks\n\n- **Fragile calibration.** The probe sits on a near-capacity edge whose\nresponse to the rate is non-monotonic (7,825 passes, 7,850 fails). Any\nchange to per-frame demand on that link can break it again. Only the\nnightly runs it, so the break surfaces a day later. The same thing\nhappened here, and it went unnoticed for six nights (#1132, #718).\n- **Oracle.** No assertion was deleted, skipped or loosened. The fixture\nrate changed to restore the probe's own premise, which its unchanged\nassertions check: the zero-fragment Ignore control queues and the\nzero-fragment Obey control does not. A maintainer may prefer a different\ncalibration. That is a one-constant change.\n\n- **Fresh-context review:** no blocking findings. Its should-fixes were\napplied: the code comments no longer claim more than the sweep shows,\nattribution is by bisect, and the 1,471-byte figure is marked as a\ndeduction. Its one out-of-scope finding is #1133: an ignored \"nightly\"\nfragmentation test that no workflow runs is red on `main`.\n\n## Rollback\n\nRevert this commit. The nightly lane goes back to red with the same\nfailure; no production code is involved.\n\n## Related Issues\n\nFixes #1131. Related: #1043, #1085, #1132, #718.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-19T19:17:43Z",
+          "tree_id": "82e6615c708ec4497ae82d87e504d00b1e5fc750",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/dfab09ad11a3fe3c58c835a71a0470069b36c60e"
+        },
+        "date": 1797708621329,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 45282,
+            "range": "± 1089",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 27351,
+            "range": "± 528",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1210,
+            "range": "± 22",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1370,
+            "range": "± 20",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2897,
+            "range": "± 263",
             "unit": "ns/iter"
           }
         ]
