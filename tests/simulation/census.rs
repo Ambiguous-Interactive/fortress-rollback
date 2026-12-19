@@ -291,7 +291,13 @@ fn scale_bandwidth_fragmentation_schedule(
     let constrained = LinkPolicy {
         fragmentation: Some(FragmentationPolicy { fragment_drop_rate }),
         bandwidth: include_bandwidth.then_some(BandwidthPolicy {
-            rate_bytes_per_second: 8_750,
+            // #1131: this probe first failed at #1043 (its parent passes).
+            // #1043 carries the input ack on the next Input instead of a
+            // standalone InputAck. Afterwards, at 8,750 B/s, the bandwidth-only
+            // Ignore control fit all 22,963 of its bytes within the rate plus
+            // the 8 KiB burst and never queued. 7,925 B/s puts the link back
+            // near capacity. #1131 records the sweep that chose it.
+            rate_bytes_per_second: 7_925,
             burst_bytes: 8_192,
             queue_capacity_bytes: 32_768,
         }),
@@ -1285,8 +1291,8 @@ fn h_pollcap_targeted_release_defers_without_starvation() {
 /// H-BLOAT scale interaction: an N=16 mesh with incompressible 32-byte inputs
 /// releases a bounded pending-input backlog into one constrained directed
 /// link. No-bandwidth and zero-fragment-loss controls separate queue activation
-/// and fragment loss from the matched app treatments. The pinned 8.75 KB/s
-/// rate, 8 KB burst, and 32 KB tail-drop queue exercise a bounded near-capacity
+/// and fragment loss from the matched app treatments. The pinned 7,925 B/s
+/// rate, 8 KiB burst, and 32 KiB tail-drop queue exercise a bounded near-capacity
 /// case, not a general model of every N=16 uplink. The backlog intentionally
 /// crosses the production IPv4 fragmentation alarm boundary on peers 0 and 1;
 /// those two exact alarms are premise evidence, while every other oracle
@@ -1364,21 +1370,27 @@ fn h_bloat_scale_fragmentation_interaction_is_bounded_and_recovers() {
             assert_eq!(census_count(ViolationSeverity::Warning), 2, "{label}");
             assert_eq!(census_count(ViolationSeverity::Error), 2, "{label}");
         };
+    // #1131: protocol v5 (#1085) adds `Input.blank_reference`, one byte, to
+    // every Input. Running the probe at #1085 and its parent shows the Ignore
+    // alarms moving from 1,501 to 1,502 bytes, and peer 1's Obey alarm from
+    // 1,507 to 1,472. The alarm fires at >= 1,472 bytes, so the extra byte
+    // puts peer 1's previous Input exactly on the threshold. That Input was
+    // therefore 1,471 bytes before v5.
     for (label, report, encoded_bytes) in [
         (
             "unconstrained Ignore",
             &unconstrained_ignore_report,
-            [1501, 1501],
+            [1502, 1502],
         ),
-        ("unconstrained Obey", &unconstrained_report, [1501, 1507]),
-        ("fragment Ignore", &fragment_ignore_report, [1501, 1501]),
-        ("fragment Obey", &fragment_obey_report, [1501, 1507]),
-        ("bandwidth Ignore", &bandwidth_ignore_report, [1501, 1501]),
-        ("bandwidth Obey", &bandwidth_obey_report, [1501, 1507]),
-        ("matched Ignore", &ignore_report, [1501, 1501]),
-        ("matched Obey", &obey_report, [1501, 1507]),
-        ("matched Ignore replay", &ignore_replay, [1501, 1501]),
-        ("matched Obey replay", &replay, [1501, 1507]),
+        ("unconstrained Obey", &unconstrained_report, [1502, 1472]),
+        ("fragment Ignore", &fragment_ignore_report, [1502, 1502]),
+        ("fragment Obey", &fragment_obey_report, [1502, 1472]),
+        ("bandwidth Ignore", &bandwidth_ignore_report, [1502, 1502]),
+        ("bandwidth Obey", &bandwidth_obey_report, [1502, 1472]),
+        ("matched Ignore", &ignore_report, [1502, 1502]),
+        ("matched Obey", &obey_report, [1502, 1472]),
+        ("matched Ignore replay", &ignore_replay, [1502, 1502]),
+        ("matched Obey replay", &replay, [1502, 1472]),
     ] {
         assert_expected_fragmentation_alarms(label, report, encoded_bytes);
     }
