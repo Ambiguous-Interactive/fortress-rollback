@@ -13,9 +13,9 @@
 
 use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion};
 use fortress_rollback::{
-    Config, DisconnectBehavior, FortressError, FortressEvent, FortressRequest, Message,
-    NonBlockingSocket, P2PSession, PlayerHandle, PlayerType, ProtocolConfig, SessionBuilder,
-    SessionState, UdpNonBlockingSocket, NULL_FRAME,
+    Config, DesyncDetection, DisconnectBehavior, FortressError, FortressEvent, FortressRequest,
+    Message, NonBlockingSocket, P2PSession, PlayerHandle, PlayerType, ProtocolConfig,
+    SessionBuilder, SessionState, UdpNonBlockingSocket, NULL_FRAME,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -114,10 +114,20 @@ fn poll_mesh(sessions: &mut [P2PSession<BenchConfig>], clock: &ManualClock) {
 }
 
 fn handle_requests(requests: impl IntoIterator<Item = FortressRequest<BenchConfig>>) {
+    handle_requests_with(requests, false);
+}
+
+/// Fulfils requests; with `checksums`, every save carries a checksum derived
+/// from the frame alone, so every peer reports the same value.
+fn handle_requests_with(
+    requests: impl IntoIterator<Item = FortressRequest<BenchConfig>>,
+    checksums: bool,
+) {
     for request in requests {
         match request {
             FortressRequest::SaveGameState { cell, frame } => {
-                cell.save(frame, Some(BenchState), None);
+                let checksum = checksums.then(|| u128::from(frame.as_i32().unsigned_abs()));
+                cell.save(frame, Some(BenchState), checksum);
             },
             FortressRequest::LoadGameState { cell, .. } => {
                 black_box(cell.load());
@@ -130,14 +140,18 @@ fn handle_requests(requests: impl IntoIterator<Item = FortressRequest<BenchConfi
 }
 
 fn synchronized_mesh(num_players: usize) -> (Vec<P2PSession<BenchConfig>>, ManualClock) {
-    let (sessions, clock, _fabric) = mesh_fixture(num_players, DisconnectBehavior::default());
+    let (sessions, clock, _fabric) = mesh_fixture(num_players, DisconnectBehavior::default(), None);
     (sessions, clock)
 }
 
+/// Builds and warms a synchronized mesh. `desync`, when set, overrides the
+/// builder's detection mode and makes every save carry a checksum.
 fn mesh_fixture(
     num_players: usize,
     disconnect_behavior: DisconnectBehavior,
+    desync: Option<DesyncDetection>,
 ) -> (Vec<P2PSession<BenchConfig>>, ManualClock, Fabric) {
+    let checksums = desync.is_some();
     let addresses = addresses(num_players);
     let fabric: Fabric = Arc::new(Mutex::new(
         addresses
@@ -164,6 +178,9 @@ fn mesh_fixture(
             .expect("supported benchmark player count")
             .with_protocol_config(protocol_config)
             .with_disconnect_behavior(disconnect_behavior);
+        if let Some(mode) = desync {
+            builder = builder.with_desync_detection_mode(mode);
+        }
         for (player_index, &addr) in addresses.iter().enumerate() {
             let player_type = if player_index == local_index {
                 PlayerType::Local
@@ -211,7 +228,7 @@ fn mesh_fixture(
         }
         for session in &mut sessions {
             let requests = session.advance_frame().expect("advance warmup frame");
-            handle_requests(requests);
+            handle_requests_with(requests, checksums);
         }
         for _ in 0..3 {
             poll_mesh(&mut sessions, &clock);
@@ -273,7 +290,7 @@ fn post_drop_mesh(
     SocketAddr,
 ) {
     let (mut sessions, clock, fabric) =
-        mesh_fixture(num_players, DisconnectBehavior::ContinueWithout);
+        mesh_fixture(num_players, DisconnectBehavior::ContinueWithout, None);
     let victim = num_players - 1;
     let dead = addresses(num_players)[victim];
     sessions.pop();
@@ -606,11 +623,91 @@ fn bench_full_frame(c: &mut Criterion) {
     group.finish();
 }
 
+/// One timed cycle of the hot-path rows: `batch` frames of constant input and
+/// `advance_frame`, then two polls. Polling only after the batch delivers each
+/// peer's `batch` inputs at once, so one cumulative ack retires them together.
+/// A constant input keeps every prediction right, so no rollback adds noise.
+fn batched_cycle(
+    sessions: &mut [P2PSession<BenchConfig>],
+    clock: &ManualClock,
+    batch: usize,
+    checksums: bool,
+) {
+    for _ in 0..batch {
+        for (player_index, session) in sessions.iter_mut().enumerate() {
+            session
+                .add_local_input(PlayerHandle::new(player_index), BenchInput(0))
+                .expect("stage hot-path input");
+        }
+        for session in sessions.iter_mut() {
+            handle_requests_with(
+                session.advance_frame().expect("advance hot-path frame"),
+                checksums,
+            );
+        }
+    }
+    for _ in 0..2 {
+        clock.advance(Duration::from_millis(8));
+        for session in sessions.iter_mut() {
+            session.poll_remote_clients();
+        }
+    }
+}
+
+/// Rows for the 2026-12-16 hot-path hunt (#1094, #1095), timing one
+/// [`batched_cycle`] over a whole mesh.
+///
+/// - `batched_receive/N=*/k=*`: desync detection off; acks retire `k` frames
+///   at once (#1094).
+/// - `desync_compare/N=*/batch=*`: desync detection on at interval 1 with a
+///   checksum on every save, so every peer's report is compared each advance
+///   (#1095).
+///
+/// Informational: no budget is enforced, and the group name is not the one
+/// the CI budget job selects. Each fixture is built on its row's first call.
+fn bench_hot_path(c: &mut Criterion) {
+    let mut group = c.benchmark_group("H-16P hot path");
+    let rows: [(&str, &[usize], Option<DesyncDetection>); 2] = [
+        ("batched_receive", &[1, 2, 4], None),
+        (
+            "desync_compare",
+            &[1, 4],
+            Some(DesyncDetection::On { interval: 1 }),
+        ),
+    ];
+    for num_players in [8, 16] {
+        for (name, batches, desync) in rows {
+            for &batch in batches {
+                let label = if desync.is_some() { "batch" } else { "k" };
+                let mut fixture: Option<(Vec<P2PSession<BenchConfig>>, ManualClock)> = None;
+                group.bench_function(
+                    BenchmarkId::new(name, format!("N={num_players}/{label}={batch}")),
+                    |b| {
+                        let (sessions, clock) = fixture.get_or_insert_with(|| {
+                            let mode = desync.unwrap_or(DesyncDetection::Off);
+                            let (sessions, clock, _fabric) = mesh_fixture(
+                                num_players,
+                                DisconnectBehavior::default(),
+                                Some(mode),
+                            );
+                            (sessions, clock)
+                        });
+                        let checksums = desync.is_some();
+                        b.iter(|| batched_cycle(sessions, clock, batch, checksums));
+                    },
+                );
+            }
+        }
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_confirmed_frame,
     bench_advance_frame,
     bench_post_drop_advance_frame,
-    bench_full_frame
+    bench_full_frame,
+    bench_hot_path
 );
 criterion_main!(benches);

@@ -19898,6 +19898,74 @@ fn sync_health_reports_the_earliest_mismatch_regardless_of_arrival_order() {
     );
 }
 
+/// #1095: the comparison's removal scratch is session-owned. Each endpoint's
+/// pass removes only the frames it compared from its own pending reports, and
+/// the scratch is empty again once the comparison returns, keeping its
+/// capacity for the next one.
+#[test]
+fn checksum_comparison_removes_each_endpoints_frames_and_empties_its_scratch() {
+    let mut session = create_three_player_desync_session();
+    let addr_b = test_addr(8080);
+    let addr_d = test_addr(8081);
+
+    for _ in 0..6 {
+        session.sync_layer.advance_frame();
+    }
+    session
+        .sync_layer
+        .set_last_confirmed_frame(Frame::new(4), session.save_mode);
+    for frame in 0..6 {
+        session.local_checksum_history.insert(Frame::new(frame), 7);
+    }
+
+    // Frames 4 and 5 are not confirmed yet, so their reports must wait.
+    let reports = [(addr_b, [0, 1, 5]), (addr_d, [2, 3, 4])];
+    for (addr, frames) in reports {
+        let remote = session
+            .player_reg
+            .remotes
+            .get_mut(&addr)
+            .expect("remote endpoint exists");
+        for frame in frames {
+            remote.pending_checksums.insert(Frame::new(frame), 7);
+        }
+    }
+    session.compare_local_checksums_against_peers();
+
+    let pending = |session: &P2PSession<TestConfig>, addr: SocketAddr| -> Vec<Frame> {
+        session
+            .player_reg
+            .remotes
+            .get(&addr)
+            .expect("remote endpoint exists")
+            .pending_checksums
+            .keys()
+            .copied()
+            .collect()
+    };
+    assert_eq!(pending(&session, addr_b), [Frame::new(5)]);
+    assert_eq!(pending(&session, addr_d), [Frame::new(4)]);
+    assert_eq!(session.metrics.checksums_compared, 4);
+    assert_eq!(
+        session.checksum_removal_scratch,
+        Vec::<Frame>::new(),
+        "the scratch must be empty between comparisons"
+    );
+    let capacity = session.checksum_removal_scratch.capacity();
+    assert!(capacity >= 2, "the scratch must keep its capacity");
+
+    // Once frame 5 confirms, the next comparison reuses the same capacity.
+    session
+        .sync_layer
+        .set_last_confirmed_frame(Frame::new(6), session.save_mode);
+    session.compare_local_checksums_against_peers();
+    assert_eq!(pending(&session, addr_b), Vec::<Frame>::new());
+    assert_eq!(pending(&session, addr_d), Vec::<Frame>::new());
+    assert_eq!(session.metrics.checksums_compared, 6);
+    assert_eq!(session.checksum_removal_scratch, Vec::<Frame>::new());
+    assert_eq!(session.checksum_removal_scratch.capacity(), capacity);
+}
+
 // ==========================================
 // last_verified_frame Tests
 // ==========================================

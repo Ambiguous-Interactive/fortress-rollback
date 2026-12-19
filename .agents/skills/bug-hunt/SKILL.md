@@ -142,9 +142,10 @@ paths.
 - O(N·R) work repeated within one advance.
 - Decode work that is then thrown away.
 
-Coverage gaps to check against: `benches/` and `tests/allocation_contract.rs` do not cover k>1
-receive batches, recording, desync detection on, or SyncTest with `check_distance > 0`. R>1 meshes
-are covered for the send path only. A speed finding names the benchmark that would prove it.
+Coverage gaps to check against: `tests/allocation_contract.rs` does not cover k>1 receive batches,
+recording, or SyncTest with `check_distance > 0`, and with desync detection on it pins only the
+checksum comparison (#1095). `benches/` covers k>1 batches and desync detection on only in the
+`H-16P hot path` rows. A speed finding names the benchmark that would prove it.
 
 Known clean: telemetry hooks sit behind `if let Some`, and `report_violation!` formats only when it
 fires. Local input is encoded once per frame for every remote endpoint and once per confirmed frame
