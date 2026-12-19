@@ -14,14 +14,14 @@
 use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion};
 use fortress_rollback::{
     Config, DesyncDetection, DisconnectBehavior, FortressError, FortressEvent, FortressRequest,
-    Message, NonBlockingSocket, P2PSession, PlayerHandle, PlayerType, ProtocolConfig,
+    Message, MessageKind, NonBlockingSocket, P2PSession, PlayerHandle, PlayerType, ProtocolConfig,
     SessionBuilder, SessionState, UdpNonBlockingSocket, NULL_FRAME,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::hint::black_box;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use web_time::{Duration, Instant};
 
@@ -51,9 +51,16 @@ impl Config for BenchConfig {
 type Inbox = VecDeque<(SocketAddr, Message)>;
 type Fabric = Arc<Mutex<BTreeMap<SocketAddr, Inbox>>>;
 
+/// While set, every mesh socket keeps the `ChecksumReport`s it receives in
+/// its `held_reports` and delivers them, ahead of newer messages, on its first
+/// receive after the flag clears. Only the `desync_compare` rows set it (see
+/// [`batched_cycle`]).
+static HOLD_CHECKSUM_REPORTS: AtomicBool = AtomicBool::new(false);
+
 struct MeshSocket {
     local_addr: SocketAddr,
     fabric: Fabric,
+    held_reports: Inbox,
 }
 
 impl NonBlockingSocket<SocketAddr> for MeshSocket {
@@ -71,6 +78,26 @@ impl NonBlockingSocket<SocketAddr> for MeshSocket {
             .get_mut(&self.local_addr)
             .expect("local address registered before sessions start");
         let batch_len = inbox.len().min(MAX_RECEIVE_BATCH);
+        if HOLD_CHECKSUM_REPORTS.load(Ordering::Relaxed) {
+            let mut received = Vec::with_capacity(batch_len);
+            for (from, message) in inbox.drain(..batch_len) {
+                if fortress_rollback::__internal::message_metadata(&message).1
+                    == MessageKind::ChecksumReport
+                {
+                    self.held_reports.push_back((from, message));
+                } else {
+                    received.push((from, message));
+                }
+            }
+            return received;
+        }
+        if !self.held_reports.is_empty() {
+            return self
+                .held_reports
+                .drain(..)
+                .chain(inbox.drain(..batch_len))
+                .collect();
+        }
         inbox.drain(..batch_len).collect()
     }
 }
@@ -196,6 +223,7 @@ fn mesh_fixture(
                 .start_p2p_session(MeshSocket {
                     local_addr: addresses[local_index],
                     fabric: Arc::clone(&fabric),
+                    held_reports: Inbox::new(),
                 })
                 .expect("start benchmark P2P session"),
         );
@@ -624,15 +652,20 @@ fn bench_full_frame(c: &mut Criterion) {
 }
 
 /// One timed cycle of the hot-path rows: `batch` frames of constant input and
-/// `advance_frame`, then two polls. Polling only after the batch delivers each
-/// peer's `batch` inputs at once, so one cumulative ack retires them together.
-/// A constant input keeps every prediction right, so no rollback adds noise.
+/// `advance_frame`, then two polls. A constant input keeps every prediction
+/// right, so no rollback adds noise.
+///
+/// `advance_frame` polls the socket itself, so inputs and acks still flow
+/// between the batch's advances. With `checksums`, the sockets hold checksum
+/// reports back until the batch ends, so each session compares each
+/// endpoint's `batch` reports in one pass at its next advance (#1095).
 fn batched_cycle(
     sessions: &mut [P2PSession<BenchConfig>],
     clock: &ManualClock,
     batch: usize,
     checksums: bool,
 ) {
+    HOLD_CHECKSUM_REPORTS.store(checksums, Ordering::Relaxed);
     for _ in 0..batch {
         for (player_index, session) in sessions.iter_mut().enumerate() {
             session
@@ -646,6 +679,7 @@ fn batched_cycle(
             );
         }
     }
+    HOLD_CHECKSUM_REPORTS.store(false, Ordering::Relaxed);
     for _ in 0..2 {
         clock.advance(Duration::from_millis(8));
         for session in sessions.iter_mut() {
@@ -657,11 +691,14 @@ fn batched_cycle(
 /// Rows for the 2026-12-16 hot-path hunt (#1094, #1095), timing one
 /// [`batched_cycle`] over a whole mesh.
 ///
-/// - `batched_receive/N=*/k=*`: desync detection off; acks retire `k` frames
-///   at once (#1094).
+/// - `batched_receive/N=*/k=*`: desync detection off; every peer advances `k`
+///   frames between polls (#1094). Inputs are not held back, so these rows do
+///   not by themselves deliver `k`-frame batches (see [`batched_cycle`]).
 /// - `desync_compare/N=*/batch=*`: desync detection on at interval 1 with a
-///   checksum on every save, so every peer's report is compared each advance
-///   (#1095).
+///   checksum on every save, so every peer's report is compared. Reports are
+///   held for the batch, so each comparison pass covers about `batch` reports
+///   per endpoint (#1095). The hold also checks the kind of every message
+///   received during the batch, in both arms of a comparison.
 ///
 /// Informational: no budget is enforced, and the group name is not the one
 /// the CI budget job selects. Each fixture is built on its row's first call.
