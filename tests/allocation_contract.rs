@@ -143,10 +143,6 @@ struct MeshSocket {
 /// endpoint's reports one advance at a time. Holding them back while the mesh
 /// advances, then releasing them together, delivers several reports per
 /// endpoint in one receive batch, as a link that delays them would.
-///
-/// `Message` keeps its body crate-private, so the gate matches the derived
-/// `Debug` text. That allocates, but only inside a receive, never inside a
-/// measured `advance_frame`.
 struct ReportGate {
     /// Discard every report, so the session never has one to compare.
     withhold: bool,
@@ -193,10 +189,8 @@ impl NonBlockingSocket<SocketAddr> for MeshSocket {
     }
 }
 
-/// Whether `message` is a `ChecksumReport`, read from its derived `Debug`
-/// text: the body enum is crate-private.
 fn is_checksum_report(message: &Message) -> bool {
-    format!("{message:?}").contains("body: ChecksumReport(")
+    fortress_rollback::__internal::message_metadata(message).1 == MessageKind::ChecksumReport
 }
 
 fn measure<T>(operation: impl FnOnce() -> T) -> (T, Stats) {
@@ -1031,16 +1025,21 @@ fn pending_report_counts(session: &P2PSession<AllocationConfig>, num_players: us
 /// scratch, so a warmed comparison allocates nothing. Before the fix each
 /// endpoint's pass allocated its own list of compared frames and dropped it:
 /// one 16-byte allocation per remote endpoint per comparing frame, so 1, 3,
-/// and 7 at N=2, 4, and 8, with 1 or 4 reports per endpoint alike.
+/// and 7 at N=2, 4, and 8, whether each endpoint had 1 report or 2 to 4 in one
+/// receive batch.
 ///
 /// The measured frame also stores and sends a local checksum and sends the
 /// Input packets, so its stats are compared with the same frame in a run whose
 /// peer 0 withholds every report: the difference is the comparison's own
-/// allocation. A batch of 4 must compare more than one report from every
-/// endpoint in one pass. Report timing depends on each peer's place in the
-/// advance order, so the batch's last report is not always comparable yet.
+/// allocation. That difference cannot see an allocation the comparison makes
+/// whether or not a report arrived, so the control is also held to the
+/// desync-off send ceilings above: checksum sends and the local history add
+/// nothing to a warmed frame. A batch of 4 must compare more than one report
+/// from every endpoint in one pass. Report timing depends on each peer's place
+/// in the advance order, so the batch's last report is not always comparable
+/// yet.
 fn checksum_comparison_reuses_removal_scratch() {
-    for players in [2, 4, 8] {
+    for (players, operation_ceiling, byte_ceiling) in [(2, 2, 54), (4, 6, 162), (8, 15, 666)] {
         for batch in [1_u64, 4] {
             let label = format!("warmed {players}-peer desync comparison of {batch} reports");
             let reports = usize::try_from(batch).expect("batch fits usize");
@@ -1052,6 +1051,12 @@ fn checksum_comparison_reuses_removal_scratch() {
             assert!(
                 withheld_consumed.iter().all(|&count| count == 0),
                 "{label}: the control compared reports: {withheld_consumed:?}"
+            );
+            assert_allocation_ceiling(
+                &format!("{label}, control"),
+                withheld,
+                operation_ceiling,
+                byte_ceiling,
             );
             let fewest = if batch > 1 { 2 } else { 1 };
             assert!(

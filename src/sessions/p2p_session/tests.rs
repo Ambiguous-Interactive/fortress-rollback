@@ -19898,10 +19898,9 @@ fn sync_health_reports_the_earliest_mismatch_regardless_of_arrival_order() {
     );
 }
 
-/// #1095: the comparison's removal scratch is session-owned. Each endpoint's
-/// pass removes only the frames it compared from its own pending reports, and
-/// the scratch is empty again once the comparison returns, keeping its
-/// capacity for the next one.
+/// #1095: the comparison's removal scratch is session-owned. Each endpoint
+/// keeps only its own unconfirmed report, and the scratch is empty again once
+/// the comparison returns, keeping its capacity for the next one.
 #[test]
 fn checksum_comparison_removes_each_endpoints_frames_and_empties_its_scratch() {
     let mut session = create_three_player_desync_session();
