@@ -144,9 +144,11 @@ paths.
 
 Coverage gaps to check against: `tests/allocation_contract.rs` does not cover k>1 receive batches,
 recording, or SyncTest with `check_distance > 0`, and with desync detection on it pins only the
-checksum comparison (#1095). `benches/` covers k>1 batches and desync detection on only in the
-`H-16P hot path` rows. R>1 meshes are covered for the send path and the desync comparison only. A
-speed finding names the benchmark that would prove it.
+checksum comparison (#1095). `benches/` covers desync detection on only in the `H-16P hot path`
+`desync_compare` rows. No bench delivers k>1 input batches yet: `advance_frame` polls the socket
+itself, and the `batched_receive` rows do not hold messages back (#1094). R>1 meshes are covered
+for the send path and the desync comparison only. A speed finding names the benchmark that would
+prove it.
 
 Known clean: telemetry hooks sit behind `if let Some`, and `report_violation!` formats only when it
 fires. Local input is encoded once per frame for every remote endpoint and once per confirmed frame
