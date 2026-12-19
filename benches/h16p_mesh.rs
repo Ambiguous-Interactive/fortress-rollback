@@ -688,6 +688,33 @@ fn batched_cycle(
     }
 }
 
+/// Witness for the `desync_compare` rows: after one held [`batched_cycle`],
+/// session 0 has at least `batch - 1` reports pending from every endpoint, all
+/// for its next advance to compare in one pass. Without the hold each advance
+/// compares the reports that have arrived so far, and about one per endpoint
+/// is left.
+fn assert_reports_batched(
+    sessions: &mut [P2PSession<BenchConfig>],
+    clock: &ManualClock,
+    batch: usize,
+) {
+    batched_cycle(sessions, clock, batch, true);
+    let fewest = u64::try_from(batch.saturating_sub(1).max(1)).expect("batch fits u64");
+    let pending: Vec<u64> = (1..sessions.len())
+        .map(|remote| {
+            sessions[0]
+                .peer_metrics(PlayerHandle::new(remote))
+                .expect("read benchmark peer metrics")
+                .pending_checksums_len
+        })
+        .collect();
+    assert!(
+        pending.iter().all(|&count| count >= fewest),
+        "desync_compare batch={batch} must leave at least {fewest} reports per endpoint \
+         for one comparison pass: {pending:?}"
+    );
+}
+
 /// Rows for the 2026-12-16 hot-path hunt (#1094, #1095), timing one
 /// [`batched_cycle`] over a whole mesh.
 ///
@@ -722,11 +749,14 @@ fn bench_hot_path(c: &mut Criterion) {
                     |b| {
                         let (sessions, clock) = fixture.get_or_insert_with(|| {
                             let mode = desync.unwrap_or(DesyncDetection::Off);
-                            let (sessions, clock, _fabric) = mesh_fixture(
+                            let (mut sessions, clock, _fabric) = mesh_fixture(
                                 num_players,
                                 DisconnectBehavior::default(),
                                 Some(mode),
                             );
+                            if desync.is_some() {
+                                assert_reports_batched(&mut sessions, &clock, batch);
+                            }
                             (sessions, clock)
                         });
                         let checksums = desync.is_some();
