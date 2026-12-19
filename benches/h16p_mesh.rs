@@ -172,13 +172,13 @@ fn synchronized_mesh(num_players: usize) -> (Vec<P2PSession<BenchConfig>>, Manua
 }
 
 /// Builds and warms a synchronized mesh. `desync`, when set, overrides the
-/// builder's detection mode and makes every save carry a checksum.
+/// builder's detection mode; with `On`, every save carries a checksum.
 fn mesh_fixture(
     num_players: usize,
     disconnect_behavior: DisconnectBehavior,
     desync: Option<DesyncDetection>,
 ) -> (Vec<P2PSession<BenchConfig>>, ManualClock, Fabric) {
-    let checksums = desync.is_some();
+    let checksums = matches!(desync, Some(DesyncDetection::On { .. }));
     let addresses = addresses(num_players);
     let fabric: Fabric = Arc::new(Mutex::new(
         addresses
@@ -718,9 +718,10 @@ fn assert_reports_batched(
 /// Rows for the 2026-12-16 hot-path hunt (#1094, #1095), timing one
 /// [`batched_cycle`] over a whole mesh.
 ///
-/// - `batched_receive/N=*/k=*`: desync detection off; every peer advances `k`
-///   frames between polls (#1094). Inputs are not held back, so these rows do
-///   not by themselves deliver `k`-frame batches (see [`batched_cycle`]).
+/// - `batched_receive/N=*/k=1`: desync detection off, the control for
+///   `desync_compare`. Rows with `k > 1` wait for a fixture that holds inputs
+///   and acks across the batch (#1094): `advance_frame` polls the socket
+///   itself, so without one they would not deliver `k`-frame batches.
 /// - `desync_compare/N=*/batch=*`: desync detection on at interval 1 with a
 ///   checksum on every save, so every peer's report is compared. Reports are
 ///   held for the batch, so each comparison pass covers about `batch` reports
@@ -732,7 +733,7 @@ fn assert_reports_batched(
 fn bench_hot_path(c: &mut Criterion) {
     let mut group = c.benchmark_group("H-16P hot path");
     let rows: [(&str, &[usize], Option<DesyncDetection>); 2] = [
-        ("batched_receive", &[1, 2, 4], None),
+        ("batched_receive", &[1], None),
         (
             "desync_compare",
             &[1, 4],

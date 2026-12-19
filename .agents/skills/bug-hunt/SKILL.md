@@ -146,7 +146,7 @@ Coverage gaps to check against: `tests/allocation_contract.rs` does not cover k>
 recording, or SyncTest with `check_distance > 0`, and with desync detection on it pins only the
 checksum comparison (#1095). `benches/` covers desync detection on only in the `H-16P hot path`
 `desync_compare` rows. No bench delivers k>1 input batches yet: `advance_frame` polls the socket
-itself, and the `batched_receive` rows do not hold messages back (#1094). R>1 meshes are covered
+itself, so such a row needs a fixture that holds inputs and acks back (#1094). R>1 meshes are covered
 for the send path and the desync comparison only. A speed finding names the benchmark that would
 prove it.
 
