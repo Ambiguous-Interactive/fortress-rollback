@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797730751927,
+  "lastUpdate": 1797737342725,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "34621eb9d2f7d4a96145bf2a2364dfacfd0733e5",
-          "message": "docs(sessions): name the N-peer reactivation epoch window and when it cannot split a quorum (#1006) (#1023)\n\n## Summary\n\nFixes #1006. The docs and a test now cover when the window is safe, and\nthe case where it is not goes to #1022.\n\nThe `coordinated_drop_membership_epoch` doc called reserved flags \"a\nconfiguration fact on every peer\". N-peer reactivation does not work\nthat way. Each peer changes its epoch when it applies a step itself:\n\n- the coordinator counts a rejoined slot at its commit\n(`commit_npeer_serve`);\n- a survivor counts it when it receives `JoinCommitted`, or when it\ncloses an unheard reopened attempt as committed;\n- a survivor lifts a build-time reservation at its own reopen, and an\nabort re-adds it.\n\nSo two peers can derive different epochs, normally for a few round\ntrips. In the ambiguous corner of `close_unheard_reopened_attempt`, a\nsurvivor that finds no commit evidence keeps the smaller epoch.\n\n## What holds, and what does not\n\n- **Views of three or more members: the window cannot split\nmembership.** Prepare admission requires the prepare's participant set\nto equal the receiver's own derivation\n(`coordinated_drop_prepare_matches_current_membership`), so a peer on\nthe other side of the window discards it. A certificate also needs a\nstrict majority of its pre-removal epoch (`removal_certificate_quorum`,\n#980). Strict majorities of two epochs that differ by one slot always\nshare a member, and that member holds only one active attempt.\n- **Two-member views: it can.** A two-member epoch's one-survivor\ncertificate is not a majority and needs no receiver check. A survivor\nstill on that epoch can therefore remove a peer that the other side\nalready counts among three. This is the existing two-member semantics\n(#993) carried into the window. The reviewer's interleaving is filed as\n**#1022** (P2, suspected; red test first) and is now PLAN item 1, ahead\nof #986's speed item.\n- **Thresholds a prepare does not carry can differ for the window.**\nThese are `coordinated_drop_unseen_commit_corroborated` and\n`automatic_drop_survivor_quorum_met`. The corroboration doc now says\nwhich side trusts a lone copy.\n\n## Tests\n\n`removal_during_a_half_applied_reactivation_never_splits_the_quorum`\nbegins a removal while one side has applied the step and the other has\nnot. It covers both directions and both mechanisms: the rejoin of a\ndropped slot (`certified_dropped`) and the reopen of a reserved slot.\nThe receiver derives a different set, discards the prepare, and does not\njoin the attempt. The test fails if prepare admission stops comparing\nparticipant sets (checked by hand).\n\nNo production behavior changes: docs and a test only, so no CHANGELOG\nentry. PLAN drops #1006 and adds #1022.\n\n## Validation\n\n- Local runs:\n  - fmt;\n  - clippy (CI command);\n  - `cargo tfull`: 4015/4015;\n  - doctest;\n  - doc with `-D warnings`;\n  - `agent-preflight --full`;\n  - hot-join workspace suite: 4016/4016.\n- The final doc-only commits were re-checked with fmt, clippy, doc, and\n128 coordinated-drop, epoch and reactivation tests with hot-join.\n- `model-impact affected --base origin/main`: no mapped component\nchanged.\n- Fresh-context review:\n- **First round:** one Major. The no-split claim was false for\ntwo-member views. Fixed by scoping the claim and filing #1022. Its\nMinors are fixed: the mechanism description, the rejoin-path test, and\nan unverified fail-closed claim.\n- **Re-review:** no Critical or Major findings. It confirmed every doc\nclaim and the intersection argument against the code, and its wording\nnit is applied.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-13T20:44:13Z",
-          "tree_id": "3aa52328b3de92a765f8ef2da96e0ee0ecbc4ccc",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/34621eb9d2f7d4a96145bf2a2364dfacfd0733e5"
-        },
-        "date": 1797195446374,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39093,
-            "range": "± 1111",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 24452,
-            "range": "± 119",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1244,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2766,
-            "range": "± 163",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5145,
             "range": "± 157",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "cd9825bf4fbac4c562f4fda7e56066f0fe5f3b82",
+          "message": "fix(sessions): a failed-closed session confirms no frame its pending rollback would fix (#1137) (#1139)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** Fix #1137, the bug that turned `CI - Simulation Tests\n(Nightly)` red on `main` (dispatch 50560827564). A session that fails\nclosed must not report a frame as confirmed when the rollback that would\ncorrect it can no longer run.\n\n**Bug.** `enter_fail_closed_disconnect_state_at` latched the session's\nconfirmed ceiling at the confirmation fold. A failed-closed session\nrefuses every later `advance_frame`, so a rollback still pending at the\nlatch never runs. The states it would have corrected stay speculative,\nyet `confirmed_frame()` (and the replay export, bounded by the same\nfold) report them as final.\n\nA live `remove_player` target reaches this when the survivor's held\ninputs and the removal commit arrive in one poll. The unknown-commit arm\nin `coordinated_drop_transfer.rs` then fails closed at the fold.\nInstrumented on a 2-peer held-link schedule:\n\n```text\ntarget fail-closed: fold=Frame(101) first_incorrect=Frame(96) current=Frame(103) cut=Frame(101)\n```\n\nThe target exposed frames 97 to 101, whose states came from predicted\ninputs. Those frames are below the certified cut, so they are shared\nhistory, and the oracle reports `StateDivergence` against the survivor.\nNightly seed 50560827564165 is the same failure at frames 1737 to 1740.\n\n**Fix.** The helper every fail-closed path uses now caps the latched\nceiling at `check_simulation_consistency(disconnect_frame)`, the first\nframe that `advance_frame` would roll back to, whenever that is\nnon-NULL. Nothing else changes. Failed-closed sessions already stop\nproducing coordinated-drop reports, so the lower value only affects what\nthe session exposes as confirmed.\n\nClassification: product bug, P0 under the bug-hunt rubric (desync /\nwrong rollback in a supported configuration). Reach is limited to the\nremoved target's exposed history. Red evidence was recorded on #1137\nbefore this PR (comment 7878787348).\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed (`python3\nscripts/verification/model-impact.py affected --base origin/main`: \"No\nmapped verification impact\")\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`sessions::p2p_session::tests::failing_closed_with_a_pending_rollback_does_not_confirm_its_speculative_frames`:\nuses the #918 fixture and asserts its preconditions first (fold 3;\npending rollback from 2 or 1). It covers a misprediction, a pending\ndisconnect re-simulation, both together, and a nothing-pending control\nthat keeps the requested ceiling. **Red on main:** `left: Frame(3)\nright: Frame(2)`.\n-\n`simulation::partition_sweep::live_target_failing_closed_with_a_pending_rollback_confirms_no_speculative_frame`:\na 2-peer clean mesh with `Hold 1->0` at step 100 and `GracefulRemove {\nby: 1, target: 0 }` at 106 or 104, the hold released at 128 or 140, 400\nsteps, live target. It asserts a clean oracle, a retired `Synchronizing`\ntarget, a `Running` survivor that keeps confirming, and a reproducible\ntrace. It also pins the target's frontier at frame 96, the first\nsurvivor input it predicted once the hold began. That pin is the\nnon-vacuity witness that the row still latches with the rollback\npending. **Red on main in both rows:** `final_confirmed=[101, 395]` with\n`StateDivergence` at frames 97 to 100, and `[99, 395]` at frames 97 to\n99.\n- Hand mutants, both killed by the unit test: inverting the NULL check\n(the control case fails) and dropping the `disconnect_frame` term (the\ndisconnect case fails, `left: Frame(3) right: Frame(1)`).\n\n**Validation (cd97efe1, local devcontainer, 8 cores):**\n\n- `cargo nextest run --workspace --features tokio,json`: 4,151 passed,\n78 skipped (4,149 before).\n- `cargo nextest run --features hot-join`: 4,101 passed, 78 skipped.\n- `cargo test --doc`: 160 passed. `RUSTDOCFLAGS=\"-D warnings\" cargo doc\n--no-deps --features hot-join,tokio,json,sync-send\n--document-private-items`: clean.\n- `cargo clippy --workspace --all-targets -- -D warnings` (no features)\nand with `--features tokio,json`: clean. `cargo check --target\nwasm32-unknown-unknown --lib`: clean.\n- **Nightly lane, seed base 50560827564 (the red dispatch):** the full\nCI fleet filter (8 seed shards plus the 5 targeted probes) gives 13/13\npassed in 307 s on cd97efe1 (and on 6a2caab2), and\n`merge_nightly_sometimes_state_census` passes. Shard 1 failed with 4\n`StateDivergence` before the fix.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: 34 PASS, no\nchanges. `pytest scripts/tests`: 3,509 passed, 2 skipped. Hand mutants\nre-run on the final helper are killed. `public_api_census.py --check`:\nmatches (2,983). `check-changelog-release-ready.py`: 24 entries, max\n280.\n\n**Cross-platform:** this touches session membership (sessions/hot-join\ngate). The change is a `Frame` minimum with no float, width or time\ndependence. The wasm32 check ran locally. The Godot and wasm-browser\nlanes run in this PR's CI and the merge queue.\n\n## Risks\n\n- `confirmed_frame()` on a failed-closed session can now report a lower\nframe than the fold did, at most `max_prediction` frames lower and only\nwhen a rollback was pending. It is already documented as non-monotonic,\nand the rustdoc now states this cap. A failed-closed target's replay\nexport stops at the same frame rather than pairing real inputs with\nspeculative checksums.\n- CAP/PACELC: membership/confirmation (PC/EC). The posture is unchanged:\nthe session still fails closed and only exposes less.\n- Not covered, filed as #1138: (1) the dropped-rollback path\n(`fail_closed_if_rollback_dropped`, #918) still over-claims, because its\npredictions were already reset, and fixing it would truncate the replay\nframes #933 deliberately keeps; (2) a re-simulation that disconnect\nknowledge arms *after* the latch. Both need the cap re-applied in\n`confirmed_frame_fold`. That symbol is mapped to the coordinated-barrier\nand double-failure-relay models, so it needs a model update or a\nmaintainer waiver. I tried a read-time cap during review and backed it\nout; the cost is recorded on #1138.\n- CHANGELOG `[Unreleased]` is at its 24-entry cap, so the entry is\nfolded into the related #933 line (280 chars).\n\n## Rollback\n\nRevert the squash commit. The only production change is the cap\n`enter_fail_closed_disconnect_state_at` applies through\n`cap_at_pending_rollback`. No wire, API or config change is involved.\n\n## Review\n\nA fresh-context reviewer read the diff and the explain-back, without\nbuilding. They found nothing Critical or Major. Their Minor findings are\naddressed in cd97efe1: the doc scope, the test-comment wording, and the\nrow's non-vacuity witness. The later-armed-rollback variant moves to\n#1138 (see Risks). The reviewer also confirmed the frame arithmetic (the\nceiling may be the first re-simulated frame `F`, since cell `F` holds\nthe state before frame `F` and is reloaded unchanged), checked all 20\nfail-closed call sites (none hands rollback requests to the application\nafter latching), and confirmed that no consumer misbehaves on the lower\nvalue.\n\n## Related Issues\n\nFixes #1137. Follow-up: #1138.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-20T03:13:17Z",
+          "tree_id": "64f46f54173110a1cec78180c3a4fcf9c3be5578",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/cd9825bf4fbac4c562f4fda7e56066f0fe5f3b82"
+        },
+        "date": 1797737340343,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 63269,
+            "range": "± 3170",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 30493,
+            "range": "± 740",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1862,
+            "range": "± 112",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1555,
+            "range": "± 61",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3154,
+            "range": "± 187",
             "unit": "ns/iter"
           }
         ]
