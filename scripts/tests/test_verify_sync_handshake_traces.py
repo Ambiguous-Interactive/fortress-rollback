@@ -25,6 +25,19 @@ sys.modules[module_spec.name] = trace_verifier
 module_spec.loader.exec_module(trace_verifier)
 
 
+@pytest.fixture(autouse=True)
+def isolated_tla_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point ``run_tlc``'s generated modules at a temporary directory.
+
+    ``run_tlc`` writes ``GeneratedSyncTrace_*`` into ``TLA_DIR``; the real
+    ``specs/tla`` would race the TLA config check in another worker (#1129).
+    """
+    module_dir = tmp_path / "generated-tla"
+    module_dir.mkdir()
+    monkeypatch.setattr(trace_verifier, "TLA_DIR", module_dir)
+    return module_dir
+
+
 def _load_default_cases() -> list[trace_verifier.TraceCase]:
     return [
         trace_verifier.load_trace(path)
@@ -665,3 +678,38 @@ def test_accept_requires_one_exact_positive_completion(
 
     with pytest.raises(trace_verifier.TraceError, match="expected TLC acceptance"):
         trace_verifier.run_tlc(matching, jar, timeout_seconds=1, verbose=False)
+
+
+def test_run_tlc_writes_and_removes_its_module_only_under_tla_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_tla_dir: Path
+) -> None:
+    matching = trace_verifier.load_trace(
+        trace_verifier.DEFAULT_TRACE_DIR / "matching.ndjson"
+    )
+    jar = tmp_path / "tla2tools.jar"
+    jar.write_bytes(b"stub")
+    seen: list[tuple[Path, Path, bool]] = []
+
+    def fake_run(command: list[str], **kwargs: object) -> SimpleNamespace:
+        module = Path(command[-1])
+        written = module.is_file() and module.with_suffix(".cfg").is_file()
+        seen.append((module, Path(str(kwargs["cwd"])), written))
+        return SimpleNamespace(
+            returncode=0,
+            stdout=(
+                "Model checking completed. No error has been found.\n"
+                "5 states generated, 4 distinct states found, 0 states left on queue.\n"
+            ),
+            stderr="",
+        )
+
+    monkeypatch.setattr(trace_verifier.subprocess, "run", fake_run)
+
+    trace_verifier.run_tlc(matching, jar, timeout_seconds=1, verbose=False)
+
+    [(module, cwd, written)] = seen
+    assert module.parent == isolated_tla_dir
+    assert module.name.startswith("GeneratedSyncTrace_Matching_")
+    assert cwd == isolated_tla_dir
+    assert written, "TLC must see the generated module and its config"
+    assert list(isolated_tla_dir.iterdir()) == [], "run_tlc must remove its files"

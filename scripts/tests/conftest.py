@@ -1,7 +1,19 @@
 #!/usr/bin/env python3
-"""Shared pytest fixtures for verify-kani.sh tests.
+"""Shared pytest fixtures: the ``specs/tla`` write guard and verify-kani.sh.
 
-These fixtures build the temp repo + fake-cargo shim used by both
+Tests must not write into the real ``specs/tla`` (#1129). The trace verifiers
+write their generated TLC modules there, and ``check-tla-config-consistency.py``
+reads every module there, so a test that reached ``run_tlc`` without
+redirecting ``TLA_DIR`` raced that check in another pytest-xdist worker. Two
+checks enforce the rule:
+
+* an audit hook refuses an in-process write there, and the autouse
+  :func:`forbid_specs_tla_writes` fixture fails the test that tried it, even
+  when the code under test swallowed the error;
+* :func:`pytest_sessionfinish` fails the session when ``Generated*`` modules
+  appear there during the run, which also covers child processes.
+
+The verify-kani.sh fixtures build the temp repo + fake-cargo shim used by both
 ``test_verify_kani_script.py`` (exit-code classification) and
 ``test_verify_kani_partition.py`` (partition-layout introspection /
 end-to-end run path).
@@ -27,12 +39,167 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VERIFY_KANI_SOURCE = REPO_ROOT / "scripts" / "verification" / "verify-kani.sh"
+
+#: The checked-in TLA+ directory no test may write into.
+SPECS_TLA_DIR = REPO_ROOT / "specs" / "tla"
+#: The trace verifiers' generated module names (and their ``.cfg``).
+GENERATED_MODULE_GLOB = "Generated*"
+
+_SPECS_TLA_RESOLVED = SPECS_TLA_DIR.resolve()
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+#: Audit events, besides ``open``, that create or change a path, mapped to the
+#: positions of the paths they write. ``os.rename`` also covers ``os.replace``
+#: and ``shutil.move``; ``os.mkdir`` covers ``tempfile.mkdtemp``.
+_WRITE_EVENT_PATHS: dict[str, tuple[int, ...]] = {
+    "os.mkdir": (0,),
+    "os.rename": (1,),
+    "os.symlink": (1,),
+    "os.link": (1,),
+    "os.truncate": (0,),
+}
+
+
+class SpecsTlaWriteError(AssertionError):
+    """A test tried to write under the real ``specs/tla``.
+
+    Not an ``OSError``: code under test that handles ``OSError`` must not
+    swallow it, and ``tempfile.mkstemp`` must not retry it as a name clash.
+    """
+
+
+#: Paths the audit hook refused, in order; each test's guard drains its own.
+_refused_specs_tla_writes: list[str] = []
+
+
+def _opens_for_writing(mode: object, flags: object) -> bool:
+    # ``open()`` reports its mode string; ``os.open`` (``tempfile.mkstemp``)
+    # reports ``None`` and its flags.
+    if isinstance(mode, str):
+        return any(character in mode for character in "wax+")
+    return isinstance(flags, int) and bool(flags & _WRITE_FLAGS)
+
+
+def _is_under_specs_tla(path: str) -> bool:
+    # Resolve the path as given: the kernel follows ``link`` before ``..`` in
+    # ``link/../tla``, so collapsing ``..`` first (``os.path.abspath``) would
+    # miss a write that lands in ``specs/tla``.
+    try:
+        resolved = Path(path).resolve()
+    except (OSError, RuntimeError, ValueError):
+        resolved = Path(os.path.abspath(path))
+    return resolved.is_relative_to(_SPECS_TLA_RESOLVED)
+
+
+def _written_paths(event: str, args: tuple[object, ...]) -> tuple[object, ...]:
+    if event == "open":
+        if len(args) == 3 and _opens_for_writing(args[1], args[2]):
+            return (args[0],)
+        return ()
+    positions = _WRITE_EVENT_PATHS.get(event, ())
+    return tuple(args[position] for position in positions if position < len(args))
+
+
+def _refuse_specs_tla_writes(event: str, args: tuple[object, ...]) -> None:
+    """Audit hook: refuse an in-process write under ``specs/tla``.
+
+    It sees every write in this interpreter, so it catches a transient module
+    that is created and deleted inside one test, which a before/after listing
+    of the directory would miss. Child processes are not covered (see
+    :func:`pytest_sessionfinish`), nor is a path relative to a ``dir_fd``.
+    """
+    for target in _written_paths(event, args):
+        try:
+            path = os.fsdecode(os.fspath(target))  # type: ignore[arg-type]
+        except TypeError:
+            continue  # a file descriptor, not a path
+        if _is_under_specs_tla(path):
+            _refused_specs_tla_writes.append(path)
+            raise SpecsTlaWriteError(
+                f"test tried to write {path} ({event}); tests must not write into "
+                f"{SPECS_TLA_DIR} (redirect the verifier's TLA_DIR to tmp_path, #1129)"
+            )
+
+
+# Audit hooks cannot be removed, so install this one once per interpreter.
+if not getattr(sys, "_fortress_specs_tla_guard", False):
+    sys.addaudithook(_refuse_specs_tla_writes)
+    sys._fortress_specs_tla_guard = True  # type: ignore[attr-defined]
+
+
+@dataclass
+class SpecsTlaWriteGuard:
+    """The writes the audit hook refused during the current test."""
+
+    start: int
+
+    def take(self) -> list[str]:
+        """Return and clear the refused writes, so a test can expect them."""
+        refused = _refused_specs_tla_writes[self.start :]
+        del _refused_specs_tla_writes[self.start :]
+        return refused
+
+    def check(self) -> None:
+        """Fail the test if any write was refused, even one it caught."""
+        refused = self.take()
+        if refused:
+            pytest.fail(
+                "test tried to write into the real specs/tla (#1129): "
+                + ", ".join(refused),
+                pytrace=False,
+            )
+
+
+@pytest.fixture(autouse=True)
+def forbid_specs_tla_writes() -> Iterator[SpecsTlaWriteGuard]:
+    """Fail any test that tried to write under the real ``specs/tla``.
+
+    The audit hook already raises :class:`SpecsTlaWriteError` at the write;
+    this teardown check also fails a test that caught that error.
+    """
+    guard = SpecsTlaWriteGuard(start=len(_refused_specs_tla_writes))
+    yield guard
+    guard.check()
+
+
+_GENERATED_AT_START = pytest.StashKey[frozenset[Path]]()
+
+
+def _generated_modules() -> frozenset[Path]:
+    return frozenset(SPECS_TLA_DIR.glob(GENERATED_MODULE_GLOB))
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    session.stash[_GENERATED_AT_START] = _generated_modules()
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    """Fail the run if ``Generated*`` modules appeared in ``specs/tla``.
+
+    The audit hook cannot see a child process; this catches what one leaves
+    behind. Modules that were there before the session are not reported.
+    """
+    leftovers = sorted(_generated_modules() - session.stash.get(_GENERATED_AT_START, frozenset()))
+    if not leftovers:
+        return
+    message = (
+        f"tests left generated modules in {SPECS_TLA_DIR} (#1129); delete them: "
+        + ", ".join(leftover.name for leftover in leftovers)
+    )
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if reporter is not None:
+        reporter.write_line(message, red=True)
+    else:
+        sys.stderr.write(message + "\n")
+    session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 def _build_fake_cargo_script(success_summary: str | None) -> str:
