@@ -370,7 +370,7 @@ fn failed_input_assembly_after_a_completed_rollback_fails_closed() {
 }
 
 /// #1137: a session that fails closed while a rollback is still pending never
-/// runs it, because every later advance is refused. Its states from the first
+/// runs it, because every later advance is refused. Its states after the first
 /// frame that rollback would re-simulate stay speculative, so the latched
 /// ceiling must not report them confirmed, whether the pending correction is a
 /// misprediction or a disconnect re-simulation. A removed target hits this

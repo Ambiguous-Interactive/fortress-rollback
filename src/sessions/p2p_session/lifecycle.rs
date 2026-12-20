@@ -237,27 +237,15 @@ impl<T: Config> P2PSession<T> {
     /// requires rebuilding the session. Repeated calls only tighten the
     /// ceiling.
     ///
-    /// The latched ceiling never exceeds the first frame a pending rollback
-    /// would re-simulate: a misprediction the received inputs revealed, or a
-    /// disconnect re-simulation. A failed-closed session refuses every later
-    /// advance, so that rollback never runs and the application's states
-    /// past that frame stay speculative (#1137). A live removal target hits
-    /// this when the survivor's held inputs and its removal commit arrive in
-    /// one poll.
+    /// The latched ceiling is capped by [`Self::cap_at_pending_rollback`]
+    /// (#1137).
     ///
     /// Callers are responsible for emitting their own `report_violation!` with
     /// the contextual details that triggered the fail-closed; this helper only
     /// mutates state so it can be called from any error branch without forcing
     /// each call site to construct a synthetic `FortressError`.
     pub(super) fn enter_fail_closed_disconnect_state_at(&mut self, confirmed_ceiling: Frame) {
-        let pending_rollback = self
-            .sync_layer
-            .check_simulation_consistency(self.disconnect_frame);
-        let confirmed_ceiling = if pending_rollback.is_null() {
-            confirmed_ceiling
-        } else {
-            std::cmp::min(confirmed_ceiling, pending_rollback)
-        };
+        let confirmed_ceiling = self.cap_at_pending_rollback(confirmed_ceiling);
         self.halt_confirmed_ceiling = Some(
             self.halt_confirmed_ceiling
                 .map_or(confirmed_ceiling, |existing| {
@@ -266,6 +254,31 @@ impl<T: Config> P2PSession<T> {
         );
         if self.state != SessionState::Synchronizing {
             self.state = SessionState::Synchronizing;
+        }
+    }
+
+    /// Caps a failed-closed session's confirmation ceiling at the first frame
+    /// a pending rollback would re-simulate: a misprediction the received
+    /// inputs revealed, or a disconnect re-simulation (the frame
+    /// `advance_frame` would roll back to). A failed-closed session refuses
+    /// every later advance, so that rollback never runs and the application's
+    /// states after that frame stay speculative (#1137). A live removal
+    /// target hits this when the survivor's held inputs and its removal
+    /// commit arrive in one poll.
+    ///
+    /// The cap is taken when the ceiling is latched. It does not see a
+    /// rollback that an advance already ran but whose requests an error
+    /// dropped (`fail_closed_if_rollback_dropped`), which is no longer
+    /// pending, nor a re-simulation that disconnect knowledge arms after the
+    /// latch (#1138).
+    fn cap_at_pending_rollback(&self, ceiling: Frame) -> Frame {
+        let pending_rollback = self
+            .sync_layer
+            .check_simulation_consistency(self.disconnect_frame);
+        if pending_rollback.is_null() {
+            ceiling
+        } else {
+            std::cmp::min(ceiling, pending_rollback)
         }
     }
 

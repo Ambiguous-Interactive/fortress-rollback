@@ -4846,15 +4846,19 @@ fn fallback_receives_a_relayed_prepare_through_a_broken_direct_link() {
 /// held. The target keeps predicting the survivor's inputs; when the hold
 /// ends, the survivor's real inputs and the removal commit reach it in one
 /// poll. It fails closed with the rollback those inputs require still pending,
-/// and never runs it, so its states from the first mispredicted frame stay
+/// and never runs it, so its states after the first mispredicted frame stay
 /// speculative. They must not count as confirmed: before the fix the target
-/// exposed them and the oracle reported `StateDivergence` against the
-/// survivor on shared, certified frames. Each row varies when the removal
-/// lands inside the hold.
+/// exposed them (confirmed 101 and 99, the certified cuts) and the oracle
+/// reported `StateDivergence` against the survivor on shared, certified
+/// frames (97..=100 and 97..=99). Each row varies when the removal lands
+/// inside the hold. The pinned frontier is the witness that the row still
+/// latches with that rollback pending: the target stops at frame 96, the
+/// first survivor input it predicted once the hold began.
 #[test]
 fn live_target_failing_closed_with_a_pending_rollback_confirms_no_speculative_frame() {
     const HOLD_STEP: u32 = 100;
     const ROW_STEPS: u32 = 400;
+    const FIRST_PREDICTED_FRAME: i32 = 96;
     for (remove_step, release_step) in [(106, 128), (104, 140)] {
         let mut schedule = disruption_schedule(
             2,
@@ -4896,6 +4900,12 @@ fn live_target_failing_closed_with_a_pending_rollback_confirms_no_speculative_fr
              rollback would re-simulate: final_confirmed={:?}, failures={:?}",
             report.final_confirmed,
             report.verdict.failures
+        );
+        assert_eq!(
+            report.final_confirmed[0], FIRST_PREDICTED_FRAME,
+            "removal at step {remove_step}: the target must stop at the first frame it \
+             predicted once the hold began; any other frontier means the row no longer \
+             latches with the rollback pending (or the fix regressed)"
         );
         let last = report
             .trace_tail

@@ -3401,12 +3401,14 @@ impl<T: Config> P2PSession<T> {
     /// decreases. After any fail-closed transition, the value is permanently
     /// capped at the pre-transition bound, and at the first frame a rollback
     /// still pending at the transition would have re-simulated: the session
-    /// never runs that rollback, so the states after that frame stay speculative.
-    /// Rebuilding the session is the recovery boundary. Fail-closed transitions
-    /// include a removed peer observing its own removal, an explicit
-    /// [`DisconnectBehavior::Halt`] drop, an error while applying disconnect
-    /// knowledge, a hot-join disconnect fold below the snapshot baseline, and
-    /// an error after an advance already completed a rollback.
+    /// never runs that rollback, so the states after that frame stay
+    /// speculative. Rebuilding the session is the recovery boundary.
+    /// Fail-closed transitions include a removed peer observing its own
+    /// removal, an explicit [`DisconnectBehavior::Halt`] drop, an error while
+    /// applying disconnect knowledge, a hot-join disconnect fold below the
+    /// snapshot baseline, and an error after an advance already completed a
+    /// rollback. In that last case the rollback is no longer pending, so the
+    /// value can still pass the frame it reloaded (#1138).
     ///
     /// # 2-peer hot-join hosts
     ///
