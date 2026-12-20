@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797737342725,
+  "lastUpdate": 1797749708961,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "17b6b500fa122d407ad2cee924da7f54f4c155c9",
-          "message": "fix(sessions): no lone removal certificate while a rejoin can widen either side's epoch (#1022) (#1025)\n\nCloses #1022.\n\n## The bug\n\nDuring an N-peer reactivation, peers change their membership epoch at\ndifferent moments (see the #1006 doc on\n`coordinated_drop_membership_epoch`):\n\n- The coordinator H counts the rejoining slot R once it commits.\n- A survivor S counts R once `JoinCommitted` arrives.\n\nA two-member epoch is the one place the removal quorum is not a\nmajority: its lone survivor certifies alone, and no receiver checks the\ncertificate. So in the roster {H, S, R}, with R certified-dropped and\nrejoining, S can still be on {H, S} while H already counts {H, S, R}. S\ncould then remove H alone, for example on the user's request, on H's\ngoodbye, or by re-queueing after a mismatched prepare. Meanwhile R,\nwhich S has already reopened, belongs to H's world. The red test\nreproduced step 3 of the issue.\n\nThe reverse direction also exists. A slot reserved at build time is left\nout of the coordinator's epoch until its serve commits, but a survivor\nlifts the reservation when it reopens. During that window the\ncoordinator is the side that can certify alone.\n\n## The fix\n\n`coordinated_drop_hold_lone_certificate`, called from\n`begin_coordinated_drop_with_origin`, holds a one-member participant set\nin the intent queue while a rejoin this peer takes part in can still\nwiden its epoch (`coordinated_drop_rejoin_may_widen_epoch`). That is the\ncase when:\n\n- a survivor has reopened the slot but has not applied the commit, or\n- a coordinator's serve is still open.\n\nEvery wait is bounded:\n\n- **Survivor:** the reopened attempt closes on `JoinCommitted`,\n`JoinAborted`, a newer directive, or the joiner endpoint's death. It\nalso closes once the coordinator's endpoint is gone, through the new\n`close_reopened_pending_after_coordinator_loss`. That close uses the\ncommit-evidence read the joiner-death close uses. Without it, a\ncoordinator that committed and then left, after S missed every\n`JoinCommitted` resend, would hold S's removal forever (review round 1).\n- **Coordinator:** the serve commits, or it reaches\n`serve_timeout_polls` and aborts. A dead survivor is pruned from the\nacks the serve waits for.\n\nWhat the gate leaves alone:\n\n- **Pre-reopen pending.** The coordinator commits only after every\nsurvivor it still counts as live has reopened and acked. Before S\nreopens, H can commit only after pruning S as dead, which is the\nordinary two-member partition. Waiting here would also wedge, because\nnothing closes such a pending.\n- **Automatic timeouts.** On a two-member view these already fail closed\nbefore `begin`: `automatic_drop_survivor_quorum_met` needs a strict\nmajority, and one reachable member of two never is one. The gate\ntherefore matters for explicit removals, goodbyes, and the\ndeferred-prepare re-queue.\n\nOn the evidence corner: a survivor whose coordinator is gone, and that\nfinds no commit evidence, closes the attempt as aborted. It restores R\nas frozen and removes H alone, so R is not part of its world. This is\nthe residual `close_unheard_reopened_attempt` already documented. The\nfix does not widen it.\n\n## Tests\n\n- `two_member_view_does_not_remove_alone_while_a_rejoin_is_in_flight`\n(red first). The removal is queued while the attempt is in flight. When\nthe attempt closes as aborted, S removes H alone. When it closes as\ncommitted, S counts R and starts a two-survivor attempt.\n- `coordinator_does_not_remove_alone_while_its_serve_is_open`. Covers\nthe reverse direction for both serve outcomes.\n-\n`two_member_view_releases_the_removal_when_the_rejoin_coordinator_is_gone`.\nWith H's endpoint gone, the attempt closes by evidence and the removal\nproceeds. A pre-reopen pending is not held.\n- Each test fails without the arm it covers. Two mutants were checked by\nhand and both are caught: `reopened` weakened to `is_some()`, and\ncoordinator reachability forced to false.\n- Validation:\n  - `cargo tfull`: 4018/4018. Hot-join suite: 4019/4019.\n- Clippy (CI feature set), doctest, the two CI doc builds, and\n`agent-preflight --full` all pass.\n  - The violation-site baseline now includes the new close's warning.\n  - `model-impact affected`: none mapped.\n\n## Review\n\nA fresh-context reviewer found no safety bug, in either direction or for\neither exclusion mechanism.\n\n- **Round 1** raised one Major, the coordinator-loss wedge, which is\nfixed. Its Minors are also handled: the doc now lists every closer and\nnames the re-queue path; the pre-reopen exclusion is tested; and the\ncoordinator test explains why it closes the serve by hand.\n- **Round 2** found no Critical or Major issues, and confirmed the wedge\nis closed:\n  - the Goodbye and deferred-prepare paths both go through the hold;\n  - a silent coordinator already fails S closed on a two-member timeout;\n- a kick of a live coordinator only defers, because S re-acks every poll\nand H's post-serve announcer answers;\n  - `NetworkInterrupted` cannot fire the close early.\n\nTwo Minors from round 2 are fixed. Goodbye leaves the endpoint running,\nso the test now also delivers a Goodbye, which catches a mutant that\ndrops the `has_reported_disconnect()` arm. The doc now names the\nabort-arm residual: a coordinator that committed and left before S\nconfirmed frame F sacrifices R, which fails closed, rather than\nsplitting membership.\n\nOne known cost remains: while a removal is held, each poll drops the\nconfirmed-frame cache. This is speed only and confined to the held\nwindow.\n\nThe CHANGELOG has a **Pre-existing** Fixed entry, because N-peer\nreactivation shipped in 0.14.0. The two specs and the PLAN are updated.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-13T21:38:19Z",
-          "tree_id": "05e45b2842cbf5ac3d24168704719e6fcd355072",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/17b6b500fa122d407ad2cee924da7f54f4c155c9"
-        },
-        "date": 1797198735634,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 62097,
-            "range": "± 845",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 30867,
-            "range": "± 650",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1862,
-            "range": "± 114",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1555,
-            "range": "± 76",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3017,
-            "range": "± 199",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3154,
             "range": "± 187",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "2b2ce4832eedbbee26dfb4d35a465618fa90bb3d",
+          "message": "test(simulation): restage B4's live floor round on a single failed link (#1016) (#1143)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** #1016: since #995 the double-failure floor round runs only\nwhile a drop is unsettled, so census row B4 lost its end-to-end checks:\na low `FloorReply` lie wedging the observer by exactly the lie, and a\nhigh lie releasing it early, bounded by the truthful status term. This\nrestores the exact wedge end to end where the round is engaged again. A\nhigh lie is shown inert there, but this staging can't observe the status\ncap or early release; see \"Not restored\".\n\n**Staging.** The link between the pruned origin (peer 0) and the\nobserver (peer 3) fails both ways at step 50. Since #1126 the mesh\nremoves only peer 0. The observer's round is engaged at step 178, fresh\nover steps 179–181, and off at 182 once both relays report the drop\nsettled. The new row\n`hostile_floor_reply_lie_has_exact_wedge_while_the_round_runs` probes at\nstep 180 with a lie window of 150–180:\n\n| Run | Observer confirmed | Liar floor / status | Consumed term\n(diagnostic) | Target bound |\n| --- | --- | --- | --- | --- |\n| control | 76 | 76 / 76 | 76 | 76 |\n| −12 | **64** (exactly −12) | 64 / 76 | 64 | 64 |\n| +12 | 76 (unchanged) | 88 / 76 | 76 | 76 |\n\nThe removed peer 0 is killed at step 200, as a `GracefulRemove` target\nleaves the harness, so the oracle doesn't hold a process outside the\nmesh to liveness. All three runs pass the oracle and recover within B.\nThe #995 `…_is_inert_after_the_drop_settles` row is kept unchanged; its\ndoc now points at the new row.\n\nThe \"consumed term\" column comes from `diagnostic_hostile_gossip`, which\nrecomputes `min(status, floor)` itself. The production fold is observed\nonly through the target bound and the confirmed frame. For a connected\ntarget the bound is `min(local receipt, gossip)`, and the observer's own\nreceipt (76) already bounds the slot. So the +12 run shows the lie is\ninert, not that production caps it. The cap is pinned at unit level (see\nthe M3 row below).\n\n**Not restored (#1142).** Before #995, B4 also showed a high lie\nreleasing confirmation early: control floor < status. In the only window\nwhere the round runs, the mesh is stalled at the prediction cap, so\nfloor ≥ status and early release can't be staged. The hot-join partition\nrow's open-`FloorRequest` staging can't come back either: the rearmed\nslot is reserved, which keeps the gate off. #1142 records the seven\nstagings I probed. That includes withholding\n`DropCommit`/`DropReport`/`DropBackfill` toward one relay, which refutes\nthe first route suggested on #1016: a relay that misses every\n`DropCommit` still certifies the drop from the other participants'\nreports.\n\n**Also.** The `RelayDisengage_WitnessReengage.cfg` comment now names the\nwitness's two re-engage causes (#1017 review nit, folded into #1016).\nThe threat model's B4 residual-risk row now says what is measured.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`model-impact.py affected --base origin/main`: no mapped verification\nimpact)\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\nNo proof changed. The `.cfg` edit is comment-only; `verify-tla.sh\nRelayDisengage` still gives 6 passed, including\n`RelayDisengageWitnessReengage` (expected violation found).\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production code\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n(`docs/threat-model.md` B4 row)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(not user-facing: test and doc only)\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `tests/simulation/census.rs`: new\n`hostile_floor_reply_live_round_schedule` and row\n`hostile_floor_reply_lie_has_exact_wedge_while_the_round_runs`; doc\ncross-reference on\n`hostile_floor_reply_lie_is_inert_after_the_drop_settles`.\n\n**Red evidence (hand mutants in `src/sessions/p2p_session/lifecycle.rs`,\nrestored and `cmp`-checked after each):**\n\n| Mutant | New row | #995 inert row |\n`diagnostic_hostile_gossip_applies_every_fold_gate` |\n| --- | --- | --- | --- |\n| M1 `consume_round_floor = relay_topology && false` | **killed** |\nsurvives | killed |\n| M2 relay gate never engages (`… && false`) | **killed** | killed |\nkilled |\n| M4 `min(status, max(status, floor))` (low floor ignored) | **killed**\n| survives | killed |\n| M3 cap removed (`min(status, floor)` → `floor`) | survives | survives\n| survives |\n\nM3 is masked end to end: the observer's own receipt bounds a connected\ntarget (`min(local receipt, gossip)`), so an uncapped relay term cannot\nraise the bound. `--lib` kills it in\n`remote_slot_confirmed_bound_disconnected_relay_ignores_stale_high_floor`\nand `confirmed_frame_disconnected_relay_ignores_stale_high_floor`\n(2,311/2,313 passed under M3).\n\n**Review round 1 (34e7f913).** The fresh-context reviewer (Major) and\nCodeRabbit's linked-issue check found that the first commit overclaimed\nthe status cap: the row was named `…_exact_wedge_and_status_cap_…`, and\nits docs and the threat model said it measured the cap. M3 passes the\nrow, so it doesn't. The row is renamed, its docs and the threat-model\nrow now claim only the exact wedge (plus an inert high lie), and the\ncontrol assertion that restated the diagnostic is dropped. Re-run on\n34e7f913: M1 and M4 fail the row at the target-bound assertion\n(`Some(76)` vs `Some(64)`); M3 passes it, as documented. Both B4 rows\npass with and without `hot-join`. `cargo tfull` 4,152 passed; no-feature\nclippy clean; preflight `--full` passed.\n\n**Review round 2 (fresh-context, delta 70b6470e..34e7f913).** No\nCritical or Major finding left. Its Minor was this body's stale test\nname, now fixed. The rest is left for #1142 rather than a third CI\nround: one labelled diagnostic self-check that is tautological, an\nassertion message, no unit test for a *connected* relay's high floor\n(the cited tests use a disconnected relay, and both paths share one\n`min`), and the masking premise not yet asserted.\n\n**Validation (70b6470e):**\n\n- `cargo fmt --all -- --check`; `cargo c`; `cargo clippy --workspace\n--all-targets -- -D warnings` (no features): clean\n- `cargo tfull`: 4,152 passed, 78 skipped (+1)\n- `cargo nextest run --test simulation census::`: 18/18; both B4 rows\nalso pass with `--features hot-join`\n- `cargo test --doc`: 160 passed; rustdoc `-D warnings`\n(hot-join,tokio,json,sync-send, private items): clean\n- `python3 -m pytest -q scripts/tests`: 3,535 passed, 2 skipped\n- `agent-preflight.py --full --auto-fix`: all passed;\n`public_api_census.py --check`: 2,983 match;\n`check-changelog-release-ready.py`: ok;\n`check-tla-config-consistency.py`: ok\n\n**Risks.** The issue is only partly done: the early-release and hot-join\nopen-request stagings need a new test-only capability (#1142). The row\nis pinned to one deterministic window (steps 178–182). A later change to\ndisconnect timing, drop latency or prediction stalls may move it. The\nrow then fails loudly on its `relay_topology && round_fresh` premise,\nnot silently. Test and doc only; no production code changes.\n\n**Rollback.** Revert the squash commit. The #995 inert row is untouched.\n\n## Related Issues\n\nPart of #1016: the exact wedge only. #1142 holds the remainder with the\nprobe data. Narrowing #1016's acceptance, or keeping it open, is the\noperator's call; the request is on #1016. The item is removed from\n`PLAN.md` `Future` because the remainder is blocked on that decision.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-20T06:40:52Z",
+          "tree_id": "2aca636ffa077916d56ef91e556ec059a2cbe032",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/2b2ce4832eedbbee26dfb4d35a465618fa90bb3d"
+        },
+        "date": 1797749706700,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 38410,
+            "range": "± 464",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 24423,
+            "range": "± 145",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1244,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2777,
+            "range": "± 197",
             "unit": "ns/iter"
           }
         ]
