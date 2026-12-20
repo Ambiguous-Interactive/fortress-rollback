@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797749708961,
+  "lastUpdate": 1797759817387,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "3883d39eeee3ce8dd7fca1cfee9964f6cf6cd93f",
-          "message": "docs(specs): scope the removal-quorum claims to epochs of three or more members (#993) (#1027)\n\nCloses #993.\n\n## Summary\n\nSeveral docs stated the removal-quorum rule, or its two-player\nexception, more broadly than the code does. Runtime behavior and the\nmodels were already correct; this is wording only.\n\n- **Two-player continuation.** In `docs/specs/consensus-posture.md` and\n`docs/reconnect-playbook.md`, a two-player session's lone survivor\ncertifies an explicit `remove_player` or the peer's goodbye. A partition\ndoes not take that path: the disconnect timeout fails closed, because\n`automatic_drop_survivor_quorum_met` needs a strict majority of the\nepoch to be reachable, and one of two members never is. A halted session\nthen refuses `remove_player` with `WrongProtocolState`. So a survivor\ncontinues alone only if the application removes the peer before the\ntimeout fires. The playbook says this trades against its own\n`NetworkInterrupted` advice.\n- **Shared witness, three or more members.**\n- The claim is now scoped in `specs/tla/README.md`, in the consensus\nposture's quorum table row and its Raft paragraph, and in the\n`coordinated_drop_quorum` doc comment.\n- `docs/specs/formal-spec.md` scopes \"two successors can never both be\ncertified\" to three or more members. It keeps the chain claim at two or\nmore, matching `SuccessorsChain`.\n  - The TLA README notes the #1022 exception to the lone certificate.\n- **Trace quorum row.** `state.quorum` is a count, so the row now says\nit is 1 for a two-member epoch.\n- **Not changed.** The #980 CHANGELOG entry is in the released 0.15.0\nnotes, so it stays as published.\n\nPLAN.md is also updated:\n- #993 is removed from the P3 list.\n- The #986 item is re-scoped with measured data (#986 comment\n7681122935). The settle check costs about 770 Ir per call, about seven\ncalls a frame. The poll cache is not material. Reusing the settle\nverdict saves at most about 1.5k Ir per advance, which is short of the\n5% exit on its own.\n\n## Verification\n\n- Every claim was checked against the code:\n  - `removal_certificate_quorum`;\n- `automatic_drop_survivor_quorum_met` and\n`coordinated_drop_has_independent_witness`;\n- the timeout path at `p2p_session.rs` around line 4725, including the\ngoodbye bypass;\n  - `remove_player`'s halt check;\n  - the existing test that a two-player automatic timeout fails closed.\n- `agent-preflight --full` passes. The private-items doc build is clean,\nand `model-impact affected` reports none mapped.\n- No line starts with `#<digit>`.\n\n## Review\n\nA fresh-context reviewer raised two Majors, both fixed. First, after a\ntimeout halts the session, `remove_player` is refused, so \"continue\nalone\" needs the removal before the timeout. Second, unscoped copies\nremained in the posture table, its Raft paragraph and the\n`coordinated_drop_quorum` doc. Its five Minors are also fixed: the\ngoodbye path, the #1022 note, the formal-spec sentence split, the quorum\nrow as a count, and the base for the PLAN numbers.\n\nDocs only, so no CHANGELOG entry.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-13T22:39:25Z",
-          "tree_id": "27326e8a2b005f242faf05c23f019c796e663046",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/3883d39eeee3ce8dd7fca1cfee9964f6cf6cd93f"
-        },
-        "date": 1797202388114,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 62107,
-            "range": "± 3790",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 31741,
-            "range": "± 284",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1688,
-            "range": "± 110",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1557,
-            "range": "± 80",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2883,
-            "range": "± 208",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2777,
             "range": "± 197",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "291196754+bot-auto-commit[bot]@users.noreply.github.com",
+            "name": "bot-auto-commit[bot]",
+            "username": "bot-auto-commit[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "e661878e24df0567e6e348ebea3e92f97bb4d9bb",
+          "message": "Prepare v0.16.0 release (#1144)\n\nAutomated preparation for Fortress Rollback v0.16.0.\n\nCloses #227\n\nThe weekly release workflow waits for CI, merges this PR, and dispatches\npublication.\n\nCo-authored-by: github-actions[bot] <github-actions[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-20T09:29:58Z",
+          "tree_id": "f4f2c5ee166c02a400f2da19d62fb6d293e72962",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/e661878e24df0567e6e348ebea3e92f97bb4d9bb"
+        },
+        "date": 1797759815713,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39525,
+            "range": "± 297",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 22946,
+            "range": "± 273",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1090,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1243,
+            "range": "± 20",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2763,
+            "range": "± 173",
             "unit": "ns/iter"
           }
         ]
