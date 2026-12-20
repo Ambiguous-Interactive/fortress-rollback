@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797801254682,
+  "lastUpdate": 1797807254615,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "647ce727eff91502a30e52bfb6d4e52fab3649da",
-          "message": "fix(spectator): a followed reactivation keeps the frozen era committed before it (#1033) (#1038)\n\n## Summary\n\nFixes #1033 (P1, spectators with hot-join).\n\nA `SpectatorSession` labels each frame with the slot's latest merged\nstatus, which it reads lazily when `advance_frame` plays the frame. Once\nthe spectator followed a hot-join reactivation, the frozen-era frames it\nhad already committed but not yet played changed meaning. A spectator\nwith `stream_delay` ≥ 1, or one catching up, reported them as\n`Confirmed` with the forwarded value. Every player reports those frames\nas `Disconnected` with the frozen value. So the spectator's output\ndepended on its delay.\n\n## Changes\n\n- **Track every closed era.** The spectator now keeps the closed frozen\neras of each player (`FrozenEras`), ordered and disjoint: `FrozenEra {\nfreeze, followed_at }`. An era is recorded when\n`commit_canonical_snapshot` follows a reactivation, from the slot's\nprior freeze and the frame being committed.\n- A follow first prunes the eras whose frames have all left the input\nring. Follows commit at strictly increasing frames, so at most\n`buffer_size` eras per player are ever live.\n- `inputs_at_frame` finds the one candidate era by binary search. Frames\nstrictly inside an era stay `Disconnected`, with the value at its freeze\nframe.\n- The era branch only runs when the current-status rule did not already\nfreeze the frame, and it only ever labels `Disconnected`, so it never\nunfreezes a frame.\n- **Converge the era's freeze.** A late host's lower freeze for a frame\nbefore the slot's latest follow belongs to a closed cycle. It lowers\nthat cycle's era, including an empty era, but never to or below the\nprevious follow, kept or pruned. It never lowers the current latch.\nPreviously a re-dropped slot's latch could be lowered with an earlier\ncycle's freeze; that half predates this PR.\n- **Allocation.** The per-player table is allocated once at\nconstruction. An era list grows only on a follow, fallibly\n(`try_reserve(1)`) and bounded by the ring; a failure or a broken bound\nis reported, never an abort.\n- **Docs and PLAN.** The field doc states the exact safety claim and its\nresiduals, tracked in #1039: a follow that lands late, and frozen frames\nfirst sent after the reopen. PLAN queues the issues this session filed:\n#1034, #1035, #1036 and #1037.\n\n## Tests\n\n- `followed_reactivation_keeps_the_frozen_era_committed_before_it` is\nthe red test (5e8889fc).\n- `frozen_era_plays_the_same_at_every_stream_delay`: a drop, a\nreactivation and a second drop, at `stream_delay` 0 and 3.\n- `frozen_eras_survive_a_second_follow_before_playback`: two cycles\nfollowed before a spectator at `stream_delay` 7 plays the first era. It\nfails on the single-era code.\n- `late_lower_freeze_converges_a_closed_frozen_era` and\n`late_lower_freeze_converges_an_empty_closed_era`. The empty-era test\nfails on the single-era code.\n- `late_report_for_a_closed_era_does_not_lower_a_later_latch` and\n`late_lower_freeze_stops_at_the_previous_follow`. Each kills its own\nhand mutant (the old latch routing, and the guard removed).\n- With `FrozenEra::covers` returning false, every era test fails.\n\n## Validation\n\n- fmt and clippy (all features, `-D warnings`) pass.\n- Full suite: 4022/4022. Hot-join suite: 4023/4023.\n- `agent-preflight --full` passes.\n- `model-impact affected --base origin/main` reports no mapped\nverification impact.\n\n## Review\n\n- **Round 1 (fresh context):** no Critical or Major findings. Its Minors\nare handled, and a separate older host-side suspicion is filed as #1037.\n- **Round 2 (bots):** two Majors, both fixed: a second follow dropped an\nunplayed era, and an empty era could not be lowered.\n- **Fresh check of that fix:** no Critical or Major findings. Its\ncorrectness Minors are fixed: closed-cycle routing, a bound that\nsurvives pruning, and the doc placement.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-14T00:52:20Z",
-          "tree_id": "b55c119829269f30ffc098e1807b92acc58b92c1",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/647ce727eff91502a30e52bfb6d4e52fab3649da"
-        },
-        "date": 1797210332066,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39606,
-            "range": "± 878",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 23741,
-            "range": "± 696",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1090,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1245,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2769,
-            "range": "± 168",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 6981,
             "range": "± 270",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "184dc4d3043eb1268e8b8a62653425fbb45dd708",
+          "message": "chore(crate): ship inline test and proof modules out of the crates.io archive (#593) (#1152)\n\n## Description\n\n**Goal (#593 item 2, crate size):** the crates.io archive already leaves\nout `tests.rs`, `*_tests.rs` and `kani_*.rs` files (#871). But 58 inline\n`#[cfg(test)]`/`#[cfg(kani)]` modules still sat inside packaged sources,\nmaking up 651,692 of the 3,441,342 shipped `.rs` bytes. This PR moves\neach one into the child file its name already selects (`src/rle.rs` `mod\ntests { .. }` → `src/rle/tests.rs`). Module paths, attributes and\ncontents are unchanged.\n\n| `cargo package` (75 files both) | uncompressed | `.crate` bytes |\n| --- | --- | --- |\n| `main` 74219413 | 3.4 MiB | 812,699 |\n| this PR | 2.7 MiB | 697,373 (**−14.2%**) |\n\nTwo problems with the same root cause (test code leaving its inline\n`#[cfg(test)]` wrapper) are fixed here as well:\n\n1. **Orphaned proptest seeds (pre-existing).** proptest finds regression\nseeds by the test's `file!()`: `src/<rel>.rs` reads\n`proptest-regressions/<rel>.txt`. Two committed seed files stopped\nmatching when earlier moves relocated their tests, so proptest never\nreplayed them. `input_queue.txt` names `src/input_queue.rs`, which no\nlonger exists, and `network/codec.txt` names `codec.rs`, which runs no\nproptest. They now live where proptest reads them, `rle.txt`/`rng.txt`\nfollow their property tests, and a new Script Tests guard fails whenever\na seed file maps to a missing or proptest-free source.\n2. **Scanners read gated child files as production.**\n`check-unbounded-alloc.py` and `violation_sites.py` excluded only inline\n`#[cfg(test)]` spans. A file behind `#[cfg(test)] mod tests;` has no cfg\nof its own, so the alloc hook demanded `// alloc-bound:` markers in test\ncode (19 after this move). The violation-site inventory also recorded\ntest-only call locations, so coverage of a test line could count a\nproduction site as exercised; one such location already existed on\n`main`. Both now share one resolver,\n`violation_sites.is_test_only_module_file`. It skips a file only when\nevery column-0 `mod name;` declaration in its parent carries a cfg that\n**requires** test, kani or loom; children of such a file are skipped\ntoo. `cfg(not(test))`, `cfg(any(test, ..))`, `cfg_attr(test, ..)`,\n`#[path]` declarations, string literals and inline-module declarations\nnever skip a file.\n3. **Kani cost advisory went blind.** `check-kani-violation-cost.sh`\nscanned only files containing `kani::proof`, which are now only proof\nfiles. It now also scans the file declaring each proof module. That\nrestores `main`'s 8 findings, plus 19 that earlier moves had already\nhidden in `input_queue/mod.rs` and `protocol/mod.rs`.\n\nNo CHANGELOG entry: consumers compile identical code, and policy\nexcludes internal refactoring. **For the operator:** #871 recorded its\ndownload-size drop under `### Changed`; doing that here would raise the\nnext release's floor from patch to minor. Say if you want the line\nanyway.\n\n## Type of Change\n\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`model-impact.py affected --base origin/main`: \"No mapped verification\nimpact\")\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness — n/a: Kani proofs moved verbatim; `--cfg kani` expansion is\nidentical.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production code\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (also no-feature `-D warnings`)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly — n/a\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes —\ndeliberately not (see above)\n- [ ] I have updated relevant examples in the `examples/` directory —\nn/a\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Evidence that the move changes no behavior:**\n\n- `-Zunpretty=expanded` (nightly-2026-08-26) of the lib test target with\ndefault features and with `tokio,json,hot-join,sync-send`, and of `--cfg\nkani`: whitespace-free token streams are **identical** once the embedded\nlocations (`file!()`/`line!()`/`column!()` in `prop_assert!`, violation\nmacros and `#[test]` descriptors) are normalized. The Kani expansion is\nidentical even without normalizing.\n- `cargo nextest list --workspace --all-targets`: identical before/after\nfor both feature sets.\n- `cargo tfull`: 4,158 passed, 78 skipped. `cargo test --doc --features\ntokio,json,hot-join,sync-send`: 171 passed. rustdoc `-D warnings\n--document-private-items`: clean.\n- Public API census: unchanged (2,983 symbols). Kani coverage: 143\nproofs registered. `violation_sites.py --check`: 334 sites unchanged.\n- `python3 -m pytest -q scripts/tests`: 3,638 passed, 2 skipped.\n`agent-preflight.py --full --auto-fix`: all 33 checks pass. `cargo\npackage` (with verify) builds from the 75 shipped files. `cargo mutants\n--list`: identical 6,518 mutants before and after (none in moved files;\n23 pre-existing hot-join fixture mutants filed as #1151).\n\n**Red → green:**\n\n- `test_proptest_regressions.py` on an `origin/main` worktree fails for\nexactly `input_queue.txt` and `network/codec.txt` (2 failed, 4 passed);\n6 pass here. `strace` of the lib test binary shows both repaired files\nopened (fd 3, 4).\n- New `test_check_unbounded_alloc.py` cases against the old hook: 6\nfail, plus the 2 real-tree checks once the files move; 96 pass with the\nfix.\n- New `test_violation_sites.py` cases against the old scanner: 6 fail;\nall pass with the fix. Locations in test files: 1 on `main` → 0.\n\n- Review round (fresh-context reviewer + CodeRabbit): each added case\nfails against the commit before its fix. That is 7 strict-gate cases\nagainst ae4d3377, 4 `#[path]` cases against f9534ed2, and 4 cost-scan\ncases against the old script; the old proptest substring check accepts\nall 3 non-invocations in the new table.\n- Rounds 3–4 (operator sign-off in the PR comments): CodeRabbit's\nre-check found the literal-span fix incomplete (58a8f64d also fixes the\npre-existing `_attribute_ranges`). The OpenAI review found a `mod lib;`\nchild edge (38909e37), a nested `lib.rs` treated as a parent (cfff8b38,\nMajor) and a weak Display assertion (84e0123d; a hand mutant passes the\nold check). Each new case fails against the commit before its fix.\n- Final head: `pytest -q scripts/tests` 3,675 passed, 2 skipped; `cargo\ntf` 3,265 passed; `agent-preflight.py --full --auto-fix` passes; both\nclippy profiles clean; model-impact none; census 2,983.\n\n**Tests added/modified:** `scripts/tests/test_proptest_regressions.py`\n(new), `scripts/tests/test_check_kani_violation_cost.py` (new),\n`scripts/tests/test_check_unbounded_alloc.py`,\n`scripts/tests/test_violation_sites.py`.\n\n## Risks and rollback\n\n- Risk: a later inline test module named outside the allowlist\n(`test_support`) still ships. One remains (954 bytes in\n`compression.rs`).\n- Risk: the shared resolver trusts rustfmt's column-0 placement of\nfile-level `mod` items; an unusual layout falls back to scanning (a\nfalse positive, never a hidden production file).\n- Residual: the proptest guard proves that a seed file's source runs *a*\nproptest, not the one that wrote the seed.\n- Rollback: revert the three commits; nothing outside `src/` test\nmodules, `proptest-regressions/` and `scripts/` changes.\n\n## Related Issues\n\nRelates to #593 (item 2; approval: the operator's session prompt targets\ncrate size). Claim:\nhttps://github.com/Ambiguous-Interactive/fortress-rollback/issues/593#issuecomment-7894707765\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-20T22:40:44Z",
+          "tree_id": "750887e465b97abe11288b9f285e9f5747e7509a",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/184dc4d3043eb1268e8b8a62653425fbb45dd708"
+        },
+        "date": 1797807252305,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39540,
+            "range": "± 127",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 23141,
+            "range": "± 344",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1243,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2781,
+            "range": "± 192",
             "unit": "ns/iter"
           }
         ]
