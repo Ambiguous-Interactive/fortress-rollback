@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::hint::black_box;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use web_time::{Duration, Instant};
 
@@ -33,6 +33,10 @@ const WARMUP_FRAMES: usize = 8;
 const DROP_FRAMES: usize = 2_000;
 /// Frames the post-drop fixture runs after the drop before measuring.
 const POST_DROP_SETTLE_FRAMES: usize = 64;
+/// The prediction window of the `batched_ack` rows (#1094). While inputs
+/// are held no session confirms a new frame, so its confirmed frame trails by
+/// the batch and the gossip lag; 16 leaves room for `k = 4`.
+const BATCHED_ACK_PREDICTION: usize = 16;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct BenchInput(u8);
@@ -51,16 +55,49 @@ impl Config for BenchConfig {
 type Inbox = VecDeque<(SocketAddr, Message)>;
 type Fabric = Arc<Mutex<BTreeMap<SocketAddr, Inbox>>>;
 
-/// While set, every mesh socket keeps the `ChecksumReport`s it receives in
-/// its `held_reports` and delivers them, ahead of newer messages, on its first
-/// receive after the flag clears. Only the `desync_compare` rows set it (see
-/// [`batched_cycle`]).
-static HOLD_CHECKSUM_REPORTS: AtomicBool = AtomicBool::new(false);
+/// What every mesh socket keeps in its `held` inbox while a [`batched_cycle`]
+/// advances. Each socket delivers what it held, ahead of newer messages, on
+/// its first receive after the hold returns to [`Hold::Nothing`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Hold {
+    Nothing = 0,
+    /// `ChecksumReport`s, for the `desync_compare` rows (#1095).
+    ChecksumReports = 1,
+    /// `Input`s and `InputAck`s, for the `batched_ack` rows: every
+    /// acknowledgement of a batch then arrives together (#1094).
+    InputsAndAcks = 2,
+}
+
+/// The current [`Hold`], as its `u8` discriminant.
+static HOLD: AtomicU8 = AtomicU8::new(Hold::Nothing as u8);
+
+impl Hold {
+    fn current() -> Self {
+        match HOLD.load(Ordering::Relaxed) {
+            1 => Self::ChecksumReports,
+            2 => Self::InputsAndAcks,
+            _ => Self::Nothing,
+        }
+    }
+
+    fn set(self) {
+        HOLD.store(self as u8, Ordering::Relaxed);
+    }
+
+    fn holds(self, kind: MessageKind) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::ChecksumReports => kind == MessageKind::ChecksumReport,
+            Self::InputsAndAcks => matches!(kind, MessageKind::Input | MessageKind::InputAck),
+        }
+    }
+}
 
 struct MeshSocket {
     local_addr: SocketAddr,
     fabric: Fabric,
-    held_reports: Inbox,
+    held: Inbox,
 }
 
 impl NonBlockingSocket<SocketAddr> for MeshSocket {
@@ -78,22 +115,21 @@ impl NonBlockingSocket<SocketAddr> for MeshSocket {
             .get_mut(&self.local_addr)
             .expect("local address registered before sessions start");
         let batch_len = inbox.len().min(MAX_RECEIVE_BATCH);
-        if HOLD_CHECKSUM_REPORTS.load(Ordering::Relaxed) {
+        let hold = Hold::current();
+        if hold != Hold::Nothing {
             let mut received = Vec::with_capacity(batch_len);
             for (from, message) in inbox.drain(..batch_len) {
-                if fortress_rollback::__internal::message_metadata(&message).1
-                    == MessageKind::ChecksumReport
-                {
-                    self.held_reports.push_back((from, message));
+                if hold.holds(fortress_rollback::__internal::message_metadata(&message).1) {
+                    self.held.push_back((from, message));
                 } else {
                     received.push((from, message));
                 }
             }
             return received;
         }
-        if !self.held_reports.is_empty() {
+        if !self.held.is_empty() {
             return self
-                .held_reports
+                .held
                 .drain(..)
                 .chain(inbox.drain(..batch_len))
                 .collect();
@@ -167,16 +203,19 @@ fn handle_requests_with(
 }
 
 fn synchronized_mesh(num_players: usize) -> (Vec<P2PSession<BenchConfig>>, ManualClock) {
-    let (sessions, clock, _fabric) = mesh_fixture(num_players, DisconnectBehavior::default(), None);
+    let (sessions, clock, _fabric) =
+        mesh_fixture(num_players, DisconnectBehavior::default(), None, None);
     (sessions, clock)
 }
 
 /// Builds and warms a synchronized mesh. `desync`, when set, overrides the
 /// builder's detection mode; with `On`, every save carries a checksum.
+/// `max_prediction`, when set, overrides the builder's prediction window.
 fn mesh_fixture(
     num_players: usize,
     disconnect_behavior: DisconnectBehavior,
     desync: Option<DesyncDetection>,
+    max_prediction: Option<usize>,
 ) -> (Vec<P2PSession<BenchConfig>>, ManualClock, Fabric) {
     let checksums = matches!(desync, Some(DesyncDetection::On { .. }));
     let addresses = addresses(num_players);
@@ -208,6 +247,9 @@ fn mesh_fixture(
         if let Some(mode) = desync {
             builder = builder.with_desync_detection_mode(mode);
         }
+        if let Some(window) = max_prediction {
+            builder = builder.with_max_prediction_window(window);
+        }
         for (player_index, &addr) in addresses.iter().enumerate() {
             let player_type = if player_index == local_index {
                 PlayerType::Local
@@ -223,7 +265,7 @@ fn mesh_fixture(
                 .start_p2p_session(MeshSocket {
                     local_addr: addresses[local_index],
                     fabric: Arc::clone(&fabric),
-                    held_reports: Inbox::new(),
+                    held: Inbox::new(),
                 })
                 .expect("start benchmark P2P session"),
         );
@@ -318,7 +360,7 @@ fn post_drop_mesh(
     SocketAddr,
 ) {
     let (mut sessions, clock, fabric) =
-        mesh_fixture(num_players, DisconnectBehavior::ContinueWithout, None);
+        mesh_fixture(num_players, DisconnectBehavior::ContinueWithout, None, None);
     let victim = num_players - 1;
     let dead = addresses(num_players)[victim];
     sessions.pop();
@@ -652,20 +694,33 @@ fn bench_full_frame(c: &mut Criterion) {
 }
 
 /// One timed cycle of the hot-path rows: `batch` frames of constant input and
-/// `advance_frame`, then two polls. A constant input keeps every prediction
-/// right, so no rollback adds noise.
+/// `advance_frame` while the sockets hold `hold` back, then two polls. A
+/// constant input keeps every prediction right, so no rollback adds noise.
 ///
-/// `advance_frame` polls the socket itself, so inputs and acks still flow
-/// between the batch's advances. With `checksums`, the sockets hold checksum
-/// reports back until the batch ends, so each session compares each
-/// endpoint's `batch` reports in one pass at its next advance (#1095).
+/// `advance_frame` polls the socket itself, so whatever the hold lets through
+/// still flows between the batch's advances. Holding checksum reports makes
+/// each session compare each endpoint's `batch` reports in one pass at its
+/// next advance (#1095). Holding inputs and acks makes each endpoint's `batch`
+/// frames arrive, and be acknowledged, together after the batch (#1094).
 fn batched_cycle(
     sessions: &mut [P2PSession<BenchConfig>],
     clock: &ManualClock,
     batch: usize,
     checksums: bool,
+    hold: Hold,
 ) {
-    HOLD_CHECKSUM_REPORTS.store(checksums, Ordering::Relaxed);
+    advance_held_batch(sessions, batch, checksums, hold);
+    release_batch(sessions, clock);
+}
+
+/// The advances of a [`batched_cycle`], with the sockets holding `hold`.
+fn advance_held_batch(
+    sessions: &mut [P2PSession<BenchConfig>],
+    batch: usize,
+    checksums: bool,
+    hold: Hold,
+) {
+    hold.set();
     for _ in 0..batch {
         for (player_index, session) in sessions.iter_mut().enumerate() {
             session
@@ -679,12 +734,75 @@ fn batched_cycle(
             );
         }
     }
-    HOLD_CHECKSUM_REPORTS.store(false, Ordering::Relaxed);
+}
+
+/// The end of a [`batched_cycle`]: release the hold, then poll twice.
+fn release_batch(sessions: &mut [P2PSession<BenchConfig>], clock: &ManualClock) {
+    Hold::Nothing.set();
     for _ in 0..2 {
         clock.advance(Duration::from_millis(8));
         for session in sessions.iter_mut() {
             session.poll_remote_clients();
         }
+    }
+}
+
+/// Session 0's pending output to each remote endpoint, in player order.
+fn pending_output_lens(sessions: &[P2PSession<BenchConfig>]) -> Vec<u64> {
+    (1..sessions.len())
+        .map(|remote| {
+            sessions[0]
+                .peer_metrics(PlayerHandle::new(remote))
+                .expect("read benchmark peer metrics")
+                .pending_output_len
+        })
+        .collect()
+}
+
+/// Witness for the `batched_ack` rows: every release of a held
+/// [`batched_cycle`] retires a whole batch from every endpoint of session 0
+/// at once (#1094). An owed ack rides on the peer's next `Input` (#1035),
+/// which the next batch holds, so a batch's acks land with the next release:
+/// once the cycle is steady, session 0 has one batch pending before the
+/// advances, two before the release, and one after it. Without the hold each
+/// advance receives the acks sent since the last, and about one frame per
+/// endpoint is pending. Every session must also advance the whole batch,
+/// which a prediction window that the hold outruns would refuse.
+fn assert_acks_batched(
+    sessions: &mut [P2PSession<BenchConfig>],
+    clock: &ManualClock,
+    batch: usize,
+) {
+    let batch_frames = i32::try_from(batch).expect("batch fits i32");
+    let batch_len = u64::try_from(batch).expect("batch fits u64");
+    for cycle in 0..4 {
+        let frames: Vec<i32> = sessions
+            .iter()
+            .map(|session| session.current_frame().as_i32())
+            .collect();
+        let before = pending_output_lens(sessions);
+        advance_held_batch(sessions, batch, false, Hold::InputsAndAcks);
+        let held = pending_output_lens(sessions);
+        release_batch(sessions, clock);
+        let released = pending_output_lens(sessions);
+        assert!(
+            sessions
+                .iter()
+                .zip(&frames)
+                .all(|(session, &frame)| session.current_frame().as_i32() == frame + batch_frames),
+            "batched_ack k={batch} cycle {cycle}: every session must advance {batch} frames"
+        );
+        if cycle == 0 {
+            continue;
+        }
+        let steady = |lens: &[u64], expected: u64| lens.iter().all(|&len| len == expected);
+        assert!(
+            steady(&before, batch_len)
+                && steady(&held, 2 * batch_len)
+                && steady(&released, batch_len),
+            "batched_ack k={batch} cycle {cycle}: each release must retire one whole batch \
+             per endpoint (pending before {before:?}, held {held:?}, released {released:?})"
+        );
     }
 }
 
@@ -698,7 +816,7 @@ fn assert_reports_batched(
     clock: &ManualClock,
     batch: usize,
 ) {
-    batched_cycle(sessions, clock, batch, true);
+    batched_cycle(sessions, clock, batch, true, Hold::ChecksumReports);
     let fewest = u64::try_from(batch.saturating_sub(1).max(1)).expect("batch fits u64");
     let pending: Vec<u64> = (1..sessions.len())
         .map(|remote| {
@@ -718,10 +836,13 @@ fn assert_reports_batched(
 /// Rows for the 2026-12-16 hot-path hunt (#1094, #1095), timing one
 /// [`batched_cycle`] over a whole mesh.
 ///
-/// - `batched_receive/N=*/k=1`: desync detection off, the control for
-///   `desync_compare`. Rows with `k > 1` wait for a fixture that holds inputs
-///   and acks across the batch (#1094): `advance_frame` polls the socket
-///   itself, so without one they would not deliver `k`-frame batches.
+/// - `batched_receive/N=*/k=1`: desync detection off and nothing held, the
+///   control for `desync_compare`.
+/// - `batched_ack/N=*/k=*`: desync detection off. Inputs and acks are held
+///   for the batch, so every release retires `k` frames from each endpoint at
+///   once (#1094; checked by [`assert_acks_batched`]). The rows use a
+///   prediction window of [`BATCHED_ACK_PREDICTION`]. `k = 1` is the control:
+///   one kept input buffer covered it before #1094.
 /// - `desync_compare/N=*/batch=*`: desync detection on at interval 1 with a
 ///   checksum on every save, so every peer's report is compared. Reports are
 ///   held for the batch, so each comparison pass covers about `batch` reports
@@ -732,16 +853,18 @@ fn assert_reports_batched(
 /// the CI budget job selects. Each fixture is built on its row's first call.
 fn bench_hot_path(c: &mut Criterion) {
     let mut group = c.benchmark_group("H-16P hot path");
-    let rows: [(&str, &[usize], Option<DesyncDetection>); 2] = [
-        ("batched_receive", &[1], None),
+    let rows: [(&str, &[usize], Option<DesyncDetection>, Hold); 3] = [
+        ("batched_receive", &[1], None, Hold::Nothing),
+        ("batched_ack", &[1, 2, 4], None, Hold::InputsAndAcks),
         (
             "desync_compare",
             &[1, 4],
             Some(DesyncDetection::On { interval: 1 }),
+            Hold::ChecksumReports,
         ),
     ];
     for num_players in [8, 16] {
-        for (name, batches, desync) in rows {
+        for (name, batches, desync, hold) in rows {
             for &batch in batches {
                 let label = if desync.is_some() { "batch" } else { "k" };
                 let mut fixture: Option<(Vec<P2PSession<BenchConfig>>, ManualClock)> = None;
@@ -754,14 +877,21 @@ fn bench_hot_path(c: &mut Criterion) {
                                 num_players,
                                 DisconnectBehavior::default(),
                                 Some(mode),
+                                (hold == Hold::InputsAndAcks).then_some(BATCHED_ACK_PREDICTION),
                             );
-                            if desync.is_some() {
-                                assert_reports_batched(&mut sessions, &clock, batch);
+                            match hold {
+                                Hold::Nothing => {},
+                                Hold::ChecksumReports => {
+                                    assert_reports_batched(&mut sessions, &clock, batch);
+                                },
+                                Hold::InputsAndAcks => {
+                                    assert_acks_batched(&mut sessions, &clock, batch);
+                                },
                             }
                             (sessions, clock)
                         });
                         let checksums = desync.is_some();
-                        b.iter(|| batched_cycle(sessions, clock, batch, checksums));
+                        b.iter(|| batched_cycle(sessions, clock, batch, checksums, hold));
                     },
                 );
             }

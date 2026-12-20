@@ -274,9 +274,9 @@ impl<T: Config> UdpProtocol<T> {
                     // This should always succeed since we just checked front() and is_empty()
                     if let Some(popped) = self.pending_output.pop_front() {
                         let replaced = std::mem::replace(&mut self.last_acked_input, popped);
-                        // Keep the replaced buffer for the next shared-encoding
-                        // send (#893); a second ack in one batch just drops it.
-                        self.spare_input_bytes = Some(replaced.bytes);
+                        // Keep every replaced buffer for the shared-encoding
+                        // sends after this ack (#893, #1094).
+                        self.keep_spare_input_buffer(replaced.bytes);
                     }
                 } else {
                     break;
@@ -288,6 +288,15 @@ impl<T: Config> UdpProtocol<T> {
             |input| input.frame,
         );
         self.pending_status_runs.trim(oldest_queued);
+    }
+
+    /// Keeps `buffer` for a later [`Self::send_encoded_input`], unless
+    /// `pending_output_limit` buffers are kept already, so the list holds no
+    /// more buffers than the queue it refills, each one frame of input long.
+    fn keep_spare_input_buffer(&mut self, buffer: Vec<u8>) {
+        if self.spare_input_buffers.len() < self.protocol_config.pending_output_limit {
+            self.spare_input_buffers.push(buffer);
+        }
     }
 
     /*
@@ -344,9 +353,10 @@ impl<T: Config> UdpProtocol<T> {
     /// Sends one frame of input that the session already encoded with
     /// [`super::encode_shared_input`] for every endpoint, so the inputs are
     /// serialized once per frame rather than once per endpoint (#893). The
-    /// queued copy reuses the buffer of the last acknowledged reference, so a
-    /// warmed send does not allocate for it. The wire bytes are the same as
-    /// `send_input`'s, which encodes for one endpoint.
+    /// queued copy reuses a buffer an ack freed, so a warmed send does not
+    /// allocate for it, even after an ack that retired several frames
+    /// (#1094). The wire bytes are the same as `send_input`'s, which encodes
+    /// for one endpoint.
     pub(crate) fn send_encoded_input(
         &mut self,
         frame: Frame,
@@ -357,7 +367,7 @@ impl<T: Config> UdpProtocol<T> {
             return;
         }
 
-        let mut buffer = self.spare_input_bytes.take().unwrap_or_default();
+        let mut buffer = self.spare_input_buffers.pop().unwrap_or_default();
         buffer.clear();
         if buffer.try_reserve_exact(bytes.len()).is_err() {
             report_violation!(
