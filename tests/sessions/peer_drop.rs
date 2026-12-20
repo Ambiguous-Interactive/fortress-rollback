@@ -3679,8 +3679,8 @@ fn p2p_n4_relay_clobber_dropped_slot_freeze_frame_converges_across_survivors(
 
 // ============================================================================
 // ARBITRATION (N=4 residual): "stale-echo freeze" — VERDICT: NOTABUG
-// (arbitrated S41). Documented at `p2p_session.rs`
-// `remote_slot_confirmed_bound`'s rustdoc ("# Documented residuals").
+// (arbitrated S41). Documented in `docs/specs/confirmed-frame-fold.md`
+// ("`N >= 4` corners and their closure").
 // ============================================================================
 //
 // Claim once feared: a third survivor X freezes the dropped slot D using its
@@ -3901,8 +3901,8 @@ fn p2p_n4_stale_echo_freeze_dropped_slot_converges_across_survivors() -> Result<
          the stale-echo choreography did not produce overlapping confirmed history"
     );
 
-    // NOTABUG (arbitrated S41), two-part rationale (matches the
-    // `remote_slot_confirmed_bound` rustdoc "# Documented residuals"):
+    // NOTABUG (arbitrated S41), two-part rationale (matches
+    // "`N >= 4` corners and their closure" in `docs/specs/confirmed-frame-fold.md`):
     //
     // (1) INTRA-SNAPSHOT (bound == applied freeze). C's stale-low term is held by
     //     a STILL-RUNNING endpoint (A's cache), so it is folded into C's confirmed
@@ -3938,11 +3938,12 @@ fn p2p_n4_stale_echo_freeze_dropped_slot_converges_across_survivors() -> Result<
 
 // ============================================================================
 // ARBITRATION (N=4 residual): "double-failure relay" — VERDICT: REAL
-// (arbitrated S41; the genuine residual). Documented at `p2p_session.rs`
-// `remote_slot_confirmed_bound`'s rustdoc ("# Documented residuals").
+// (arbitrated S41; the genuine residual). Documented in
+// `docs/specs/confirmed-frame-fold.md` ("`N >= 4` corners and their closure").
 // ============================================================================
 //
-// Documented quote (p2p_session.rs, remote_slot_confirmed_bound rustdoc):
+// Documented quote (an earlier wording of the residual, now in
+// `docs/specs/confirmed-frame-fold.md`):
 // "an origin survivor that dies AFTER relaying its low freeze value to a third
 // peer but BEFORE delivering it to us leaves a window where our bound (no longer
 // folding the dead origin's endpoint) exceeds the override later relayed through

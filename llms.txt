@@ -44,6 +44,7 @@ Key information:
 - [Formal Spec](https://github.com/wallstop/fortress-rollback/blob/main/docs/specs/formal-spec.md): Core formal specifications in TLA+ notation
 - [Determinism Model](https://github.com/wallstop/fortress-rollback/blob/main/docs/specs/determinism-model.md): Determinism requirements and verification approach
 - [Spec Divergences](https://github.com/wallstop/fortress-rollback/blob/main/docs/specs/spec-divergences.md): Documented differences between formal spec and implementation
+- [Confirmed-Frame Fold](https://github.com/wallstop/fortress-rollback/blob/main/docs/specs/confirmed-frame-fold.md): Design notes for how a P2PSession folds its confirmed frame
 - [Agent Skills Development Context](https://github.com/wallstop/fortress-rollback/blob/main/.agents/skills/fortress-development/SKILL.md): Comprehensive development guide for agentic coding assistants
 
 ## Historical

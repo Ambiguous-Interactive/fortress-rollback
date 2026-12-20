@@ -24318,7 +24318,7 @@ fn update_player_disconnects_mined_local_view_is_permanent_after_survivor_goes_n
 
 // ======================================================================
 // ARBITRATION (N>=4 residual): the "stale-echo freeze" corner (VERDICT:
-// NOTABUG) documented in `remote_slot_confirmed_bound`'s rustdoc. These
+// NOTABUG) documented in `docs/specs/confirmed-frame-fold.md`. These
 // tests directly manufacture the stale-echo cache state — a survivor X
 // holding a STALE-LOW running-endpoint cache of survivor U's old gossip
 // about dropped peer D, plus a disconnect-flip from a THIRD endpoint — and
@@ -24338,8 +24338,9 @@ fn update_player_disconnects_mined_local_view_is_permanent_after_survivor_goes_n
 // AFTER the term is in the fold, so they pin THIS intra-snapshot invariant —
 // NOT the temporal/reachability claim. The cross-call/reachability argument —
 // broadcast gossip pins our bound, so the genuine escape needs fold-membership
-// asymmetry, the PRUNED-endpoint double-failure relay — lives in the rustdoc
-// and the `p2p_n4_stale_echo_freeze_*` integration test.)
+// asymmetry, the PRUNED-endpoint double-failure relay — lives in
+// `docs/specs/confirmed-frame-fold.md` and the `p2p_n4_stale_echo_freeze_*`
+// integration test.)
 // ======================================================================
 
 /// Pins the INTRA-SNAPSHOT `bound == override` invariant. Manufactures the
@@ -24351,8 +24352,9 @@ fn update_player_disconnects_mined_local_view_is_permanent_after_survivor_goes_n
 /// invariant — a folded stale-low term constrains the confirmed bound and the
 /// freeze EQUALLY — NOT the temporal claim that X never confirms past it. The
 /// cross-call/reachability argument (broadcast gossip pins our bound; the
-/// genuine escape needs fold-membership asymmetry) lives in the rustdoc and the
-/// `p2p_n4_stale_echo_freeze_*` integration test.
+/// genuine escape needs fold-membership asymmetry) lives in
+/// `docs/specs/confirmed-frame-fold.md` and the `p2p_n4_stale_echo_freeze_*`
+/// integration test.
 ///
 /// Slot map: D = handle 3 is the dropped peer. U = endpoint B (handle 1)
 /// holds the STALE-LOW connected cache of D (its `B->A` gossip about D went
@@ -24518,7 +24520,8 @@ fn stale_echo_barrier_pins_bound_to_stale_low_term_no_confirmation_overrun() {
 /// constrains the simultaneously-computed bound and freeze EQUALLY). Like its
 /// sibling, `cf_before` is captured AFTER the term is folded, so this pins the
 /// intra-snapshot `bound == override` equality, not the temporal/reachability
-/// claim (which lives in the rustdoc and the `p2p_n4_stale_echo_freeze_*` test).
+/// claim (which lives in `docs/specs/confirmed-frame-fold.md` and the
+/// `p2p_n4_stale_echo_freeze_*` test).
 #[test]
 fn stale_echo_stale_low_term_drives_freeze_but_never_below_confirmed() {
     fn run(b_stale_low: bool) -> (Frame, Frame) {
@@ -24650,8 +24653,8 @@ fn stale_echo_stale_low_term_drives_freeze_but_never_below_confirmed() {
 /// (mesh agreement) — at which point the override has nothing left to mine
 /// below what is already converged. This pins the intra-snapshot bound (it
 /// asserts `remote_slot_confirmed_bound` / `confirmed_frame` directly); the
-/// temporal/reachability argument lives in the rustdoc and the
-/// `p2p_n4_stale_echo_freeze_*` integration test.
+/// temporal/reachability argument lives in `docs/specs/confirmed-frame-fold.md`
+/// and the `p2p_n4_stale_echo_freeze_*` integration test.
 #[test]
 fn stale_echo_disconnected_stale_low_term_still_pins_bound() {
     let (mut session, addr_b, addr_c, addr_d) = build_abcd_live_session();

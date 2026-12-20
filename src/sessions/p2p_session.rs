@@ -3364,11 +3364,10 @@ impl<T: Config> P2PSession<T> {
     /// mesh-agreed, the gossiped views ONLY (the local detection value is
     /// dropped from the fold, exactly as GGPO skips
     /// `local_connect_status[i]` when disconnected — required for liveness,
-    /// see `remote_slot_confirmed_bound_with_topology`). At `N == 2` this collapses to
+    /// see `docs/specs/confirmed-frame-fold.md`). At `N == 2` this collapses to
     /// the local receipt (a peer's self-claim always covers the inputs it
-    /// sent), so the value is unchanged in normal operation (two named
-    /// conservative transient windows are documented in
-    /// `remote_slot_confirmed_bound_with_topology`); at `N >= 3` the bound IS the
+    /// sent), so the value is unchanged in normal operation (the conservative
+    /// transient window is documented in the same note); at `N >= 3` the bound IS the
     /// mesh-gossip minimum at all times — even a healthy steady state
     /// permanently paces roughly one gossip delivery behind the local
     /// receipt (GGPO `PollNPlayers` parity), and asymmetric loss widens that
@@ -3385,7 +3384,7 @@ impl<T: Config> P2PSession<T> {
     /// sequence-numbered floor round (`pessimistic_floor_relay_topology`,
     /// `slot_round_incomplete`, `pessimistic_floors`); see the
     /// "`N >= 4` corners and their closure" section of
-    /// `remote_slot_confirmed_bound_with_topology`.
+    /// `docs/specs/confirmed-frame-fold.md`.
     ///
     /// A slot whose disconnect is **mesh-agreed** (locally disconnected and no
     /// running endpoint still reports it connected) is excluded from the
@@ -3526,8 +3525,8 @@ impl<T: Config> P2PSession<T> {
                 // converge-down below the current confirmed flows through, so freeze
                 // convergence still follows down); it only blocks an ADVANCE past
                 // the held frame. Zero cost outside the relay topology —
-                // `slot_round_incomplete` cannot fire there (its rustdoc explains
-                // why).
+                // `slot_round_incomplete` cannot fire there ("Post-prune hold" in
+                // `docs/specs/confirmed-frame-fold.md` explains why).
                 let round_incomplete = self.slot_round_incomplete(handle, round_hold_possible);
                 #[cfg(any(debug_assertions, feature = "paranoid"))]
                 if round_incomplete != (relay_topology && self.slot_round_walk(handle)) {

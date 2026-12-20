@@ -44,6 +44,7 @@ These documents are for contributors interested in the formal verification appro
 | [Formal Spec](specs/formal-spec.md) | Core formal specifications in TLA+ notation |
 | [TLA+ Specifications](../specs/tla/README.md) | Runnable TLA+ model checking specs |
 | [Spec Divergences](specs/spec-divergences.md) | Documented spec-implementation differences |
+| [Confirmed-Frame Fold](specs/confirmed-frame-fold.md) | Design notes for the `P2PSession` confirmed-frame fold |
 
 ## Related Resources
 

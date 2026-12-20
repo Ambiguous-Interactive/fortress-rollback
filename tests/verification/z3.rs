@@ -837,7 +837,7 @@ fn z3_proof_mesh_agreed_dropped_players_excluded_from_confirmed_min() {
 ///   residual — the double-failure relay — needs fold-membership asymmetry
 ///   (the origin survivor leaves the fold before its relayed low value lands)
 ///   and is out-of-model here; it is documented as a residual in
-///   `remote_slot_confirmed_bound`'s rustdoc.
+///   `docs/specs/confirmed-frame-fold.md`.
 #[test]
 fn z3_proof_confirmed_bound_below_same_instant_subset_overrides() {
     /// Asserts, on a fresh solver, that `min(terms)` (the bound) cannot
