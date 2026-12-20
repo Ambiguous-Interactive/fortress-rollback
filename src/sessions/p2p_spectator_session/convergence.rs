@@ -625,21 +625,28 @@ impl<T: Config> SpectatorSession<T> {
                 // that far ahead of the stream cannot be followed: once
                 // promoted, its frames would overwrite inputs not yet played
                 // (`SpectatorTooFarBehind`). Drop it, which the user sees.
+                // After a divergence latch nothing commits again and the
+                // session is already terminal, so no host is dropped for it.
                 if let Some(unresolved) = slot
                     .as_ref()
                     .map(|snapshot| snapshot.frame)
                     .filter(|&frame| frame > self.last_recv_frame)
+                    .filter(|_| self.spectator_divergence.is_none())
                 {
-                    report_violation_to!(
-                        &self.violation_observer,
-                        ViolationSeverity::Warning,
-                        ViolationKind::FrameSync,
-                        "spectator: host {} sent frame {}, a whole buffer past its unresolved frame {} (last resolved {}); dropping the host",
-                        host_index,
-                        input.frame,
-                        unresolved,
-                        self.last_recv_frame
-                    );
+                    // A host already leaving this poll, such as one dropped for
+                    // an earlier input of the same batch, is not reported again.
+                    if !self.disconnecting_hosts.contains(&host_index) {
+                        report_violation_to!(
+                            &self.violation_observer,
+                            ViolationSeverity::Warning,
+                            ViolationKind::FrameSync,
+                            "spectator: host {} sent frame {}, a whole buffer past its unresolved frame {} (last resolved {}); dropping the host",
+                            host_index,
+                            input.frame,
+                            unresolved,
+                            self.last_recv_frame
+                        );
+                    }
                     return false;
                 }
                 let Ok(snapshot) =

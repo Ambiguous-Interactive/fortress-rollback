@@ -1328,9 +1328,10 @@ last resolved frame. A lower-priority host that runs further ahead, for example
 while the primary's link is down for most of `disconnect_timeout` and the game
 keeps running, is dropped with a `Disconnected` event: the spectator could not
 follow it once promoted. If no host remains, the stream ends with
-`SpectatorStreamEnded`. To keep following through such a failover, size
-`buffer_size` to cover the frames played during `disconnect_timeout` (about 120
-at 60 FPS with the default 2 s).
+`SpectatorStreamEnded`. To keep following through such a failover, make
+`buffer_size` comfortably larger than the frames played during
+`disconnect_timeout` plus `stream_delay`. The default 2 s is about 120 frames
+at 60 FPS, so the high-latency example above uses 180.
 Connection status comes from the selected host's whole-frame snapshot. Connected
 hosts that disagree on the same player/frame emit
 `FortressEvent::SpectatorDivergence` and make future `advance_frame` calls

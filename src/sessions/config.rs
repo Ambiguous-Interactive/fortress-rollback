@@ -1073,7 +1073,8 @@ pub struct SpectatorConfig {
     /// or jitter, but uses more memory. A failover spectator drops a host that
     /// runs more than this many frames past the last resolved frame, so to
     /// keep following a promoted host after a primary link failed for a whole
-    /// disconnect timeout, the buffer must cover the frames played meanwhile.
+    /// disconnect timeout, make it comfortably larger than the frames played
+    /// meanwhile plus `stream_delay`.
     /// Must be at least `1`. Startup uses fallible allocation, so very large
     /// values return an error if the required buffers cannot be reserved.
     ///
