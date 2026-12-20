@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Pre-existing:** a `remove_player` during initial synchronization now awaits a peer still synchronizing with the coordinator. Left out, that peer failed closed on the uncertified disconnect once its link synced, and the other survivors stalled waiting for its inputs (#1128).
+
 ## [0.16.0] - 2026-12-20
 
 ### Changed

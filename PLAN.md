@@ -9,7 +9,7 @@
 
 ## In progress
 
-_None._
+- [ ] #1128 A synchronizing participant does not count as unresponsive in bare-quorum excusal. Claimed: session-20261220-1759 2026-12-20T17:59Z. Expires: 2026-12-20T20:59Z. Exit: a red test and a merged fix, or the issue closed as not planned with the negative result.
 
 ## Future
 

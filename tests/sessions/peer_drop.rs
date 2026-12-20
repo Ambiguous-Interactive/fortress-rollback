@@ -26,7 +26,7 @@ use crate::common::{
     RoutingBus, SyncConfig, TestClock, POLL_INTERVAL_DETERMINISTIC,
 };
 use fortress_rollback::{
-    telemetry::{CollectingObserver, ViolationSeverity},
+    telemetry::{CollectingObserver, ViolationKind, ViolationSeverity},
     DesyncDetection, DisconnectBehavior, FortressError, FortressEvent, FortressRequest, Frame,
     InputStatus, InputVec, P2PSession, PlayerHandle, PlayerType, ProtocolConfig, SaveMode,
     SessionBuilder, SessionState, SpectatorSession,
@@ -1733,6 +1733,148 @@ fn p2p_remove_player_during_synchronizing_commits_a_one_member_certificate(
         "the one-member survivor certificate must commit locally: {events:?}"
     );
 
+    Ok(())
+}
+
+/// A five-player mesh whose link between peer 0 and peer 4 is still
+/// synchronizing when peer 0 removes peer 1 during initial synchronization
+/// (#1128).
+///
+/// Peers 1, 2, and 3 are `Running`; peers 0 and 4 still synchronize with each
+/// other. The coordinator (peer 0) must await peer 4's report and Ready, which
+/// reach it through the relays at peers 2 and 3, instead of excusing peer 4 as
+/// unresponsive. Excused, peer 4 never received the certificate: once its link
+/// synchronized it failed closed on the gossiped disconnect, and peers 0, 2,
+/// and 3 stalled at the prediction window waiting for its inputs. The link
+/// stays blocked past the two-second operation deadline, so the certificate
+/// cannot depend on the heal.
+#[test]
+fn p2p_remove_player_certifies_a_participant_still_synchronizing_with_the_coordinator(
+) -> Result<(), FortressError> {
+    const SURVIVORS: [usize; 4] = [0, 2, 3, 4];
+    let clock = TestClock::new();
+    let (sockets, addrs, blocked) = create_filtered_channel_mesh(5);
+    blocked.block(addrs[0], addrs[4]);
+    blocked.block(addrs[4], addrs[0]);
+    let observers: Vec<Arc<CollectingObserver>> = (0..5)
+        .map(|_| Arc::new(CollectingObserver::new()))
+        .collect();
+    let mut sessions = Vec::new();
+    for (local, socket) in sockets.into_iter().enumerate() {
+        let mut builder = SessionBuilder::<StubConfig>::new()
+            .with_protocol_config(protocol_config(&clock))
+            .with_num_players(5)?
+            .with_violation_observer(observers[local].clone())
+            .with_desync_detection_mode(DesyncDetection::On { interval: 2 })
+            .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
+            .with_disconnect_timeout(Duration::from_secs(20))
+            .with_disconnect_notify_delay(Duration::from_millis(100));
+        for (handle, addr) in addrs.iter().enumerate() {
+            let player = if handle == local {
+                PlayerType::Local
+            } else {
+                PlayerType::Remote(*addr)
+            };
+            builder = builder.add_player(player, PlayerHandle::new(handle))?;
+        }
+        sessions.push(builder.start_p2p_session(socket)?);
+    }
+    let mut events: Vec<Vec<FortressEvent<StubConfig>>> = (0..5).map(|_| Vec::new()).collect();
+    let poll = |sessions: &mut Vec<P2PSession<StubConfig>>,
+                events: &mut Vec<Vec<FortressEvent<StubConfig>>>,
+                iterations: usize| {
+        for _ in 0..iterations {
+            for (session, log) in sessions.iter_mut().zip(events.iter_mut()) {
+                session.poll_remote_clients();
+                log.extend(session.events());
+            }
+            clock.advance(POLL_INTERVAL_DETERMINISTIC);
+        }
+    };
+
+    poll(&mut sessions, &mut events, 40);
+    let states: Vec<_> = sessions.iter().map(P2PSession::current_state).collect();
+    assert_eq!(
+        states,
+        [
+            SessionState::Synchronizing,
+            SessionState::Running,
+            SessionState::Running,
+            SessionState::Running,
+            SessionState::Synchronizing,
+        ],
+        "staging: only the blocked link between peers 0 and 4 is still synchronizing"
+    );
+    for log in &mut events {
+        log.clear();
+    }
+
+    sessions[0].remove_player(PlayerHandle::new(1))?;
+    poll(&mut sessions, &mut events, 60);
+    for survivor in SURVIVORS {
+        let dropped: Vec<_> = events[survivor]
+            .iter()
+            .filter_map(|event| match event {
+                FortressEvent::PeerDropped { handle, .. } => Some(*handle),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            dropped,
+            [PlayerHandle::new(1)],
+            "survivor {survivor} must commit the one certificate while the link is still blocked"
+        );
+    }
+
+    blocked.unblock(addrs[0], addrs[4]);
+    blocked.unblock(addrs[4], addrs[0]);
+    poll(&mut sessions, &mut events, 40);
+    for survivor in SURVIVORS {
+        assert_eq!(
+            sessions[survivor].current_state(),
+            SessionState::Running,
+            "survivor {survivor} must finish synchronizing after the heal"
+        );
+    }
+
+    let mut stubs: Vec<GameStub> = (0..5).map(|_| GameStub::new()).collect();
+    for frame in 0..120_u32 {
+        for survivor in SURVIVORS {
+            let value = frame + u32::try_from(survivor).unwrap();
+            let session = &mut sessions[survivor];
+            match session.add_local_input(PlayerHandle::new(survivor), StubInput { inp: value }) {
+                Ok(()) => match session.advance_frame() {
+                    Ok(requests) => stubs[survivor].handle_requests(requests),
+                    Err(FortressError::PredictionThreshold) => {},
+                    Err(error) => return Err(error),
+                },
+                Err(FortressError::PredictionThreshold) => {},
+                Err(error) => return Err(error),
+            }
+        }
+        poll(&mut sessions, &mut events, 1);
+    }
+    for survivor in SURVIVORS {
+        assert!(
+            sessions[survivor].confirmed_frame() >= Frame::new(100),
+            "survivor {survivor} must keep confirming after the drop; confirmed {:?}",
+            sessions[survivor].confirmed_frame()
+        );
+        let desyncs = events[survivor]
+            .iter()
+            .filter(|event| matches!(event, FortressEvent::DesyncDetected { .. }))
+            .count();
+        assert_eq!(desyncs, 0, "survivor {survivor} must not desync");
+        let protocol_violations: Vec<_> = observers[survivor]
+            .violations_of_kind(ViolationKind::NetworkProtocol)
+            .into_iter()
+            .map(|violation| violation.message)
+            .collect();
+        assert!(
+            protocol_violations.is_empty(),
+            "survivor {survivor} must not fail closed: {protocol_violations:?}"
+        );
+    }
     Ok(())
 }
 

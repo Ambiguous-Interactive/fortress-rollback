@@ -14937,6 +14937,63 @@ fn acting_coordinator_excuses_only_the_replaced_coordinator() {
     );
 }
 
+/// #1128: an endpoint still synchronizing is awaited, not excused, from a
+/// bare-quorum report or Ready. Only a stopped endpoint or a silence-timeout
+/// verdict excuses its participant. Donor selection still skips it, because
+/// a link that is not running cannot carry backfill chunks yet.
+#[test]
+fn synchronizing_participant_is_awaited_but_skipped_as_a_donor() {
+    type Session = P2PSession<TestConfig>;
+    let mut session = five_player_majority_session(PlayerHandle::new(0));
+    session
+        .player_reg
+        .remotes
+        .get_mut(&test_addr(9403))
+        .expect("endpoint for handle 3")
+        .force_synchronizing_for_tests();
+    let ready = std::collections::BTreeSet::from([0, 2]);
+
+    assert!(!Session::coordinated_drop_participant_unresponsive(
+        &session.player_reg,
+        3
+    ));
+    assert!(
+        !session.coordinated_drop_missing_ready_are_unresponsive(&[0, 2, 3], &ready),
+        "a synchronizing participant's missing Ready is awaited"
+    );
+    assert!(Session::coordinated_drop_donor_unreachable(
+        &session.player_reg,
+        3
+    ));
+    assert!(!Session::coordinated_drop_participant_unresponsive(
+        &session.player_reg,
+        2
+    ));
+    assert!(!Session::coordinated_drop_donor_unreachable(
+        &session.player_reg,
+        2
+    ));
+
+    session
+        .player_reg
+        .remotes
+        .get_mut(&test_addr(9403))
+        .expect("endpoint for handle 3")
+        .disconnect_remote();
+    assert!(Session::coordinated_drop_participant_unresponsive(
+        &session.player_reg,
+        3
+    ));
+    assert!(
+        session.coordinated_drop_missing_ready_are_unresponsive(&[0, 2, 3], &ready),
+        "a stopped participant's missing Ready is excused"
+    );
+    assert!(Session::coordinated_drop_donor_unreachable(
+        &session.player_reg,
+        3
+    ));
+}
+
 #[test]
 fn requester_adopts_the_fallback_after_the_grace() {
     let mut session = five_player_majority_session(PlayerHandle::new(2));
