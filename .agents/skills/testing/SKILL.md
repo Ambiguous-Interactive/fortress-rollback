@@ -131,6 +131,11 @@ runs (#823, #826). So each allocation contract is the only test of a `harness = 
 - Add a new contract as its own binary with a `[[test]] harness = false` entry. A `#[test]` added
   to one of these files never runs, because there is no libtest.
 
+When the measured frame does more than the path under test, compare it with a control run that
+differs only in that path, and assert a witness that the path ran. `advance_frame` polls the
+socket itself, so to deliver several messages in one receive batch, hold them back in the
+fixture's socket. Example: `warmed_mesh_desync_compare_stats` (#1095).
+
 ## Tool Selection Guide
 
 | Need | Tool | Usage |

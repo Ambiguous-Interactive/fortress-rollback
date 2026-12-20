@@ -462,6 +462,13 @@ where
     desync_detection: DesyncDetection,
     /// Desync detection over the network
     local_checksum_history: BTreeMap<Frame, u128>,
+    /// The frames one endpoint's pass in `compare_local_checksums_against_peers`
+    /// is done with, removed from that endpoint's pending reports once the pass
+    /// ends. Session-owned so warmed comparisons reuse its capacity instead of
+    /// allocating a list per endpoint per advance (#1095). Empty between
+    /// passes. Bounded: one endpoint's pending reports, which
+    /// `ProtocolConfig::max_checksum_history` caps.
+    checksum_removal_scratch: Vec<Frame>,
     /// Checksum-only save cells, used when desync detection is on with
     /// `SaveMode::Sparse` (#892) or in lockstep (#905). Sparse saving keeps only
     /// its rollback anchor, and lockstep never saves at all, so in both a
@@ -1647,6 +1654,7 @@ impl<T: Config> P2PSession<T> {
             shared_input_bytes: Vec::new(),
             desync_detection,
             local_checksum_history: BTreeMap::new(),
+            checksum_removal_scratch: Vec::new(),
             checksum_cells,
             checksum_basis: ChecksumBasisTracker::default(),
             last_sent_checksum_frame: Frame::NULL,
@@ -5242,9 +5250,9 @@ impl<T: Config> P2PSession<T> {
     fn compare_local_checksums_against_peers(&mut self) {
         match self.desync_detection {
             DesyncDetection::On { .. } => {
+                // Every pass ends by draining it, so each starts empty.
+                let checked_frames = &mut self.checksum_removal_scratch;
                 for remote in self.player_reg.remotes.values_mut() {
-                    let mut checked_frames = Vec::new();
-
                     for (&remote_frame, &remote_checksum) in &remote.pending_checksums {
                         if remote_frame >= self.sync_layer.last_confirmed_frame() {
                             // we're still waiting for inputs for this frame
@@ -5354,7 +5362,7 @@ impl<T: Config> P2PSession<T> {
                         }
                     }
 
-                    for frame in checked_frames {
+                    for frame in checked_frames.drain(..) {
                         remote.pending_checksums.remove_entry(&frame);
                         remote.pending_checksum_basis_tokens.remove(&frame);
                     }

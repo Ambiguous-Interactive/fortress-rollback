@@ -127,11 +127,29 @@ type MeshFabric = Arc<Mutex<std::collections::BTreeMap<SocketAddr, MeshInbox>>>;
 /// One peer's socket in an in-memory full mesh. While `drop_outbound` is set,
 /// sends are counted and discarded without touching the allocator, so a
 /// measured frame observes only the session's own send path (#893).
+/// `report_gate`, when set, controls inbound `ChecksumReport`s (#1095).
 struct MeshSocket {
     local_addr: SocketAddr,
     fabric: MeshFabric,
     drop_outbound: Arc<AtomicBool>,
     sends: Arc<AtomicUsize>,
+    report_gate: Option<ReportGate>,
+}
+
+/// How one mesh socket receives `ChecksumReport`s (#1095). Every other message
+/// passes straight through.
+///
+/// `advance_frame` polls the socket itself, so a peer otherwise receives each
+/// endpoint's reports one advance at a time. Holding them back while the mesh
+/// advances, then releasing them together, delivers several reports per
+/// endpoint in one receive batch, as a link that delays them would.
+struct ReportGate {
+    /// Discard every report, so the session never has one to compare.
+    withhold: bool,
+    /// While set, keep reports in `held`. Once cleared, the next receive
+    /// delivers them ahead of any newer message.
+    hold: Arc<AtomicBool>,
+    held: MeshInbox,
 }
 
 impl NonBlockingSocket<SocketAddr> for MeshSocket {
@@ -149,14 +167,30 @@ impl NonBlockingSocket<SocketAddr> for MeshSocket {
     }
 
     fn receive_all_messages(&mut self) -> Vec<(SocketAddr, Message)> {
-        self.fabric
-            .lock()
-            .expect("allocation mesh mutex poisoned")
+        let mut fabric = self.fabric.lock().expect("allocation mesh mutex poisoned");
+        let inbox = fabric
             .get_mut(&self.local_addr)
-            .expect("mesh source registered before sessions start")
-            .drain(..)
-            .collect()
+            .expect("mesh source registered before sessions start");
+        let Some(gate) = self.report_gate.as_mut() else {
+            return inbox.drain(..).collect();
+        };
+        let mut received = Vec::new();
+        for (from, message) in inbox.drain(..) {
+            if !is_checksum_report(&message) {
+                received.push((from, message));
+            } else if !gate.withhold {
+                gate.held.push_back((from, message));
+            }
+        }
+        if gate.hold.load(Ordering::Relaxed) {
+            return received;
+        }
+        gate.held.drain(..).chain(received).collect()
     }
+}
+
+fn is_checksum_report(message: &Message) -> bool {
+    fortress_rollback::__internal::message_metadata(message).1 == MessageKind::ChecksumReport
 }
 
 fn measure<T>(operation: impl FnOnce() -> T) -> (T, Stats) {
@@ -692,11 +726,27 @@ fn warmed_networked_p2p_send_settled_stats(num_players: usize, settle: Duration)
     (stats, settle_polls)
 }
 
-/// Measures one warmed `advance_frame` on peer 0 of an `num_players`-peer
-/// full mesh: one local player and `num_players - 1` remote endpoints, every
-/// endpoint sending one Input packet. This is the per-endpoint cost #893
-/// targets; the two-peer fixture above pins only a single endpoint.
-fn warmed_mesh_p2p_send_stats(num_players: usize) -> Stats {
+/// An in-memory full mesh of synchronized sessions, one local player each.
+/// `drop_first` and `sends_first` control and count peer 0's outbound sends;
+/// `hold_first_reports` holds back peer 0's inbound reports (see
+/// [`ReportGate`]).
+struct Mesh {
+    sessions: Vec<P2PSession<AllocationConfig>>,
+    fabric: MeshFabric,
+    addresses: Vec<SocketAddr>,
+    drop_first: Arc<AtomicBool>,
+    sends_first: Arc<AtomicUsize>,
+    hold_first_reports: Arc<AtomicBool>,
+}
+
+/// Builds and synchronizes a `num_players`-peer [`Mesh`] on a frozen protocol
+/// clock. With `withhold_first_reports`, peer 0 discards every inbound
+/// `ChecksumReport`.
+fn synchronized_mesh(
+    num_players: usize,
+    desync_detection: DesyncDetection,
+    withhold_first_reports: bool,
+) -> Mesh {
     let addresses: Vec<SocketAddr> = (0..num_players)
         .map(|index| {
             SocketAddr::from((
@@ -714,13 +764,14 @@ fn warmed_mesh_p2p_send_stats(num_players: usize) -> Stats {
     let (protocol_config, _clock_reads) = frozen_protocol_config();
     let drop_first = Arc::new(AtomicBool::new(false));
     let sends_first = Arc::new(AtomicUsize::new(0));
+    let hold_first_reports = Arc::new(AtomicBool::new(false));
     let mut sessions: Vec<P2PSession<AllocationConfig>> = (0..num_players)
         .map(|local| {
             let mut builder = SessionBuilder::new()
                 .with_num_players(num_players)
                 .expect("configure mesh allocation-contract player count")
                 .with_protocol_config(protocol_config.clone())
-                .with_desync_detection_mode(DesyncDetection::Off);
+                .with_desync_detection_mode(desync_detection);
             for (player, addr) in addresses.iter().enumerate() {
                 builder = if player == local {
                     builder.add_local_player(player)
@@ -729,12 +780,21 @@ fn warmed_mesh_p2p_send_stats(num_players: usize) -> Stats {
                 }
                 .expect("add mesh allocation-contract player");
             }
-            let (drop_outbound, sends) = if local == 0 {
-                (Arc::clone(&drop_first), Arc::clone(&sends_first))
+            let (drop_outbound, sends, report_gate) = if local == 0 {
+                (
+                    Arc::clone(&drop_first),
+                    Arc::clone(&sends_first),
+                    Some(ReportGate {
+                        withhold: withhold_first_reports,
+                        hold: Arc::clone(&hold_first_reports),
+                        held: MeshInbox::new(),
+                    }),
+                )
             } else {
                 (
                     Arc::new(AtomicBool::new(false)),
                     Arc::new(AtomicUsize::new(0)),
+                    None,
                 )
             };
             builder
@@ -743,6 +803,7 @@ fn warmed_mesh_p2p_send_stats(num_players: usize) -> Stats {
                     fabric: Arc::clone(&fabric),
                     drop_outbound,
                     sends,
+                    report_gate,
                 })
                 .expect("construct mesh allocation-contract session")
         })
@@ -765,6 +826,37 @@ fn warmed_mesh_p2p_send_stats(num_players: usize) -> Stats {
             .all(|session| session.current_state() == SessionState::Running),
         "every mesh peer must synchronize"
     );
+    Mesh {
+        sessions,
+        fabric,
+        addresses,
+        drop_first,
+        sends_first,
+        hold_first_reports,
+    }
+}
+
+/// Asserts that nothing waits in peer 0's inbox, so a measured frame cannot
+/// charge decoding to the operation it measures.
+#[track_caller]
+fn assert_first_inbox_drained(mesh: &Mesh) {
+    assert!(
+        mesh.fabric
+            .lock()
+            .expect("lock the mesh fabric")
+            .get(&mesh.addresses[0])
+            .is_some_and(MeshInbox::is_empty),
+        "peer 0's inbox must be drained before the measured frame"
+    );
+}
+
+/// Measures one warmed `advance_frame` on peer 0 of an `num_players`-peer
+/// full mesh: one local player and `num_players - 1` remote endpoints, every
+/// endpoint sending one Input packet. This is the per-endpoint cost #893
+/// targets; the two-peer fixture above pins only a single endpoint.
+fn warmed_mesh_p2p_send_stats(num_players: usize) -> Stats {
+    let mut mesh = synchronized_mesh(num_players, DesyncDetection::Off, false);
+    let sessions = &mut mesh.sessions;
 
     for _warm_up_frame in 0..3 {
         for (player, session) in sessions.iter_mut().enumerate() {
@@ -774,7 +866,7 @@ fn warmed_mesh_p2p_send_stats(num_players: usize) -> Stats {
             fulfill_save_requests(session.advance_frame().expect("advance mesh warm-up frame"));
         }
         for _ in 0..4 {
-            for session in &mut sessions {
+            for session in sessions.iter_mut() {
                 session.poll_remote_clients();
             }
         }
@@ -791,18 +883,11 @@ fn warmed_mesh_p2p_send_stats(num_players: usize) -> Stats {
     }
     // Nothing may wait in peer 0's inbox, or the measured poll would charge its
     // decoding to the send.
-    assert!(
-        fabric
-            .lock()
-            .expect("lock the mesh fabric")
-            .get(&addresses[0])
-            .is_some_and(MeshInbox::is_empty),
-        "peer 0's inbox must be drained before the measured frame"
-    );
+    assert_first_inbox_drained(&mesh);
 
-    drop_first.store(true, Ordering::Relaxed);
-    let sends_before = sends_first.load(Ordering::Relaxed);
-    let first = &mut sessions[0];
+    mesh.drop_first.store(true, Ordering::Relaxed);
+    let sends_before = mesh.sends_first.load(Ordering::Relaxed);
+    let first = &mut mesh.sessions[0];
     let (requests, stats) = measure(|| {
         first
             .add_local_input(PlayerHandle::new(0), 0)
@@ -819,11 +904,186 @@ fn warmed_mesh_p2p_send_stats(num_players: usize) -> Stats {
     );
     black_box(requests);
     assert_eq!(
-        sends_first.load(Ordering::Relaxed),
+        mesh.sends_first.load(Ordering::Relaxed),
         sends_before + num_players - 1,
         "the measured mesh frame must send one packet to every remote endpoint"
     );
     stats
+}
+
+/// Measures one warmed `advance_frame` on peer 0 of a `num_players`-peer mesh
+/// with desync detection on at interval 1, right after a poll that delivered
+/// `batch` checksum reports from every remote endpoint (#1095). Every save
+/// carries the same checksum, so every report matches.
+///
+/// Each cycle advances every peer `batch` frames while peer 0 holds its inbound
+/// reports back, then releases them and polls the mesh, so each endpoint's
+/// `batch` reports arrive in one receive batch and peer 0's next advance
+/// compares them all. With `deliver_reports` false, peer 0 discards every
+/// inbound report instead, and the run is otherwise the same: identical
+/// inputs, saves, local checksum history, and checksum sends. The two runs'
+/// measured frames therefore differ only in the comparison's own work.
+///
+/// Returns the measured stats and how many reports peer 0 compared from each
+/// remote endpoint in that frame, the witness that the comparison ran.
+fn warmed_mesh_desync_compare_stats(
+    num_players: usize,
+    batch: usize,
+    deliver_reports: bool,
+) -> (Stats, Vec<u64>) {
+    let mut mesh = synchronized_mesh(
+        num_players,
+        DesyncDetection::On { interval: 1 },
+        !deliver_reports,
+    );
+    let sessions = &mut mesh.sessions;
+
+    // A peer's first checksum report goes out a few frames after the session
+    // starts, so the first cycles compare nothing. Twelve cycles leave several
+    // full comparisons to warm every container the measured one can touch.
+    for _warm_up_cycle in 0..12 {
+        mesh.hold_first_reports.store(true, Ordering::Relaxed);
+        for _ in 0..batch {
+            for (player, session) in sessions.iter_mut().enumerate() {
+                session
+                    .add_local_input(PlayerHandle::new(player), 0)
+                    .expect("add desync-compare warm-up input");
+                fulfill_save_requests(
+                    session
+                        .advance_frame()
+                        .expect("advance desync-compare warm-up frame"),
+                );
+            }
+        }
+        mesh.hold_first_reports.store(false, Ordering::Relaxed);
+        for _ in 0..4 {
+            for session in sessions.iter_mut() {
+                session.poll_remote_clients();
+            }
+        }
+    }
+    assert_first_inbox_drained(&mesh);
+
+    mesh.drop_first.store(true, Ordering::Relaxed);
+    let compared_before = mesh.sessions[0].metrics().checksums_compared;
+    let pending_before = pending_report_counts(&mesh.sessions[0], num_players);
+    assert!(
+        !deliver_reports || compared_before > 0,
+        "the warm-up must compare reports, or the measured frame is the first comparison"
+    );
+    let first = &mut mesh.sessions[0];
+    let (requests, stats) = measure(|| {
+        first
+            .add_local_input(PlayerHandle::new(0), 0)
+            .expect("add measured desync-compare input");
+        black_box(
+            first
+                .advance_frame()
+                .expect("advance measured desync-compare frame"),
+        )
+    });
+    assert!(
+        requests
+            .iter()
+            .all(|request| !matches!(request, FortressRequest::LoadGameState { .. })),
+        "the measured desync-compare frame must not include rollback work"
+    );
+    black_box(requests);
+    let metrics = mesh.sessions[0].metrics();
+    assert_eq!(
+        metrics.checksums_mismatched, 0,
+        "every desync-compare report must match"
+    );
+    let compared = metrics.checksums_compared - compared_before;
+    // Each compared report is removed from its endpoint's pending reports.
+    let consumed: Vec<u64> = pending_before
+        .iter()
+        .zip(pending_report_counts(&mesh.sessions[0], num_players))
+        .map(|(before, after)| before - after)
+        .collect();
+    assert_eq!(
+        consumed.iter().sum::<u64>(),
+        compared,
+        "every report the measured frame consumed must have been compared"
+    );
+    (stats, consumed)
+}
+
+/// Each remote endpoint's pending checksum-report count, in player order.
+fn pending_report_counts(session: &P2PSession<AllocationConfig>, num_players: usize) -> Vec<u64> {
+    (1..num_players)
+        .map(|remote| {
+            session
+                .peer_metrics(PlayerHandle::new(remote))
+                .expect("read desync-compare peer metrics")
+                .pending_checksums_len
+        })
+        .collect()
+}
+
+/// #1095: comparing peer checksum reports reuses one session-owned removal
+/// scratch, so a warmed comparison allocates nothing. Before the fix each
+/// endpoint's pass allocated its own list of compared frames and dropped it:
+/// one 16-byte allocation per remote endpoint per comparing frame, so 1, 3,
+/// and 7 at N=2, 4, and 8, whether each endpoint had 1 report or 2 to 4 in one
+/// receive batch.
+///
+/// The measured frame also stores and sends a local checksum and sends the
+/// Input packets, so its stats are compared with the same frame in a run whose
+/// peer 0 withholds every report: the difference is the comparison's own
+/// allocation. That difference cannot see an allocation the comparison makes
+/// whether or not a report arrived, so the control is also held to the
+/// desync-off send ceilings above: checksum sends and the local history add
+/// nothing to a warmed frame. A batch of 4 must compare more than one report
+/// from every endpoint in one pass. Report timing depends on each peer's place
+/// in the advance order, so the batch's last report is not always comparable
+/// yet.
+fn checksum_comparison_reuses_removal_scratch() {
+    for (players, operation_ceiling, byte_ceiling) in [(2, 2, 54), (4, 6, 162), (8, 15, 666)] {
+        for batch in [1_u64, 4] {
+            let label = format!("warmed {players}-peer desync comparison of {batch} reports");
+            let reports = usize::try_from(batch).expect("batch fits usize");
+            black_box(warmed_mesh_desync_compare_stats(players, reports, true));
+            let (withheld, withheld_consumed) =
+                warmed_mesh_desync_compare_stats(players, reports, false);
+            let (delivered, consumed) = warmed_mesh_desync_compare_stats(players, reports, true);
+            let repeated = warmed_mesh_desync_compare_stats(players, reports, true);
+            assert!(
+                withheld_consumed.iter().all(|&count| count == 0),
+                "{label}: the control compared reports: {withheld_consumed:?}"
+            );
+            assert_allocation_ceiling(
+                &format!("{label}, control"),
+                withheld,
+                operation_ceiling,
+                byte_ceiling,
+            );
+            let fewest = if batch > 1 { 2 } else { 1 };
+            assert!(
+                consumed
+                    .iter()
+                    .all(|count| (fewest..=batch).contains(count)),
+                "{label}: every endpoint must compare {fewest} to {batch} reports: {consumed:?}"
+            );
+            assert_eq!(repeated, (delivered, consumed), "{label} repetition");
+            assert_eq!(
+                (
+                    delivered.allocations,
+                    delivered.reallocations,
+                    delivered.bytes_allocated,
+                    delivered.bytes_reallocated,
+                ),
+                (
+                    withheld.allocations,
+                    withheld.reallocations,
+                    withheld.bytes_allocated,
+                    withheld.bytes_reallocated,
+                ),
+                "{label}: comparing reports must not allocate \
+                 (delivered {delivered:?}, withheld {withheld:?})"
+            );
+        }
+    }
 }
 
 /// Returns the measured stats and how many times the protocol read the injected
@@ -1388,6 +1648,8 @@ fn warmed_hot_paths_obey_allocation_contracts() {
             byte_ceiling,
         );
     }
+
+    checksum_comparison_reuses_removal_scratch();
 
     // A warmed receive poll that consumes one remote Input packet must not
     // allocate per-frame staging containers: the decode staging frame and its
