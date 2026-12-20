@@ -380,6 +380,8 @@ def _write_tree(root: Path, files: dict[str, str]) -> None:
         ("codec/mod.rs", "#[cfg(test)]\n#[allow(\n    clippy::panic,\n)]\nmod tests;\n", "codec/tests.rs"),
         ("lib.rs", "#[cfg(test)]\nmod tests;\n", "tests.rs"),
         ("sync.rs", "#[cfg(all(test, loom))]\nmod loom_tests;\n", "sync/loom_tests.rs"),
+        ("foo.rs", "#[cfg(test)]\nmod lib;\n", "foo/lib.rs"),
+        ("foo.rs", "#[cfg(test)]\nmod main;\n", "foo/main.rs"),
     ],
 )
 def test_inventory_skips_child_files_of_gated_declarations(
@@ -447,6 +449,16 @@ def test_inventory_keeps_child_files_of_production_declarations(
     sites, issues = inventory(source_root)
     assert issues == []
     assert _messages(sites) == ['"production"']
+
+
+def test_crate_root_is_never_test_only(tmp_path: Path) -> None:
+    source_root = tmp_path / "src"
+    _write_tree(
+        source_root,
+        {"lib.rs": "#[cfg(test)]\nmod lib;\n", "main.rs": "#[cfg(test)]\nmod main;\n"},
+    )
+    assert not violation_sites.is_test_only_module_file(source_root / "lib.rs")
+    assert not violation_sites.is_test_only_module_file(source_root / "main.rs")
 
 
 def test_invalid_baseline_is_rejected(tmp_path: Path) -> None:

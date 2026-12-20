@@ -282,6 +282,7 @@ def _write_tree(root: Path, files: dict[str, str]) -> None:
         ("codec/mod.rs", "#[cfg(test)]\n#[allow(clippy::panic)]\nmod tests;\n", "codec/tests.rs"),
         ("lib.rs", "#[cfg(test)]\nmod tests;\n", "tests.rs"),
         ("sync.rs", "#[cfg(all(test, loom))]\nmod loom_tests;\n", "sync/loom_tests.rs"),
+        ("foo.rs", "#[cfg(test)]\nmod lib;\n", "foo/lib.rs"),
     ],
 )
 def test_child_file_of_gated_declaration_is_not_flagged(

@@ -531,7 +531,10 @@ def is_test_only_module_file(path: Path, depth: int = 0) -> bool:
     declared inside an inline module or through ``#[path]`` is not resolved and
     stays scanned.
     """
-    if depth > 32 or path.name in ("lib.rs", "main.rs"):
+    # No basename shortcut for `lib.rs`/`main.rs`: `#[cfg(test)] mod lib;` in
+    # `src/foo.rs` loads `src/foo/lib.rs`. A real crate root has no declaring
+    # parent, and the `parent == path` check below stops it matching itself.
+    if depth > 32:
         return False
     if path.name == "mod.rs":
         module_dir, module_name = path.parent.parent, path.parent.name
