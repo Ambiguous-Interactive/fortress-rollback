@@ -424,7 +424,12 @@ def test_inventory_skips_children_of_test_only_files(tmp_path: Path) -> None:
         "pub(crate) mod helpers;\n",
         "#[cfg(test)]\nmod tests;\nmod helpers;\n",
         "#[cfg(any(test, feature = \"prod\"))]\nmod helpers;\n",
+        "#[cfg(not(test))]\nmod helpers;\n",
+        "#[cfg_attr(test, allow(dead_code))]\nmod helpers;\n",
+        "#[cfg(feature = \"test-probes\")]\nmod helpers;\n",
         "mod inner {\n    #[cfg(test)]\n    mod helpers;\n}\n",
+        "#[cfg(loom)]\nmod helpers;\n#[cfg(not(loom))]\nmod helpers;\n",
+        'const S: &str = "\n#[cfg(test)]\nmod helpers;\n";\nmod helpers;\n',
     ],
 )
 def test_inventory_keeps_child_files_of_production_declarations(

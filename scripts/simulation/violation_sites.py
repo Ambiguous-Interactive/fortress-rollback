@@ -448,17 +448,20 @@ def _attribute_ranges(text: str) -> list[tuple[int, int]]:
     return ranges
 
 
-_MODULE_DECLARATION_TAIL = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*$")
+_FILE_LEVEL_MODULE_DECLARATION = re.compile(
+    r"(?m)^(?:pub(?:\([^)]*\))?[ \t]+)?mod[ \t]+(\w+)[ \t]*;"
+)
+_MODULE_DECLARATION_TAIL = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*$")
 
 
-def _gated_module_declarations(text: str) -> set[str]:
-    """Return the names of file-level ``mod name;`` items gated on test, kani, or loom.
+def _gated_declaration_starts(text: str, literal_spans: list[tuple[int, int]]) -> set[int]:
+    """Return the offsets of ``mod name;`` items whose own cfg requires test, kani, or loom.
 
-    Only an item whose gating attribute starts at column 0 counts: rustfmt keeps
-    file-level items there, and an indented ``mod x;`` belongs to an inline
-    module whose child file resolves to a different path.
+    A gate counts only when its predicate is false whenever the atom is
+    false: ``cfg(all(test, feature = "x"))`` gates, while ``cfg(not(test))``,
+    ``cfg(any(test, feature = "x"))`` and ``cfg_attr(test, ..)`` do not.
     """
-    names: set[str] = set()
+    starts: set[int] = set()
     index = 0
     while True:
         start = text.find("#[", index)
@@ -470,7 +473,7 @@ def _gated_module_declarations(text: str) -> set[str]:
             continue
         attribute, end = parsed
         index = end
-        if start > 0 and text[start - 1] != "\n":
+        if _inside(start, literal_spans):
             continue
         predicate = _cfg_predicate(attribute)
         if predicate is None:
@@ -482,8 +485,30 @@ def _gated_module_declarations(text: str) -> set[str]:
             continue
         declaration = _MODULE_DECLARATION_TAIL.search(text, end, marker[1])
         if declaration is not None:
-            names.add(declaration.group(1))
-    return names
+            starts.add(declaration.start())
+    return starts
+
+
+def _module_declaration(text: str, module_name: str) -> str | None:
+    """Classify the file-level ``mod <module_name>;`` items in ``text``.
+
+    Returns ``"gated"`` when every declaration carries a test/kani/loom gate,
+    ``"plain"`` when at least one does not, and ``None`` when there is none.
+    Only column-0 declarations count: rustfmt keeps file-level items there,
+    and an indented ``mod x;`` belongs to an inline module whose child file
+    resolves to a different path.
+    """
+    stripped = strip_comments(text)
+    literal_spans = _literal_spans(stripped)
+    found = [
+        match.start()
+        for match in _FILE_LEVEL_MODULE_DECLARATION.finditer(stripped)
+        if match.group(1) == module_name and not _inside(match.start(), literal_spans)
+    ]
+    if not found:
+        return None
+    gated = _gated_declaration_starts(stripped, literal_spans)
+    return "gated" if all(start in gated for start in found) else "plain"
 
 
 def is_test_only_module_file(path: Path, depth: int = 0) -> bool:
@@ -491,9 +516,9 @@ def is_test_only_module_file(path: Path, depth: int = 0) -> bool:
 
     ``#[cfg(test)] mod tests;`` in ``src/rle.rs`` gates all of
     ``src/rle/tests.rs``, which carries no cfg attribute of its own. A file
-    declared without a gate inside such a file is test-only too. Modules reached
-    through ``#[path]`` or declared inside an inline module are not resolved and
-    stay scanned.
+    declared without a gate inside such a file is test-only too. A module
+    declared inside an inline module, or through ``#[path]`` to a file other
+    than its default location, is not resolved and stays scanned.
     """
     if depth > 32 or path.name in ("lib.rs", "main.rs"):
         return False
@@ -509,14 +534,14 @@ def is_test_only_module_file(path: Path, depth: int = 0) -> bool:
     ):
         if parent == path or not parent.is_file():
             continue
-        stripped = strip_comments(parent.read_text(encoding="utf-8"))
-        if module_name in _gated_module_declarations(stripped):
+        try:
+            text = parent.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        declaration = _module_declaration(text, module_name)
+        if declaration == "gated":
             return True
-        declared = re.search(
-            rf"(?m)^(?:pub(?:\([^)]*\))?[ \t]+)?mod[ \t]+{re.escape(module_name)}[ \t]*;",
-            stripped,
-        )
-        if declared is not None and is_test_only_module_file(parent, depth + 1):
+        if declaration == "plain" and is_test_only_module_file(parent, depth + 1):
             return True
     return False
 

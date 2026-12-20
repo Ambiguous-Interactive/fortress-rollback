@@ -315,6 +315,17 @@ def test_child_of_test_only_file_is_not_flagged(tmp_path: Path) -> None:
         # An indented declaration belongs to an inline module, so its child
         # resolves elsewhere; the file stays scanned.
         "mod inner {\n    #[cfg(test)]\n    mod helpers;\n}\n",
+        # Gates that production builds can still satisfy, or that only mention
+        # a test atom, never skip a whole file.
+        "#[cfg(not(test))]\nmod helpers;\n",
+        "#[cfg(not(kani))]\nmod helpers;\n",
+        '#[cfg(any(test, feature = "x"))]\nmod helpers;\n',
+        "#[cfg_attr(test, allow(dead_code))]\nmod helpers;\n",
+        '#[cfg(feature = "test-probes")]\nmod helpers;\n',
+        # One gated and one production declaration of the same module.
+        "#[cfg(loom)]\nmod helpers;\n#[cfg(not(loom))]\nmod helpers;\n",
+        # A declaration-shaped string literal is not a declaration.
+        'const S: &str = "\n#[cfg(test)]\nmod helpers;\n";\nmod helpers;\n',
     ],
 )
 def test_child_file_of_production_declaration_is_flagged(

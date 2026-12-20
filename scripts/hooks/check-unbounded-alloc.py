@@ -18,10 +18,11 @@ Scope:
   This means production code that appears AFTER an early test/proof item (for
   example a `#[cfg(test)] const X = 5;` near the top of a file) is still
   scanned -- only the gated item itself is skipped, not the rest of the file.
-- Skips a whole file that its parent declares under such a gate (for example
-  `src/rle/tests.rs` behind `#[cfg(test)] mod tests;` in `src/rle.rs`), and the
-  children of such a file. Files reached through `#[path]` or declared inside an
-  inline module are still scanned.
+- Skips a whole file that its parent declares under a cfg that REQUIRES test,
+  kani, or loom (for example `src/rle/tests.rs` behind `#[cfg(test)] mod tests;`
+  in `src/rle.rs`), and the children of such a file. `cfg(not(test))`,
+  `cfg(any(test, ..))` and `cfg_attr(test, ..)` never skip a file. The gate is
+  `violation_sites.is_test_only_module_file`, shared with the site inventory.
 
 Detected constructs:
 - `.with_capacity(` / `::with_capacity(`
@@ -90,6 +91,13 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SRC_DIR = REPO_ROOT / "src"
+
+# The whole-file test/proof gate is shared with the violation-site inventory so
+# both scanners agree on which child files are test-only.
+if str(REPO_ROOT / "scripts" / "simulation") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts" / "simulation"))
+
+import violation_sites  # noqa: E402
 
 # An attribute line whose cfg predicate mentions `test` or `kani` as a token.
 # Matches `#[cfg(...)]` and `#[cfg_attr(...)]` at any indentation, requiring a
@@ -733,64 +741,10 @@ def _compute_excluded_lines(lines: list[str]) -> set[int]:
     return excluded
 
 
-def _module_declaration(declaring_file: Path, module_name: str) -> str | None:
-    """Classify `mod <module_name>;` in `declaring_file` as "gated", "plain" or None.
-
-    "gated" means the declaration sits inside a cfg(test)/cfg(kani) span. Only a
-    column-0 declaration counts: rustfmt keeps file-level items there, and an
-    indented `mod x;` belongs to an inline module whose child resolves to a
-    different path.
-    """
-    try:
-        lines = declaring_file.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return None
-    declaration = re.compile(
-        rf"^(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+{re.escape(module_name)}\s*;"
-    )
-    found = [idx for idx, line in enumerate(lines) if declaration.match(line)]
-    if not found:
-        return None
-    excluded = _compute_excluded_lines(lines)
-    return "gated" if all(idx in excluded for idx in found) else "plain"
-
-
-def _is_test_only_module_file(path: Path, depth: int = 0) -> bool:
-    """Whether `path` is an out-of-line module its parent declares under cfg(test/kani).
-
-    `#[cfg(test)] mod tests;` in `src/rle.rs` gates all of `src/rle/tests.rs`,
-    which itself carries no cfg attribute, so the gate is read from the parent.
-    A child of such a file is test-only too. A module reached through
-    `#[path = "..."]` or declared inside an inline module is not resolved, so it
-    is still scanned.
-    """
-    if depth > 32 or path.name in ("lib.rs", "main.rs"):
-        return False
-    if path.name == "mod.rs":
-        module_dir, module_name = path.parent.parent, path.parent.name
-    else:
-        module_dir, module_name = path.parent, path.stem
-    candidates = (
-        module_dir.with_suffix(".rs"),
-        module_dir / "mod.rs",
-        module_dir / "lib.rs",
-        module_dir / "main.rs",
-    )
-    for parent in candidates:
-        if not parent.is_file() or parent == path:
-            continue
-        declaration = _module_declaration(parent, module_name)
-        if declaration == "gated":
-            return True
-        if declaration == "plain" and _is_test_only_module_file(parent, depth + 1):
-            return True
-    return False
-
-
 def check_file(path: Path) -> list[str]:
     """Return diagnostics for unjustified allocations in `path`."""
     display_path = _display_path(path)
-    if _is_test_only_module_file(path):
+    if violation_sites.is_test_only_module_file(path):
         return []
     try:
         raw_lines = path.read_text(encoding="utf-8").splitlines()
