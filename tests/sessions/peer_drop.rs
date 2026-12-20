@@ -1736,34 +1736,35 @@ fn p2p_remove_player_during_synchronizing_commits_a_one_member_certificate(
     Ok(())
 }
 
-/// A five-player mesh whose link between peer 0 and peer 4 is still
-/// synchronizing when peer 0 removes peer 1 during initial synchronization
-/// (#1128).
+/// Removes peer 1 during initial synchronization while the link between the
+/// coordinator (peer 0) and the last peer is still synchronizing (#1128).
 ///
-/// Peers 1, 2, and 3 are `Running`; peers 0 and 4 still synchronize with each
-/// other. The coordinator (peer 0) must await peer 4's report and Ready, which
-/// reach it through the relays at peers 2 and 3, instead of excusing peer 4 as
-/// unresponsive. Excused, peer 4 never received the certificate: once its link
-/// synchronized it failed closed on the gossiped disconnect, and peers 0, 2,
-/// and 3 stalled at the prediction window waiting for its inputs. The link
+/// Every other link is up, so peers 1 to `num_players - 2` are `Running` and
+/// peer 0 and the last peer still synchronize with each other. The coordinator
+/// must await the last peer's Report and Ready, which reach it through the
+/// other survivors' relays, rather than excuse it or count it as lost. Left
+/// out, the last peer held no certificate for the drop: once its link
+/// synchronized it failed closed on the gossiped disconnect, and the other
+/// survivors stalled at the prediction window waiting for its inputs. The link
 /// stays blocked past the two-second operation deadline, so the certificate
 /// cannot depend on the heal.
-#[test]
-fn p2p_remove_player_certifies_a_participant_still_synchronizing_with_the_coordinator(
+fn remove_player_with_a_coordinator_link_still_synchronizing(
+    num_players: usize,
 ) -> Result<(), FortressError> {
-    const SURVIVORS: [usize; 4] = [0, 2, 3, 4];
+    let last = num_players - 1;
+    let survivors: Vec<usize> = (0..num_players).filter(|peer| *peer != 1).collect();
     let clock = TestClock::new();
-    let (sockets, addrs, blocked) = create_filtered_channel_mesh(5);
-    blocked.block(addrs[0], addrs[4]);
-    blocked.block(addrs[4], addrs[0]);
-    let observers: Vec<Arc<CollectingObserver>> = (0..5)
+    let (sockets, addrs, blocked) = create_filtered_channel_mesh(num_players);
+    blocked.block(addrs[0], addrs[last]);
+    blocked.block(addrs[last], addrs[0]);
+    let observers: Vec<Arc<CollectingObserver>> = (0..num_players)
         .map(|_| Arc::new(CollectingObserver::new()))
         .collect();
     let mut sessions = Vec::new();
     for (local, socket) in sockets.into_iter().enumerate() {
         let mut builder = SessionBuilder::<StubConfig>::new()
             .with_protocol_config(protocol_config(&clock))
-            .with_num_players(5)?
+            .with_num_players(num_players)?
             .with_violation_observer(observers[local].clone())
             .with_desync_detection_mode(DesyncDetection::On { interval: 2 })
             .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
@@ -1779,7 +1780,8 @@ fn p2p_remove_player_certifies_a_participant_still_synchronizing_with_the_coordi
         }
         sessions.push(builder.start_p2p_session(socket)?);
     }
-    let mut events: Vec<Vec<FortressEvent<StubConfig>>> = (0..5).map(|_| Vec::new()).collect();
+    let mut events: Vec<Vec<FortressEvent<StubConfig>>> =
+        (0..num_players).map(|_| Vec::new()).collect();
     let poll = |sessions: &mut Vec<P2PSession<StubConfig>>,
                 events: &mut Vec<Vec<FortressEvent<StubConfig>>>,
                 iterations: usize| {
@@ -1794,16 +1796,18 @@ fn p2p_remove_player_certifies_a_participant_still_synchronizing_with_the_coordi
 
     poll(&mut sessions, &mut events, 40);
     let states: Vec<_> = sessions.iter().map(P2PSession::current_state).collect();
+    let staged: Vec<_> = (0..num_players)
+        .map(|peer| {
+            if peer == 0 || peer == last {
+                SessionState::Synchronizing
+            } else {
+                SessionState::Running
+            }
+        })
+        .collect();
     assert_eq!(
-        states,
-        [
-            SessionState::Synchronizing,
-            SessionState::Running,
-            SessionState::Running,
-            SessionState::Running,
-            SessionState::Synchronizing,
-        ],
-        "staging: only the blocked link between peers 0 and 4 is still synchronizing"
+        states, staged,
+        "staging: only the blocked link between peer 0 and peer {last} is still synchronizing"
     );
     for log in &mut events {
         log.clear();
@@ -1811,7 +1815,7 @@ fn p2p_remove_player_certifies_a_participant_still_synchronizing_with_the_coordi
 
     sessions[0].remove_player(PlayerHandle::new(1))?;
     poll(&mut sessions, &mut events, 60);
-    for survivor in SURVIVORS {
+    for &survivor in &survivors {
         let dropped: Vec<_> = events[survivor]
             .iter()
             .filter_map(|event| match event {
@@ -1826,10 +1830,10 @@ fn p2p_remove_player_certifies_a_participant_still_synchronizing_with_the_coordi
         );
     }
 
-    blocked.unblock(addrs[0], addrs[4]);
-    blocked.unblock(addrs[4], addrs[0]);
+    blocked.unblock(addrs[0], addrs[last]);
+    blocked.unblock(addrs[last], addrs[0]);
     poll(&mut sessions, &mut events, 40);
-    for survivor in SURVIVORS {
+    for &survivor in &survivors {
         assert_eq!(
             sessions[survivor].current_state(),
             SessionState::Running,
@@ -1837,9 +1841,9 @@ fn p2p_remove_player_certifies_a_participant_still_synchronizing_with_the_coordi
         );
     }
 
-    let mut stubs: Vec<GameStub> = (0..5).map(|_| GameStub::new()).collect();
+    let mut stubs: Vec<GameStub> = (0..num_players).map(|_| GameStub::new()).collect();
     for frame in 0..120_u32 {
-        for survivor in SURVIVORS {
+        for &survivor in &survivors {
             let value = frame + u32::try_from(survivor).unwrap();
             let session = &mut sessions[survivor];
             match session.add_local_input(PlayerHandle::new(survivor), StubInput { inp: value }) {
@@ -1854,7 +1858,7 @@ fn p2p_remove_player_certifies_a_participant_still_synchronizing_with_the_coordi
         }
         poll(&mut sessions, &mut events, 1);
     }
-    for survivor in SURVIVORS {
+    for &survivor in &survivors {
         assert!(
             sessions[survivor].confirmed_frame() >= Frame::new(100),
             "survivor {survivor} must keep confirming after the drop; confirmed {:?}",
@@ -1876,6 +1880,24 @@ fn p2p_remove_player_certifies_a_participant_still_synchronizing_with_the_coordi
         );
     }
     Ok(())
+}
+
+/// Five players: participants {0, 2, 3, 4}, quorum 3. The three running
+/// participants could reach the quorum alone, so before #1128 the coordinator
+/// excused peer 4 and committed without it.
+#[test]
+fn p2p_remove_player_certifies_a_participant_still_synchronizing_with_the_coordinator(
+) -> Result<(), FortressError> {
+    remove_player_with_a_coordinator_link_still_synchronizing(5)
+}
+
+/// Four players: participants {0, 2, 3}, quorum 3, so the certificate needs
+/// peer 3's Report and Ready. Until it reports, peer 3 must not count as a lost
+/// participant just because its link to the coordinator is still synchronizing.
+#[test]
+fn p2p_remove_player_does_not_count_a_synchronizing_participant_as_lost(
+) -> Result<(), FortressError> {
+    remove_player_with_a_coordinator_link_still_synchronizing(4)
 }
 
 // ============================================================================

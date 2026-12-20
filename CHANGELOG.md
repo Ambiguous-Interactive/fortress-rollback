@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Pre-existing:** a `remove_player` during initial synchronization now awaits a peer still synchronizing with the coordinator. Left out, that peer failed closed on the uncertified disconnect once its link synced, and the other survivors stalled waiting for its inputs (#1128).
+- **Pre-existing:** a coordinated drop during initial synchronization waits up to its 2 s deadline for a peer still synchronizing with the coordinator. It used to fail closed at once, or commit without that peer, which then failed closed and stalled the others (#1128).
 
 ## [0.16.0] - 2026-12-20
 

@@ -1631,16 +1631,16 @@ impl<T: Config> P2PSession<T> {
 
     /// Whether this session has locally concluded that `participant` cannot
     /// witness the certificate: its endpoint is pruned or has stopped, or it has
-    /// emitted its silence-timeout verdict. The coordinator may omit only such
-    /// participants from a bare-quorum decision; a reachable-but-slow peer is
-    /// still awaited on the ordinary path.
+    /// latched a disconnect verdict (a silence timeout or a goodbye). The
+    /// coordinator may omit only such participants from a bare-quorum decision;
+    /// a reachable-but-slow peer is still awaited on the ordinary path.
     ///
     /// An endpoint still initializing or synchronizing is slow, not gone, so it
-    /// is awaited (#1128). Its peer stays a member that every survivor waits on
-    /// for inputs. Left out of the certificate, it never receives the commit
-    /// and fails closed on the gossiped disconnect once its link synchronizes,
-    /// which leaves the survivors waiting on a peer that never advances. Only a
-    /// stopped or timed-out peer is on its way out of the mesh too.
+    /// is awaited (#1128). Its peer stays a member whose inputs every survivor
+    /// waits for. Left out, it held no certificate for the drop, failed closed
+    /// on the gossiped disconnect once its link synchronized, and left the
+    /// survivors waiting on a peer that never advances. A stopped, timed-out,
+    /// or departing peer is different: it is leaving the mesh as well.
     pub(super) fn coordinated_drop_participant_unresponsive(
         player_reg: &PlayerRegistry<T>,
         participant: u16,
@@ -1651,10 +1651,11 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Whether `donor` cannot send backfill chunks to this session now: its
-    /// endpoint is pruned, not running, or past its silence-timeout verdict.
-    /// A donor that cannot deliver yet gives way to the next one, so this is
-    /// stricter than [`Self::coordinated_drop_participant_unresponsive`],
-    /// which excuses only a peer that is gone.
+    /// endpoint is pruned, not running, or past a disconnect verdict. Such a
+    /// donor is passed over in favor of this session's own donation or the
+    /// lowest reachable announced donor, so this is stricter than
+    /// [`Self::coordinated_drop_participant_unresponsive`], which excuses only
+    /// a peer that is gone.
     pub(super) fn coordinated_drop_donor_unreachable(
         player_reg: &PlayerRegistry<T>,
         donor: u16,
@@ -1664,8 +1665,9 @@ impl<T: Config> P2PSession<T> {
         })
     }
 
-    /// Whether `participant` is a remote whose endpoint is missing or matches
-    /// `condition`. The local participant never is; any other handle always is.
+    /// Whether `participant` is a remote player whose endpoint is missing or
+    /// matches `condition`. The local participant never counts; a handle that
+    /// is not a remote player always does.
     fn coordinated_drop_remote_endpoint_is(
         player_reg: &PlayerRegistry<T>,
         participant: u16,
@@ -4018,7 +4020,9 @@ impl<T: Config> P2PSession<T> {
                 // players the quorum is every participant (#980), so a single
                 // direct-link timeout must not fail a removal the relay can
                 // still complete. This only delays the early abort; the
-                // certificate still needs `quorum` Ready transcripts.
+                // certificate still needs `quorum` Ready transcripts. A link
+                // still synchronizing has not stopped either: its participant
+                // can answer through the relay before the deadline (#1128).
                 *participant == active.local_participant
                     || active.reports.contains_key(participant)
                     || active.ready.is_counted(*participant)
@@ -4031,7 +4035,7 @@ impl<T: Config> P2PSession<T> {
                             .player_reg
                             .remotes
                             .get(addr)
-                            .is_some_and(UdpProtocol::is_running),
+                            .is_some_and(|endpoint| !endpoint.has_stopped()),
                         _ => false,
                     }
             })
