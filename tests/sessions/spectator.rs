@@ -1219,6 +1219,9 @@ struct PrimaryLinkFailure {
     disconnected: Vec<std::net::SocketAddr>,
     /// The spectator's frame when the primary was removed.
     failover_frame: Option<Frame>,
+    /// Host2's frame when the primary was removed: no frame the spectator had
+    /// buffered by then is past it.
+    host2_frame_at_failover: Option<Frame>,
     spectator_frame: Frame,
     host2_frame: Frame,
     /// The first `advance_frame` error other than `PredictionThreshold`.
@@ -1282,6 +1285,7 @@ fn run_primary_link_failure(
     let (mut g1, mut g2, mut spec_game) = (GameStub::new(), GameStub::new(), GameStub::new());
     let mut disconnected = Vec::new();
     let mut failover_frame = None;
+    let mut host2_frame_at_failover = None;
     let mut steps_after_failover = 0_u32;
     let mut terminal_error = None;
     for step in 0..1_000_u32 {
@@ -1307,6 +1311,7 @@ fn run_primary_link_failure(
                 disconnected.push(addr);
                 if addr == addr1 {
                     failover_frame = Some(spectator_frame);
+                    host2_frame_at_failover = Some(host2.current_frame());
                 }
             }
         }
@@ -1330,6 +1335,7 @@ fn run_primary_link_failure(
     Ok(PrimaryLinkFailure {
         disconnected,
         failover_frame,
+        host2_frame_at_failover,
         spectator_frame: spec.current_frame(),
         host2_frame: host2.current_frame(),
         terminal_error,
@@ -1382,10 +1388,15 @@ fn multi_host_spectator_after_a_primary_link_fails_mid_game_never_wedges(
         "the mesh kept running past the failover: host2 at {:?}, failover at {failover_frame:?}",
         covered.host2_frame
     );
+    // Playing only what was buffered at the failover is not following: the
+    // spectator must play past host2's frame at that moment.
+    let buffered_frontier = covered
+        .host2_frame_at_failover
+        .expect("recorded with the failover");
     assert!(
-        covered.spectator_frame.as_i32() > failover_frame.as_i32() + 100,
+        covered.spectator_frame.as_i32() > buffered_frontier.as_i32() + 50,
         "a buffer that covers the lag keeps following the promoted host: spectator at {:?}, \
-         failover at {failover_frame:?}, host2 at {:?}",
+         failover at {failover_frame:?}, host2 at {buffered_frontier:?} then, {:?} at the end",
         covered.spectator_frame,
         covered.host2_frame
     );
