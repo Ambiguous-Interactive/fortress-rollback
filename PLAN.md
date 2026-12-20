@@ -9,7 +9,7 @@
 
 ## In progress
 
-- [ ] #1128 A synchronizing participant does not count as unresponsive in bare-quorum excusal. Claimed: session-20261220-1759 2026-12-20T17:59Z. Expires: 2026-12-20T20:59Z. Exit: a red test and a merged fix, or the issue closed as not planned with the negative result.
+_None._
 
 ## Future
 
@@ -25,5 +25,4 @@ Refreshed 2026-12-19: the operator approved #1094, #1095, #1128 and #1129 into t
 comment 7861833919). #1094 and #1095 were benchmarked below the 20% P1 bar and reclassified as P2;
 the benchmark rows and prototypes are on #1095 (comment 7861831232). Ranked by P-level, then reach.
 
-1. P3, suspected: #1128 (a synchronizing participant counts as unresponsive in bare-quorum excusal).
-   Exit: a red test and a merged fix, or the issue closed as not planned with the negative result.
+_None._ The approved queue is empty.
