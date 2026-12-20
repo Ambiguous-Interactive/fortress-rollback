@@ -541,11 +541,13 @@ where
     /// the intermediate delta buffer is not reallocated every packet.
     encode_scratch: Vec<u8>,
     last_acked_input: InputBytes,
-    /// The buffer of the reference an ack last replaced, reused by
+    /// The buffers of the references acks replaced, reused by
     /// [`Self::send_encoded_input`] so a warmed send copies the session's
-    /// shared encoding without allocating (#893). Bounded: at most one buffer,
-    /// one frame of local input long.
-    spare_input_bytes: Option<Vec<u8>>,
+    /// shared encoding without allocating (#893). An ack that retires `k`
+    /// frames keeps all `k` buffers, so the `k` sends after it reuse them
+    /// (#1094). Bounded: at most `pending_output_limit` buffers, each one
+    /// frame of input long, and the list keeps its storage between acks.
+    spare_input_buffers: Vec<Vec<u8>>,
     max_prediction: usize,
     recv_inputs: BTreeMap<Frame, InputBytes>,
     /// The blank input a remote batch flagged
@@ -1225,7 +1227,7 @@ impl<T: Config> UdpProtocol<T> {
             pending_status_runs: StatusRuns::default(),
             encode_scratch: Vec::new(),
             last_acked_input,
-            spare_input_bytes: None,
+            spare_input_buffers: Vec::new(),
             max_prediction,
             recv_inputs,
             recv_blank_reference,

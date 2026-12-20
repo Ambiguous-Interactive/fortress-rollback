@@ -142,17 +142,18 @@ paths.
 - O(N·R) work repeated within one advance.
 - Decode work that is then thrown away.
 
-Coverage gaps to check against: `tests/allocation_contract.rs` does not cover k>1 receive batches,
-recording, or SyncTest with `check_distance > 0`, and with desync detection on it pins only the
-checksum comparison (#1095). `benches/` covers desync detection on only in the `H-16P hot path`
-`desync_compare` rows. No bench delivers k>1 input batches yet: `advance_frame` polls the socket
-itself, so such a row needs a fixture that holds inputs and acks back (#1094). R>1 meshes are covered
-for the send path and the desync comparison only. A speed finding names the benchmark that would
-prove it.
+Coverage gaps to check against: `tests/allocation_contract.rs` covers k>1 receive batches only for
+the sends after a k-frame ack (#1094), not for decoding k new frames. It does not cover recording,
+or SyncTest with `check_distance > 0`, and with desync detection on it pins only the checksum
+comparison (#1095). `benches/` covers desync detection on only in the `H-16P hot path`
+`desync_compare` rows, and k>1 input batches only in its `batched_ack` rows, whose sockets hold
+inputs and acks back for the batch (#1094). R>1 meshes are covered for the send path and the desync
+comparison only. A speed finding names the benchmark that would prove it.
 
 Known clean: telemetry hooks sit behind `if let Some`, and `report_violation!` formats only when it
 fires. Local input is encoded once per frame for every remote endpoint and once per confirmed frame
-for every spectator (#893).
+for every spectator (#893). An ack that retires k frames keeps all k input buffers for the sends
+after it (#1094).
 
 ### 6. Determinism and portability
 

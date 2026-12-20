@@ -127,30 +127,39 @@ type MeshFabric = Arc<Mutex<std::collections::BTreeMap<SocketAddr, MeshInbox>>>;
 /// One peer's socket in an in-memory full mesh. While `drop_outbound` is set,
 /// sends are counted and discarded without touching the allocator, so a
 /// measured frame observes only the session's own send path (#893).
-/// `report_gate`, when set, controls inbound `ChecksumReport`s (#1095).
+/// `gate`, when set, controls one class of inbound messages (#1094, #1095).
 struct MeshSocket {
     local_addr: SocketAddr,
     fabric: MeshFabric,
     drop_outbound: Arc<AtomicBool>,
     sends: Arc<AtomicUsize>,
-    report_gate: Option<ReportGate>,
+    gate: Option<InboundGate>,
 }
 
-/// How one mesh socket receives `ChecksumReport`s (#1095). Every other message
-/// passes straight through.
+/// How one mesh socket receives the messages whose kind is in `kinds`
+/// (#1094, #1095). Every other message passes straight through.
 ///
 /// `advance_frame` polls the socket itself, so a peer otherwise receives each
-/// endpoint's reports one advance at a time. Holding them back while the mesh
-/// advances, then releasing them together, delivers several reports per
-/// endpoint in one receive batch, as a link that delays them would.
-struct ReportGate {
-    /// Discard every report, so the session never has one to compare.
+/// endpoint's messages one advance at a time. Holding them back while the
+/// mesh advances, then releasing them together, delivers several per endpoint
+/// in one receive batch, as a link that delays them would.
+struct InboundGate {
+    kinds: &'static [MessageKind],
+    /// Discard every gated message, so the session never sees one.
     withhold: bool,
-    /// While set, keep reports in `held`. Once cleared, the next receive
-    /// delivers them ahead of any newer message.
+    /// While set, keep gated messages in `held`. Once cleared, the next
+    /// receive delivers them ahead of any newer message.
     hold: Arc<AtomicBool>,
     held: MeshInbox,
 }
+
+/// The gated kinds that hold back a peer's checksum reports (#1095).
+const REPORT_KINDS: &[MessageKind] = &[MessageKind::ChecksumReport];
+
+/// The gated kinds that hold back every acknowledgement of a peer's input:
+/// each `Input` carries the sender's newest ack, and an `InputAck` carries
+/// only that (#1094).
+const ACK_KINDS: &[MessageKind] = &[MessageKind::Input, MessageKind::InputAck];
 
 impl NonBlockingSocket<SocketAddr> for MeshSocket {
     fn send_to(&mut self, msg: &Message, addr: &SocketAddr) {
@@ -171,12 +180,12 @@ impl NonBlockingSocket<SocketAddr> for MeshSocket {
         let inbox = fabric
             .get_mut(&self.local_addr)
             .expect("mesh source registered before sessions start");
-        let Some(gate) = self.report_gate.as_mut() else {
+        let Some(gate) = self.gate.as_mut() else {
             return inbox.drain(..).collect();
         };
         let mut received = Vec::new();
         for (from, message) in inbox.drain(..) {
-            if !is_checksum_report(&message) {
+            if !gate.kinds.contains(&message_kind(&message)) {
                 received.push((from, message));
             } else if !gate.withhold {
                 gate.held.push_back((from, message));
@@ -189,8 +198,8 @@ impl NonBlockingSocket<SocketAddr> for MeshSocket {
     }
 }
 
-fn is_checksum_report(message: &Message) -> bool {
-    fortress_rollback::__internal::message_metadata(message).1 == MessageKind::ChecksumReport
+fn message_kind(message: &Message) -> MessageKind {
+    fortress_rollback::__internal::message_metadata(message).1
 }
 
 fn measure<T>(operation: impl FnOnce() -> T) -> (T, Stats) {
@@ -728,24 +737,27 @@ fn warmed_networked_p2p_send_settled_stats(num_players: usize, settle: Duration)
 
 /// An in-memory full mesh of synchronized sessions, one local player each.
 /// `drop_first` and `sends_first` control and count peer 0's outbound sends;
-/// `hold_first_reports` holds back peer 0's inbound reports (see
-/// [`ReportGate`]).
+/// `hold_first` holds back peer 0's inbound gated messages (see
+/// [`InboundGate`]).
 struct Mesh {
     sessions: Vec<P2PSession<AllocationConfig>>,
     fabric: MeshFabric,
     addresses: Vec<SocketAddr>,
     drop_first: Arc<AtomicBool>,
     sends_first: Arc<AtomicUsize>,
-    hold_first_reports: Arc<AtomicBool>,
+    hold_first: Arc<AtomicBool>,
 }
 
 /// Builds and synchronizes a `num_players`-peer [`Mesh`] on a frozen protocol
-/// clock. With `withhold_first_reports`, peer 0 discards every inbound
-/// `ChecksumReport`.
+/// clock. Peer 0's inbound messages of the `gated` kinds pass through
+/// [`InboundGate`]; with `withhold_first`, peer 0 discards them all.
+/// `max_prediction` overrides the builder's prediction window.
 fn synchronized_mesh(
     num_players: usize,
     desync_detection: DesyncDetection,
-    withhold_first_reports: bool,
+    gated: &'static [MessageKind],
+    withhold_first: bool,
+    max_prediction: Option<usize>,
 ) -> Mesh {
     let addresses: Vec<SocketAddr> = (0..num_players)
         .map(|index| {
@@ -764,7 +776,7 @@ fn synchronized_mesh(
     let (protocol_config, _clock_reads) = frozen_protocol_config();
     let drop_first = Arc::new(AtomicBool::new(false));
     let sends_first = Arc::new(AtomicUsize::new(0));
-    let hold_first_reports = Arc::new(AtomicBool::new(false));
+    let hold_first = Arc::new(AtomicBool::new(false));
     let mut sessions: Vec<P2PSession<AllocationConfig>> = (0..num_players)
         .map(|local| {
             let mut builder = SessionBuilder::new()
@@ -772,6 +784,9 @@ fn synchronized_mesh(
                 .expect("configure mesh allocation-contract player count")
                 .with_protocol_config(protocol_config.clone())
                 .with_desync_detection_mode(desync_detection);
+            if let Some(window) = max_prediction {
+                builder = builder.with_max_prediction_window(window);
+            }
             for (player, addr) in addresses.iter().enumerate() {
                 builder = if player == local {
                     builder.add_local_player(player)
@@ -780,13 +795,14 @@ fn synchronized_mesh(
                 }
                 .expect("add mesh allocation-contract player");
             }
-            let (drop_outbound, sends, report_gate) = if local == 0 {
+            let (drop_outbound, sends, gate) = if local == 0 {
                 (
                     Arc::clone(&drop_first),
                     Arc::clone(&sends_first),
-                    Some(ReportGate {
-                        withhold: withhold_first_reports,
-                        hold: Arc::clone(&hold_first_reports),
+                    Some(InboundGate {
+                        kinds: gated,
+                        withhold: withhold_first,
+                        hold: Arc::clone(&hold_first),
                         held: MeshInbox::new(),
                     }),
                 )
@@ -803,7 +819,7 @@ fn synchronized_mesh(
                     fabric: Arc::clone(&fabric),
                     drop_outbound,
                     sends,
-                    report_gate,
+                    gate,
                 })
                 .expect("construct mesh allocation-contract session")
         })
@@ -832,7 +848,7 @@ fn synchronized_mesh(
         addresses,
         drop_first,
         sends_first,
-        hold_first_reports,
+        hold_first,
     }
 }
 
@@ -855,7 +871,7 @@ fn assert_first_inbox_drained(mesh: &Mesh) {
 /// endpoint sending one Input packet. This is the per-endpoint cost #893
 /// targets; the two-peer fixture above pins only a single endpoint.
 fn warmed_mesh_p2p_send_stats(num_players: usize) -> Stats {
-    let mut mesh = synchronized_mesh(num_players, DesyncDetection::Off, false);
+    let mut mesh = synchronized_mesh(num_players, DesyncDetection::Off, &[], false, None);
     let sessions = &mut mesh.sessions;
 
     for _warm_up_frame in 0..3 {
@@ -934,7 +950,9 @@ fn warmed_mesh_desync_compare_stats(
     let mut mesh = synchronized_mesh(
         num_players,
         DesyncDetection::On { interval: 1 },
+        REPORT_KINDS,
         !deliver_reports,
+        None,
     );
     let sessions = &mut mesh.sessions;
 
@@ -942,7 +960,7 @@ fn warmed_mesh_desync_compare_stats(
     // starts, so the first cycles compare nothing. Twelve cycles leave several
     // full comparisons to warm every container the measured one can touch.
     for _warm_up_cycle in 0..12 {
-        mesh.hold_first_reports.store(true, Ordering::Relaxed);
+        mesh.hold_first.store(true, Ordering::Relaxed);
         for _ in 0..batch {
             for (player, session) in sessions.iter_mut().enumerate() {
                 session
@@ -955,7 +973,7 @@ fn warmed_mesh_desync_compare_stats(
                 );
             }
         }
-        mesh.hold_first_reports.store(false, Ordering::Relaxed);
+        mesh.hold_first.store(false, Ordering::Relaxed);
         for _ in 0..4 {
             for session in sessions.iter_mut() {
                 session.poll_remote_clients();
@@ -1084,6 +1102,180 @@ fn checksum_comparison_reuses_removal_scratch() {
             );
         }
     }
+}
+
+/// Each remote endpoint's pending-output length on `session`, in player order.
+fn pending_output_lens(session: &P2PSession<AllocationConfig>, num_players: usize) -> Vec<u64> {
+    (1..num_players)
+        .map(|remote| {
+            session
+                .peer_metrics(PlayerHandle::new(remote))
+                .expect("read batched-ack peer metrics")
+                .pending_output_len
+        })
+        .collect()
+}
+
+/// The prediction window of the batched-ack mesh (#1094). A peer's confirmed
+/// frame waits on every other peer's gossip, so after a released cycle it
+/// trails the current frame by `k + 1`, and the hold keeps peer 0 from
+/// confirming anything new. Peer 0's `k`-th advance of a cycle therefore runs
+/// `2k` frames ahead, which the default window of 8 refuses at `k = 4`.
+const BATCHED_ACK_PREDICTION: usize = 16;
+
+/// Adds one input to `session` and advances it.
+fn advance_batched_ack_frame(
+    session: &mut P2PSession<AllocationConfig>,
+    player: usize,
+) -> fortress_rollback::RequestVec<AllocationConfig> {
+    session
+        .add_local_input(PlayerHandle::new(player), 0)
+        .expect("add batched-ack input");
+    session.advance_frame().expect("advance batched-ack frame")
+}
+
+/// Asserts that a batched-ack advance advanced one frame, and fulfills its
+/// saves.
+#[track_caller]
+fn complete_batched_ack_frame(
+    requests: fortress_rollback::RequestVec<AllocationConfig>,
+    player: usize,
+) {
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| matches!(request, FortressRequest::AdvanceFrame { .. }))
+            .count(),
+        1,
+        "batched-ack peer {player} must advance one frame"
+    );
+    fulfill_save_requests(requests);
+}
+
+/// Advances peer 0 `batch` frames while its inbound acks are held, then every
+/// remote `batch` frames, then releases the acks and polls the mesh (#1094).
+///
+/// Each remote receives peer 0's `batch` frames at its first advance, so its
+/// first `Input` acknowledges them all. Peer 0 receives that cumulative ack
+/// in one receive batch, which retires `batch` frames from every endpoint at
+/// once. Returns peer 0's per-endpoint pending output before the release, the
+/// witness that the hold kept every ack back.
+fn batched_ack_cycle(mesh: &mut Mesh, num_players: usize, batch: usize) -> Vec<u64> {
+    mesh.hold_first.store(true, Ordering::Relaxed);
+    for (player, session) in mesh.sessions.iter_mut().enumerate() {
+        for _ in 0..batch {
+            complete_batched_ack_frame(advance_batched_ack_frame(session, player), player);
+        }
+    }
+    let held = pending_output_lens(&mesh.sessions[0], num_players);
+    mesh.hold_first.store(false, Ordering::Relaxed);
+    for _ in 0..4 {
+        for session in &mut mesh.sessions {
+            session.poll_remote_clients();
+        }
+    }
+    held
+}
+
+/// Measures each of peer 0's `batch` advances right after one receive batch
+/// retired `batch` frames from every remote endpoint (#1094). Peer 0's acks
+/// are held across those advances, as in every warm-up cycle, so the measured
+/// sends start from the buffers the batched ack freed.
+fn warmed_mesh_batched_ack_send_stats(num_players: usize, batch: usize) -> Vec<Stats> {
+    let mut mesh = synchronized_mesh(
+        num_players,
+        DesyncDetection::Off,
+        ACK_KINDS,
+        false,
+        Some(BATCHED_ACK_PREDICTION),
+    );
+    let batch_len = u64::try_from(batch).expect("batch fits u64");
+    for _warm_up_cycle in 0..6 {
+        let held = batched_ack_cycle(&mut mesh, num_players, batch);
+        assert!(
+            held.iter().all(|&len| len == batch_len),
+            "the hold must keep every ack of the batch back: {held:?}"
+        );
+        let released = pending_output_lens(&mesh.sessions[0], num_players);
+        assert!(
+            released.iter().all(|&len| len == 0),
+            "the released acks must retire every frame of the batch: {released:?}"
+        );
+    }
+    assert_first_inbox_drained(&mesh);
+
+    mesh.hold_first.store(true, Ordering::Relaxed);
+    mesh.drop_first.store(true, Ordering::Relaxed);
+    let sends_before = mesh.sends_first.load(Ordering::Relaxed);
+    let first = &mut mesh.sessions[0];
+    let stats = (0..batch)
+        .map(|_| {
+            let (requests, stats) = measure(|| black_box(advance_batched_ack_frame(first, 0)));
+            complete_batched_ack_frame(requests, 0);
+            stats
+        })
+        .collect();
+    assert_eq!(
+        mesh.sends_first.load(Ordering::Relaxed),
+        sends_before + batch * (num_players - 1),
+        "every measured frame must send one packet to every remote endpoint"
+    );
+    stats
+}
+
+/// #1094: an endpoint keeps every input buffer a batched acknowledgement
+/// frees, so the sends after a `k`-frame cumulative ack allocate no input
+/// buffer. Before the fix an endpoint kept only one of the `k` freed buffers.
+/// Its first send after the ack reused it, and each later send allocated a new
+/// 4-byte buffer and kept it queued: one more allocation and 4 more retained
+/// bytes per remote endpoint in every advance after the first (3 / 4 instead
+/// of 2 / 0 at N=2, 22 / 92 instead of 15 / 64 at N=8). `k = 1`, which one
+/// spare buffer covered, is held to the ceilings alone.
+///
+/// The first advance after the ack is held to the desync-off mesh send
+/// ceilings above, so a send that allocated its input buffer every time
+/// would fail there. Each later advance encodes one more pending frame per
+/// endpoint, so its packets are a few bytes longer; their buffers are freed
+/// within the advance. Each later advance must therefore match the first in
+/// allocation operations and in bytes still allocated when it returns.
+fn batched_acks_reuse_every_input_buffer() {
+    let retained = |stats: &Stats| {
+        isize::try_from(allocated_and_grown_bytes(*stats)).expect("allocated bytes fit isize")
+            - isize::try_from(stats.bytes_deallocated).expect("deallocated bytes fit isize")
+    };
+    let mut allocating = Vec::new();
+    for (players, operation_ceiling, byte_ceiling) in [(2, 2, 54), (4, 6, 162), (8, 15, 666)] {
+        for batch in [1, 2, 4] {
+            black_box(warmed_mesh_batched_ack_send_stats(players, batch));
+            let stats = warmed_mesh_batched_ack_send_stats(players, batch);
+            assert_eq!(
+                warmed_mesh_batched_ack_send_stats(players, batch),
+                stats,
+                "warmed {players}-peer sends after a {batch}-frame batched ack repetition"
+            );
+            let first = &stats[0];
+            assert_allocation_ceiling(
+                &format!("warmed {players}-peer first send after a {batch}-frame batched ack"),
+                *first,
+                operation_ceiling,
+                byte_ceiling,
+            );
+            for (advance, later) in stats.iter().enumerate().skip(1) {
+                if (later.allocations, later.reallocations, retained(later))
+                    != (first.allocations, first.reallocations, retained(first))
+                {
+                    allocating.push(format!(
+                        "N={players} k={batch} advance {advance}: {later:?} (first {first:?})"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        allocating.is_empty(),
+        "every send after a batched ack must reuse a freed input buffer:\n{}",
+        allocating.join("\n")
+    );
 }
 
 /// Returns the measured stats and how many times the protocol read the injected
@@ -1650,6 +1842,7 @@ fn warmed_hot_paths_obey_allocation_contracts() {
     }
 
     checksum_comparison_reuses_removal_scratch();
+    batched_acks_reuse_every_input_buffer();
 
     // A warmed receive poll that consumes one remote Input packet must not
     // allocate per-frame staging containers: the decode staging frame and its

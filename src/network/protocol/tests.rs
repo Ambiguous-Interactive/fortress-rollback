@@ -7455,7 +7455,7 @@ fn send_encoded_input_disconnects_without_mutating_when_pending_output_full() {
 fn send_encoded_input_when_not_running_does_nothing() {
     let mut protocol: UdpProtocol<TestConfig> =
         create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
-    protocol.spare_input_bytes = Some(vec![7; 4]);
+    protocol.spare_input_buffers = vec![vec![7; 4]];
 
     protocol.send_encoded_input(Frame::new(0), &[0; 4], &[ConnectionStatus::default(); 2]);
 
@@ -7463,15 +7463,16 @@ fn send_encoded_input_when_not_running_does_nothing() {
     assert!(protocol.pending_output.is_empty());
     assert!(protocol.event_queue.is_empty());
     assert_eq!(
-        protocol.spare_input_bytes.as_deref(),
-        Some([7_u8; 4].as_slice()),
-        "a refused send must not consume the spare buffer"
+        protocol.spare_input_buffers,
+        [vec![7_u8; 4]],
+        "a refused send must not consume a spare buffer"
     );
 }
 
 /// #893: an endpoint fed the session's shared encoding queues and sends exactly
 /// what one that encodes for itself does, across a single-frame ack and a
-/// multi-frame ack, and its queued copy reuses the buffer the last ack freed.
+/// multi-frame ack, and its queued copy reuses a buffer an ack freed. The
+/// multi-frame ack keeps every buffer it frees (#1094).
 #[test]
 fn send_encoded_input_matches_send_input_across_acks() {
     let running = || {
@@ -7502,7 +7503,8 @@ fn send_encoded_input_matches_send_input_across_acks() {
         let encoded = encode_shared_input::<TestConfig>(2, &inputs, &mut shared_bytes)
             .expect("fixed-width inputs encode");
         assert_eq!(encoded, Frame::new(frame));
-        let spare = shared.spare_input_bytes.as_ref().map(Vec::as_ptr);
+        let spare = shared.spare_input_buffers.last().map(Vec::as_ptr);
+        let spares_before = shared.spare_input_buffers.len();
         shared.send_encoded_input(encoded, &shared_bytes, &connect_status);
 
         let queued = shared
@@ -7513,9 +7515,9 @@ fn send_encoded_input_matches_send_input_across_acks() {
             assert_eq!(
                 queued.bytes.as_ptr(),
                 spare,
-                "frame {frame} must reuse the buffer the last ack freed"
+                "frame {frame} must reuse a buffer an ack freed"
             );
-            assert!(shared.spare_input_bytes.is_none());
+            assert_eq!(shared.spare_input_buffers.len(), spares_before - 1);
             reused += 1;
         }
         let pending = |protocol: &UdpProtocol<TestConfig>| -> Vec<(Frame, Vec<u8>)> {
@@ -7542,11 +7544,14 @@ fn send_encoded_input_matches_send_input_across_acks() {
             _ => None,
         };
         if let Some(ack) = ack {
+            let pending_before = shared.pending_output.len();
+            let spares_before = shared.spare_input_buffers.len();
             own.apply_ack_frame(Frame::new(ack));
             shared.apply_ack_frame(Frame::new(ack));
-            assert!(
-                shared.spare_input_bytes.is_some(),
-                "an ack must keep the replaced reference's buffer"
+            assert_eq!(
+                shared.spare_input_buffers.len() - spares_before,
+                pending_before - shared.pending_output.len(),
+                "the ack of frame {ack} must keep every buffer it frees"
             );
             assert_eq!(own.last_acked_input.frame, shared.last_acked_input.frame);
             assert_eq!(own.last_acked_input.bytes, shared.last_acked_input.bytes);
@@ -7554,6 +7559,56 @@ fn send_encoded_input_matches_send_input_across_acks() {
     }
     assert_eq!(reused, 2, "the sends after each ack reuse its buffer");
     assert_eq!(shared.pending_output.len(), 2);
+    assert_eq!(
+        shared.spare_input_buffers.len(),
+        4,
+        "frame 7 reuses one of the five buffers the five-frame ack freed"
+    );
+}
+
+/// #1094: an ack keeps at most `pending_output_limit` spare input buffers, so
+/// the pool cannot outgrow the queue its buffers came from.
+#[test]
+fn ack_keeps_at_most_pending_output_limit_spare_buffers() {
+    let limit: usize = 3;
+    let config = ProtocolConfig {
+        pending_output_limit: limit,
+        ..ProtocolConfig::default()
+    };
+    let mut protocol: UdpProtocol<TestConfig> = create_protocol_with_config(
+        vec![PlayerHandle::new(0)],
+        2,
+        1,
+        8,
+        SyncConfig::default(),
+        config,
+    );
+    protocol.synchronize().unwrap();
+    complete_test_sync(&mut protocol);
+    let connect_status = vec![ConnectionStatus::default(); 2];
+    let mut shared_bytes = Vec::new();
+    for frame in 0..i32::try_from(limit).unwrap() {
+        let mut inputs: BTreeMap<PlayerHandle, PlayerInput<TestInput>> = BTreeMap::new();
+        inputs.insert(
+            PlayerHandle::new(0),
+            PlayerInput::new(Frame::new(frame), TestInput { inp: 1 }),
+        );
+        let encoded = encode_shared_input::<TestConfig>(2, &inputs, &mut shared_bytes)
+            .expect("fixed-width inputs encode");
+        protocol.send_encoded_input(encoded, &shared_bytes, &connect_status);
+    }
+    assert_eq!(protocol.pending_output.len(), limit);
+    // One short of the limit, so the ack can keep exactly one more.
+    protocol.spare_input_buffers = vec![vec![9; 4], vec![9; 4]];
+
+    protocol.apply_ack_frame(Frame::new(i32::try_from(limit).unwrap() - 1));
+
+    assert!(protocol.pending_output.is_empty());
+    assert_eq!(
+        protocol.spare_input_buffers.len(),
+        limit,
+        "the ack must keep buffers only up to the pending-output limit"
+    );
 }
 
 #[test]
