@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797714714315,
+  "lastUpdate": 1797725914476,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "ba62f3ab71666198c13c17b90a26c789e19ff77d",
-          "message": "test(sessions): kill the settle-predicate mutants that survived #1017's lane (#1020)\n\n## Summary\n\nFollow-up to #995 and #986: kills the mutants that survived the\nmerge-group mutation runs of #1017 (run 49146031682) and #1019 (run\n49149713436). All of them are in the settle predicate, which the relay\ngate (#995) and the settled disconnect fold (#986) depend on, or in that\nfold's fast path.\n\n| Surviving mutant | Why it survived | Change |\n| --- | --- | --- |\n| `every_drop_settled`: `&&` → `\\|\\|` in the stopped-endpoint branch |\nNo test had a stopped endpoint whose slot was only committed, or only\nlocally disconnected |\n`a_stopped_endpoint_settles_only_when_its_slot_is_committed_and_disconnected`\npins each half alone as unsettled, through the relay gate and the\ndisconnect fold |\n| `reactivation_in_flight`: first `\\|\\|` → `&&` | No test held the gate\nwith a joiner alone (a hot-joined session) |\n`reactivation_in_flight_detects_each_field_alone` checks each of the\nfive fields on its own |\n| `apply_settled_drop_cuts` (#1019): `\\|\\|` → `&&` before the deferred,\nqueued and halted shields | On a settled mesh these shields do not\nchange the fold's result, because no relay reports an in-flight target.\nThey are the designed boundary of the fast path, though, and nothing\npinned them | `an_in_flight_drop_attempt_keeps_the_full_disconnect_fold`\nchecks each shield, and the active one, through the full-fold counter,\nand asserts that the mesh is still settled |\n| `endpoint_in_relay_gate` (non-hot-join variant) → `false` | The\nmutation lane builds with `hot-join`, so that variant was compiled out\nand could not be tested there | The two cfg variants become one function\nwith a cfg'd `let`; behavior is unchanged in both builds. Its body\nreplacements are now unviable under `#![deny(warnings)]` (the parameter\ngoes unused), and its `delete !` mutant is caught by the new\n`a_stopped_reserved_endpoint_leaves_the_drops_settled` |\n\nTest-only apart from that refactor, so no CHANGELOG entry. The three\nsettle-predicate tests are added to the `double-failure-relay` component\nin `docs/specs/verification-manifest.toml`.\n\n## Validation\n\n- Each new test fails under its mutants, applied by hand (all six\nsurvivors).\n- `cargo mutants --re\n'every_drop_settled|endpoint_in_relay_gate|reactivation_in_flight'`,\nwith the lane's `.cargo/mutants.toml` and all targets: 26 mutants, 20\ncaught, **0 missed**, 6 unviable (whole-body replacements that leave\ncode unused under `#![deny(warnings)]`, and two struct-field deletions).\n- Local runs:\n  - fmt;\n  - clippy (CI command);\n  - `cargo tfull`: 4011/4011;\n  - doctest;\n  - doc with `-D warnings`;\n  - `agent-preflight --full`;\n  - hot-join workspace suite: 4012/4012.\n- Fresh-context review: no Critical or Major findings, and it confirmed\nthat the refactor is behavior-identical and the tests are not vacuous.\nIts suggestion, a reserved-endpoint case, is added.\n- `model-impact affected --base origin/main`: `double-failure-relay`\n(the refactored `endpoint_in_relay_gate`) has its verification update,\nbecause the new tests are now mapped to that component. `check`: OK, and\nthe divergences table is re-rendered.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-13T19:48:09Z",
-          "tree_id": "0bea10418384430b5713f10aa7394d5a7ed68380",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/ba62f3ab71666198c13c17b90a26c789e19ff77d"
-        },
-        "date": 1797192096686,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 38930,
-            "range": "± 191",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 21847,
-            "range": "± 142",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1242,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2787,
-            "range": "± 178",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3026,
             "range": "± 195",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ae8222a139ec7d898e162d59a0442b547c57a428",
+          "message": "perf(sessions): compare checksum reports with a session-owned removal scratch (#1095) (#1135)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nFixes #1095. With desync detection on, comparing peer checksum reports\nno longer allocates a list per remote endpoint per advance.\n\n**Before.** `compare_local_checksums_against_peers` ran one pass per\nremote endpoint. Each pass created `let mut checked_frames =\nVec::new()`, pushed the frames it was done with (compared, or with an\nincompatible basis token), then consumed the `Vec` to remove those\nframes from the endpoint's pending reports. Any comparing pass\nallocated, and dropping the `Vec` threw the capacity away. A warmed\nN-peer advance that compared reports therefore made N−1 allocations, one\nper endpoint.\n\n**After.** The session owns `checksum_removal_scratch: Vec<Frame>`.\nEvery pass pushes the same frames into it and removes them with\n`drain(..)`, so it is empty between passes and calls and keeps its\ncapacity. Comparisons, metrics, events, verified frames and removals are\nunchanged. Its length is bounded by one endpoint's pending reports,\nwhich `on_checksum_report` caps at\n`ProtocolConfig::max_checksum_history`.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only): skills note,\nPLAN.md\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\nPerformance: removes a steady-state allocation; no API or behavior\nchange.\n\n## Verification Impact\n\n- [x] `none`: no mapped production path or symbol changed\n(`model-impact.py affected --base origin/main`: \"No mapped verification\nimpact\").\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no new fallible or\npanicking production code)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (the allocation contract is red on `main`, green here)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (also with no features)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (the `bug-hunt`\ncoverage-gap line and a `testing` skill note)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(not added; see Risks)\n- [ ] I have updated relevant examples in the `examples/` directory\n(N/A)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**New allocation contract row** (`tests/allocation_contract.rs`,\n`checksum_comparison_reuses_removal_scratch`). This is a differential\ntest. `warmed_mesh_desync_compare_stats` builds an in-memory N-peer mesh\nwith `DesyncDetection::On { interval: 1 }` and measures peer 0's next\n`add_local_input` + `advance_frame`. Peer 0's socket has a `ReportGate`:\n\n- **Delivered run:** the gate holds inbound `ChecksumReport`s back while\nthe mesh advances `batch` frames, then releases them before polling.\nEach endpoint's reports therefore reach peer 0 in one receive batch.\nThis is needed because `advance_frame` polls the socket itself, so\nreports otherwise arrive one advance at a time.\n- **Control run:** the gate discards every report. Inputs, saves, local\nchecksum history and checksum sends are the same in both runs.\n\nEqual allocation stats between the two runs mean the comparison\nallocates nothing after warm-up. The test also asserts these witnesses:\n\n- the control compares nothing;\n- the delivered run compares 1..=`batch` reports from every endpoint, at\nleast 2 when `batch` is 4, and the per-endpoint counts sum to the\n`checksums_compared` delta;\n- the warm-up already compared reports;\n- a repeat run gives identical results.\n\n**Red, on `main` (dfab09ad) with only the test added** (`cargo nextest\nrun --test allocation_contract`). The delivered run allocates exactly\none 16-byte block (a `Vec<Frame>` at capacity 4) more per remote\nendpoint:\n\n| N | batch | reports per endpoint | delivered (allocs / bytes) |\ncontrol |\n| --- | --- | --- | --- | --- |\n| 2 | 1 | [1] | 3 / 70 | 2 / 54 |\n| 2 | 4 | [4] | 3 / 70 | 2 / 54 |\n| 4 | 1 | [1, 1, 1] | 9 / 210 | 6 / 162 |\n| 4 | 4 | [4, 3, 3] | 9 / 210 | 6 / 162 |\n| 8 | 1 | [1 ×7] | 22 / 778 | 15 / 666 |\n| 8 | 4 | [4, 4, 4, 4, 4, 3, 3] | 22 / 778 | 15 / 666 |\n\n**Green:** every row is equal to its control.\n\n**Unit test:**\n`checksum_comparison_removes_each_endpoints_frames_and_empties_its_scratch`.\nTwo endpoints have different pending frames, some not yet confirmed.\nEach removes only its own compared frames; the scratch is empty after\neach call and keeps its capacity on the next. **Mutation:** replacing\n`drain(..)` with `iter()`, so the scratch is never emptied, fails it\nwith \"the scratch must be empty between comparisons\".\n\n**Bench rows** (`benches/h16p_mesh.rs`, informational group `H-16P hot\npath`). `desync_compare/N/batch` runs `DesyncDetection::On { interval: 1\n}` with a checksum on every save. While a cycle advances its batch, the\nmesh sockets hold `ChecksumReport`s and release them in one receive, so\neach comparison pass covers about `batch` reports per endpoint.\n`assert_reports_batched` checks this before timing: with the hold off,\nN=8 batch=4 leaves `[1, 1, 1, 1, 1, 2, 2]` pending and the check fails.\n`batched_receive/N/k=1` (desync off) is the control. The handoff's k=2\nand k=4 rows are dropped because they never delivered k-frame batches\n(#1094).\n\nMethod: two release binaries, each built with this branch's bench file,\none on `main` and one on this branch. The arms ran interleaved 3 times,\neach pinned with `taskset -c 2`, with `--warm-up-time 2\n--measurement-time 5`, on the `ac5b7a6d` bench code. Values are\nCriterion medians in µs.\n\n| Row | main (3 runs) | this PR (3 runs) | Δ best | Δ median |\n| --- | --- | --- | --- | --- |\n| `batched_receive/N=8/k=1` (control) | 62.9, 66.4, 47.6 | 65.5, 62.0,\n49.5 | +4.1% | −1.3% |\n| `desync_compare/N=8/batch=1` | 86.5, 89.6, 71.3 | 88.3, 66.1, 65.0 |\n−8.8% | −23.6% |\n| `desync_compare/N=8/batch=4` | 293.2, 256.0, 221.6 | 298.8, 235.5,\n215.7 | −2.7% | −8.0% |\n| `batched_receive/N=16/k=1` (control) | 293.1, 237.2, 220.1 | 305.1,\n241.4, 217.2 | −1.3% | +1.8% |\n| `desync_compare/N=16/batch=1` | 380.5, 337.0, 273.4 | 355.2, 290.7,\n274.8 | +0.5% | −13.7% |\n| `desync_compare/N=16/batch=4` | 1210.9, 1272.9, 904.3 | 1313.6, 932.1,\n935.7 | +3.1% | −22.7% |\n\n**Wall-clock timing does not resolve the effect.** On this power-managed\ndevcontainer, the same binary varies by up to 40% between runs (the\nuntouched N=16 control: 217–305 µs). The best-of-3 deltas run from −8.8%\nto +4.1%, controls included, and the slow runs dominate the medians.\nFour rounds, two before the report hold and two after, all agree: no\ndifference stands out from the noise, and the handoff prototype's 11–14%\nis not reproduced. A rough estimate puts the true effect near 3% (N−1\nallocate/free pairs per comparing advance). Callgrind cannot attribute\ncosts because the bench executable is stripped. The verified claim is\nthe allocation one: N−1 fewer allocations per comparing advance.\n\n**Other checks:**\n\nAll on the rebased head (`053f879d`, on `d59f53d2`). The commits after\nit (94350739, 2265eb0d, b68705f6, ac5b7a6d) change only the bench and a\nskill; on each, no-feature clippy, `cargo c` and changed-file preflight\nare clean.\n\n- `cargo tfull`: 4,148 passed, 78 skipped. `cargo test --doc`: 160\npassed (on the pre-rebase head). Rustdoc `-D warnings` clean (on the\npre-rebase head).\n- `cargo clippy --workspace --all-targets -- -D warnings` with no\nfeatures, and `cargo c` (`tokio,json`): clean.\n- `cargo nextest list --all-targets`: lists, so the bench setup builds.\n- `agent-preflight.py --full --auto-fix`: passes. `pytest -q\nscripts/tests`: 3,509 passed, 2 skipped.\n- `model-impact.py affected --base origin/main`: no mapped impact.\n`public_api_census.py --check`: matches (2,983 symbols).\n`check-changelog-release-ready.py`, plan hygiene and skills validation:\npass.\n- Cross-platform: no wire, hash, float or time change. The fix is a\n`Vec` reuse in session code, which the PR's WASM and cross-arch lanes\nbuild.\n\n## Risks\n\n- **Test fixture.** The differential depends on the control run\ndiffering only in reports. The witnesses (the control compares nothing,\nevery endpoint compares 1..=batch, warm-up compared) and the control's\nabsolute ceiling make a broken premise fail loudly instead of passing.\n- **Changelog.** No entry. `[Unreleased]` is at its 24-entry release\nbudget (`check-changelog-release-ready.py`), and every entry is within\n25 characters of the 280-character cap, so none can absorb this one. The\nchange has no API or behavior effect, and its wall-clock effect is\nwithin the bench noise. A maintainer can ask for it to be folded into an\nexisting entry.\n- **Memory.** The scratch keeps its high-water capacity: at most\n`max_checksum_history` frames (4 bytes each) per session.\n\n- **Fresh-context review** (a subagent given the diff and this\nexplain-back, no build): no blocking findings. Applied in `053f879d`:\nmatch reports by `MessageKind` through `__internal::message_metadata`,\nnot `Debug` text; hold the control frame to the desync-off send ceilings\n(2/54, 6/162, 15/666), so an allocation made with or without reports\ncannot cancel out; doc fixes. Declined: a CHANGELOG entry (budget,\nabove).\n- **Review round 1** (the OpenAI review bot, CodeRabbit):\n`advance_frame` polls the socket itself, so the bench's `batch=4` rows\ncompared about one report per endpoint per advance. Fixed by the report\nhold (94350739) and the `assert_reports_batched` witness (2265eb0d);\nb68705f6 corrects the bug-hunt coverage line.\n- **Review round 2:** CodeRabbit kept its request open for the\n`batched_receive` k>1 rows, which have the same flaw, and the review bot\nfound that the Off rows saved checksums during warm-up. Both are fixed\nin ac5b7a6d, the third CI round (operator sign-off is in the PR\ncomments).\n\n## Rollback\n\nRevert this commit. The comparison goes back to one allocation per\nendpoint per comparing advance; nothing on the wire or in the public API\nchanges.\n\n## Related Issues\n\nFixes #1095. Related: #1094 (the next queue item; its rows are in the\nsame bench group), #903.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-20T00:03:24Z",
+          "tree_id": "10362f70600b5d2b8d4495b226fc615deaf52bb2",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/ae8222a139ec7d898e162d59a0442b547c57a428"
+        },
+        "date": 1797725912312,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39826,
+            "range": "± 839",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 23756,
+            "range": "± 225",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 8",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1243,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2779,
+            "range": "± 177",
             "unit": "ns/iter"
           }
         ]
