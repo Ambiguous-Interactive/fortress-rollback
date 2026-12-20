@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-20
+
 ### Changed
 
 - **Breaking:** protocol v5 adds `pending_output_limit` to the handshake, so player peers with different limits fail with the new `IncompatibleSessionReason::PendingOutputLimit` (#1044), and gives `Input` a byte naming its delta reference (#1074); v4 peers are rejected.
@@ -942,7 +944,7 @@ ggrs = "0.11"
 
 # After
 [dependencies]
-fortress-rollback = "0.15"
+fortress-rollback = "0.16"
 ```
 
 ### Import Path Change
@@ -1002,7 +1004,8 @@ fn handle_inputs(inputs: &[(MyInput, InputStatus)]) { ... }
 
 For detailed migration instructions, see [docs/migration.md](docs/migration.md).
 
-[Unreleased]: https://github.com/wallstop/fortress-rollback/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/wallstop/fortress-rollback/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/wallstop/fortress-rollback/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/wallstop/fortress-rollback/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/wallstop/fortress-rollback/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/wallstop/fortress-rollback/compare/v0.12.0...v0.13.0
