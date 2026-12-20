@@ -401,20 +401,9 @@ fn check_event_display(event: &FortressEvent<TestConfig>) {
     let (prefix, substrings) = expected
         .split_first()
         .expect("each variant must supply at least the prefix");
-    assert!(
-        display.starts_with(prefix.as_str()),
-        "{display:?} should start with {prefix:?}"
-    );
-    assert!(
-        display.ends_with(')'),
-        "{display:?} should end with ')' (rejects trailing garbage)"
-    );
-    for needle in substrings {
-        assert!(
-            display.contains(needle.as_str()),
-            "{display:?} should contain {needle:?}"
-        );
-    }
+    // The exact string rejects reordered, missing, extra, or trailing output.
+    let expected_display = format!("{prefix}{})", substrings.join(", "));
+    assert_eq!(display, expected_display);
 }
 
 #[test]
