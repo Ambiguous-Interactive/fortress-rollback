@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797725914476,
+  "lastUpdate": 1797730751927,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "5f24d0cf5595683b9ed0aba37bb459a71afc44e0",
-          "message": "fix(sessions): the fallback is never an abort authority at the drop's coordinator (#1004) (#1021)\n\n## Summary\n\nFixes #1004.\n\nA coordinated drop's deterministic coordinator never records hearing\nitself, so on its own attempt `coordinator_heard_at` stays `None` and\nreads as silent. After `COORDINATED_DROP_FALLBACK_GRACE`,\n`coordinated_drop_abort_source_is_authority` therefore accepted a\nrelayed abort from the deterministic fallback, which ended the\ncoordinator's attempt.\n\nSince #984 each node extends its uncommitted deadline on its own view.\nSo the fallback can lose the coordinator, for example over a lossy\ncoordinator-to-fallback link, and give up at two seconds, while the\ncoordinator still hears a committing majority and is waiting on a\nlatched extension. The fallback's abort then failed the coordinator\nclosed and threw that extension away.\n\nThe fallback is now never an abort authority at the deterministic\ncoordinator, for any abort reason. This matches the existing rule that\nthe coordinator never adopts the fallback\n(`deterministic_coordinator_never_adopts_fallback`). Only the\ncoordinator's own deadline, its own supersede decision on a competing\nprepare, or a certificate ends its attempt.\n\n## Safety and liveness (CAP: membership is CP)\n\n- **No new certificate.** Ignoring an abort creates nothing; a commit\nstill needs `quorum` Ready reports at one locked cut. Participants that\nhonor the fallback's abort halt, or close the attempt before sending\nReady, so the coordinator can only commit with a majority that never\naccepted the abort.\n- **Bounded.** The coordinator's own latched deadline still ends the\nattempt, at most `max(2 s, disconnect_timeout + grace)` after it\nstarted. The test drives it past that deadline.\n- **No acting-coordinator bypass.** `acting_coordinator` is never `Some`\nat the deterministic coordinator; every path that sets it excludes the\ncoordinator.\n- **Epoch fences.** A Timeout abort's fence is an epoch the coordinator\nalready consumed when it admitted the operation. A losing-prepare\nSuperseded fence costs only liveness (a stale proposal times out); the\ncoordinator makes its own supersede decision on the competing prepare.\n- **Path without a local attempt.** The `!active_matches` fallback path\nalready never treated the fallback as an authority at the coordinator,\nsince it never records hearing itself. The two paths now agree.\n\n## Tests\n\n- Red first:\n`deterministic_coordinator_ignores_a_fallback_abort_for_its_own_attempt`.\n  - A silent participant latches the #984 extension.\n- At 2.5 s the fallback's abort lands, as both `Timeout` and\n`Superseded`. The coordinator stays `Running` with the same operation\nstill active, not a re-queued retry.\n- Past the latched deadline the coordinator still fails closed on its\nown.\n  - Without the fix each reason is red on its own:\n    - Timeout ends the attempt;\n    - Superseded re-queues the target and opens a fresh attempt.\n- A control run without the silent participant fails closed at 2.5 s,\nwhich shows the latch is load-bearing.\n- The existing fallback-authority tests still pass for non-coordinator\nparticipants: `fallback_abort_requires_silence_and_the_full_grace` and\n`three_participant_fallback_abort_is_authoritative_after_grace`.\n\n## Validation\n\n- Local runs on ba62f3ab:\n  - fmt;\n  - clippy (CI command);\n  - `cargo tfull`: 4014/4014;\n  - doctest;\n  - doc with `-D warnings`;\n  - `agent-preflight --full`;\n  - hot-join workspace suite: 4015/4015.\nThe final review commit (a test assertion, doc and CHANGELOG wording)\nwas re-checked with fmt, clippy, doc, and 121 coordinated-drop tests\nwith hot-join.\n- `model-impact affected --base origin/main`: no mapped component\nchanged.\n- The CHANGELOG fix is folded into the unreleased #984 entry, per the\nunreleased-code rule. PLAN item 2 drops #1004.\n- Fresh-context review: no Critical or Major findings, and it confirmed\nthe safety, liveness and coordinator-identity arguments above. Its Minor\nfindings are addressed: the CHANGELOG fold, the doc naming every abort\nreason, and the test driving past the latched deadline. Its re-review\nfound one Major: the Superseded half passed without the fix. That is\nfixed by the same-operation assertion.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-13T20:13:48Z",
-          "tree_id": "48b0b1669423ec6875ee68cb3db137c2e038f9d2",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/5f24d0cf5595683b9ed0aba37bb459a71afc44e0"
-        },
-        "date": 1797193662452,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 31276,
-            "range": "± 339",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 16834,
-            "range": "± 152",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 576,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 703,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 6519,
-            "range": "± 246",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2779,
             "range": "± 177",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "6cbe4e0b794cd9abeba4859c20d21d07da182267",
+          "message": "perf(protocol): keep every input buffer a batched ack frees (#1094) (#1136)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nFixes #1094. When one receive retires several pending frames, an\nendpoint now keeps every input buffer the ack frees. The sends after a\nbatched ack no longer allocate.\n\n**Before.** `apply_classified_ack_frame` pops every pending frame at or\nbelow the ack. For each one it swapped the popped frame into\n`last_acked_input` and stored the replaced buffer as `spare_input_bytes:\nOption<Vec<u8>>`, which dropped the previous spare. `send_encoded_input`\ntook that single spare or allocated a new `Vec`. An ack that retired k\nframes (a cumulative ack, or k acks in one receive) therefore kept one\nbuffer and dropped k−1. Each of the next k−1 sends then allocated a new\ninput buffer for every remote endpoint.\n\n**After.** `spare_input_buffers: Vec<Vec<u8>>`. The ack loop keeps every\nreplaced buffer through `keep_spare_input_buffer`, which stops at\n`pending_output_limit` buffers. `send_encoded_input` pops one (LIFO) or\nallocates as before. The queued bytes, the wire bytes and the ack logic\nare unchanged. Only the heap block behind a queued `InputBytes` differs.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only): bug-hunt skill\ncoverage note, PLAN.md\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests): allocation contract, protocol\nunit tests, bench rows\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\nPerformance (allocation) fix with no API or behaviour change.\n\n## Verification Impact\n\n- [x] `none`: no mapped production path or symbol changed\n(`model-impact.py affected --base origin/main`: \"No mapped verification\nimpact\").\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no new fallible or\npanicking production code; the pool's `push` is capped by a validated\nconfig value)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (the new allocation contract is red on `main` and green here)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (also with no features)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly (rustdoc on the field\nand helper, the `bug-hunt` coverage note)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(not added; see Risks)\n- [ ] I have updated relevant examples in the `examples/` directory\n(N/A)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**New allocation contract** (`tests/allocation_contract.rs`,\n`batched_acks_reuse_every_input_buffer`).\n\n`warmed_mesh_batched_ack_send_stats(N, k)` builds an in-memory N-peer\nmesh. Peer 0's socket has an `InboundGate`, generalized from #1095's\n`ReportGate` to a list of message kinds. It holds inbound `Input` and\n`InputAck`, since every `Input` carries the sender's newest ack. Each\ncycle:\n\n1. Peer 0 advances k frames with its acks held.\n2. Every remote advances k frames. Each remote's first `Input` acks all\nk.\n3. The hold is released and the mesh polls, so one receive retires k\nframes from every endpoint.\n\nSix warm-up cycles each assert that k frames per endpoint were pending\nat release and none afterwards. Then peer 0's next k advances are\nmeasured one by one, with outbound dropped as in the #893 mesh-send\nfixture, and each must request exactly one `AdvanceFrame`. The fixture's\nprediction window is 16: while the hold lasts, peer 0's confirmed frame\nstays k+1 behind, so at k=4 its fourth advance runs 8 frames ahead, and\nthe default window refuses that.\n\nAssertions:\n\n- The first advance after the ack is held to the desync-off send\nceilings: 2/54, 6/162 and 15/666 at N=2/4/8, the same ceilings as the\nexisting mesh-send contract.\n- Every later advance matches the first in allocation operations and in\nbytes still allocated when it returns. Later packets carry one more\npending frame and are a few bytes longer, but those buffers are freed\nwithin the advance.\n\n**Red, on `main` (ae8222a1) production code with this test** (`cargo\nnextest run --test allocation_contract`). Every k=2 and k=4 case fails.\nEach advance after the first makes one more allocation and keeps 4 more\nbytes per remote endpoint, which is the new input buffer. k=1 passes, as\nit should: one spare covered it.\n\n| N | k | first advance (allocs / bytes still allocated) | each later\nadvance |\n| --- | --- | --- | --- |\n| 2 | 2, 4 | 2 / 0 | 3 / 4 |\n| 4 | 2, 4 | 6 / 0 | 9 / 12 |\n| 8 | 2, 4 | 15 / 64 | 22 / 92 |\n\n**Green:** every later advance equals the first.\n\n**Protocol unit tests** (`src/network/protocol/tests.rs`):\n\n- `send_encoded_input_matches_send_input_across_acks`: the five-frame\nack now keeps five buffers, frame 7 reuses one, and four are left. Every\nack must keep as many buffers as frames it retires.\n- `ack_keeps_at_most_pending_output_limit_spare_buffers` (new): limit 3,\ntwo buffers already kept, an ack retiring three frames leaves exactly\nthree. Per the fresh-context review, a missing cap ends at 5 and an\noff-by-one cap at 4.\n- `send_encoded_input_when_not_running_does_nothing`: a refused send\nkeeps the pool intact.\n\n**Bench rows** (`benches/h16p_mesh.rs`, informational group `H-16P hot\npath`):\n\n- `batched_ack/N={8,16}/k={1,2,4}` (new): a `Hold` mode replaces #1095's\nchecksum-only flag, and these rows hold `Input` and `InputAck` at every\nsocket for the batch. An owed ack rides on the peer's next `Input`\n(#1035), which the next batch holds, so a batch's acks land with the\nnext release.\n- `assert_acks_batched` checks the steady state before timing: every\nsession advances the batch; session 0 has k frames pending per endpoint\nbefore the advances, 2k before the release and k after it. Probe: with\n`Hold::Nothing` it fails at the first steady cycle (pending 0 → 1 → 0).\n- The unheld `batched_receive/k=1` control and the `desync_compare` rows\nare unchanged.\n\nMethod: two release binaries built from the same bench file, one with\n`transport.rs` and `mod.rs` from `main` and one with this fix, run\ninterleaved 3 times each, pinned with `taskset -c 2`, `--warm-up-time 2\n--measurement-time 5`. Criterion medians in µs. The rows were measured\nunder their earlier name, `batched_receive/k=*`, with the same held\nfixture. The rename and the restored unheld control came after the run.\n\n| Row | main (3 runs) | this PR (3 runs) | Δ best | Δ median |\n| --- | --- | --- | --- | --- |\n| `batched_ack/N=8/k=1` (control) | 43.9, 43.8, 43.4 | 45.9, 44.6, 44.4\n| +2.3% | +1.7% |\n| `batched_ack/N=8/k=2` | 87.3, 82.7, 78.6 | 77.8, 76.7, 76.4 | −2.8% |\n−7.2% |\n| `batched_ack/N=8/k=4` | 171.4, 151.4, 152.2 | 156.7, 148.8, 146.4 |\n−3.3% | −2.3% |\n| `batched_ack/N=16/k=1` (control) | 212.7, 192.0, 188.8 | 208.6, 201.7,\n201.6 | +6.8% | +5.0% |\n| `batched_ack/N=16/k=2` | 362.1, 377.4, 369.2 | 349.7, 343.8, 349.5 |\n−5.0% | −5.4% |\n| `batched_ack/N=16/k=4` | 689.8, 700.4, 689.2 | 641.8, 644.6, 673.4 |\n−6.9% | −6.6% |\n\nThe k>1 rows improve by 2–7%. The unchanged k=1 controls moved +2% to\n+7%, so the effect is about the size of this machine's noise. That\nmatches the P2 classification already on #1094 (the earlier prototype\nbench rows never delivered k-frame batches). The claim this PR verifies\nis the allocation one: no input-buffer allocation after a batched ack.\n\n**Other checks** (on 4a8c6980 unless noted):\n\n- `cargo tfull`: 4,149 passed, 78 skipped. `cargo test --doc`: 160\npassed. Rustdoc `-D warnings` (`hot-join,tokio,json,sync-send`, private\nitems): clean. These three ran before the review edits, which touch only\ntests, the bench and doc comments.\n- `cargo clippy --workspace --all-targets -- -D warnings` with no\nfeatures, and `cargo c -- -D warnings`: clean.\n- `agent-preflight.py --full --auto-fix`: 33 checks pass. `pytest -q\nscripts/tests`: 3,509 passed, 2 skipped.\n- `model-impact.py affected --base origin/main`: no mapped impact.\n`public_api_census.py --check`: matches (2,983 symbols).\n`check-changelog-release-ready.py`, plan hygiene,\n`check-unbounded-alloc.py`, skills validation and `typos`: pass.\n- `cargo test --release --bench h16p_mesh -- \"H-16P hot path\"`: all 12\nrows' fixtures and witnesses pass.\n- Cross-platform: no wire, hash, float or time change. `cargo check\n--target wasm32-unknown-unknown --no-default-features`: clean. The new\ntest compares advances within one run, so it does not depend on pointer\nwidth.\n\n## Risks\n\n- **Memory.** Each endpoint's pool keeps its high-water mark, at most\n`pending_output_limit` buffers (128 by default), each one frame of input\nlong. After a long stall, an endpoint keeps up to that many small\nbuffers until later sends reuse them. Before, it kept one. On a\nspectator relay, `enqueue_replicated_input` queues fresh buffers while\nthe pool is non-empty, so queue plus pool can approach twice the limit\nthere. It is still bounded by validated config. (Fresh-context review.)\n- **Test fixture.** The test compares advances within one run, so its\npremise is that later advances differ only in pending-frame count. The\nfirst-advance ceilings, the per-cycle hold witnesses, the\none-`AdvanceFrame` check and the repetition check make a broken premise\nfail loudly.\n- **Changelog.** No entry, as with #1095 (#1135). `[Unreleased]` is at\nits 24-entry release budget and its longest entry is at the\n280-character cap (`check-changelog-release-ready.py`). #893, the\nnatural entry to fold into, has already shipped. The change has no API\nor behaviour effect. A maintainer can ask for an entry once the weekly\nrelease empties the section.\n- **Fresh-context review** (a subagent given the diff and an\nexplain-back, no build): nothing blocking. Applied: the first advance is\nheld to the send ceilings, so k=1 asserts something and an\nalways-allocating send fails; the unheld `batched_receive/k=1` row (the\n`desync_compare` control) is restored, and the held rows are named\n`batched_ack`; a doc correction on `keep_spare_input_buffer`.\n\n## Rollback\n\nRevert this commit. Sends after a batched ack go back to allocating one\ninput buffer per endpoint per frame after the first. Nothing on the wire\nor in the public API changes.\n\n## Related Issues\n\nFixes #1094. Related: #893 (the shared encoding whose spare this\nextends), #1095 / #1135 (the report gate and bench group this extends),\n#903 (production queue).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-20T01:26:43Z",
+          "tree_id": "fffc115b264ee27818e0273f86faab20bd0c8063",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/6cbe4e0b794cd9abeba4859c20d21d07da182267"
+        },
+        "date": 1797730750150,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 24468,
+            "range": "± 153",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 13068,
+            "range": "± 143",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 450,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 561,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5145,
+            "range": "± 157",
             "unit": "ns/iter"
           }
         ]
