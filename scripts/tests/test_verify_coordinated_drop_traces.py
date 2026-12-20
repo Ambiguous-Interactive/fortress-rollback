@@ -25,6 +25,20 @@ sys.modules[spec.name] = trace_verifier
 spec.loader.exec_module(trace_verifier)
 
 
+@pytest.fixture(autouse=True)
+def isolated_tla_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point ``run_tlc``'s generated modules at a temporary directory.
+
+    ``run_tlc`` writes ``GeneratedCoordinatedDrop_*`` into ``TLA_DIR``; the
+    real ``specs/tla`` would race the TLA config check in another worker
+    (#1129).
+    """
+    module_dir = tmp_path / "generated-tla"
+    module_dir.mkdir()
+    monkeypatch.setattr(trace_verifier, "TLA_DIR", module_dir)
+    return module_dir
+
+
 def _state(**overrides: object) -> dict[str, object]:
     state: dict[str, object] = {
         "active": False,
@@ -1827,3 +1841,33 @@ def test_readme_lists_recorder_only_fields_separately() -> None:
         "frozenCut",
     } <= recorder_only
     assert recorder_only.isdisjoint(trace_verifier.STATE_KEYS)
+
+
+def test_run_tlc_writes_and_removes_its_module_only_under_tla_dir(
+    monkeypatch: pytest.MonkeyPatch, isolated_tla_dir: Path
+) -> None:
+    seen: list[tuple[Path, Path, bool]] = []
+
+    def fake_run(command: list[str], **kwargs: object) -> SimpleNamespace:
+        module = Path(command[-1])
+        written = module.is_file() and module.with_suffix(".cfg").is_file()
+        seen.append((module, Path(str(kwargs["cwd"])), written))
+        return SimpleNamespace(
+            returncode=0,
+            stdout="Model checking completed. No error has been found.",
+            stderr="",
+        )
+
+    monkeypatch.setattr(trace_verifier.subprocess, "run", fake_run)
+    rows = [{"action": "Init", "state": trace_verifier.initial_model()}]
+
+    trace_verifier.run_tlc(
+        "seam", rows, Path("missing.jar"), "AuthorityLocked", 1, True
+    )
+
+    [(module, cwd, written)] = seen
+    assert module.parent == isolated_tla_dir
+    assert module.name.startswith("GeneratedCoordinatedDrop_seam_")
+    assert cwd == isolated_tla_dir
+    assert written, "TLC must see the generated module and its config"
+    assert list(isolated_tla_dir.iterdir()) == [], "run_tlc must remove its files"

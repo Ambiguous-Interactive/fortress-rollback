@@ -236,7 +236,9 @@ python3 -m pytest scripts/tests/ -n auto --dist worksteal
 ```
 
 Tests run on any worker in any order, so write temporary files under `tmp_path`, never at a fixed
-path or under the repository root.
+path or under the repository root. `scripts/tests/conftest.py` enforces this for `specs/tla`: a test
+that opens a file there for writing fails (#1129). A test that reaches a trace verifier's `run_tlc`
+must `monkeypatch` the module's `TLA_DIR` to a `tmp_path` directory.
 
 ### Common Linter Codes
 

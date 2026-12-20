@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
-"""Shared pytest fixtures for verify-kani.sh tests.
+"""Shared pytest fixtures: the ``specs/tla`` write guard and verify-kani.sh.
 
-These fixtures build the temp repo + fake-cargo shim used by both
+Every test runs under :func:`forbid_specs_tla_writes`: test code must not
+open a file under the real ``specs/tla`` for writing (#1129). The trace
+verifiers write their generated TLC modules there, and
+``check-tla-config-consistency.py`` reads every module there, so a test that
+reached ``run_tlc`` without redirecting ``TLA_DIR`` raced that check in
+another pytest-xdist worker.
+
+The verify-kani.sh fixtures build the temp repo + fake-cargo shim used by both
 ``test_verify_kani_script.py`` (exit-code classification) and
 ``test_verify_kani_partition.py`` (partition-layout introspection /
 end-to-end run path).
@@ -27,12 +34,119 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VERIFY_KANI_SOURCE = REPO_ROOT / "scripts" / "verification" / "verify-kani.sh"
+
+#: The checked-in TLA+ directory no test may write into.
+SPECS_TLA_DIR = REPO_ROOT / "specs" / "tla"
+
+_SPECS_TLA_ROOTS: tuple[str, ...] = tuple(
+    sorted({os.path.abspath(SPECS_TLA_DIR), os.path.realpath(SPECS_TLA_DIR)})
+)
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+
+
+class SpecsTlaWriteError(AssertionError):
+    """A test opened a file under the real ``specs/tla`` for writing.
+
+    Not an ``OSError``: code under test that handles ``OSError`` must not
+    swallow it, and ``tempfile.mkstemp`` must not retry it as a name clash.
+    """
+
+
+#: Paths the audit hook refused, in order; each test's guard drains its own.
+_refused_specs_tla_writes: list[str] = []
+
+
+def _opens_for_writing(mode: object, flags: object) -> bool:
+    # ``open()`` reports its mode string; ``os.open`` (``tempfile.mkstemp``)
+    # reports ``None`` and its flags.
+    if isinstance(mode, str):
+        return any(character in mode for character in "wax+")
+    return isinstance(flags, int) and bool(flags & _WRITE_FLAGS)
+
+
+def _is_under_specs_tla(path: str) -> bool:
+    absolute = os.path.abspath(path)
+    for candidate in {absolute, os.path.realpath(absolute)}:
+        for root in _SPECS_TLA_ROOTS:
+            if candidate == root or candidate.startswith(root + os.sep):
+                return True
+    return False
+
+
+def _refuse_specs_tla_writes(event: str, args: tuple[object, ...]) -> None:
+    """Audit hook: refuse an in-process open-for-write under ``specs/tla``.
+
+    It sees every ``open`` in this interpreter, so it catches a transient
+    module that is created and deleted inside one test, which a before/after
+    listing of the directory would miss. Child processes are not covered.
+    """
+    if event != "open" or len(args) != 3:
+        return
+    target, mode, flags = args
+    if not _opens_for_writing(mode, flags):
+        return
+    try:
+        path = os.fsdecode(os.fspath(target))  # type: ignore[arg-type]
+    except TypeError:
+        return  # a file descriptor, not a path
+    if not _is_under_specs_tla(path):
+        return
+    _refused_specs_tla_writes.append(path)
+    raise SpecsTlaWriteError(
+        f"test opened {path} for writing; tests must not write into "
+        f"{SPECS_TLA_DIR} (redirect the verifier's TLA_DIR to tmp_path, #1129)"
+    )
+
+
+# Audit hooks cannot be removed, so install this one once per interpreter.
+if not getattr(sys, "_fortress_specs_tla_guard", False):
+    sys.addaudithook(_refuse_specs_tla_writes)
+    sys._fortress_specs_tla_guard = True  # type: ignore[attr-defined]
+
+
+@dataclass
+class SpecsTlaWriteGuard:
+    """The writes the audit hook refused during the current test."""
+
+    root: Path
+    start: int
+
+    def take(self) -> list[str]:
+        """Return and clear the refused writes, so a test can expect them."""
+        refused = _refused_specs_tla_writes[self.start :]
+        del _refused_specs_tla_writes[self.start :]
+        return refused
+
+    def check(self) -> None:
+        """Fail the test if any write was refused, even one it caught."""
+        refused = self.take()
+        if refused:
+            pytest.fail(
+                "test tried to write into the real specs/tla (#1129): "
+                + ", ".join(refused),
+                pytrace=False,
+            )
+
+
+@pytest.fixture(autouse=True)
+def forbid_specs_tla_writes() -> Iterator[SpecsTlaWriteGuard]:
+    """Fail any test that tried to write under the real ``specs/tla``.
+
+    The audit hook already raises :class:`SpecsTlaWriteError` at the write;
+    this teardown check also fails a test that caught that error.
+    """
+    guard = SpecsTlaWriteGuard(root=SPECS_TLA_DIR, start=len(_refused_specs_tla_writes))
+    yield guard
+    guard.check()
 
 
 def _build_fake_cargo_script(success_summary: str | None) -> str:
