@@ -1877,6 +1877,58 @@ fn hostile_floor_reply_schedule() -> Schedule {
     }
 }
 
+/// B4's live-round staging (#1016): the link between the pruned origin and the
+/// observer fails in both directions. Since #1126 the mesh removes one of the
+/// link's two peers, here the origin. The observer prunes it at its disconnect
+/// timeout and runs the floor round until both relays report the drop settled.
+/// The removed origin's process then leaves, as a `GracefulRemove` target
+/// does, so the oracle does not hold a process outside the mesh to liveness.
+fn hostile_floor_reply_live_round_schedule() -> Schedule {
+    const N: usize = 4;
+    const PRUNED_ORIGIN: usize = 0;
+    const OBSERVER: usize = 3;
+    let mut config = SimConfig::smoke(N);
+    config.steps = 650;
+    config.noise = BackgroundNoise::Clean;
+    config.disconnect_behavior = DropPolicy::ContinueWithout;
+    config.input_delay = 0;
+    config.max_prediction = 32;
+
+    Schedule {
+        schema_version: SCHEDULE_SCHEMA_VERSION,
+        seed: 0xCE45_B410,
+        link_seed: 0xCE45_B411,
+        config,
+        initial_links: clean_initial_links(N),
+        events: vec![
+            (
+                50,
+                ScheduleEvent::Block {
+                    from: PRUNED_ORIGIN,
+                    to: OBSERVER,
+                    blocked: true,
+                },
+            ),
+            (
+                50,
+                ScheduleEvent::Block {
+                    from: OBSERVER,
+                    to: PRUNED_ORIGIN,
+                    blocked: true,
+                },
+            ),
+            (
+                200,
+                ScheduleEvent::PeerKill {
+                    peer: PRUNED_ORIGIN,
+                },
+            ),
+            (300, ScheduleEvent::HealAll),
+        ],
+        heal_at: 300,
+    }
+}
+
 fn hostile_options(
     mode: HostileGossipMode,
     delta: i32,
@@ -2005,10 +2057,11 @@ fn hostile_connection_status_lie_has_bounded_single_observer_effect() {
 /// observer's own commit, so a lie over the rest of the session has no round
 /// to answer: the observer confirms exactly what the control confirms, and it
 /// opens no floor request after the drop settles. (Before #995 the round ran
-/// for the rest of the session; a low floor wedged the observer by the lie and
-/// a high one released it early, bounded by the truthful status term. The fold
-/// gates for that live-round case are pinned by
-/// `diagnostic_hostile_gossip_applies_every_fold_gate`.)
+/// for the rest of the session.) The live-round case, a low floor wedging the
+/// observer by the lie and a high one capped by the truthful status term, is
+/// pinned end to end by
+/// `hostile_floor_reply_lie_has_exact_wedge_and_status_cap_while_the_round_runs`
+/// and its fold gates by `diagnostic_hostile_gossip_applies_every_fold_gate`.
 #[test]
 fn hostile_floor_reply_lie_is_inert_after_the_drop_settles() {
     const OBSERVER: usize = 3;
@@ -2091,6 +2144,138 @@ fn hostile_floor_reply_lie_is_inert_after_the_drop_settles() {
         assert_eq!(report.final_confirmed, control.final_confirmed, "{name}");
         assert_eq!(report.recovered_within_b, Some(true), "{name}");
     }
+    assert_eq!(control.recovered_within_b, Some(true));
+}
+
+/// B4, live round (#1016): while the floor round runs, a valid but false
+/// `FloorReply` lowers one observer's confirmation by exactly the lie, and an
+/// inflated one is capped by the liar's truthful status term.
+///
+/// A single failed link keeps the round engaged from the observer's prune
+/// until both relays report the drop settled; the row probes inside that
+/// window. The mesh is stalled at the prediction cap there, so the liar's
+/// truthful floor is not below its status term: the high lie is shown capped
+/// and inert, but this staging cannot show it releasing confirmation early
+/// (#1142). The after-settle half is pinned by
+/// `hostile_floor_reply_lie_is_inert_after_the_drop_settles`.
+#[test]
+fn hostile_floor_reply_lie_has_exact_wedge_and_status_cap_while_the_round_runs() {
+    const OBSERVER: usize = 3;
+    const DELTA: i32 = 12;
+    const LIE_FROM: u32 = 150;
+    // The observer prunes the origin at step 178, commits the drop at 179,
+    // and both relays report it settled at 182.
+    const PROBE_AT: u32 = 180;
+    let schedule = hostile_floor_reply_live_round_schedule();
+    let options =
+        |delta| hostile_options(HostileGossipMode::FloorReply, delta, LIE_FROM, PROBE_AT + 1);
+    let control = run(&schedule, &options(0));
+    let low = run(&schedule, &options(-DELTA));
+    let high = run(&schedule, &options(DELTA));
+    control.expect_pass(&schedule);
+    low.expect_pass(&schedule);
+    high.expect_pass(&schedule);
+
+    let control_confirmed = control.probe_confirmed[OBSERVER];
+    let control_evidence = control
+        .hostile_gossip
+        .expect("live-round B4 control evidence");
+    assert_eq!(control_evidence.messages_mutated, 0);
+    let control_probe = control_evidence.probe.expect("live-round B4 control probe");
+    assert_eq!(control_probe.at_step, PROBE_AT);
+    assert!(
+        control_probe.relay_topology && control_probe.round_fresh,
+        "the floor round must be running at the probe: {control_probe:?}"
+    );
+    assert!(control_probe.endpoint_running && !control_probe.status_disconnected);
+    assert_eq!(
+        control_probe.effective_reported_frame,
+        std::cmp::min(control_probe.status_frame, control_probe.round_floor)
+    );
+    assert_eq!(
+        control_probe.target_confirmed_bound,
+        Some(control_confirmed),
+        "the target's bound must set the observer's confirmation: {control_probe:?}"
+    );
+    for (name, report, delta) in [("low", &low, -DELTA), ("high", &high, DELTA)] {
+        let evidence = report
+            .hostile_gossip
+            .expect("hostile live-round B4 run must preserve mutation evidence");
+        let probe = evidence
+            .probe
+            .expect("hostile live-round B4 run must preserve receiver evidence");
+        assert!(evidence.messages_mutated > 0, "{name}: {evidence:?}");
+        assert!(
+            evidence
+                .last_step
+                .is_some_and(|step| (LIE_FROM..=PROBE_AT).contains(&step)),
+            "{name}: {evidence:?}"
+        );
+        assert!(
+            probe.relay_topology && probe.round_fresh && probe.endpoint_running,
+            "{name}: the lied floor must be consumed by a live round: {probe:?}"
+        );
+        assert!(!probe.status_disconnected, "{name}: {probe:?}");
+        assert_eq!(probe.status_frame, control_probe.status_frame, "{name}");
+        assert_eq!(probe.direct_receipt, control_probe.direct_receipt, "{name}");
+        assert_eq!(evidence.last_before, Some(control_probe.round_floor));
+        assert!(evidence.last_before.is_some_and(|before| before >= DELTA));
+        assert_eq!(probe.round_floor, evidence.last_after.unwrap_or(i32::MIN));
+        assert_eq!(Some(probe.reply_seq), evidence.last_round_seq, "{name}");
+        assert!(
+            probe.reply_seq > probe.prune_seq && probe.reply_seq <= probe.request_seq,
+            "{name}: {probe:?}"
+        );
+        assert_eq!(
+            evidence.last_after,
+            evidence
+                .last_before
+                .map(|before| before.saturating_add(delta).max(0))
+        );
+        assert!(
+            report.probe_confirmed[OBSERVER].abs_diff(control_confirmed) <= DELTA.unsigned_abs(),
+            "{name}: a ±{DELTA} floor exceeded its exact magnitude bound: control={}, hostile={}, evidence={evidence:?}",
+            control_confirmed,
+            report.probe_confirmed[OBSERVER]
+        );
+        assert_eq!(report.final_confirmed, control.final_confirmed, "{name}");
+        assert_eq!(report.recovered_within_b, Some(true), "{name}");
+    }
+    let low_evidence = low.hostile_gossip.expect("low live-round B4 evidence");
+    let low_probe = low_evidence.probe.expect("low live-round B4 probe");
+    let high_evidence = high.hostile_gossip.expect("high live-round B4 evidence");
+    let high_probe = high_evidence.probe.expect("high live-round B4 probe");
+    assert_eq!(
+        low_probe.effective_reported_frame,
+        control_probe.round_floor - DELTA
+    );
+    assert_eq!(
+        low_probe.target_confirmed_bound,
+        Some(control_confirmed - DELTA)
+    );
+    assert_eq!(
+        low.probe_confirmed[OBSERVER],
+        control_confirmed - DELTA,
+        "the low floor must wedge the observer by exactly the lie: {low_evidence:?}"
+    );
+    assert!(
+        high_probe.round_floor > high_probe.status_frame,
+        "the inflated floor must exceed the status term it is capped by: {high_probe:?}"
+    );
+    assert_eq!(
+        high_probe.effective_reported_frame, high_probe.status_frame,
+        "an inflated floor must be capped by the truthful status term: {high_evidence:?}"
+    );
+    assert!(
+        high_probe
+            .target_confirmed_bound
+            .is_some_and(|bound| bound <= high_probe.status_frame),
+        "the bound must not exceed the liar's truthful status term: {high_evidence:?}"
+    );
+    assert_eq!(
+        high.probe_confirmed[OBSERVER], control_confirmed,
+        "a floor above the status term must not move confirmation: {high_evidence:?}"
+    );
     assert_eq!(control.recovered_within_b, Some(true));
 }
 
