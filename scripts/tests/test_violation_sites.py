@@ -382,6 +382,12 @@ def _write_tree(root: Path, files: dict[str, str]) -> None:
         ("sync.rs", "#[cfg(all(test, loom))]\nmod loom_tests;\n", "sync/loom_tests.rs"),
         ("foo.rs", "#[cfg(test)]\nmod lib;\n", "foo/lib.rs"),
         ("foo.rs", "#[cfg(test)]\nmod main;\n", "foo/main.rs"),
+        # A `#[` inside an earlier literal must not swallow the real gate.
+        (
+            "rle.rs",
+            'const START: &str = "#[";\n#[cfg(test)]\nmod tests;\nconst END: &str = "]";\n',
+            "rle/tests.rs",
+        ),
     ],
 )
 def test_inventory_skips_child_files_of_gated_declarations(
@@ -449,6 +455,20 @@ def test_inventory_keeps_child_files_of_production_declarations(
     sites, issues = inventory(source_root)
     assert issues == []
     assert _messages(sites) == ['"production"']
+
+
+def test_literal_attribute_opener_does_not_hide_an_inline_cfg_test_block() -> None:
+    text = (
+        'const START: &str = "#[";\n'
+        "#[cfg(test)]\n"
+        "mod tests {\n"
+        + _site("FrameSync", '"test only"')
+        + "}\n"
+        'const END: &str = "]";\n'
+    )
+    sites, issues = scan_text(text, Path("sample.rs"))
+    assert issues == []
+    assert sites == []
 
 
 def test_crate_root_is_never_test_only(tmp_path: Path) -> None:

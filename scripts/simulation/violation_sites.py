@@ -422,11 +422,17 @@ def _next_item_marker(text: str, start: int) -> tuple[str, int] | None:
 def _attribute_ranges(text: str) -> list[tuple[int, int]]:
     """Return byte ranges for blocks gated on test, kani, or loom only."""
     ranges: list[tuple[int, int]] = []
+    literal_spans = _literal_spans(text)
     index = 0
     while True:
         start = text.find("#[", index)
         if start < 0:
             break
+        # A `#[` inside a literal is not an attribute; parsing it would read the
+        # literal's closing quote as an opening one and skip real attributes.
+        if _inside(start, literal_spans):
+            index = start + 2
+            continue
         parsed = _parse_balanced(text, start + 1, "[", "]")
         if parsed is None:
             index = start + 2
@@ -472,14 +478,15 @@ def _declaration_attributes(
         start = text.find("#[", index)
         if start < 0:
             break
+        if _inside(start, literal_spans):
+            index = start + 2
+            continue
         parsed = _parse_balanced(text, start + 1, "[", "]")
         if parsed is None:
             index = start + 2
             continue
         attribute, end = parsed
         index = end
-        if _inside(start, literal_spans):
-            continue
         is_path = re.match(r"\[?\s*path\s*=", attribute.strip()) is not None
         predicate = _cfg_predicate(attribute)
         is_gate = predicate is not None and any(
