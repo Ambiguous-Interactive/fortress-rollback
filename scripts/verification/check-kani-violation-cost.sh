@@ -28,8 +28,25 @@ fi
 SKIP_FILE='src/telemetry.rs'
 
 # Find all .rs files under src/ that contain at least one #[kani::proof]
-# attribute. These are "Kani-reachable" files for our heuristic.
-kani_files_raw="$(rg -l --type rust 'kani::proof' src/ 2>/dev/null | sort -u)"
+# attribute. These are "Kani-reachable" files for our heuristic. Proof modules
+# live in child files (`src/rle/kani_proofs.rs` behind `#[cfg(kani)] mod
+# kani_proofs;` in `src/rle.rs`), so the production file that declares each
+# one (`<dir>.rs`, `<dir>/mod.rs`, or `src/lib.rs`) is scanned as well (#593).
+kani_files_raw="$(
+    rg -l --type rust 'kani::proof' src/ 2>/dev/null | while IFS= read -r proof_file; do
+        printf '%s\n' "$proof_file"
+        case "$(basename "$proof_file")" in
+            kani_*.rs) ;;
+            *) continue ;;
+        esac
+        proof_dir="$(dirname "$proof_file")"
+        for parent in "$proof_dir.rs" "$proof_dir/mod.rs" "$proof_dir/lib.rs"; do
+            if [ -f "$parent" ]; then
+                printf '%s\n' "$parent"
+            fi
+        done
+    done | sort -u
+)"
 
 if [ -z "$kani_files_raw" ]; then
     echo "[kani-violation-cost] no Kani proof files found; nothing to check."

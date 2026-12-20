@@ -17,7 +17,8 @@ same reason: the definition itself is never a runtime location.
 The scan is intentionally conservative:
 
 - comments, string literals, ``#[cfg(test)]`` blocks, and ``#[cfg(kani)]`` /
-  ``#[cfg(loom)]``-only blocks are ignored;
+  ``#[cfg(loom)]``-only blocks are ignored, as are child files their parent
+  declares under such a gate (``#[cfg(test)] mod tests;``);
 - a production invocation that cannot be parsed (non-literal kind or format)
   is a hard error, so a site can never silently disappear from the inventory;
 - forwarding-only formats (for example ``"{}"`` or ``"{}: {}"``) carry no
@@ -421,11 +422,17 @@ def _next_item_marker(text: str, start: int) -> tuple[str, int] | None:
 def _attribute_ranges(text: str) -> list[tuple[int, int]]:
     """Return byte ranges for blocks gated on test, kani, or loom only."""
     ranges: list[tuple[int, int]] = []
+    literal_spans = _literal_spans(text)
     index = 0
     while True:
         start = text.find("#[", index)
         if start < 0:
             break
+        # A `#[` inside a literal is not an attribute; parsing it would read the
+        # literal's closing quote as an opening one and skip real attributes.
+        if _inside(start, literal_spans):
+            index = start + 2
+            continue
         parsed = _parse_balanced(text, start + 1, "[", "]")
         if parsed is None:
             index = start + 2
@@ -445,6 +452,123 @@ def _attribute_ranges(text: str) -> list[tuple[int, int]]:
             continue
         ranges.append((start, body[1]))
     return ranges
+
+
+_FILE_LEVEL_MODULE_DECLARATION = re.compile(
+    r"(?m)^(?:pub(?:\([^)]*\))?[ \t]+)?mod[ \t]+(\w+)[ \t]*;"
+)
+_MODULE_DECLARATION_TAIL = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*$")
+
+
+def _declaration_attributes(
+    text: str, literal_spans: list[tuple[int, int]]
+) -> tuple[set[int], set[int]]:
+    """Return the offsets of ``mod name;`` items that are gated, and that use ``#[path]``.
+
+    A gate counts only when its predicate is false whenever the atom is
+    false: ``cfg(all(test, feature = "x"))`` gates, while ``cfg(not(test))``,
+    ``cfg(any(test, feature = "x"))`` and ``cfg_attr(test, ..)`` do not. A
+    ``#[path]`` declaration names some other file, so it says nothing about the
+    module's default child path.
+    """
+    gated: set[int] = set()
+    explicit_path: set[int] = set()
+    index = 0
+    while True:
+        start = text.find("#[", index)
+        if start < 0:
+            break
+        if _inside(start, literal_spans):
+            index = start + 2
+            continue
+        parsed = _parse_balanced(text, start + 1, "[", "]")
+        if parsed is None:
+            index = start + 2
+            continue
+        attribute, end = parsed
+        index = end
+        is_path = re.match(r"\[?\s*path\s*=", attribute.strip()) is not None
+        predicate = _cfg_predicate(attribute)
+        is_gate = predicate is not None and any(
+            _requires_atom(predicate, atom) for atom in _CFG_SKIP_ATOMS
+        )
+        if not (is_path or is_gate):
+            continue
+        marker = _next_item_marker(text, end)
+        if marker is None or marker[0] != "semicolon":
+            continue
+        declaration = _MODULE_DECLARATION_TAIL.search(text, end, marker[1])
+        if declaration is None:
+            continue
+        (explicit_path if is_path else gated).add(declaration.start())
+    return gated, explicit_path
+
+
+def _module_declaration(text: str, module_name: str) -> str | None:
+    """Classify the file-level ``mod <module_name>;`` items in ``text``.
+
+    Declarations with ``#[path]`` are ignored: they name another file.
+    Returns ``"gated"`` when every declaration carries a test/kani/loom gate,
+    ``"plain"`` when at least one does not, and ``None`` when there is none.
+    Only column-0 declarations count: rustfmt keeps file-level items there,
+    and an indented ``mod x;`` belongs to an inline module whose child file
+    resolves to a different path.
+    """
+    stripped = strip_comments(text)
+    literal_spans = _literal_spans(stripped)
+    gated, explicit_path = _declaration_attributes(stripped, literal_spans)
+    found = [
+        match.start()
+        for match in _FILE_LEVEL_MODULE_DECLARATION.finditer(stripped)
+        if match.group(1) == module_name
+        and not _inside(match.start(), literal_spans)
+        and match.start() not in explicit_path
+    ]
+    if not found:
+        return None
+    return "gated" if all(start in gated for start in found) else "plain"
+
+
+def is_test_only_module_file(path: Path, depth: int = 0) -> bool:
+    """Return true when ``path``'s parent declares it under a test/kani/loom gate.
+
+    ``#[cfg(test)] mod tests;`` in ``src/rle.rs`` gates all of
+    ``src/rle/tests.rs``, which carries no cfg attribute of its own. A file
+    declared without a gate inside such a file is test-only too. A module
+    declared inside an inline module or through ``#[path]`` is not resolved and
+    stays scanned.
+    """
+    # No basename shortcut for `lib.rs`/`main.rs`: `#[cfg(test)] mod lib;` in
+    # `src/foo.rs` loads `src/foo/lib.rs`. A real crate root has no declaring
+    # parent, and the `parent == path` check below stops it matching itself.
+    if depth > 32:
+        return False
+    if path.name == "mod.rs":
+        module_dir, module_name = path.parent.parent, path.parent.name
+    else:
+        module_dir, module_name = path.parent, path.stem
+    module_parents = [
+        candidate
+        for candidate in (module_dir.with_suffix(".rs"), module_dir / "mod.rs")
+        if candidate.is_file()
+    ]
+    # `<dir>/lib.rs` or `<dir>/main.rs` declares `<dir>`'s files only as a crate
+    # root. Once `<dir>.rs` or `<dir>/mod.rs` makes `<dir>` a module directory,
+    # a `<dir>/lib.rs` there is module `lib`, whose children live in `<dir>/lib/`.
+    parents = module_parents or [module_dir / "lib.rs", module_dir / "main.rs"]
+    for parent in parents:
+        if parent == path or not parent.is_file():
+            continue
+        try:
+            text = parent.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        declaration = _module_declaration(text, module_name)
+        if declaration == "gated":
+            return True
+        if declaration == "plain" and is_test_only_module_file(parent, depth + 1):
+            return True
+    return False
 
 
 def _inside(position: int, ranges: Iterable[tuple[int, int]]) -> bool:
@@ -653,6 +777,8 @@ def inventory_locations(
     locations: list[SiteLocation] = []
     issues: list[ScanIssue] = []
     for path in sorted(source_root.rglob("*.rs")):
+        if is_test_only_module_file(path):
+            continue
         entries, file_issues = _scan_entries(path.read_text(encoding="utf-8"), path)
         relative = path.relative_to(repo_root).as_posix()
         for site, line in entries:
@@ -677,6 +803,8 @@ def inventory(source_root: Path) -> tuple[list[Site], list[ScanIssue]]:
     sites: dict[str, Site] = {}
     issues: list[ScanIssue] = []
     for path in sorted(source_root.rglob("*.rs")):
+        if is_test_only_module_file(path):
+            continue
         file_sites, file_issues = scan_text(path.read_text(encoding="utf-8"), path)
         for site in file_sites:
             existing = sites.get(site.site_id)

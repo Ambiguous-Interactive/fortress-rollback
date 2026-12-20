@@ -18,6 +18,11 @@ Scope:
   This means production code that appears AFTER an early test/proof item (for
   example a `#[cfg(test)] const X = 5;` near the top of a file) is still
   scanned -- only the gated item itself is skipped, not the rest of the file.
+- Skips a whole file that its parent declares under a cfg that REQUIRES test,
+  kani, or loom (for example `src/rle/tests.rs` behind `#[cfg(test)] mod tests;`
+  in `src/rle.rs`), and the children of such a file. `cfg(not(test))`,
+  `cfg(any(test, ..))` and `cfg_attr(test, ..)` never skip a file. The gate is
+  `violation_sites.is_test_only_module_file`, shared with the site inventory.
 
 Detected constructs:
 - `.with_capacity(` / `::with_capacity(`
@@ -86,6 +91,13 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SRC_DIR = REPO_ROOT / "src"
+
+# The whole-file test/proof gate is shared with the violation-site inventory so
+# both scanners agree on which child files are test-only.
+if str(REPO_ROOT / "scripts" / "simulation") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts" / "simulation"))
+
+import violation_sites  # noqa: E402
 
 # An attribute line whose cfg predicate mentions `test` or `kani` as a token.
 # Matches `#[cfg(...)]` and `#[cfg_attr(...)]` at any indentation, requiring a
@@ -732,6 +744,8 @@ def _compute_excluded_lines(lines: list[str]) -> set[int]:
 def check_file(path: Path) -> list[str]:
     """Return diagnostics for unjustified allocations in `path`."""
     display_path = _display_path(path)
+    if violation_sites.is_test_only_module_file(path):
+        return []
     try:
         raw_lines = path.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError) as exc:
