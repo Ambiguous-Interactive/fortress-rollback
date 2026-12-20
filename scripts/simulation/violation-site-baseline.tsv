@@ -61,6 +61,7 @@ site_id	kind	message_json
 32badf5e729f5ad6	NetworkProtocol	"\"Failed to serialize input for player {}: {}. This likely indicates a bug in your Config::Input serialization.\""
 33bfe53921852d10	InternalError	"\"Reserved hot-join slot {} has no connection status entry during construction\""
 340f69123f88ffff	NetworkProtocol	"\"Failed to reserve ChaosSocket ready packet slot\""
+344355c77418bce3	FrameSync	"\"spectator: host {} sent frame {}, a whole buffer past its unresolved frame {} (last resolved {}); dropping the host\""
 34660d06ee1cd04b	NetworkProtocol	"\"Failed to encode connect-status nudge: {:?}\""
 34d0a07e1e40814b	NetworkProtocol	"\"Failed to deserialize input for player {}. This may indicate network corruption or a bug in your Config::Input deserialization.\""
 34e358acbe46d817	NetworkProtocol	"\"Ignoring N-peer hot-join ack for frame {} (serving frame {}) on slot {}\""

@@ -2536,10 +2536,15 @@ fn spectator_failover_survives_configured_host_kill_under_partition() {
         "partition-only control should fail closed while the stale host remains \
          connected; SpectatorHostKill is what removes it"
     );
+    // Without the host-kill event the stale host stays connected and
+    // canonical. The majority's hosts run hundreds of frames past its
+    // frontier, a whole spectator buffer and more, so the spectator drops
+    // them rather than stage over frames it acked and never resolved (#1147).
+    // Only the stale host remains.
     assert_eq!(
         partitioned_report.spectator_final_hosts,
-        Some(3),
-        "without the host-kill event the spectator should still retain all three hosts"
+        Some(1),
+        "without the host-kill event the spectator should retain only the stale host"
     );
     assert!(
         partitioned_report

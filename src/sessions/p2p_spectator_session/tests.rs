@@ -3031,6 +3031,138 @@ fn spectator_disconnected_primary_promotes_next_host_for_unresolved_frame() {
     );
 }
 
+/// Two hosts on a 4-slot ring, the primary (host 0) silent and canonical, and
+/// host 1 forwarding `frames` from frame 0. Returns the session after one poll,
+/// and the observer collecting its violations.
+fn secondary_forwarding_past_a_silent_primary(
+    frames: i32,
+) -> (
+    SpectatorSession<TestConfig>,
+    Arc<crate::telemetry::CollectingObserver>,
+) {
+    use crate::SpectatorConfig;
+
+    let observer = Arc::new(crate::telemetry::CollectingObserver::new());
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .with_violation_observer(observer.clone())
+        .with_spectator_config(SpectatorConfig {
+            buffer_size: 4,
+            ..SpectatorConfig::default()
+        })
+        .start_spectator_session_multi(&[test_addr(7335), test_addr(7336)], DummySocket)
+        .unwrap();
+    for frame in 0..frames {
+        let input = u8::try_from(frame).unwrap();
+        let status = vec![
+            ConnectionStatus {
+                disconnected: false,
+                last_frame: Frame::new(frame),
+                epoch: 0,
+            };
+            2
+        ];
+        queue_host_input(&mut session, 1, Frame::new(frame), [input, input], status);
+    }
+    session.poll_remote_clients();
+    assert_eq!(
+        session.last_recv_frame,
+        Frame::NULL,
+        "the silent primary is canonical"
+    );
+    (session, observer)
+}
+
+/// #1147: while a silent primary stays canonical, a lower-priority host keeps
+/// staging. One ring of frames fits and commits once that host is promoted.
+/// Its next frame would overwrite unresolved frame 0, which it already acked
+/// and will not resend, so the spectator drops that host and reports it.
+#[test]
+fn spectator_drops_a_secondary_host_that_runs_a_ring_past_an_unresolved_frame() {
+    let (mut fits, _) = secondary_forwarding_past_a_silent_primary(4);
+    assert_eq!(fits.num_hosts(), 2, "one full ring is still stageable");
+    fits.remove_disconnected_hosts(vec![0]);
+    fits.try_commit_ready_frames();
+    assert_eq!(fits.last_recv_frame, Frame::new(3));
+
+    // A slot whose frame is resolved, even the last resolved one, is free.
+    let (mut reuses, _) = secondary_forwarding_past_a_silent_primary(4);
+    let status_at_0 = vec![
+        ConnectionStatus {
+            disconnected: false,
+            last_frame: Frame::new(0),
+            epoch: 0,
+        };
+        2
+    ];
+    queue_host_input(&mut reuses, 0, Frame::new(0), [0, 0], status_at_0);
+    reuses.poll_remote_clients();
+    assert_eq!(reuses.last_recv_frame, Frame::new(0));
+    let status_at_4 = vec![
+        ConnectionStatus {
+            disconnected: false,
+            last_frame: Frame::new(4),
+            epoch: 0,
+        };
+        2
+    ];
+    queue_host_input(&mut reuses, 1, Frame::new(4), [4, 4], status_at_4);
+    reuses.poll_remote_clients();
+    assert_eq!(
+        reuses.num_hosts(),
+        2,
+        "frame 4 reuses resolved frame 0's slot"
+    );
+
+    // Frames 4 and 5 both overrun: four input events from one host.
+    let (mut overruns, observer) = secondary_forwarding_past_a_silent_primary(6);
+    let overrun_reports = observer
+        .violations()
+        .into_iter()
+        .filter(|violation| {
+            violation
+                .message
+                .contains("a whole buffer past its unresolved frame")
+        })
+        .count();
+    assert_eq!(overrun_reports, 1, "one report per dropped host");
+    assert_eq!(overruns.num_hosts(), 1, "the host past the ring is dropped");
+    assert_eq!(overruns.hosts[0].peer_addr(), test_addr(7335));
+    assert!(overruns.events().any(
+        |event| matches!(event, FortressEvent::Disconnected { addr } if addr == test_addr(7336))
+    ));
+}
+
+/// #1147: after a divergence latch nothing commits again, so `last_recv_frame`
+/// stays put. A host running a ring past it is not dropped then: the session
+/// is already terminal, and a `Disconnected` for a live host would mislead.
+#[test]
+fn spectator_keeps_hosts_that_overrun_after_a_divergence_latch() {
+    let (mut session, _) = secondary_forwarding_past_a_silent_primary(4);
+    session.latch_spectator_divergence(
+        Frame::new(0),
+        PlayerHandle::new(0),
+        test_addr(7335),
+        test_addr(7336),
+    );
+    drop(session.events());
+    let status_at_4 = vec![
+        ConnectionStatus {
+            disconnected: false,
+            last_frame: Frame::new(4),
+            epoch: 0,
+        };
+        2
+    ];
+    queue_host_input(&mut session, 1, Frame::new(4), [4, 4], status_at_4);
+    session.poll_remote_clients();
+    assert_eq!(session.num_hosts(), 2);
+    assert!(!session
+        .events()
+        .any(|event| matches!(event, FortressEvent::Disconnected { .. })));
+}
+
 #[test]
 fn multi_host_later_canonical_snapshot_does_not_raise_disconnect_freeze_frame() {
     // Regression for the spectator freeze-frame-RAISE bug (N-PLAYER-DESYNC-AUDIT.md,

@@ -1323,6 +1323,15 @@ frames use the highest-priority currently connected host by builder order as the
 canonical source. Lower-priority host snapshots remain provisional while a
 higher-priority host is connected, and if that host disconnects before a frame
 resolves the next surviving host is promoted only for unresolved frames.
+A spectator stages each host's frames at most `buffer_size` frames past the
+last resolved frame. A lower-priority host that runs further ahead, for example
+while the primary's link is down for most of `disconnect_timeout` and the game
+keeps running, is dropped with a `Disconnected` event: the spectator could not
+follow it once promoted. If no host remains, the stream ends with
+`SpectatorStreamEnded`. To keep following through such a failover, make
+`buffer_size` comfortably larger than the frames played during
+`disconnect_timeout` plus `stream_delay`. The default 2 s is about 120 frames
+at 60 FPS, so the high-latency example above uses 180.
 Connection status comes from the selected host's whole-frame snapshot. Connected
 hosts that disagree on the same player/frame emit
 `FortressEvent::SpectatorDivergence` and make future `advance_frame` calls
