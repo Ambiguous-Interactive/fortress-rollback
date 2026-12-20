@@ -430,6 +430,9 @@ def test_inventory_skips_children_of_test_only_files(tmp_path: Path) -> None:
         "mod inner {\n    #[cfg(test)]\n    mod helpers;\n}\n",
         "#[cfg(loom)]\nmod helpers;\n#[cfg(not(loom))]\nmod helpers;\n",
         'const S: &str = "\n#[cfg(test)]\nmod helpers;\n";\nmod helpers;\n',
+        # A `#[path]` declaration names another file, not `rle/helpers.rs`.
+        '#[cfg(test)]\n#[path = "test_helpers.rs"]\nmod helpers;\n',
+        '#[path = "test_helpers.rs"]\n#[cfg(test)]\nmod helpers;\n',
     ],
 )
 def test_inventory_keeps_child_files_of_production_declarations(

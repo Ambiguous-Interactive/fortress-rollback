@@ -326,6 +326,9 @@ def test_child_of_test_only_file_is_not_flagged(tmp_path: Path) -> None:
         "#[cfg(loom)]\nmod helpers;\n#[cfg(not(loom))]\nmod helpers;\n",
         # A declaration-shaped string literal is not a declaration.
         'const S: &str = "\n#[cfg(test)]\nmod helpers;\n";\nmod helpers;\n',
+        # A `#[path]` declaration names another file, not `rle/helpers.rs`.
+        '#[cfg(test)]\n#[path = "test_helpers.rs"]\nmod helpers;\n',
+        '#[path = "test_helpers.rs"]\n#[cfg(test)]\nmod helpers;\n',
     ],
 )
 def test_child_file_of_production_declaration_is_flagged(

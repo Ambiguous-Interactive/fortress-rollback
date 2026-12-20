@@ -454,14 +454,19 @@ _FILE_LEVEL_MODULE_DECLARATION = re.compile(
 _MODULE_DECLARATION_TAIL = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*$")
 
 
-def _gated_declaration_starts(text: str, literal_spans: list[tuple[int, int]]) -> set[int]:
-    """Return the offsets of ``mod name;`` items whose own cfg requires test, kani, or loom.
+def _declaration_attributes(
+    text: str, literal_spans: list[tuple[int, int]]
+) -> tuple[set[int], set[int]]:
+    """Return the offsets of ``mod name;`` items that are gated, and that use ``#[path]``.
 
     A gate counts only when its predicate is false whenever the atom is
     false: ``cfg(all(test, feature = "x"))`` gates, while ``cfg(not(test))``,
-    ``cfg(any(test, feature = "x"))`` and ``cfg_attr(test, ..)`` do not.
+    ``cfg(any(test, feature = "x"))`` and ``cfg_attr(test, ..)`` do not. A
+    ``#[path]`` declaration names some other file, so it says nothing about the
+    module's default child path.
     """
-    starts: set[int] = set()
+    gated: set[int] = set()
+    explicit_path: set[int] = set()
     index = 0
     while True:
         start = text.find("#[", index)
@@ -475,23 +480,27 @@ def _gated_declaration_starts(text: str, literal_spans: list[tuple[int, int]]) -
         index = end
         if _inside(start, literal_spans):
             continue
+        is_path = re.match(r"\[?\s*path\s*=", attribute.strip()) is not None
         predicate = _cfg_predicate(attribute)
-        if predicate is None:
-            continue
-        if not any(_requires_atom(predicate, atom) for atom in _CFG_SKIP_ATOMS):
+        is_gate = predicate is not None and any(
+            _requires_atom(predicate, atom) for atom in _CFG_SKIP_ATOMS
+        )
+        if not (is_path or is_gate):
             continue
         marker = _next_item_marker(text, end)
         if marker is None or marker[0] != "semicolon":
             continue
         declaration = _MODULE_DECLARATION_TAIL.search(text, end, marker[1])
-        if declaration is not None:
-            starts.add(declaration.start())
-    return starts
+        if declaration is None:
+            continue
+        (explicit_path if is_path else gated).add(declaration.start())
+    return gated, explicit_path
 
 
 def _module_declaration(text: str, module_name: str) -> str | None:
     """Classify the file-level ``mod <module_name>;`` items in ``text``.
 
+    Declarations with ``#[path]`` are ignored: they name another file.
     Returns ``"gated"`` when every declaration carries a test/kani/loom gate,
     ``"plain"`` when at least one does not, and ``None`` when there is none.
     Only column-0 declarations count: rustfmt keeps file-level items there,
@@ -500,14 +509,16 @@ def _module_declaration(text: str, module_name: str) -> str | None:
     """
     stripped = strip_comments(text)
     literal_spans = _literal_spans(stripped)
+    gated, explicit_path = _declaration_attributes(stripped, literal_spans)
     found = [
         match.start()
         for match in _FILE_LEVEL_MODULE_DECLARATION.finditer(stripped)
-        if match.group(1) == module_name and not _inside(match.start(), literal_spans)
+        if match.group(1) == module_name
+        and not _inside(match.start(), literal_spans)
+        and match.start() not in explicit_path
     ]
     if not found:
         return None
-    gated = _gated_declaration_starts(stripped, literal_spans)
     return "gated" if all(start in gated for start in found) else "plain"
 
 
@@ -517,8 +528,8 @@ def is_test_only_module_file(path: Path, depth: int = 0) -> bool:
     ``#[cfg(test)] mod tests;`` in ``src/rle.rs`` gates all of
     ``src/rle/tests.rs``, which carries no cfg attribute of its own. A file
     declared without a gate inside such a file is test-only too. A module
-    declared inside an inline module, or through ``#[path]`` to a file other
-    than its default location, is not resolved and stays scanned.
+    declared inside an inline module or through ``#[path]`` is not resolved and
+    stays scanned.
     """
     if depth > 32 or path.name in ("lib.rs", "main.rs"):
         return False
