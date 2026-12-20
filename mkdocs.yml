@@ -230,6 +230,7 @@ nav:
       - Determinism Model: specs/determinism-model.md
       - Consensus Posture: specs/consensus-posture.md
       - Spec Divergences: specs/spec-divergences.md
+      - Confirmed-Frame Fold: specs/confirmed-frame-fold.md
   - Contributing:
       - Guidelines: contributing.md
       - Code of Conduct: code-of-conduct.md

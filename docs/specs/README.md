@@ -12,6 +12,7 @@ This directory contains formal specification documents for the Fortress Rollback
 | [determinism-model.md](determinism-model.md) | Determinism requirements and verification              |
 | [consensus-posture.md](consensus-posture.md) | Consensus literature review and CAP posture            |
 | [spec-divergences.md](spec-divergences.md)   | Documented differences between spec and implementation |
+| [confirmed-frame-fold.md](confirmed-frame-fold.md) | Design notes for the `P2PSession` confirmed-frame fold |
 
 ## Related Resources
 
