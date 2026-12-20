@@ -1323,6 +1323,14 @@ frames use the highest-priority currently connected host by builder order as the
 canonical source. Lower-priority host snapshots remain provisional while a
 higher-priority host is connected, and if that host disconnects before a frame
 resolves the next surviving host is promoted only for unresolved frames.
+Each host's frames are accepted and acknowledged at most `buffer_size` frames
+past the last resolved frame; the host keeps the rest and sends them again once
+there is room. A spectator that falls more than `buffer_size` frames behind the
+promoted host, for example after a primary link failed for a whole
+`disconnect_timeout` while the game kept running, gets
+`FortressError::SpectatorTooFarBehind`, as with a single host. To keep
+following through such a failover, size `buffer_size` to cover the frames played
+during `disconnect_timeout` (about 120 at 60 FPS with the default 2 s).
 Connection status comes from the selected host's whole-frame snapshot. Connected
 hosts that disagree on the same player/frame emit
 `FortressEvent::SpectatorDivergence` and make future `advance_frame` calls

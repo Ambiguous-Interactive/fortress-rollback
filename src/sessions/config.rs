@@ -1070,7 +1070,10 @@ pub struct SpectatorConfig {
     /// can store before older inputs are overwritten.
     ///
     /// A larger buffer allows the spectator to tolerate more latency
-    /// or jitter, but uses more memory.
+    /// or jitter, but uses more memory. A failover spectator accepts each
+    /// host's frames at most this far past the last resolved frame, so to
+    /// keep following a promoted host after a primary link failed for a whole
+    /// disconnect timeout, the buffer must cover the frames played meanwhile.
     /// Must be at least `1`. Startup uses fallible allocation, so very large
     /// values return an error if the required buffers cannot be reserved.
     ///

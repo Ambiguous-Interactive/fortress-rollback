@@ -9,7 +9,7 @@
 
 ## In progress
 
-_None._
+- [ ] #1147 A failover spectator keeps following, or reports `SpectatorTooFarBehind`, after a promoted host ran a buffer ahead. Claimed: session-20261220-1933 2026-12-20T19:54Z. Expires: 2026-12-20T22:33Z. Exit: the red failover integration test passes with no `PredictionThreshold` wedge.
 
 ## Future
 

@@ -3031,6 +3031,68 @@ fn spectator_disconnected_primary_promotes_next_host_for_unresolved_frame() {
     );
 }
 
+/// #1147: while a silent primary stays canonical, a lower-priority host may
+/// stage only up to `last_recv_frame + buffer_size`. Frame 4 would overwrite
+/// unresolved frame 0 in a 4-slot ring, so the endpoint neither stages nor
+/// acks it; the host keeps it pending and sends it again once there is room.
+#[test]
+fn spectator_secondary_host_stages_no_frame_over_an_unresolved_one() {
+    use crate::SpectatorConfig;
+
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .with_spectator_config(SpectatorConfig {
+            buffer_size: 4,
+            ..SpectatorConfig::default()
+        })
+        .start_spectator_session_multi(&[test_addr(7335), test_addr(7336)], DummySocket)
+        .unwrap();
+    let connected_at = |frame: i32| {
+        vec![
+            ConnectionStatus {
+                disconnected: false,
+                last_frame: Frame::new(frame),
+                epoch: 0,
+            };
+            2
+        ]
+    };
+    // Sets the receive ceiling for this poll's messages: NULL + 4 = frame 3.
+    session.poll_remote_clients();
+    for frame in 0..=4_i32 {
+        let input = u8::try_from(frame).unwrap();
+        queue_host_input(
+            &mut session,
+            1,
+            Frame::new(frame),
+            [input, input],
+            connected_at(frame),
+        );
+    }
+    session.poll_remote_clients();
+    assert_eq!(
+        session.last_recv_frame,
+        Frame::NULL,
+        "the silent primary is canonical"
+    );
+
+    session.remove_disconnected_hosts(vec![0]);
+    session.try_commit_ready_frames();
+    assert_eq!(
+        session.last_recv_frame,
+        Frame::new(3),
+        "the promoted host commits every frame it held, and frame 4 was not staged over frame 0"
+    );
+
+    // The host resends frame 4 because it was never acked. A poll raises the
+    // ceiling to 3 + 4 = 7 before it handles the resend.
+    session.poll_remote_clients();
+    queue_host_input(&mut session, 0, Frame::new(4), [4, 4], connected_at(4));
+    session.poll_remote_clients();
+    assert_eq!(session.last_recv_frame, Frame::new(4));
+}
+
 #[test]
 fn multi_host_later_canonical_snapshot_does_not_raise_disconnect_freeze_frame() {
     // Regression for the spectator freeze-frame-RAISE bug (N-PLAYER-DESYNC-AUDIT.md,

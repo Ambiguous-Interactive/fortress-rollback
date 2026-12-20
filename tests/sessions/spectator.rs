@@ -16,8 +16,8 @@
 use crate::common::stubs::{GameStub, StateStub, StubConfig, StubInput};
 use crate::common::{
     assert_spectator_synchronized, create_channel_pair, create_channel_triple,
-    create_unconnected_socket, synchronize_spectator_deterministic, TestClock, MAX_SYNC_ITERATIONS,
-    POLL_INTERVAL_DETERMINISTIC,
+    create_unconnected_socket, synchronize_spectator_deterministic, BlockedLinks, FilterSocket,
+    TestClock, MAX_SYNC_ITERATIONS, POLL_INTERVAL_DETERMINISTIC,
 };
 use fortress_rollback::{
     telemetry::CollectingObserver, FortressError, FortressEvent, FortressRequest, Frame,
@@ -1210,6 +1210,162 @@ fn test_multi_host_spectator_failover_on_timeout() -> Result<(), FortressError> 
         "spectator should observe a Disconnected event for the timed-out host"
     );
 
+    Ok(())
+}
+
+/// What a multi-host spectator saw after its primary's link failed mid-game.
+struct PrimaryLinkFailure {
+    failover_frame: Frame,
+    spectator_frame: Frame,
+    host2_frame: Frame,
+    /// The first `advance_frame` error other than `PredictionThreshold`.
+    terminal_error: Option<FortressError>,
+}
+
+/// Runs two hosts and a multi-host spectator on `FilterSocket`s with default
+/// timeouts, blocks only the primary's link to the spectator at step 30 while
+/// the hosts keep running, and drives the spectator for 200 steps after the
+/// primary times out and the secondary is promoted.
+fn run_primary_link_failure(
+    spectator_config: SpectatorConfig,
+) -> Result<PrimaryLinkFailure, FortressError> {
+    let clock = TestClock::new();
+    let (socket1, socket2, socket3, addr1, addr2, addr3) = create_channel_triple();
+    let links = BlockedLinks::new();
+    let socket1 = FilterSocket::new(socket1, links.clone());
+    let socket2 = FilterSocket::new(socket2, links.clone());
+    let socket3 = FilterSocket::new(socket3, links.clone());
+
+    let mut host1 = SessionBuilder::<StubConfig>::new()
+        .with_num_players(2)?
+        .with_protocol_config(protocol_config(&clock))
+        .add_player(PlayerType::Local, PlayerHandle::new(0))?
+        .add_player(PlayerType::Remote(addr2), PlayerHandle::new(1))?
+        .add_player(PlayerType::Spectator(addr3), PlayerHandle::new(2))?
+        .start_p2p_session(socket1)?;
+    let mut host2 = SessionBuilder::<StubConfig>::new()
+        .with_num_players(2)?
+        .with_protocol_config(protocol_config(&clock))
+        .add_player(PlayerType::Remote(addr1), PlayerHandle::new(0))?
+        .add_player(PlayerType::Local, PlayerHandle::new(1))?
+        .add_player(PlayerType::Spectator(addr3), PlayerHandle::new(2))?
+        .start_p2p_session(socket2)?;
+    let mut spec = SessionBuilder::<StubConfig>::new()
+        .with_num_players(2)?
+        .with_protocol_config(protocol_config(&clock))
+        .with_spectator_config(spectator_config)
+        .try_start_spectator_session_multi(&[addr1, addr2], socket3)?;
+
+    let mut synced = false;
+    for _ in 0..MAX_SYNC_ITERATIONS {
+        host1.poll_remote_clients();
+        host2.poll_remote_clients();
+        spec.poll_remote_clients();
+        if host1.current_state() == SessionState::Running
+            && host2.current_state() == SessionState::Running
+            && spec.current_state() == SessionState::Running
+        {
+            synced = true;
+            break;
+        }
+        clock.advance(POLL_INTERVAL_DETERMINISTIC);
+    }
+    assert!(synced, "all sessions should synchronize");
+    let _: Vec<_> = spec.events().collect();
+
+    let (mut g1, mut g2, mut spec_game) = (GameStub::new(), GameStub::new(), GameStub::new());
+    let mut failover_frame = None;
+    let mut steps_after_failover = 0_u32;
+    let mut terminal_error = None;
+    for step in 0..1_000_u32 {
+        if step == 30 {
+            // Only the primary's link to the spectator fails; the hosts still
+            // hear each other, and the spectator still reaches the primary.
+            links.block(addr1, addr3);
+        }
+        host1.add_local_input(PlayerHandle::new(0), StubInput { inp: step })?;
+        if let Some(requests) = advance_frame_allowing_prediction_threshold(host1.advance_frame()) {
+            g1.handle_requests(requests);
+        }
+        host2.add_local_input(PlayerHandle::new(1), StubInput { inp: step })?;
+        if let Some(requests) = advance_frame_allowing_prediction_threshold(host2.advance_frame()) {
+            g2.handle_requests(requests);
+        }
+        host1.poll_remote_clients();
+        host2.poll_remote_clients();
+        spec.poll_remote_clients();
+        let _: Vec<_> = spec.events().collect();
+        match spec.advance_frame() {
+            Ok(requests) => spec_game.handle_requests(requests),
+            Err(FortressError::PredictionThreshold) => {},
+            Err(err) => {
+                terminal_error = Some(err);
+                break;
+            },
+        }
+        if failover_frame.is_none() && spec.num_hosts() == 1 {
+            failover_frame = Some(spec.current_frame());
+        }
+        if failover_frame.is_some() {
+            steps_after_failover += 1;
+            if steps_after_failover == 200 {
+                break;
+            }
+        }
+        clock.advance(Duration::from_millis(16));
+    }
+
+    Ok(PrimaryLinkFailure {
+        failover_frame: failover_frame.expect("the primary should time out and be removed"),
+        spectator_frame: spec.current_frame(),
+        host2_frame: host2.current_frame(),
+        terminal_error,
+    })
+}
+
+/// #1147: until the primary times out it stays canonical, so the spectator
+/// commits nothing while the secondary forwards a full `disconnect_timeout`
+/// (about 125 frames here). With the default 60-frame buffer the secondary's
+/// staging ring overwrote frames it had already acked, and after promotion the
+/// spectator returned `PredictionThreshold` forever while host2 kept running.
+/// It is now too far behind to follow and says so; a buffer that covers the
+/// lag keeps following the promoted host.
+#[test]
+fn multi_host_spectator_after_a_primary_link_fails_mid_game_never_wedges(
+) -> Result<(), FortressError> {
+    let wedged = run_primary_link_failure(SpectatorConfig::default())?;
+    assert!(
+        matches!(
+            wedged.terminal_error,
+            Some(FortressError::SpectatorTooFarBehind)
+        ),
+        "a spectator a whole buffer behind the promoted host must report SpectatorTooFarBehind, \
+         not wait forever: error {:?}, spectator at {:?}, failover at {:?}, host2 at {:?}",
+        wedged.terminal_error,
+        wedged.spectator_frame,
+        wedged.failover_frame,
+        wedged.host2_frame
+    );
+
+    let covered = run_primary_link_failure(SpectatorConfig {
+        buffer_size: 256,
+        ..SpectatorConfig::default()
+    })?;
+    assert_eq!(covered.terminal_error, None);
+    assert!(
+        covered.host2_frame.as_i32() > covered.failover_frame.as_i32() + 150,
+        "the mesh kept running past the failover: host2 at {:?}, failover at {:?}",
+        covered.host2_frame,
+        covered.failover_frame
+    );
+    assert!(
+        covered.spectator_frame.as_i32() > covered.failover_frame.as_i32() + 100,
+        "a buffer that covers the lag keeps following the promoted host: spectator at {:?}, \
+         failover at {:?}, host2 at {:?}",
+        covered.spectator_frame,
+        covered.failover_frame,
+        covered.host2_frame
+    );
     Ok(())
 }
 
