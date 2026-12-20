@@ -471,6 +471,23 @@ def test_literal_attribute_opener_does_not_hide_an_inline_cfg_test_block() -> No
     assert sites == []
 
 
+def test_nested_lib_rs_does_not_gate_its_siblings(tmp_path: Path) -> None:
+    """`src/foo/lib.rs` is module `foo::lib`; its `mod bar;` names `src/foo/lib/bar.rs`."""
+    source_root = tmp_path / "src"
+    _write_tree(
+        source_root,
+        {
+            "lib.rs": "mod foo;\n",
+            "foo.rs": "mod bar;\nmod lib;\n",
+            "foo/lib.rs": "#[cfg(test)]\nmod bar;\n#[cfg(test)]\nmod main;\n",
+            "foo/bar.rs": _site("FrameSync", '"production"'),
+        },
+    )
+    sites, issues = inventory(source_root)
+    assert issues == []
+    assert _messages(sites) == ['"production"']
+
+
 def test_crate_root_is_never_test_only(tmp_path: Path) -> None:
     source_root = tmp_path / "src"
     _write_tree(

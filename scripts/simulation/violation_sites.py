@@ -547,12 +547,16 @@ def is_test_only_module_file(path: Path, depth: int = 0) -> bool:
         module_dir, module_name = path.parent.parent, path.parent.name
     else:
         module_dir, module_name = path.parent, path.stem
-    for parent in (
-        module_dir.with_suffix(".rs"),
-        module_dir / "mod.rs",
-        module_dir / "lib.rs",
-        module_dir / "main.rs",
-    ):
+    module_parents = [
+        candidate
+        for candidate in (module_dir.with_suffix(".rs"), module_dir / "mod.rs")
+        if candidate.is_file()
+    ]
+    # `<dir>/lib.rs` or `<dir>/main.rs` declares `<dir>`'s files only as a crate
+    # root. Once `<dir>.rs` or `<dir>/mod.rs` makes `<dir>` a module directory,
+    # a `<dir>/lib.rs` there is module `lib`, whose children live in `<dir>/lib/`.
+    parents = module_parents or [module_dir / "lib.rs", module_dir / "main.rs"]
+    for parent in parents:
         if parent == path or not parent.is_file():
             continue
         try:

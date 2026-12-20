@@ -298,6 +298,20 @@ def test_child_file_of_gated_declaration_is_not_flagged(
     assert check_file(tmp_path / child) == []
 
 
+def test_nested_lib_rs_does_not_gate_its_siblings(tmp_path: Path) -> None:
+    """`src/foo/lib.rs` is module `foo::lib`; its `mod bar;` names `src/foo/lib/bar.rs`."""
+    _write_tree(
+        tmp_path,
+        {
+            "lib.rs": "mod foo;\n",
+            "foo.rs": "mod bar;\nmod lib;\n",
+            "foo/lib.rs": "#[cfg(test)]\nmod bar;\n",
+            "foo/bar.rs": _UNBOUNDED_ALLOC,
+        },
+    )
+    assert check_file(tmp_path / "foo/bar.rs")
+
+
 def test_child_of_test_only_file_is_not_flagged(tmp_path: Path) -> None:
     """A plain `mod helpers;` inside a test-only file inherits its gate."""
     _write_tree(
