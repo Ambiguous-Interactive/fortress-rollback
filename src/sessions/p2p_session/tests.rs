@@ -369,6 +369,60 @@ fn failed_input_assembly_after_a_completed_rollback_fails_closed() {
     assert_failed_closed(&mut session);
 }
 
+/// #1137: a session that fails closed while a rollback is still pending never
+/// runs it, because every later advance is refused. Its states from the first
+/// frame that rollback would re-simulate stay speculative, so the latched
+/// ceiling must not report them confirmed, whether the pending correction is a
+/// misprediction or a disconnect re-simulation. A removed target hits this
+/// when the survivor's held inputs and its removal commit land in one poll.
+#[test]
+fn failing_closed_with_a_pending_rollback_does_not_confirm_its_speculative_frames() {
+    // (remote inputs, pending disconnect frame, first re-simulated frame)
+    let cases = [
+        ([0, 0, 7, 7], Frame::NULL, Frame::new(2)),
+        ([0, 0, 0, 0], Frame::new(1), Frame::new(1)),
+        ([0, 0, 0, 7], Frame::new(1), Frame::new(1)),
+        ([0, 0, 7, 7], Frame::new(3), Frame::new(2)),
+    ];
+    for (remote_inputs, disconnect_frame, first_resimulated) in cases {
+        let mut session =
+            session_with_simulated_frames(SaveMode::EveryFrame, 8, &[0, 1, 2, 3], remote_inputs);
+        // Both slots' inputs for 0..=3 arrived: the fold confirms frame 3.
+        for status in &mut session.local_connect_status {
+            status.last_frame = Frame::new(3);
+        }
+        session.disconnect_frame = disconnect_frame;
+        assert_eq!(session.confirmed_frame(), Frame::new(3));
+        assert_eq!(
+            session
+                .sync_layer
+                .check_simulation_consistency(session.disconnect_frame),
+            first_resimulated,
+            "fixture: the pending rollback for {remote_inputs:?} / {disconnect_frame:?}"
+        );
+
+        session.enter_fail_closed_disconnect_state_at(session.confirmed_frame_fold());
+
+        assert_failed_closed(&mut session);
+        assert_eq!(
+            session.confirmed_frame(),
+            first_resimulated,
+            "a failed-closed session must not confirm the frames its pending rollback \
+             would have re-simulated ({remote_inputs:?} / {disconnect_frame:?})"
+        );
+    }
+
+    // With nothing pending, the latch keeps the requested ceiling.
+    let mut session =
+        session_with_simulated_frames(SaveMode::EveryFrame, 8, &[0, 1, 2, 3], [0, 0, 0, 0]);
+    for status in &mut session.local_connect_status {
+        status.last_frame = Frame::new(3);
+    }
+    session.enter_fail_closed_disconnect_state_at(session.confirmed_frame_fold());
+    assert_failed_closed(&mut session);
+    assert_eq!(session.confirmed_frame(), Frame::new(3));
+}
+
 /// #933: the advance records confirmed frames after its rollback, so their
 /// checksums are refreshed only once the application has executed the
 /// rollback's saves. When the advance fails closed after a completed rollback,

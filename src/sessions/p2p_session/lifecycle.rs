@@ -237,11 +237,27 @@ impl<T: Config> P2PSession<T> {
     /// requires rebuilding the session. Repeated calls only tighten the
     /// ceiling.
     ///
+    /// The latched ceiling never exceeds the first frame a pending rollback
+    /// would re-simulate: a misprediction the received inputs revealed, or a
+    /// disconnect re-simulation. A failed-closed session refuses every later
+    /// advance, so that rollback never runs and the application's states
+    /// past that frame stay speculative (#1137). A live removal target hits
+    /// this when the survivor's held inputs and its removal commit arrive in
+    /// one poll.
+    ///
     /// Callers are responsible for emitting their own `report_violation!` with
     /// the contextual details that triggered the fail-closed; this helper only
     /// mutates state so it can be called from any error branch without forcing
     /// each call site to construct a synthetic `FortressError`.
     pub(super) fn enter_fail_closed_disconnect_state_at(&mut self, confirmed_ceiling: Frame) {
+        let pending_rollback = self
+            .sync_layer
+            .check_simulation_consistency(self.disconnect_frame);
+        let confirmed_ceiling = if pending_rollback.is_null() {
+            confirmed_ceiling
+        } else {
+            std::cmp::min(confirmed_ceiling, pending_rollback)
+        };
         self.halt_confirmed_ceiling = Some(
             self.halt_confirmed_ceiling
                 .map_or(confirmed_ceiling, |existing| {
