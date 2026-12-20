@@ -2057,11 +2057,10 @@ fn hostile_connection_status_lie_has_bounded_single_observer_effect() {
 /// observer's own commit, so a lie over the rest of the session has no round
 /// to answer: the observer confirms exactly what the control confirms, and it
 /// opens no floor request after the drop settles. (Before #995 the round ran
-/// for the rest of the session.) The live-round case, a low floor wedging the
-/// observer by the lie and a high one capped by the truthful status term, is
-/// pinned end to end by
-/// `hostile_floor_reply_lie_has_exact_wedge_and_status_cap_while_the_round_runs`
-/// and its fold gates by `diagnostic_hostile_gossip_applies_every_fold_gate`.
+/// for the rest of the session.) While the round runs, a low floor wedges the
+/// observer by exactly the lie: `hostile_floor_reply_lie_has_exact_wedge_while_the_round_runs`
+/// pins that end to end, and `diagnostic_hostile_gossip_applies_every_fold_gate`
+/// pins the fold gates.
 #[test]
 fn hostile_floor_reply_lie_is_inert_after_the_drop_settles() {
     const OBSERVER: usize = 3;
@@ -2148,18 +2147,22 @@ fn hostile_floor_reply_lie_is_inert_after_the_drop_settles() {
 }
 
 /// B4, live round (#1016): while the floor round runs, a valid but false
-/// `FloorReply` lowers one observer's confirmation by exactly the lie, and an
-/// inflated one is capped by the liar's truthful status term.
+/// `FloorReply` that lowers the floor lowers one observer's confirmation by
+/// exactly the lie, and an inflated one does not move it.
 ///
 /// A single failed link keeps the round engaged from the observer's prune
 /// until both relays report the drop settled; the row probes inside that
 /// window. The mesh is stalled at the prediction cap there, so the liar's
-/// truthful floor is not below its status term: the high lie is shown capped
-/// and inert, but this staging cannot show it releasing confirmation early
-/// (#1142). The after-settle half is pinned by
-/// `hostile_floor_reply_lie_is_inert_after_the_drop_settles`.
+/// truthful floor is not below its status term, and the observer's own
+/// receipt of the target already bounds the slot. The high lie is therefore
+/// inert: this staging can neither show it releasing confirmation early nor
+/// tell a consumer that caps it by the status term from one that does not
+/// (#1142). That cap, the `min` with the status term, is pinned by
+/// `remote_slot_confirmed_bound_disconnected_relay_ignores_stale_high_floor`
+/// and `confirmed_frame_disconnected_relay_ignores_stale_high_floor`; the
+/// after-settle half by `hostile_floor_reply_lie_is_inert_after_the_drop_settles`.
 #[test]
-fn hostile_floor_reply_lie_has_exact_wedge_and_status_cap_while_the_round_runs() {
+fn hostile_floor_reply_lie_has_exact_wedge_while_the_round_runs() {
     const OBSERVER: usize = 3;
     const DELTA: i32 = 12;
     const LIE_FROM: u32 = 150;
@@ -2188,10 +2191,6 @@ fn hostile_floor_reply_lie_has_exact_wedge_and_status_cap_while_the_round_runs()
         "the floor round must be running at the probe: {control_probe:?}"
     );
     assert!(control_probe.endpoint_running && !control_probe.status_disconnected);
-    assert_eq!(
-        control_probe.effective_reported_frame,
-        std::cmp::min(control_probe.status_frame, control_probe.round_floor)
-    );
     assert_eq!(
         control_probe.target_confirmed_bound,
         Some(control_confirmed),
@@ -2262,19 +2261,19 @@ fn hostile_floor_reply_lie_has_exact_wedge_and_status_cap_while_the_round_runs()
         high_probe.round_floor > high_probe.status_frame,
         "the inflated floor must exceed the status term it is capped by: {high_probe:?}"
     );
+    // The receiver diagnostic recomputes the consumed term; the production
+    // fold is observed only through the bound and the confirmed frame.
     assert_eq!(
         high_probe.effective_reported_frame, high_probe.status_frame,
-        "an inflated floor must be capped by the truthful status term: {high_evidence:?}"
+        "the diagnostic must read an inflated floor through the status term: {high_evidence:?}"
     );
-    assert!(
-        high_probe
-            .target_confirmed_bound
-            .is_some_and(|bound| bound <= high_probe.status_frame),
-        "the bound must not exceed the liar's truthful status term: {high_evidence:?}"
+    assert_eq!(
+        high_probe.target_confirmed_bound, control_probe.target_confirmed_bound,
+        "an inflated floor must not raise the target's bound: {high_evidence:?}"
     );
     assert_eq!(
         high.probe_confirmed[OBSERVER], control_confirmed,
-        "a floor above the status term must not move confirmation: {high_evidence:?}"
+        "an inflated floor must not move confirmation: {high_evidence:?}"
     );
     assert_eq!(control.recovered_within_b, Some(true));
 }
