@@ -17,7 +17,8 @@ same reason: the definition itself is never a runtime location.
 The scan is intentionally conservative:
 
 - comments, string literals, ``#[cfg(test)]`` blocks, and ``#[cfg(kani)]`` /
-  ``#[cfg(loom)]``-only blocks are ignored;
+  ``#[cfg(loom)]``-only blocks are ignored, as are child files their parent
+  declares under such a gate (``#[cfg(test)] mod tests;``);
 - a production invocation that cannot be parsed (non-literal kind or format)
   is a hard error, so a site can never silently disappear from the inventory;
 - forwarding-only formats (for example ``"{}"`` or ``"{}: {}"``) carry no
@@ -447,6 +448,79 @@ def _attribute_ranges(text: str) -> list[tuple[int, int]]:
     return ranges
 
 
+_MODULE_DECLARATION_TAIL = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*$")
+
+
+def _gated_module_declarations(text: str) -> set[str]:
+    """Return the names of file-level ``mod name;`` items gated on test, kani, or loom.
+
+    Only an item whose gating attribute starts at column 0 counts: rustfmt keeps
+    file-level items there, and an indented ``mod x;`` belongs to an inline
+    module whose child file resolves to a different path.
+    """
+    names: set[str] = set()
+    index = 0
+    while True:
+        start = text.find("#[", index)
+        if start < 0:
+            break
+        parsed = _parse_balanced(text, start + 1, "[", "]")
+        if parsed is None:
+            index = start + 2
+            continue
+        attribute, end = parsed
+        index = end
+        if start > 0 and text[start - 1] != "\n":
+            continue
+        predicate = _cfg_predicate(attribute)
+        if predicate is None:
+            continue
+        if not any(_requires_atom(predicate, atom) for atom in _CFG_SKIP_ATOMS):
+            continue
+        marker = _next_item_marker(text, end)
+        if marker is None or marker[0] != "semicolon":
+            continue
+        declaration = _MODULE_DECLARATION_TAIL.search(text, end, marker[1])
+        if declaration is not None:
+            names.add(declaration.group(1))
+    return names
+
+
+def is_test_only_module_file(path: Path, depth: int = 0) -> bool:
+    """Return true when ``path``'s parent declares it under a test/kani/loom gate.
+
+    ``#[cfg(test)] mod tests;`` in ``src/rle.rs`` gates all of
+    ``src/rle/tests.rs``, which carries no cfg attribute of its own. A file
+    declared without a gate inside such a file is test-only too. Modules reached
+    through ``#[path]`` or declared inside an inline module are not resolved and
+    stay scanned.
+    """
+    if depth > 32 or path.name in ("lib.rs", "main.rs"):
+        return False
+    if path.name == "mod.rs":
+        module_dir, module_name = path.parent.parent, path.parent.name
+    else:
+        module_dir, module_name = path.parent, path.stem
+    for parent in (
+        module_dir.with_suffix(".rs"),
+        module_dir / "mod.rs",
+        module_dir / "lib.rs",
+        module_dir / "main.rs",
+    ):
+        if parent == path or not parent.is_file():
+            continue
+        stripped = strip_comments(parent.read_text(encoding="utf-8"))
+        if module_name in _gated_module_declarations(stripped):
+            return True
+        declared = re.search(
+            rf"(?m)^(?:pub(?:\([^)]*\))?[ \t]+)?mod[ \t]+{re.escape(module_name)}[ \t]*;",
+            stripped,
+        )
+        if declared is not None and is_test_only_module_file(parent, depth + 1):
+            return True
+    return False
+
+
 def _inside(position: int, ranges: Iterable[tuple[int, int]]) -> bool:
     return any(start <= position < end for start, end in ranges)
 
@@ -653,6 +727,8 @@ def inventory_locations(
     locations: list[SiteLocation] = []
     issues: list[ScanIssue] = []
     for path in sorted(source_root.rglob("*.rs")):
+        if is_test_only_module_file(path):
+            continue
         entries, file_issues = _scan_entries(path.read_text(encoding="utf-8"), path)
         relative = path.relative_to(repo_root).as_posix()
         for site, line in entries:
@@ -677,6 +753,8 @@ def inventory(source_root: Path) -> tuple[list[Site], list[ScanIssue]]:
     sites: dict[str, Site] = {}
     issues: list[ScanIssue] = []
     for path in sorted(source_root.rglob("*.rs")):
+        if is_test_only_module_file(path):
+            continue
         file_sites, file_issues = scan_text(path.read_text(encoding="utf-8"), path)
         for site in file_sites:
             existing = sites.get(site.site_id)

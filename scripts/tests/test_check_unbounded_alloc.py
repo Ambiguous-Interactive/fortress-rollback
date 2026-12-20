@@ -261,6 +261,77 @@ def test_same_line_cfg_test_mod_block_excludes_inner_allocs(tmp_path: Path) -> N
 
 
 # ---------------------------------------------------------------------------
+# Out-of-line test/proof module files (#593)
+# ---------------------------------------------------------------------------
+
+_UNBOUNDED_ALLOC = "fn t(n: usize) {\n    let _ = vec![0u8; n];\n}\n"
+
+
+def _write_tree(root: Path, files: dict[str, str]) -> None:
+    for relative, body in files.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("parent", "declaration", "child"),
+    [
+        ("rle.rs", "#[cfg(test)]\nmod tests;\n", "rle/tests.rs"),
+        ("rle.rs", "#[cfg(kani)]\n#[cfg_attr(any(), mutants::skip)]\nmod kani_proofs;\n", "rle/kani_proofs.rs"),
+        ("codec/mod.rs", "#[cfg(test)]\n#[allow(clippy::panic)]\nmod tests;\n", "codec/tests.rs"),
+        ("lib.rs", "#[cfg(test)]\nmod tests;\n", "tests.rs"),
+        ("sync.rs", "#[cfg(all(test, loom))]\nmod loom_tests;\n", "sync/loom_tests.rs"),
+    ],
+)
+def test_child_file_of_gated_declaration_is_not_flagged(
+    tmp_path: Path, parent: str, declaration: str, child: str
+) -> None:
+    """A file its parent declares under cfg(test/kani) is test-only as a whole."""
+    _write_tree(tmp_path, {parent: "fn prod() {}\n" + declaration, child: _UNBOUNDED_ALLOC})
+    assert check_file(tmp_path / child) == []
+
+
+def test_child_of_test_only_file_is_not_flagged(tmp_path: Path) -> None:
+    """A plain `mod helpers;` inside a test-only file inherits its gate."""
+    _write_tree(
+        tmp_path,
+        {
+            "rle.rs": "#[cfg(test)]\nmod tests;\n",
+            "rle/tests.rs": "mod helpers;\n",
+            "rle/tests/helpers.rs": _UNBOUNDED_ALLOC,
+        },
+    )
+    assert check_file(tmp_path / "rle/tests/helpers.rs") == []
+
+
+@pytest.mark.parametrize(
+    "parent_body",
+    [
+        "mod helpers;\n",
+        "pub(crate) mod helpers;\n",
+        # The gate covers a different module.
+        "#[cfg(test)]\nmod tests;\nmod helpers;\n",
+        # An indented declaration belongs to an inline module, so its child
+        # resolves elsewhere; the file stays scanned.
+        "mod inner {\n    #[cfg(test)]\n    mod helpers;\n}\n",
+    ],
+)
+def test_child_file_of_production_declaration_is_flagged(
+    tmp_path: Path, parent_body: str
+) -> None:
+    """Production child modules stay scanned, whatever their parent also gates."""
+    _write_tree(tmp_path, {"rle.rs": parent_body, "rle/helpers.rs": _UNBOUNDED_ALLOC})
+    assert check_file(tmp_path / "rle/helpers.rs")
+
+
+def test_undeclared_file_is_flagged(tmp_path: Path) -> None:
+    """A file no parent declares is scanned, as before."""
+    _write_tree(tmp_path, {"rle/tests.rs": _UNBOUNDED_ALLOC})
+    assert check_file(tmp_path / "rle/tests.rs")
+
+
+# ---------------------------------------------------------------------------
 # Marker handling
 # ---------------------------------------------------------------------------
 

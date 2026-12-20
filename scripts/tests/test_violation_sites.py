@@ -361,6 +361,86 @@ def test_write_and_check_detect_added_and_removed_sites(tmp_path: Path) -> None:
     assert check(source_root, baseline) == 0
 
 
+def _write_tree(root: Path, files: dict[str, str]) -> None:
+    for relative, body in files.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("parent", "declaration", "child"),
+    [
+        ("rle.rs", "#[cfg(test)]\nmod tests;\n", "rle/tests.rs"),
+        (
+            "rle.rs",
+            "/// Proofs.\n#[cfg(kani)]\n// Marker.\n#[cfg_attr(any(), mutants::skip)]\nmod kani_proofs;\n",
+            "rle/kani_proofs.rs",
+        ),
+        ("codec/mod.rs", "#[cfg(test)]\n#[allow(\n    clippy::panic,\n)]\nmod tests;\n", "codec/tests.rs"),
+        ("lib.rs", "#[cfg(test)]\nmod tests;\n", "tests.rs"),
+        ("sync.rs", "#[cfg(all(test, loom))]\nmod loom_tests;\n", "sync/loom_tests.rs"),
+    ],
+)
+def test_inventory_skips_child_files_of_gated_declarations(
+    tmp_path: Path, parent: str, declaration: str, child: str
+) -> None:
+    """``#[cfg(test)] mod tests;`` gates the child file, so its calls are not sites (#593)."""
+    source_root = tmp_path / "src"
+    _write_tree(
+        source_root,
+        {
+            "lib.rs" if parent != "lib.rs" else "unused.rs": "",
+            parent: _site("FrameSync", '"production"') + declaration,
+            child: _site("FrameSync", '"test only"'),
+        },
+    )
+
+    sites, issues = inventory(source_root)
+    _, locations, _ = violation_sites.inventory_locations(source_root, tmp_path)
+
+    assert issues == []
+    assert _messages(sites) == ['"production"']
+    assert {location.path for location in locations} == {f"src/{parent}"}
+
+
+def test_inventory_skips_children_of_test_only_files(tmp_path: Path) -> None:
+    source_root = tmp_path / "src"
+    _write_tree(
+        source_root,
+        {
+            "lib.rs": "#[cfg(test)]\nmod tests;\n",
+            "tests.rs": "mod helpers;\n",
+            "tests/helpers.rs": _site("FrameSync", '"test only"'),
+        },
+    )
+    assert inventory(source_root) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "parent_body",
+    [
+        "mod helpers;\n",
+        "pub(crate) mod helpers;\n",
+        "#[cfg(test)]\nmod tests;\nmod helpers;\n",
+        "#[cfg(any(test, feature = \"prod\"))]\nmod helpers;\n",
+        "mod inner {\n    #[cfg(test)]\n    mod helpers;\n}\n",
+    ],
+)
+def test_inventory_keeps_child_files_of_production_declarations(
+    tmp_path: Path, parent_body: str
+) -> None:
+    """A production (or production-reachable) child file stays inventoried."""
+    source_root = tmp_path / "src"
+    _write_tree(
+        source_root,
+        {"rle.rs": parent_body, "rle/helpers.rs": _site("FrameSync", '"production"')},
+    )
+    sites, issues = inventory(source_root)
+    assert issues == []
+    assert _messages(sites) == ['"production"']
+
+
 def test_invalid_baseline_is_rejected(tmp_path: Path) -> None:
     baseline = tmp_path / "baseline.tsv"
     baseline.write_text("site_id\tkind\tmessage_json\nnot-a-site\tFrameSync\t\"x\"\n")
