@@ -477,19 +477,14 @@ impl<T: Config> P2PSession<T> {
         // donor that has stopped responding no longer blocks a current-history
         // donor, so a peer that became able after the inventory snapshot can
         // still supply the range before the deadline.
-        let inventory_donor =
-            Self::coordinated_drop_selected_donor(active, start, cut).filter(|donor| {
-                !Self::coordinated_drop_participant_unresponsive(&self.player_reg, *donor)
-            });
+        let inventory_donor = Self::coordinated_drop_selected_donor(active, start, cut)
+            .filter(|donor| !Self::coordinated_drop_donor_unreachable(&self.player_reg, *donor));
         let announced_donor = active
             .donor_announcements
             .iter()
             .filter(|(participant, announcement)| {
                 announcement.start_frame <= start
-                    && !Self::coordinated_drop_participant_unresponsive(
-                        &self.player_reg,
-                        **participant,
-                    )
+                    && !Self::coordinated_drop_donor_unreachable(&self.player_reg, **participant)
             })
             .map(|(&participant, announcement)| (participant, *announcement))
             .min_by_key(|(participant, _)| *participant);

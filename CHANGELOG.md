@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Pre-existing:** a coordinated drop during initial synchronization waits up to its 2 s deadline for a peer still synchronizing with the coordinator. It used to fail closed at once, or commit without that peer, which then failed closed and stalled the others (#1128).
+
 ## [0.16.0] - 2026-12-20
 
 ### Changed

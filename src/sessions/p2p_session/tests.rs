@@ -14937,6 +14937,85 @@ fn acting_coordinator_excuses_only_the_replaced_coordinator() {
     );
 }
 
+/// Endpoint shapes for the #1128 predicate table.
+#[derive(Clone, Copy, Debug)]
+enum WitnessEndpoint {
+    Running,
+    Synchronizing,
+    RunningAfterGoodbye,
+    Stopped,
+}
+
+/// #1128: an endpoint still synchronizing is awaited, not excused, from a
+/// bare-quorum Report or Ready. Only a stopped endpoint or a latched disconnect
+/// verdict (here a goodbye) excuses its participant. Donor selection still
+/// skips a synchronizing endpoint, because a link that is not running cannot
+/// carry backfill chunks yet. Columns: excused as a witness, unreachable as a
+/// donor.
+#[test]
+fn synchronizing_participant_is_awaited_but_skipped_as_a_donor() {
+    type Session = P2PSession<TestConfig>;
+    let cases = [
+        (WitnessEndpoint::Running, false, false),
+        (WitnessEndpoint::Synchronizing, false, true),
+        (WitnessEndpoint::RunningAfterGoodbye, true, true),
+        (WitnessEndpoint::Stopped, true, true),
+    ];
+    let ready = std::collections::BTreeSet::from([0, 2]);
+    for (shape, excused, unreachable) in cases {
+        let mut session = five_player_majority_session(PlayerHandle::new(0));
+        let endpoint = session
+            .player_reg
+            .remotes
+            .get_mut(&majority_session_addr(3))
+            .expect("endpoint for handle 3");
+        match shape {
+            WitnessEndpoint::Running => {},
+            WitnessEndpoint::Synchronizing => endpoint.force_synchronizing_for_tests(),
+            WitnessEndpoint::RunningAfterGoodbye => endpoint.handle_message(&Message {
+                header: MessageHeader::new(1),
+                body: MessageBody::Goodbye(crate::network::messages::Goodbye { reason: 0 }),
+            }),
+            WitnessEndpoint::Stopped => endpoint.disconnect_remote(),
+        }
+        assert_eq!(
+            Session::coordinated_drop_participant_unresponsive(&session.player_reg, 3),
+            excused,
+            "{shape:?} witness excusal"
+        );
+        assert_eq!(
+            session.coordinated_drop_missing_ready_are_unresponsive(&[0, 2, 3], &ready),
+            excused,
+            "{shape:?} missing Ready"
+        );
+        assert_eq!(
+            Session::coordinated_drop_donor_unreachable(&session.player_reg, 3),
+            unreachable,
+            "{shape:?} donor reachability"
+        );
+    }
+
+    // The local participant is never excused; a handle that is not a remote
+    // player always is.
+    let session = five_player_majority_session(PlayerHandle::new(0));
+    assert!(!Session::coordinated_drop_participant_unresponsive(
+        &session.player_reg,
+        0
+    ));
+    assert!(!Session::coordinated_drop_donor_unreachable(
+        &session.player_reg,
+        0
+    ));
+    assert!(Session::coordinated_drop_participant_unresponsive(
+        &session.player_reg,
+        9
+    ));
+    assert!(Session::coordinated_drop_donor_unreachable(
+        &session.player_reg,
+        9
+    ));
+}
+
 #[test]
 fn requester_adopts_the_fallback_after_the_grace() {
     let mut session = five_player_majority_session(PlayerHandle::new(2));
