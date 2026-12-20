@@ -3364,7 +3364,7 @@ impl<T: Config> P2PSession<T> {
     /// mesh-agreed, the gossiped views ONLY (the local detection value is
     /// dropped from the fold, exactly as GGPO skips
     /// `local_connect_status[i]` when disconnected — required for liveness,
-    /// see `docs/specs/confirmed-frame-fold.md`). At `N == 2` this collapses to
+    /// see the [confirmed-frame fold notes]). At `N == 2` this collapses to
     /// the local receipt (a peer's self-claim always covers the inputs it
     /// sent), so the value is unchanged in normal operation (the conservative
     /// transient window is documented in the same note); at `N >= 3` the bound IS the
@@ -3383,8 +3383,10 @@ impl<T: Config> P2PSession<T> {
     /// was arbitrated NOTABUG in Session 41). The residual is closed by the
     /// sequence-numbered floor round (`pessimistic_floor_relay_topology`,
     /// `slot_round_incomplete`, `pessimistic_floors`); see the
-    /// "`N >= 4` corners and their closure" section of
-    /// `docs/specs/confirmed-frame-fold.md`.
+    /// "`N >= 4` corners and their closure" section of the
+    /// [confirmed-frame fold notes].
+    ///
+    /// [confirmed-frame fold notes]: https://ambiguous-interactive.github.io/fortress-rollback/specs/confirmed-frame-fold/
     ///
     /// A slot whose disconnect is **mesh-agreed** (locally disconnected and no
     /// running endpoint still reports it connected) is excluded from the
