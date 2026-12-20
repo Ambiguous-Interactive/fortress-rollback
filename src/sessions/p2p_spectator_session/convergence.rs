@@ -541,8 +541,9 @@ impl<T: Config> SpectatorSession<T> {
     ///
     /// Returns `false` when the host must be dropped: the input was already
     /// acked, so it will not be re-sent, but this spectator could not stage it
-    /// (an allocation failed), and its frame could never complete. Dropping the
-    /// host makes that visible, as for an input without a snapshot.
+    /// (an allocation failed, or its slot still holds an unresolved frame,
+    /// #1147), and its frame could never complete. Dropping the host makes that
+    /// visible, as for an input without a snapshot.
     pub(super) fn handle_host_input<S>(
         &mut self,
         host_index: usize,
@@ -616,6 +617,31 @@ impl<T: Config> SpectatorSession<T> {
                 return true;
             };
             if !matches!(slot, Some(snapshot) if snapshot.frame == input.frame) {
+                // The slot still holds a frame this spectator has not resolved:
+                // this host ran a whole ring past `last_recv_frame` while a
+                // silent canonical host held commits back. That frame was
+                // acked and will not be re-sent, so overwriting it would wedge
+                // the spectator once this host is promoted (#1147). A host
+                // that far ahead of the stream cannot be followed: once
+                // promoted, its frames would overwrite inputs not yet played
+                // (`SpectatorTooFarBehind`). Drop it, which the user sees.
+                if let Some(unresolved) = slot
+                    .as_ref()
+                    .map(|snapshot| snapshot.frame)
+                    .filter(|&frame| frame > self.last_recv_frame)
+                {
+                    report_violation_to!(
+                        &self.violation_observer,
+                        ViolationSeverity::Warning,
+                        ViolationKind::FrameSync,
+                        "spectator: host {} sent frame {}, a whole buffer past its unresolved frame {} (last resolved {}); dropping the host",
+                        host_index,
+                        input.frame,
+                        unresolved,
+                        self.last_recv_frame
+                    );
+                    return false;
+                }
                 let Ok(snapshot) =
                     HostFrameSnapshot::new(input.frame, self.num_players, status_snapshot, stale)
                 else {

@@ -1200,13 +1200,6 @@ impl<T: Config> SpectatorSession<T> {
     /// Should be called periodically by your application to give Fortress Rollback a chance to do internal work like packet transmissions.
     pub fn poll_remote_clients(&mut self) {
         let _violation_scope = self.scoped_violation_observer();
-        // No host may stage a frame whose ring slot still holds a frame this
-        // spectator has not resolved. The ceiling is fixed for the whole poll:
-        // commits only raise `last_recv_frame`, so it stays safe (#1147).
-        let receive_ceiling = self.host_receive_ceiling();
-        for host in &mut self.hosts {
-            host.set_input_receive_ceiling(receive_ceiling);
-        }
         // Get all udp packets and distribute them to associated endpoints.
         // The endpoints will handle their packets, which will trigger both events and UDP replies.
         // Route each message to the FIRST host that claims to handle it, then stop.
@@ -1609,21 +1602,6 @@ impl<T: Config> SpectatorSession<T> {
             .and_then(|host| host.get(buffer_index))
             .and_then(Option::as_ref)
             .is_some_and(|snapshot| snapshot.frame == frame && snapshot.is_complete())
-    }
-
-    /// The newest frame any host may stage this poll: the last frame whose
-    /// slot in a host's `buffer_size` staging ring holds a frame at or below
-    /// `last_recv_frame`, which is resolved. A host stages without waiting for
-    /// the canonical one, so a lower-priority host can run a whole ring ahead
-    /// while a silent primary is still canonical. Staging past this ceiling
-    /// overwrote frames that host had already acked and would never resend,
-    /// and the spectator stalled for good once it was promoted (#1147).
-    /// `None` (no limit) only if the frame would overflow `i32`, where no
-    /// stream reaches.
-    fn host_receive_ceiling(&self) -> Option<Frame> {
-        i32::try_from(self.buffer_size)
-            .ok()
-            .and_then(|buffer_size| self.last_recv_frame.checked_add(buffer_size))
     }
 
     fn host_is_disconnect_pending(&self, host_index: usize) -> bool {

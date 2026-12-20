@@ -1215,17 +1215,23 @@ fn test_multi_host_spectator_failover_on_timeout() -> Result<(), FortressError> 
 
 /// What a multi-host spectator saw after its primary's link failed mid-game.
 struct PrimaryLinkFailure {
-    failover_frame: Frame,
+    /// The hosts the spectator reported `Disconnected`, in order.
+    disconnected: Vec<std::net::SocketAddr>,
+    /// The spectator's frame when the primary was removed.
+    failover_frame: Option<Frame>,
     spectator_frame: Frame,
     host2_frame: Frame,
     /// The first `advance_frame` error other than `PredictionThreshold`.
     terminal_error: Option<FortressError>,
+    primary: std::net::SocketAddr,
+    secondary: std::net::SocketAddr,
 }
 
 /// Runs two hosts and a multi-host spectator on `FilterSocket`s with default
 /// timeouts, blocks only the primary's link to the spectator at step 30 while
 /// the hosts keep running, and drives the spectator for 200 steps after the
-/// primary times out and the secondary is promoted.
+/// primary is removed, or until `advance_frame` fails with another error than
+/// `PredictionThreshold`.
 fn run_primary_link_failure(
     spectator_config: SpectatorConfig,
 ) -> Result<PrimaryLinkFailure, FortressError> {
@@ -1274,6 +1280,7 @@ fn run_primary_link_failure(
     let _: Vec<_> = spec.events().collect();
 
     let (mut g1, mut g2, mut spec_game) = (GameStub::new(), GameStub::new(), GameStub::new());
+    let mut disconnected = Vec::new();
     let mut failover_frame = None;
     let mut steps_after_failover = 0_u32;
     let mut terminal_error = None;
@@ -1294,7 +1301,15 @@ fn run_primary_link_failure(
         host1.poll_remote_clients();
         host2.poll_remote_clients();
         spec.poll_remote_clients();
-        let _: Vec<_> = spec.events().collect();
+        let spectator_frame = spec.current_frame();
+        for event in spec.events() {
+            if let FortressEvent::Disconnected { addr } = event {
+                disconnected.push(addr);
+                if addr == addr1 {
+                    failover_frame = Some(spectator_frame);
+                }
+            }
+        }
         match spec.advance_frame() {
             Ok(requests) => spec_game.handle_requests(requests),
             Err(FortressError::PredictionThreshold) => {},
@@ -1302,9 +1317,6 @@ fn run_primary_link_failure(
                 terminal_error = Some(err);
                 break;
             },
-        }
-        if failover_frame.is_none() && spec.num_hosts() == 1 {
-            failover_frame = Some(spec.current_frame());
         }
         if failover_frame.is_some() {
             steps_after_failover += 1;
@@ -1316,54 +1328,65 @@ fn run_primary_link_failure(
     }
 
     Ok(PrimaryLinkFailure {
-        failover_frame: failover_frame.expect("the primary should time out and be removed"),
+        disconnected,
+        failover_frame,
         spectator_frame: spec.current_frame(),
         host2_frame: host2.current_frame(),
         terminal_error,
+        primary: addr1,
+        secondary: addr2,
     })
 }
 
 /// #1147: until the primary times out it stays canonical, so the spectator
 /// commits nothing while the secondary forwards a full `disconnect_timeout`
 /// (about 125 frames here). With the default 60-frame buffer the secondary's
-/// staging ring overwrote frames it had already acked, and after promotion the
+/// staging ring overwrote frames it had already acked, and once promoted the
 /// spectator returned `PredictionThreshold` forever while host2 kept running.
-/// It is now too far behind to follow and says so; a buffer that covers the
-/// lag keeps following the promoted host.
+/// The secondary is now dropped when it runs a ring past the last resolved
+/// frame, so the spectator's stream ends visibly once the primary times out.
+/// A buffer that covers the lag keeps following the promoted host.
 #[test]
 fn multi_host_spectator_after_a_primary_link_fails_mid_game_never_wedges(
 ) -> Result<(), FortressError> {
-    let wedged = run_primary_link_failure(SpectatorConfig::default())?;
+    let overrun = run_primary_link_failure(SpectatorConfig::default())?;
     assert!(
         matches!(
-            wedged.terminal_error,
-            Some(FortressError::SpectatorTooFarBehind)
+            overrun.terminal_error,
+            Some(FortressError::SpectatorStreamEnded { .. })
         ),
-        "a spectator a whole buffer behind the promoted host must report SpectatorTooFarBehind, \
-         not wait forever: error {:?}, spectator at {:?}, failover at {:?}, host2 at {:?}",
-        wedged.terminal_error,
-        wedged.spectator_frame,
-        wedged.failover_frame,
-        wedged.host2_frame
+        "a spectator left with no host it can follow must end its stream, not wait \
+         forever: error {:?}, spectator at {:?}, primary removed at {:?}, host2 at {:?}",
+        overrun.terminal_error,
+        overrun.spectator_frame,
+        overrun.failover_frame,
+        overrun.host2_frame
+    );
+    assert_eq!(
+        overrun.disconnected,
+        vec![overrun.secondary, overrun.primary],
+        "the secondary leaves when it runs a ring ahead, then the primary times out"
     );
 
     let covered = run_primary_link_failure(SpectatorConfig {
         buffer_size: 256,
         ..SpectatorConfig::default()
     })?;
+    assert_eq!(covered.disconnected, vec![covered.primary]);
     assert_eq!(covered.terminal_error, None);
+    let failover_frame = covered
+        .failover_frame
+        .expect("the primary should time out and be removed");
     assert!(
-        covered.host2_frame.as_i32() > covered.failover_frame.as_i32() + 150,
-        "the mesh kept running past the failover: host2 at {:?}, failover at {:?}",
-        covered.host2_frame,
-        covered.failover_frame
+        covered.host2_frame.as_i32() > failover_frame.as_i32() + 150,
+        "the mesh kept running past the failover: host2 at {:?}, failover at {failover_frame:?}",
+        covered.host2_frame
     );
     assert!(
-        covered.spectator_frame.as_i32() > covered.failover_frame.as_i32() + 100,
+        covered.spectator_frame.as_i32() > failover_frame.as_i32() + 100,
         "a buffer that covers the lag keeps following the promoted host: spectator at {:?}, \
-         failover at {:?}, host2 at {:?}",
+         failover at {failover_frame:?}, host2 at {:?}",
         covered.spectator_frame,
-        covered.failover_frame,
         covered.host2_frame
     );
     Ok(())

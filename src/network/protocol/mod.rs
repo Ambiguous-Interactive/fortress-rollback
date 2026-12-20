@@ -456,13 +456,6 @@ where
     /// [`Self::enable_input_connect_status_snapshots`]; P2P endpoints skip the
     /// per-packet `Arc` (#899).
     input_connect_status_snapshots: bool,
-    /// The newest frame `on_input` may accept from this endpoint, or `None`
-    /// for no limit. A spectator sets it on each host endpoint every poll to
-    /// the last frame its staging ring can hold without overwriting a frame it
-    /// has not resolved yet (#1147). A frame above it is neither staged nor
-    /// acked, so the host keeps it pending and sends it again. P2P endpoints
-    /// never set it.
-    input_receive_ceiling: Option<Frame>,
 
     // ---- floor-round (double-failure-relay connected-relay reorder fix, S55) ----
     // A relay reports its per-slot pessimistic floor (the `min` over its own
@@ -1217,7 +1210,6 @@ impl<T: Config> UdpProtocol<T> {
             ack_classifications: std::sync::atomic::AtomicU64::new(0),
             peer_connect_status_snapshot: None,
             input_connect_status_snapshots: false,
-            input_receive_ceiling: None,
 
             // floor-round (double-failure-relay connected-relay reorder fix)
             round_floor,
@@ -2413,13 +2405,6 @@ impl<T: Config> UdpProtocol<T> {
         self.input_connect_status_snapshots = true;
     }
 
-    /// Sets the newest frame [`Self::on_input`] may accept; see
-    /// `input_receive_ceiling`. A spectator calls it on every host endpoint
-    /// before each poll's messages are handled (#1147).
-    pub(crate) fn set_input_receive_ceiling(&mut self, ceiling: Option<Frame>) {
-        self.input_receive_ceiling = ceiling;
-    }
-
     /// Returns the immutable snapshot shared by every input event decoded from
     /// this packet, reusing the previous allocation while the statuses match.
     fn packet_connect_status_snapshot(
@@ -2629,16 +2614,6 @@ impl<T: Config> UdpProtocol<T> {
                 // miscounted `stale_frames`.
                 if inp_frame <= last_recv_frame {
                     continue;
-                }
-                // A frame above the receiver's ceiling is neither staged nor
-                // acked, so the sender keeps it pending and resends it once
-                // the receiver has room (#1147). Frames are consecutive, so
-                // every later frame in the batch is above the ceiling too.
-                if self
-                    .input_receive_ceiling
-                    .is_some_and(|ceiling| inp_frame > ceiling)
-                {
-                    break;
                 }
 
                 let input_data = InputBytes {
