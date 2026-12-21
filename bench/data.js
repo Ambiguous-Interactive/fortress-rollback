@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797807254615,
+  "lastUpdate": 1797811318088,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "170ab5f49ff2bc6e3a631590bf3743c5a136978e",
-          "message": "fix(protocol): decode pre-ack batches that restart at a nonzero first frame (#1040) (#1041)\n\nFixes #1040.\n\n## Problem\n\nUntil its first ack lands, a sender encodes every batch from its first\nframe `d` against the blank (zeroed) reference. The receiver decoded the\nfirst such batch against `recv_inputs[Frame::NULL]`. Every later batch\nit decoded against `recv_inputs[start_frame - 1]`.\n\nWith `input_delay >= 1`, `d >= 1`, and frame `d - 1` is never sent. So\nonce the receiver held frame `d`, each pre-ack batch missed its\nreference and took the stale-reference branch, and its new frames were\ndropped. Every session start therefore lost about a round trip of\ninputs, plus the ack's own latency, and the prediction window filled.\n\nThis came up while triaging #1035: delaying acks widened the gap and\ntripped the pacing gates.\n\n## Fix\n\n`UdpProtocol::on_input`: on the first decode that stages frames, the\nzeroed entry moves from key `Frame::NULL` to key `start_frame - 1`.\nStart frame 0 already shares the `NULL` key. Later pre-ack batches from\nthe same start then decode against the same bytes the sender used.\nHistory pruning drops the entry like any other frame. The change is one\n`BTreeMap` remove and insert per endpoint era, with no steady-state\nwork.\n\n## Evidence\n\n- **Red test.** `pre_ack_batches_from_a_nonzero_first_frame_decode`\n(af9d48f6) fails on main: the receiver stays at `last_recv = 1` while\nthe sender resends frames 1..3.\n- **60-seed sweep.** Same cell as the `pacing_cliff` clean control: 4\npeers, lossless, 10 ms RTT, 20 ms jitter, `max_prediction` 8,\n`input_delay` 1.\n\n  | Build | Prediction stalls | Seeds with a stall |\n  | --- | --- | --- |\n  | main | 16 | 13 / 60 |\n  | main + fix | 0 | 0 / 60 |\n\n- **Sweep gate.** Re-blessed `sweep-v3.json`. Every changed cell\nimproves:\n\n  | Cell | Stalls/min | Other changes |\n  | --- | --- | --- |\n  | 2p-mobile | 15 → 0 | — |\n  | 4p-wifi | 66.6 → 47.8 | — |\n  | 4p-severe | 2053 → 2023 | — |\n  | 2p-lan | — | max rollback depth 1 → 0; max confirmation lag 2 → 1 |\n  | 2p-wifi | — | max confirmation lag 8 → 5 |\n\n## Gates recalibrated (16569a6e)\n\nSeveral gates had pinned values or positive controls that were produced\nby this startup gap.\n\n- **`pacing_ablation_baseline_matches_gate_ledger`:**\n  - mobile stalls 8 → 0, final confirmed 947 → 951;\n  - severe stalls 2,190 → 2,158, final confirmed 316 → 326.\n- **`pacing_cliff_tracks_prediction_headroom`:** the mobile row is now\nstall-free at every window, so it can no longer show stalls falling with\nheadroom. It is now an explicit negative control: zero stalls at the\ndefault window, and extra headroom must not change its stalls,\nresimulation or rollbacks. The severe row still carries the headroom\nclaim; every assertion on it is unchanged and passes.\n- **`wait_recommendation_cannot_replace_prediction_headroom`:** the\nmobile row emitted no waits, so its positive control moves to the severe\nrow at a twelve-frame window. There, 2 recommendations are obeyed for 6\nframes and stalls stay at 1,457 of 1,459.\n- **`wait_rec_schedule`:** the slow direction moves from 120 ms to 200\nms. At 120 ms, the four-peer mesh recommended waits only while the gap\nskewed the peers; at 200 ms, both n=2 and n=4 do. The real stimulus is\nthe heal at step 650: without it, neither recommends a wait. The\ndocstring now says so instead of crediting the RTT/2 asymmetry. Every\nother caller overrides these delays.\n- **`h_asym_biases_throughput_without_wait_recommendations`:**\n  - the throughput split is 5 frames, down from 7 (stalls 5 vs 0);\n- the exact gauge pin (`[-1, 1]`, now `[1, -1]`) is replaced by the\nstated claim: every gauge stays inside the three-frame dead band.\n- **`smoke_traces_match_checked_in_cross_architecture_digests`:** new\ndigests. This is deterministic integer logic with no new arch-dependent\ncode; the cross-arch lanes recheck it.\n- **`docs/tuning.md`:** the pacing table, the mobile, WaitRecommendation\nand H-ASYM prose, and a note under the historical sweep table.\n\n## Validation\n\n- **Full tier** on 605d56a3:\n  - fmt and clippy with all features: pass;\n  - `cargo tfull`: 4,027 passed;\n  - hot-join nextest: 4,028 passed;\n  - `agent-preflight --full`: all checks passed.\n- **After the review fixes** (350926d9): fmt, clippy, simulation\n486/486, protocol 289/289 and preflight all pass.\n- **Mutation check:** the extended red test still fails on main (\"frame\n2 must decode from a batch that starts at 1\").\n- **`model-impact affected --base origin/main`:** no mapped verification\nimpact.\n\n## Review\n\nA fresh-context review found no Critical or Major issues. The Minors are\naddressed in 350926d9:\n\n- the wait schedule's stimulus;\n- the vacuous mobile rows, now a negative control;\n- the brittle gauge pin;\n- a complete sweep note in `docs/tuning.md`;\n- the changelog now covers hot-join activation streams;\n- test coverage for first frames 0, 1 and 5 and a reordered older batch.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-14T02:09:46Z",
-          "tree_id": "77e5f053cfbd368622c7bfc29370ec625755d6b2",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/170ab5f49ff2bc6e3a631590bf3743c5a136978e"
-        },
-        "date": 1797214937758,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 41261,
-            "range": "± 260",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 23726,
-            "range": "± 323",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1243,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2897,
-            "range": "± 296",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2781,
             "range": "± 192",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "cfdb6dba0b358fc86184f15059b8a6186c1066f7",
+          "message": "chore(crate): trim lifecycle.rs comments to their why (#593) (#1154)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nThe first item-1 slice of #593: \"Remove code comments until what we have\nis only necessary... never describe 'what'\". Comments are 66% of the\ncompressed crate: a gzip of the packaged files is 695,335 bytes on\n`main`, and 238,317 with every comment stripped. This PR trims the\ncomments in one internal module,\n`src/sessions/p2p_session/lifecycle.rs`. That file had 1,513 comment\nlines out of 3,210, and only one of its methods is public.\n\n- **Removed:** comments that restate the next line (`// advance the\nframe`, `// check if all remotes are synchronized now`), history\nnarration (\"Extracted from `p2p_session.rs`…\", \"observed pre-fix\") and\nreview-round labels (\"Round-5 Finding 1\", \"S34 R2 MINOR-B\", \"F11\").\n- **Tightened:** the remaining \"why\" comments keep their invariant and\ntheir issue reference in fewer words.\n- **Moved, not deleted:** nine long design arguments now live in the\nnew, unpackaged design note `docs/specs/confirmed-frame-fold.md`. They\nare the gossip-min bound and its soundness and liveness proofs, the\nrelay-topology gate, settling the floor round, the post-prune hold, the\npending-reactivation clamp, consuming a relay's round floor, pessimistic\nfloors, the cold-start gossip hold and the reactivation shield. The text\nis verbatim: intra-doc links became code spans and rustdoc headings\nbecame `###`. The code keeps a short summary that names each section.\nThe note is in the mkdocs nav and `docs/specs/README.md`.\n- **Kept:** the public `all_sync_health` rustdoc, the `alloc-bound:`\njustification, every `Unreachable by construction:` marker (cited by\n`scripts/simulation/violation_census.py`), and the issue references.\n- **Cross-references:** comments that pointed at the moved rustdoc now\nname the note: one in `hot_join.rs`, two in the public `confirmed_frame`\nrustdoc, which now link to the published page\n(https://ambiguous-interactive.github.io/fortress-rollback/specs/confirmed-frame-fold/)\nbecause the package does not ship the note, and nine in test files.\nSeveral of these already named a \"# Documented residuals\" section that\nno longer existed on `main`. The note is also listed in `llms.txt` and\n`docs/README.md`.\n\n| Measure | `main` 184dc4d3 | This PR |\n| --- | ---: | ---: |\n| `lifecycle.rs` bytes | 171,332 | 95,431 (−44%) |\n| Packaged `.rs` bytes | 2,794,682 | 2,718,773 (−75,909) |\n| Packaged code bytes (comments excluded) | 1,311,908 | 1,311,908 |\n| `.crate` (`cargo package --no-verify`) | 697,361 (681.0 KiB) | 672,630\n(656.9 KiB), −24,731 (−3.5%) |\n\n## Type of Change\n\n- [x] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n(`model-impact.py affected --base origin/main`: \"No mapped verification\nimpact\"; comment-only edits are not impact, #821)\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no code changed)\n- [ ] I have added tests that prove my fix is effective or my feature\nworks (comment-only; the differential below is the evidence)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(none: consumers compile identical code)\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Comment-only evidence:**\n\n- The edit script refused any replaced line that was not a comment, any\nreplacement that was not a comment, and any change of comment kind\n(`///`, `//!`, `//`).\n- A lexer drops line, block and doc comments, is aware of strings, raw\nstrings and char literals, and collapses whitespace. It gives identical\ntoken streams for `main` and this branch in all six touched `.rs` files,\nincluding 44,149 characters for `lifecycle.rs`. As a control, changing\n`>= 2` to `>= 3` in the code reports a difference.\n\n**Validation:**\n\n- `cargo fmt --all -- --check`: clean.\n- `cargo clippy --workspace --all-targets -- -D warnings`: clean with no\nfeatures and with `tokio,json,hot-join,sync-send`.\n- `cargo tfull`: 4,158 passed, 78 skipped. With `--features\ntokio,json,hot-join`: 4,159 passed, 78 skipped.\n- `cargo test --doc --features tokio,json,hot-join,sync-send`: 171\npassed.\n- `RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --features\nhot-join,tokio,json,sync-send --document-private-items`: clean. The\nno-feature private-items build fails on four links in `codec.rs` and\n`messages.rs` that predate this PR and that it does not touch; filed as\n#1153.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: 33 checks\npass.\n- `python3 -m pytest -q scripts/tests`: 3,675 passed, 2 skipped.\n- `model-impact.py affected --base origin/main`: no mapped impact.\n`public_api_census.py --check`: 2,983 symbols, matches.\n`check-changelog-release-ready.py`: OK.\n- `check-links.py`: 0 errors. `check-doc-claims.py`, `typos`, and\nmarkdownlint 0.50 with the `rumdl.toml` rule set on the changed\nMarkdown: clean.\n- **Fresh-context review:** 2 Major, 10 Minor and 7 Nit findings, all\nfixed. The Majors were an MD032 list spacing error, and the\n`apply_settled_drop_cuts` equivalence argument, which had been dropped\nand is now restored. The reviewer checked all nine moved sections\nagainst `main` with a script and found them verbatim.\n\n## Risks and rollback\n\n- **Risk:** a shortened comment loses a nuance. The long arguments moved\nverbatim, and a fresh-context review checked every rewritten comment\nagainst its code. Report-site line numbers in `lifecycle.rs` shift;\nviolation-site IDs hash the message, not the line.\n- **Size:** 11 files, +1,132/−1,457 (net −325). Most of the added lines\nare the moved design note.\n- **Review round 1:** OpenAI found nothing. CodeRabbit found 1 Minor,\nthe checkout-only path in the public rustdoc, fixed in d8be2a5f.\n- **Rollback:** revert the commits. No behavior, API, wire or proof\nchange.\n\n## Related Issues\n\nRelates to #593 (item 1, first slice). Approval: the operator's session\nprompt (\"correctness, API simplicity, and reducing the crate size\");\nclaim in #593 comment 7896276991.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-20T23:47:19Z",
+          "tree_id": "c023f35603817420ff3901e2a0893d0b4c8e7829",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/cfdb6dba0b358fc86184f15059b8a6186c1066f7"
+        },
+        "date": 1797811316245,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 60847,
+            "range": "± 940",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 31750,
+            "range": "± 876",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1862,
+            "range": "± 106",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1555,
+            "range": "± 87",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3114,
+            "range": "± 198",
             "unit": "ns/iter"
           }
         ]
