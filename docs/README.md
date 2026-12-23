@@ -45,6 +45,7 @@ These documents are for contributors interested in the formal verification appro
 | [TLA+ Specifications](../specs/tla/README.md) | Runnable TLA+ model checking specs |
 | [Spec Divergences](specs/spec-divergences.md) | Documented spec-implementation differences |
 | [Confirmed-Frame Fold](specs/confirmed-frame-fold.md) | Design notes for the `P2PSession` confirmed-frame fold |
+| [Hot-Join Lifecycle](specs/hot-join-lifecycle.md) | Design notes for hot-join and N-peer reactivation |
 
 ## Related Resources
 
