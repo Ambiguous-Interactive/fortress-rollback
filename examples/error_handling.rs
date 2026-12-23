@@ -591,6 +591,10 @@ fn error_recovery_patterns() {
     println!("               log::error!(\"Socket error: {{:?}}\", kind);");
     println!("               Action::Reconnect");
     println!("           }}");
+    println!("           FortressError::SpectatorDivergence {{ .. }}");
+    println!("           | FortressError::FrameArithmeticOverflow {{ .. }}");
+    println!("           | FortressError::FrameValueTooLarge {{ .. }} => Action::Fatal,");
+    println!("           FortressError::SpectatorStreamEnded {{ .. }} => Action::Reconnect,");
     println!("       }}");
     println!("   }}");
     println!("   ```");

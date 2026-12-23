@@ -18,6 +18,7 @@ replacement:
 | `try_start_spectator_session_multi` | `start_spectator_session_multi`, which now returns `Result` |
 | `with_max_frames_behind`, `with_catchup_speed` | `with_spectator_config` |
 | `with_sparse_saving_mode(true)` | `with_save_mode(SaveMode::Sparse)` |
+| `with_sparse_saving_mode(false)` | `with_save_mode(SaveMode::EveryFrame)` |
 | `FortressError::InvalidRequest { info }` | `InvalidRequestStructured { kind }` |
 | `FortressError::InvalidFrame { frame, reason }` | `InvalidFrameStructured { frame, reason }` |
 | `FortressError::SerializationError { context }` | `SerializationErrorStructured { kind }` |

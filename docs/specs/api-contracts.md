@@ -963,6 +963,7 @@ FortressRequest::AdvanceFrame { inputs }
 | `InvalidFrameStructured { frame, reason }`              | Frame invalid with structured reason     | Match on `InvalidFrameReason` variants |
 | `InternalErrorStructured { kind }`                      | Library bug with structured context      | Report bug with error details          |
 | `SerializationErrorStructured { kind }`                 | Serialization failure                    | Check input data format                |
+| `SocketErrorStructured { kind }`                        | Network socket operation failed          | Check network, retry connection        |
 | `FrameArithmeticOverflow { frame, operand, operation }` | Frame arithmetic overflow                | Check frame bounds                     |
 
 ### Selected `InvalidRequestKind` Variants — Runtime Input Delay and Peer Removal

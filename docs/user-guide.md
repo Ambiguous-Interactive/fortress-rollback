@@ -3799,6 +3799,10 @@ fn handle_error(error: FortressError) -> Action {
             eprintln!("Spectator stream ended at frame {}", frame);
             Action::Reconnect
         }
+        FortressError::SocketErrorStructured { kind } => {
+            eprintln!("Socket error: {:?}", kind);
+            Action::Reconnect
+        }
 
         // Desync: log and investigate
         FortressError::MismatchedChecksum { current_frame, mismatched_frames } => {
@@ -3831,12 +3835,12 @@ fn handle_error(error: FortressError) -> Action {
             eprintln!("Missing input for player {} at frame {}", player_handle, frame);
             Action::Continue
         }
-
-        // Fatal errors
         FortressError::InvalidFrameStructured { frame, reason } => {
             eprintln!("Invalid frame {}: {:?}", frame, reason);
             Action::Continue
         }
+
+        // Fatal errors
         FortressError::InternalErrorStructured { kind } => {
             eprintln!("Internal error (please report): {:?}", kind);
             Action::Fatal
@@ -3844,10 +3848,6 @@ fn handle_error(error: FortressError) -> Action {
         FortressError::SerializationErrorStructured { kind } => {
             eprintln!("Serialization error: {:?}", kind);
             Action::Fatal
-        }
-        FortressError::SocketErrorStructured { kind } => {
-            eprintln!("Socket error: {:?}", kind);
-            Action::Reconnect
         }
     }
 }
