@@ -518,6 +518,7 @@ fn start_p2p_session_reports_not_enough_players_for_huge_player_count_quickly() 
 }
 
 #[test]
+#[allow(deprecated)]
 fn legacy_spectator_setters_accept_large_user_configured_values() {
     let builder = SessionBuilder::<TestConfig>::new()
         .with_max_frames_behind(usize::MAX)
@@ -525,20 +526,44 @@ fn legacy_spectator_setters_accept_large_user_configured_values() {
         .with_catchup_speed(usize::MAX)
         .unwrap();
 
-    assert_eq!(builder.max_frames_behind, usize::MAX);
-    assert_eq!(builder.catchup_speed, usize::MAX);
     assert_eq!(builder.spectator_config.max_frames_behind, usize::MAX);
     assert_eq!(builder.spectator_config.catchup_speed, usize::MAX);
 }
 
 #[test]
+#[allow(deprecated)]
 fn legacy_spectator_setters_accept_zero_catchup_speed() {
     let builder = SessionBuilder::<TestConfig>::new()
         .with_catchup_speed(0)
         .unwrap();
 
-    assert_eq!(builder.catchup_speed, 0);
     assert_eq!(builder.spectator_config.catchup_speed, 0);
+}
+
+#[test]
+#[allow(deprecated)]
+fn legacy_spectator_setters_match_spectator_config() {
+    let config = SpectatorConfig {
+        max_frames_behind: 15,
+        catchup_speed: 3,
+        ..SpectatorConfig::default()
+    };
+    let from_config = SessionBuilder::<TestConfig>::new().with_spectator_config(config);
+    let from_setters = SessionBuilder::<TestConfig>::new()
+        .with_max_frames_behind(15)
+        .unwrap()
+        .with_catchup_speed(3)
+        .unwrap();
+
+    assert_eq!(from_setters.spectator_config, config);
+    let debug = format!("{from_config:?}");
+    assert_eq!(debug, format!("{from_setters:?}"));
+    assert!(
+        debug.contains(
+            "check_dist: 2, max_frames_behind: 15, catchup_speed: 3, has_violation_observer: false"
+        ),
+        "{debug}"
+    );
 }
 
 #[test]
