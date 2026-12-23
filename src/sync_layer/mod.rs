@@ -983,6 +983,17 @@ impl<T: Config> SyncLayer<T> {
         }
     }
 
+    /// Resets the prediction state of every queue with a detected misprediction.
+    /// Any other queue keeps its open prediction, so a real input that arrives
+    /// later is still compared with the value the session simulated.
+    pub(crate) fn reset_detected_mispredictions(&mut self) {
+        for queue in self.input_queues.iter_mut() {
+            if !queue.first_incorrect_frame().is_null() {
+                queue.reset_prediction();
+            }
+        }
+    }
+
     /// Captures the state a rollback mutates before its replay can fail: the
     /// frame cursors and every queue's prediction state (#900). Fails, before
     /// anything is mutated, only if the checkpoint buffer cannot be reserved.

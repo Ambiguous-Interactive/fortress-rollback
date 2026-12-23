@@ -248,7 +248,7 @@ StartRollback ==
 (* This models the production code path:                                    *)
 (*   if frame_to_load >= current_frame {                                   *)
 (*       debug!("Skipping rollback...");                                   *)
-(*       self.sync_layer.reset_prediction();                               *)
+(*       self.sync_layer.reset_detected_mispredictions();                  *)
 (*       return Ok(());                                                    *)
 (*   }                                                                      *)
 (* This happens when misprediction is detected at frame 0 (first frame)    *)

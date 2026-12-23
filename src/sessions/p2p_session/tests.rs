@@ -315,6 +315,87 @@ fn session_with_simulated_frames(
     session
 }
 
+/// A player dropped with its last input one frame behind the current frame
+/// leaves nothing to re-simulate. If the same advance then stops at the
+/// prediction limit, it must not forget another player's open prediction, or
+/// that player's late input corrects nothing and this peer desyncs (#1170).
+/// `Sparse` was never affected: it rolls back to its last save instead.
+#[test]
+fn drop_at_the_current_frame_keeps_other_players_open_predictions() {
+    for save_mode in [SaveMode::EveryFrame, SaveMode::Sparse] {
+        let local = PlayerHandle::new(0);
+        let dropped = PlayerHandle::new(1);
+        let late = PlayerHandle::new(2);
+        let mut session: P2PSession<TestConfig> = SessionBuilder::new()
+            .with_num_players(3)
+            .expect("num_players")
+            .with_save_mode(save_mode)
+            .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
+            .add_player(PlayerType::Local, local)
+            .expect("local player")
+            .add_player(PlayerType::Remote(test_addr(8093)), dropped)
+            .expect("dropped player")
+            .add_player(PlayerType::Remote(test_addr(8094)), late)
+            .expect("late player")
+            .start_p2p_session(DummySocket)
+            .expect("session");
+        session.state = SessionState::Running;
+        let receive = |session: &mut P2PSession<TestConfig>, handle: PlayerHandle, frame, value| {
+            assert!(session
+                .sync_layer
+                .add_remote_input(handle, PlayerInput::new(frame, value)));
+            session.local_connect_status[handle.as_usize()].last_frame = frame;
+        };
+        // Returns the frames the advance loaded.
+        let advance = |session: &mut P2PSession<TestConfig>| {
+            session.add_local_input(local, 1).expect("local input");
+            let mut loaded = Vec::new();
+            for request in session.advance_frame().expect("advance") {
+                match request {
+                    FortressRequest::SaveGameState { cell, frame } => {
+                        cell.save(frame, Some(0), Some(0));
+                    },
+                    FortressRequest::LoadGameState { frame, .. } => loaded.push(frame),
+                    FortressRequest::AdvanceFrame { .. } => {},
+                }
+            }
+            loaded
+        };
+        // The late player is heard through frame 1, the other through the last
+        // frame before the prediction limit stops the session.
+        receive(&mut session, late, Frame::new(0), 1);
+        receive(&mut session, late, Frame::new(1), 1);
+        let mut current = Frame::new(0);
+        for _ in 0..session.max_prediction + 4 {
+            let _ = advance(&mut session);
+            if session.current_frame() == current {
+                break;
+            }
+            receive(&mut session, dropped, current, 0);
+            current = session.current_frame();
+        }
+        let _ = advance(&mut session);
+        assert_eq!(
+            session.current_frame(),
+            current,
+            "staging: the session is at its prediction limit"
+        );
+        session.disconnect_player_at_frames(dropped, current - 1, None);
+        assert_eq!(
+            session.disconnect_frame, current,
+            "staging: the drop leaves nothing to re-simulate"
+        );
+        let _ = advance(&mut session);
+        // The real input for frame 2 differs from the prediction the session used.
+        receive(&mut session, late, Frame::new(2), 9);
+        let loaded = advance(&mut session);
+        assert!(
+            loaded.first().is_some_and(|&frame| frame <= Frame::new(2)),
+            "{save_mode:?}: the late input rolls the session back (loaded {loaded:?})"
+        );
+    }
+}
+
 /// Asserts the session failed closed: it left `Running` for good, so every
 /// later advance is refused instead of continuing from a state the
 /// application never reached.

@@ -454,15 +454,17 @@ ERROR:
 
 **Added (Session 47 - FV-GAP-6):** This operation handles the case where
 `first_incorrect_frame >= current_frame`, which can occur at frame 0 when a
-misprediction is detected before any frame has advanced.
+misprediction is detected before any frame has advanced, or when a player is
+dropped with its last input one frame behind the current frame.
 
 ```
 PRE:
-    first_incorrect_frame ≠ NULL_FRAME
+    first_incorrect_frame ≠ NULL_FRAME       -- From an input queue or a drop
     first_incorrect_frame >= current_frame   -- This is the trigger condition
 
 POST:
     first_incorrect_frame' = NULL_FRAME      -- Reset prediction tracking
+    -- An open prediction with no detected misprediction is kept (#1170)
     -- No state change (no load_frame call)
 
 COMMENT:
@@ -474,7 +476,7 @@ COMMENT:
     Production code (p2p_session.rs, adjust_gamestate):
         let load_target = frame_to_load.max(window_floor); // clamp UP to prediction-window floor
         if load_target >= current_frame {
-            self.sync_layer.reset_prediction();
+            self.sync_layer.reset_detected_mispredictions();
             return Ok(());  // Skip rollback
         }
 ```
