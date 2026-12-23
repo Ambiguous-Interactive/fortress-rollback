@@ -1961,8 +1961,9 @@ impl<T: Config> P2PSession<T> {
     ///   becomes reserved again, so a peer can refill it from the same address with
     ///   `SessionBuilder::start_hot_join_session`. Otherwise the slot stays dropped.
     /// - If the slot is in the middle of a hot-join reactivation, the call first closes that
-    ///   attempt and restores the slot's frozen state, then typically reports the slot as already
-    ///   removed. See [`disconnect_player`](Self::disconnect_player).
+    ///   attempt. Without evidence that the join committed, the slot's frozen state is restored and
+    ///   the call typically reports the slot as already removed. With it, the removal applies to
+    ///   the live slot. See [`disconnect_player`](Self::disconnect_player).
     /// - A joiner that has not applied its snapshot queues the removal until it does. If the
     ///   snapshot already shows the target dropped, the removal is satisfied without a
     ///   `PeerDropped`. If the join ends first, the removal is lost with the session, so bound the
