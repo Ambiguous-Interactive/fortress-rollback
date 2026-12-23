@@ -57,7 +57,7 @@ items and aliases that rendered rustdoc omits; this table remains the behavioral
 
 | Owner / surface | Features / platforms | Usage evidence | Risk hypothesis | Disposition / evidence |
 | --- | --- | --- | --- | --- |
-| `SessionBuilder::{try_,}start_spectator_session{,_multi}` | Core; native and WASM with a compatible socket | Spectator session tests, `sync-send`, `hot-join`, browser compile | `Option` erased startup errors; empty or duplicate failover hosts created ambiguous/unreachable sessions | Keep legacy `Option` wrappers; add exact Result APIs and pre-endpoint host validation. Issue #310 regressions cover exact errors, stable duplicate indices, and unchanged host order. |
+| `SessionBuilder::start_spectator_session{,_multi}` | Core; native and WASM with a compatible socket | Spectator session tests, `sync-send`, `hot-join`, browser compile | `Option` erased startup errors; empty or duplicate failover hosts created ambiguous/unreachable sessions | Return exact errors and validate hosts before endpoints; #1163 removed the `Option` wrappers. Issue #310 regressions cover exact errors, stable duplicate indices, and unchanged host order. |
 | `rle::{try_,}encode` | Core; all targets | Protocol compression, unit/property/fuzz tests | Allocation refusal collapsed to the same `[]` as valid empty input | Keep `try_encode` as the authoritative API; retain `encode` only as a documented violation-reporting compatibility fallback. Injected allocation refusal is distinct from `Ok([])`; golden RLE bytes are unchanged. |
 | `network::compression::{try_,}{delta_,}encode` | Doc-hidden core surface; all targets | Protocol send path and compression unit/property tests | Public empty-vector wrappers hid invalid widths or allocation refusal | Expose the existing structured Result paths; retain explicitly documented wrappers. Protocol send paths already use the fallible forms; wire bytes are unchanged. |
 | `{SessionMetrics,PeerMetrics,HotJoinMetrics,SpecViolation,InvariantViolation}::{try_,}to_json{,_pretty}` | `json`; all targets supported by `serde_json` | Metrics/telemetry tests and operator documentation | `Option<String>` erased serializer/allocation causes; direct `serde_json::to_string` could not make output reservation fallible | Add shared exact-count, fallible-reserve Result APIs with source-preserving `JsonSerializationError`; keep `Option` wrappers as explicit `.ok()` compatibility behavior. Failure injection and byte-identity regressions cover both formats. |
@@ -232,27 +232,6 @@ items and aliases that rendered rustdoc omits; this table remains the behavioral
 
 ---
 
-### `with_sparse_saving_mode(self, sparse_saving: bool) -> Self` *(deprecated)*
-
-> **Deprecated since 0.2.0:** Use `with_save_mode(SaveMode::Sparse)` instead.
-
-```rust
-/// Enable sparse saving (fewer saves, longer potential rollbacks).
-```
-
-**Pre:** None
-
-**Post:**
-
-- `sparse_saving = true` → `self.save_mode = SaveMode::Sparse`
-- `sparse_saving = false` → `self.save_mode = SaveMode::EveryFrame`
-
-**Errors:** None
-
-**Panics:** Never
-
----
-
 ### `with_disconnect_timeout(self, timeout: Duration) -> Self`
 
 ```rust
@@ -349,7 +328,7 @@ the notification delay is greater than the disconnect timeout.
 
 ---
 
-### `start_spectator_session(self, host_addr: T::Address, socket: impl NonBlockingSocket<T::Address> + 'static) -> Option<SpectatorSession<T>>`
+### `start_spectator_session(self, host_addr: T::Address, socket: impl NonBlockingSocket<T::Address> + 'static) -> FortressResult<SpectatorSession<T>>`
 
 ```rust
 /// Create a spectator session connected to a host.
@@ -359,10 +338,9 @@ the notification delay is greater than the disconnect timeout.
 
 **Post:**
 
-- Returns `Some(session)` with session created in `Synchronizing` state
-- Host endpoint begins synchronization
-- Returns `None` if
-  `try_start_spectator_session(self, host_addr, socket)` would return `Err`
+- Returns a session in `Synchronizing` state
+- The host endpoint begins synchronization
+- Construction sends no socket message before the session is returned
 
 **Spectator configuration validation:**
 
@@ -374,26 +352,6 @@ the notification delay is greater than the disconnect timeout.
   terminal drain advances buffered frames even with zero catch-up speed, then
   returns the terminal `SpectatorStreamEnded { frame }`.
 
-**Errors:** None (returns `Option`, not `Result`)
-
-**Panics:** Never
-
----
-
-### `try_start_spectator_session(self, host_addr: T::Address, socket: impl NonBlockingSocket<T::Address> + 'static) -> FortressResult<SpectatorSession<T>>`
-
-```rust
-/// Create a spectator session and preserve the startup error.
-```
-
-**Pre:** None (no player registration required)
-
-**Post:**
-
-- Returns a session in `Synchronizing` state
-- The host endpoint begins synchronization
-- Construction sends no socket message before the session is returned
-
 **Errors:**
 
 - The exact structured protocol or spectator configuration error
@@ -404,10 +362,10 @@ the notification delay is greater than the disconnect timeout.
 
 ---
 
-### `try_start_spectator_session_multi(self, host_addrs: &[T::Address], socket: impl NonBlockingSocket<T::Address> + 'static) -> FortressResult<SpectatorSession<T>>`
+### `start_spectator_session_multi(self, host_addrs: &[T::Address], socket: impl NonBlockingSocket<T::Address> + 'static) -> FortressResult<SpectatorSession<T>>`
 
 ```rust
-/// Create a failover spectator session and preserve the startup error.
+/// Create a failover spectator session connected to several hosts.
 ```
 
 **Pre:** None
@@ -423,12 +381,9 @@ the notification delay is greater than the disconnect timeout.
 
 - `InvalidRequestStructured { kind: NoSpectatorHosts }` - the address list is empty
 - `InvalidRequestStructured { kind: DuplicateSpectatorHost { first_index, duplicate_index } }` - an address repeats; indices identify the earliest repeated occurrence in caller order
-- The same configuration, serialization, protocol, and allocation errors as `try_start_spectator_session`
+- The same configuration, serialization, protocol, and allocation errors as `start_spectator_session`
 
 **Panics:** Never
-
-The compatibility `start_spectator_session_multi` method maps each error above
-to `None`.
 
 ---
 
@@ -830,7 +785,7 @@ remote-frame aging assumes symmetric one-way delay (`RTT/2`), so asymmetric path
   latch a terminal `FortressError::SpectatorDivergence` for future
   `advance_frame` calls. Already advanced frames are not rewritten.
 - Failover host addresses are unique because
-  `try_start_spectator_session_multi` rejects duplicates before construction.
+  `start_spectator_session_multi` rejects duplicates before construction.
 
 **Errors:**
 
@@ -993,18 +948,14 @@ FortressRequest::AdvanceFrame { inputs }
 
 ## Error Catalog
 
-### Legacy Variants
-
 | Error                                        | Cause                                | Recovery                      |
 | -------------------------------------------- | ------------------------------------ | ----------------------------- |
-| `InvalidRequest { info }`                    | Invalid operation/parameter (legacy) | Check info message, fix call  |
 | `InvalidPlayerHandle { handle, max_handle }` | Handle out of range or wrong type    | Use valid handle              |
-| `InvalidFrame { frame, reason }`             | Frame out of valid range (legacy)    | Check frame bounds            |
 | `NotSynchronized`                            | Operation requires Running state     | Wait for sync or call poll    |
 | `MissingInput { player_handle, frame }`      | Confirmed input not available        | Internal error, report bug    |
 | `PredictionThreshold`                        | Prediction window exceeded           | Wait before adding more input |
 
-### Structured Variants (Preferred)
+### Structured Variants
 
 | Error                                                   | Cause                                    | Recovery                               |
 | ------------------------------------------------------- | ---------------------------------------- | -------------------------------------- |

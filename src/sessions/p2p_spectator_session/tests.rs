@@ -535,7 +535,7 @@ fn queue_host_disconnect_input(
 }
 
 // Helper function to create a spectator session for testing
-fn create_test_spectator_session() -> Option<SpectatorSession<TestConfig>> {
+fn create_test_spectator_session() -> FortressResult<SpectatorSession<TestConfig>> {
     deterministic_spectator_builder()
         .with_num_players(2)
         .unwrap()
@@ -547,7 +547,7 @@ fn create_test_spectator_session_with_config(
     buffer_size: usize,
     max_frames_behind: usize,
     catchup_speed: usize,
-) -> Option<SpectatorSession<TestConfig>> {
+) -> FortressResult<SpectatorSession<TestConfig>> {
     use crate::SpectatorConfig;
     deterministic_spectator_builder()
         .with_num_players(num_players)
@@ -568,7 +568,7 @@ fn create_test_spectator_session_with_config(
 #[test]
 fn spectator_session_creates_successfully() {
     let session = create_test_spectator_session();
-    assert!(session.is_some());
+    assert!(session.is_ok());
 }
 
 // ==========================================
@@ -908,7 +908,7 @@ fn advance_capacity_does_not_overflow_with_huge_buffer_size() {
 #[test]
 fn spectator_session_with_custom_config() {
     let session = create_test_spectator_session_with_config(4, 120, 20, 3);
-    assert!(session.is_some());
+    assert!(session.is_ok());
     let session = session.unwrap();
     assert_eq!(session.num_players(), 4);
 }
@@ -916,7 +916,7 @@ fn spectator_session_with_custom_config() {
 #[test]
 fn spectator_session_single_player() {
     let session = create_test_spectator_session_with_config(1, 60, 10, 1);
-    assert!(session.is_some());
+    assert!(session.is_ok());
     let session = session.unwrap();
     assert_eq!(session.num_players(), 1);
 }
@@ -924,7 +924,7 @@ fn spectator_session_single_player() {
 #[test]
 fn spectator_session_many_players() {
     let session = create_test_spectator_session_with_config(8, 60, 10, 1);
-    assert!(session.is_some());
+    assert!(session.is_ok());
     let session = session.unwrap();
     assert_eq!(session.num_players(), 8);
 }
@@ -1066,7 +1066,7 @@ fn spectator_session_with_violation_observer() {
     use crate::telemetry::CollectingObserver;
 
     let observer = Arc::new(CollectingObserver::new());
-    let session: Option<SpectatorSession<TestConfig>> = deterministic_spectator_builder()
+    let session: FortressResult<SpectatorSession<TestConfig>> = deterministic_spectator_builder()
         .with_num_players(2)
         .unwrap()
         .with_violation_observer(observer)
@@ -1230,32 +1230,32 @@ fn spectator_config_all_presets_are_distinct() {
 fn spectator_session_with_minimum_buffer_size() {
     // Buffer size of 1 should work (edge case)
     let session = create_test_spectator_session_with_config(2, 1, 10, 1);
-    assert!(session.is_some());
+    assert!(session.is_ok());
 }
 
 #[test]
 fn spectator_session_with_zero_buffer_size_is_rejected() {
     let session = create_test_spectator_session_with_config(2, 0, 10, 1);
-    assert!(session.is_none());
+    assert!(session.is_err());
 }
 
 #[test]
 fn spectator_session_with_large_buffer_size() {
     let session = create_test_spectator_session_with_config(2, 1000, 10, 1);
-    assert!(session.is_some());
+    assert!(session.is_ok());
 }
 
 #[test]
 fn spectator_session_with_high_catchup_speed() {
     let session = create_test_spectator_session_with_config(2, 60, 10, 10);
-    assert!(session.is_some());
+    assert!(session.is_ok());
 }
 
 #[test]
 fn spectator_session_with_zero_max_frames_behind() {
     // Zero max_frames_behind means always in catchup mode
     let session = create_test_spectator_session_with_config(2, 60, 0, 2);
-    assert!(session.is_some());
+    assert!(session.is_ok());
 }
 
 // ==========================================
@@ -1275,7 +1275,7 @@ fn spectator_config_stream_delay_boundary_is_validated() {
             ..SpectatorConfig::default()
         })
         .start_spectator_session(test_addr(7400), DummySocket);
-    assert!(valid.is_some());
+    assert!(valid.is_ok());
 
     let invalid_single = SessionBuilder::<TestConfig>::new()
         .with_num_players(2)
@@ -1286,7 +1286,7 @@ fn spectator_config_stream_delay_boundary_is_validated() {
             ..SpectatorConfig::default()
         })
         .start_spectator_session(test_addr(7401), DummySocket);
-    assert!(invalid_single.is_none());
+    assert!(invalid_single.is_err());
 
     let invalid_multi = SessionBuilder::<TestConfig>::new()
         .with_num_players(2)
@@ -1297,7 +1297,7 @@ fn spectator_config_stream_delay_boundary_is_validated() {
             ..SpectatorConfig::default()
         })
         .start_spectator_session_multi(&[test_addr(7402), test_addr(7403)], DummySocket);
-    assert!(invalid_multi.is_none());
+    assert!(invalid_multi.is_err());
 }
 
 #[test]
@@ -1312,7 +1312,7 @@ fn spectator_config_builders_do_not_impose_arbitrary_buffer_caps() {
             ..SpectatorConfig::default()
         })
         .start_spectator_session(test_addr(7404), DummySocket);
-    assert!(large_buffer.is_some());
+    assert!(large_buffer.is_ok());
 
     let invalid_delay = SessionBuilder::<TestConfig>::new()
         .with_num_players(2)
@@ -1323,7 +1323,7 @@ fn spectator_config_builders_do_not_impose_arbitrary_buffer_caps() {
             ..SpectatorConfig::default()
         })
         .start_spectator_session_multi(&[test_addr(7405), test_addr(7406)], DummySocket);
-    assert!(invalid_delay.is_none());
+    assert!(invalid_delay.is_err());
 }
 
 #[test]
@@ -1473,7 +1473,7 @@ fn spectator_session_violation_observer_is_arc() {
     let observer = Arc::new(CollectingObserver::new());
     let observer_clone = Arc::clone(&observer);
 
-    let session: Option<SpectatorSession<TestConfig>> = deterministic_spectator_builder()
+    let session: FortressResult<SpectatorSession<TestConfig>> = deterministic_spectator_builder()
         .with_num_players(2)
         .unwrap()
         .with_violation_observer(observer)
@@ -5908,12 +5908,12 @@ fn spectator_remove_disconnected_hosts_ignores_invalid_indices() {
 }
 
 #[test]
-fn spectator_session_multi_host_empty_returns_none() {
-    let session: Option<SpectatorSession<TestConfig>> = deterministic_spectator_builder()
+fn spectator_session_multi_host_empty_is_rejected() {
+    let session: FortressResult<SpectatorSession<TestConfig>> = deterministic_spectator_builder()
         .with_num_players(2)
         .unwrap()
         .start_spectator_session_multi(&[], DummySocket);
-    assert!(session.is_none());
+    assert!(session.is_err());
 }
 
 // ==========================================

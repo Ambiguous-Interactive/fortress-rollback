@@ -7,6 +7,42 @@
 
 Fortress Rollback is the correctness-first, verified fork of the original `ggrs` crate. This guide explains how to migrate existing projects.
 
+## Upgrading from 0.16
+
+The next release removes API that duplicated another form (#1163). Each removed item has a direct
+replacement:
+
+| Removed | Use instead |
+| --- | --- |
+| `try_start_spectator_session` | `start_spectator_session`, which now returns `Result` |
+| `try_start_spectator_session_multi` | `start_spectator_session_multi`, which now returns `Result` |
+| `with_max_frames_behind`, `with_catchup_speed` | `with_spectator_config` |
+| `with_sparse_saving_mode(true)` | `with_save_mode(SaveMode::Sparse)` |
+| `FortressError::InvalidRequest { info }` | `InvalidRequestStructured { kind }` |
+| `FortressError::InvalidFrame { frame, reason }` | `InvalidFrameStructured { frame, reason }` |
+| `FortressError::SerializationError { context }` | `SerializationErrorStructured { kind }` |
+| `FortressError::InternalError { context }` | `InternalErrorStructured { kind }` |
+| `FortressError::SocketError { context }` | `SocketErrorStructured { kind }` |
+
+Release 0.16 no longer returned the removed error variants, so a match only needs those arms deleted.
+If you built one yourself, use the matching kind's `Custom(&'static str)` variant. It takes a static
+string, so log any run-time detail separately. To keep the old `Option` from a spectator start, add
+`.ok()`.
+
+`with_spectator_config` replaces the whole config, so set both spectator values in one call:
+
+```rust
+// Before
+builder.with_max_frames_behind(10)?.with_catchup_speed(2)?;
+
+// After
+builder.with_spectator_config(SpectatorConfig {
+    max_frames_behind: 10,
+    catchup_speed: 2,
+    ..SpectatorConfig::default()
+});
+```
+
 ## Upgrading from 0.14
 
 Lockstep sessions (`with_max_prediction_window(0)`) with desync detection on, the default, now
@@ -40,10 +76,9 @@ checksums are compared. `LoadGameState` is still never requested in lockstep.
 
 ## Upgrading from 0.13
 
-Spectator startup now has `Result`-returning APIs that preserve the exact
-failure cause. Existing `start_spectator_session` and
-`start_spectator_session_multi` calls still compile and return `Option`, but new
-code should use the `try_` forms:
+Spectator startup returns the exact failure cause. Release 0.14 added this as `try_` forms beside
+the old `Option` methods; `start_spectator_session` and `start_spectator_session_multi` now do it
+themselves (see [Upgrading from 0.16](#upgrading-from-016)):
 
 ```rust
 // Before: every startup failure became None.
@@ -55,7 +90,7 @@ let spectator = SessionBuilder::<GameConfig>::new()
 // After: configuration, serialization, protocol, and allocation errors remain distinct.
 let spectator = SessionBuilder::<GameConfig>::new()
     .with_num_players(2)?
-    .try_start_spectator_session(host_addr, socket)?;
+    .start_spectator_session(host_addr, socket)?;
 ```
 
 Failover spectator host addresses must now be nonempty and unique. Duplicate
@@ -65,7 +100,7 @@ before endpoint construction:
 
 ```rust
 let spectator = match SessionBuilder::<GameConfig>::new()
-    .try_start_spectator_session_multi(&hosts, socket)
+    .start_spectator_session_multi(&hosts, socket)
 {
     Err(FortressError::InvalidRequestStructured {
         kind:
@@ -178,7 +213,7 @@ requests and state in the application crate.
 - **Current wire protocol:** protocol v5 is the next compatibility boundary after protocol v4, which 0.15 shipped. Its handshake also carries each player link's `ProtocolConfig::pending_output_limit`: player peers must use the same value, and a mismatch fails the handshake with the new `IncompatibleSessionReason::PendingOutputLimit`, so exhaustive matches on that enum need a new arm. Spectator links do not compare it. The `ProtocolConfig` presets differ here (`default()` and `competitive()` use 128, `high_latency()` and `mobile()` 256, `debug()` 64), so player peers on different presets now fail the handshake unless each sets the same `pending_output_limit`. Every v5 `Input` also carries a one-byte `blank_reference` flag after `ack_frame`: set, the batch is a delta from the blank input rather than from the receiver's input at the frame before it (#1074). v5 rejects every older header at the handshake; upgrade every participant together.
 - **Wire protocol in 0.15:** protocol v4's handshake carries each player link's `InputQueueConfig::queue_length`: player peers must use the same value, and a mismatch fails the handshake with `IncompatibleSessionReason::QueueLength`. Spectator links do not compare it.
 - **Wire protocol in 0.14:** protocol v3 consolidated the coordinated-removal report values, membership/epoch metadata and snapshot membership, the terminal-attempt epoch, and the confirmed-history checksum basis token into one wire contract. The hot-join snapshot carries the bounded basis, so a delayed pre-rewrite report cannot relatch a false mismatch.
-- **Spectator startup after 0.13:** prefer the `try_start_spectator_session*` methods, and supply a nonempty list of unique failover hosts.
+- **Spectator startup after 0.13:** handle the error `start_spectator_session*` returns, and supply a nonempty list of unique failover hosts.
 - **Public-surface cleanup after 0.13:** replace `__internal::{rle_encode,rle_decode}` with `rle::{encode,decode}`.
 - **New in 0.10:** runtime input-delay adjustment (`set_input_delay`/`input_delay`), opt-in graceful peer drop (`DisconnectBehavior::ContinueWithout`, `with_disconnect_behavior`), explicit graceful removal (`remove_player`), and fail-closed redundant spectator divergence; exhaustive matches on `FortressEvent`, `FortressError`, `InvalidRequestKind`, `InternalErrorKind`, `SerializationErrorKind`, `RleDecodeReason`, and `DeltaDecodeReason` need new arms — see [0.10 section](#010-runtime-input-delay-disconnect-behavior-graceful-peer-removal-and-spectator-divergence).
 
@@ -442,10 +477,10 @@ let builder = SessionBuilder::<MyConfig>::new()
 ```rust
 use fortress_rollback::SaveMode;
 
-// Before (deprecated)
+// Before (ggrs)
 builder.with_sparse_saving_mode(true);
 
-// After (preferred)
+// After
 builder.with_save_mode(SaveMode::Sparse);
 ```
 

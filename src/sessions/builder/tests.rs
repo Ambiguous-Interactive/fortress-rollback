@@ -47,20 +47,6 @@ fn test_with_save_mode_sparse() {
 }
 
 #[test]
-#[allow(deprecated)]
-fn test_deprecated_with_sparse_saving_mode_true() {
-    let builder = SessionBuilder::<TestConfig>::new().with_sparse_saving_mode(true);
-    assert_eq!(builder.save_mode, SaveMode::Sparse);
-}
-
-#[test]
-#[allow(deprecated)]
-fn test_deprecated_with_sparse_saving_mode_false() {
-    let builder = SessionBuilder::<TestConfig>::new().with_sparse_saving_mode(false);
-    assert_eq!(builder.save_mode, SaveMode::EveryFrame);
-}
-
-#[test]
 fn test_builder_default_save_mode() {
     let builder = SessionBuilder::<TestConfig>::new();
     assert_eq!(builder.save_mode, SaveMode::EveryFrame);
@@ -518,52 +504,17 @@ fn start_p2p_session_reports_not_enough_players_for_huge_player_count_quickly() 
 }
 
 #[test]
-#[allow(deprecated)]
-fn legacy_spectator_setters_accept_large_user_configured_values() {
-    let builder = SessionBuilder::<TestConfig>::new()
-        .with_max_frames_behind(usize::MAX)
-        .unwrap()
-        .with_catchup_speed(usize::MAX)
-        .unwrap();
+fn with_spectator_config_stores_extreme_catch_up_values() {
+    for (max_frames_behind, catchup_speed) in [(usize::MAX, usize::MAX), (0, 0)] {
+        let config = SpectatorConfig {
+            catchup_speed,
+            max_frames_behind,
+            ..SpectatorConfig::default()
+        };
+        let builder = SessionBuilder::<TestConfig>::new().with_spectator_config(config);
 
-    assert_eq!(builder.spectator_config.max_frames_behind, usize::MAX);
-    assert_eq!(builder.spectator_config.catchup_speed, usize::MAX);
-}
-
-#[test]
-#[allow(deprecated)]
-fn legacy_spectator_setters_accept_zero_catchup_speed() {
-    let builder = SessionBuilder::<TestConfig>::new()
-        .with_catchup_speed(0)
-        .unwrap();
-
-    assert_eq!(builder.spectator_config.catchup_speed, 0);
-}
-
-#[test]
-#[allow(deprecated)]
-fn legacy_spectator_setters_match_spectator_config() {
-    let config = SpectatorConfig {
-        max_frames_behind: 15,
-        catchup_speed: 3,
-        ..SpectatorConfig::default()
-    };
-    let from_config = SessionBuilder::<TestConfig>::new().with_spectator_config(config);
-    let from_setters = SessionBuilder::<TestConfig>::new()
-        .with_max_frames_behind(15)
-        .unwrap()
-        .with_catchup_speed(3)
-        .unwrap();
-
-    assert_eq!(from_setters.spectator_config, config);
-    let debug = format!("{from_config:?}");
-    assert_eq!(debug, format!("{from_setters:?}"));
-    assert!(
-        debug.contains(
-            "check_dist: 2, max_frames_behind: 15, catchup_speed: 3, has_violation_observer: false"
-        ),
-        "{debug}"
-    );
+        assert_eq!(builder.spectator_config, config);
+    }
 }
 
 #[test]
@@ -614,19 +565,19 @@ fn every_network_session_start_rejects_zero_desync_interval() {
     let spectator = SessionBuilder::<TestConfig>::new()
         .with_desync_detection_mode(invalid_mode)
         .start_spectator_session(test_addr(7_502), DummySocket);
-    assert!(spectator.is_none());
+    assert!(spectator.is_err());
 
     let multi_spectator = SessionBuilder::<TestConfig>::new()
         .with_desync_detection_mode(invalid_mode)
         .start_spectator_session_multi(&[test_addr(7_503)], DummySocket);
-    assert!(multi_spectator.is_none());
+    assert!(multi_spectator.is_err());
 }
 
 #[test]
-fn try_start_spectator_session_preserves_configuration_error() {
+fn start_spectator_session_preserves_configuration_error() {
     let result = SessionBuilder::<TestConfig>::new()
         .with_desync_detection_mode(DesyncDetection::On { interval: 0 })
-        .try_start_spectator_session(test_addr(7_505), DummySocket);
+        .start_spectator_session(test_addr(7_505), DummySocket);
 
     assert!(matches!(
         result,
@@ -642,10 +593,10 @@ fn try_start_spectator_session_preserves_configuration_error() {
 }
 
 #[test]
-fn try_start_spectator_session_multi_preserves_configuration_error() {
+fn start_spectator_session_multi_preserves_configuration_error() {
     let result = SessionBuilder::<TestConfig>::new()
         .with_desync_detection_mode(DesyncDetection::On { interval: 0 })
-        .try_start_spectator_session_multi(&[test_addr(7_506)], DummySocket);
+        .start_spectator_session_multi(&[test_addr(7_506)], DummySocket);
 
     assert!(matches!(
         result,
@@ -661,9 +612,9 @@ fn try_start_spectator_session_multi_preserves_configuration_error() {
 }
 
 #[test]
-fn try_start_spectator_session_preserves_zero_width_input_error() {
+fn start_spectator_session_preserves_zero_width_input_error() {
     let result = SessionBuilder::<ZeroWidthInputConfig>::new()
-        .try_start_spectator_session(test_addr(7_507), DummySocket);
+        .start_spectator_session(test_addr(7_507), DummySocket);
 
     assert!(matches!(
         result,
@@ -674,13 +625,13 @@ fn try_start_spectator_session_preserves_zero_width_input_error() {
 }
 
 #[test]
-fn try_start_spectator_session_multi_rejects_empty_hosts_before_configuration() {
+fn start_spectator_session_multi_rejects_empty_hosts_before_configuration() {
     let result = SessionBuilder::<TestConfig>::new()
         .with_spectator_config(SpectatorConfig {
             buffer_size: 0,
             ..SpectatorConfig::default()
         })
-        .try_start_spectator_session_multi(&[], DummySocket);
+        .start_spectator_session_multi(&[], DummySocket);
 
     assert!(matches!(
         result,
@@ -691,7 +642,7 @@ fn try_start_spectator_session_multi_rejects_empty_hosts_before_configuration() 
 }
 
 #[test]
-fn try_start_spectator_session_multi_rejects_duplicate_hosts_before_endpoint_creation() {
+fn start_spectator_session_multi_rejects_duplicate_hosts_before_endpoint_creation() {
     let cases = [
         (vec![test_addr(7_510), test_addr(7_510)], (0usize, 1usize)),
         (
@@ -724,7 +675,7 @@ fn try_start_spectator_session_multi_rejects_duplicate_hosts_before_endpoint_cre
                 })),
                 ..ProtocolConfig::default()
             })
-            .try_start_spectator_session_multi(&host_addrs, DummySocket);
+            .start_spectator_session_multi(&host_addrs, DummySocket);
 
         assert!(matches!(
             result,
@@ -741,15 +692,6 @@ fn try_start_spectator_session_multi_rejects_duplicate_hosts_before_endpoint_cre
             "duplicate validation must precede endpoint construction"
         );
     }
-}
-
-#[test]
-fn legacy_multi_spectator_start_maps_duplicate_error_to_none() {
-    let addr = test_addr(7_515);
-    let session = SessionBuilder::<TestConfig>::new()
-        .start_spectator_session_multi(&[addr, addr], DummySocket);
-
-    assert!(session.is_none());
 }
 
 #[cfg(feature = "hot-join")]
@@ -815,22 +757,7 @@ fn start_p2p_session_reports_input_queue_allocation_failure() {
 }
 
 #[test]
-fn start_spectator_session_returns_none_when_buffer_reservation_fails() {
-    let session = SessionBuilder::<TestConfig>::new()
-        .with_num_players(2)
-        .unwrap()
-        .with_spectator_config(SpectatorConfig {
-            buffer_size: usize::MAX,
-            stream_delay: 0,
-            ..SpectatorConfig::default()
-        })
-        .start_spectator_session(test_addr(7_500), DummySocket);
-
-    assert!(session.is_none());
-}
-
-#[test]
-fn try_start_spectator_session_reports_buffer_reservation_failure() {
+fn start_spectator_session_reports_buffer_reservation_failure() {
     let result = SessionBuilder::<TestConfig>::new()
         .with_num_players(2)
         .unwrap()
@@ -839,7 +766,7 @@ fn try_start_spectator_session_reports_buffer_reservation_failure() {
             stream_delay: 0,
             ..SpectatorConfig::default()
         })
-        .try_start_spectator_session(test_addr(7_516), DummySocket);
+        .start_spectator_session(test_addr(7_516), DummySocket);
 
     let Err(error) = result else {
         panic!("oversized spectator buffer unexpectedly succeeded");
@@ -848,25 +775,13 @@ fn try_start_spectator_session_reports_buffer_reservation_failure() {
 }
 
 #[test]
-fn start_spectator_session_returns_none_when_event_queue_reservation_fails() {
-    let session = SessionBuilder::<TestConfig>::new()
-        .with_num_players(2)
-        .unwrap()
-        .with_event_queue_size(usize::MAX)
-        .unwrap()
-        .start_spectator_session(test_addr(7_501), DummySocket);
-
-    assert!(session.is_none());
-}
-
-#[test]
-fn try_start_spectator_session_reports_event_queue_reservation_failure() {
+fn start_spectator_session_reports_event_queue_reservation_failure() {
     let result = SessionBuilder::<TestConfig>::new()
         .with_num_players(2)
         .unwrap()
         .with_event_queue_size(usize::MAX)
         .unwrap()
-        .try_start_spectator_session(test_addr(7_517), DummySocket);
+        .start_spectator_session(test_addr(7_517), DummySocket);
 
     let Err(error) = result else {
         panic!("oversized spectator event queue unexpectedly succeeded");

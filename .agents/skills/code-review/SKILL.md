@@ -54,7 +54,7 @@ For determinism-sensitive changes, require a repeated seeded run with a state-ha
 For every new `match` on `FortressError` or its sub-enums:
 
 - Verify all variants are handled (no silent `_ =>` on `#[non_exhaustive]` enums that drops new cases)
-- Verify structured variants are preferred over legacy string variants
+- Verify errors carry structured reasons, not formatted strings
 - Verify `Result` values are propagated with `?`, not discarded with `let _ =`
 
 ### 1D. Enum Exhaustiveness

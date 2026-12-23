@@ -1014,7 +1014,7 @@ fn test_spectator_timeout_does_not_halt_host() -> Result<(), FortressError> {
 
 /// Drives a spectator that follows TWO independent P2P hosts (failover redundancy).
 ///
-/// Verifies that `try_start_spectator_session_multi` works end-to-end: both hosts
+/// Verifies that `start_spectator_session_multi` works end-to-end: both hosts
 /// feed identical confirmed inputs and the spectator advances correctly while
 /// reporting `num_hosts() == 2`.
 #[test]
@@ -1042,7 +1042,7 @@ fn test_multi_host_spectator_advances() -> Result<(), FortressError> {
     let mut spec = SessionBuilder::<StubConfig>::new()
         .with_num_players(2)?
         .with_protocol_config(protocol_config(&clock))
-        .try_start_spectator_session_multi(&[addr1, addr2], socket3)?;
+        .start_spectator_session_multi(&[addr1, addr2], socket3)?;
 
     assert_eq!(spec.num_hosts(), 2);
 
@@ -1140,7 +1140,7 @@ fn test_multi_host_spectator_failover_on_timeout() -> Result<(), FortressError> 
         .with_protocol_config(protocol_config(&clock))
         .with_disconnect_timeout(short_timeout)
         .with_disconnect_notify_delay(Duration::from_millis(50))
-        .try_start_spectator_session_multi(&[addr1, addr2], socket3)?;
+        .start_spectator_session_multi(&[addr1, addr2], socket3)?;
 
     // Synchronize everything.
     let mut synced = false;
@@ -1263,7 +1263,7 @@ fn run_primary_link_failure(
         .with_num_players(2)?
         .with_protocol_config(protocol_config(&clock))
         .with_spectator_config(spectator_config)
-        .try_start_spectator_session_multi(&[addr1, addr2], socket3)?;
+        .start_spectator_session_multi(&[addr1, addr2], socket3)?;
 
     let mut synced = false;
     for _ in 0..MAX_SYNC_ITERATIONS {
@@ -1403,24 +1403,13 @@ fn multi_host_spectator_after_a_primary_link_fails_mid_game_never_wedges(
     Ok(())
 }
 
-/// Back-compat: the empty multi-host address list returns `None`.
 #[test]
-fn test_multi_host_spectator_empty_returns_none() {
-    let (socket, _addr) = create_unconnected_socket(20050);
-    let session = SessionBuilder::<StubConfig>::new()
-        .with_num_players(2)
-        .unwrap()
-        .start_spectator_session_multi(&[], socket);
-    assert!(session.is_none());
-}
-
-#[test]
-fn test_multi_host_spectator_try_start_reports_host_list_errors() {
+fn test_multi_host_spectator_start_reports_host_list_errors() {
     let (empty_socket, _empty_addr) = create_unconnected_socket(20051);
     let empty_result = SessionBuilder::<StubConfig>::new()
         .with_num_players(2)
         .unwrap()
-        .try_start_spectator_session_multi(&[], empty_socket);
+        .start_spectator_session_multi(&[], empty_socket);
     assert!(matches!(
         empty_result,
         Err(FortressError::InvalidRequestStructured {
@@ -1432,7 +1421,7 @@ fn test_multi_host_spectator_try_start_reports_host_list_errors() {
     let duplicate_result = SessionBuilder::<StubConfig>::new()
         .with_num_players(2)
         .unwrap()
-        .try_start_spectator_session_multi(&[host_addr, host_addr], duplicate_socket);
+        .start_spectator_session_multi(&[host_addr, host_addr], duplicate_socket);
     assert!(matches!(
         duplicate_result,
         Err(FortressError::InvalidRequestStructured {
@@ -2286,7 +2275,7 @@ fn test_multi_host_inputs_confirmed_and_monotonic() -> Result<(), FortressError>
     let mut spec = SessionBuilder::<StubConfig>::new()
         .with_num_players(2)?
         .with_protocol_config(protocol_config(&clock))
-        .try_start_spectator_session_multi(&[addr1, addr2], socket3)?;
+        .start_spectator_session_multi(&[addr1, addr2], socket3)?;
 
     assert_eq!(spec.num_hosts(), 2);
 

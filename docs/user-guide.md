@@ -1309,13 +1309,12 @@ let mut spectator_session = SessionBuilder::<GameConfig>::new()
         stream_delay: 6,       // Stay 100ms behind live at 60 FPS
         ..Default::default()
     })
-    .try_start_spectator_session(host_addr, spectator_socket)?;
+    .start_spectator_session(host_addr, spectator_socket)?;
 ```
 
-The preferred `try_start_spectator_session` method preserves the structured
-configuration, serialization, protocol, or allocation error when startup fails.
-The older `start_spectator_session` method remains available when an `Option` is
-more convenient. `SpectatorConfig::buffer_size` must be greater than zero, and
+`start_spectator_session` returns the structured configuration, serialization,
+protocol, or allocation error when startup fails.
+`SpectatorConfig::buffer_size` must be greater than zero, and
 `stream_delay` must be smaller than `buffer_size`.
 
 For failover spectators created with `start_spectator_session_multi`, unresolved
@@ -1336,7 +1335,7 @@ Connection status comes from the selected host's whole-frame snapshot. Connected
 hosts that disagree on the same player/frame emit
 `FortressEvent::SpectatorDivergence` and make future `advance_frame` calls
 return `FortressError::SpectatorDivergence`. Failover host lists must be
-nonempty and contain unique addresses; `try_start_spectator_session_multi`
+nonempty and contain unique addresses; `start_spectator_session_multi`
 reports the empty or duplicate indices before constructing endpoints. When every
 host disconnects cleanly, the spectator may still advance through frames
 that were already buffered; after those buffered frames are no longer viewable,
@@ -2567,7 +2566,7 @@ let mut session = SessionBuilder::<GameConfig>::new()
         catchup_speed: 2,      // How fast to catch up
         ..SpectatorConfig::default()
     })
-    .try_start_spectator_session(host_addr, socket)?;
+    .start_spectator_session(host_addr, socket)?;
 
 // Spectator loop
 loop {
@@ -3539,9 +3538,6 @@ This section documents all configuration options available when building a sessi
 | `with_time_sync_config(config)`          | `TimeSyncConfig::default()`   | Time synchronization averaging                                                                     |
 | `with_input_queue_config(config)`        | `InputQueueConfig::default()` | Input queue buffer sizing                                                                          |
 | `with_event_queue_size(size)`            | 100                           | Hard event bound; queued routine first, else incoming routine or oldest durable is discarded        |
-| `with_max_frames_behind(frames)`         | 10                            | Deprecated: use `with_spectator_config()` instead                                                  |
-| `with_catchup_speed(speed)`              | 1                             | Deprecated: use `with_spectator_config()` instead                                                  |
-| `with_sparse_saving_mode(bool)`          | `false`                       | Deprecated: use `with_save_mode()` instead                                                         |
 | `with_lan_defaults()`                    | —                             | Preset: LAN-optimized config (SyncConfig::lan + ProtocolConfig::competitive + TimeSyncConfig::lan) |
 | `with_internet_defaults()`               | —                             | Preset: Internet-optimized config (defaults + input delay 2)                                       |
 | `with_high_latency_defaults()`           | —                             | Preset: Mobile/high-latency config (mobile presets + input delay 4)                                |
@@ -3677,9 +3673,8 @@ let config = SpectatorConfig {
 ```
 
 `buffer_size` must be greater than zero, and `stream_delay` must be less than
-`buffer_size`; the preferred `try_start_spectator_session*` methods return the
-exact structured error for invalid spectator configuration. The compatibility
-`start_spectator_session*` methods map startup errors to `None`.
+`buffer_size`; the `start_spectator_session*` methods return the exact
+structured error for invalid spectator configuration.
 `catchup_speed == 0` is allowed for compatibility. While at least one host
 remains, catch-up mode triggered with zero speed attempts no frame and
 `advance_frame` returns `Ok(<empty>)`. Once every host has left, the terminal
@@ -3766,17 +3761,17 @@ Fortress Rollback uses `FortressError` for all error conditions. The enum is exh
 | --------------------------------------------------------- | -------------------------------------- | ------------------------------------------------------------- |
 | `PredictionThreshold`                                     | Too far ahead without confirmed inputs | Wait for network to catch up; skip this frame's input         |
 | `NotSynchronized`                                         | Session not yet synchronized           | Keep polling; check `SessionState::Running` before operations |
-| `InvalidRequest { info }`                                 | Invalid API usage                      | Fix code; this is a programming error                         |
+| `InvalidRequestStructured { kind }`                       | Invalid API usage                      | Fix code; this is a programming error                         |
 | `InvalidPlayerHandle { handle, max_handle }`              | Handle out of range                    | Use handles 0 to num_players-1                                |
-| `InvalidFrame { frame, reason }`                          | Frame number invalid                   | Check frame is in valid range                                 |
+| `InvalidFrameStructured { frame, reason }`                | Frame number invalid                   | Check frame is in valid range                                 |
 | `MissingInput { player_handle, frame }`                   | Required input not available           | Ensure inputs are added before advancing                      |
 | `MismatchedChecksum { current_frame, mismatched_frames }` | Desync in SyncTestSession              | Debug non-determinism                                         |
 | `SpectatorTooFarBehind`                                   | Spectator can't catch up               | Reconnect spectator                                           |
 | `SpectatorDivergence { frame, player }`                   | Redundant spectator hosts disagreed    | Stop this spectator session; reconnect or inspect hosts       |
 | `SpectatorStreamEnded { frame }`                          | All hosts left; stream ended or never synced | Terminal truncation: stop and restart the spectator session |
-| `SerializationError { context }`                          | Serialization failed                   | Check input/state serialization                               |
-| `SocketError { context }`                                 | Network socket error                   | Check network, retry connection                               |
-| `InternalError { context }`                               | Library bug                            | Please report!                                                |
+| `SerializationErrorStructured { kind }`                   | Serialization failed                   | Check input/state serialization                               |
+| `SocketErrorStructured { kind }`                          | Network socket error                   | Check network, retry connection                               |
+| `InternalErrorStructured { kind }`                        | Library bug                            | Please report!                                                |
 
 ### Error Handling Patterns
 
@@ -3804,7 +3799,6 @@ fn handle_error(error: FortressError) -> Action {
             eprintln!("Spectator stream ended at frame {}", frame);
             Action::Reconnect
         }
-        FortressError::SocketError { .. } => Action::Reconnect,
 
         // Desync: log and investigate
         FortressError::MismatchedChecksum { current_frame, mismatched_frames } => {
@@ -3814,17 +3808,13 @@ fn handle_error(error: FortressError) -> Action {
 
         // Invalid requests: likely programming errors in application code
         // Log for debugging, then signal fatal error (let app decide how to handle)
-        FortressError::InvalidRequest { info } => {
-            eprintln!("Invalid request (likely programming error): {info}");
+        FortressError::InvalidRequestStructured { kind } => {
+            eprintln!("Invalid request (likely programming error): {kind}");
             Action::Fatal
         }
         FortressError::InvalidPlayerHandle { handle, max_handle } => {
             eprintln!("Invalid player handle {handle} (max: {max_handle}) — check player setup");
             Action::Fatal
-        }
-        FortressError::InvalidFrame { frame, reason } => {
-            eprintln!("Invalid frame {}: {}", frame, reason);
-            Action::Continue
         }
 
         // Frame arithmetic errors: typically from overflow in frame calculations
@@ -3843,26 +3833,12 @@ fn handle_error(error: FortressError) -> Action {
         }
 
         // Fatal errors
-        FortressError::SerializationError { context } => {
-            eprintln!("Serialization error: {}", context);
-            Action::Fatal
-        }
-        FortressError::InternalError { context } => {
-            eprintln!("Internal error (please report): {}", context);
-            Action::Fatal
-        }
-
-        // Structured variants (preferred for new code)
         FortressError::InvalidFrameStructured { frame, reason } => {
             eprintln!("Invalid frame {}: {:?}", frame, reason);
             Action::Continue
         }
         FortressError::InternalErrorStructured { kind } => {
             eprintln!("Internal error (please report): {:?}", kind);
-            Action::Fatal
-        }
-        FortressError::InvalidRequestStructured { kind } => {
-            eprintln!("Invalid request (likely programming error): {kind:?}");
             Action::Fatal
         }
         FortressError::SerializationErrorStructured { kind } => {

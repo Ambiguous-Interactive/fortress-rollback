@@ -15,8 +15,8 @@ fn test_prediction_threshold_display() {
 
 #[test]
 fn test_invalid_request_display() {
-    let err = FortressError::InvalidRequest {
-        info: "test error info".to_string(),
+    let err = FortressError::InvalidRequestStructured {
+        kind: InvalidRequestKind::Custom("test error info"),
     };
     let display = format!("{}", err);
     assert!(display.contains("Invalid Request"));
@@ -63,9 +63,9 @@ fn test_spectator_divergence_display() {
 
 #[test]
 fn test_invalid_frame_display() {
-    let err = FortressError::InvalidFrame {
+    let err = FortressError::InvalidFrameStructured {
         frame: Frame::new(42),
-        reason: "frame is in the past".to_string(),
+        reason: InvalidFrameReason::Custom("frame is in the past"),
     };
     let display = format!("{}", err);
     assert!(display.contains("Invalid frame"));
@@ -99,8 +99,8 @@ fn test_missing_input_display() {
 
 #[test]
 fn test_serialization_error_display() {
-    let err = FortressError::SerializationError {
-        context: "failed to serialize game state".to_string(),
+    let err = FortressError::SerializationErrorStructured {
+        kind: SerializationErrorKind::Custom("failed to serialize game state"),
     };
     let display = format!("{}", err);
     assert!(display.contains("Serialization error"));
@@ -109,8 +109,8 @@ fn test_serialization_error_display() {
 
 #[test]
 fn test_internal_error_display() {
-    let err = FortressError::InternalError {
-        context: "unexpected state transition".to_string(),
+    let err = FortressError::InternalErrorStructured {
+        kind: InternalErrorKind::Custom("unexpected state transition"),
     };
     let display = format!("{}", err);
     assert!(display.contains("Internal error"));
@@ -120,8 +120,8 @@ fn test_internal_error_display() {
 
 #[test]
 fn test_socket_error_display() {
-    let err = FortressError::SocketError {
-        context: "connection refused".to_string(),
+    let err = FortressError::SocketErrorStructured {
+        kind: SocketErrorKind::Custom("connection refused"),
     };
     let display = format!("{}", err);
     assert!(display.contains("Socket error"));
@@ -138,8 +138,8 @@ fn test_error_debug() {
 #[test]
 #[allow(clippy::redundant_clone)] // Testing Clone trait implementation
 fn test_error_clone() {
-    let err = FortressError::InvalidRequest {
-        info: "test".to_string(),
+    let err = FortressError::InvalidRequestStructured {
+        kind: InvalidRequestKind::Custom("test"),
     };
     let cloned = err.clone();
     assert_eq!(err, cloned);

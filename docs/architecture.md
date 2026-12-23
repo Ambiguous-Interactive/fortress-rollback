@@ -349,9 +349,7 @@ For observers who don't contribute inputs:
 ```rust
 let session = SessionBuilder::<MyConfig>::new()
     .with_num_players(2)?
-    .try_start_spectator_session(host_addr, socket)?;
-// The try_ constructor preserves structured configuration, serialization,
-// protocol, and allocation failures. The legacy constructor returns Option.
+    .start_spectator_session(host_addr, socket)?;
 ```
 
 **Features:**
@@ -1071,20 +1069,12 @@ All errors use a single enum (see [User Guide - Error Handling](user-guide.md#er
 
 ```rust
 pub enum FortressError {
-    // Legacy string-based variants (still supported):
     PredictionThreshold,
     NotSynchronized,
-    InvalidRequest { info: String },
     InvalidPlayerHandle { handle: PlayerHandle, max_handle: PlayerHandle },
-    InvalidFrame { frame: Frame, reason: String },
     MissingInput { player_handle: PlayerHandle, frame: Frame },
     MismatchedChecksum { current_frame: Frame, mismatched_frames: Vec<Frame> },
     SpectatorTooFarBehind,
-    SerializationError { context: String },
-    SocketError { context: String },
-    InternalError { context: String },
-
-    // Structured variants (preferred for new code — zero-allocation on hot paths):
     InvalidRequestStructured { kind: InvalidRequestKind },
     InvalidFrameStructured { frame: Frame, reason: InvalidFrameReason },
     InternalErrorStructured { kind: InternalErrorKind },
