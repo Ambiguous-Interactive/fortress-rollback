@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798057100559,
+  "lastUpdate": 1798062671596,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "888f6e21f3a24ebd63bef769edf73725312636c6",
-          "message": "fix(coordinated-drop): discard a deferred-prepare overflow instead of halting the coordinator (#1034) (#1055)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1034.\n\n## Problem (P2: a faulty or hostile peer halts the coordinator, failing\nclosed)\n\nWhile the coordinator holds a Committed coordinated-drop attempt, it\ndefers prepares for other targets in `deferred_prepares`, which holds at\nmost `num_players` entries and dedupes by operation id. Past that bound,\n`coordinated_drop_accept_prepare_with_act` returned\n`Err(ResourceLimit)`. `poll_coordinated_drop` turned that into\n`coordinated_drop_fail_closed`, which failed the Committed attempt\nclosed and halted the coordinator.\n\nThe overflow is peer-controlled. One participant that keeps proposing\nnew prepare identities during the Committed window could halt the\ncoordinator.\n\nReview found the bound is reachable by honest traffic as well, with 6 or\nmore players. Each requester resends one live identity, and stale\nentries stay queued until the drain, giving about 2R−1 entries for R\nrequesters. So on main an honest session could halt its coordinator,\ntoo.\n\n## Fix\n\nA deferred copy is not state, so dropping one is equivalent to losing it\nin transit. The overflow is now discarded through\n`coordinated_drop_discard_artifact` (a Warning violation, the #505 rule\nfor peer-controlled artifacts), and the call returns `Ok`.\n\nThe coordinator keeps running, and the Committed attempt resolves\nnormally. A requester resends its live prepare every poll, so a dropped\ncopy comes back.\n\nI chose this over the alternatives:\n\n- `note_rejected` would send `Superseded`, so the requester would mint a\nnew identity at once and the rejections would repeat. Under trace\nvalidation it would also record a rejection the model allows only for a\ncomparator loss.\n- Evicting the oldest entry would let a flooder push out honest entries.\n\nThis reuses an existing violation site, so the site baseline is\nunchanged.\n\n## Test (red first)\n\n\n`a_deferred_prepare_overflow_is_discarded_without_halting_the_coordinator`\nsets up a 5-player coordinator with a seeded Committed attempt on target\n3, then sends six distinct prepares for target 4. It asserts:\n\n- every call returns `Ok`;\n- the queue stays at 5;\n- the attempt is still Committed;\n- the discard is reported.\n\nIt failed on main: prepare 6 returned `Err(ResourceLimit)`. It also\nasserts the queue holds sequences 1–5 exactly, no halt ceiling is set,\nand the violation names `ResourceLimit`.\n\n## Validation\n\n- fmt, and clippy with all features and with no `hot-join`.\n- nextest: the full feature set 4042 and the hot-join set 4041; lib\n2536, sessions 347, simulation (hot-join) 502. No simulation digest\nmoved.\n- `agent-preflight --full`, including the violation-site baseline.\n- Model impact: none.\n\n## Review\n\nA fresh-context review found no Critical or Major problems. It confirmed\nred then green, and that safety doesn't depend on a deferred entry:\ndeferral runs after validation and the epoch gate, before any state is\ninstalled. It also confirmed no TLA spec models the bound or its abort.\n\nIts Minor findings (the rationale comment, the CHANGELOG wording and the\ntest tightening) are fixed. #1054 tracks a fallback deadline rewind that\nthis fix makes reachable in one more case.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-14T06:14:51Z",
-          "tree_id": "48a04e3a9cc9a8a3380869e3f6211b260185a0bf",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/888f6e21f3a24ebd63bef769edf73725312636c6"
-        },
-        "date": 1797229773844,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60926,
-            "range": "± 552",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 28390,
-            "range": "± 495",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1863,
-            "range": "± 109",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1556,
-            "range": "± 114",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3006,
-            "range": "± 189",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5505,
             "range": "± 229",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ada126aed9ca24d4ea652aece85269b736f2e212",
+          "message": "chore(crate): trim p2p_session.rs comments to their why (#593) (#1166)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** Next slice of #593: shrink what we ship to crates.io and make\n`src/sessions/p2p_session.rs` readable. Comments made up 60% of it.\n\n- Comments are cut to the non-obvious \"why\". The file goes from 290 KB\nto 207 KB and loses about 1,280 lines.\n- Nine long hot-join arguments move to\n`docs/specs/hot-join-lifecycle.md`. The removal protocol moves from\n`remove_player`'s rustdoc to a new `docs/specs/coordinated-removal.md`.\nThe crates.io archive includes neither. The moved text has small edits\nwhere it pointed at \"below\" or was inaccurate.\n- **Public rustdoc is shorter** for `remove_player`,\n`disconnect_player`, `set_input_delay`, `confirmed_frame`,\n`advance_frame`, `violation_observer` and\n`peer_checksum_mismatch_count`. Each keeps what a caller needs.\n`set_input_delay` now also lists the `ConfigValueOutOfRange` error it\ncould already return, and no longer lists errors only a library bug can\ncause one by one.\n\n**Package size** (`cargo package`): 643,597 to 617,068 bytes compressed\n(-26,529, -4.1%).\n\n**No code changes.** With comments stripped, the token stream of\n`p2p_session.rs` is identical to `main` by two independently written\nlexers.\n\nA fresh-context review compared every hunk with the code. It found no\nmajor problem, seven minor inaccuracies and some nits, all fixed here.\nTwo of the inaccuracies were already in the old comments.\n\n**Risk.** A shortened comment could mislead. **Rollback.** Revert;\nnothing at run time depends on this.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no code changed)\n- [ ] I have added tests that prove my fix is effective or my feature\nworks (n/a: comments only)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (run with\n`tokio,json,hot-join,sync-send` and with no features, both `-D\nwarnings`)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(n/a: documentation only)\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- (None)\n\n**Manual testing performed:**\n\n- On the final tree: `cargo tfull` 4,152 passed; rustdoc with `-D\nwarnings`, both default and private-items with features; public API\ncensus unchanged (2,935 symbols); model impact none; full agent\npreflight.\n- On the first commit, before the comment corrections: clippy; nextest\nwith `tokio,json,hot-join` 4,137 passed; doctests 171 passed; script\ntests 3,675 passed, 2 skipped.\n\n## Related Issues\n\nRelates to #593\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-23T21:34:54Z",
+          "tree_id": "999638b4201781b5bb83d59b2cffefa2c8e84436",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/ada126aed9ca24d4ea652aece85269b736f2e212"
+        },
+        "date": 1798062669006,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 60741,
+            "range": "± 1232",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 30815,
+            "range": "± 444",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1862,
+            "range": "± 105",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1557,
+            "range": "± 106",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3124,
+            "range": "± 211",
             "unit": "ns/iter"
           }
         ]
