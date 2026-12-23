@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798053823202,
+  "lastUpdate": 1798057100559,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "07e8caf3824b34e9cfcc09c68c4dd2c7f1daf58a",
-          "message": "fix(hot-join): an N-peer joiner floors an endpoint carrying any live slot (#1051) (#1053)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1051.\n\n## Problem\n\n#1050 (fix for #1045) gives a hot-joiner's endpoints an activation\nfloor. Until an endpoint has received an input, the joiner holds back a\nfirst `Input` that doesn't cover its activation frame F. An Input the\npeer sent before its backfill can start past F and arrive first;\naccepting it would make the stream from F look stale and wedge the join.\n\nAt the N-peer joiner apply, the floor was set only when every slot on an\nendpoint was carried live in the snapshot. An endpoint carrying one live\nslot and one dead slot (a remote with several local players, one of them\ndropped) got no floor, so the #1045 wedge could still reach it. Review\nround 2 on #1050 found this.\n\nIt isn't a regression: before #1050 no endpoint had a floor.\n\n## Fix\n\n- The floor decision moves into `endpoint_carries_a_live_slot(handles,\ncarried)`, and the rule changes from all slots live to any slot live.\n  - A live slot's peer is a survivor that streams from F.\n- A dead slot on the same endpoint can only be rejoined through that\nsame peer.\n- An endpoint whose slots are all carried dead still gets no floor,\nbecause a later joiner of one of them streams from its own, later\nactivation frame.\n- CHANGELOG: the `[Unreleased]` rule folds fixes to unreleased code into\nthe existing entry. The #1045 entry already describes the shipped\nbehavior, so it only gains the `#1051` reference.\n\n## Review\n\nA fresh-context review found no Critical or Major problems. It confirmed\nthat a slot stays tied to one address (`rearm_for_rejoin` keeps handles\nand address), and that the live peer must leave, disconnecting the whole\nendpoint, before its dead slot can rejoin. The rebuild then clears the\nfloor. It also confirmed the rule matches the serving side's survivor\nrule (`npeer_survivor_addrs` skips an endpoint only when all its slots\nare reserved), and that spectators and the joiner's own slot never reach\nthis loop.\n\nIts Minor findings (doc wording and the CHANGELOG reference) are fixed.\nIt also noted that no session-level test checks the N-peer apply call\nsite; this PR's exit criteria accept a unit test.\n- PLAN: queues #1052, the missed mutant in the N-peer freeze-claim gate\nthat #1048's merge-group mutation lane surfaced.\n\n## Tests\n\n`an_npeer_joiner_floors_an_endpoint_carrying_any_live_slot` (lib)\ncovers:\n\n- a live slot;\n- a live and a dead slot, in either order;\n- only dead slots;\n- a slot the snapshot doesn't carry;\n- no slots.\n\nIt fails against the old all-live rule (\"a live and a dead slot on one\nendpoint\").\n\n## Validation\n\n- fmt, and clippy with all features and with no `hot-join`.\n- nextest: the full feature set 4041 and the hot-join set 4040;\nsimulation (hot-join) 502.\n- `agent-preflight --full`.\n- Model impact: none.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-14T05:52:50Z",
-          "tree_id": "f015b94ea9e6dedd72e2cca8489405e4249c4e19",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/07e8caf3824b34e9cfcc09c68c4dd2c7f1daf58a"
-        },
-        "date": 1797228318115,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 32224,
-            "range": "± 2689",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 16130,
-            "range": "± 844",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 535,
-            "range": "± 87",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 720,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5380,
-            "range": "± 104",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 7760,
             "range": "± 244",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "c576a22f2a4c0d5c0c88a478c129f2b488ef23d2",
+          "message": "refactor(api): remove duplicate builder methods and string error variants (#1163) (#1165)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** Leave one public way to do each thing (#1163). The operator\napproved all of these removals on 2026-12-23, without a deprecation\nperiod.\n\n- `start_spectator_session` and `start_spectator_session_multi` return\n`Result` with the exact startup error. The `try_` names and the `Option`\nforms are gone.\n- Removed `with_max_frames_behind` and `with_catchup_speed` (use\n`with_spectator_config`) and `with_sparse_saving_mode` (use\n`with_save_mode`).\n- Removed the string-based `FortressError::{InvalidRequest,\nInvalidFrame, SerializationError, InternalError, SocketError}`. No\nlibrary code in 0.16.0 built them. The `Structured` variants keep their\nnames.\n- `SessionBuilder`'s `Debug` output no longer prints two spectator\nsettings twice.\n\nThe public API snapshot goes from 2,983 to 2,935 symbols.\n`docs/migration.md` has a table with the replacement for every removed\nitem.\n\n**Behaviour.** The start methods keep the bodies of the old `try_`\nmethods. Nothing changes at run time except the `Debug` output.\n\n**Risk.** Callers must update. **Rollback.** Revert; nothing has been\nreleased with it.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [x] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (run with\n`tokio,json,hot-join,sync-send` and with no features, both `-D\nwarnings`)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [x] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- Eight tests deleted: seven in `builder/tests.rs` and one in\n`tests/sessions/spectator.rs`. They covered only a removed setter, the\nold `Debug` fields, or an error mapped to `None`; the matching\nexact-error tests remain.\n- Large and zero catch-up values are now tested through\n`with_spectator_config`.\n- Other spectator tests check `Ok`/`Err` instead of `Some`/`None`.\n\n**Manual testing performed:**\n\n- First commit: `cargo tfull` 4,152 passed; doctests 171 passed;\nprivate-items rustdoc with `-D warnings`; API census.\n- Final commit (docs, comments and example text only after that):\nclippy, nextest with `tokio,json,hot-join` 4,137 passed, full agent\npreflight.\n- An independent review found no code defects; its documentation\nfindings are fixed here.\n\n## Related Issues\n\nCloses #1163\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-23T20:03:22Z",
+          "tree_id": "ddc2389bcd7d0fd083481ecad146d7f72fd32964",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/c576a22f2a4c0d5c0c88a478c129f2b488ef23d2"
+        },
+        "date": 1798057098859,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 29876,
+            "range": "± 630",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 17055,
+            "range": "± 1217",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 630,
+            "range": "± 64",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 740,
+            "range": "± 43",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5505,
+            "range": "± 229",
             "unit": "ns/iter"
           }
         ]
