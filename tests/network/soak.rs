@@ -43,10 +43,12 @@ const POLL_INTERVAL: Duration = Duration::from_millis(16);
 const MAX_STEPS_PER_TARGET_FRAME: i64 = 8;
 const MAX_CHECKSUM_HISTORY: usize = 32;
 const PENDING_OUTPUT_LIMIT: u64 = 128;
-/// Spectator buffer. Each replaced host leaves silently, so the spectator
-/// resolves nothing for the 2 s disconnect timeout (125 frames at
-/// [`POLL_INTERVAL`]) while the other hosts keep forwarding. The default 60
-/// frames cannot cover that, and the stream would end at the first hot join.
+/// Spectator buffer. The first hot join replaces the spectator's primary host,
+/// which leaves silently, so the spectator resolves nothing for the 2 s
+/// disconnect timeout (125 frames at [`POLL_INTERVAL`]) while the other hosts
+/// keep forwarding. The default 60 frames cannot cover that, and the stream
+/// would end there. Later joins replace the same slot, which the spectator no
+/// longer follows, so each phase stages one failover.
 const SPECTATOR_BUFFER_FRAMES: usize = 256;
 /// Most frames the spectator may trail the mesh's confirmed frame at a
 /// checkpoint. Checkpoints fall outside the failover window, so by then the
