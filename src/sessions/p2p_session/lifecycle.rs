@@ -737,9 +737,11 @@ impl<T: Config> P2PSession<T> {
         }
 
         // A misprediction at the current frame (e.g. frame 0) leaves nothing to
-        // roll back; the next advance uses the corrected inputs.
+        // roll back; the next advance uses the corrected inputs. Other queues keep
+        // their open predictions: this call may not advance (at the prediction
+        // limit, say), and then nothing would predict those frames again (#1170).
         if load_target >= current_frame {
-            self.sync_layer.reset_prediction();
+            self.sync_layer.reset_detected_mispredictions();
             return Ok(());
         }
 
