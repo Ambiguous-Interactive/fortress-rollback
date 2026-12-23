@@ -1474,18 +1474,12 @@ fn test_burst_packet_loss() -> Result<(), FortressError> {
         let _ = sess1.add_local_input(PlayerHandle::new(0), StubInput { inp: i });
         let _ = sess2.add_local_input(PlayerHandle::new(1), StubInput { inp: i });
 
-        // May fail with InvalidFrame early on - that's okay.
+        // May fail with InvalidFrameStructured early on - that's okay.
         handle_advance_frame_allowing(sess1.advance_frame(), &mut stub1, |err| {
-            matches!(
-                err,
-                FortressError::InvalidFrame { .. } | FortressError::InvalidFrameStructured { .. }
-            )
+            matches!(err, FortressError::InvalidFrameStructured { .. })
         });
         handle_advance_frame_allowing(sess2.advance_frame(), &mut stub2, |err| {
-            matches!(
-                err,
-                FortressError::InvalidFrame { .. } | FortressError::InvalidFrameStructured { .. }
-            )
+            matches!(err, FortressError::InvalidFrameStructured { .. })
         });
     }
 

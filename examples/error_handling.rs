@@ -135,9 +135,7 @@ fn configuration_errors() -> ExampleResult {
     println!("5. Duplicate failover spectator hosts:");
     let socket = UdpNonBlockingSocket::bind_to_port(0)?;
     let host = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 7000);
-    match SessionBuilder::<GameConfig>::new()
-        .try_start_spectator_session_multi(&[host, host], socket)
-    {
+    match SessionBuilder::<GameConfig>::new().start_spectator_session_multi(&[host, host], socket) {
         Err(FortressError::InvalidRequestStructured {
             kind:
                 InvalidRequestKind::DuplicateSpectatorHost {
@@ -494,7 +492,7 @@ fn error_recovery_patterns() {
     println!("               Err(_) => continue,");
     println!("           }}");
     println!("       }}");
-    println!("       Err(FortressError::SocketError {{ context: \"No ports available\".into() }})");
+    println!("       Err(FortressError::SocketErrorStructured {{ kind: SocketErrorKind::Custom(\"No ports available\") }})");
     println!("   }}");
     println!("   ```\n");
 
@@ -558,15 +556,6 @@ fn error_recovery_patterns() {
     println!("               log::error!(\"Desync at frame {{}}: {{:?}}\", current_frame, mismatched_frames);");
     println!("               Action::DesyncDetected");
     println!("           }}");
-    println!("           FortressError::InvalidRequest {{ info }} => {{");
-    println!("               // Invalid request: likely programming error in application code");
-    println!("               eprintln!(\"Invalid request (likely programming error): {{info}}\");");
-    println!("               Action::Fatal");
-    println!("           }}");
-    println!("           FortressError::InvalidFrame {{ frame, reason }} => {{");
-    println!("               log::warn!(\"Invalid frame {{}}: {{}}\", frame, reason);");
-    println!("               Action::Continue");
-    println!("           }}");
     println!("           FortressError::InvalidPlayerHandle {{ handle, max_handle }} => {{");
     println!("               // Invalid player handle: check player setup logic");
     println!(
@@ -577,19 +566,6 @@ fn error_recovery_patterns() {
     println!("           FortressError::MissingInput {{ player_handle, frame }} => {{");
     println!("               log::warn!(\"Missing input for player {{}} at frame {{}}\", player_handle, frame);");
     println!("               Action::Continue");
-    println!("           }}");
-    println!("           FortressError::SerializationError {{ context }} => {{");
-    println!("               log::error!(\"Serialization error: {{}}\", context);");
-    println!("               Action::Fatal");
-    println!("           }}");
-    println!("           FortressError::InternalError {{ context }} => {{");
-    println!("               // This is a bug - please report it!");
-    println!("               log::error!(\"Internal error: {{}}\", context);");
-    println!("               Action::Fatal");
-    println!("           }}");
-    println!("           FortressError::SocketError {{ context }} => {{");
-    println!("               log::error!(\"Socket error: {{}}\", context);");
-    println!("               Action::Reconnect");
     println!("           }}");
     println!("           FortressError::InvalidFrameStructured {{ frame, reason }} => {{");
     println!("               log::warn!(\"Invalid frame {{}}: {{:?}}\", frame, reason);");
@@ -615,6 +591,10 @@ fn error_recovery_patterns() {
     println!("               log::error!(\"Socket error: {{:?}}\", kind);");
     println!("               Action::Reconnect");
     println!("           }}");
+    println!("           FortressError::SpectatorDivergence {{ .. }}");
+    println!("           | FortressError::FrameArithmeticOverflow {{ .. }}");
+    println!("           | FortressError::FrameValueTooLarge {{ .. }} => Action::Fatal,");
+    println!("           FortressError::SpectatorStreamEnded {{ .. }} => Action::Reconnect,");
     println!("       }}");
     println!("   }}");
     println!("   ```");

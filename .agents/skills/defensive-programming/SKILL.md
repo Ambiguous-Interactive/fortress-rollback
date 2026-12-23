@@ -113,7 +113,7 @@ Operations must succeed completely or leave state unchanged (prepare-then-commit
 | Is invalid value from caller's argument? | `InvalidRequestStructured` |
 | Is it from internal library state? | `InternalErrorStructured` |
 
-**Quick test:** Can a user following docs correctly trigger this? YES -> `InvalidRequest`. NO -> `InternalError`.
+**Quick test:** Can a user following docs correctly trigger this? YES -> `InvalidRequestStructured`. NO -> `InternalErrorStructured`.
 
 ### Unknown Fallback Variants
 

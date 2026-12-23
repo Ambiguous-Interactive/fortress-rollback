@@ -200,8 +200,6 @@ impl<T: Config> std::fmt::Debug for SessionBuilder<T> {
             .field("player_reg", player_reg)
             .field("input_delay", input_delay)
             .field("check_dist", check_dist)
-            .field("max_frames_behind", &spectator_config.max_frames_behind)
-            .field("catchup_speed", &spectator_config.catchup_speed)
             .field("has_violation_observer", &violation_observer.is_some())
             .field("has_telemetry", &telemetry.is_some())
             .field("sync_config", sync_config)
@@ -821,28 +819,6 @@ impl<T: Config> SessionBuilder<T> {
         self
     }
 
-    /// Sets the sparse saving mode (deprecated: use `with_save_mode` instead).
-    ///
-    /// With sparse saving turned on, only the minimum confirmed frame
-    /// (for which all inputs from all players are confirmed correct) will be saved.
-    /// This leads to much less save requests at the cost of potentially longer rollbacks
-    /// and thus more advance frame requests.
-    ///
-    /// Recommended if saving your gamestate takes much more time than advancing
-    /// the game state.
-    #[deprecated(
-        since = "0.2.0",
-        note = "Use `with_save_mode(SaveMode::Sparse)` instead"
-    )]
-    pub fn with_sparse_saving_mode(mut self, sparse_saving: bool) -> Self {
-        self.save_mode = if sparse_saving {
-            SaveMode::Sparse
-        } else {
-            SaveMode::EveryFrame
-        };
-        self
-    }
-
     /// Sets the desync detection mode. With desync detection, the session will compare checksums for all peers to detect discrepancies / desyncs between peers
     /// If a desync is found the session will send a DesyncDetected event.
     pub fn with_desync_detection_mode(mut self, desync_detection: DesyncDetection) -> Self {
@@ -1094,9 +1070,8 @@ impl<T: Config> SessionBuilder<T> {
     /// # Errors
     ///
     /// Returns a [`FortressError`] if `size` is less than 10.
-    /// Session construction can subsequently return an allocation error (or
-    /// `None` for spectator constructors) if this many event slots cannot be
-    /// reserved.
+    /// Session construction can subsequently return an allocation error if this
+    /// many event slots cannot be reserved.
     ///
     /// # Example
     ///
@@ -1170,31 +1145,6 @@ impl<T: Config> SessionBuilder<T> {
     pub fn with_check_distance(mut self, check_distance: usize) -> Self {
         self.check_dist = check_distance;
         self
-    }
-
-    /// Sets the maximum frames behind. If the spectator is more than this amount of frames behind the received inputs,
-    /// it will catch up with `catchup_speed` amount of frames per step.
-    ///
-    /// Deprecated: set [`SpectatorConfig::max_frames_behind`] through
-    /// [`Self::with_spectator_config`], which replaces the whole config.
-    #[deprecated(note = "Use `with_spectator_config` with `SpectatorConfig::max_frames_behind`")]
-    pub fn with_max_frames_behind(
-        mut self,
-        max_frames_behind: usize,
-    ) -> Result<Self, FortressError> {
-        self.spectator_config.max_frames_behind = max_frames_behind;
-        Ok(self)
-    }
-
-    /// Sets the catchup speed. Per default, this is set to 1, so the spectator never catches up.
-    /// If you want the spectator to catch up to the host if `max_frames_behind` is surpassed, set this to a value higher than 1.
-    ///
-    /// Deprecated: set [`SpectatorConfig::catchup_speed`] through
-    /// [`Self::with_spectator_config`], which replaces the whole config.
-    #[deprecated(note = "Use `with_spectator_config` with `SpectatorConfig::catchup_speed`")]
-    pub fn with_catchup_speed(mut self, catchup_speed: usize) -> Result<Self, FortressError> {
-        self.spectator_config.catchup_speed = catchup_speed;
-        Ok(self)
     }
 
     /// Sets a custom observer for specification violations.
@@ -2060,30 +2010,11 @@ impl<T: Config> SessionBuilder<T> {
     /// For redundancy across multiple game peers, see
     /// [`start_spectator_session_multi`](Self::start_spectator_session_multi).
     ///
-    /// # Returns
-    ///
-    /// Returns `None` if startup fails. Use
-    /// [`try_start_spectator_session`](Self::try_start_spectator_session) to
-    /// inspect the structured error.
-    pub fn start_spectator_session(
-        self,
-        host_addr: T::Address,
-        socket: impl NonBlockingSocket<T::Address> + 'static,
-    ) -> Option<SpectatorSession<T>> {
-        self.try_start_spectator_session(host_addr, socket).ok()
-    }
-
-    /// Consumes the builder to create a new [`SpectatorSession`], preserving
-    /// startup failures as structured errors.
-    ///
-    /// This is the preferred form of
-    /// [`start_spectator_session`](Self::start_spectator_session) for new code.
-    ///
     /// # Errors
     ///
     /// Returns the exact protocol, spectator-configuration, serialization, or
     /// allocation error that prevented construction.
-    pub fn try_start_spectator_session(
+    pub fn start_spectator_session(
         self,
         host_addr: T::Address,
         socket: impl NonBlockingSocket<T::Address> + 'static,
@@ -2140,11 +2071,13 @@ impl<T: Config> SessionBuilder<T> {
     /// `Ok(<empty>)`. The terminal drain after the last host leaves still advances
     /// buffered frames before reporting the end of the stream.
     ///
-    /// # Returns
+    /// # Errors
     ///
-    /// Returns `None` if startup fails. Use
-    /// [`try_start_spectator_session_multi`](Self::try_start_spectator_session_multi)
-    /// to inspect the structured error.
+    /// Host-list validation runs before configuration validation or endpoint
+    /// construction. Returns [`InvalidRequestKind::NoSpectatorHosts`] for an empty
+    /// host list, [`InvalidRequestKind::DuplicateSpectatorHost`] for a repeated
+    /// address, or the exact configuration, protocol, serialization, or allocation
+    /// error that prevented construction.
     ///
     /// # Example
     ///
@@ -2168,13 +2101,13 @@ impl<T: Config> SessionBuilder<T> {
     /// let host_b: SocketAddr = "127.0.0.1:7001".parse()?;
     /// let session = SessionBuilder::<TestConfig>::new()
     ///     .with_num_players(2)?
-    ///     .try_start_spectator_session_multi(&[host_a, host_b], DummySocket)?;
+    ///     .start_spectator_session_multi(&[host_a, host_b], DummySocket)?;
     /// assert_eq!(session.num_hosts(), 2);
     ///
     /// // An empty address list returns a structured error.
     /// let error = SessionBuilder::<TestConfig>::new()
     ///     .with_num_players(2)?
-    ///     .try_start_spectator_session_multi(&[], DummySocket)
+    ///     .start_spectator_session_multi(&[], DummySocket)
     ///     .err()
     ///     .ok_or(FortressError::NotSynchronized)?;
     /// assert!(matches!(
@@ -2191,27 +2124,6 @@ impl<T: Config> SessionBuilder<T> {
     /// [`FortressError::PredictionThreshold`]: crate::FortressError::PredictionThreshold
     /// [`SpectatorSession::num_hosts`]: crate::SpectatorSession::num_hosts
     pub fn start_spectator_session_multi(
-        self,
-        host_addrs: &[T::Address],
-        socket: impl NonBlockingSocket<T::Address> + 'static,
-    ) -> Option<SpectatorSession<T>> {
-        self.try_start_spectator_session_multi(host_addrs, socket)
-            .ok()
-    }
-
-    /// Consumes the builder to create a redundant [`SpectatorSession`],
-    /// preserving startup failures as structured errors.
-    ///
-    /// Host-list validation runs before configuration validation or endpoint
-    /// construction. Address order remains the failover priority order.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`InvalidRequestKind::NoSpectatorHosts`] for an empty host list,
-    /// [`InvalidRequestKind::DuplicateSpectatorHost`] for a repeated address,
-    /// or the exact configuration, protocol, serialization, or allocation error
-    /// that prevented construction.
-    pub fn try_start_spectator_session_multi(
         self,
         host_addrs: &[T::Address],
         socket: impl NonBlockingSocket<T::Address> + 'static,

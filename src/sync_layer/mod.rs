@@ -1088,7 +1088,7 @@ impl<T: Config> SyncLayer<T> {
     /// Loads the gamestate indicated by `frame_to_load`.
     ///
     /// # Errors
-    /// Returns `FortressError::InvalidFrame` if:
+    /// Returns `FortressError::InvalidFrameStructured` if:
     /// - `frame_to_load` is `NULL_FRAME`
     /// - `frame_to_load` is not in the past (>= current_frame)
     /// - `frame_to_load` is outside the prediction window

@@ -343,7 +343,8 @@ pub fn test_addr(port: u16) -> SocketAddr {
 }
 
 use fortress_rollback::{
-    ChaosConfig, ChaosSocket, FortressError, SocketErrorKind, UdpNonBlockingSocket,
+    ChaosConfig, ChaosSocket, FortressError, InternalErrorKind, SocketErrorKind,
+    UdpNonBlockingSocket,
 };
 
 /// Maximum number of retry attempts for socket binding on Windows.
@@ -669,14 +670,15 @@ pub fn synchronize_sessions_deterministic<C: Config>(
         clock.advance(POLL_INTERVAL_DETERMINISTIC);
     }
 
-    Err(FortressError::InternalError {
-        context: format!(
-            "Deterministic sync timed out after {} iterations. \
-             sess1: {:?}, sess2: {:?}",
-            config.max_iterations,
-            sess1.current_state(),
-            sess2.current_state()
-        ),
+    // Leaked so the static message can carry the session states; only a failing test gets here.
+    let context = format!(
+        "Deterministic sync timed out after {} iterations. sess1: {:?}, sess2: {:?}",
+        config.max_iterations,
+        sess1.current_state(),
+        sess2.current_state()
+    );
+    Err(FortressError::InternalErrorStructured {
+        kind: InternalErrorKind::Custom(Box::leak(context.into_boxed_str())),
     })
 }
 

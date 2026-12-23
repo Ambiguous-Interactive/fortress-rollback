@@ -22,7 +22,7 @@ This document summarizes the key differences between **Fortress Rollback** (this
 | **WASM Support**          | Browser builds enable GGRS's `wasm-bindgen` feature and any application transport JS support | Core browser and Emscripten builds need no Fortress feature; target-specific dependencies still differ |
 | **Time API**              | `instant::Instant` (optional wasm-bindgen backend) | `web_time::Instant` with browser and non-browser backends |
 | **Spectator Handles**     | May include local players in spectator lists      | Explicit `is_spectator_for()` validation  |
-| **Error Types**           | String-based allocation on hot paths              | Dual-variant pattern (Copy for hot paths) |
+| **Error Types**           | String-based allocation on hot paths              | Structured, allocation-free reasons        |
 | **Build-time Validation** | Some panics at runtime                            | Returns `Result` at build time            |
 
 ---
@@ -302,7 +302,7 @@ let inputs = session.confirmed_inputs_for_frame(frame)?;
 
 ### Structured Error Types (Hot Path Optimization)
 
-Fortress uses a dual-variant error pattern to avoid heap allocation on hot paths:
+Fortress errors carry structured reasons, which avoids heap allocation on hot paths:
 
 ```rust
 pub enum FortressError {
@@ -310,12 +310,6 @@ pub enum FortressError {
     InvalidFrameStructured {
         frame: Frame,
         reason: InvalidFrameReason,
-    },
-
-    // Backward compatibility: allocates a String
-    InvalidFrame {
-        frame: Frame,
-        reason: String,
     },
 
     // ... other variants

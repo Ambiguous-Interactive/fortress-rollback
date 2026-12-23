@@ -14,9 +14,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Deprecated
+### Changed
 
-- `SessionBuilder::with_max_frames_behind` and `with_catchup_speed`: set the same fields of `SpectatorConfig` through `with_spectator_config`, which replaces the whole config (#1163).
+- **Breaking:** `SessionBuilder::start_spectator_session` and `start_spectator_session_multi` return `Result` with the exact startup error instead of `Option`, replacing `try_start_spectator_session` and `try_start_spectator_session_multi`. Add `.ok()` to keep an `Option` (#1163).
+- **Breaking:** `SessionBuilder`'s `Debug` output shows `max_frames_behind` and `catchup_speed` only inside `spectator_config` (#1163).
+
+### Removed
+
+- **Breaking:** the string-based `FortressError::{InvalidRequest, InvalidFrame, SerializationError, InternalError, SocketError}`, which 0.16 no longer returned. Use the `Structured` variants (#1163).
+- **Breaking:** `SessionBuilder::with_max_frames_behind` and `with_catchup_speed`: use `with_spectator_config`. `with_sparse_saving_mode`: use `with_save_mode` (#1163).
 
 ### Fixed
 

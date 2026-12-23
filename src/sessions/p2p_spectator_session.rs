@@ -545,7 +545,7 @@ impl<T: Config> SpectatorSession<T> {
     ///
     /// For a single-host spectator this starts at `1` and may drop to `0` if
     /// the host disconnects. For a failover spectator created via
-    /// [`SessionBuilder::try_start_spectator_session_multi`], this starts at the
+    /// [`SessionBuilder::start_spectator_session_multi`], this starts at the
     /// number of supplied addresses and drops by one each time a host
     /// disconnects, letting the application observe redundancy in real time.
     ///
@@ -571,12 +571,12 @@ impl<T: Config> SpectatorSession<T> {
     /// let host_b: SocketAddr = "127.0.0.1:7001".parse()?;
     /// let session = SessionBuilder::<TestConfig>::new()
     ///     .with_num_players(2)?
-    ///     .try_start_spectator_session_multi(&[host_a, host_b], DummySocket)?;
+    ///     .start_spectator_session_multi(&[host_a, host_b], DummySocket)?;
     /// assert_eq!(session.num_hosts(), 2);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
-    /// [`SessionBuilder::try_start_spectator_session_multi`]: crate::SessionBuilder::try_start_spectator_session_multi
+    /// [`SessionBuilder::start_spectator_session_multi`]: crate::SessionBuilder::start_spectator_session_multi
     #[must_use = "the host count should be inspected"]
     pub fn num_hosts(&self) -> usize {
         self.hosts.len()
@@ -612,7 +612,7 @@ impl<T: Config> SpectatorSession<T> {
     /// let session = SessionBuilder::<TestConfig>::new()
     ///     .with_num_players(2)?
     ///     .with_spectator_config(config)
-    ///     .try_start_spectator_session(host, DummySocket)?;
+    ///     .start_spectator_session(host, DummySocket)?;
     /// assert!(session.is_rewind_enabled());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -653,7 +653,7 @@ impl<T: Config> SpectatorSession<T> {
     /// let session = SessionBuilder::<TestConfig>::new()
     ///     .with_num_players(2)?
     ///     .with_spectator_config(config)
-    ///     .try_start_spectator_session(host, DummySocket)?;
+    ///     .start_spectator_session(host, DummySocket)?;
     /// assert_eq!(session.stream_delay(), 6);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -821,7 +821,7 @@ impl<T: Config> SpectatorSession<T> {
     /// Hosts are addressed by dense index below
     /// [`num_hosts()`](Self::num_hosts),
     /// in the builder-priority order passed to
-    /// [`try_start_spectator_session_multi`]. Unlike
+    /// [`start_spectator_session_multi`]. Unlike
     /// [`P2PSession::peer_metrics`], which takes an opaque
     /// [`PlayerHandle`], a spectator has no player handles for its upstream
     /// hosts, so it uses the same index space as `num_hosts()` — and returns an
@@ -845,7 +845,7 @@ impl<T: Config> SpectatorSession<T> {
     /// first host.
     ///
     /// [`P2PSession::peer_metrics`]: crate::P2PSession::peer_metrics
-    /// [`try_start_spectator_session_multi`]: crate::SessionBuilder::try_start_spectator_session_multi
+    /// [`start_spectator_session_multi`]: crate::SessionBuilder::start_spectator_session_multi
     #[must_use = "peer metrics should be inspected or logged"]
     pub fn peer_metrics(&self, host_index: usize) -> Option<PeerMetrics> {
         self.hosts.get(host_index).map(UdpProtocol::peer_metrics)
@@ -1133,7 +1133,7 @@ impl<T: Config> SpectatorSession<T> {
     /// let mut session = SessionBuilder::<TestConfig>::new()
     ///     .with_num_players(2)?
     ///     .with_spectator_config(config)
-    ///     .try_start_spectator_session(host, DummySocket)?;
+    ///     .start_spectator_session(host, DummySocket)?;
     /// // Seeking to a frame that was never saved reports MissingState.
     /// assert!(session.seek_to_frame(Frame::new(0)).is_err());
     /// # Ok::<(), Box<dyn std::error::Error>>(())

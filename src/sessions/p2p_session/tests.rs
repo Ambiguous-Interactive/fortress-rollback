@@ -19635,8 +19635,7 @@ fn confirmed_inputs_for_frame_discarded_frame_fails() {
             Err(FortressError::InvalidRequestStructured { .. }) => {
                 // Expected - frame was discarded
             },
-            Err(FortressError::InvalidFrame { .. })
-            | Err(FortressError::InvalidFrameStructured { .. }) => {
+            Err(FortressError::InvalidFrameStructured { .. }) => {
                 // Also acceptable if frame is considered not confirmed
             },
             _ => panic!("Unexpected error type"),

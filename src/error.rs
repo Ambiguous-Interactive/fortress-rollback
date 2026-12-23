@@ -11,21 +11,6 @@
 //!
 //! # Error Type Design
 //!
-//! ## Dual Variant Pattern
-//!
-//! Some error variants exist in both unstructured (legacy) and structured forms:
-//!
-//! - `InvalidFrame` (unstructured) vs `InvalidFrameStructured` (structured)
-//! - `InternalError` (unstructured) vs `InternalErrorStructured` (structured)
-//!
-//! This pattern exists for backward compatibility. The unstructured variants
-//! accept string messages and are used by legacy code. The structured variants
-//! use zero-allocation enums and provide better error inspection.
-//!
-//! **Migration path:** New code should use structured variants. Unstructured
-//! variants are deprecated but retained for API stability. A future major version
-//! may remove the unstructured variants.
-//!
 //! ## Structured Error Types
 //!
 //! - [`IndexOutOfBounds`]: Index/bounds error with collection name and indices.
@@ -43,7 +28,7 @@
 //!
 //! # Usage Examples
 //!
-//! ## Creating structured errors (preferred)
+//! ## Creating structured errors
 //!
 //! ```
 //! use fortress_rollback::{FortressError, InternalErrorKind, IndexOutOfBounds};
@@ -1227,14 +1212,6 @@ impl Display for SocketErrorKind {
 pub enum FortressError {
     /// When the prediction threshold has been reached, we cannot accept more inputs from the local player.
     PredictionThreshold,
-    /// You made an invalid request, usually by using wrong parameters for function calls.
-    ///
-    /// **Note**: For new code, prefer using [`FortressError::InvalidRequestStructured`] which
-    /// provides zero-allocation error construction and programmatic error inspection.
-    InvalidRequest {
-        /// Further specifies why the request was invalid.
-        info: String,
-    },
     /// In a [`SyncTestSession`], this error is returned if checksums of resimulated frames do not match up with the original checksum.
     ///
     /// [`SyncTestSession`]: crate::SyncTestSession
@@ -1273,16 +1250,6 @@ pub enum FortressError {
         frame: Frame,
     },
     /// An invalid frame number was provided. Frames must be non-negative and within valid ranges.
-    InvalidFrame {
-        /// The frame that was invalid.
-        frame: Frame,
-        /// A description of why the frame was invalid (legacy String variant).
-        reason: String,
-    },
-    /// An invalid frame number was provided, with structured reason (zero-allocation on hot path).
-    ///
-    /// This variant is preferred over `InvalidFrame` on hot paths as it avoids
-    /// allocating a String for the reason.
     InvalidFrameStructured {
         /// The frame that was invalid.
         frame: Frame,
@@ -1303,56 +1270,23 @@ pub enum FortressError {
         /// The frame for which input was missing.
         frame: Frame,
     },
-    /// Serialization or deserialization of data failed.
-    ///
-    /// **Note**: For new code, prefer using [`FortressError::SerializationErrorStructured`] which
-    /// provides zero-allocation error construction and programmatic error inspection.
-    SerializationError {
-        /// A description of what failed to serialize/deserialize.
-        context: String,
-    },
     /// An internal error occurred that should not happen under normal operation.
     /// If you encounter this error, please report it as a bug.
-    InternalError {
-        /// A description of the internal error.
-        context: String,
-    },
-    /// An internal error with structured data (zero-allocation on hot path).
-    ///
-    /// This variant is preferred over `InternalError` on hot paths as it avoids
-    /// allocating a String for the context.
     InternalErrorStructured {
         /// The structured kind of internal error.
         kind: InternalErrorKind,
     },
-    /// A network socket operation failed.
-    ///
-    /// **Note**: For new code, prefer using [`FortressError::SocketErrorStructured`] which
-    /// provides zero-allocation error construction and programmatic error inspection.
-    SocketError {
-        /// A description of the socket error.
-        context: String,
-    },
-    /// An invalid request with structured reason (zero-allocation on hot path).
-    ///
-    /// This variant is preferred over `InvalidRequest` as it avoids
-    /// allocating a String for the info.
+    /// You made an invalid request, usually by using wrong parameters for function calls.
     InvalidRequestStructured {
         /// The structured kind of invalid request.
         kind: InvalidRequestKind,
     },
-    /// Serialization error with structured reason (zero-allocation on hot path).
-    ///
-    /// This variant is preferred over `SerializationError` as it avoids
-    /// allocating a String for the context.
+    /// Serialization or deserialization of data failed.
     SerializationErrorStructured {
         /// The structured kind of serialization error.
         kind: SerializationErrorKind,
     },
-    /// Socket error with structured reason (zero-allocation on hot path).
-    ///
-    /// This variant is preferred over `SocketError` as it avoids
-    /// allocating a String for the context.
+    /// A network socket operation failed.
     SocketErrorStructured {
         /// The structured kind of socket error.
         kind: SocketErrorKind,
@@ -1387,9 +1321,6 @@ impl Display for FortressError {
                     f,
                     "Prediction threshold is reached, cannot proceed without catching up."
                 )
-            },
-            Self::InvalidRequest { info } => {
-                write!(f, "Invalid Request: {}", info)
             },
             Self::NotSynchronized => {
                 write!(
@@ -1427,9 +1358,6 @@ impl Display for FortressError {
                     frame
                 )
             },
-            Self::InvalidFrame { frame, reason } => {
-                write!(f, "Invalid frame {}: {}", frame, reason)
-            },
             Self::InvalidFrameStructured { frame, reason } => {
                 write!(f, "Invalid frame {}: {}", frame, reason)
             },
@@ -1451,17 +1379,8 @@ impl Display for FortressError {
                     frame
                 )
             },
-            Self::SerializationError { context } => {
-                write!(f, "Serialization error: {}", context)
-            },
-            Self::InternalError { context } => {
-                write!(f, "Internal error (please report as bug): {}", context)
-            },
             Self::InternalErrorStructured { kind } => {
                 write!(f, "Internal error (please report as bug): {}", kind)
-            },
-            Self::SocketError { context } => {
-                write!(f, "Socket error: {}", context)
             },
             Self::InvalidRequestStructured { kind } => {
                 write!(f, "Invalid Request: {}", kind)
@@ -1498,8 +1417,8 @@ impl Display for FortressError {
 impl Error for FortressError {
     /// Returns the lower-level source of this error, if any.
     ///
-    /// Currently, `FortressError` variants store error context as strings rather than
-    /// wrapping underlying error types. This design choice:
+    /// `FortressError` variants store structured context rather than wrapping
+    /// underlying error types. This design choice:
     /// - Keeps the error type `Clone` and `PartialEq` (which `dyn Error` cannot be)
     /// - Avoids complexity in serializing errors across network boundaries
     /// - Maintains a simple, stable API
@@ -1507,7 +1426,7 @@ impl Error for FortressError {
     /// If you need to preserve the original error, consider logging it before
     /// converting to `FortressError`.
     fn source(&self) -> Option<&(dyn Error + 'static)> {
-        // Error context is stored as strings, not wrapped errors.
+        // Error context is structured data, not wrapped errors.
         // This is intentional - see documentation above.
         None
     }

@@ -616,7 +616,7 @@ impl<T: Config> P2PSession<T> {
     /// Rolls back to `min_confirmed` and re-simulates with the latest inputs.
     ///
     /// # Errors
-    /// `InvalidFrame` if the frame to load is invalid, `SynchronizedInputsFailed`
+    /// `InvalidFrameStructured` if the frame to load is invalid, `SynchronizedInputsFailed`
     /// if a re-simulated frame's inputs cannot be assembled. The session is then
     /// left unchanged (#900), so the next advance retries the rollback.
     pub(super) fn adjust_gamestate(
