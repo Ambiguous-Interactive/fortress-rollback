@@ -1,0 +1,173 @@
+# Coordinated Removal
+
+These notes describe the protocol behind `P2PSession::remove_player` and the automatic removals of
+`DisconnectBehavior::ContinueWithout`: how the survivors agree on a dropped peer's last input, what
+happens when removals run at the same time or the coordinator is unreachable, and when a removal
+fails closed. They were moved out of the method's rustdoc, which keeps what a caller needs (#593).
+
+In the text, "this method" and "this call" mean `remove_player`. The cut is the target's last input
+frame that every survivor keeps.
+
+## Protocol
+
+Source: `P2PSession::remove_player` in `src/sessions/p2p_session.rs`.
+
+The call starts (or joins) an asynchronous coordinated-drop operation;
+success means the intent was accepted, not that removal has committed.
+Every reachable survivor holds its confirmed frontier, inventories the
+target's retained input history, and agrees on a non-retracting cut.
+Missing suffixes are backfilled before every survivor reports ready. A
+donor is either a participant whose start-of-attempt inventory already
+covers the whole range, or a participant that became able afterwards and
+announces its **current** retained range (the announcement carries the
+operation, the earliest servable frame, and the digest it computes for
+the certified cut). Receivers re-derive the canonical chunk count for
+that range, require one agreed chunk grid for the operation, and reject
+conflicting announcements or chunks without mixing donors. Announcements
+and chunks are retransmitted every poll, and a no-donor attempt waits
+until the operation timeout for a late announcement before failing
+closed. Every installed value is still verified against the certified cut digest
+before any participant reports ready. A Ready report observed before
+that digest is established is provisional: it does not count toward the
+quorum until the operation authority or the receiver's independently
+verified local history locks the digest, after which only matching
+transcripts count.
+
+The operation commits only on matching Ready transcripts from a strict
+majority of the pre-removal membership, target included (three of
+four, four of six; #980), so neither half of an even split can remove
+the other. A two-player session keeps its one-survivor certificate.
+Participant loss, missing/conflicting history, resource refusal, or the
+operation timeout fails closed by returning the session to
+`SessionState::Synchronizing` without emitting a drop event. The
+timeout is two seconds. While the participants still heard from form
+the quorum and include the coordinator or its fallback, a participant
+that has gone silent extends it to that participant's
+`disconnect_timeout` verdict plus one second (never past
+`disconnect_timeout` plus one second after the operation started), and
+the verdict excuses it (#984). Call `P2PSession::poll_remote_clients`
+regularly to drive the operation.
+
+At commit, the input queue is atomically frozen at the certified cut for
+**every** non-spectator player handle owned by the dropped endpoint — not
+just the targeted handle. A single remote address can host more than one
+player handle (e.g. couch co-op behind one socket); the graceful-drop
+contract applies to all of them. Each affected handle is marked
+disconnected, the corresponding endpoint is disconnected, and one
+`FortressEvent::PeerDropped` event per non-spectator handle is queued,
+followed by exactly one address-level `FortressEvent::Disconnected`
+event in the same batch. A one-survivor certificate may commit during
+this call because it needs no network round trip.
+
+The certified cut is the maximum target receipt across participants, so
+a survivor whose own receipt trailed the cut may already have simulated
+that frame from a prediction. The commit therefore arms a rollback of the
+cut frame itself; the next `P2PSession::advance_frame` returns the
+load/re-simulation requests that apply the certified value. Callers must
+keep advancing and processing requests after draining the drop events.
+
+## Concurrent removals
+
+Source: `P2PSession::remove_player` in `src/sessions/p2p_session.rs`.
+
+Each operation has its own coordinator: the lowest participant handle
+among that operation's participants, which exclude its targets. A
+non-coordinator requester broadcasts its `Prepare` to the other
+participants; a non-coordinator participant forwards it to the
+coordinator without admitting it, and relays that operation's
+inventory/ready/committed reports to the coordinator as well. Only the
+coordinator's admission opens an attempt. That keeps reachability
+through a relay when the requester's direct link to the coordinator is
+lost while preventing a second, conflicting attempt from opening.
+
+If the deterministic coordinator is partitioned away from a reachable
+strict majority, the fixed fallback candidate (the deterministic
+second-lowest participant, which is the lowest participant after the
+coordinator) takes over as acting coordinator after a one-second grace
+(half the two-second operation deadline). It admits the retained prepare
+and drives the same quorum, cut, ready, backfill, and commit path. The
+grace is a silence window: any message from the real coordinator about
+the operation restarts it, while a coordinator that speaks once and then
+disappears releases the fallback after a full silent second. The real
+coordinator never yields, a later conflicting cut still fails closed,
+and the takeover never lowers the quorum or commits without a
+strict-majority ready transcript. Candidate selection does not consider
+reachability: if the fallback candidate is also unreachable, no takeover
+occurs and the operation fails closed at the two-second deadline. A
+takeover can complete only from five players up: at four, the quorum is
+every survivor (#980), so a removal whose coordinator is unreachable
+fails closed at the deadline.
+
+Operations that share a coordinator are serialized there; operations
+with different coordinators are ordered by operation identity at each
+participant.
+
+An incoming prepare that sorts **after** the coordinator's active
+attempt loses: the coordinator broadcasts a `Superseded` abort and keeps
+its active attempt. It does not queue the arriving target; a sender that
+had opened its own attempt queues the target locally when it receives
+the matching abort, so the losing operation retries after the winner
+clears. An incoming prepare that sorts **before** an active `Inventory`
+attempt wins: the coordinator aborts the previous attempt with
+`Superseded` and queues that attempt's target. An incoming prepare that
+sorts **before** an active `Ready` attempt instead fails the affected
+session closed (`Synchronizing`) rather than continuing on a conflicting
+history. While an attempt is `Committed`, an incoming prepare is held
+and re-evaluated after the committed certificate clears.
+
+Rejected and superseded operations are retained in a bounded journal.
+While an entry is retained, any retransmitted prepare or report for it
+is answered with another `Superseded` abort, so a participant that
+missed the first abort under lossy delivery can still close the losing
+attempt before its bounded `Inventory` timeout. A losing-certificate
+participant that misses even the repeated abort fails closed at that
+timeout unless a lower-sorting winning prepare reaches it while the
+losing attempt is still in `Inventory`; it then abandons the losing
+attempt and accepts the winner. Once the abort arrives, the removed
+target keeps polling and authoring inputs until it observes its own
+commit. Certificate delivery is best effort but retransmitted: every
+survivor keeps re-sending the commit to the removed endpoint's bounded
+shutdown window for one second after it applies the certificate, or
+until the target acknowledges it, whichever comes first. A target that
+receives the commit acknowledges it (a `TargetAck` report from its own
+local handle) and fails closed; an acknowledgement is advisory, ends
+only the retransmission, and never extends any survivor's confirmed
+frontier. Retransmission stops as soon as the endpoint leaves its
+`Disconnected` shutdown window: a hot-join serving host re-arms the slot
+immediately, and that address now belongs to the next generation, which
+must never receive the departed generation's certificate. If every copy
+is lost — or the target never polls — it stops when its peer links time
+out, and it cannot contribute to the survivors' post-certificate history
+either way.
+
+Applications that need a strict local ordering can serialize their own
+calls: issue one removal, wait for its `PeerDropped`/`Disconnected`
+events, then issue the next. If `P2PSession::current_state` changes from
+`SessionState::Running` to `SessionState::Synchronizing` and no
+`PeerDropped` event arrives, the removal failed closed; report or
+rebuild the session instead of waiting indefinitely. A removal accepted
+while the session is still in initial synchronization has no `Running`
+baseline for that transition. Bound its wait from acceptance: allow up
+to the operation timeout for each earlier operation queued ahead of it,
+plus its own, plus one poll interval, where each timeout is at most the
+larger of two seconds and `disconnect_timeout` plus one second; then report
+or rebuild the session if neither the drop events nor
+`SessionState::Running` arrive.
+
+## Removal before a joiner's snapshot
+
+Source: `P2PSession::remove_player` in `src/sessions/p2p_session.rs`.
+
+A hot-join joiner that has not yet applied its initial state snapshot
+cannot derive the survivors' epoch: the snapshot's certified-dropped
+list is imported with that apply. A removal requested in that window is
+accepted and queued, then starts once the import makes the epoch
+canonical, so its participant set matches the survivors instead of
+being discarded until the operation deadline. No `PeerDropped` is
+emitted before the import. The import is the only release: if the join
+terminates or is abandoned first, the intent is dropped with the
+session, so bound the wait with the join's own timeout and rebuild. If
+the imported snapshot already certifies the target dropped, the intent
+is satisfied by the snapshot's authority without a new operation or
+`PeerDropped`; the target's disconnected status is visible in the
+joiner's connection status.

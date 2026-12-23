@@ -46,6 +46,7 @@ These documents are for contributors interested in the formal verification appro
 | [Spec Divergences](specs/spec-divergences.md) | Documented spec-implementation differences |
 | [Confirmed-Frame Fold](specs/confirmed-frame-fold.md) | Design notes for the `P2PSession` confirmed-frame fold |
 | [Hot-Join Lifecycle](specs/hot-join-lifecycle.md) | Design notes for hot-join and N-peer reactivation |
+| [Coordinated Removal](specs/coordinated-removal.md) | Protocol notes for removing a peer from a `P2PSession` |
 
 ## Related Resources
 
