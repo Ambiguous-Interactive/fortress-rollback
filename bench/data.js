@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798052687155,
+  "lastUpdate": 1798053823202,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "65528f2c499d4bbde3c305b4289d8fc2bc49127f",
-          "message": "fix(hot-join): a joiner waits for each peer's stream from its activation frame (#1045) (#1050)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1045.\n\n## Problem (P1: both peers stop advancing, with no violation on the\nhost)\n\nA 2-peer hot-join host serves at `F = last_saved_frame`, and that can be\nbelow the frame its endpoint toward the joiner started running at. The\nhost's Input stream toward the joiner then starts past F: pending output\nbegan at 9 with F = 7. At commit, the host correctly clears that queue\nand re-queues `[F, last_added]`.\n\nThe problem is an Input the host sent before the commit. It could reach\nthe joiner after the joiner had applied the snapshot and stopped\ndeferring input, but before the stream from F arrived. The joiner had\nreceived nothing yet, so it decoded that packet against the blank\nreference and accepted frames 9–12. The stream from F then looked stale,\nso frames 7 and 8 never reached the joiner's input queue.\n\nAs a result, the joiner's confirmed frame stayed at F − 1, and both\npeers stopped at the prediction window: host at frame 22, confirmed 14;\njoiner at frame 14, confirmed 6.\n\nA review probe found 19 wedging cases in a 72-case matrix of join frames\n2–20, host delay 0–3 and both save modes; all 19 used sparse saving.\nEveryFrame with host input delay 4, 6 or 8 also wedged in 12 of 15\ncases.\n\n## Fix\n\n- **Floor at apply:** a joiner resumes input processing with a floor at\nits activation frame (`UdpProtocol::resume_input_processing_from`).\nUntil that endpoint has received an input, it holds back any Input that\nstarts past F and waits for the retransmitted stream from F.\n- Holding one back can't make a join worse, because accepting it always\nwedged.\n- After the first input, the ordinary next-frame gap rule applies\nunchanged.\n- **Telemetry:** a held-back Input is an expected step of a join, so it\nis counted in the new `PeerMetrics::inputs_held_past_activation` rather\nthan reported as packet loss. A count that keeps rising while the\njoiner's confirmed frame stays below F means that peer never sent its\nstream from F.\n- **N-peer joiners:** they apply the same floor, but only to endpoints\nwhose slots the snapshot carries as live. A dead slot's endpoint gets no\nfloor, so a later joiner of that slot, which streams from its own later\nactivation frame, isn't held back.\n\n## Tests (red first)\n\n- `a_two_peer_join_survives_host_input_sent_past_the_activation_frame`\n(sessions): joins at host frames 2–11 with sparse saving, and EveryFrame\nwith host delay 4 and 2. It asserts the host confirms well past the\njoin, the spectator matches the players, and the host reports no\nviolations. It failed on the parent commit (\"joined at 13, confirmed\n14\").\n- `a_resumed_joiner_holds_back_a_first_input_past_its_activation_frame`\n(protocol unit) pins:\n  - the hold-back, its counter, and that it yields no event;\n  - acceptance from F or earlier;\n  - that a stale resend isn't counted;\n  - the next-frame gap rule after the first input;\n  - that an endpoint without a floor is unaffected.\n\n  It fails with the floor stubbed out.\n\n## Validation\n\n- fmt, and clippy with all features and with no `hot-join`.\n- nextest: the full feature set and the hot-join set; sessions 347, lib\n2534, simulation (hot-join) 502. No simulation digest moved.\n- `agent-preflight --full`, including the public-API census for the new\nfield.\n- Browser WASM probes, 13 of 13.\n- Model impact: none.\n\n## Review\n\nA fresh-context review found no Critical or Major problems. It confirmed\nthe sender's encoding reference matches the joiner's blank reference on\nevery path, and that the floor can't drop the only stream a live peer\nsends. Its Minor findings are fixed in the last commit: the N-peer\ndead-slot floor, the counter in place of a misleading warning, the\nbroader trigger wording plus an EveryFrame delay-4 case, and the extra\nunit-test coverage.\n\nThe review also found an older N-peer teardown when a slot carried dead\nis later rejoined. It reproduces identically with and without this fix\nand is filed as #1049.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-14T05:33:57Z",
-          "tree_id": "4acf90b2c502b216ffa3a4cad5d1894a5935aa36",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/65528f2c499d4bbde3c305b4289d8fc2bc49127f"
-        },
-        "date": 1797227314065,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60829,
-            "range": "± 988",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 30181,
-            "range": "± 585",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1862,
-            "range": "± 112",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1556,
-            "range": "± 114",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2905,
-            "range": "± 360",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2846,
             "range": "± 296",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "0bc867e55323a4d9803597e238011b25b97fda06",
+          "message": "refactor(builder): make with_spectator_config the one spectator setter (#1163) (#1164)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** The non-breaking part of #1163: leave one recommended way to\nconfigure a spectator.\n\n- `SessionBuilder::with_max_frames_behind` and `with_catchup_speed` are\ndeprecated in favour of `with_spectator_config`, which their docs\nalready preferred. Both return `Result` but can only return `Ok`. They\nkeep working.\n- Two private `SessionBuilder` fields that shadowed `SpectatorConfig`\nare gone. Only `Debug` read them, and its output is unchanged.\n- The user guide shows `with_spectator_config` only.\n\nThe `#[deprecated]` attributes carry no `since`, because the\nrepository's doc rules forbid naming an unpublished version.\n\n**Risk.** A downstream build that calls these setters and denies\nwarnings fails until it migrates. **Rollback.** Revert this commit;\nnothing has been released with it.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (run with\n`tokio,json,hot-join,sync-send` and with no features, both `-D\nwarnings`)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a: none used these setters)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `legacy_spectator_setters_match_spectator_config`: the setters and the\nconfig give the same builder, and `Debug` keeps its fields. It also\npasses on the old builder.\n- The two existing setter tests now allow the deprecation and no longer\ncheck the removed private fields; they still check `spectator_config`.\n\n**Manual testing performed:**\n\n- `cargo tfull` 4,160 passed; nextest with `tokio,json,hot-join` 4,145\npassed; doctests 171 passed; private-items rustdoc with `-D warnings`;\nfull agent preflight. An independent review found no problems.\n\n## Related Issues\n\nRelates to #1163\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-23T19:09:35Z",
+          "tree_id": "eb8e6a58bce31fe37021faa5e168ea933280b95b",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/0bc867e55323a4d9803597e238011b25b97fda06"
+        },
+        "date": 1798053820829,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 41341,
+            "range": "± 991",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 24799,
+            "range": "± 190",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 846,
+            "range": "± 72",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 982,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 7760,
+            "range": "± 244",
             "unit": "ns/iter"
           }
         ]
