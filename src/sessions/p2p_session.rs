@@ -461,7 +461,8 @@ where
     /// [`check_initial_sync`](P2PSession::check_initial_sync) skips its endpoint, so the host
     /// reaches `Running` without it.
     ///
-    /// A handle stays here while its serve is open and leaves only when the join completes. Besides
+    /// On the serving host a handle stays here while its serve is open and leaves only when the
+    /// join completes. A survivor removes it at the reopen and restores it on an abort. Besides
     /// [`add_reserved_player`](crate::SessionBuilder::add_reserved_player), slots are added when a
     /// serving host drops a peer cleanly
     /// ([`rearm_dropped_slot_for_rejoin`](P2PSession::rearm_dropped_slot_for_rejoin)), when a
@@ -733,10 +734,11 @@ where
 
 /// Survivor side of the mesh's single in-flight join, created by a valid `ReactivateSlot{h, F}`.
 ///
-/// Once reopened, only the coordinator's `JoinCommitted`/`JoinAborted`, or the ordinary drop
-/// machinery if the joiner's endpoint dies, ends it. A timeout or observed input progress is not
-/// proof of the outcome, and guessing wrong is a permanent silent desync. See "Closing a pending
-/// reactivation" in `docs/specs/hot-join-lifecycle.md`.
+/// Once reopened, it never ends on a timeout or on observed input progress: neither proves the
+/// outcome, and guessing wrong is a permanent silent desync. The coordinator's outcome message ends
+/// it. If a dead endpoint, a newer directive, a removal or a disconnect overtakes that message,
+/// [`P2PSession::close_unheard_reopened_attempt`] ends it by commit evidence. See "Closing a
+/// pending reactivation" in `docs/specs/hot-join-lifecycle.md`.
 #[cfg(feature = "hot-join")]
 struct PendingReactivation<T>
 where
@@ -1269,8 +1271,8 @@ impl<T: Config> P2PSession<T> {
     ///
     /// # Hot-join host pause
     ///
-    /// With the `hot-join` feature, a host that is serving a join pauses until the joiner acks or
-    /// the serve times out: this method returns without advancing the simulation. A 2-peer host
+    /// With the `hot-join` feature, a host that is serving a join pauses until the join completes
+    /// or the serve times out: this method returns without advancing the simulation. A 2-peer host
     /// returns an **empty** request set. In a mesh of 3+ machines the serving host still repairs
     /// mispredictions during the pause, so the request set may carry rollback work. Keep calling
     /// `advance_frame` or [`poll_remote_clients`](Self::poll_remote_clients) to complete the
@@ -1936,11 +1938,11 @@ impl<T: Config> P2PSession<T> {
     /// host several players, such as couch co-op behind one socket, and all of them are removed.
     /// Their inputs stay frozen at the agreed last value.
     ///
-    /// If a participant is lost, histories conflict, a resource limit is hit, or the operation
-    /// times out, the removal fails closed: the session returns to [`SessionState::Synchronizing`]
-    /// and no `PeerDropped` arrives. Report or rebuild the session then, instead of waiting. The
-    /// timeout is two seconds. A participant that has gone silent can extend it, but never past
-    /// `disconnect_timeout` plus one second (#984).
+    /// If too few participants remain for that majority, histories conflict, a resource limit is
+    /// hit, or the operation times out, the removal fails closed: the session returns to
+    /// [`SessionState::Synchronizing`] and no `PeerDropped` arrives. Report or rebuild the session
+    /// then, instead of waiting. The timeout is two seconds. A participant that has gone silent can
+    /// extend it, but never past `disconnect_timeout` plus one second (#984).
     ///
     /// A removal accepted during initial synchronization has no `Running` state to fall back from.
     /// Allow one timeout for each operation queued ahead of it, one for its own, and one poll
@@ -2086,9 +2088,8 @@ impl<T: Config> P2PSession<T> {
     ///
     /// - Without evidence that the join committed, the slot's frozen state is restored, and the
     ///   call typically reports the slot as already disconnected.
-    /// - With evidence (this session confirmed past the activation frame, or a peer's gossip shows
-    ///   the slot dropped at or past it), the join counts as committed and the live slot is
-    ///   dropped.
+    /// - With evidence (this session confirmed the activation frame, or a peer's gossip shows the
+    ///   slot dropped at or past it), the join counts as committed and the live slot is dropped.
     ///
     /// A slot is therefore never frozen mid-attempt, which other survivors would misread as proof
     /// of a commit. [`remove_player`](Self::remove_player) follows the same rule.
@@ -2524,14 +2525,16 @@ impl<T: Config> P2PSession<T> {
     ///
     /// # With three or more players
     ///
-    /// Each remote slot counts as the minimum of what this session received and what every running
-    /// remote peer reports having received, so the value trails local receipt by about one gossip
-    /// delivery, and by more under asymmetric loss. This keeps the confirmed frame from passing a
-    /// frame at which the mesh may later agree to freeze a dropping peer. With two players the
-    /// value is the local receipt.
+    /// Each connected remote slot counts as the minimum of what this session received and what
+    /// every running remote peer reports having received, so the value trails local receipt by
+    /// about one gossip delivery, and by more under asymmetric loss. This keeps the confirmed frame
+    /// from passing a frame at which the mesh may later agree to freeze a dropping peer. With two
+    /// players a remote slot normally counts as the local receipt; just after a hot-join the value
+    /// can briefly be [`Frame::NULL`].
     ///
-    /// Once the whole mesh agrees that a slot is disconnected, the slot no longer counts. The
-    /// [confirmed-frame fold notes] explain the design.
+    /// Once this session marks a slot disconnected, only the peers' reports count for it, until the
+    /// whole mesh agrees and the slot no longer counts. The [confirmed-frame fold notes] explain
+    /// the design.
     ///
     /// [confirmed-frame fold notes]: https://ambiguous-interactive.github.io/fortress-rollback/specs/confirmed-frame-fold/
     ///
@@ -3029,9 +3032,9 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Records the confirmed frames an advance deferred because it had not simulated them (#895).
-    /// Those record no checksum. The current fold bounds this, so a frame whose confirmation was
-    /// rolled back is left out. If the session continues, so are frames a 2-peer hot-join serve
-    /// could still re-simulate (#1037).
+    /// Frames still not simulated record no checksum. The current fold bounds this, so a frame
+    /// whose confirmation was rolled back is left out. If the session continues, so are frames a
+    /// 2-peer hot-join serve could still re-simulate (#1037).
     fn record_deferred_replay_frames(&mut self, session_continues: bool) {
         let mut bound = self.replay_confirmed_bound.min(self.confirmed_frame_fold());
         if session_continues {
@@ -3134,8 +3137,8 @@ impl<T: Config> P2PSession<T> {
     ///
     /// - A host that serves hot-joins in a mesh of 3 or more machines needs delay 0 to serve. While
     ///   the delay is higher it refuses each join request with a Warning violation. Running peers
-    ///   are unaffected, but the delay cannot go back down, so joins do not resume. A 2-machine
-    ///   host is unaffected.
+    ///   are unaffected, but once inputs have been added the delay cannot go back down, so joins do
+    ///   not resume. A 2-machine host is unaffected.
     /// - A session built with `start_hot_join_session` rejects a non-zero delay while it is
     ///   `HotJoining`, because applying the snapshot needs delay 0 (#953, #963). Once it is
     ///   `Running`, increases work as usual.
@@ -3155,7 +3158,6 @@ impl<T: Config> P2PSession<T> {
     ///   pending-output buffer has no room for the gap frames under `pending_output_limit`.
     /// - Any other error means a broken internal invariant. That is a library bug; please report
     ///   it.
-    ///
     ///
     /// # Example
     ///
@@ -3356,10 +3358,10 @@ impl<T: Config> P2PSession<T> {
 
     /// Returns a reference to the violation observer, if one was configured.
     ///
-    /// While a public method of this session runs, every violation raised beneath it, including
-    /// from low-level components, goes to this observer instead of the default `tracing`-backed one
-    /// (see [`push_violation_observer`]). A [`CollectingObserver`] attached here therefore captures
-    /// the violations of session operations.
+    /// While a public method that drives this session runs, every violation raised beneath it,
+    /// including from low-level components, goes to this observer instead of the default
+    /// `tracing`-backed one (see [`push_violation_observer`]). A [`CollectingObserver`] attached
+    /// here therefore captures the violations of session operations.
     ///
     /// [`CollectingObserver`]: crate::telemetry::CollectingObserver
     /// [`push_violation_observer`]: crate::telemetry::push_violation_observer
@@ -3502,8 +3504,8 @@ impl<T: Config> P2PSession<T> {
     ///
     /// Returns `None` for a local player, a spectator, an invalid handle, or a remote whose
     /// endpoint is gone, and `Some(0)` for a connected remote that has never mismatched. The count
-    /// is per peer, only grows, and counts every confirmed frame, so one divergence spanning many
-    /// frames counts many times.
+    /// is per peer and counts each mismatching frame, so one divergence spanning many frames counts
+    /// many times. It resets only when the peer's slot is re-armed for a hot-join.
     ///
     /// # When to use it
     ///
@@ -3661,8 +3663,8 @@ impl<T: Config> P2PSession<T> {
     /// Whether an out-of-sequence remote input is **strictly below** a hot-join activation frame
     /// that applies to it, and so repeats history this session already owns:
     ///
-    /// - On a joiner, for any slot: the loaded snapshot covers every frame below `F`, and the
-    ///   coordinator's stream legitimately starts earlier.
+    /// - On a joiner, for any slot: the loaded snapshot (plus the N-peer bridge) covers every frame
+    ///   below `F`, and the coordinator's stream legitimately starts earlier.
     /// - For a reactivated slot, on any session: frames below the armed
     ///   [`reactivation floor`](SyncLayer::reactivation_floor_activation) belong to the frozen era.
     ///

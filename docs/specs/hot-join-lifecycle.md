@@ -757,7 +757,7 @@ lifecycle burst recoverable: the coordinator's post-serve responder
 answers each matching straggler `StateSnapshotAck` with one more
 lifecycle resend (S33 residual 2). Each buffered poll also ages the
 bounded buffered-attempt budget (chunk N5, S34 residual 2 — see
-`BufferedNPeerSnapshot::polls_buffered`): on exhaustion, discard
+"Buffered-attempt budget"): on exhaustion, discard
 the buffer, tombstone the attempt, and TEAR DOWN TERMINALLY (fix
 round 1, MAJOR-1). An in-session retry was the original
 conclusion and is unsound: the joiner cannot know whether the
@@ -780,7 +780,7 @@ Terminal teardown of this N-peer joiner session (chunk N5 fix
 round 1) — the conclusion shared by the buffered-attempt timeout, the
 committed joiner's baseline-violation fail-closed, a failed apply on
 the matching commit (#965), and a failed late activation-window
-backfill (#953; see `JoinerState::torn_down` for the full contract):
+backfill (#953; see "Torn-down joiner contract" for the full contract):
 
 1. latch `JoinerState::torn_down` (durable — the joiner poll arm
    goes inert and `check_initial_sync`
@@ -942,9 +942,9 @@ prediction episodes), so no rollback can pend there.
 
 ## Delivering a join's outcome
 
-Source: `NPEER_JOIN_LIFECYCLE_RESENDS` in `src/sessions/p2p_session.rs`.
+Source: `NPEER_JOIN_LIFECYCLE_RESENDS` and `NPeerPostServe` in `src/sessions/p2p_session.rs`.
 
-The budget only paces the *proactive* fan-out; delivery to every reopened
+The `NPEER_JOIN_LIFECYCLE_RESENDS` budget only paces the *proactive* fan-out; delivery to every reopened
 participant is reliable-until-converged regardless: a reopened survivor
 keeps re-acking `ReactivateSlotAck{h, F}` each poll until it hears the
 outcome, and the joiner re-sends its `StateSnapshotAck` likewise — the
@@ -956,9 +956,9 @@ and a resend, and it reaches a survivor that is pending but has not yet
 reopened, which sends no pings. A survivor must never *guess* the outcome
 (observed input progress is not proof of a commit: a live joiner legally
 feeds a reopened queue between the reopen and an eventual abort), so the
-explicit message is the only close. Small and deterministic for tests.
+explicit message, or a close on commit evidence, is the only close.
 
-Carries `JoinCommitted`/`JoinAborted{h, F}` to the joiner and every survivor
+`NPeerPostServe` carries `JoinCommitted`/`JoinAborted{h, F}` to the joiner and every survivor
 for `NPEER_JOIN_LIFECYCLE_RESENDS` polls (best-effort, as above), then to each survivor that has not acknowledged it, every poll
 until it does or the serve timeout's worth of polls runs out (#1084). A
 survivor that misses the outcome stays reopened, and its slot holds the
@@ -966,7 +966,7 @@ whole mesh's confirmed frame below `F`; the coordinator cannot then advance
 the frame-based retry backoff it owes, so re-sending only on a survivor ping
 left the mesh frozen until a ping and a resend both got through.
 
-The memo additionally outlives its resend budget as a responder in BOTH
+It additionally outlives its resend budget as a responder in BOTH
 outcomes (S34 fix round 1, CRITICAL-1): a duplicate
 `StateSnapshotAck` from the joiner (which re-acks every poll until it
 observes the outcome) re-arms one more lifecycle send, making joiner-side
@@ -978,7 +978,7 @@ has no other re-delivery path).
 
 Source: `PendingReactivation` in `src/sessions/p2p_session.rs`.
 
-Created when a valid `ReactivateSlot{h, F}` directive arrives; cleared ONLY
+Created when a valid `ReactivateSlot{h, F}` directive arrives; normally cleared
 by a matching `JoinCommitted` or `JoinAborted` from the directive's
 coordinator (whose delivery the re-ack convergence loop makes reliable; see
 `NPEER_JOIN_LIFECYCLE_RESENDS`). After the survivor acks
@@ -988,9 +988,13 @@ protocol-level input acks would then let it prune `pending_output` for
 inputs a re-frozen queue silently dropped (permanent silent desync). Nor
 does it self-CLEAR on observed input progress — a live joiner legally feeds
 the reopened queue before an eventual abort, so progress is not proof of a
-commit. The only re-freeze paths are an explicit matching `JoinAborted`
-(coordinator authority) and the normal graceful-drop machinery if the
-joiner's endpoint later dies post-reopen.
+commit. The ordinary re-freeze path is an explicit matching `JoinAborted`
+(coordinator authority).
+
+If that message can be overtaken, because the joiner's or coordinator's
+endpoint died, a newer directive arrived, or a removal or user disconnect
+targets the slot, `close_unheard_reopened_attempt` ends the attempt by the
+evidence described in "Commit evidence for an unheard attempt".
 
 ## Buffered-attempt budget
 
