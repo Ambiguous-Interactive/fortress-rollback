@@ -46,6 +46,7 @@ Key information:
 - [Spec Divergences](https://github.com/wallstop/fortress-rollback/blob/main/docs/specs/spec-divergences.md): Documented differences between formal spec and implementation
 - [Confirmed-Frame Fold](https://github.com/wallstop/fortress-rollback/blob/main/docs/specs/confirmed-frame-fold.md): Design notes for how a P2PSession folds its confirmed frame
 - [Hot-Join Lifecycle](https://github.com/wallstop/fortress-rollback/blob/main/docs/specs/hot-join-lifecycle.md): Design notes for hot-join and N-peer reactivation
+- [Coordinated Removal](https://github.com/wallstop/fortress-rollback/blob/main/docs/specs/coordinated-removal.md): Protocol notes for removing a peer from a P2PSession
 - [Agent Skills Development Context](https://github.com/wallstop/fortress-rollback/blob/main/.agents/skills/fortress-development/SKILL.md): Comprehensive development guide for agentic coding assistants
 
 ## Historical

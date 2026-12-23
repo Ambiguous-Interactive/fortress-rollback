@@ -2,8 +2,8 @@
 
 These notes explain the harder arguments behind hot-join and N-peer reactivation: when a serve may
 open, how a survivor or joiner that missed an outcome decides what happened, and how each path fails
-closed. They were moved out of the source comments in `src/sessions/p2p_session/hot_join.rs` so the
-published crate does not ship them (#593); the code keeps a short summary. Labels such as S34, N4 or
+closed. They were moved out of the source comments in `src/sessions/p2p_session.rs` and
+`src/sessions/p2p_session/hot_join.rs` so the published crate does not ship them (#593); the code keeps a short summary. Labels such as S34, N4 or
 R3 name the design sessions, chunks and rules that produced an argument.
 
 In the text, `S` is the snapshot frame and `F` the activation frame: `F = S + 1` for an N-peer join,
@@ -890,3 +890,273 @@ joiner down). Being reserved, the endpoint also drops out of the
 relay floor-round gate and the drop-quorum membership, suppresses
 its `SyncTimeout`, and is re-armed if its occupant dies, matching
 the coordinator's and every survivor's view of the slot.
+
+## Withholding inputs from a reserved endpoint
+
+Source: `HotJoinState::withholds_inputs_from_reserved` in `src/sessions/p2p_session.rs`.
+
+Returns `true` when this session does not serve hot-joins, holds
+`endpoint` reserved, and has not started an input stream to it, so it
+withholds simulation inputs, input-delay gap-fill included (#1057).
+
+A session that does not serve holds no reserved slot live: an N-peer
+joiner reserves the slots its snapshot carried dead (#1049), and a
+survivor reserves a slot it declared with `add_reserved_player`, or
+one whose `ReactivateSlot` it accepted until the reopen, or again
+after an abort. The slot's occupant may bind to the endpoint long
+before the reopen, but it defers inputs while it joins and sends no
+acks, and the reopen starts its stream with a backfill from its own
+activation frame
+(`plan_joiner_backfill`). Inputs sent earlier would only fill `pending_output`, and at its limit the
+overflow disconnect re-armed the endpoint under the occupant,
+stranding it.
+
+A started stream keeps flowing, unless the coordinator's `JoinAborted`
+for a reopened attempt finds it unacknowledged: that discards it, so
+the endpoint reads as not started again (#1074). An `Input`
+message encodes `pending_output` as one run of consecutive frames from
+its oldest, and the backfill counts a queue whose oldest frame is at
+or below the activation frame as already covering it, so a gap left
+after that frame would mislabel every later frame. A serving session
+keeps sending to its reserved endpoints (pre-commit bridging) outside
+a serve's retry backoff.
+
+## Pausing the N-peer coordinator
+
+Source: `P2PSession::drive_frame` in `src/sessions/p2p_session.rs`.
+
+N-peer hot-join coordinator PAUSE (chunk N2): like the 2-peer
+pause, the simulation must not advance to a new frame while an N-peer
+serve is open — the pause is what freezes the coordinator's last-sent
+frame `L` and thereby caps every survivor's confirmed frame at `L`.
+UNLIKE the 2-peer pause, rollback repair MUST still run: the serve's
+wait-then-capture gate holds the snapshot until the coordinator's own
+confirmed frame reaches `S = L` with no misprediction pending, and a
+misprediction discovered DURING the wait (a survivor's late input for
+a frame <= L differing from the prediction baked into saved state)
+would otherwise never be repaired — the wait would deadlock into the
+Phase-4 abort or, worse, a gate without the misprediction check would
+serve a speculative state. The 2-peer arm keeps its exact empty
+return: its sole remote slot is frozen for the entire serve (no
+prediction episodes), so no rollback can pend there.
+
+## Delivering a join's outcome
+
+Source: `NPEER_JOIN_LIFECYCLE_RESENDS` in `src/sessions/p2p_session.rs`.
+
+The budget only paces the *proactive* fan-out; delivery to every reopened
+participant is reliable-until-converged regardless: a reopened survivor
+keeps re-acking `ReactivateSlotAck{h, F}` each poll until it hears the
+outcome, and the joiner re-sends its `StateSnapshotAck` likewise — the
+coordinator's post-serve responder answers each straggler with one more
+lifecycle resend. Past the burst, the coordinator also re-sends to each
+survivor every poll until its concluded `ReactivateSlotAck` arrives, for up
+to the serve timeout (#1084). One delivery then suffices rather than a ping
+and a resend, and it reaches a survivor that is pending but has not yet
+reopened, which sends no pings. A survivor must never *guess* the outcome
+(observed input progress is not proof of a commit: a live joiner legally
+feeds a reopened queue between the reopen and an eventual abort), so the
+explicit message is the only close. Small and deterministic for tests.
+
+Carries `JoinCommitted`/`JoinAborted{h, F}` to the joiner and every survivor
+for `NPEER_JOIN_LIFECYCLE_RESENDS` polls (best-effort, as above), then to each survivor that has not acknowledged it, every poll
+until it does or the serve timeout's worth of polls runs out (#1084). A
+survivor that misses the outcome stays reopened, and its slot holds the
+whole mesh's confirmed frame below `F`; the coordinator cannot then advance
+the frame-based retry backoff it owes, so re-sending only on a survivor ping
+left the mesh frozen until a ping and a resend both got through.
+
+The memo additionally outlives its resend budget as a responder in BOTH
+outcomes (S34 fix round 1, CRITICAL-1): a duplicate
+`StateSnapshotAck` from the joiner (which re-acks every poll until it
+observes the outcome) re-arms one more lifecycle send, making joiner-side
+lifecycle delivery effectively reliable for chunk N4 — committed AND
+aborted alike (a buffered joiner never re-requests, so a lost abort burst
+has no other re-delivery path).
+
+## Closing a pending reactivation
+
+Source: `PendingReactivation` in `src/sessions/p2p_session.rs`.
+
+Created when a valid `ReactivateSlot{h, F}` directive arrives; cleared ONLY
+by a matching `JoinCommitted` or `JoinAborted` from the directive's
+coordinator (whose delivery the re-ack convergence loop makes reliable; see
+`NPEER_JOIN_LIFECYCLE_RESENDS`). After the survivor acks
+(`reopened == true`) it never self-reverts on a timeout guess — a
+self-revert can race a commit it has not yet heard about, and the joiner's
+protocol-level input acks would then let it prune `pending_output` for
+inputs a re-frozen queue silently dropped (permanent silent desync). Nor
+does it self-CLEAR on observed input progress — a live joiner legally feeds
+the reopened queue before an eventual abort, so progress is not proof of a
+commit. The only re-freeze paths are an explicit matching `JoinAborted`
+(coordinator authority) and the normal graceful-drop machinery if the
+joiner's endpoint later dies post-reopen.
+
+## Buffered-attempt budget
+
+Source: `BufferedNPeerSnapshot::polls_buffered` in `src/sessions/p2p_session.rs`.
+
+Polls this attempt has spent buffered awaiting its lifecycle close
+(chunk N5, S34 residual 2). The per-poll re-ack + the coordinator's
+outcome-symmetric responder make a lost lifecycle BURST recoverable,
+but a permanently lossy joiner-bound path (acks flow, closes never
+arrive) — or a future multi-slot serve orphaning the post-serve memo —
+would otherwise leave the buffer waiting forever (a buffered joiner
+stops requesting, so nothing else can ever unstick it). Incremented
+once per `P2PSession::poll_remote_clients` while buffered; on
+reaching the session's `hot_join.serve_timeout_polls` budget (the
+serve-side symmetry partner: neither side outwaits the other's
+conclusion by an unbounded margin) the buffer is discarded, the
+attempt tombstoned, and the joiner TEARS DOWN TERMINALLY
+(`P2PSession::teardown_npeer_joiner_terminal` — fix round 1,
+MAJOR-1). An in-session retry is unsound here: the unheard close may
+have been the COMMIT (this joiner already acked, so the barrier may
+have fired), after which the slot is no longer reserved, a resumed
+`JoinRequest` is silently ignored, and the committed-but-silent slot
+stalls the whole mesh while the retrying joiner's own polling keeps
+every endpoint alive. A superseding strictly-newer snapshot rebuilds
+this struct, so the counter resets per attempt.
+
+Budget units (honest trade): the budget counts THIS session's own
+`poll_remote_clients` calls, not wall-clock time — a fast-polling
+joiner shrinks the real-time window (at the validated floor of 2 it
+is nearly immediate). With the terminal conclusion that trade is
+safe: a too-small budget costs a clean bounded re-join (teardown →
+the survivors' bounded slot recovery → fresh-session retry at a
+strictly later frame), never a wedge — whereas the pre-fix
+in-session retry turned the same underestimate into the permanent
+commit-flavor stall above.
+
+## Torn-down joiner contract
+
+Source: `JoinerState::torn_down` in `src/sessions/p2p_session.rs`.
+
+Terminal-teardown latch (chunk N5 fix round 1). Set by
+`P2PSession::teardown_npeer_joiner_terminal` when this joiner
+concludes its session is unrecoverable: the buffered-attempt timeout
+fired with no lifecycle close (the attempt's outcome is unknowable —
+a lost-commit world has no in-session recovery at all), the
+committed joiner detected a disconnect fold it structurally cannot
+comply with (a converged freeze below its snapshot baseline), or the
+apply on the matching `JoinCommitted` failed after the coordinator
+committed the slot (#965), or the running joiner cannot backfill its
+activation window to a survivor whose handshake finished late
+(#953). After a failed apply the session is still `HotJoining` and
+its sync layer may be partly reset to `S`; `advance_frame` keeps
+returning `NotSynchronized`, so it is never read.
+
+Durable by design (the MAJOR-2 lesson: `is_synchronized()` latches
+true for `Running | Disconnected | Shutdown` endpoints, so a bare
+`Synchronizing` fail-closed state silently resumes on the next
+disconnect-path event). While set:
+
+- `check_initial_sync` refuses the
+  `Synchronizing -> Running` flip, so `advance_frame` keeps returning
+  `NotSynchronized` forever;
+- the N-peer joiner poll arm is inert (nothing is drained, buffered,
+  acked, or requested — no snapshot can half-resurrect the session);
+- every remote endpoint has been disconnected (the session is DARK:
+  no keepalives reach the mesh, which is the documented
+  joiner-teardown contract — see "Joiner endpoint death while
+  reopened" — that lets every survivor's ordinary disconnect
+  timeout fire and recover the slot boundedly even if the app keeps polling).
+
+The app observes the conventional endpoint-`Disconnected` event for
+the coordinator (the same surface as coordinator-loss teardown) and
+rebuilds with a fresh session.
+
+## Frames a 2-peer serve can still re-simulate
+
+Source: `P2PSession::below_two_peer_activation` in `src/sessions/p2p_session.rs`.
+
+Caps a frame about to become final for spectators, the replay or the
+public confirmed accessors below the earliest frame a 2-peer hot-join
+serve could still activate a reserved slot at (#1037, #1046).
+
+Such a serve activates at `F = last_saved_frame` and the players then
+re-simulate `[F, ..)` with the joiner's inputs. The confirmation fold
+excludes the reserved slot, so it runs to the local slot's last frame:
+past `F` by the input delay, and past it by more under sparse saving,
+where `last_saved_frame` trails the current frame. Streaming or
+recording those frames with the slot's frozen value would disagree with
+the players. While the host runs solo, `last_saved_frame` falls only
+when an advance fails after saving and its save is dropped (#933); the
+serve gate then also refuses to activate at or below a recorded frame,
+so every later serve activates past every frame this made final. An N-peer serve
+(more than one remote endpoint) activates differently and flushes before
+its commit, so it is left alone.
+
+The serve also never activates at or below a slot's last frame, the
+departed player's freeze after a graceful drop (`poll_hot_join_host`),
+so frames through that freeze are already final. The cap is therefore
+the lowest, over reserved slots, of `max(last_saved_frame - 1, freeze)`;
+a never-occupied slot's freeze is NULL. The gate can only be stricter
+than this (it also defers at or below a recorded frame), so the cap
+never reaches a frame a serve could still re-simulate. The result is
+never below `Frame::NULL`.
+
+## Sub-floor inputs after a join
+
+Source: `P2PSession::input_below_hot_join_activation_floor` in `src/sessions/p2p_session.rs`.
+
+Chunk-N5 noise downgrade (S34 residual 5): `true` when an
+out-of-sequence remote input is for a frame **strictly below** a
+hot-join activation floor that applies to it — the legitimate
+pre-activation replay window, where the input duplicates history this
+session already owns and dropping it silently is provably harmless:
+
+- **Joiner role** (any slot): every frame `< F` is baked into the
+  loaded snapshot (and, for the N-peer role, the bridge), and the
+  coordinator's pending stream legitimately starts below `F` (its
+  pre-pause sends were never acked while the joiner deferred input
+  processing) — the post-apply un-defer then replays that window into
+  the session-level sequence check on every join.
+- **Reactivated slot** (any role): the sync layer's armed
+  `reactivation floor` marks frames `< F` as the pre-activation era served by the
+  freeze/bridge machinery; a stale retransmit below it is a duplicate
+  of that era.
+
+Anything at or above the floor keeps full severity — a genuinely
+out-of-sequence input above `F` is real evidence (only a misbehaving
+peer can produce one: correct peers' retransmits always re-send the
+full un-acked window, so a gap can never arrive from one).
+
+## Re-arming a reserved endpoint whose peer went silent
+
+Source: `P2PSession::handle_event_inner` in `src/sessions/p2p_session.rs`.
+
+Re-arm the dead endpoint back to the pristine reserved
+shape (chunk N5 fix round 1). The endpoint synchronized
+with the now-silent joiner and has its `remote_conn_id`
+locked to that era; left `Running`-but-mute it would
+silently filter every FRESH session's handshake forever
+— the slot would stay reserved yet never again be
+joinable by a rebuilt peer (the documented teardown
+recovery: a joiner that times out / loses its
+coordinator rebuilds with a fresh session). The rebuild
+is the same era-fenced primitive the graceful-drop path
+uses (`UdpProtocol::rearm_for_rejoin`) and the mirror
+of the survivor's directive-time terminal re-arm; a
+resurrected previous-era peer cannot wedge the rebuilt
+endpoint (fresh connection ID, and its own gameplay traffic is
+dropped while the rebuilt endpoint synchronizes). Gated
+on `is_running()`: only a synchronized endpoint can
+have fired `Event::Disconnected`, and a rebuilt one is
+`Synchronizing` (so this can never loop).
+
+Liveness trade (fix round 2 disclosure): the protocol's
+`Event::Disconnected` is a silence-timeout verdict, not
+proof of death. A joiner that merely stalled past
+`disconnect_timeout` and then recovers could previously
+resume IN-SESSION (the endpoint kept its old connection ID, so
+the recovered joiner's next `JoinRequest` reopened a
+serve); post-rearm that still-alive joiner's packets
+are connection ID-filtered and it must instead complete its own
+bounded coordinator-loss teardown and rebuild with a
+fresh session. The trade is deliberate and bounded in
+BOTH directions: a transiently-stalled-but-alive joiner
+now costs a bounded fresh-session re-join (was: free
+in-session resume), while a genuinely dead joiner goes
+from a PERMANENT wedge (`Running`-but-mute endpoint
+filtering every fresh handshake forever) to the same
+bounded re-join.

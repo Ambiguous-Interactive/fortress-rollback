@@ -14,6 +14,7 @@ This directory contains formal specification documents for the Fortress Rollback
 | [spec-divergences.md](spec-divergences.md)   | Documented differences between spec and implementation |
 | [confirmed-frame-fold.md](confirmed-frame-fold.md) | Design notes for the `P2PSession` confirmed-frame fold |
 | [hot-join-lifecycle.md](hot-join-lifecycle.md) | Design notes for hot-join and N-peer reactivation |
+| [coordinated-removal.md](coordinated-removal.md) | Protocol notes for removing a peer from a `P2PSession` |
 
 ## Related Resources
 

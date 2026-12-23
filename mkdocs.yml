@@ -232,6 +232,7 @@ nav:
       - Spec Divergences: specs/spec-divergences.md
       - Confirmed-Frame Fold: specs/confirmed-frame-fold.md
       - Hot-Join Lifecycle: specs/hot-join-lifecycle.md
+      - Coordinated Removal: specs/coordinated-removal.md
   - Contributing:
       - Guidelines: contributing.md
       - Code of Conduct: code-of-conduct.md
