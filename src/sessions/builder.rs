@@ -1070,9 +1070,8 @@ impl<T: Config> SessionBuilder<T> {
     /// # Errors
     ///
     /// Returns a [`FortressError`] if `size` is less than 10.
-    /// Session construction can subsequently return an allocation error (or
-    /// `None` for spectator constructors) if this many event slots cannot be
-    /// reserved.
+    /// Session construction can subsequently return an allocation error if this
+    /// many event slots cannot be reserved.
     ///
     /// # Example
     ///
