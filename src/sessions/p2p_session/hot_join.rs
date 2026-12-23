@@ -192,8 +192,8 @@ impl<T: Config> P2PSession<T> {
                 self.try_open_npeer_serve(addr, handle, survivors);
                 continue;
             }
-            // One join at a time, mesh-wide. Reachable only when every survivor died mid-serve and
-            // another reserved handle's request races the open N-peer serve.
+            // One join at a time, mesh-wide. Defensive: an N-peer serve needs more than one remote,
+            // and such a mesh takes the arm above.
             if self.hot_join.npeer.is_some() {
                 self.metrics.record_hot_join_serve_deferral();
                 continue;
@@ -915,8 +915,8 @@ impl<T: Config> P2PSession<T> {
             ..
         } = serve;
 
-        // Read before the status flip below; it arms the serving floor.
         self.hot_join.clear_serve_retry(handle);
+        // Read before the status flip below; it arms the serving floor.
         let frozen_bound = self
             .local_connect_status
             .get(handle.as_usize())
@@ -1581,15 +1581,16 @@ impl<T: Config> P2PSession<T> {
     ///
     /// 1. **Confirmed history** reached `F`. The bound clamp in
     ///    [`remote_slot_confirmed_bound_with_topology`](Self::remote_slot_confirmed_bound_with_topology)
-    ///    keeps the confirmed fold below `F` while an aborted attempt is unresolved.
+    ///    normally keeps the confirmed fold below `F` in an aborted world. The spec note lists the
+    ///    exceptions, where the coordinator died or pruned this survivor.
     /// 2. **A `{disconnected, >= F}` claim** for the slot: some peer froze it at or past `F`, which
     ///    only a committed era's re-drop can do.
     ///
     /// Received input (the local `last_frame`, or another peer's connected claim `>= F`) is
     /// deliberately **not** evidence. A live joiner legally feeds reopened queues before an abort,
     /// so treating it as a commit would freeze a leaked value no other peer holds. A wrong
-    /// "aborted" can only stall the mesh, never desync it. The soundness argument and the known
-    /// residual stalls are in "Commit evidence for an unheard attempt" in
+    /// "aborted" stalls the mesh or makes the joiner fail closed instead. The soundness argument
+    /// and the known residuals are in "Commit evidence for an unheard attempt" in
     /// `docs/specs/hot-join-lifecycle.md`.
     #[cfg(feature = "hot-join")]
     pub(super) fn npeer_attempt_commit_evidence(&self, handle: PlayerHandle, frame: Frame) -> bool {
@@ -1810,9 +1811,8 @@ impl<T: Config> P2PSession<T> {
             // R3 makes one coordinator's activation frames strictly increase, so a newer frame from
             // the same coordinator is a genuine retry, and anything else from it is a stale
             // duplicate, even once it died. A pre-reopen attempt yields to such a retry, or to
-            // another sender once its coordinator is gone. A reopened attempt closes only on its
-            // own outcome or on such a retry, which proves the outcome was missed (one join at a
-            // time).
+            // another sender once its coordinator is gone. Among directives, only such a retry closes
+            // a reopened attempt, because it proves the outcome was missed (one join at a time).
             let coordinator_alive = self
                 .player_reg
                 .remotes
@@ -1982,8 +1982,9 @@ impl<T: Config> P2PSession<T> {
                 }
                 let claim = endpoint.peer_connect_status(handle);
                 // A connected claim above the local freeze is stale gossip from a peer that is
-                // ahead; it cannot undercut this freeze. One at or below it (including the NULL
-                // default) leaves the freeze unknown.
+                // ahead; it cannot undercut this freeze, and that peer's own directive gate still
+                // requires it to be frozen before it reopens. One at or below it (including the
+                // NULL default) leaves the freeze unknown.
                 if !claim.disconnected && claim.last_frame <= status.last_frame {
                     any_connected_claim = true;
                 }
@@ -2081,8 +2082,9 @@ impl<T: Config> P2PSession<T> {
         let frozen_bound = pending.pre_freeze_status.last_frame;
 
         // An unheard abort lets this survivor confirm past `F` while the attempt is pending; see
-        // `npeer_activation_frame_is_sane`. Cancelling is safe either way: the commit barrier needs
-        // this survivor's ack, which it has not sent, so the attempt cannot have committed. No
+        // `npeer_activation_frame_is_sane`. Cancelling is safe: the commit barrier needs this
+        // survivor's ack, which it has not sent, so the attempt cannot have committed unless the
+        // coordinator pruned this survivor, and then staying frozen is safer than reopening. No
         // closed-attempt frame is recorded, so a live retry can re-validate from this reserved
         // shape.
         if !self.npeer_activation_frame_is_sane(frame, frozen_bound) {
@@ -2866,9 +2868,9 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Validates and buffers a received N-peer snapshot, without applying it. A rejected snapshot
-    /// is never acked and leaves an existing buffer untouched. Everything the apply needs is
-    /// checked here, including that the state bytes deserialize: once this joiner acks, the mesh
-    /// may commit.
+    /// is never acked and leaves an existing buffer untouched. The state bytes, bridge inputs and
+    /// statuses are checked here, because once this joiner acks, the mesh may commit. The checksum
+    /// basis's slot range is checked only at the apply.
     #[cfg(feature = "hot-join")]
     pub(super) fn buffer_npeer_snapshot(&mut self, snapshot: StateSnapshot) {
         if snapshot.num_players != self.num_players {
@@ -2931,8 +2933,6 @@ impl<T: Config> P2PSession<T> {
                 return;
             },
         };
-        // An honest coordinator captures while the served slot is still frozen, and a slot frozen
-        // above S has ring history the bridge cannot carry.
         if !Self::certified_dropped_list_is_valid(&snapshot.certified_dropped, self.num_players) {
             report_violation!(
                 ViolationSeverity::Warning,
@@ -2960,6 +2960,8 @@ impl<T: Config> P2PSession<T> {
             .joiner
             .as_ref()
             .map(|joiner| joiner.local_handle);
+        // An honest coordinator captures while the served slot is still frozen, and a slot frozen
+        // above S has ring history the bridge cannot carry.
         let own_carried_connected = local_handle.is_some_and(|handle| {
             snapshot
                 .bridge_statuses
@@ -3173,8 +3175,7 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Joiner-side `JoinCommitted{handle, F}`: a matching one applies the buffered snapshot, and
-    /// nothing else does. A commit with no buffer is ignored. It can be genuine, if every earlier
-    /// copy was lost and the buffered-attempt timeout already tore this session down.
+    /// nothing else does. A commit with no buffer is ignored: there is nothing to apply.
     #[cfg(feature = "hot-join")]
     pub(super) fn handle_npeer_joiner_committed(
         &mut self,
@@ -3235,9 +3236,10 @@ impl<T: Config> P2PSession<T> {
         ) {
             Ok(pair) => pair,
             Err(e) => {
-                // Validated at buffer time, so the layer itself cannot be reset or seeded. The
-                // coordinator has committed and the mesh waits for this slot, so staying HotJoining
-                // would stall it past any timeout (#953). Go quiet instead.
+                // Mostly validated at buffer time, so either the layer cannot be reset or seeded, or
+                // the checksum basis names an invalid slot. The coordinator has committed and the
+                // mesh waits for this slot, so staying HotJoining would stall it past any timeout
+                // (#953). Go quiet instead.
                 report_violation!(
                     ViolationSeverity::Error,
                     ViolationKind::InternalError,

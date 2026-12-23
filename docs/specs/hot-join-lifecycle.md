@@ -470,9 +470,11 @@ same-coordinator duplicate stays frame-ordered even when that
 coordinator has since died — R3's monotonicity is a property of
 the sender, not of its liveness.
 
-A REOPENED attempt is normally closed only by its own lifecycle
-messages (whose delivery the re-ack loop makes reliable) — with
-ONE exception: a strictly-newer directive from the same
+Among lifecycle messages, a REOPENED attempt is normally closed only
+by its own outcome (whose delivery the re-ack loop makes reliable).
+A later abort (#1108) and local events (the joiner's death, a user
+disconnect, coordinator loss) also close it. Among directives there
+is ONE exception: a strictly-newer directive from the same
 coordinator PROVES the pending attempt already concluded
 (one-join-at-a-time means the coordinator cannot be serving a
 second attempt while the first is open, and R3 orders them), so
@@ -536,8 +538,9 @@ no closed-attempt high-water: the coordinator re-sends the directive
 every poll, and the generic (pending-free) re-adjust runs in the
 very next `advance_frame` once the lagging claim lands — the gate
 self-heals in about one round-trip. Convergence here means: no
-running fold-visible endpoint still claims the slot CONNECTED (its
-freeze would be unknown), and no folded DISCONNECTED claim sits
+running fold-visible endpoint other than the joiner claims the slot
+CONNECTED at or below the local freeze (its freeze would be
+unknown), and no folded DISCONNECTED claim sits
 BELOW the local freeze frame (this survivor's own re-adjust is
 owed). A folded claim ABOVE the local freeze is fine — that peer
 owes its own re-adjust, which the directive/serve gates on ITS side
@@ -598,9 +601,12 @@ disabled on the hot-join path.
 `last_sent_checksum_frame + interval`, so to make the joiner's first
 post-join send land on the first grid boundary >= F we set
 `last_sent_checksum_frame = first_send - interval`:
-  next_boundary = smallest multiple of interval >= F
-  first_send    = max(next_boundary, interval)  // host never sends < interval
-  anchor        = first_send - interval         // >= 0, never NULL/negative
+
+```text
+next_boundary = smallest multiple of interval >= F
+first_send    = max(next_boundary, interval)  // host never sends < interval
+anchor        = first_send - interval         // >= 0, never NULL/negative
+```
 
 F == 0 (or any F <= interval) clamps to `first_send = interval`, matching
 the host (which never sends a checksum for frame 0). Only applied when
