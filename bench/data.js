@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797811318088,
+  "lastUpdate": 1798050821594,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "afc29fc26054f71672d69db75e65cf4719149d73",
-          "message": "perf(network): carry the input ack on the next Input instead of one InputAck per packet (#1035) (#1043)\n\nCloses #1035.\n\n## What\n\nEach received `Input` packet used to make the receiver queue a separate\n`InputAck`. The `Input` that the receiver sends every frame already\ncarries the same cumulative `ack_frame`, so the receiver now **owes**\nthe ack instead, and its next `Input` settles it.\n\n`poll` sends the ack alone only in these cases:\n\n- **After `input_ack_delay()`:** three quarters of a frame, capped at\nhalf the running retry interval. This covers an endpoint that sends no\nInputs: one at the prediction limit, in lockstep, or a spectator acking\nits host.\n- **After 3 consecutive polls at one instant of a stopped injected\nclock**, wherever the clock stopped.\n\nThese cases are acked at once:\n\n- **A batch that stages more than one new frame:** a sender draining a\nbacklog after loss. This keeps the redundancy window at 127 lost Inputs,\nfailing closed at 128, as on main.\n- **A stale-reference retry:** a sender whose acks were lost.\n- **A batch showing half of `pending_output_limit` unacknowledged:** a\nbatch starts one past the last ack its sender saw. Owing the ack would\nspend round-trip budget a sender near its disconnect limit lacks. A\nlimit of 1 or 2 keeps main's behavior on every batch; at the default 128\nsteady traffic still coalesces.\n\nThe ack is still current whenever it rides on an `Input`, because both\nplaces that queue an `Input` stamp `last_recv_frame()` at queue time.\nMembership (CP) is untouched; this only changes how input-exchange (AP)\nacks are carried.\n\n## Evidence\n\n**Benchmark.** `benches/h16p_mesh.rs` gains a \"H-16P full frame\" group\n(advance, then poll every endpoint). The A/B is against main 170ab5f4\nover three rounds, swapping only the protocol sources:\n\n| | main | this PR |\n| --- | --- | --- |\n| udp N=8 | 208–347 µs | 137–208 µs (−34…−41%) |\n| udp N=16 | 1.05–1.09 ms | 0.62–0.99 ms (−6…−43%, round 1 noisy) |\n| memory N=8 | 47–75 µs | 39–59 µs (−17…−20%) |\n| memory N=16 | 213–338 µs | 223–301 µs (−11%/+5%) |\n\n**Simulation sweep** (`sweep-v3.json`, re-blessed):\n\n- Messages enqueued per player fall 43–45% in every cell except\n4p-loss15-rtt200 (−16%).\n- Bytes sent fall 20% at 4-byte inputs on LAN and 3–5% at 32 bytes. They\nrise 4.7% in 4p-loss15-rtt200 with 32-byte inputs: there, acks land\nlater, so each `Input` carries more redundant frames.\n- The single-seed 4p-wifi stall rate goes 47.8 → 59.1/min. A 40-seed\nsweep of that cell shows +4.8 stalls/seed (t = 1.65, not significant;\nmedian 83 → 85).\n- A 40-seed sweep of the 15%-loss 10 ms cell:\n  - coalescing alone: +16.1 stalls/seed (t = 1.46);\n  - with the recovery ack: +6.2 (t = 0.53).\n\n**Tests (red first):**\n\n- `steady_frames_send_no_standalone_input_acks`: main sends [100, 100].\n- `a_packet_that_recovers_lost_frames_is_acknowledged_at_once`.\n- `owed_input_ack_goes_out_when_the_clock_stops_after_moving`.\n- `input_ack_delay_stays_below_the_retry_interval`.\n-\n`a_batch_showing_half_the_pending_output_limit_is_acknowledged_at_once`.\n- The stale-reference re-ack assertion, restored to an immediate ack.\n- Guards: a peer that stops advancing still acks, a frozen clock still\nacks, and an owed ack waits a sub-frame interval or rides the next\nInput.\n\n## Recalibrated gates\n\nThe datagram count changes, so the shared `SimNet` RNG schedule shifts.\nEach move is explained in the commit messages:\n\n- **Census input window:** each heal step moves +1, because the first\nlost Input falls a step later. The 126/127/128 lost-Input outcomes are\nunchanged.\n- **Lossy graceful-removal donor seed:** 43 → 623. The announced-donor\npath is rare (1 of 700 Mild three-peer seeds on this branch).\n- **Wait-recommendation positive control:** moves to the 24-frame severe\nrow (6 recommendations, 20 obeyed).\n- **Single-seed tolerances:** two are loosened, each backed by the\n40-seed sweeps above (≤ 300 stalls, and lag within 1%).\n- **Pins re-pinned:** the ablation ledger, the PCT schedule, the smoke,\ndifferential and hot-join digests, and the `docs/tuning.md` pacing rows.\n\n## Validation\n\n- fmt, clippy (all features), `cargo tfull`, hot-join nextest and\n`agent-preflight --full` pass.\n- model-impact: no mapped verification impact.\n- A fresh-context review found no Critical or Major issues. Its Minors\nare fixed here, apart from two P3 items filed as #1042.\n- Review round 1 (CodeRabbit, two Minors):\n- The small-limit round-trip budget is fixed with the backlog rule\nabove.\n- The CHANGELOG now says the interval runs from the first poll that\nfinds the ack owed.\n  - Neither fix moves a simulation schedule (502/502 with hot-join).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-14T03:54:13Z",
-          "tree_id": "45654fe72d729a3e644f1bfe8d41838532c50115",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/afc29fc26054f71672d69db75e65cf4719149d73"
-        },
-        "date": 1797221151222,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 24406,
-            "range": "± 467",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 13230,
-            "range": "± 289",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 474,
-            "range": "± 10",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 566,
-            "range": "± 17",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5114,
-            "range": "± 257",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3114,
             "range": "± 198",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f8e9ff6a1b449c83de2ef07b138ec93f264a8934",
+          "message": "test(network): run the real-UDP tests again and keep the soak spectator alive (#1157) (#1158)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** Fix #1157: make the nightly network lane green for the right\nreason, and make the real-UDP tests run again.\n\n**1. Every multi-process test was a silent no-op.** `find_peer_binary`\nassumed test executables sit one level below the profile directory. Rust\n1.100 moved them to `build/<package>/<hash>/out/`, so the lookup failed,\nand each test printed `SKIP` and passed. The per-PR lane reported 62\npasses in 0.2 s and the nightly lane 47 in 0.2 s, on every OS. The\nnightly run of 2026-11-12 (Rust 1.99.1) had no skips; the run of\n2026-11-28 (1.100.1) had 47.\n\n- The lookup now searches every directory above the test executable, so\nit does not depend on the layout.\n- When `FORTRESS_NETWORK_TIER` is set, a missing binary fails the test\ninstead of skipping it. `ci-network.yml` and the nightly lane already\nset it; `ci-rust.yml`, which also builds the binary, now does too. A\nlocal run without the variable still skips.\n\n**2. The soak has been red for three nights.** Bisect: 985d1d63 passes,\n74219413 (#1150) fails with `SpectatorStreamEnded { frame: 100001 }`.\nThe cause is the soak, not #1150. Before #1150 its spectator wedged\nsilently at the first hot join (frame 100000 for N=2, 100005 for N=4)\nand stayed there for the rest of the run, because the only check was\n`current_frame > 0`. #1150 made that wedge visible, as the user guide\ndocuments: the default 60-frame buffer does not cover the 125 frames\nplayed during the 2 s disconnect timeout.\n\n- The soak's spectator now has a 256-frame buffer and `catchup_speed:\n2`.\n- Every checkpoint asserts that the spectator is within 32 frames of the\nmesh's confirmed frame.\n- Each phase stages one spectator failover: every hot join replaces slot\n0, and the spectator does not re-add a removed host.\n\nNo production code changes.\n\n**Risks.** The per-PR lanes now spend real time on UDP tests (33 s\nlocally in release) and can surface real failures that were hidden. That\nis the intent.\n\n**Rollback.** Revert this commit; the lanes go back to skipping and the\nsoak goes back to red.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no production code\nchanged)\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (run with\n`tokio,json,hot-join,sync-send` and with no features, both `-D\nwarnings`)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (n/a)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(n/a: tests and CI only)\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`find_peer_binary_above_finds_the_profile_directory_in_every_cargo_layout`\nreplaces `test_find_peer_binary_when_exists`, which passed whether or\nnot the binary was found.\n- `peer_binary_is_required_exactly_when_a_tier_is_set`.\n- `four_million_frame_soak_preserves_bounds_replay_and_lifecycle`:\nspectator buffer and follow assertion.\n\n**Manual testing performed (Linux, cargo 1.100.0, release):**\n\n- Red: the soak on `main` fails at frame 100001. Green: passes in 144 s.\n- Control: this soak on 985d1d63 with the buffer set back to 60 fails\nthe new assertion (`at frame 100000 with 150000 confirmed`), where the\nold assertion passed.\n- Binary removed, `FORTRESS_NETWORK_TIER=smoke`: 20 tests fail with the\nbuild command. Without the variable: all pass by skipping.\n- Smoke tier with the binary: 63 passed in 33 s, 0 skips. Nightly tier:\n47 passed in 459 s, 0 skips.\n- `cargo tfull`: 4,159 passed. Doctests: 171 passed. Script tests: 3,675\npassed. `agent-preflight.py --full`: pass.\n- Nightly workflow dispatched on this branch: run 51399838778 (Ubuntu\nand Docker passed; macOS and Windows were still running when this was\nwritten).\n\n## Related Issues\n\nFixes #1157. Relates to #1147, #1150.\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-23T18:19:22Z",
+          "tree_id": "ce7c59558c48319f70e194221176e73cdb66c736",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/f8e9ff6a1b449c83de2ef07b138ec93f264a8934"
+        },
+        "date": 1798050819709,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 60897,
+            "range": "± 557",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 29880,
+            "range": "± 120",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1862,
+            "range": "± 107",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1555,
+            "range": "± 106",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3145,
+            "range": "± 180",
             "unit": "ns/iter"
           }
         ]
