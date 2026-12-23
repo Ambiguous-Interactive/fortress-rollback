@@ -2,9 +2,9 @@
 
 These notes explain how a `P2PSession` folds its confirmed frame: the gossip-min bound of
 each remote slot, the double-failure-relay floor round, and the hot-join shields around them.
-They were moved out of the source comments in `src/sessions/p2p_session/lifecycle.rs` so the
-published crate does not ship them (#593); the code keeps a short summary that names the
-section here. Labels such as S41 or S55 name the design-review sessions that produced an
+They were moved out of the source comments in `src/sessions/p2p_session/lifecycle.rs` and
+`src/network/protocol/mod.rs` so the published crate does not ship them (#593); the code keeps
+a short summary. Labels such as S41 or S55 name the design-review sessions that produced an
 argument, and the TLA+ models they cite live in `specs/tla/`.
 
 ## Remote slot confirmed bound
@@ -740,3 +740,44 @@ Both windows, both worlds:
   and its post-restore re-adjust then targets confirmed history
   — the identical wedge the relay residual produces through the
   generic disconnect path with no attempt involved.
+
+## Accepting a floor reply
+
+Source: `UdpProtocol::on_floor_reply` in `src/network/protocol/mod.rs`.
+
+On receiving a `FloorReply`, accept it ONLY when all three guards pass;
+any failure DROPS the reply, leaving every floor-round field untouched
+(the conservative `slot_round_incomplete` hold then keeps capping the
+slot — never advancing on an unvalidated relay floor):
+
+1. **Reorder/duplicate.** Its echoed `round_seq` must be STRICTLY NEWER
+   than the latest accepted (`floor_reply_seq`). An older/equal
+   seq is a reordered stale (or duplicate) reply — dropping it is what
+   makes `round_floor` reorder-immune (a plain `Input`-gossip
+   floor cache could not survive a reordered stale-HIGH packet).
+2. **Solicitation.** Its `round_seq` must not be serial-newer than the
+   latest request this endpoint actually issued
+   (`floor_request_seq`). A reply
+   echoing a never-issued seq is forged or corrupt; accepting it would
+   advance `floor_reply_seq` past every legitimate future reply (a
+   permanent round stall) and spuriously flip
+   `floor_round_is_fresh` — handing peer-controlled state into the
+   floor cache (mirrors the request-tracking gate in
+   `on_sync_reply`).
+3. **Completeness.** Its `floors` must cover EVERY slot
+   (`len >= num_players`). Accepting a reply RELEASES the
+   `slot_round_incomplete` hold for this relay, so a short vector would
+   leave the omitted slots reading a stale prior round while the hold is
+   down — re-opening the connected-relay over-confirmation the round
+   exists to prevent. The honest relay always reports every slot
+   (`P2PSession::pessimistic_floors` is `num_players` long), so this
+   rejects only malformed replies.
+
+An accepted reply OVERWRITES the reply cache with the relay's reported
+floors (the spec's `roundFloor' = AckReportFloor`) — every slot, since the
+length is checked first, so no slot survives from a prior round — and
+advances `floor_reply_seq`. If its seq exceeds the prune threshold
+(`floor_prune_seq`) it also latches the round POST-PRUNE fresh
+(`floor_round_is_fresh`) until the next prune. Excess entries beyond
+`num_players` are ignored; a reported `Frame::NULL` slot makes the session
+fold fall back to `last_frame`.

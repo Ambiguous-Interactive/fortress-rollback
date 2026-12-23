@@ -835,9 +835,9 @@ impl<T: Config> UdpProtocol<T> {
     }
 
     /// Enables/disables the connect-status nudge for this endpoint. Set by the
-    /// session every poll: `true` while the session holds a locally
-    /// disconnected player slot whose drop is not yet mesh-agreed (some running
-    /// endpoint still reports the slot connected), `false` otherwise. See
+    /// session every poll: `true` while a locally disconnected slot is not yet
+    /// mesh-agreed, or while stale gossip holds confirmation below the local
+    /// receipts. See
     /// [`send_connect_status_nudge`](Self::send_connect_status_nudge).
     pub(crate) fn set_connect_status_nudge(&mut self, enabled: bool) {
         self.connect_status_nudge = enabled;

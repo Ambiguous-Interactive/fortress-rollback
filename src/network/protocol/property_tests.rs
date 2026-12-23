@@ -2,6 +2,21 @@
 //!
 //! Moved out of `network/protocol/mod.rs` as a behavior-preserving module
 //! split (#593). The module path is unchanged.
+//!
+//! # Invariants Tested
+//!
+//! ## State Machine Invariants (INV-PROTO)
+//! - INV-PROTO-1: State transitions are valid (follow state diagram)
+//! - INV-PROTO-2: sync_remaining_roundtrips never exceeds num_sync_packets
+//! - INV-PROTO-3: sync_remaining_roundtrips is non-negative (decrements correctly)
+//! - INV-PROTO-4: Connection ID number is never zero
+//! - INV-PROTO-5: State predicates are consistent (is_running, is_synchronized)
+//! - INV-PROTO-6: Input frame sequence is monotonic
+//! - INV-PROTO-7: Checksum history is bounded
+//!
+//! ## Message Handling Invariants
+//! - INV-PROTO-8: Sync replies only decrement counter for valid random values
+//! - INV-PROTO-9: Messages in shutdown state are dropped
 
 use super::*;
 use crate::test_config::miri_case_count;

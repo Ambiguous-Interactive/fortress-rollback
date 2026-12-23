@@ -2,6 +2,20 @@
 //!
 //! Moved out of `network/protocol/mod.rs` as a behavior-preserving module
 //! split (#593). The module path is unchanged.
+//!
+//! ## Verified Invariants
+//!
+//! 1. **Frame Arithmetic**: Frame::is_null() correctly identifies NULL frames
+//! 2. **PlayerHandle Preservation**: Handle indices are preserved through operations
+//! 3. **ConnectionStatus Invariants**: last_frame is always set correctly
+//!
+//! ## Design Notes
+//!
+//! The UdpProtocol type is complex with many dependencies (Vec, BTreeMap, Instant).
+//! We focus on verifying types that CAN be instantiated in Kani:
+//! - ConnectionStatus: Simple struct with primitives
+//! - Frame: Wrapper around i32
+//! - PlayerHandle: Wrapper around usize
 
 use super::*;
 use crate::network::messages::ConnectionStatus;
