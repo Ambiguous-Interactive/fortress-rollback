@@ -1179,8 +1179,8 @@ ignores incoming `disconnected` claims whose freeze frame is STRICTLY
 below the floor: those are stale pre-reactivation carriers (packets in
 flight at the sender's status flip — every retransmit rebuilds the
 status at send time, so only genuinely in-flight packets can be stale)
-that would otherwise permanently re-stick the cache and re-drop the
-just-reactivated live slot. Sound threshold: every commit participant
+that would otherwise permanently re-stick the cache and make this
+survivor fail closed on uncertified gossip (#1003). Sound threshold: every commit participant
 stamps its local receipt for the slot at exactly `F - 1` when it
 reopens, so a GENUINE post-reactivation re-drop's freeze frame — a
 `min` over participants' receipts — is always `>= F - 1`, while every
@@ -1203,8 +1203,9 @@ restores the f0 truth with the floor still unarmed, so the genuine
 drop gossip re-converges. The single ambiguous corner is `f0 == F - 1`
 exactly (a serve opened at the very freeze frame, i.e. the coordinator
 never advanced between the drop and the rejoin): a stale carrier is
-then indistinguishable from an instant post-commit re-drop without
-per-slot reactivation epochs in the gossip — the same no-epoch root
+then indistinguishable from an instant post-commit re-drop while the
+player mesh ignores `ConnectionStatus::epoch` (only spectators read it)
+— the same no-epoch root
 cause as the session-31/32 residual corners, tracked as the epoch
 wire-format future-work item. Bounded: `num_players` entries,
 validated at construction.
@@ -1213,7 +1214,7 @@ validated at construction.
 
 Source: `UdpProtocol::arm_reactivation_floor` in `src/network/protocol/mod.rs`.
 
-Arms the slot's `reactivation_floor` (see that field's documentation)
+Arms the slot's `reactivation_floor` (see "Reactivation floor" above)
 at `floor_frame` (`F - 1`), max-monotone across reactivations.
 
 MUST be called only at a **commit-evidence point** (coordinator commit,
@@ -1293,6 +1294,9 @@ slots keep the agreed frozen view. Soundness: every fold consuming
 these claims `min`s them with the folding session's own receipts, so a
 bootstrap claim can never make a session confirm an input it does not
 hold — it only stops the rebuilt endpoint from vetoing with `NULL`.
+(The one fold that uses gossip alone, for a locally disconnected slot
+that is not mesh-agreed, is safe because the caller caps each live seed
+at its own receipt.)
 The floor is NOT armed here: the floor's `>= F - 1` re-drop theorem
 holds only for the reactivated slot itself (other slots can genuinely
 re-drop below `F - 1` when a lagging third party's receipt trails the
@@ -1312,7 +1316,8 @@ and lock `remote_conn_id` to it — permanently filtering out the future
 rejoiner (a silent liveness blackhole).
 
 The fence is a **monotonic counter**: the rebuilt era's conn_id is the
-previous era's conn_id plus one (wrapping past the reserved `0`). This is
+previous era's conn_id plus one (skipping every ID whose low 16 bits
+are zero). This is
 strictly stronger than re-rolling a fresh random conn_id and excluding only
 the *immediately-previous* value — it makes the conn_id distinct from EVERY
 era while walking the `2^32 - 2^16` valid-ID namespace, so a ghost from

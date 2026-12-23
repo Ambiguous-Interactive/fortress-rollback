@@ -46,7 +46,7 @@ use crate::{report_violation, safe_frame_add, safe_frame_sub};
 
 /// Encodes one frame of inputs into `bytes`, reusing its capacity, and returns the frame,
 /// or `None` after reporting a violation. A session encodes once and hands the bytes to
-/// every endpoint's [`UdpProtocol::send_encoded_input`] (#893). Call it only once an
+/// every endpoint's [`UdpProtocol::send_encoded_input`] (#893). Call it only after an
 /// endpoint is ready ([`UdpProtocol::ready_to_send_input`]), so a failed encode never skips
 /// an endpoint's pending-output disconnect.
 pub(crate) fn encode_shared_input<T: Config>(
@@ -125,8 +125,8 @@ const HOT_JOIN_FEATURE: u32 = 1 << 0;
 /// Per-endpoint D14 carrier mailbox bound, aligned with the raw receive-poll cap.
 const MAX_RECEIVED_DROP_MESSAGES: usize = crate::network::MAX_RECEIVE_MESSAGES_PER_POLL;
 /// Bound on outstanding sync-request IDs, so a peer that never replies cannot grow the set
-/// by one ID per retry. Pruning the lowest ID only discards a stale request; a reply to any
-/// retained ID still advances the handshake.
+/// by one ID per retry. IDs are random, so pruning the lowest drops an arbitrary earlier
+/// request; a reply to any retained ID still advances the handshake.
 const MAX_OUTSTANDING_SYNC_REQUESTS: usize = 64;
 
 /// One coordinated graceful-drop control message carried by a running endpoint.
@@ -355,7 +355,7 @@ where
     sync_requests_sent: u32,
     sync_retry_warning_sent: bool,
     sync_duration_warning_sent: bool,
-    /// Set once per timeout period.
+    /// Latched: the timeout is reported once per endpoint era.
     sync_timeout_event_sent: bool,
     running_last_quality_report: Instant,
     running_last_input_recv: Instant,
@@ -402,9 +402,9 @@ where
     /// rebuild resets it. Lets the per-advance disconnect fold skip the full-mesh scan
     /// while every view is healthy.
     peer_connect_status_has_disconnect: bool,
-    /// How many [`Self::peer_connect_status`] entries are disconnected, so the session's
-    /// relay gate (#995) needs no per-slot scan. [`Self::peer_disconnected_count`] checks
-    /// it in debug builds.
+    /// How many [`Self::peer_connect_status`] entries are disconnected. Every write must
+    /// keep it exact: release builds do not recount, and the session's relay gate (#995)
+    /// and its handling of uncertified gossip (#1003) rely on it.
     peer_disconnected_count: usize,
     /// Proves that `on_input` classifies a piggybacked ack exactly once.
     #[cfg(test)]
@@ -430,13 +430,13 @@ where
     /// The `round_seq` of the latest accepted [`FloorReply`], whose floors `round_floor`
     /// holds (`0` = none yet).
     floor_reply_seq: u32,
-    /// [`Self::floor_request_seq`] at the most recent prune. A reply to a newer request
-    /// captures the relay's settled floor, so it makes the round fresh.
+    /// [`Self::floor_request_seq`] at the latest freshness reset. A reply to a newer
+    /// request captures the relay's settled floor, so it makes the round fresh.
     floor_prune_seq: u32,
-    /// The spec's `ackFresh`: set by an accepted reply that postdates the latest prune,
-    /// cleared by every prune. Latched rather than re-compared on every poll, so an
-    /// answering relay stays fresh after more than half the u32 serial space of rounds
-    /// (#989).
+    /// The spec's `ackFresh`: set by an accepted reply that postdates the latest
+    /// [`Self::reset_floor_freshness`], which clears it. Latched rather than re-compared on
+    /// every poll, so an answering relay stays fresh after more than half the u32 serial
+    /// space of rounds (#989).
     floor_round_fresh: bool,
     /// Whether the session is in the relay topology and this endpoint is a folded relay.
     /// While set, `poll` issues a [`FloorRequest`] about once per frame, without waiting
@@ -460,8 +460,8 @@ where
     encode_scratch: Vec<u8>,
     last_acked_input: InputBytes,
     /// Buffers of the references that acks replaced, reused by [`Self::send_encoded_input`]
-    /// so a warmed send does not allocate (#893, #1094). Holds at most
-    /// `pending_output_limit` buffers of one input frame each.
+    /// so a warmed send copies the session's shared encoding without allocating (#893,
+    /// #1094). Holds at most `pending_output_limit` buffers of one input frame each.
     spare_input_buffers: Vec<Vec<u8>>,
     max_prediction: usize,
     recv_inputs: BTreeMap<Frame, InputBytes>,
@@ -470,9 +470,10 @@ where
     recv_blank_reference: Vec<u8>,
 
     // connect-status nudge (see `send_connect_status_nudge`)
-    /// Set by the session each poll while it holds a locally disconnected slot whose drop
-    /// is not yet mesh-agreed. While set, an input-idle endpoint keeps gossiping connect
-    /// status by re-sending a duplicate `Input` on the keepalive cadence.
+    /// Set by the session each poll while a locally disconnected slot is not yet
+    /// mesh-agreed, or while stale gossip holds confirmation below the local receipts.
+    /// While set, an input-idle endpoint keeps gossiping connect status by re-sending a
+    /// duplicate `Input` on the keepalive cadence.
     connect_status_nudge: bool,
     /// Dedicated timer: quality reports refresh `last_send_time` every cycle and would
     /// starve a nudge paced on it.
@@ -594,7 +595,9 @@ where
     reactivation_floor: Vec<Frame>,
     /// While set, `on_input` ignores `Input` messages entirely. A hot-joiner sets it until
     /// its snapshot is applied: acking the host's inputs earlier would let the host trim
-    /// ones the joiner needs after loading.
+    /// ones the joiner needs after loading. A 2-peer host sets it on its joiner's endpoint
+    /// from the serve until the commit, and after an abort: acking input for a slot that is
+    /// still disconnected would leave a permanent sequence gap.
     #[cfg(feature = "hot-join")]
     defer_input_processing: bool,
     /// The `start_frame` of the newest non-empty `Input` ignored while deferring. A 2-peer
@@ -1566,7 +1569,8 @@ impl<T: Config> UdpProtocol<T> {
 
     /// Rebuilds this endpoint and re-enters synchronization, so a returning peer can
     /// hot-join the slot it vacated. Rebuilding through [`new`](Self::new) guarantees that
-    /// no state of the previous connection leaks into the next.
+    /// no state of the previous connection leaks into the next, except what is carried over
+    /// explicitly below.
     ///
     /// The new connection ID is the next valid one after the old, not a random draw. A
     /// departed peer that still runs holds an old ID; if a rebuilt endpoint reused it, that
@@ -2004,9 +2008,9 @@ impl<T: Config> UdpProtocol<T> {
     }
 
     fn on_input(&mut self, body: &Input) {
-        // This defers the ack too: acking now would let the host trim inputs the joiner
-        // needs after loading. The ack piggybacked on a dropped `Input` (#1035) arrives
-        // again with the first `Input` processed after the snapshot, or with an `InputAck`.
+        // This defers the ack too, for the reasons on `defer_input_processing`. The ack
+        // piggybacked on a dropped `Input` (#1035) arrives again with the first `Input`
+        // processed after the snapshot, or with an `InputAck`.
         #[cfg(feature = "hot-join")]
         if self.defer_input_processing {
             if !body.bytes.is_empty() && body.start_frame.is_valid() {
@@ -2075,7 +2079,8 @@ impl<T: Config> UdpProtocol<T> {
         // this endpoint has received: its sender holds no ack from us and may have
         // restarted its stream at a later frame (#1074). Any other batch was encoded
         // against our input at the frame before it, or against the blank if we have
-        // received nothing.
+        // received nothing. A connect-status nudge is the exception, and its frame is
+        // always stale.
         let decode_frame = if last_recv_frame == Frame::NULL {
             Frame::NULL
         } else {
@@ -2214,9 +2219,9 @@ impl<T: Config> UdpProtocol<T> {
             }
 
             // Only new frames refresh this resend pacer; disconnect detection uses
-            // `last_recv_time`. A peer's connect-status nudges arrive on the default retry
-            // interval and would otherwise starve our pending `Input`, the only carrier of
-            // our post-agreement connect status.
+            // `last_recv_time`. A peer's connect-status nudges arrive on the keepalive
+            // cadence, by default the retry interval, and would otherwise starve our
+            // pending `Input`, the only carrier of our post-agreement connect status.
             let new_frames = staged_frames.len();
             if !staged_frames.is_empty() {
                 self.running_last_input_recv = self.now();
@@ -2257,9 +2262,9 @@ impl<T: Config> UdpProtocol<T> {
 
             self.prune_recv_inputs();
         } else {
-            // A stale retransmission outlived its pruned reference. Its frames are already
-            // known, but if our cumulative ack was lost, silence would leave the sender
-            // resending them forever, and both peers could exhaust their prediction
+            // A stale retransmission outlived its pruned reference. Its oldest frames are
+            // already known, but if our cumulative ack was lost, silence would leave the
+            // sender resending them forever, and both peers could exhaust their prediction
             // windows. Re-ack, and apply the piggybacked ack, which needs no reference.
             if ack_disposition == AckDisposition::Apply {
                 self.apply_classified_ack_frame(body.ack_frame, ack_disposition);
@@ -2294,8 +2299,8 @@ impl<T: Config> UdpProtocol<T> {
 
     /// Records whether this endpoint is running and returns whether it stopped since the
     /// last call: a prune, on which the session resets every endpoint's floor freshness
-    /// ([`Self::reset_floor_freshness`]). Detecting it here, once per poll, catches every
-    /// prune, including disconnect timeouts.
+    /// ([`Self::reset_floor_freshness`]). Detecting it here catches disconnect timeouts
+    /// too, but not an endpoint that `rearm_for_rejoin` rebuilt first.
     pub(crate) fn detect_prune_transition(&mut self) -> bool {
         let running = self.is_running();
         let pruned = self.floor_round_was_running && !running;
@@ -2342,7 +2347,8 @@ impl<T: Config> UdpProtocol<T> {
     /// Whether this endpoint's own next `Input`, which would carry an owed ack, is overdue
     /// at `now`: none has been queued, or the last was at least a frame plus
     /// [`Self::input_ack_delay`] ago. A peer that advances every frame queues one about a
-    /// frame after the last, so it sends no ack alone however often it polls (#1042).
+    /// frame after the last, so it sends no ack alone however often it polls, as long as
+    /// its clock moves between polls (#1042).
     pub(super) fn own_input_overdue(&self, now: Instant) -> bool {
         self.last_input_queued.is_none_or(|queued| {
             now.saturating_duration_since(queued)
@@ -2465,8 +2471,9 @@ impl<T: Config> UdpProtocol<T> {
         )
     }
 
-    /// Called on every endpoint whenever any remote is pruned: only a reply to a request
-    /// issued after this call makes the round fresh again.
+    /// Called on every endpoint when any remote is pruned or the relay gate disengages
+    /// (#995): only a reply to a request issued after this call makes the round fresh
+    /// again.
     pub(crate) fn reset_floor_freshness(&mut self) {
         self.floor_prune_seq = self.floor_request_seq;
         self.floor_round_fresh = false;
@@ -2894,8 +2901,8 @@ impl<T: Config> UdpProtocol<T> {
 
     /// Seeds a rebuilt joiner endpoint's cached view of `handle`. Its default `{connected,
     /// NULL}` views would otherwise pin the session's confirmed frame at `NULL` until the
-    /// joiner's first gossip arrives. Every fold takes the minimum with the session's own
-    /// receipts, so a seed cannot confirm an input the session does not hold.
+    /// joiner's first gossip arrives. The caller caps each live seed at its own receipt, so
+    /// a seed cannot confirm an input the session does not hold.
     ///
     /// Does not arm the `reactivation_floor`, whose guarantee covers only the reactivated
     /// slot. See "Joiner endpoint cache bootstrap" in `docs/specs/hot-join-lifecycle.md`.
@@ -2936,11 +2943,14 @@ impl<T: Config> UdpProtocol<T> {
 
     /// Drops every unacknowledged input.
     ///
-    /// Used when a hot-join serve or a reopened attempt is aborted: the abandoned joiner
-    /// never acks, so a full queue would emit `Event::Disconnected` on every later frame,
-    /// and a future join loads a snapshot instead. The next stream starts again from the
-    /// blank, which its batches flag in [`Input::blank_reference`], so a late batch of the
-    /// old one cannot change how the joiner decodes it (#1074). `last_acked_input` stays,
+    /// Used when a hot-join serve or a reopened attempt is aborted, and before an
+    /// activation-window backfill replaces the queue. An abandoned joiner never acks, so a
+    /// full queue would emit `Event::Disconnected` on every later frame.
+    ///
+    /// Call only while the peer has acknowledged nothing. The next stream then starts from
+    /// the blank, which its batches flag in [`Input::blank_reference`], so a late batch of
+    /// the old one cannot change how the joiner decodes it (#1074). After an ack, a stream
+    /// that does not continue at the next frame is never sent. `last_acked_input` stays,
     /// because its byte length validates later sends.
     #[cfg(feature = "hot-join")]
     pub(crate) fn clear_pending_output(&mut self) {
