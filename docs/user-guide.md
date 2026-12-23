@@ -2555,15 +2555,18 @@ let session = SessionBuilder::<GameConfig>::new()
 ### Spectator Side
 
 ```rust
-use fortress_rollback::{SessionBuilder, SessionState, UdpNonBlockingSocket};
+use fortress_rollback::{SessionBuilder, SessionState, SpectatorConfig, UdpNonBlockingSocket};
 
 let host_addr = "192.168.1.100:7000".parse()?;
 let socket = UdpNonBlockingSocket::bind_to_port(8000)?;
 
 let mut session = SessionBuilder::<GameConfig>::new()
     .with_num_players(2)?
-    .with_max_frames_behind(10)?  // When to start catching up
-    .with_catchup_speed(2)?       // How fast to catch up
+    .with_spectator_config(SpectatorConfig {
+        max_frames_behind: 10, // When to start catching up
+        catchup_speed: 2,      // How fast to catch up
+        ..SpectatorConfig::default()
+    })
     .try_start_spectator_session(host_addr, socket)?;
 
 // Spectator loop
@@ -3536,8 +3539,8 @@ This section documents all configuration options available when building a sessi
 | `with_time_sync_config(config)`          | `TimeSyncConfig::default()`   | Time synchronization averaging                                                                     |
 | `with_input_queue_config(config)`        | `InputQueueConfig::default()` | Input queue buffer sizing                                                                          |
 | `with_event_queue_size(size)`            | 100                           | Hard event bound; queued routine first, else incoming routine or oldest durable is discarded        |
-| `with_max_frames_behind(frames)`         | 10                            | When spectator starts catching up                                                                  |
-| `with_catchup_speed(speed)`              | 1                             | Frames per step when spectator catches up                                                          |
+| `with_max_frames_behind(frames)`         | 10                            | Deprecated: use `with_spectator_config()` instead                                                  |
+| `with_catchup_speed(speed)`              | 1                             | Deprecated: use `with_spectator_config()` instead                                                  |
 | `with_sparse_saving_mode(bool)`          | `false`                       | Deprecated: use `with_save_mode()` instead                                                         |
 | `with_lan_defaults()`                    | —                             | Preset: LAN-optimized config (SyncConfig::lan + ProtocolConfig::competitive + TimeSyncConfig::lan) |
 | `with_internet_defaults()`               | —                             | Preset: Internet-optimized config (defaults + input delay 2)                                       |

@@ -56,10 +56,6 @@ const DEFAULT_FPS: usize = 60;
 /// - **Kani**: Various proofs verify rollback bounds with configurable max_prediction
 const DEFAULT_MAX_PREDICTION_FRAMES: usize = 8;
 const DEFAULT_CHECK_DISTANCE: usize = 2;
-// If the spectator is more than this amount of frames behind, it will advance the game two steps at a time to catch up
-const DEFAULT_MAX_FRAMES_BEHIND: usize = 10;
-// The amount of frames the spectator advances in a single step if too far behind
-const DEFAULT_CATCHUP_SPEED: usize = 1;
 /// Default event queue size.
 /// At capacity, the oldest queued routine is evicted first. Otherwise an incoming
 /// routine is discarded or an incoming durable replaces the oldest durable.
@@ -95,8 +91,6 @@ where
     player_reg: PlayerRegistry<T>,
     input_delay: usize,
     check_dist: usize,
-    max_frames_behind: usize,
-    catchup_speed: usize,
     /// Optional observer for specification violations.
     violation_observer: Option<Arc<dyn ViolationObserver>>,
     /// Configuration for the synchronization protocol.
@@ -167,8 +161,6 @@ impl<T: Config> std::fmt::Debug for SessionBuilder<T> {
             player_reg,
             input_delay,
             check_dist,
-            max_frames_behind,
-            catchup_speed,
             violation_observer,
             sync_config,
             protocol_config,
@@ -208,8 +200,8 @@ impl<T: Config> std::fmt::Debug for SessionBuilder<T> {
             .field("player_reg", player_reg)
             .field("input_delay", input_delay)
             .field("check_dist", check_dist)
-            .field("max_frames_behind", max_frames_behind)
-            .field("catchup_speed", catchup_speed)
+            .field("max_frames_behind", &spectator_config.max_frames_behind)
+            .field("catchup_speed", &spectator_config.catchup_speed)
             .field("has_violation_observer", &violation_observer.is_some())
             .field("has_telemetry", &telemetry.is_some())
             .field("sync_config", sync_config)
@@ -262,8 +254,6 @@ impl<T: Config> SessionBuilder<T> {
             disconnect_notify_start: DEFAULT_DISCONNECT_NOTIFY_START,
             input_delay: DEFAULT_INPUT_DELAY,
             check_dist: DEFAULT_CHECK_DISTANCE,
-            max_frames_behind: DEFAULT_MAX_FRAMES_BEHIND,
-            catchup_speed: DEFAULT_CATCHUP_SPEED,
             violation_observer: None,
             sync_config: SyncConfig::default(),
             protocol_config: ProtocolConfig::default(),
@@ -1007,9 +997,6 @@ impl<T: Config> SessionBuilder<T> {
     /// ```
     pub fn with_spectator_config(mut self, spectator_config: SpectatorConfig) -> Self {
         self.spectator_config = spectator_config;
-        // Also update the legacy fields for backwards compatibility
-        self.max_frames_behind = spectator_config.max_frames_behind;
-        self.catchup_speed = spectator_config.catchup_speed;
         self
     }
 
@@ -1188,12 +1175,13 @@ impl<T: Config> SessionBuilder<T> {
     /// Sets the maximum frames behind. If the spectator is more than this amount of frames behind the received inputs,
     /// it will catch up with `catchup_speed` amount of frames per step.
     ///
-    /// Note: Prefer using [`Self::with_spectator_config`] for configuring spectator behavior.
+    /// Deprecated: set [`SpectatorConfig::max_frames_behind`] through
+    /// [`Self::with_spectator_config`], which replaces the whole config.
+    #[deprecated(note = "Use `with_spectator_config` with `SpectatorConfig::max_frames_behind`")]
     pub fn with_max_frames_behind(
         mut self,
         max_frames_behind: usize,
     ) -> Result<Self, FortressError> {
-        self.max_frames_behind = max_frames_behind;
         self.spectator_config.max_frames_behind = max_frames_behind;
         Ok(self)
     }
@@ -1201,9 +1189,10 @@ impl<T: Config> SessionBuilder<T> {
     /// Sets the catchup speed. Per default, this is set to 1, so the spectator never catches up.
     /// If you want the spectator to catch up to the host if `max_frames_behind` is surpassed, set this to a value higher than 1.
     ///
-    /// Note: Prefer using [`Self::with_spectator_config`] for configuring spectator behavior.
+    /// Deprecated: set [`SpectatorConfig::catchup_speed`] through
+    /// [`Self::with_spectator_config`], which replaces the whole config.
+    #[deprecated(note = "Use `with_spectator_config` with `SpectatorConfig::catchup_speed`")]
     pub fn with_catchup_speed(mut self, catchup_speed: usize) -> Result<Self, FortressError> {
-        self.catchup_speed = catchup_speed;
         self.spectator_config.catchup_speed = catchup_speed;
         Ok(self)
     }
