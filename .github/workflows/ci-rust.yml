@@ -172,6 +172,9 @@ jobs:
       - name: Run tests (nextest)
         run: cargo nextest run --profile ci --verbose
         env:
+          # Fail, rather than skip, the multi-process tests if the peer binary
+          # built above is not found.
+          FORTRESS_NETWORK_TIER: smoke
           RUSTC_WRAPPER: ${{ steps.sccache-check.outputs.working == 'true' && 'sccache' || '' }}
           SCCACHE_GHA_ENABLED: ${{ steps.sccache-check.outputs.working == 'true' && 'true' || 'false' }}
           SCCACHE_IGNORE_SERVER_IO_ERROR: "1"

@@ -15,7 +15,7 @@ use fortress_rollback::telemetry::{CollectingObserver, ViolationSeverity};
 use fortress_rollback::{
     __internal::p2p_container_lengths, DesyncDetection, DisconnectBehavior, FortressError, Message,
     P2PSession, PeerMetrics, PlayerHandle, PlayerType, ProtocolConfig, SessionBuilder,
-    SessionState, SpectatorSession,
+    SessionState, SpectatorConfig, SpectatorSession,
 };
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::alloc::System;
@@ -43,6 +43,17 @@ const POLL_INTERVAL: Duration = Duration::from_millis(16);
 const MAX_STEPS_PER_TARGET_FRAME: i64 = 8;
 const MAX_CHECKSUM_HISTORY: usize = 32;
 const PENDING_OUTPUT_LIMIT: u64 = 128;
+/// Spectator buffer. The first hot join replaces the spectator's primary host,
+/// which leaves silently, so the spectator resolves nothing for the 2 s
+/// disconnect timeout (125 frames at [`POLL_INTERVAL`]) while the other hosts
+/// keep forwarding. The default 60 frames cannot cover that, and the stream
+/// would end there. Later joins replace the same slot, which the spectator no
+/// longer follows, so each phase stages one failover.
+const SPECTATOR_BUFFER_FRAMES: usize = 256;
+/// Most frames the spectator may trail the mesh's confirmed frame at a
+/// checkpoint. Checkpoints fall outside the failover window, so by then the
+/// spectator has caught up to `max_frames_behind` (10) plus link latency.
+const MAX_SPECTATOR_LAG_FRAMES: i32 = 32;
 /// Ceiling on net outstanding-heap growth per post-warmup virtual hour.
 ///
 /// Steady-state soak traffic allocates and frees continuously but nets ~zero
@@ -238,6 +249,11 @@ impl SoakRun {
         let spectator = SessionBuilder::<StubConfig>::new()
             .with_num_players(n_players)?
             .with_protocol_config(protocol_config(&clock, seed ^ 0x5350_4543_5441_544f))
+            .with_spectator_config(SpectatorConfig {
+                buffer_size: SPECTATOR_BUFFER_FRAMES,
+                catchup_speed: 2,
+                ..SpectatorConfig::default()
+            })
             .with_violation_observer(Arc::clone(&spectator_observer) as Arc<_>)
             .start_spectator_session_multi(&addrs, net.attach(spectator_addr))
             .expect("validated spectator host set starts");
@@ -347,6 +363,12 @@ impl SoakRun {
             self.spectator_observer.violations()
         );
         self.spectator_observer.clear();
+        let spectator_frame = self.spectator.current_frame().as_i32();
+        assert!(
+            confirmed.saturating_sub(spectator_frame) <= MAX_SPECTATOR_LAG_FRAMES,
+            "the spectator stopped following the mesh: at frame {spectator_frame} with \
+             {confirmed} confirmed"
+        );
 
         if !self.replay_checked {
             let replay = self.peers[0].session.take_replay()?;
@@ -494,10 +516,6 @@ impl SoakRun {
                         self.hot_joins_completed
                     );
                 }
-                assert!(
-                    self.spectator.current_frame().as_i32() > 0,
-                    "the attached spectator must make progress"
-                );
                 return Ok(());
             }
         }

@@ -991,17 +991,21 @@ const SWEEP_PORT_OFFSET: u16 = 200;
 fn find_peer_binary() -> Option<std::path::PathBuf> {
     // The network_test_peer binary is in a workspace member crate (tests/network-peer).
     // Since it's part of the workspace, it builds to the shared target directory.
-    let test_exe = std::env::current_exe().ok()?;
+    find_peer_binary_above(&std::env::current_exe().ok()?)
+}
 
-    // Test executables are in target/debug/deps/, but binaries are in target/debug/
-    let target_dir = test_exe
-        .parent() // deps
-        .and_then(|p| p.parent())?; // debug or release
-
-    // The binary is in the target directory (e.g., target/debug/network_test_peer)
-    let peer_binary = target_dir.join(PEER_BINARY_NAME);
-
-    peer_binary.exists().then_some(peer_binary)
+/// Searches the directories above `test_exe` for the peer binary, nearest first.
+///
+/// The binary sits in the profile directory (`target/debug/`), but Cargo does
+/// not promise how deep below it a test executable sits: `deps/` before Rust
+/// 1.100, `build/<package>/<hash>/out/` since. Assuming the first depth made
+/// every test here skip and still report a pass.
+fn find_peer_binary_above(test_exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    test_exe
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join(PEER_BINARY_NAME))
+        .find(|candidate| candidate.is_file())
 }
 
 /// Checks if the network_test_peer binary is available.
@@ -1012,17 +1016,28 @@ fn is_peer_binary_available() -> bool {
     find_peer_binary().is_some()
 }
 
-/// Skips the test if the network_test_peer binary is not available.
+/// Whether a missing peer binary fails the test instead of skipping it.
+///
+/// Every CI lane that builds the binary sets [`NETWORK_TIER_ENV`], so there a
+/// missing binary means a broken lane, not an unbuilt prerequisite.
+fn peer_binary_required(tier: Option<&std::ffi::OsStr>) -> bool {
+    tier.is_some_and(|tier| !tier.is_empty())
+}
+
+/// Skips the test if the network_test_peer binary is not available, or fails it
+/// when [`peer_binary_required`].
 ///
 /// This macro should be called at the beginning of each multi-process test.
 /// It prints a diagnostic message and returns early if the binary is missing.
 macro_rules! skip_if_no_peer_binary {
     () => {
         if !is_peer_binary_available() {
-            // Provide detailed diagnostic information for CI debugging
-            let test_exe = std::env::current_exe().ok();
-            let target_dir = test_exe.as_ref().and_then(|p| p.parent()).and_then(|p| p.parent());
-            let expected_path = target_dir.map(|d| d.join(PEER_BINARY_NAME));
+            let test_exe = std::env::current_exe();
+            assert!(
+                !peer_binary_required(std::env::var_os(NETWORK_TIER_ENV).as_deref()),
+                "{NETWORK_TIER_ENV} is set, but {PEER_BINARY_NAME} is in no directory above \
+                 {test_exe:?}. Build it in the same profile: cargo build -p network-test-peer"
+            );
 
             eprintln!("╔══════════════════════════════════════════════════════════════╗");
             eprintln!("║ SKIP: network_test_peer binary not found                     ║");
@@ -1032,14 +1047,7 @@ macro_rules! skip_if_no_peer_binary {
             eprintln!();
             eprintln!("Diagnostic info:");
             eprintln!("  Expected binary name: {}", PEER_BINARY_NAME);
-            if let Some(path) = &expected_path {
-                eprintln!("  Expected at: {}", path.display());
-                eprintln!("  Path exists: {}", path.exists());
-            }
-            if let Some(target) = target_dir {
-                eprintln!("  Target directory: {}", target.display());
-                eprintln!("  Target exists: {}", target.exists());
-            }
+            eprintln!("  Searched every directory above: {test_exe:?}");
             eprintln!("  Current platform: {}", std::env::consts::OS);
             eprintln!();
             return;
@@ -1367,7 +1375,8 @@ fn wait_for_peer_results(
 /// flake this guard exists to prevent. The nightly suite
 /// (`.github/workflows/ci-network-nightly.yml`) sets `FORTRESS_NETWORK_TIER=nightly`
 /// to run the `#[ignore]`d loss-bearing scenarios; do the same to run them
-/// locally via `--run-ignored`.
+/// locally via `--run-ignored`. Setting any tier also makes a missing peer
+/// binary a failure ([`peer_binary_required`]).
 const NETWORK_TIER_ENV: &str = "FORTRESS_NETWORK_TIER";
 
 /// Whether the per-PR smoke-tier invariant is enforced for this process.
@@ -4185,27 +4194,39 @@ mod infrastructure_tests {
         );
     }
 
-    /// Verify that find_peer_binary returns Some when binary exists.
     #[test]
-    fn test_find_peer_binary_when_exists() {
-        // This test will pass if the binary is built, skip otherwise
-        if let Some(path) = find_peer_binary() {
-            assert!(
-                path.exists(),
-                "Returned path should exist: {}",
-                path.display()
-            );
-            assert!(
-                path.ends_with(PEER_BINARY_NAME),
-                "Path should end with binary name: {}",
-                path.display()
-            );
-        } else {
-            eprintln!(
-                "Note: find_peer_binary returned None - binary not built. \
-                 This is expected if network-test-peer hasn't been compiled."
-            );
-        }
+    fn find_peer_binary_above_finds_the_profile_directory_in_every_cargo_layout() {
+        let root =
+            std::env::temp_dir().join(format!("fortress-peer-lookup-{}", std::process::id()));
+        let profile = root.join("target").join("release");
+        std::fs::create_dir_all(&profile).unwrap();
+        let old_layout = profile.join("deps").join("network-0123456789abcdef");
+        let new_layout = profile
+            .join("build")
+            .join("fortress-rollback")
+            .join("0123456789abcdef")
+            .join("out")
+            .join("network-0123456789abcdef");
+
+        let before = [&old_layout, &new_layout].map(|exe| find_peer_binary_above(exe));
+        let binary = profile.join(PEER_BINARY_NAME);
+        std::fs::write(&binary, b"").unwrap();
+        let after = [&old_layout, &new_layout].map(|exe| find_peer_binary_above(exe));
+        // A build in another profile must not satisfy this one.
+        let other_profile = find_peer_binary_above(&root.join("target/debug/deps/network-0"));
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(before, [None, None]);
+        assert_eq!(after, [Some(binary.clone()), Some(binary)]);
+        assert_eq!(other_profile, None);
+    }
+
+    #[test]
+    fn peer_binary_is_required_exactly_when_a_tier_is_set() {
+        assert!(!peer_binary_required(None));
+        assert!(!peer_binary_required(Some("".as_ref())));
+        assert!(peer_binary_required(Some("smoke".as_ref())));
+        assert!(peer_binary_required(Some("nightly".as_ref())));
     }
 
     /// Verify that is_peer_binary_available is consistent with find_peer_binary.
