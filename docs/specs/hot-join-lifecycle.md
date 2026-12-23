@@ -2,9 +2,10 @@
 
 These notes explain the harder arguments behind hot-join and N-peer reactivation: when a serve may
 open, how a survivor or joiner that missed an outcome decides what happened, and how each path fails
-closed. They were moved out of the source comments in `src/sessions/p2p_session.rs` and
-`src/sessions/p2p_session/hot_join.rs` so the published crate does not ship them (#593); the code keeps a short summary. Labels such as S34, N4 or
-R3 name the design sessions, chunks and rules that produced an argument.
+closed. They were moved out of the source comments in `src/sessions/p2p_session.rs`,
+`src/sessions/p2p_session/hot_join.rs` and `src/network/protocol/mod.rs` so the published crate does
+not ship them (#593); the code keeps a short summary. Labels such as S34, N4 or R3 name the design
+sessions, chunks and rules that produced an argument.
 
 In the text, `S` is the snapshot frame and `F` the activation frame: `F = S + 1` for an N-peer join,
 and the snapshot frame itself for a 2-peer join. `f0` and `v0` are a slot's freeze frame and frozen
@@ -1164,3 +1165,162 @@ in-session resume), while a genuinely dead joiner goes
 from a PERMANENT wedge (`Running`-but-mute endpoint
 filtering every fresh handshake forever) to the same
 bounded re-join.
+
+## Reactivation floor
+
+Source: `UdpProtocol::reactivation_floor` in `src/network/protocol/mod.rs`.
+
+Per-slot reactivation floor for the gossip merge: the agreed
+pre-activation bound (`F - 1`) of the most recent reactivation of each
+slot whose COMMIT this session has local evidence of, armed by
+`arm_reactivation_floor` and monotone
+(`max`) across reactivations. While armed for a slot, the merge
+ignores incoming `disconnected` claims whose freeze frame is STRICTLY
+below the floor: those are stale pre-reactivation carriers (packets in
+flight at the sender's status flip — every retransmit rebuilds the
+status at send time, so only genuinely in-flight packets can be stale)
+that would otherwise permanently re-stick the cache and re-drop the
+just-reactivated live slot. Sound threshold: every commit participant
+stamps its local receipt for the slot at exactly `F - 1` when it
+reopens, so a GENUINE post-reactivation re-drop's freeze frame — a
+`min` over participants' receipts — is always `>= F - 1`, while every
+pre-attempt claim carries the old freeze frame `f0 <= S = F - 1`.
+
+**Lifecycle (commit-evidence-only arming; session-33 round-2 review
+Finding 1):** the threshold theorem is valid only in COMMITTED worlds,
+so the floor arms exactly when this session acquires commit evidence
+(coordinator commit; survivor `JoinCommitted` receipt; commit-evidence
+implied/local close) and NEVER at the pre-commit reopen. In an aborted
+world the mesh's live convergence target IS the pre-attempt
+`f0 < F - 1` — a floor armed at reopen would filter it forever,
+pinning the survivor's confirmed frame at `F - 1` and stalling the
+whole mesh behind it. Window coverage: pre-reopen the slot is
+reserved/frozen at the f0 truth; from reopen to commit evidence the
+session's pending-reactivation shield keeps the disconnect fold off
+the slot (a re-stuck cache is tolerated and re-seeded at the
+evidence point); from commit evidence on, the floor filters; an abort
+restores the f0 truth with the floor still unarmed, so the genuine
+drop gossip re-converges. The single ambiguous corner is `f0 == F - 1`
+exactly (a serve opened at the very freeze frame, i.e. the coordinator
+never advanced between the drop and the rejoin): a stale carrier is
+then indistinguishable from an instant post-commit re-drop without
+per-slot reactivation epochs in the gossip — the same no-epoch root
+cause as the session-31/32 residual corners, tracked as the epoch
+wire-format future-work item. Bounded: `num_players` entries,
+validated at construction.
+
+## Arming the reactivation floor
+
+Source: `UdpProtocol::arm_reactivation_floor` in `src/network/protocol/mod.rs`.
+
+Arms the slot's `reactivation_floor` (see that field's documentation)
+at `floor_frame` (`F - 1`), max-monotone across reactivations.
+
+MUST be called only at a **commit-evidence point** (coordinator commit,
+survivor `JoinCommitted` receipt, or a commit-evidence implied/local
+close): the floor's `>= F - 1` re-drop theorem is valid only in
+committed worlds. Arming at the (pre-commit) survivor reopen is a
+liveness bug (session-33 round-2 review Finding 1): after an ABORT the
+mesh's live convergence target is the pre-attempt freeze `f0 < F - 1`
+— exactly what an armed floor filters — so a post-reopen-aborted
+survivor would pin its confirmed frame at `F - 1` forever and stall
+the mesh. The pre-commit window needs no floor: the session's
+pending-reactivation shield exempts the slot from the disconnect-
+convergence fold for the attempt's whole lifetime, and the
+commit-receipt re-seed un-sticks any cache a stale claim re-stuck
+mid-attempt.
+
+Once armed the floor persists for the endpoint's lifetime (every
+world in which it armed is committed, so the genuine convergence
+target is always `>= F - 1`); only
+`rearm_for_rejoin` resets it (constructor
+rebuild) — and the rearmed endpoint is the JOINER's, which is
+fold-excluded (reserved) until its own next reopen re-seeds it, so the
+reset floor is never consulted while stale.
+
+## Re-seeding a reactivated slot
+
+Source: `UdpProtocol::seed_peer_connect_status_for_reactivation` in `src/network/protocol/mod.rs`.
+
+Re-seeds this endpoint's cached view of `handle`'s connection status to
+`{connected, last_frame}` — the N-peer slot-reactivation un-stick. The
+seed deliberately does **not** arm the slot's `reactivation_floor`;
+only `arm_reactivation_floor` does,
+and only at commit-evidence points ("Reactivation floor" and "Arming the
+reactivation floor" above show why a reopen-armed floor is a liveness bug).
+
+The gossip merge (`merge_peer_connect_status`) is deliberately
+**sticky-disconnected**: once a peer claims a slot disconnected, later
+`connected` gossip never resurrects the cached view (that stickiness is
+what makes drop convergence loss/reorder-safe, and it is also what makes
+an *aborted* reactivation attempt's transient `connected` gossip
+invisible to non-participants). A **committed** reactivation therefore
+needs this explicit out-of-band reset, invoked by the session at its own
+reactivation points (coordinator commit; survivor reopen and
+commit-receipt) — every mesh member un-sticks its own caches when *it*
+learns the slot is live. `last_frame` is seeded to `F - 1` (the agreed
+pre-activation bound every reopening peer also stamps locally), which is
+faithful: every participant of a committed attempt reopens the slot at
+exactly `F`. Subsequent genuine gossip max-merges forward from there.
+A pre-commit (reopen-time) seed is equally safe without a floor: a
+stale `disconnected` claim re-sticking the cache mid-attempt is
+tolerated by design — the session's pending-reactivation shield keeps
+the fold off the slot for the attempt's lifetime, and the
+commit-receipt re-seed un-sticks the cache again — while after an
+ABORT the re-stuck `{disconnected, f0}` view is exactly the state the
+mesh re-converges on.
+
+## Joiner endpoint cache bootstrap
+
+Source: `UdpProtocol::seed_peer_connect_status_for_joiner_bootstrap` in `src/network/protocol/mod.rs`.
+
+Seeds this (freshly rebuilt joiner) endpoint's cached view of `handle`
+to `status` WITHOUT arming the reactivation floor — the N-peer
+joiner-endpoint cache bootstrap.
+
+A rearmed joiner endpoint holds default `{connected, NULL}` caches for
+EVERY slot; once it is un-reserved at the reactivation point, those
+NULL terms enter the session's confirmed-frame fold and pin the
+session's confirmed frame at `NULL` until the joiner's first own
+gossip arrives — a mesh-wide stall window (and, for a capped survivor,
+a gossip-silence wedge that can starve the coordinator's
+wait-then-capture gate). The session therefore bootstraps the caches
+at its reactivation point with claims the snapshot contract makes
+faithful: the joiner participates only by acking the snapshot at
+`S = F - 1`, which bakes in every slot's effects through `S`, so live
+slots are claimed `{connected, min(local view, F - 1)}` and dropped
+slots keep the agreed frozen view. Soundness: every fold consuming
+these claims `min`s them with the folding session's own receipts, so a
+bootstrap claim can never make a session confirm an input it does not
+hold — it only stops the rebuilt endpoint from vetoing with `NULL`.
+The floor is NOT armed here: the floor's `>= F - 1` re-drop theorem
+holds only for the reactivated slot itself (other slots can genuinely
+re-drop below `F - 1` when a lagging third party's receipt trails the
+snapshot frame).
+
+## Connection IDs across a re-arm
+
+Source: `UdpProtocol::rearm_for_rejoin` in `src/network/protocol/mod.rs`.
+
+The rebuilt endpoint must NEVER reuse a recent era's conn_id. If a vacating
+peer is still live when the slot re-arms (a voluntary leave: the session
+removed the player while the remote process keeps running briefly), that
+peer still holds the OLD conn_id as its learned `remote_conn_id`. With a reused
+conn_id it would accept and answer the rebuilt endpoint's sync handshake; the
+rebuilt endpoint would then complete synchronization against the doomed peer
+and lock `remote_conn_id` to it — permanently filtering out the future
+rejoiner (a silent liveness blackhole).
+
+The fence is a **monotonic counter**: the rebuilt era's conn_id is the
+previous era's conn_id plus one (wrapping past the reserved `0`). This is
+strictly stronger than re-rolling a fresh random conn_id and excluding only
+the *immediately-previous* value — it makes the conn_id distinct from EVERY
+era while walking the `2^32 - 2^16` valid-ID namespace, so a ghost from
+*any* recent era (not just the last one) can never match. Recurrence is
+impossible until that namespace is exhausted, at no extra state. The
+**initial** connection ID
+stays randomly drawn — so two unrelated endpoints do not share a counter
+origin and a stale packet from an earlier *connection* to the same address
+is still filtered — and only the rearm transition is monotonic. The RNG
+stream is still carried across the rebuild so the unrelated sync-request IDs
+stay reproducible under a deterministic `protocol_rng_seed` and never reset.
