@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798050821594,
+  "lastUpdate": 1798052687155,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "ef673fdfa3ff461c60c51ce13b986ced83a670f2",
-          "message": "fix(hot-join): keep spectators and the replay below a 2-peer join's activation frame (#1037) (#1048)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1037.\n\n## Problem (P1: a spectator diverges from the players)\n\nA 2-peer hot-join serve activates a reserved slot at `F =\nlast_saved_frame`. The players then re-simulate `[F, ..)` with the\njoiner's inputs. The host's confirmed frame leaves the reserved slot\nout, so it runs to the local slot's last frame. That is past F by the\ninput delay, and further under sparse saving.\n\nAs a result, the spectator stream and the replay recorder finalized\nframes at or after F with the reserved slot's frozen value, and the\nplayers then changed those frames.\n\nReproduced on main:\n\n| Host setting | Frames that diverged |\n| --- | --- |\n| Input delay 1 | {16} |\n| Input delay 2 | {16, 17} |\n| Input delay 3 | {16, 17, 18} |\n| Sparse saving, input delay 0 | {14, 15} |\n\nThe review found two more paths with the same effect:\n\n- A mid-session `take_replay` recorded frames at or past the next F.\n- A sparse-saving rejoin after a graceful drop activated at `F ≤` the\ndeparted player's last frame. Those frames were already confirmed,\nstreamed and recorded with that player's inputs. Frame 58: players 3153,\nspectator and replay 1134.\n\n## Fix\n\n- While a slot is reserved and at most one remote exists, the spectator\nflush and the replay recorder trail the earliest frame a serve could\nactivate at, `last_saved_frame - 1` (`below_two_peer_activation`).\n- `take_replay` applies the same cap. `into_replay` doesn't need it,\nbecause it ends the session.\n- When a serve opens, the host flushes spectators and records the replay\nthrough `F - 1` before the commit blanks the slot's history below F.\nWithout this, sparse saving lost owed frames, and the spectator stream\nended.\n- A 2-peer serve is deferred while `F ≤` the reserved slot's\n`last_frame`, which is the departed player's last frame. A\nnever-occupied slot's last frame is NULL, so it is never deferred. The\njoiner re-sends, and the host saves past that frame within\n`max_prediction` frames.\n\n## Telemetry (operator direction)\n\nThe eight `trace!` lines at hot-join serve-deferral sites (2-peer and\nN-peer) are replaced by `SessionMetrics::hot_join_serves_deferred`,\nwhich applications can read. It counts one per held-back request per\npoll, also when no state is saved or capturable yet. Outright refusals\nare not counted. It's documented in `docs/telemetry.md`, the public-API\nsnapshot is regenerated, and the rejoin test asserts it. #1047 tracks\nthe remaining 35 log-macro sites and a lint to keep new ones out.\n\n## Tests (each red on main first)\n\n-\n`spectator_stream_matches_the_players_across_a_two_peer_join_with_input_delay`:\nhost input delay 0–3, `EveryFrame` and `Sparse`, with and without a\n`take_replay` at frame 17. It asserts a contiguous spectator stream, no\nmismatch against the players in the spectator stream or the replay, no\nskipped replay frames, and no host violations.\n- `a_rejoin_after_a_graceful_drop_keeps_the_departed_players_frames`:\nsparse saving with delay 1 or 2, and `EveryFrame` with delay 2. It also\nasserts the deferral count: zero before the rejoin, positive for the\nrejoin under sparse saving, and zero under `EveryFrame`.\n\n## Validation\n\n- fmt and clippy, with all features and with no `hot-join` (as CI's\nclippy job builds).\n- nextest: full feature set 4038/4038, hot-join set 4037/4037, sessions\n346, lib 2533, simulation (hot-join) 502. Simulation digests and the\nsweep baseline didn't move.\n- `agent-preflight --full` passes, including the violation-site baseline\n(new site: the serve-open spectator flush failure) and the public-API\ncensus.\n- Model impact: none.\n\n## Follow-ups filed from review\n\n- #1045: a 2-peer sparse join started at host frame 10 wedges both\npeers. Suspected P1, reproduced once in review, and already on main.\n- #1046: the public `confirmed_frame()` reports frames a 2-peer join\nre-simulates.\n- #1047: structured telemetry in place of log macros.\n\nA second fresh-context review of the later commits found no Critical or\nMajor problems. Its Minor findings (counter coverage and docs, the\n`take_replay` rustdoc, CHANGELOG wording, and tying the test count to\nthe rejoin) are fixed in the last commit.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-14T05:04:51Z",
-          "tree_id": "fe681e530c996d3f7cb82bc929b7dc099eef25f2",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/ef673fdfa3ff461c60c51ce13b986ced83a670f2"
-        },
-        "date": 1797225538591,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60742,
-            "range": "± 1030",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 29354,
-            "range": "± 550",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1861,
-            "range": "± 112",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1573,
-            "range": "± 114",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3091,
-            "range": "± 370",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3145,
             "range": "± 180",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "0ab41b161980334c4d8c570c6fa507f98cef1d32",
+          "message": "chore(crate): trim p2p_session/hot_join.rs comments to their why (#593) (#1161)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** Next slice of #593: shrink what we ship to crates.io and make\n`src/sessions/p2p_session/hot_join.rs` readable. Its comments had grown\nto 1,904 of 4,719 lines.\n\n- Comments are cut to the non-obvious \"why\" (616 lines remain). The file\ngoes from 245 KB to 160 KB.\n- The 22 longest design arguments (commit evidence, freeze convergence,\nactivation-window backfill, joiner teardown and others) move to a new\nnote, `docs/specs/hot-join-lifecycle.md`, which the crates.io archive\ndoes not include. The code keeps a summary and names the section. The\nnote has small edits where the old text pointed at \"the comment above\"\nor was inaccurate.\n- One comment in `p2p_session.rs` now points at the note instead of a\nrustdoc section that moved.\n\n**Package size** (`cargo package`): 672,677 to 645,126 bytes compressed\n(-27,551, -4.1%).\n\n**No code changes.** The token stream of both `.rs` files is identical\nto `main` with comments stripped, by two independently written lexers. A\ncontrol edit to one code token is reported as different.\n\nA fresh-context review compared the new comments with the code and found\neight minor inaccuracies, all fixed here. It also found an older\nvalidation gap, filed separately rather than fixed in a comment-only PR.\n\n**Risk.** A shortened comment could mislead. **Rollback.** Revert;\nnothing at run time depends on this.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no code changed)\n- [ ] I have added tests that prove my fix is effective or my feature\nworks (n/a: comments only)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (run with\n`tokio,json,hot-join,sync-send` and with no features, both `-D\nwarnings`)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(n/a: no user-facing change)\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- (None)\n\n**Manual testing performed:**\n\n- On the final tree: `cargo tfull` 4,159 passed; private-items rustdoc\nwith `-D warnings`; public API census unchanged; model impact none; link\nand doc-claim checks; full agent preflight.\n- On the first commit, before the comment corrections: nextest with\n`tokio,json,hot-join` 4,144 passed; doctests 171 passed; script tests\n3,675 passed, 2 skipped.\n\n## Related Issues\n\nRelates to #593\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-23T18:49:01Z",
+          "tree_id": "d5f65b3f28d325645ce673ad427b4176fdecf737",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/0ab41b161980334c4d8c570c6fa507f98cef1d32"
+        },
+        "date": 1798052684814,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39730,
+            "range": "± 155",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 23742,
+            "range": "± 311",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 8",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1243,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2846,
+            "range": "± 296",
             "unit": "ns/iter"
           }
         ]
