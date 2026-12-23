@@ -1226,9 +1226,8 @@ where
     ///   acked, or requested — no snapshot can half-resurrect the session);
     /// - every remote endpoint has been disconnected (the session is DARK:
     ///   no keepalives reach the mesh, which is the documented
-    ///   joiner-teardown contract — see
-    ///   [`close_reopened_pending_on_joiner_endpoint_death`](P2PSession::close_reopened_pending_on_joiner_endpoint_death)
-    ///   — that lets every survivor's ordinary disconnect timeout fire and
+    ///   joiner-teardown contract — see "Joiner endpoint death while
+    ///   reopened" in `docs/specs/hot-join-lifecycle.md` — that lets every survivor's ordinary disconnect timeout fire and
     ///   recover the slot boundedly even if the app keeps polling).
     ///
     /// The app observes the conventional endpoint-`Disconnected` event for
