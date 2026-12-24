@@ -1,6 +1,6 @@
 ---
 name: session-loop
-description: "Run one agentic work session from triage to a merged green PR. Use when starting or coordinating a coding session, choosing unblocked work, auditing recent PR feedback, enforcing the 180-minute budget, or closing out with a synced repository. Do NOT use for feature design or deep code review; load dev-pipeline, code-review, or the owning area skill."
+description: "Run one agentic work session from triage to merged green PRs. Use when starting or coordinating a coding session, choosing unblocked work, auditing recent PR feedback, enforcing the 180-minute budget, or closing out with a synced repository. Do NOT use for feature design or deep code review; load dev-pipeline, code-review, or the owning area skill."
 ---
 
 # Session Loop
@@ -43,11 +43,16 @@ Cutoffs:
 - Do not open a PR after T+150.
 - Do not start a merge attempt after T+165.
 - If a cutoff is missed, commit session-owned changes as a WIP commit, push the branch, and write
-  the handoff. Preserve unrelated user changes. Then renew the lease as described below.
+  the handoff. Preserve unrelated user changes. Then renew the lease.
 
-The session is closed only when every PR it intended is merged (operator, 2026-12-24). If the lease
-runs out first, `close` it, `start` a new one, and finish those PRs. A renewed lease adds no new
-items.
+The windows describe the first PR. Later PRs repeat the implement, validate, and review phases within
+the same cutoffs.
+
+The session is closed only when every PR it intended is merged (operator, 2026-12-24). To renew the
+lease after a missed cutoff or an expiry, run `close`, then `start` with a new session ID; the same
+ID keeps the old clock. Update the expiry on each claim, finish the intended PRs, and add no new
+items. The OpenCode plugin blocks the shell at 180 minutes, so there run `close` before that, or
+continue from the handoff in a new chat.
 
 If the OpenCode session-budget plugin is active, it emits the clock and interrupts at 180 minutes.
 After the limit it allows only an explicit read-only tool allowlist; unknown and custom tools are
@@ -127,8 +132,8 @@ Triage in this order:
 
 ## Step 2: Pick the next item
 
-Pick the highest-priority **unblocked** item, and finish it before picking another. Related
-follow-ups are allowed in the same PR only when they share the same root cause and files and keep the
+Pick the highest-priority **unblocked** item. Start the next one only when this item's PR is open and
+fully validated locally. Related follow-ups are allowed in the same PR only when they share the same root cause and files and keep the
 diff under about 400 net lines.
 
 Blocked means: waiting on a maintainer decision, missing credentials, a red dependency that is not
@@ -145,9 +150,11 @@ earlier one merges when all of these hold:
 - The next item is approved, unblocked, and has its own task card.
 
 Maximum three items per session. A PR that only unblocks another one, such as a toolchain fix, does
-not count as an item. Merging an already-open green PR from a previous session does
-not count. Taking further items is optional. The lease records claimed PRs,
-but the three-PR cap is a prose rule; do not treat a missing local claim as permission to exceed it.
+not count as an item, and neither does a PR carried over from a previous session. Taking further
+items is optional.
+
+The lease records at most three claimed PRs, so claim item PRs only and list the others in the
+progress log. The three-item cap is a prose rule; a missing claim is not permission to exceed it.
 
 ## Step 3: Deep analysis (only if no work)
 
@@ -201,8 +208,8 @@ cargo c
 cargo tf
 ```
 
-- Checkpoint at 120 minutes. If the change is not green, re-scope or hand off; do not start a third
-  attempt at the same approach.
+- Checkpoint at 120 minutes. If the change is not green, re-scope; do not start a third attempt at
+  the same approach.
 
 Keep behavior changes and refactors separate. Commit small, coherent commits once green. Record red
 evidence before the fix.
@@ -224,7 +231,7 @@ required check.
 
 The PR must state the goal, evidence, risks, rollback, and the item link, and fill
 `.github/PULL_REQUEST_TEMPLATE.md`. Do not check boxes for checks that were not run. After opening
-the PR, run
+an item's PR, run
 `python3 scripts/ci/session-budget.py claim-pr --id <session_id from check --json> --number <PR>`
 so the lease records it.
 
@@ -269,7 +276,8 @@ Never trust a bare `gh pr edit` exit status or a hand-rolled PATCH that does not
 
 Review and CI budget:
 
-- At most 10 review rounds and 10 CI rounds per PR (operator, 2026-12-24).
+- At most 10 review rounds and 10 CI rounds per PR (operator, 2026-12-24). At the limit, ask the
+  operator; the session stays open.
 - Fix Critical and Major findings; record Minor findings as issues unless they affect correctness.
 - Poll checks at 10-minute intervals, not with a watch loop.
 - Do not sit idle during CI: prepare or validate the next PR in the sequence.
@@ -282,9 +290,10 @@ blocker.
 - At session start, check the latest `main` runs, including scheduled lanes via
   `scripts/ci/check-scheduled-workflows.py`. A red `main` caused by a recent merge, or a red
   scheduled lane that has no other owner, is the session's item.
-- After merge, do not poll `main`. Record "main CI pending" in the progress log. Go on
-  to the next intended PR; when all are merged, close out.
-- The next session checks `main` first. If it is red, it becomes that session's only item.
+- After merge, do not poll `main`. Record "main CI pending" in the progress log. Go on to the
+  next intended PR; when all are merged, close out.
+- The next session checks `main` first. If it is red, it fixes that first, then finishes
+  carried-over PRs, and takes no new items.
 - A cancelled job is not green. Classify it as infrastructure, timeout, or a real failure before
   calling it a flake.
 
@@ -385,7 +394,8 @@ without a comparable loss of merged work; otherwise adjust or revert.
 `Future` items. Each item needs an outcome and a falsifiable exit criterion. Remove completed items
 in the same change that finishes them. Never commit `GOAL.md` or `progress/`.
 
-`In progress` holds at most one item:
+`In progress` holds at most one item, the one being implemented. The claim on its issue tracks an item
+whose PR is open:
 
 ```text
 - [ ] #548 Split the Windows Miri misc lane. Claimed: session-20261123-1200 2026-11-23T12:00Z. Expires: 2026-11-23T15:00Z. Exit: cold-cache merge-queue run completes without cancellation.
@@ -395,7 +405,7 @@ Run `python3 scripts/hooks/check-plan-hygiene.py` before handoff.
 
 ## Anti-patterns
 
-- Starting a second item while the first is red or blocked.
+- Starting another item while the current one fails local validation or has an unaddressed CI failure.
 - Waiting on post-merge main CI.
 - Opening a PR before local full validation.
 - Fixing unrelated feedback threads in one PR to save a session.

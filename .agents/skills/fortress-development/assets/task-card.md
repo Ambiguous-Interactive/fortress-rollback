@@ -72,7 +72,7 @@ One sentence describing the observable result.
 - Stop and re-scope if two attempts at the same approach fail.
 - Stop if a blocking finding cannot be fixed within the review budget.
 - Stop if the change exceeds 1,000 net new lines and cannot be split or escalated.
-- Stop after 10 review rounds or 10 CI rounds on one PR (operator, 2026-12-24).
+- Ask the operator after 10 review rounds or 10 CI rounds on one PR (operator, 2026-12-24).
 - Stop if a destructive action lacks written approval in the tracked PR or issue.
 - Stop if an approval or exception exists only in this local card.
 

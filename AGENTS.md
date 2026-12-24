@@ -4,8 +4,8 @@ Read and follow these before making changes:
 
 1. [`.agents/skills/fortress-development/SKILL.md`](.agents/skills/fortress-development/SKILL.md) —
    canonical project context and engineering policy.
-2. [`.agents/skills/session-loop/SKILL.md`](.agents/skills/session-loop/SKILL.md) — the 180-minute,
-   one-item, one-PR session contract.
+2. [`.agents/skills/session-loop/SKILL.md`](.agents/skills/session-loop/SKILL.md) — the session
+   contract: 180-minute lease, up to three items, closed when all intended PRs are merged.
 
 Use [the question template](.agents/skills/fortress-development/assets/ask-user-question.md) when a
 clarifying question is needed.

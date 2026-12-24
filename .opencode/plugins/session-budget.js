@@ -343,7 +343,7 @@ export default Plugin.define({
             notifyOnce(
               event,
               "prs-exhausted",
-              `SESSION BUDGET: the ${current.state.maxPrs}-PR budget is exhausted; finish the claimed PR and do not open another.`,
+              `SESSION BUDGET: the ${current.state.maxPrs}-PR budget is exhausted; finish the claimed PRs and take no new item.`,
             )
           }
           if (status.message === undefined) return

@@ -58,6 +58,7 @@
 
 ## PR and rounds
 
+- PR sequence (order, what each waits for, state):
 - Branch:
 - PR:
 - Review rounds:
