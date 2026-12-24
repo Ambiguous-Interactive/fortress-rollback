@@ -4856,7 +4856,7 @@ fn p2p_continue_without_gossip_lowered_disconnect_outside_window_stays_live(
     // Arrange: 3 `ContinueWithout` sessions over filtered sockets with a SMALL
     // prediction window so "outside the window" is easy to engineer, plus a
     // violation observer on the survivor under test (A) so we can prove the clamp
-    // logs at most a Warning (never the genuine `frame_to_load > first_incorrect`
+    // logs at most a Warning (never the genuine "cannot correct frame"
     // Error, and never an Error/Critical FrameSync violation).
     const MAX_PREDICTION: usize = 2;
     let clock = TestClock::new();
@@ -5056,8 +5056,8 @@ fn p2p_continue_without_gossip_lowered_disconnect_outside_window_stays_live(
         sess1.current_frame()
     );
 
-    // Assert (no spurious violation): no Error/Critical violation, so neither the
-    // `frame_to_load > first_incorrect` Error nor the #1176 halt fired.
+    // Assert (no spurious violation): no Error/Critical violation, so the
+    // #1176 halt did not fire.
     //
     // Session-59 note: `P2PSession` now routes `report_violation!` to the
     // per-session observer (via the thread-local scope installed in
@@ -5071,12 +5071,11 @@ fn p2p_continue_without_gossip_lowered_disconnect_outside_window_stays_live(
     let violations = observer.violations();
     let genuine_bug_errors: Vec<_> = violations
         .iter()
-        .filter(|v| v.message.contains("this indicates a bug"))
+        .filter(|v| v.message.contains("cannot correct frame"))
         .collect();
     assert!(
         genuine_bug_errors.is_empty(),
-        "an in-window correction must not trip the genuine sparse-mode \
-         'frame_to_load > first_incorrect' Error: {genuine_bug_errors:?}"
+        "an in-window correction must not halt the session: {genuine_bug_errors:?}"
     );
     let serious: Vec<_> = violations
         .iter()
@@ -5132,7 +5131,7 @@ fn p2p_continue_without_gossip_lowered_disconnect_outside_window_stays_live(
 // clamping makes the gap unobservable on confirmed frames.
 //
 // It asserts byte-identical recorded state across A and B for every mutually
-// confirmed frame. (The genuine `frame_to_load > first_incorrect` Error logged by
+// confirmed frame. (The genuine "cannot correct frame" Error logged by
 // `adjust_gamestate` is NOT asserted here. Since session-59 such a
 // `report_violation!` raised inside `advance_frame` WOULD reach a per-session
 // `CollectingObserver`; this test simply installs none, and no
@@ -5352,8 +5351,7 @@ fn p2p_sparse_continue_without_gossip_lowered_disconnect_confirmed_stream_conver
     // un-re-simulated `[F+1, last_saved_frame)` gap diverges here.
     //
     // This state-equality check is the genuine red->green guard for F7. We do NOT
-    // assert on the sparse-mode `frame_to_load > first_incorrect` Error (tagged
-    // "this indicates a bug") emitted by `adjust_gamestate`. Since session-59,
+    // assert on the "cannot correct frame" Error of the #1176 halt. Since session-59,
     // `report_violation!` raised inside `advance_frame` DOES route to a
     // per-session `CollectingObserver` (via the thread-local scope) — but this
     // test installs no observer on its sessions and no `tracing-subscriber`

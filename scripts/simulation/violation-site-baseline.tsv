@@ -90,7 +90,6 @@ site_id	kind	message_json
 4467eeb2f7cbdbb3	NetworkProtocol	"\"Cannot convert InputBytes with num_players=0\""
 45a68bed04ad3206	InternalError	"\"Failed to freeze reserved hot-join slot {} during construction: {}\""
 45fa55b7ea629924	NetworkProtocol	"\"map_rle_error: unexpected FortressError variant in RLE decode path: {:?}\""
-4619d4986f89f7f4	FrameSync	"\"frame_to_load {} > first_incorrect {} - this indicates a bug\""
 47a0514163f80570	NetworkProtocol	"\"Failed to decode input packet: {:?}. Packet may be corrupted.\""
 47a7e395d90a50f1	InternalError	"\"N-peer hot-join slot {} has no connection status entry at commit\""
 4891350686d83909	NetworkProtocol	"\"Sending UDP packet of size {} bytes, which is larger than ideal ({})\""

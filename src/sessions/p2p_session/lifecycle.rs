@@ -718,18 +718,6 @@ impl<T: Config> P2PSession<T> {
             first_incorrect
         };
 
-        // Checked before the window clamp, so it still catches a sparse rollback
-        // with no saved state at or below `first_incorrect`.
-        if frame_to_load > first_incorrect {
-            report_violation!(
-                ViolationSeverity::Error,
-                ViolationKind::FrameSync,
-                "frame_to_load {} > first_incorrect {} - this indicates a bug",
-                frame_to_load,
-                first_incorrect
-            );
-        }
-
         // A rollback can only start inside the prediction window, and at an input
         // the queues still hold: confirmation discards them through `confirmed - 1`,
         // which can sit above the window floor. `Frame::NULL` is below every target.

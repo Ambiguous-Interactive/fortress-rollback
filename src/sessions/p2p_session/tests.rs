@@ -1758,11 +1758,14 @@ fn adjust_gamestate_reports_sparse_checkpoint_ahead_of_first_incorrect() {
         Err(FortressError::NotSynchronized)
     ));
 
+    let violations = observer.violations();
+    assert_eq!(violations.len(), 1, "reported once: {violations:?}");
+    assert_eq!(violations[0].severity, ViolationSeverity::Error);
     assert!(
-        observer.violations().iter().any(|violation| violation
+        violations[0]
             .message
-            .contains("frame_to_load 4 > first_incorrect 2")),
-        "a sparse checkpoint above the rollback target must be reported"
+            .contains("cannot correct frame 2: the earliest rollback starts at frame 4"),
+        "{violations:?}"
     );
 }
 
