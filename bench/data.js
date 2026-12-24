@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798084973673,
+  "lastUpdate": 1798091176903,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "1a497560155e2dfbde225cf77a6d3efe5c817020",
-          "message": "perf(protocol): read the protocol clock once per session call, not per endpoint (#1036) (#1067)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Summary\n\nEach remote endpoint used to read the protocol clock on every poll,\nhandled message, queued message and Input send: about ten reads per\nremote endpoint per frame. With a frozen counting clock, peer 0 of a\nwarmed 8-player in-memory mesh read it 44 times per frame.\n`Instant::now()` costs about 21 ns natively and more on wasm.\n\nNow each per-frame session call reads the clock once and every endpoint\nshares that reading, so the same frame reads it twice at 2 players and\nat 8: once in `advance_frame` (whose internal poll shares it) and once\nin `poll_remote_clients`.\n\nCloses #1036.\n\n## Design\n\n`src/clock_lease.rs` is a per-thread clock lease:\n\n- Every network-session entry point already opens a scope for its whole\nbody, the one that installs the per-session violation observer. That\nscope now also opens the lease for the session's clock. A nested scope\non the same clock joins it, so `advance_frame`'s internal poll shares\nthe outer call's reading.\n- The first protocol-clock read inside the lease caches `(clock\nidentity, instant)`. Later reads of the same clock in that call return\nthe cached instant. The identity is the injected closure's `Arc`\nallocation, or null for the platform clock.\n- A scope for a different clock opens its own lease and restores the\nouter one when it drops. That covers another session with its own\ninjected clock, polled from a callback inside this call. A read of a\ndifferent clock without a scope of its own bypasses the cache.\n- The lease closes when the guard that opened it drops, including on\nearly return and unwind. No reading outlives the call that took it, so\ntime loses precision only within a single call, which never blocks. The\nguard is `!Send`.\n- `UdpProtocol::now`, the hot-join `clock_now` and\n`coordinated_drop_now` read through it. Calls that open no scope, such\nas `network_stats`, read the clock directly as before.\n\nI considered passing `now` explicitly from the session into each\nendpoint method instead. That would edit `poll_remote_clients` and\n`drive_frame` and thread a parameter through the endpoint's internal\nsend paths. The lease reuses the existing entry scope and leaves the\nbody of every mapped session function unchanged. It also covers the\nspectator session the same way.\n\n### Semantics\n\n- An injected clock that advances on every read now advances once per\nsuch call. The `ProtocolConfig::clock` rustdoc and the user guide say\nso. They also say that a session driven from a callback on the same\nclock shares the caller's reading, and that a `ChaosSocket` given the\nsame clock reads it separately.\n- Within one call, every timestamp (last send, last receive, ping) is\nthe call's start instant. Before, they differed by the call's elapsed\nnanoseconds. Timeouts, retries and RTT compare instants across calls, so\nthey keep their resolution.\n\n## Tests\n\n- Red first (8d997159): `tests/sessions/clock_reads.rs` pins peer 0's\nclock reads over a warmed frame. It reads exactly 2 at 2 players and at\n8. The test asserts, through `peer_metrics`, that the measured frame\nhandled a packet from every remote. With the lease bypassed it reads\n`(8, 44)`.\n- `a_spectator_reads_the_clock_once_per_call`: a spectator's poll, which\nreceives the host's new frames, and its advance each read once. With the\nlease bypassed it reads `(7, 1)`.\n- Unit tests in `src/clock_lease.rs`:\n  - no lease means every read reaches the clock;\n  - a lease reads once and closes with its guard;\n  - nested leases share the outer reading;\n  - another clock bypasses the cache;\n  - a nested lease for another clock restores the outer one;\n  - a panic inside a lease closes it;\n  - `CallScope` opens the lease;\n  - a lease is per thread.\n\n## Review\n\nA fresh-context review found no Critical or Major problems. It confirmed\nthat:\n\n- every time computation saturates, including `web_time` on wasm;\n- `UdpProtocol::new` never runs inside a lease;\n- the stopped-clock ack cannot fire early;\n- the first read happens after `receive_all_messages`;\n- all 13 call sites hold the guard for the whole body;\n- `sync-send` and tokio are unaffected;\n- the `(2, 2)` pin is deterministic.\n\nThe Minors and nits are fixed:\n\n- a nested session on another clock evicted the caller's reading; scopes\nare now keyed with save and restore;\n- the tests did not witness the receive path, and the spectator was\nuntested;\n- the docs overstated the guarantee;\n- the merged #1045 CHANGELOG text changed its meaning;\n- a stale cost comment;\n- `#[inline]`.\n\n## Validation\n\n- fmt, clippy (`--workspace --all-targets` with hot-join, tokio, json,\nsync-send, paranoid, trace-validation and violation-census, plus\n`--no-default-features`), rustdoc with `-D warnings`.\n- Nextest: full suite 4061, hot-join 4062, simulation 502, network 236,\ntokio; all pass on 8221c58f.\n- Preflight, the public API census (2973 symbols), the CHANGELOG checks\nand plan hygiene pass. Model impact: no mapped verification impact.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-14T10:34:14Z",
-          "tree_id": "a52c66f4e30d5755b6e712a8735286f95f9e120a",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/1a497560155e2dfbde225cf77a6d3efe5c817020"
-        },
-        "date": 1797245297930,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39023,
-            "range": "± 372",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 22420,
-            "range": "± 407",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 9",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1244,
-            "range": "± 36",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2876,
-            "range": "± 232",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2792,
             "range": "± 230",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3167eaf7254fe4faa703f746bd1c1762eee2472c",
+          "message": "fix(session): fail closed when a rollback cannot reach the first wrong frame (#1176) (#1181)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nFixes #1176. A session kept running after a rollback that could only\npartly correct its past. If the first wrong frame was below everything\nit could still re-simulate, it fixed the frames it could reach, logged a\nwarning, and went on with a state it knew was wrong. It also reported\nthose frames as confirmed.\n\nIt now fails closed at the first wrong frame:\n\n- `advance_frame` returns `NotSynchronized`, and one `Error` violation\nnames the frame.\n- `confirmed_frame()` and replay checksums stop at that frame.\n- The check runs before the spectator flush, so spectators get no\nfurther frames.\n- `poll_remote_clients` runs the same check, so a poll that learns of\nthe problem halts at once.\n\n**Can honest peers reach it?** Not through drops, for any player count.\nOne hot-join corner (4 or more players and a second failure during a\njoin) cannot be ruled out, but no run reached it. The measurements are\n[on the\nissue](https://github.com/Ambiguous-Interactive/fortress-rollback/issues/1176#issuecomment-8020666401).\n\n**Not changed:** if the application never fills the save a rollback\nneeds, the advance still returns an error and retries. Until the save\narrives, `confirmed_frame()` and the replay are not capped. \"Rollback\nreach\" in `docs/specs/confirmed-frame-fold.md` says so.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [ ] `none` — no mapped production path or symbol changed\n- [x] `updated: docs/specs/verification-manifest.toml` — two new tests\nare mapped to the six components this touches\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness: 17 hand mutants of the new logic are all caught\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- New tests cover the halt in the advance, in the poll, in a paused\nhot-join coordinator and before the spectator flush. Controls show that\na correction at the window floor, and lockstep, keep running. The first\nset failed on main; the table is on the issue.\n- Eight older unit tests expected the session to run on after a partial\ncorrection. They now expect the halt and keep their other checks.\n- Review found that the first version wrongly halted a healthy session:\nsparse saving, a one-frame window, and `recover_confirmed_inputs()`\nbefore the first advance. That is fixed, and\n`recover_confirmed_inputs_before_the_first_advance_keeps_the_session_running`\ncovers it.\n\n**Manual testing performed:**\n\n- Full suite with `tokio,json,hot-join`: 4,169 passed, 78 skipped.\n\n## Related Issues\n\nFixes #1176\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-24T05:32:57Z",
+          "tree_id": "dedbfc52683bda5c46ddb86899cb33918d5129c4",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/3167eaf7254fe4faa703f746bd1c1762eee2472c"
+        },
+        "date": 1798091175210,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 25429,
+            "range": "± 761",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 13578,
+            "range": "± 392",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 470,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 587,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5385,
+            "range": "± 206",
             "unit": "ns/iter"
           }
         ]
