@@ -3,9 +3,9 @@
 <!-- Claim format: - [ ] <outcome>. Claimed: <session> <ISO-8601>. Expires: <ISO-8601>. Exit: <criterion>. TTL <= 180 minutes. -->
 
 > Approved production queue (operator, 2026-12-08), tracked in #903. The proof-drift queue (#580,
-> operator 2026-11-26) stays approved and is tracked in its issue. One item per session, one PR,
-> 180-minute budget. Scope, evidence, red/green steps, and stop conditions live in each issue. Read
-> `AGENTS.md` and the `session-loop`/`bug-hunt` skills first.
+> operator 2026-11-26) stays approved and is tracked in its issue. Up to three items per session, one
+> PR each, 180-minute renewable lease, closed when all intended PRs are merged. Scope, evidence, red/green steps, and stop conditions live in each
+> issue. Read `AGENTS.md` and the `session-loop`/`bug-hunt` skills first.
 
 ## In progress
 

@@ -1,7 +1,7 @@
 const DEFAULT_MINUTES = 180
 const MAX_MINUTES = 180
-const DEFAULT_MAX_PRS = 2
-const MAX_PRS = 2
+const DEFAULT_MAX_PRS = 3
+const MAX_PRS = 3
 const DEFAULT_HANDOFF_MS = 5 * 60 * 1000
 const CLOCK_SKEW_MS = 60 * 1000
 const READ_ONLY_TOOLS = new Set([

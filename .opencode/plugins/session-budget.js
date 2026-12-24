@@ -220,7 +220,7 @@ export default Plugin.define({
             return { ok: false, reason: existing.reason ?? "the worktree budget is malformed" }
           }
           if (existing.missing) {
-            const state = newBudgetState(ownerID, Date.now(), requestedMinutes, 2)
+            const state = newBudgetState(ownerID, Date.now(), requestedMinutes)
             await writeBudget(state, fence)
             return ready(parseBudgetState(JSON.stringify(state)))
           }
@@ -238,7 +238,8 @@ export default Plugin.define({
             }
           }
           if (decision.action === "rotate") {
-            const state = newBudgetState(ownerID, Date.now(), existing.minutes, existing.maxPrs)
+            // The cap is policy, not lease history: a new session gets the current default.
+            const state = newBudgetState(ownerID, Date.now(), existing.minutes)
             await writeBudget(state, fence)
             console.error(
               `[session-budget] lease handed off from ${existing.sessionId} to ${ownerID} (${decision.reason})`,
@@ -342,7 +343,7 @@ export default Plugin.define({
             notifyOnce(
               event,
               "prs-exhausted",
-              "SESSION BUDGET: the 2-PR budget is exhausted; finish the claimed PR and do not open another.",
+              `SESSION BUDGET: the ${current.state.maxPrs}-PR budget is exhausted; finish the claimed PRs and take no new item.`,
             )
           }
           if (status.message === undefined) return
