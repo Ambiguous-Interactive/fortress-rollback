@@ -246,7 +246,7 @@ const FAST_BENCH_ITERATIONS: usize = 1000;
 /// Note: These benchmarks iterate [`FAST_BENCH_ITERATIONS`] times internally to
 /// get into microsecond range where measurements are more stable.
 fn bench_message_serialization(c: &mut Criterion) {
-    use fortress_rollback::network::codec;
+    use fortress_rollback::codec;
 
     let mut group = c.benchmark_group("Message serialization");
 
@@ -320,7 +320,7 @@ fn bench_message_serialization(c: &mut Criterion) {
 /// arithmetic added by M2. Both accessor calls are allocation-free; this does
 /// not measure the separate always-on counter-update overhead.
 fn bench_metrics_and_wire_length(c: &mut Criterion) {
-    use fortress_rollback::network::codec;
+    use fortress_rollback::codec;
 
     let remote_addr: SocketAddr = ([127, 0, 0, 1], 7_001).into();
     let session = SessionBuilder::<BenchConfig>::new()

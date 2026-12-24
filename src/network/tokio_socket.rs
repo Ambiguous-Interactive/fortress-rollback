@@ -396,16 +396,14 @@ impl TokioUdpSocket {
     /// ```ignore
     /// use fortress_rollback::tokio_socket::TokioUdpSocket;
     /// use fortress_rollback::NonBlockingSocket;
-    /// use fortress_rollback::network::messages::{Message, MessageBody, MessageHeader};
+    /// use fortress_rollback::codec;
     /// use std::net::SocketAddr;
     ///
     /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
     /// let mut socket = TokioUdpSocket::bind_to_port(7000).await?;
     /// let target: SocketAddr = "192.168.1.2:7000".parse()?;
-    /// let msg = Message {
-    ///     header: MessageHeader::new(0x1234),
-    ///     body: MessageBody::KeepAlive,
-    /// };
+    /// # let received: Vec<u8> = Vec::new();
+    /// let (msg, _) = codec::decode_message(&received)?;
     ///
     /// // Wait for socket to be writable before sending
     /// socket.wait_writable().await?;

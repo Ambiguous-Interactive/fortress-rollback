@@ -29,7 +29,7 @@
     clippy::use_self
 )]
 
-use fortress_rollback::{network::codec, Message, NonBlockingSocket};
+use fortress_rollback::{codec, Message, NonBlockingSocket};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::Mutex;

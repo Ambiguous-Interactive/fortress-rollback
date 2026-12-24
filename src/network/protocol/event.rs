@@ -36,7 +36,9 @@ where
     Synchronized,
     /// The session has received an input from the remote client. This event will not be forwarded to the user.
     Input {
+        /// The received input and its frame.
         input: PlayerInput<T::Input>,
+        /// The player the input belongs to.
         player: PlayerHandle,
         /// Connection status snapshot from the packet that carried this input.
         /// Only endpoints that opted in with
@@ -51,7 +53,10 @@ where
     /// The remote client explicitly sent a `Goodbye` message.
     Goodbye,
     /// The session has not received packets from the remote client since `disconnect_timeout` ms.
-    NetworkInterrupted { disconnect_timeout: u128 },
+    NetworkInterrupted {
+        /// Milliseconds of further silence before the endpoint disconnects.
+        disconnect_timeout: u128,
+    },
     /// Sent only after a `NetworkInterrupted` event, if communication has resumed.
     NetworkResumed,
     /// Synchronization has timed out. This is only emitted if a sync timeout was configured.

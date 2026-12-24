@@ -117,6 +117,7 @@ pub use metrics::{
     RollbackDepthHistogram, SessionMetrics, SocketMetrics,
 };
 pub use network::chaos_socket::{ChaosConfig, ChaosConfigBuilder, ChaosSocket, ChaosStats};
+pub use network::codec;
 pub use network::messages::Message;
 pub use network::network_stats::NetworkStats;
 pub use network::udp_socket::UdpNonBlockingSocket;
@@ -260,54 +261,39 @@ pub mod telemetry;
 #[cfg(test)]
 pub(crate) mod test_config;
 pub(crate) mod time_sync;
-#[doc(hidden)]
-pub mod sessions {
-    #[doc(hidden)]
+pub(crate) mod sessions {
     pub mod builder;
     /// Converged checksum-basis token tracker (extracted for Kani).
-    #[doc(hidden)]
     pub(crate) mod checksum_basis;
     /// Configuration types for session behavior.
-    #[doc(hidden)]
     pub mod config;
     /// Coordinated-drop state model and pure transition kernels (extracted for
     /// Kani).
-    #[doc(hidden)]
     pub(crate) mod coordinated_drop;
     /// Bounded runtime events for coordinated-drop trace validation.
     #[cfg(feature = "trace-validation")]
     #[doc(hidden)]
     pub mod coordinated_drop_trace;
-    #[doc(hidden)]
     pub mod event_drain;
     /// Hot-join snapshot serialization and capture/apply helpers.
     #[cfg(feature = "hot-join")]
     pub mod hot_join;
-    #[doc(hidden)]
     pub mod p2p_session;
-    #[doc(hidden)]
     pub mod p2p_spectator_session;
-    #[doc(hidden)]
     pub mod player_registry;
     /// Provisional and locked `Ready` transcripts for coordinated drops
     /// (extracted for Kani).
-    #[doc(hidden)]
     pub(crate) mod ready_transcripts;
     /// Replay playback session for deterministic match replay.
     pub mod replay_session;
-    #[doc(hidden)]
     pub mod session_trait;
-    #[doc(hidden)]
     pub mod sync_health;
-    #[doc(hidden)]
     pub mod sync_test_session;
     /// Authority-scoped terminal-attempt epoch table for coordinated drops
     /// (extracted for Kani).
-    #[doc(hidden)]
     pub(crate) mod terminal_epoch;
 }
-#[doc(hidden)]
-pub mod network {
+pub(crate) mod network {
     pub(crate) const MAX_RECEIVE_MESSAGES_PER_POLL: usize = 256;
     pub(crate) const WIRE_SENTINEL: [u8; 2] = [0xF5, 0x52];
 
@@ -328,27 +314,18 @@ pub mod network {
     /// Shared fail-closed allocation for socket receive/send buffers.
     mod buffer;
     pub mod chaos_socket;
-    /// Binary codec for network message serialization.
-    ///
-    /// Provides centralized, zero-allocation-where-possible encoding and decoding
-    /// of network messages using the bincode-compatible wire format.
     pub mod codec;
     /// Recursion-depth-limited serde wrapper for peer-controlled state and
     /// input decodes, including custom input deserializers that recursively
     /// decode and discard helper values before returning a `Copy` input.
     mod codec_depth;
-    #[doc(hidden)]
     pub mod compression;
-    #[doc(hidden)]
     pub mod messages;
-    #[doc(hidden)]
     pub mod network_stats;
-    #[doc(hidden)]
     pub mod protocol;
     mod socket_receive;
     #[cfg(all(feature = "tokio", not(target_family = "wasm")))]
     pub mod tokio_socket;
-    #[doc(hidden)]
     pub mod udp_socket;
 }
 
@@ -413,7 +390,8 @@ pub mod __internal {
 
     // Network internals
     pub use crate::network::compression::{
-        decode, decode_with_max_len, delta_decode, delta_encode, encode,
+        decode, decode_with_max_len, delta_decode, delta_encode, encode, try_delta_encode,
+        try_encode, CompressionError, MAX_DELTA_DECODED_FRAMES,
     };
     pub use crate::network::messages::ConnectionStatus;
     pub use crate::network::protocol::{
@@ -428,9 +406,11 @@ pub mod __internal {
     pub use crate::sessions::coordinated_drop_trace::{
         CoordinatedDropTraceAction, CoordinatedDropTraceEvent, CoordinatedDropTraceOperation,
         CoordinatedDropTraceOverflow, CoordinatedDropTracePhase, CoordinatedDropTraceState,
+        MAX_COORDINATED_DROP_TRACE_EVENTS,
     };
 
     // Session internals
+    pub use crate::sessions::p2p_session::HostileGossipDiagnostic;
     pub use crate::sessions::player_registry::PlayerRegistry;
 
     /// Decodes `bytes` into `T` exactly as a hot-join joiner decodes a peer's

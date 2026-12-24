@@ -13,7 +13,8 @@
 #![no_main]
 
 use arbitrary::Arbitrary;
-use fortress_rollback::network::{codec, compression};
+use fortress_rollback::__internal as compression;
+use fortress_rollback::codec;
 use fortress_rollback::rle::DEFAULT_MAX_DECODED_LEN;
 use libfuzzer_sys::fuzz_target;
 

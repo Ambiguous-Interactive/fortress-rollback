@@ -47,7 +47,7 @@
 //! let restored = Replay::<MyInput>::from_bytes(&bytes)?;
 //! assert_eq!(restored.num_players, 2);
 //! assert_eq!(restored.frames.len(), 10);
-//! # Ok::<(), fortress_rollback::network::codec::CodecError>(())
+//! # Ok::<(), fortress_rollback::codec::CodecError>(())
 //! ```
 //!
 //! [`SessionBuilder`]: crate::SessionBuilder
@@ -214,7 +214,7 @@ where
     /// };
     /// let bytes = replay.to_bytes()?;
     /// assert!(!bytes.is_empty());
-    /// # Ok::<(), fortress_rollback::network::codec::CodecError>(())
+    /// # Ok::<(), fortress_rollback::codec::CodecError>(())
     /// ```
     ///
     /// [`CodecError`]: crate::network::codec::CodecError
@@ -252,7 +252,7 @@ where
     /// let bytes = replay.to_bytes()?;
     /// let restored = Replay::<u8>::from_bytes(&bytes)?;
     /// assert_eq!(restored.num_players, 2);
-    /// # Ok::<(), fortress_rollback::network::codec::CodecError>(())
+    /// # Ok::<(), fortress_rollback::codec::CodecError>(())
     /// ```
     ///
     /// [`CodecError`]: crate::network::codec::CodecError

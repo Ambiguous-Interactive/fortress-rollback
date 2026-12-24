@@ -14,7 +14,7 @@
 //! retransmitted or replayed artifact recognizable without letting a peer grow
 //! session memory, and each insertion site documents its bound. The
 //! terminal-attempt epochs delegate their unbounded-safe replay guard to
-//! [`TerminalEpochTable`](crate::sessions::terminal_epoch::TerminalEpochTable).
+//! [`TerminalEpochTable`].
 //!
 //! Extracted from `p2p_session` in phase 4 of #576. The module is `pub(crate)`
 //! and changes no public API, wire format, or behavior.
@@ -283,7 +283,7 @@ pub(crate) struct TerminalTargetWatermark {
 /// fresh epoch space; the older generation's artifacts are rejected by the
 /// per-prepare coordinator-generation fence. Target-generation changes carry
 /// `next` forward for the same handle set, so a reactivated slot cannot reuse
-/// an old epoch. The state machine lives in [`TerminalEpochTable`](crate::sessions::terminal_epoch::TerminalEpochTable).
+/// an old epoch. The state machine lives in [`TerminalEpochTable`].
 #[derive(Debug)]
 pub(crate) struct CoordinatedDropState<A> {
     pub(crate) active: Option<CoordinatedDropAttempt<A>>,

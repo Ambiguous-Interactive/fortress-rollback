@@ -2,6 +2,7 @@
 
 mod event;
 #[cfg(feature = "trace-validation")]
+#[doc(hidden)]
 mod handshake_trace;
 mod input_bytes;
 mod state;

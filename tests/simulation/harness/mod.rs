@@ -6136,7 +6136,7 @@ mod tests {
     use super::*;
     #[cfg(feature = "hot-join")]
     use crate::simulation::harness::oracle::OracleFailure;
-    use fortress_rollback::network::codec;
+    use fortress_rollback::codec;
 
     #[test]
     fn hostile_gossip_only_requires_live_endpoints_while_active() {

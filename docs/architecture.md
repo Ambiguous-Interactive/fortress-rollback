@@ -932,7 +932,7 @@ This is used to:
 
 ## Network Protocol
 
-### Binary Codec (`network::codec`)
+### Binary Codec (`codec`)
 
 The codec module provides centralized, deterministic serialization for all network messages using
 the bincode wire format. The implementation is the maintained `bincode-next` 2.1.0 fork, retained
@@ -953,7 +953,7 @@ the immutable golden vectors and public codec APIs.
 - **Datagram-size Visibility**: protocol endpoints count messages at the inclusive 1,200-byte portable-datagram budget and the 1,472-byte IPv4/UDP fragmentation boundary, with distinct one-per-endpoint-era warning and alarm diagnostics
 
 ```rust
-use fortress_rollback::network::codec::{encode, decode, encode_into, CodecError};
+use fortress_rollback::codec::{encode, decode, encode_into, CodecError};
 
 // Encode any serializable type (allocates)
 let data: u32 = 42;

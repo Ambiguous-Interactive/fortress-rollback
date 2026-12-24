@@ -41,7 +41,7 @@
 //! hostile peer is a clean decode error, not an uncatchable abort. (A
 //! `Config::State` nested *within* that generous limit decodes normally; the
 //! limit is far deeper than any realistic game state.) See `decode_bounded` /
-//! `codec_depth` in the [`codec`](crate::network::codec) module for the full
+//! `codec_depth` in the [`codec`] module for the full
 //! allocation- and depth-bound analysis.
 
 use crate::network::codec;
@@ -581,7 +581,7 @@ where
 ///   applying an older snapshot to a running layer would violate sync-layer
 ///   frame ordering).
 /// - [`FortressError::InvalidRequestStructured`] with
-///   [`InvalidRequestKind::Custom`](crate::InvalidRequestKind::Custom) if the
+///   [`InvalidRequestKind::Custom`] if the
 ///   joiner layer is otherwise non-fresh.
 /// - Any error `SyncLayer::inject_snapshot_state` can return.
 // dead_code: consumed by chunk 5's joiner snapshot orchestration.

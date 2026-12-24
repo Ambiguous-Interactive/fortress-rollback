@@ -263,7 +263,7 @@ fn save_state(cell: GameStateCell<State>, frame: Frame, state: &GameState) {
 Checksums must be computed deterministically:
 
 ```rust
-use fortress_rollback::network::codec::encode;
+use fortress_rollback::codec::encode;
 
 fn compute_checksum(state: &GameState) -> Option<u128> {
     // Use the library's codec for deterministic serialization
@@ -273,7 +273,7 @@ fn compute_checksum(state: &GameState) -> Option<u128> {
 }
 ```
 
-> **Note:** The `network::codec` module ensures a consistent bincode-compatible configuration (fixed-size integers) across all serialization calls. The maintained `bincode-next` implementation is exactly pinned, and immutable golden vectors guard the serialized contract.
+> **Note:** The `codec` module ensures a consistent bincode-compatible configuration (fixed-size integers) across all serialization calls. The maintained `bincode-next` implementation is exactly pinned, and immutable golden vectors guard the serialized contract.
 
 ### R4: Avoid Platform-Specific Behavior
 

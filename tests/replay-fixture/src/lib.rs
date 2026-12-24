@@ -28,7 +28,7 @@
 #![allow(clippy::disallowed_macros)]
 
 use fortress_rollback::replay::Replay;
-use fortress_rollback::sessions::replay_session::ReplaySession;
+use fortress_rollback::ReplaySession;
 use fortress_rollback::{Config, FortressEvent, FortressRequest, InputStatus};
 use serde::{Deserialize, Serialize};
 
@@ -59,7 +59,7 @@ pub const EXPECTED_WIRE_CODEC_DIGEST: u64 = 6_374_921_901_307_018_766;
 /// Returns whether this target's wire codec matches the pinned digest.
 #[must_use]
 pub fn check_wire_codec_digest() -> bool {
-    fortress_rollback::network::codec::wire_codec_digest() == EXPECTED_WIRE_CODEC_DIGEST
+    fortress_rollback::codec::wire_codec_digest() == EXPECTED_WIRE_CODEC_DIGEST
 }
 
 /// Digest of the hot-join wire bodies, identical on every runtime target.
@@ -75,8 +75,7 @@ pub const EXPECTED_WIRE_CODEC_DIGEST_HOT_JOIN: u64 = 7_883_598_283_640_275_553;
 #[cfg(feature = "hot-join")]
 #[must_use]
 pub fn check_wire_codec_digest_hot_join() -> bool {
-    fortress_rollback::network::codec::wire_codec_digest_hot_join()
-        == EXPECTED_WIRE_CODEC_DIGEST_HOT_JOIN
+    fortress_rollback::codec::wire_codec_digest_hot_join() == EXPECTED_WIRE_CODEC_DIGEST_HOT_JOIN
 }
 
 /// Fixed-width input used by the captured schedule.
@@ -785,7 +784,7 @@ mod tests {
 
     #[test]
     fn wire_codec_digest_is_pinned() {
-        let digest = fortress_rollback::network::codec::wire_codec_digest();
+        let digest = fortress_rollback::codec::wire_codec_digest();
         assert_eq!(
             digest, EXPECTED_WIRE_CODEC_DIGEST,
             "core wire-codec digest changed; update the fixture pin and the \
@@ -796,7 +795,7 @@ mod tests {
     #[cfg(feature = "hot-join")]
     #[test]
     fn wire_codec_hot_join_digest_is_pinned() {
-        let digest = fortress_rollback::network::codec::wire_codec_digest_hot_join();
+        let digest = fortress_rollback::codec::wire_codec_digest_hot_join();
         assert_eq!(
             digest, EXPECTED_WIRE_CODEC_DIGEST_HOT_JOIN,
             "hot-join wire-codec digest changed; update the fixture pin and the \
@@ -853,7 +852,7 @@ mod tests {
         // `u64` for `usize`, a fixed-width `i64` for `isize`, and a fixed-width
         // `u64` collection length. A variable-width or pointer-width encoding
         // would change these bytes and therefore the checksum.
-        let encoded = fortress_rollback::network::codec::encode(&machine_width_state())
+        let encoded = fortress_rollback::codec::encode(&machine_width_state())
             .expect("machine-width state serializes");
         let mut expected = Vec::new();
         expected.extend_from_slice(&7u64.to_le_bytes());

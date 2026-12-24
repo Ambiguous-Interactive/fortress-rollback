@@ -15,13 +15,13 @@
 //! - **Clear Error Handling**: All functions return `Result` types with descriptive
 //!   error variants.
 //! - **Type Safety**: Generic over serde types, with
-//!   [`decode_message()`](crate::network::codec::decode_message) for bounded
-//!   decoding of peer-controlled [`Message`](crate::Message) bytes.
+//!   [`decode_message()`] for bounded
+//!   decoding of peer-controlled [`Message`] bytes.
 //!
 //! # Examples
 //!
 //! ```
-//! use fortress_rollback::network::codec::{encode, decode, encode_into};
+//! use fortress_rollback::codec::{encode, decode, encode_into};
 //!
 //! // Encode any serializable type
 //! let data: u32 = 42;
@@ -309,11 +309,11 @@ impl fmt::Display for WireRejectKind {
 /// Classifies bytes that [`decode_message`] rejected.
 ///
 /// This is a diagnostic helper, not a validator: because [`WireRejectKind`] has
-/// no accepted variant, valid v2 bytes also fall through to
-/// [`WireRejectKind::Malformed`]. Released v1 bytes classify as
+/// no accepted variant, valid bytes also fall through to
+/// [`WireRejectKind::Malformed`]. Bytes of any other protocol version classify as
 /// [`WireRejectKind::UnsupportedVersion`]. The legacy test is intentionally heuristic and
-/// may classify a malformed v2 packet as legacy; valid v2 connection IDs make
-/// the layouts unambiguous.
+/// may classify a malformed packet as legacy; valid connection IDs make the layouts
+/// unambiguous.
 #[must_use]
 pub fn classify_wire_bytes(bytes: &[u8]) -> WireRejectKind {
     let legacy_discriminant = bytes.get(2).copied();
@@ -1241,12 +1241,12 @@ fn decode_state_snapshot(bytes: &[u8], cursor: &mut usize) -> CodecResult<StateS
 /// # Examples
 ///
 /// ```
-/// use fortress_rollback::network::codec::encode;
+/// use fortress_rollback::codec::encode;
 ///
 /// let data: u32 = 42;
 /// let bytes = encode(&data)?;
 /// assert!(!bytes.is_empty());
-/// # Ok::<(), fortress_rollback::network::codec::CodecError>(())
+/// # Ok::<(), fortress_rollback::codec::CodecError>(())
 /// ```
 pub fn encode<T: Serialize>(value: &T) -> CodecResult<Vec<u8>> {
     let len = encoded_len(value)?;
@@ -1292,9 +1292,9 @@ pub(crate) fn encode_single_pass<T: Serialize>(value: &T) -> CodecResult<Vec<u8>
 /// # Examples
 ///
 /// ```
-/// use fortress_rollback::{network::codec::encode_framed, Message};
+/// use fortress_rollback::{codec::encode_framed, Message};
 ///
-/// fn write_frame(message: &Message) -> Result<Vec<u8>, fortress_rollback::network::codec::CodecError> {
+/// fn write_frame(message: &Message) -> Result<Vec<u8>, fortress_rollback::codec::CodecError> {
 ///     encode_framed(message)
 /// }
 /// # let _ = write_frame;
@@ -1362,14 +1362,14 @@ fn encode_framed_with_max_len(message: &Message, max_frame_len: usize) -> CodecR
 /// # Examples
 ///
 /// ```
-/// use fortress_rollback::{network::codec::FrameDecoder, Message};
-/// # use fortress_rollback::network::codec::CodecError;
+/// use fortress_rollback::{codec::FrameDecoder, Message};
+/// # use fortress_rollback::codec::CodecError;
 ///
 /// fn read_chunk<'a>(
 ///     decoder: &mut FrameDecoder,
 ///     mut bytes: &'a [u8],
 ///     mut on_message: impl FnMut(Message),
-/// ) -> Result<&'a [u8], fortress_rollback::network::codec::CodecError> {
+/// ) -> Result<&'a [u8], fortress_rollback::codec::CodecError> {
 ///     while !bytes.is_empty() {
 ///         let (message, consumed) = decoder.push(bytes)?;
 ///         bytes = bytes.get(consumed..).unwrap_or_default();
@@ -1648,14 +1648,14 @@ impl Default for FrameDecoder {
 /// # Examples
 ///
 /// ```
-/// use fortress_rollback::network::codec::encode_into;
+/// use fortress_rollback::codec::encode_into;
 ///
 /// let data: u32 = 42;
 /// let mut buffer = [0u8; 64];
 /// let len = encode_into(&data, &mut buffer)?;
 /// assert!(len > 0);
 /// assert!(len <= buffer.len());
-/// # Ok::<(), fortress_rollback::network::codec::CodecError>(())
+/// # Ok::<(), fortress_rollback::codec::CodecError>(())
 /// ```
 pub fn encode_into<T: Serialize>(value: &T, buffer: &mut [u8]) -> CodecResult<usize> {
     bincode::serde::encode_into_slice(value, buffer, config()).map_err(|e| {
@@ -1680,13 +1680,13 @@ pub fn encode_into<T: Serialize>(value: &T, buffer: &mut [u8]) -> CodecResult<us
 /// # Examples
 ///
 /// ```
-/// use fortress_rollback::network::codec::encode_append;
+/// use fortress_rollback::codec::encode_append;
 ///
 /// let mut buffer = Vec::new();
 /// encode_append(&42u32, &mut buffer)?;
 /// encode_append(&"hello", &mut buffer)?;
 /// assert!(!buffer.is_empty());
-/// # Ok::<(), fortress_rollback::network::codec::CodecError>(())
+/// # Ok::<(), fortress_rollback::codec::CodecError>(())
 /// ```
 pub fn encode_append<T: Serialize>(value: &T, buffer: &mut Vec<u8>) -> CodecResult<usize> {
     let start_len = buffer.len();
@@ -1716,14 +1716,14 @@ pub(crate) fn encoded_len<T: Serialize>(value: &T) -> CodecResult<usize> {
 /// # Examples
 ///
 /// ```
-/// use fortress_rollback::network::codec::{encode, decode};
+/// use fortress_rollback::codec::{encode, decode};
 ///
 /// let original: u32 = 42;
 /// let bytes = encode(&original)?;
 /// let (decoded, bytes_read): (u32, _) = decode(&bytes)?;
 /// assert_eq!(original, decoded);
 /// assert_eq!(bytes_read, bytes.len());
-/// # Ok::<(), fortress_rollback::network::codec::CodecError>(())
+/// # Ok::<(), fortress_rollback::codec::CodecError>(())
 /// ```
 pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> CodecResult<(T, usize)> {
     bincode::serde::decode_from_slice(bytes, config())
@@ -1907,13 +1907,13 @@ pub fn decode_message(bytes: &[u8]) -> CodecResult<(Message, usize)> {
 /// # Examples
 ///
 /// ```
-/// use fortress_rollback::network::codec::{encode, decode_value};
+/// use fortress_rollback::codec::{encode, decode_value};
 ///
 /// let original: u32 = 42;
 /// let bytes = encode(&original)?;
 /// let decoded: u32 = decode_value(&bytes)?;
 /// assert_eq!(original, decoded);
-/// # Ok::<(), fortress_rollback::network::codec::CodecError>(())
+/// # Ok::<(), fortress_rollback::codec::CodecError>(())
 /// ```
 pub fn decode_value<T: DeserializeOwned>(bytes: &[u8]) -> CodecResult<T> {
     decode(bytes).map(|(value, _)| value)

@@ -1,7 +1,7 @@
 #[cfg(all(test, target_arch = "wasm32", target_os = "unknown"))]
 mod tests {
     use fortress_replay_fixture::{EXPECTED_DIGEST, EXPECTED_FRAMES, EXPECTED_REQUEST_DIGEST};
-    use fortress_rollback::network::codec;
+    use fortress_rollback::codec;
     use fortress_rollback::{
         ChaosConfig, ChaosSocket, Config, DisconnectBehavior, FortressEvent, FortressRequest,
         Frame, InputVec, Message, NonBlockingSocket, P2PSession, PlayerHandle, PlayerType,

@@ -87,7 +87,7 @@ std::fs::write("match.replay", &bytes)?;
 
 ```rust
 use fortress_rollback::replay::Replay;
-use fortress_rollback::sessions::replay_session::ReplaySession;
+use fortress_rollback::ReplaySession;
 use fortress_rollback::{Config, Session, FortressRequest};
 
 // 1. Load and deserialize
@@ -151,7 +151,7 @@ sequenceDiagram
 
 ```rust
 use fortress_rollback::replay::Replay;
-use fortress_rollback::sessions::replay_session::ReplaySession;
+use fortress_rollback::ReplaySession;
 use fortress_rollback::{Config, Session, FortressRequest, FortressEvent};
 
 let replay = Replay::<MyInput>::from_bytes(&bytes)?;

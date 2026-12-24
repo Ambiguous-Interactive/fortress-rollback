@@ -17,7 +17,7 @@
 //!
 //! # What this does
 //!
-//! [`deserialize_depth_limited`](crate::network::codec_depth::deserialize_depth_limited)
+//! [`deserialize_depth_limited`]
 //! wraps any [`serde::Deserializer`] so that every
 //! level of container nesting (`seq`/`tuple`/`map`/`struct`/`enum`/`option`/
 //! newtype) increments a depth counter, and a value nested deeper than the
@@ -64,7 +64,7 @@
 //!   element decodes. Every element and map key of an input-sized container
 //!   draws from one budget for the whole decode: one entry per input byte,
 //!   which every entry with a non-empty encoding owns, plus
-//!   [`EMPTY_ENTRY_ALLOWANCE`](crate::network::codec_depth::EMPTY_ENTRY_ALLOWANCE).
+//!   [`EMPTY_ENTRY_ALLOWANCE`].
 //!   A value with at most that many empty-encoded entries always decodes; one
 //!   whose entries exceed its bytes plus the allowance fails with an error
 //!   that names the budget. Tuple lengths come from the type, so a
