@@ -315,6 +315,25 @@ fn session_with_simulated_frames(
     session
 }
 
+/// The reset that drop path uses must still clear the misprediction it found,
+/// or every later advance would report the same one again (#1170).
+#[test]
+fn resetting_detected_mispredictions_clears_the_detected_one() {
+    let mut session =
+        session_with_simulated_frames(SaveMode::EveryFrame, 8, &[0, 1, 2, 3], [0, 0, 7, 7]);
+    assert_eq!(
+        session.sync_layer.check_simulation_consistency(Frame::NULL),
+        Frame::new(2)
+    );
+
+    session.sync_layer.reset_detected_mispredictions();
+
+    assert!(session
+        .sync_layer
+        .check_simulation_consistency(Frame::NULL)
+        .is_null());
+}
+
 /// A player dropped with its last input one frame behind the current frame
 /// leaves nothing to re-simulate. If the same advance then stops at the
 /// prediction limit, it must not forget another player's open prediction, or
