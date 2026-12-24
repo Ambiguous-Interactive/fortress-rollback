@@ -447,8 +447,8 @@ where
     last_floor_request_time: Instant,
     /// The newest [`FloorRequest`] serial received that the session has not answered yet.
     pending_floor_request: Option<u32>,
-    /// Whether this endpoint was running at the previous [`Self::detect_prune_transition`].
-    floor_round_was_running: bool,
+    /// Whether this endpoint was in the fold at the previous [`Self::detect_fold_exit`].
+    floor_round_was_folded: bool,
 
     // input compression
     pending_output: VecDeque<InputBytes>,
@@ -1014,7 +1014,7 @@ impl<T: Config> UdpProtocol<T> {
             floor_request_needed: false,
             last_floor_request_time: now,
             pending_floor_request: None,
-            floor_round_was_running: false,
+            floor_round_was_folded: false,
 
             pending_output: VecDeque::new(),
             pending_status_runs: StatusRuns::default(),
@@ -1610,6 +1610,8 @@ impl<T: Config> UdpProtocol<T> {
             rebuilt.handshake_trace = self.handshake_trace.take();
         }
         rebuilt.conn_id = super::next_conn_id(old_conn_id);
+        // So that the rebuild cannot hide that this endpoint left the fold (#1167).
+        rebuilt.floor_round_was_folded = self.floor_round_was_folded;
         // The snapshot opt-in is set after construction, so carry it too (#899).
         rebuilt.input_connect_status_snapshots = self.input_connect_status_snapshots;
 
@@ -2297,15 +2299,17 @@ impl<T: Config> UdpProtocol<T> {
         self.floor_request_needed = request_needed;
     }
 
-    /// Records whether this endpoint is running and returns whether it stopped since the
-    /// last call: a prune, on which the session resets every endpoint's floor freshness
-    /// ([`Self::reset_floor_freshness`]). Detecting it here catches disconnect timeouts
-    /// too, but not an endpoint that `rearm_for_rejoin` rebuilt first.
-    pub(crate) fn detect_prune_transition(&mut self) -> bool {
-        let running = self.is_running();
-        let pruned = self.floor_round_was_running && !running;
-        self.floor_round_was_running = running;
-        pruned
+    /// Records whether this endpoint is in the confirmed-frame fold (running, and not
+    /// `reserved` for a hot-join) and returns whether it left since the last call: a prune,
+    /// on which the session resets every endpoint's floor freshness
+    /// ([`Self::reset_floor_freshness`]). It compares two samples, so an endpoint that
+    /// leaves and returns in between goes unseen; see "Leaving the fold" in
+    /// `docs/specs/confirmed-frame-fold.md` (#1167).
+    pub(crate) fn detect_fold_exit(&mut self, reserved: bool) -> bool {
+        let folded = self.is_running() && !reserved;
+        let left = self.floor_round_was_folded && !folded;
+        self.floor_round_was_folded = folded;
+        left
     }
 
     /// Spacing between [`FloorRequest`]s (#979): three quarters of a frame, so an
@@ -2471,7 +2475,7 @@ impl<T: Config> UdpProtocol<T> {
         )
     }
 
-    /// Called on every endpoint when any remote is pruned or the relay gate disengages
+    /// Called on every endpoint when any remote leaves the fold or the relay gate disengages
     /// (#995): only a reply to a request issued after this call makes the round fresh
     /// again.
     pub(crate) fn reset_floor_freshness(&mut self) {

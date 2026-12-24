@@ -374,6 +374,32 @@ adoption, which now fails closed, so a running session no longer newly
 freezes a live slot from gossip alone. The model does not describe that
 regime yet; a certificate-aware model is tracked with #995.
 
+### Leaving the fold
+
+An endpoint is in the fold while it runs and is not reserved for a hot-join. When
+one leaves, every relay must answer a new round before its floor is trusted again
+(`P2PSession::reset_floor_round_on_prune`). Besides an ordinary drop, that happens
+on a survivor that has reopened a joiner's slot, because the joiner is then in its
+fold before the host commits the join (#1167):
+
+- The joiner dies. The survivor reserves the slot again and re-arms the endpoint
+  in the same poll.
+- The host aborts the serve. The survivor reserves the slot again while the
+  joiner's endpoint keeps running.
+- The survivor misses that abort and learns of it from the retry's
+  `ReactivateSlot`. It closes the old attempt and reopens the slot in one poll.
+
+A joiner has one more case: applying its snapshot reserves each slot carried dead,
+whose next occupant may already run with it.
+
+So the reset runs at the step that takes the endpoint out:
+`P2PSession::disconnect_player_at_frames` for a drop,
+`P2PSession::restore_pre_reopen_frozen_state` for an aborted attempt, and
+`P2PSession::apply_buffered_npeer_snapshot` for a joiner. Each poll
+and advance also compares every endpoint's membership with the last check, and a
+re-arm carries the last observed value over to the rebuilt endpoint. A reserved
+endpoint that stops was not in the fold, so it resets nothing.
+
 ## Settling the floor round
 
 Source: `P2PSession::every_drop_settled` in `src/sessions/p2p_session/lifecycle.rs`.
