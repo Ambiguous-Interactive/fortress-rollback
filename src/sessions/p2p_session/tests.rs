@@ -39505,6 +39505,42 @@ mod npeer_mesh {
         (serve_s, serve_f, c2.shadow.state)
     }
 
+    /// #1169: a joiner whose link to a survivor has carried no `Input` yet
+    /// holds that survivor's default view, connected with no input received,
+    /// for every slot. Folded with a claim that another slot is dead, it reads
+    /// as a freeze at `NULL`, below the joiner's snapshot. Silence is not a
+    /// claim, so the joiner must keep running. One poll per advance leaves
+    /// the window open; no packet is lost.
+    #[test]
+    fn npeer_joiner_survives_a_survivor_it_has_not_heard_from_yet() {
+        let mut duo = quad_mesh_with_dead_d_and_dropped_c(600, 6);
+        let mut c2 = RealJoiner::new_quad(&duo.bus.clone(), &duo.clock.clone());
+        let (_, serve_f, _) = drive_quad_join_to_running(&mut duo, &mut c2);
+        let freeze = c2.session.local_connect_status[3].last_frame;
+
+        for round in 0..120_u8 {
+            poll_round_real(&mut duo, &mut c2);
+            advance_duo_each_guarded_disconnect_folding(&mut duo, 90 + round % 8, 91 + round % 8);
+            // Like a game loop, advance on every tick, also at the prediction limit.
+            try_advance_capped(
+                &mut c2.session,
+                2,
+                C_REJOIN_INPUT,
+                &mut c2.shadow,
+                apply_requests_disconnect_folding,
+            );
+            assert_eq!(
+                c2.session.current_state(),
+                SessionState::Running,
+                "round {round}: the joiner tore itself down"
+            );
+        }
+
+        assert_eq!(c2.session.current_state(), SessionState::Running);
+        assert_eq!(c2.session.local_connect_status[3].last_frame, freeze);
+        assert!(c2.session.confirmed_frame() > serve_f);
+    }
+
     /// Advances the live quad peers (A, B, the rejoined C2) with
     /// disconnect-folding shadows until all three confirm `>= target`
     /// (bounded; asserts on exhaustion).
@@ -40437,6 +40473,7 @@ mod npeer_mesh {
         let mut c2 = RealJoiner::new_quad(&duo.bus.clone(), &duo.clock.clone());
         let _ = drive_quad_join_to_running(&mut duo, &mut c2);
         let mut d2 = quad_slot_d_occupant(&duo);
+        let mut d2_shadow = Shadow::default();
         let mut d2_events = Vec::new();
         let poll_all = |duo: &mut Duo,
                         c2: &mut RealJoiner,
@@ -40520,7 +40557,8 @@ mod npeer_mesh {
             if d2.current_frame().as_i32() - d2.confirmed_frame().as_i32() < 6 {
                 d2.add_local_input(PlayerHandle::new(3), 7)
                     .expect("occupant local input");
-                let _ = d2.advance_frame().expect("occupant advance");
+                let requests = d2.advance_frame().expect("occupant advance");
+                apply_requests_disconnect_folding(&requests, &mut d2_shadow);
             }
             let target = Frame::new(base.get_or_insert(d2.confirmed_frame()).as_i32() + 20);
             let reopened_on_c2 = c2

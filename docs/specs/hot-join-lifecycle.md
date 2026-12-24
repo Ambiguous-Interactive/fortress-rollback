@@ -1328,6 +1328,17 @@ holds only for the reactivated slot itself (other slots can genuinely
 re-drop below `F - 1` when a lagging third party's receipt trails the
 snapshot frame).
 
+The joiner seeds its own endpoints to live peers the same way when it
+applies the snapshot (#1169), from the statuses it has just stamped. Its
+link to a survivor can finish the handshake after its link to the
+coordinator, and until that survivor's first `Input` arrives the default
+view says `{connected, NULL}` for every slot. Next to the coordinator's
+claim that a slot is dead, that reads as a freeze at `NULL`, below the
+joiner's snapshot baseline, and the joiner used to tear itself down. The
+seeds are faithful because the coordinator captures `S` only once every
+survivor has confirmed it. A lower freeze that a survivor really claims
+still wins, because the gossip merge keeps the minimum.
+
 ## Connection IDs across a re-arm
 
 Source: `UdpProtocol::rearm_for_rejoin` in `src/network/protocol/mod.rs`.
