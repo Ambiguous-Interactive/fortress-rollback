@@ -35711,6 +35711,33 @@ mod npeer_mesh {
         }
     }
 
+    /// #1175 review: while a buffered joiner waits for a commit, the coordinator's
+    /// removal is already queued, and an abort ends the wait in the same poll.
+    #[test]
+    fn an_abort_ends_the_wait_for_a_commit_after_a_goodbye() {
+        let coordinator = PlayerHandle::new(0);
+        let (mut c2, _, activation_frame) = seam_staged_real_joiner();
+        c2.session
+            .handle_event(Event::Goodbye, Arc::from([coordinator]), addr_a());
+        assert!(c2.session.coordinated_drop.queued.contains(&coordinator));
+        c2.poll();
+        assert!(c2.buffered_frames().is_some(), "still waiting");
+        c2.coordinator_proto_mut()
+            .set_received_join_aborted_for_test(JoinAborted {
+                handle: 2,
+                frame: activation_frame,
+            });
+
+        c2.poll();
+
+        let joiner = c2.session.hot_join.joiner.as_ref().expect("joiner");
+        assert!(joiner.torn_down);
+        assert!(c2
+            .events
+            .iter()
+            .any(|event| matches!(event, FortressEvent::Disconnected { .. })));
+    }
+
     /// #1175 control: a halted host dismisses joiners only. A stray request from a
     /// live player must not disconnect that player.
     #[test]
@@ -35741,10 +35768,12 @@ mod npeer_mesh {
     /// the join applied. Other goodbyes keep the ordinary path.
     #[test]
     fn a_goodbye_ends_a_join_only_from_the_coordinator_before_the_apply() {
-        for (from, applied, ends) in [
-            (addr_a(), false, true),
-            (addr_b(), false, false),
-            (addr_a(), true, false),
+        for (event, from, applied, ends) in [
+            (Event::Goodbye, addr_a(), false, true),
+            (Event::Goodbye, addr_b(), false, false),
+            (Event::Goodbye, addr_a(), true, false),
+            // A timeout keeps its own fail-closed path.
+            (Event::Disconnected, addr_a(), false, false),
         ] {
             let mut duo = mesh_with_dropped_slot(600, 6);
             let mut c2 = RealJoiner::new(&duo.bus.clone(), &duo.clock.clone());
@@ -35760,7 +35789,7 @@ mod npeer_mesh {
             }
 
             c2.session.handle_event(
-                Event::Goodbye,
+                event,
                 Arc::from([PlayerHandle::new(usize::from(from == addr_b()))]),
                 from,
             );

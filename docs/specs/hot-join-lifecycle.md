@@ -1020,7 +1020,8 @@ it, so the mesh cannot split over it.
 
 A joiner that has applied no snapshot tears down when its host, halted or not,
 says goodbye (see [Terminal joiner teardown](#terminal-joiner-teardown)). It
-reports `Disconnected` and stays `HotJoining`. The ordinary path cannot serve
+reports `Disconnected` and never runs; its state stays `HotJoining`, or becomes
+`Synchronizing` if the ordinary path below also failed closed. The ordinary path cannot serve
 it under `ContinueWithout`: the removal of the host would wait for a snapshot
 that never comes. A joiner that already applied one takes the ordinary path:
 under `ContinueWithout` it can fail closed to `Synchronizing` without that
@@ -1030,8 +1031,13 @@ An N-peer joiner that holds a buffered snapshot has acked it, so a coordinator
 that leaves may have committed the join first. The survivors then count on the
 joiner, and halt if it goes dark while they remove the coordinator. The commit
 can arrive in the same poll as the Goodbye, or shortly after it. The joiner
-therefore waits up to `NPEER_JOIN_LIFECYCLE_RESENDS` more polls for it. A
-commit wins, and an abort ends the wait at once.
+therefore waits up to `NPEER_JOIN_LIFECYCLE_RESENDS` more polls for it: a
+commit wins, and an abort that arrives ends the wait. A dismissed joiner
+usually waits the full count, because its host re-armed the endpoint and the
+abort no longer reaches it. The wait is counted in polls, so an application
+that polls very fast can still miss a late commit. Under
+`DisconnectBehavior::Halt` there is no wait: the joiner halts on the Goodbye, as
+that policy does for any lost peer.
 
 ## Closing a pending reactivation
 
