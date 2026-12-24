@@ -3392,8 +3392,9 @@ fn asymmetric_one_way_partition_isolated_peer_exposes_only_a_bounded_tail() {
     // One-way isolation: peer 2 can no longer send to 0 or 1, but still
     // receives their traffic. It therefore keeps confirming its prediction
     // window past the majority's certified cut before the dead outbound path
-    // fails it closed. That tail is terminal and discarded; the outcome must be
-    // an explicit split with a bounded tail, never a silent fork.
+    // fails it closed. That tail is terminal: the majority's certificate then
+    // caps what the halted peer reports at the cut. The outcome must be an
+    // explicit split with a bounded tail, never a silent fork.
     const ASYMMETRIC_CONFIRM_ALLOWANCE: i32 = 2;
 
     let schedule = one_way_schedule(3, DropPolicy::ContinueWithout);
@@ -3441,9 +3442,8 @@ fn asymmetric_one_way_partition_isolated_peer_exposes_only_a_bounded_tail() {
         "the isolated peer's tail must be non-empty but prediction-window bounded: {tail} (allowance {tail_allowance})"
     );
     assert_eq!(
-        evidence.final_confirmed[2],
-        shared_prefix + tail,
-        "the failed-closed peer's floor must be exactly the shared prefix plus its tail"
+        evidence.final_confirmed[2], shared_prefix,
+        "once halted, the isolated peer reports only what it shares with the majority (#1138)"
     );
     assert!(
         evidence.final_confirmed[0] > cut + 100 && evidence.final_confirmed[1] > cut + 100,

@@ -315,6 +315,25 @@ fn session_with_simulated_frames(
     session
 }
 
+/// The reset that drop path uses must still clear the misprediction it found,
+/// or every later advance would report the same one again (#1170).
+#[test]
+fn resetting_detected_mispredictions_clears_the_detected_one() {
+    let mut session =
+        session_with_simulated_frames(SaveMode::EveryFrame, 8, &[0, 1, 2, 3], [0, 0, 7, 7]);
+    assert_eq!(
+        session.sync_layer.check_simulation_consistency(Frame::NULL),
+        Frame::new(2)
+    );
+
+    session.sync_layer.reset_detected_mispredictions();
+
+    assert!(session
+        .sync_layer
+        .check_simulation_consistency(Frame::NULL)
+        .is_null());
+}
+
 /// A player dropped with its last input one frame behind the current frame
 /// leaves nothing to re-simulate. If the same advance then stops at the
 /// prediction limit, it must not forget another player's open prediction, or
@@ -504,6 +523,109 @@ fn failing_closed_with_a_pending_rollback_does_not_confirm_its_speculative_frame
     assert_eq!(session.confirmed_frame(), Frame::new(3));
 }
 
+/// #1138: an advance that fails after it completed a rollback drops the
+/// rollback's requests, so the application keeps its mispredicted states from
+/// the load target on. No rollback is pending any more, so the latch cannot
+/// see this; `confirmed_frame` must still stop at the load target. The inputs
+/// are final, so the replay keeps every confirmed frame.
+#[test]
+fn failing_closed_after_a_dropped_rollback_does_not_confirm_its_speculative_frames() {
+    for (save_mode, saved, load_target) in [
+        (SaveMode::EveryFrame, &[0, 1, 2, 3][..], Frame::new(2)),
+        (SaveMode::Sparse, &[0, 1][..], Frame::new(1)),
+    ] {
+        let mut session = session_with_simulated_frames(save_mode, 8, saved, [0, 0, 7, 7]);
+        session.recording = Some(crate::replay::ReplayRecorder::new(2));
+        for status in &mut session.local_connect_status {
+            status.last_frame = Frame::new(3);
+        }
+        assert_eq!(session.confirmed_frame(), Frame::new(3));
+        session.sync_layer.fail_synchronized_inputs_after_for_test(
+            2 + usize::from(save_mode == SaveMode::Sparse),
+        );
+        session
+            .add_local_input(PlayerHandle::new(1), 1u8)
+            .expect("stage the local input");
+
+        let result = session.advance_frame();
+
+        assert!(result.is_err(), "{save_mode:?}: {result:?}");
+        assert_failed_closed(&mut session);
+        assert!(
+            session
+                .sync_layer
+                .check_simulation_consistency(session.disconnect_frame)
+                .is_null(),
+            "fixture: the rollback completed, so none is pending ({save_mode:?})"
+        );
+        assert_eq!(
+            session.confirmed_frame(),
+            load_target,
+            "the application never re-simulated past the load target ({save_mode:?})"
+        );
+        assert_eq!(
+            session.confirmed_frame_fold(),
+            Frame::new(3),
+            "the modeled fold, which the drop and relay protocols read, does not move \
+             ({save_mode:?})"
+        );
+        assert!(matches!(
+            session.confirmed_inputs_for_frame(load_target.saturating_next()),
+            Err(FortressError::InvalidFrameStructured { .. })
+        ));
+        let replay = session.take_replay().expect("the recording exports");
+        assert_eq!(
+            replay.frames.len(),
+            4,
+            "the replay keeps every frame with final inputs ({save_mode:?})"
+        );
+    }
+}
+
+/// #1138: gossip can lower a dropped player's freeze after the session failed
+/// closed. That arms a re-simulation the halted session never runs, so neither
+/// `confirmed_frame` nor a replay checksum may cover the frames it would redo.
+#[test]
+fn a_freeze_lowered_after_failing_closed_lowers_the_confirmed_frame() {
+    let remote = PlayerHandle::new(0);
+    let mut session =
+        session_with_simulated_frames(SaveMode::EveryFrame, 8, &[0, 1, 2, 3], [0, 0, 0, 0]);
+    session.recording = Some(crate::replay::ReplayRecorder::new(2));
+    for status in &mut session.local_connect_status {
+        status.last_frame = Frame::new(3);
+    }
+    session.replay_confirmed_bound = Frame::new(3);
+    session.enter_fail_closed_disconnect_state_at(session.confirmed_frame_fold());
+    session.local_connect_status[remote.as_usize()].disconnected = true;
+    assert_eq!(session.confirmed_frame(), Frame::new(3));
+
+    session
+        .disconnect_player_with_policy(
+            remote,
+            Some(&BTreeMap::from([(remote, Frame::new(1))])),
+            DisconnectBehavior::ContinueWithout,
+            DisconnectEventPolicy::Suppress,
+            GracefulDropFailurePolicy::DisconnectAndHalt,
+            RemoteDisconnectNotification::Silent,
+        )
+        .expect("the freeze lowers");
+
+    assert_failed_closed(&mut session);
+    assert_eq!(
+        session.disconnect_frame,
+        Frame::new(2),
+        "fixture: the lowered freeze arms a re-simulation from frame 2"
+    );
+    assert_eq!(session.confirmed_frame(), Frame::new(2));
+    assert_eq!(session.confirmed_frame_fold(), Frame::new(3));
+    let replay = session.take_replay().expect("the recording exports");
+    assert_eq!(
+        replay.checksums,
+        vec![Some(0), Some(0), None, None],
+        "frames the armed re-simulation would redo carry no speculative checksum"
+    );
+}
+
 /// #933: the advance records confirmed frames after its rollback, so their
 /// checksums are refreshed only once the application has executed the
 /// rollback's saves. When the advance fails closed after a completed rollback,
@@ -588,40 +710,154 @@ fn halted_rollback_does_not_export_a_speculative_checksum_appended_later() {
     );
 }
 
-/// #933: both the refresh and the discard start at the re-simulation window,
-/// so a pending frame gossiped below it never touches the checksums of frames
-/// no rollback could have re-simulated.
+/// #933: the refresh starts at the re-simulation window, so a pending frame
+/// gossiped below it never touches the checksums of frames no rollback could
+/// have re-simulated.
 #[test]
 fn replay_checksum_settling_stops_at_the_resimulation_window() {
-    for discard in [false, true] {
-        // Current frame 4 with a prediction window of 2: frames 2 and 3 can
-        // have been re-simulated, frames 0 and 1 cannot.
+    // Current frame 4 with a prediction window of 2: frames 2 and 3 can
+    // have been re-simulated, frames 0 and 1 cannot.
+    let mut session =
+        session_with_simulated_frames(SaveMode::EveryFrame, 2, &[0, 1, 2, 3], [0, 0, 0, 0]);
+    let mut recorder = crate::replay::ReplayRecorder::new(2);
+    for checksum in 100..104_u128 {
+        recorder.record_frame(vec![1, 1], Some(checksum));
+    }
+    session.recording = Some(recorder);
+    session.last_recorded_frame = Frame::new(3);
+    session.pending_replay_checksum_refresh = Some(Frame::new(0));
+
+    session.finalize_pending_replay_checksums();
+
+    assert_eq!(session.pending_replay_checksum_refresh, None);
+    let replay = session.take_replay().expect("the recording exports");
+    assert_eq!(
+        &replay.checksums[..2],
+        &[Some(100), Some(101)],
+        "frames below the window keep their checksums"
+    );
+    assert_ne!(&replay.checksums[2..4], &[Some(102), Some(103)]);
+}
+
+/// #1138: rows recorded before the halt, and rows whose checksum refresh is
+/// still pending at export, lose their checksums too once a lowered freeze
+/// makes their states speculative. Both exports void them.
+#[test]
+fn a_halted_export_voids_rows_recorded_before_the_halt() {
+    for (consume, refresh_pending) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut session =
-            session_with_simulated_frames(SaveMode::EveryFrame, 2, &[0, 1, 2, 3], [0, 0, 0, 0]);
-        let mut recorder = crate::replay::ReplayRecorder::new(2);
-        for checksum in 100..104_u128 {
-            recorder.record_frame(vec![1, 1], Some(checksum));
+            session_with_simulated_frames(SaveMode::EveryFrame, 8, &[0, 1, 2, 3], [0, 0, 0, 0]);
+        session.recording = Some(crate::replay::ReplayRecorder::new(2));
+        for status in &mut session.local_connect_status {
+            status.last_frame = Frame::new(3);
         }
-        session.recording = Some(recorder);
-        session.last_recorded_frame = Frame::new(3);
-        session.pending_replay_checksum_refresh = Some(Frame::new(0));
+        session.record_confirmed_inputs(Frame::new(3));
+        assert_eq!(session.last_recorded_frame, Frame::new(3));
+        session.pending_replay_checksum_refresh = refresh_pending.then_some(Frame::new(0));
+        session.enter_fail_closed_disconnect_state_at(session.confirmed_frame_fold());
+        session.disconnect_frame = Frame::new(2);
 
-        if discard {
-            session.discard_pending_replay_checksums();
+        let replay = if consume {
+            session.into_replay()
         } else {
-            session.finalize_pending_replay_checksums();
+            session.take_replay()
+        }
+        .expect("the recording exports");
+
+        assert_eq!(
+            replay.checksums,
+            vec![Some(0), Some(0), None, None],
+            "consume {consume}, refresh pending {refresh_pending}"
+        );
+    }
+}
+
+/// #1138: a rollback clamped to the prediction window loads a frame past the
+/// first wrong one, so the loaded state is already wrong and the cap is the
+/// first wrong frame, not the load target.
+#[test]
+fn a_dropped_window_clamped_rollback_caps_at_the_first_wrong_frame() {
+    let mut session =
+        session_with_simulated_frames(SaveMode::EveryFrame, 2, &[0, 1, 2, 3], [0, 0, 0, 0]);
+    for status in &mut session.local_connect_status {
+        status.last_frame = Frame::new(3);
+    }
+    session.disconnect_frame = Frame::new(1);
+    session
+        .sync_layer
+        .fail_synchronized_inputs_after_for_test(2);
+    session
+        .add_local_input(PlayerHandle::new(1), 1u8)
+        .expect("stage the local input");
+
+    let result = session.advance_frame();
+
+    assert!(result.is_err(), "{result:?}");
+    assert_failed_closed(&mut session);
+    assert!(session.disconnect_frame.is_null(), "fixture: rolled back");
+    assert_eq!(session.confirmed_frame(), Frame::new(1));
+}
+
+/// #1138: every correction a halted session cannot apply counts, and the
+/// earliest wins, whichever order they arrive in.
+#[test]
+fn a_halted_session_stops_at_its_earliest_lost_correction() {
+    for (lost, pending, expected) in [
+        ([2, 1], Frame::new(3), Frame::new(1)),
+        ([1, 2], Frame::new(3), Frame::new(1)),
+        ([3, 2], Frame::new(1), Frame::new(1)),
+    ] {
+        let mut session =
+            session_with_simulated_frames(SaveMode::EveryFrame, 8, &[0, 1, 2, 3], [0, 0, 0, 0]);
+        for status in &mut session.local_connect_status {
+            status.last_frame = Frame::new(3);
+        }
+        session.enter_fail_closed_disconnect_state_at(session.confirmed_frame_fold());
+        for frame in lost {
+            session.cap_halted_confirmation(Frame::new(frame));
+        }
+        session.disconnect_frame = pending;
+
+        assert_eq!(
+            session.confirmed_frame(),
+            expected,
+            "lost {lost:?}, pending {pending}"
+        );
+    }
+}
+
+/// #1138: a dropped batch can hold two loads, a rollback and then a sparse
+/// save repair. The cap is the lowest, in either order.
+#[test]
+fn a_dropped_batch_with_two_loads_caps_at_the_lowest() {
+    for targets in [[3, 1], [1, 3]] {
+        let mut session =
+            session_with_simulated_frames(SaveMode::EveryFrame, 8, &[0, 1, 2, 3], [0, 0, 0, 0]);
+        for status in &mut session.local_connect_status {
+            status.last_frame = Frame::new(3);
+        }
+        let mut requests = RequestVec::<TestConfig>::new();
+        for target in targets {
+            let cell = session
+                .sync_layer
+                .saved_state_by_frame(Frame::new(target))
+                .expect("the fixture saved this frame");
+            requests.push(FortressRequest::LoadGameState {
+                cell,
+                frame: Frame::new(target),
+            });
         }
 
-        assert_eq!(session.pending_replay_checksum_refresh, None);
-        let replay = session.take_replay().expect("the recording exports");
-        assert_eq!(
-            &replay.checksums[..2],
-            &[Some(100), Some(101)],
-            "frames below the window keep their checksums (discard: {discard})"
+        let _ = session.fail_closed_if_rollback_dropped(
+            &requests,
+            Frame::NULL,
+            Frame::new(3),
+            Frame::new(3),
+            FortressError::NotSynchronized,
         );
-        if discard {
-            assert_eq!(&replay.checksums[2..4], &[None, None]);
-        }
+
+        assert_failed_closed(&mut session);
+        assert_eq!(session.confirmed_frame(), Frame::new(1), "{targets:?}");
     }
 }
 
@@ -10302,6 +10538,285 @@ fn unseen_commit_needs_one_source_when_one_other_member_remains() {
     );
 }
 
+/// #1138: a session that learns it was removed, or left out of a removal,
+/// also learns the cut the others applied. Its frames after that cut are not
+/// theirs, whether or not it has an attempt of its own open.
+#[test]
+fn an_unseen_removal_certificate_stops_confirmation_at_its_cut() {
+    for own_attempt in [false, true] {
+        for (cut, lost) in [
+            (Frame::new(1), Some(Frame::new(1))),
+            (Frame::new(10), Some(Frame::new(10))),
+            (Frame::NULL, None),
+        ] {
+            let mut session = five_player_majority_session(PlayerHandle::new(1));
+            confirm_through(&mut session, Frame::new(3));
+            if own_attempt {
+                session
+                    .begin_coordinated_drop(PlayerHandle::new(3))
+                    .expect("the attempt opens");
+            }
+            let confirmed_before = session.confirmed_frame_fold();
+            let commit = DropCommit {
+                cut,
+                ..unseen_removal_commit(1)
+            };
+
+            for source in [0, 2] {
+                assert_eq!(
+                    session.coordinated_drop_accept_commit(commit, Some(source)),
+                    Ok(())
+                );
+            }
+
+            assert_eq!(session.current_state(), SessionState::Synchronizing);
+            assert_eq!(
+                session.halt_final_frame, lost,
+                "own {own_attempt}, cut {cut}"
+            );
+            assert_eq!(
+                session.confirmed_frame(),
+                lost.map_or(confirmed_before, |lost| confirmed_before.min(lost)),
+                "own {own_attempt}, cut {cut}"
+            );
+        }
+    }
+}
+
+/// Makes every member report every slot received through `frame`, so the session confirms it.
+fn confirm_through(session: &mut P2PSession<TestConfig>, frame: Frame) {
+    let status = ConnectionStatus {
+        disconnected: false,
+        last_frame: frame,
+        epoch: 0,
+    };
+    for local in &mut session.local_connect_status {
+        local.last_frame = frame;
+    }
+    for endpoint in session.player_reg.remotes.values_mut() {
+        for handle in 0..session.num_players {
+            endpoint.set_peer_connect_status_for_tests(PlayerHandle::new(handle), status);
+        }
+    }
+}
+
+/// Queues `commit` in the mailbox of the endpoint at `source`, as if it had just arrived.
+fn deliver_commit(session: &mut P2PSession<TestConfig>, source: u16, commit: DropCommit) {
+    session
+        .player_reg
+        .remotes
+        .get_mut(&test_addr(9400 + source))
+        .expect("source endpoint")
+        .handle_message(&Message {
+            header: MessageHeader::new(1),
+            body: MessageBody::DropCommit(commit),
+        });
+}
+
+/// #1138: a session that halted first and hears the survivors' cut second still stops at that cut,
+/// whether the certificate names its own closed attempt or an operation it never saw. One member's
+/// copy is not evidence, so it neither moves the value nor is acknowledged.
+#[test]
+fn a_halted_session_stops_at_a_corroborated_cut_it_hears_later() {
+    for own_operation in [false, true] {
+        for same_batch in [false, true] {
+            let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let mut session = n_player_majority_session_with_socket(
+                PlayerHandle::new(1),
+                5,
+                RecordingSocket {
+                    sent: Arc::clone(&sent),
+                },
+            );
+            confirm_through(&mut session, Frame::new(3));
+            let mut commit = DropCommit {
+                cut: Frame::new(1),
+                ..unseen_removal_commit(1)
+            };
+            if own_operation {
+                session
+                    .begin_coordinated_drop(PlayerHandle::new(3))
+                    .expect("the attempt opens");
+                commit.operation = session
+                    .coordinated_drop
+                    .active
+                    .as_ref()
+                    .expect("active attempt")
+                    .operation;
+                session.coordinated_drop_fail_closed(DropAbortReason::Timeout, false);
+            } else {
+                session.enter_fail_closed_disconnect_state_at(Frame::new(3));
+            }
+            assert_eq!(session.confirmed_frame(), Frame::new(3));
+            let acks = |session: &mut P2PSession<TestConfig>| {
+                flush_session_sends(session);
+                let captured = sent.lock().expect("recording socket lock");
+                captured
+                    .iter()
+                    .filter(|message| {
+                        matches!(
+                            &message.body,
+                            MessageBody::DropReport(report)
+                                if report.stage == DropReportStage::TargetAck
+                        )
+                    })
+                    .count()
+            };
+
+            deliver_commit(&mut session, 0, commit);
+            if !same_batch {
+                session.poll_coordinated_drop();
+                deliver_commit(&mut session, 0, commit);
+                session.poll_coordinated_drop();
+                assert_eq!(
+                    session.confirmed_frame(),
+                    Frame::new(3),
+                    "one member repeating itself is not evidence"
+                );
+                assert_eq!(acks(&mut session), 0, "the member must keep sending");
+            }
+            deliver_commit(&mut session, 2, commit);
+            session.poll_coordinated_drop();
+
+            assert_eq!(session.confirmed_frame(), Frame::new(1));
+            let acked = acks(&mut session);
+            assert_eq!(acked > 0, !own_operation, "only a removed target acks");
+            deliver_commit(&mut session, 4, commit);
+            session.poll_coordinated_drop();
+            assert_eq!(session.confirmed_frame(), Frame::new(1));
+            assert_eq!(
+                acks(&mut session) > acked,
+                !own_operation,
+                "a cut already accounted for is acknowledged again at once"
+            );
+        }
+    }
+}
+
+/// #1138: certificates that say nothing about this halted session's frames leave them alone: a
+/// stale coordinator generation, an invalid cut, and a removal this session applied itself.
+#[test]
+fn a_halted_session_ignores_cuts_that_are_not_news() {
+    let commit = DropCommit {
+        cut: Frame::new(1),
+        ..unseen_removal_commit(3)
+    };
+    let mut stale_generation = commit;
+    stale_generation.operation.coordinator_generation = 7;
+    let invalid_cut = DropCommit {
+        cut: Frame::NULL,
+        ..commit
+    };
+    for (label, commit, applied, fenced) in [
+        ("stale generation", stale_generation, false, false),
+        ("invalid cut", invalid_cut, false, false),
+        ("applied, journaled", commit, true, false),
+        ("applied, fenced", commit, false, true),
+    ] {
+        let mut session = five_player_majority_session(PlayerHandle::new(1));
+        confirm_through(&mut session, Frame::new(3));
+        if applied {
+            session.coordinated_drop_record_closed_cut(&commit);
+        }
+        if fenced {
+            session.coordinated_drop.committed.insert(
+                PlayerHandle::new(3),
+                CoordinatedDropFence {
+                    operation: commit.operation,
+                    target_generation: 0,
+                    cut: commit.cut,
+                },
+            );
+        }
+        session.enter_fail_closed_disconnect_state_at(Frame::new(3));
+        for source in [0, 2, 4] {
+            deliver_commit(&mut session, source, commit);
+        }
+        let reports = sent_message_count(&session, crate::metrics::MessageKind::DropReport);
+        session.poll_coordinated_drop();
+        assert_eq!(session.confirmed_frame(), Frame::new(3), "{label}");
+        assert_eq!(
+            sent_message_count(&session, crate::metrics::MessageKind::DropReport) > reports,
+            !applied && !fenced,
+            "{label}: only a removal this session did not apply is acknowledged"
+        );
+    }
+}
+
+/// #1138: a certificate for another removal this session knows of, which makes its own attempt
+/// yield, caps it at the cut that certificate names.
+#[test]
+fn yielding_to_another_known_certificate_stops_confirmation_at_its_cut() {
+    let mut session = five_player_majority_session(PlayerHandle::new(1));
+    confirm_through(&mut session, Frame::new(3));
+    let commit = DropCommit {
+        cut: Frame::new(1),
+        ..unseen_removal_commit(2)
+    };
+    session
+        .begin_coordinated_drop(PlayerHandle::new(3))
+        .expect("the attempt opens");
+    let active = session
+        .coordinated_drop
+        .active
+        .as_mut()
+        .expect("active attempt");
+    // The lower operation: the known certificate outranks it.
+    active.operation = DropOperationId {
+        sequence: 0,
+        ..commit.operation
+    };
+    session.coordinated_drop_note_rejected(
+        commit.operation,
+        &[DropTarget {
+            handle: 2,
+            generation: 0,
+        }],
+    );
+    for source in [0, 2] {
+        deliver_commit(&mut session, source, commit);
+    }
+    session.poll_coordinated_drop();
+    assert_eq!(session.current_state(), SessionState::Synchronizing);
+    assert_eq!(session.confirmed_frame(), Frame::new(1));
+}
+
+/// #1138: the message that halts a session does not hide the cuts delivered with it.
+#[test]
+fn a_batch_that_halts_the_session_still_delivers_its_cuts() {
+    let mut session = five_player_majority_session(PlayerHandle::new(1));
+    confirm_through(&mut session, Frame::new(3));
+    session
+        .begin_coordinated_drop(PlayerHandle::new(3))
+        .expect("the attempt opens");
+    let active = session
+        .coordinated_drop
+        .active
+        .as_mut()
+        .expect("active attempt");
+    active.cut = Some(Frame::new(3));
+    let commit = DropCommit {
+        operation: active.operation,
+        cut: Frame::new(1),
+        cut_digest: 7,
+    };
+    let coordinator = commit.operation.coordinator;
+    let other = [0_u16, 2, 4]
+        .into_iter()
+        .find(|member| *member != coordinator)
+        .expect("another member");
+    assert_eq!(
+        coordinator, 0,
+        "a remote coordinator, heard before the others"
+    );
+    for source in [coordinator, other] {
+        deliver_commit(&mut session, source, commit);
+    }
+    session.poll_coordinated_drop();
+    assert_eq!(session.current_state(), SessionState::Synchronizing);
+    assert_eq!(session.confirmed_frame(), Frame::new(1));
+}
+
 /// #985 review: a source outside the epoch is never certificate evidence,
 /// even where one member's certificate would suffice.
 #[test]
@@ -17055,6 +17570,113 @@ fn commit_rejects_a_cut_below_the_admitted_hold() {
         session.coordinated_drop.active.as_ref().map(|a| a.phase),
         Some(CoordinatedDropPhase::Ready)
     );
+}
+
+/// #1138: the survivors may apply a removal cut this session refused because
+/// it already confirmed past it. Its frames after the cut differ from theirs,
+/// so the halted session must not report them confirmed. An attempt that an
+/// earlier halt discards counts too.
+#[test]
+fn refusing_a_cut_below_the_hold_stops_confirmation_at_the_cut() {
+    // (decided cut, staged commit, hold, expected cap)
+    let cases = [
+        (
+            Some(Frame::new(0)),
+            true,
+            Frame::new(3),
+            Some(Frame::new(0)),
+        ),
+        (
+            Some(Frame::new(0)),
+            false,
+            Frame::new(3),
+            Some(Frame::new(0)),
+        ),
+        (None, true, Frame::new(3), Some(Frame::new(0))),
+        (Some(Frame::new(0)), true, Frame::new(0), None),
+    ];
+    for ((decided_cut, staged_commit, held_at, lost), already_halted) in cases
+        .into_iter()
+        .flat_map(|case| [(case, false), (case, true)])
+    {
+        let mut session = five_player_majority_session(PlayerHandle::new(1));
+        for frame_index in 0..=1 {
+            let frame = Frame::new(frame_index);
+            for handle in 0..5 {
+                session
+                    .sync_layer
+                    .add_remote_input(PlayerHandle::new(handle), PlayerInput::new(frame, 7_u8));
+            }
+            if frame_index == 0 {
+                session.sync_layer.advance_frame();
+            }
+        }
+        let targets = vec![DropTarget {
+            handle: 3,
+            generation: 0,
+        }];
+        let operation = DropOperationId {
+            coordinator: 0,
+            coordinator_generation: 0,
+            sequence: 1,
+            target_set_digest: P2PSession::<TestConfig>::coordinated_drop_target_digest(&targets),
+            participant_set_digest: 0,
+            terminal_epoch: 0,
+        };
+        let cut = Frame::new(0);
+        let commit = DropCommit {
+            operation,
+            cut,
+            cut_digest: 0,
+        };
+        let now = session.coordinated_drop_now();
+        let ready = ReadyTranscripts::from_parts(
+            Some((cut, 0)),
+            [(0, cut, 0), (1, cut, 0), (2, cut, 0)],
+            [],
+            [0_u16, 1, 2],
+        );
+        session.coordinated_drop.active = Some(CoordinatedDropAttempt {
+            operation,
+            target_addr: test_addr(9403),
+            targets,
+            participants: vec![0, 1, 2, 4],
+            quorum: 3,
+            local_participant: 1,
+            held_at,
+            phase: CoordinatedDropPhase::Ready,
+            reports: BTreeMap::new(),
+            ready,
+            committed_acks: std::collections::BTreeSet::new(),
+            cut: decided_cut,
+            pending_commit: staged_commit.then_some(commit),
+            backfill_chunks: BTreeMap::new(),
+            relayed_backfill: BTreeMap::new(),
+            next_backfill_chunk: 0,
+            expected_backfill_chunks: None,
+            expected_backfill_start: None,
+            backfill_grid_source: None,
+            backfill_donor: None,
+            donor_announcements: BTreeMap::new(),
+            acting_coordinator: None,
+            coordinator_heard_at: None,
+            started_at: now,
+        });
+
+        confirm_through(&mut session, Frame::new(3));
+
+        if already_halted {
+            session.enter_fail_closed_disconnect_state_at(held_at);
+            session.drive_coordinated_drop();
+            assert!(session.coordinated_drop.active.is_none());
+        } else {
+            session.coordinated_drop_fail_closed(DropAbortReason::ConflictingHistory, false);
+        }
+
+        assert_eq!(session.halt_confirmed_ceiling, Some(held_at));
+        assert_eq!(session.halt_final_frame, lost);
+        assert_eq!(session.confirmed_frame(), lost.unwrap_or(held_at));
+    }
 }
 
 /// Builds an active Ready attempt whose local participant is the effective
@@ -39023,6 +39645,11 @@ mod npeer_mesh {
             session.local_connect_status[3].last_frame, baseline,
             "the refused lowering changes no freeze"
         );
+        assert_eq!(
+            session.halt_final_frame,
+            Some(Frame::new(baseline.as_i32() - 1)),
+            "states past the refused freeze can never be corrected (#1138)"
+        );
     }
 
     /// S34 residual 1 / task N5(a) — the SECOND-DEAD-SLOT rejoin over the
@@ -39269,6 +39896,11 @@ mod npeer_mesh {
             c2.session.halt_confirmed_ceiling,
             Some(confirmed_before_fold),
             "the ceiling must preserve the prefix safe before disconnect mutation"
+        );
+        assert_eq!(
+            c2.session.halt_final_frame,
+            Some(f_low),
+            "states past the freeze can never be corrected (#1138)"
         );
     }
 
@@ -39989,6 +40621,12 @@ mod npeer_mesh {
             SessionState::Synchronizing,
             "the joiner leaves Running through the fail-closed disconnect \
                  surface (observed advance outcomes: {outcomes:?})"
+        );
+        assert!(
+            c2.session.confirmed_frame() <= f_low,
+            "every state the joiner holds has slot 3 frozen above {f_low}, so none past it is \
+             final (#1138): {}",
+            c2.session.confirmed_frame()
         );
         for outcome in &outcomes {
             assert!(

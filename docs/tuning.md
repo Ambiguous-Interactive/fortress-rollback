@@ -186,7 +186,8 @@ acknowledged local input. Measured results:
 
 - #386: shared cut 95, receipt-based confirmed 104 (a 9-frame bounded tail), isolated peer's last
   acknowledged input 95. Always-ack and half-window-gated exposure would both stop at the cut, so
-  they meet the tail goal.
+  they meet the tail goal. Since #1138 the peer reports 95 again once the majority's removal
+  certificate reaches it; the tail remains visible only until then.
 - Terrible network (2 peers, virtual clock, seeds 42/43): the peak distance from current frame to
   the always-ack floor is 16 and 17 frames. The default prediction window is 8, and the half-window
   gate is active throughout. Both candidates therefore stall survivor progress; the rejected

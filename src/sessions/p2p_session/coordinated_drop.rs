@@ -2117,6 +2117,22 @@ impl<T: Config> P2PSession<T> {
         );
     }
 
+    /// Caps confirmation at the cut of an `attempt` this halting session gives up (#1138).
+    ///
+    /// The survivors may still apply a cut below what this session confirmed. Its frames past that
+    /// cut are not theirs, and it never re-simulates them.
+    fn lose_refused_cut(&mut self, attempt: &CoordinatedDropAttempt<T::Address>) {
+        let refused_cut = attempt
+            .cut
+            .into_iter()
+            .chain(attempt.pending_commit.map(|commit| commit.cut))
+            .min()
+            .filter(|cut| *cut < attempt.held_at);
+        if let Some(cut) = refused_cut {
+            self.cap_halted_confirmation(cut);
+        }
+    }
+
     pub(super) fn coordinated_drop_fail_closed(&mut self, reason: DropAbortReason, relay: bool) {
         let Some(attempt) = self.coordinated_drop.active.take() else {
             return;
@@ -2134,6 +2150,7 @@ impl<T: Config> P2PSession<T> {
         }
         self.coordinated_drop_record_terminal_targets(attempt.operation, &attempt.targets);
         self.coordinated_drop_close_operation(attempt.operation);
+        self.lose_refused_cut(&attempt);
         self.enter_fail_closed_disconnect_state_at(attempt.held_at);
         report_violation!(
             ViolationSeverity::Error,
@@ -3881,6 +3898,7 @@ impl<T: Config> P2PSession<T> {
                 .is_some_and(|attempt| attempt.phase != CoordinatedDropPhase::Committed)
             {
                 if let Some(attempt) = self.coordinated_drop.active.take() {
+                    self.lose_refused_cut(&attempt);
                     for target in &attempt.targets {
                         self.coordinated_drop
                             .halted_targets
@@ -4566,23 +4584,21 @@ impl<T: Config> P2PSession<T> {
 
         // A failed-closed session produces no witness evidence and must not
         // admit new work. The mailbox was drained above so it cannot rot.
-        // It still re-acknowledges retransmitted certificates: that advisory
-        // ack is what lets survivors stop retrying, and it changes no state.
-        if self.halt_confirmed_ceiling.is_some() {
-            for (_addr, _source, message) in received {
-                if let DropControlMessage::Commit(commit) = message {
-                    // A failed-closed session only re-acknowledges; it has no
-                    // membership authority left to fence the certificate with.
-                    let _ = self.coordinated_drop_accept_commit(commit, None);
-                }
-            }
-            // Keep committed-certificate retries and local attempt cleanup
-            // running; the drive guard disables witness processing.
-            self.drive_coordinated_drop();
-            return;
-        }
-
+        // It still hears certificates, for the cut they name and for the
+        // advisory ack that lets survivors stop retrying. The drive below keeps
+        // committed-certificate retries and local attempt cleanup running; its
+        // guard disables witness processing.
         for (_addr, source, message) in received {
+            let commit = match &message {
+                DropControlMessage::Commit(commit) => Some(*commit),
+                _ => None,
+            };
+            if self.halt_confirmed_ceiling.is_some() {
+                if let Some(commit) = commit {
+                    self.coordinated_drop_hear_commit_while_halted(commit, source);
+                }
+                continue;
+            }
             let result = match message {
                 DropControlMessage::Prepare(prepare) => {
                     self.coordinated_drop_accept_prepare(prepare, Some(source))
@@ -4603,13 +4619,13 @@ impl<T: Config> P2PSession<T> {
             };
             if let Err(reason) = result {
                 self.coordinated_drop_fail_closed(reason, true);
-                break;
-            }
-            // A commit in this batch may have latched the halt. Stop processing
-            // the remaining messages: a later prepare must not emit witness
-            // evidence after the session failed closed.
-            if self.halt_confirmed_ceiling.is_some() {
-                break;
+                if self.halt_confirmed_ceiling.is_none() {
+                    break;
+                }
+                // The commit that halted the session may name a cut the others apply.
+                if let Some(commit) = commit {
+                    self.coordinated_drop_hear_commit_while_halted(commit, source);
+                }
             }
         }
         self.drive_coordinated_drop();

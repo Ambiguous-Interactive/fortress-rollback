@@ -381,15 +381,16 @@ where
     /// so their saved-state cells still hold speculative checksums. The next call, or a replay
     /// export, re-reads the range.
     pending_replay_checksum_refresh: Option<Frame>,
-    /// First frame whose replay row records no checksum, set when an advance fails closed after a
-    /// completed rollback (#933): from there on, cells may hold states the dropped rollback would
-    /// have corrected. Never cleared, because the halt is terminal.
-    replay_checksums_void_from: Option<Frame>,
     disconnect_behavior: DisconnectBehavior,
     /// Permanent confirmation ceiling, latched when the session fails closed. Dropped slots leave
     /// the ordinary fold, and without this their speculative default inputs would become confirmed
     /// history.
     halt_confirmed_ceiling: Option<Frame>,
+    /// Last frame this halted session can vouch for when it lost a correction that does not show as
+    /// a pending rollback (#1138): the load target of a rollback an error dropped, a dead slot's
+    /// freeze below a joiner's snapshot, or a removal cut it could not apply. Read it through
+    /// [`halted_final_frame`](Self::halted_final_frame). It caps only what the application is told.
+    halt_final_frame: Option<Frame>,
     /// Greatest bound [`confirmed_frame_fold`](Self::confirmed_frame_fold) has ever returned,
     /// before the 2-peer hot-join cap (#1046), so never below what the application has seen.
     ///
@@ -1204,9 +1205,9 @@ impl<T: Config> P2PSession<T> {
             last_recorded_frame: Frame::NULL,
             replay_confirmed_bound: Frame::NULL,
             pending_replay_checksum_refresh: None,
-            replay_checksums_void_from: None,
             disconnect_behavior,
             halt_confirmed_ceiling: None,
+            halt_final_frame: None,
             exposed_confirmed_high_water: AtomicI32::new(Frame::NULL.as_i32()),
             sometimes_state_seen: AtomicU8::new(0),
             coordinated_drop: CoordinatedDropState::default(),
@@ -1458,6 +1459,7 @@ impl<T: Config> P2PSession<T> {
         // pushes again.
         let last_saved_at_entry = self.sync_layer.last_saved_frame();
         let mut requests = RequestVec::<T>::new();
+        let mut first_incorrect = Frame::NULL;
 
         /*
          * ROLLBACKS AND GAME STATE MANAGEMENT
@@ -1482,7 +1484,7 @@ impl<T: Config> P2PSession<T> {
 
         if !lockstep {
             // `disconnect_frame` covers a dropped player, whose input was mispredicted since then.
-            let first_incorrect = self
+            first_incorrect = self
                 .sync_layer
                 .check_simulation_consistency(self.disconnect_frame);
             if first_incorrect != Frame::NULL {
@@ -1509,6 +1511,7 @@ impl<T: Config> P2PSession<T> {
                 {
                     return Err(self.fail_closed_if_rollback_dropped(
                         &requests,
+                        first_incorrect,
                         confirmed_frame,
                         last_saved_at_entry,
                         error,
@@ -1589,6 +1592,7 @@ impl<T: Config> P2PSession<T> {
             if let Some(error) = local_input_error {
                 return Err(self.fail_closed_if_rollback_dropped(
                     &requests,
+                    first_incorrect,
                     confirmed_frame,
                     last_saved_at_entry,
                     error,
@@ -1684,6 +1688,7 @@ impl<T: Config> P2PSession<T> {
                     };
                     return Err(self.fail_closed_if_rollback_dropped(
                         &requests,
+                        first_incorrect,
                         confirmed_frame,
                         last_saved_at_entry,
                         error,
@@ -1722,8 +1727,9 @@ impl<T: Config> P2PSession<T> {
     /// (#918), and returns `error` either way.
     ///
     /// The `Err` drops the rollback's requests, but the sync layer already treats the replay as
-    /// done, so a retry would continue from a state the application never reached. The recording
-    /// also drops the checksums from the rollback's load target onward (#933).
+    /// done, so a retry would continue from a state the application never reached. The correction
+    /// from `first_incorrect` on is lost (#933, #1138). A rollback clamped to the prediction window
+    /// loads a later frame, whose state already holds the wrong input.
     ///
     /// Without a completed rollback the session keeps running and the next advance retries. That
     /// `Err` still dropped any `SaveGameState` of this advance, so `last_saved_frame` returns to
@@ -1732,14 +1738,19 @@ impl<T: Config> P2PSession<T> {
     fn fail_closed_if_rollback_dropped(
         &mut self,
         requests: &RequestVec<T>,
+        first_incorrect: Frame,
         confirmed_frame: Frame,
         last_saved_at_entry: Frame,
         error: FortressError,
     ) -> FortressError {
-        let rolled_back = requests
+        let load_target = requests
             .iter()
-            .any(|request| matches!(request, FortressRequest::LoadGameState { .. }));
-        if rolled_back {
+            .filter_map(|request| match request {
+                FortressRequest::LoadGameState { frame, .. } => Some(*frame),
+                _ => None,
+            })
+            .min();
+        if let Some(load_target) = load_target {
             report_violation!(
                 ViolationSeverity::Error,
                 ViolationKind::StateManagement,
@@ -1747,7 +1758,11 @@ impl<T: Config> P2PSession<T> {
                  cannot reach the application, so the session fails closed",
                 error
             );
-            self.discard_pending_replay_checksums();
+            self.cap_halted_confirmation(if first_incorrect.is_null() {
+                load_target
+            } else {
+                std::cmp::min(load_target, first_incorrect)
+            });
             self.enter_fail_closed_disconnect_state_at(confirmed_frame);
         } else {
             self.sync_layer.forget_dropped_saves(last_saved_at_entry);
@@ -2579,8 +2594,12 @@ impl<T: Config> P2PSession<T> {
     /// removal, an explicit [`DisconnectBehavior::Halt`] drop, an error while
     /// applying disconnect knowledge, a hot-join disconnect fold below the
     /// snapshot baseline, and an error after an advance already completed a
-    /// rollback. In that last case the rollback is no longer pending, so the
-    /// value can still pass the frame it reloaded (#1138).
+    /// rollback. In that last case, for a hot-join disconnect fold below the
+    /// baseline, and for a removal the other peers applied at a frame this
+    /// session had already confirmed past, the application never receives the
+    /// correction. The value then stops at the last frame whose state and inputs
+    /// match the other peers. A disconnect the session learns of after the
+    /// transition can lower the cap further.
     ///
     /// # 2-peer hot-join hosts
     ///
@@ -2597,12 +2616,17 @@ impl<T: Config> P2PSession<T> {
     /// slot is filled. N-peer sessions are unaffected (#1046).
     #[must_use]
     pub fn confirmed_frame(&self) -> Frame {
-        self.below_two_peer_activation(self.confirmed_frame_fold())
+        let fold = self.confirmed_frame_fold();
+        self.below_two_peer_activation(
+            self.halted_final_frame()
+                .map_or(fold, |frame| std::cmp::min(fold, frame)),
+        )
     }
 
-    /// The fold behind [`confirmed_frame`](Self::confirmed_frame), without its 2-peer hot-join cap.
-    /// The session's own machinery runs on this value; the cap applies only to what is reported as
-    /// final to the application, the spectators or the replay (#1037, #1046).
+    /// The fold behind [`confirmed_frame`](Self::confirmed_frame), without its caps: the 2-peer
+    /// hot-join one and [`Self::halted_final_frame`]. The session's own machinery runs on
+    /// this value. The hot-join cap applies to what is reported as final to the application, the
+    /// spectators or the replay (#1037, #1046); the other applies to the application only (#1138).
     fn confirmed_frame_fold(&self) -> Frame {
         // The public accessor reaches this directly, and the all-disconnected fallback below can
         // report a violation. A nested scope joins the open clock lease (#1036).
@@ -2880,6 +2904,7 @@ impl<T: Config> P2PSession<T> {
         // The session ends here, so no later serve can re-simulate a frame.
         self.record_deferred_replay_frames(false);
         self.finalize_pending_replay_checksums();
+        self.void_halted_replay_checksums();
         self.recording
             .map(ReplayRecorder::into_replay)
             .ok_or_else(|| {
@@ -2897,12 +2922,18 @@ impl<T: Config> P2PSession<T> {
     ///
     /// With the `hot-join` feature, on a 2-peer host with a reserved slot, the
     /// replay ends before the frame a join could still activate at: a join
-    /// would re-simulate the frames after it. It is capped like
-    /// [`confirmed_frame`](Self::confirmed_frame), but a frame drive that fails
+    /// would re-simulate the frames after it. That cap is the one
+    /// [`confirmed_frame`](Self::confirmed_frame) applies, but a frame drive that fails
     /// after recording keeps what it recorded, and a later serve activates
     /// past it. [`into_replay`](Self::into_replay)
     /// ends the session, so it records everything the confirmation fold
     /// holds, which can reach past `confirmed_frame()`.
+    ///
+    /// After a fail-closed transition the replay can reach past
+    /// `confirmed_frame()`. Rows from the last frame the session
+    /// can vouch for onward carry no checksum. Frames recorded before the
+    /// transition keep the inputs they were recorded with, even if a
+    /// disconnect learned of later would have changed them.
     ///
     /// # Errors
     ///
@@ -2920,6 +2951,7 @@ impl<T: Config> P2PSession<T> {
         let _violation_scope = self.scoped_violation_observer();
         self.record_deferred_replay_frames(true);
         self.finalize_pending_replay_checksums();
+        self.void_halted_replay_checksums();
         self.recording
             .take()
             .map(ReplayRecorder::into_replay)
@@ -2943,24 +2975,19 @@ impl<T: Config> P2PSession<T> {
         )
     }
 
-    /// Clears the recorded checksums from a dropped rollback's load target onward, and voids those
-    /// of rows recorded later (#933).
+    /// Clears the recorded checksums a halted session cannot vouch for: those from
+    /// [`Self::halted_final_frame`] on (#933, #1138).
     ///
-    /// The rollback's saves never reach the application, so those cells still hold speculative
-    /// states that do not match the corrected inputs. Playback does not validate a frame without a
-    /// checksum. The range is conservative: the load target's own cell, and any frame before the
-    /// first misprediction, were genuine.
-    fn discard_pending_replay_checksums(&mut self) {
-        let Some(lowest_dirty_frame) = self.pending_replay_checksum_refresh.take() else {
+    /// Those cells hold states that do not match the final inputs. Playback does not validate a
+    /// frame without a checksum. The final frame's own cell was genuine; dropping it too is conservative.
+    /// Runs on export, after every row and refresh is in.
+    fn void_halted_replay_checksums(&mut self) {
+        let (Some(mut frame), Some(recorder)) =
+            (self.halted_final_frame(), self.recording.as_mut())
+        else {
             return;
         };
-        let mut frame = lowest_dirty_frame.max(self.replay_refresh_window_floor());
-        self.replay_checksums_void_from = Some(frame);
-        let end = self.last_recorded_frame;
-        let Some(recorder) = self.recording.as_mut() else {
-            return;
-        };
-        while frame <= end {
+        while frame <= self.last_recorded_frame {
             if let Ok(index) = frame.try_as_usize() {
                 recorder.set_checksum(index, None);
             }
@@ -3056,6 +3083,32 @@ impl<T: Config> P2PSession<T> {
         frame
     }
 
+    /// The last frame a halted session can vouch for, if it is missing a correction (#1138). The
+    /// states after it stay speculative, and so may the inputs.
+    ///
+    /// For a pending rollback that is its first frame: the state there is right, and
+    /// `confirmed_inputs` already returns what the rollback would re-simulate with, for a legacy
+    /// `Halt` drop too (blank in both). It is read live, because gossip can lower a freeze after
+    /// the halt.
+    fn halted_final_frame(&self) -> Option<Frame> {
+        self.halt_confirmed_ceiling?;
+        let pending_rollback = self
+            .sync_layer
+            .check_simulation_consistency(self.disconnect_frame);
+        self.halt_final_frame
+            .into_iter()
+            .chain((!pending_rollback.is_null()).then_some(pending_rollback))
+            .min()
+    }
+
+    /// Records that a halting session can vouch for no frame after `frame` (#1138).
+    pub(super) fn cap_halted_confirmation(&mut self, frame: Frame) {
+        self.halt_final_frame = Some(
+            self.halt_final_frame
+                .map_or(frame, |existing| std::cmp::min(existing, frame)),
+        );
+    }
+
     /// Records the confirmed frames an advance deferred because it had not simulated them (#895).
     /// Frames still not simulated record no checksum. The current fold bounds this, so a frame
     /// whose confirmation was rolled back is left out. If the session continues, so are frames a
@@ -3085,16 +3138,10 @@ impl<T: Config> P2PSession<T> {
                 .confirmed_inputs(frame, &self.local_connect_status)
             {
                 Ok(inputs) => {
-                    let voided = self
-                        .replay_checksums_void_from
-                        .is_some_and(|void_from| frame >= void_from);
-                    let checksum = if voided {
-                        None
-                    } else {
-                        self.sync_layer
-                            .saved_state_by_frame(frame)
-                            .and_then(|cell| cell.checksum())
-                    };
+                    let checksum = self
+                        .sync_layer
+                        .saved_state_by_frame(frame)
+                        .and_then(|cell| cell.checksum());
                     recorder.record_frame(
                         inputs.into_iter().map(|input| input.input).collect(),
                         checksum,
