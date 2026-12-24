@@ -2754,6 +2754,95 @@ fn staged_npeer_serve_reports_stale_ack_invalid_handle_and_missing_status() {
     );
 }
 
+/// #1148: an ack belongs to the open serve for that joiner, of either kind. A serve for another
+/// joiner does not claim it, so the recorded outcome answers it.
+#[test]
+#[cfg(feature = "hot-join")]
+fn a_recorded_outcome_leaves_the_acks_of_an_open_serve_alone() {
+    use crate::network::messages::{StateSnapshot, StateSnapshotAck};
+
+    let first = test_addr(9115);
+    let second = test_addr(9116);
+    // (address of an open N-peer serve, address of an open 2-peer serve, ack left for the serve)
+    for (npeer, two_peer, kept) in [
+        (None, None, false),
+        (Some(first), None, true),
+        (Some(second), None, false),
+        (None, Some(first), true),
+        (None, Some(second), false),
+    ] {
+        let mut host: P2PSession<TestConfig> = SessionBuilder::new()
+            .with_num_players(3)
+            .expect("num_players")
+            .add_player(PlayerType::Local, PlayerHandle::new(0))
+            .expect("local player")
+            .add_reserved_player(first, PlayerHandle::new(1))
+            .expect("reserved one")
+            .add_reserved_player(second, PlayerHandle::new(2))
+            .expect("reserved two")
+            .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
+            .expect("staged serving host");
+        let snapshot = || StateSnapshot {
+            frame: Frame::new(4),
+            num_players: 3,
+            state_bytes: vec![0],
+            bridge_inputs: Vec::new(),
+            bridge_statuses: Vec::new(),
+            checksum: None,
+            certified_dropped: Vec::new(),
+            checksum_basis: crate::network::messages::ChecksumBasis::none(),
+        };
+        host.hot_join.npeer_outcomes.insert(
+            first,
+            NPeerOutcome {
+                handle: PlayerHandle::new(1),
+                snapshot_frame: Frame::new(4),
+                frame: Frame::new(5),
+                committed: true,
+            },
+        );
+        host.hot_join.npeer = npeer.map(|joiner_addr| NPeerServe {
+            handle: PlayerHandle::new(1),
+            joiner_addr,
+            snapshot_frame: Frame::new(4),
+            activation_frame: Frame::new(5),
+            snapshot: Some(snapshot()),
+            joiner_acked: false,
+            survivors: std::collections::BTreeSet::new(),
+            pending_acks: std::collections::BTreeSet::new(),
+            polls_since_serve: 0,
+        });
+        if let Some(addr) = two_peer {
+            host.hot_join.joining.insert(
+                PlayerHandle::new(1),
+                JoinServe {
+                    addr,
+                    frame: Frame::new(4),
+                    snapshot: snapshot(),
+                    polls_since_serve: 0,
+                },
+            );
+        }
+        let endpoint = host.player_reg.remotes.get_mut(&first).expect("endpoint");
+        endpoint.force_running_for_tests();
+        endpoint.handle_message(&Message {
+            header: MessageHeader::new(1),
+            body: MessageBody::StateSnapshotAck(StateSnapshotAck {
+                frame: Frame::new(4),
+            }),
+        });
+
+        host.answer_npeer_snapshot_acks();
+
+        let endpoint = host.player_reg.remotes.get_mut(&first).expect("endpoint");
+        assert_eq!(
+            endpoint.take_received_snapshot_ack().is_some(),
+            kept,
+            "N-peer serve {npeer:?}, 2-peer serve {two_peer:?}"
+        );
+    }
+}
+
 #[test]
 #[cfg(feature = "hot-join")]
 fn npeer_serve_aborts_before_capture_when_saved_frame_moved() {
@@ -37191,6 +37280,27 @@ mod npeer_mesh {
                  rejected at buffer time (never buffered, never acked)"
         );
         assert_eq!(c2.session.current_state(), SessionState::HotJoining);
+    }
+
+    /// #1162: a checksum basis naming a slot outside the match is rejected before the ack too.
+    /// After the ack the mesh may commit a join that the apply would then refuse.
+    #[test]
+    fn npeer_joiner_rejects_snapshot_with_out_of_range_basis_slot_before_ack() {
+        for (slot, buffered) in [(1, true), (3, false), (u32::MAX, false)] {
+            let bus = MeshBus::new();
+            let clock = MeshClock::new();
+            let mut c2 = RealJoiner::new(&bus, &clock);
+            let mut snapshot = seam_snapshot(Frame::new(5), 7, &[1, 2, 3]);
+            snapshot.checksum_basis.events = vec![(Frame::new(3), slot)];
+            assert!(snapshot.checksum_basis.is_valid(), "the wire accepts it");
+            c2.coordinator_proto_mut()
+                .set_received_snapshot_for_test(snapshot);
+
+            c2.poll();
+
+            assert_eq!(c2.buffered_frames().is_some(), buffered, "slot {slot}");
+            assert_eq!(c2.session.current_state(), SessionState::HotJoining);
+        }
     }
 
     /// S34 fix round 1, MAJOR-1 (session half): the joiner's apply must

@@ -657,7 +657,7 @@ impl<T: Config> P2PSession<T> {
     /// until it tears down. This does not depend on [`NPeerPostServe`], which the next serve
     /// replaces (#1148).
     #[cfg(feature = "hot-join")]
-    fn answer_npeer_snapshot_acks(&mut self) {
+    pub(super) fn answer_npeer_snapshot_acks(&mut self) {
         for (addr, outcome) in &self.hot_join.npeer_outcomes {
             // An open serve for the same endpoint owns its acks.
             let serving = self
@@ -2947,9 +2947,8 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Validates and buffers a received N-peer snapshot, without applying it. A rejected snapshot
-    /// is never acked and leaves an existing buffer untouched. The state bytes, bridge inputs and
-    /// statuses are checked here, because once this joiner acks, the mesh may commit. The checksum
-    /// basis's slot range is checked only at the apply.
+    /// is never acked and leaves an existing buffer untouched. Everything the apply would
+    /// refuse is checked here, because once this joiner acks, the mesh may commit (#1162).
     #[cfg(feature = "hot-join")]
     pub(super) fn buffer_npeer_snapshot(&mut self, snapshot: StateSnapshot) {
         if snapshot.num_players != self.num_players {
@@ -3067,6 +3066,20 @@ impl<T: Config> P2PSession<T> {
                 "Rejecting N-peer hot-join snapshot at frame {}: a slot is carried frozen above the snapshot frame ({:?}); its post-snapshot ring history cannot be bridged",
                 snapshot.frame,
                 snapshot.bridge_statuses
+            );
+            return;
+        }
+        // The wire decoder already refused a non-canonical basis.
+        if !snapshot
+            .checksum_basis
+            .slots_are_valid_for(self.num_players)
+        {
+            report_violation!(
+                ViolationSeverity::Warning,
+                ViolationKind::NetworkProtocol,
+                "Rejecting N-peer hot-join snapshot at frame {}: its checksum basis names a slot outside {} players",
+                snapshot.frame,
+                self.num_players
             );
             return;
         }
