@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking:** `SessionBuilder::start_spectator_session` and `start_spectator_session_multi` return `Result` with the exact startup error instead of `Option`, replacing `try_start_spectator_session` and `try_start_spectator_session_multi`. Add `.ok()` to keep an `Option` (#1163).
 - **Breaking:** `SessionBuilder`'s `Debug` output shows `max_frames_behind` and `catchup_speed` only inside `spectator_config` (#1163).
+- **Breaking:** every network preset uses one `pending_output_limit`, 256 (default was 128, `debug()` 64), and `with_high_latency_defaults` leaves the input queue alone. Players on different presets, such as LAN and high latency, used to refuse each other (#1173).
 
 ### Removed
 

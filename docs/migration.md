@@ -211,7 +211,7 @@ requests and state in the application crate.
 - **Browser clock migration in 0.10:** callbacks passed to `ChaosSocket::with_clock()` must return `web_time::Instant` instead of `std::time::Instant`; see [Browser ChaosSocket Clock Callbacks](#010-browser-chaossocket-clock-callbacks).
 - **0.10 synchronization default:** `SyncConfig::default()` now emits a `SyncTimeout` event after 20 seconds; set `sync_timeout: None` explicitly to retain the previous unlimited-wait behavior.
 - **0.10 wire protocol:** all peers in a session must upgrade together; protocol v1 intentionally rejects unversioned 0.9 packets.
-- **Current wire protocol:** protocol v5 is the next compatibility boundary after protocol v4, which 0.15 shipped. Its handshake also carries each player link's `ProtocolConfig::pending_output_limit`: player peers must use the same value, and a mismatch fails the handshake with the new `IncompatibleSessionReason::PendingOutputLimit`, so exhaustive matches on that enum need a new arm. Spectator links do not compare it. The `ProtocolConfig` presets differ here (`default()` and `competitive()` use 128, `high_latency()` and `mobile()` 256, `debug()` 64), so player peers on different presets now fail the handshake unless each sets the same `pending_output_limit`. Every v5 `Input` also carries a one-byte `blank_reference` flag after `ack_frame`: set, the batch is a delta from the blank input rather than from the receiver's input at the frame before it (#1074). v5 rejects every older header at the handshake; upgrade every participant together.
+- **Current wire protocol:** protocol v5 is the next compatibility boundary after protocol v4, which 0.15 shipped. Its handshake also carries each player link's `ProtocolConfig::pending_output_limit`: player peers must use the same value, and a mismatch fails the handshake with the new `IncompatibleSessionReason::PendingOutputLimit`, so exhaustive matches on that enum need a new arm. Spectator links do not compare it. The default and every `ProtocolConfig` preset use 256 (0.16 used 64, 128 or 256 depending on the preset), and `with_high_latency_defaults()` no longer changes the input queue, so player peers on different presets can play together (#1173). With that preset, a prediction window plus input delay above 127 now needs `with_input_queue_config(InputQueueConfig::high_latency())` on every player peer. Every v5 `Input` also carries a one-byte `blank_reference` flag after `ack_frame`: set, the batch is a delta from the blank input rather than from the receiver's input at the frame before it (#1074). v5 rejects every older header at the handshake; upgrade every participant together.
 - **Wire protocol in 0.15:** protocol v4's handshake carries each player link's `InputQueueConfig::queue_length`: player peers must use the same value, and a mismatch fails the handshake with `IncompatibleSessionReason::QueueLength`. Spectator links do not compare it.
 - **Wire protocol in 0.14:** protocol v3 consolidated the coordinated-removal report values, membership/epoch metadata and snapshot membership, the terminal-attempt epoch, and the confirmed-history checksum basis token into one wire contract. The hot-join snapshot carries the bounded basis, so a delayed pre-rewrite report cannot relatch a false mismatch.
 - **Spectator startup after 0.13:** handle the error `start_spectator_session*` returns, and supply a nonempty list of unique failover hosts.
@@ -455,7 +455,7 @@ Fortress Rollback introduces structured configuration structs that replace scatt
 ### Network Configuration Structs
 
 ```rust
-use fortress_rollback::{SyncConfig, ProtocolConfig, TimeSyncConfig, SpectatorConfig, InputQueueConfig};
+use fortress_rollback::{SyncConfig, ProtocolConfig, TimeSyncConfig, SpectatorConfig};
 
 // Before: Limited configuration options
 let builder = SessionBuilder::<MyConfig>::new()
@@ -469,8 +469,7 @@ let builder = SessionBuilder::<MyConfig>::new()
     .with_sync_config(SyncConfig::high_latency())
     .with_protocol_config(ProtocolConfig::competitive())
     .with_time_sync_config(TimeSyncConfig::responsive())
-    .with_spectator_config(SpectatorConfig::fast_paced())
-    .with_input_queue_config(InputQueueConfig::high_latency());
+    .with_spectator_config(SpectatorConfig::fast_paced());
 ```
 
 ### SaveMode Enum

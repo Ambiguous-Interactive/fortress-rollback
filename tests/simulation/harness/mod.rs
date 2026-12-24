@@ -7188,7 +7188,7 @@ mod tests {
         let replay = run(&schedule, &options);
         let probe = first.pending_output_probe.expect("probe requested");
         assert_eq!((probe.from, probe.to), (0, 1));
-        assert_eq!(probe.limit, 128);
+        assert_eq!(probe.limit, 256);
         assert_eq!(probe.first_reached_limit_at, None);
         assert!(probe.at_probe.is_some_and(|value| value > 0));
         assert!(probe.max >= probe.at_probe.unwrap_or_default());

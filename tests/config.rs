@@ -197,7 +197,7 @@ fn test_protocol_config_default() {
     assert_eq!(config.quality_report_interval, Duration::from_millis(200));
     assert_eq!(config.shutdown_delay, Duration::from_secs(5));
     assert_eq!(config.max_checksum_history, 32);
-    assert_eq!(config.pending_output_limit, 128);
+    assert_eq!(config.pending_output_limit, 256);
     assert_eq!(config.sync_retry_warning_threshold, 10);
     assert_eq!(config.sync_duration_warning_ms, 3000);
 }
@@ -209,9 +209,8 @@ fn test_protocol_config_presets() {
     assert!(competitive.quality_report_interval < Duration::from_millis(200));
     assert!(competitive.shutdown_delay < Duration::from_secs(5));
 
-    // High latency preset should have higher limits
+    // High latency preset should tolerate more retries
     let high_latency = ProtocolConfig::high_latency();
-    assert!(high_latency.pending_output_limit > 128);
     assert!(high_latency.sync_retry_warning_threshold > 10);
 
     // Debug preset should have lower thresholds for easier observation
@@ -221,10 +220,17 @@ fn test_protocol_config_presets() {
 
     // Mobile preset should have high tolerance for retries and long shutdown delay
     let mobile = ProtocolConfig::mobile();
-    assert!(mobile.pending_output_limit >= high_latency.pending_output_limit);
     assert!(mobile.sync_retry_warning_threshold > high_latency.sync_retry_warning_threshold);
     assert!(mobile.shutdown_delay > high_latency.shutdown_delay);
     assert!(mobile.sync_duration_warning_ms > high_latency.sync_duration_warning_ms);
+
+    // Player peers on different presets must agree on this limit (#1173).
+    for preset in [competitive, high_latency, debug, mobile] {
+        assert_eq!(
+            preset.pending_output_limit,
+            ProtocolConfig::default().pending_output_limit
+        );
+    }
 }
 
 #[test]

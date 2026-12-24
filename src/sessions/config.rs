@@ -548,7 +548,8 @@ pub struct ProtocolConfig {
     /// least its host's value: a smaller one cannot decode a backlog the host
     /// may send, and the host drops it at its own limit.
     ///
-    /// Default: 128
+    /// Default: 256, also in every preset, so that peers on different presets
+    /// can play together (#1173).
     pub pending_output_limit: usize,
 
     /// Threshold for emitting sync retry warnings.
@@ -743,13 +744,18 @@ impl std::fmt::Debug for ProtocolConfig {
     }
 }
 
+/// [`ProtocolConfig::pending_output_limit`] of the default and of every preset. The handshake
+/// compares it, so a preset with its own value could not play with the others (#1173). A pending
+/// frame takes memory only while it waits for its ack.
+const PRESET_PENDING_OUTPUT_LIMIT: usize = 256;
+
 impl Default for ProtocolConfig {
     fn default() -> Self {
         Self {
             quality_report_interval: Duration::from_millis(200),
             shutdown_delay: Duration::from_secs(5),
             max_checksum_history: 32,
-            pending_output_limit: 128,
+            pending_output_limit: PRESET_PENDING_OUTPUT_LIMIT,
             sync_retry_warning_threshold: 10,
             sync_duration_warning_ms: 3000,
             input_history_multiplier: 2,
@@ -814,7 +820,7 @@ impl ProtocolConfig {
             quality_report_interval: Duration::from_millis(100),
             shutdown_delay: Duration::from_secs(3),
             max_checksum_history: 32,
-            pending_output_limit: 128,
+            pending_output_limit: PRESET_PENDING_OUTPUT_LIMIT,
             sync_retry_warning_threshold: 10,
             sync_duration_warning_ms: 2000,
             input_history_multiplier: 2,
@@ -826,17 +832,13 @@ impl ProtocolConfig {
     /// Configuration preset for high-latency WAN connections.
     ///
     /// Uses longer intervals and more tolerant thresholds to reduce
-    /// unnecessary warnings on slower connections.    ///
-    /// Its `pending_output_limit` is 256, while [`ProtocolConfig::default`] uses
-    /// 128. Player peers must share one limit, so give every player peer this
-    /// preset or set the same limit on each; the handshake rejects a mismatch
-    /// with [`IncompatibleSessionReason::PendingOutputLimit`](crate::IncompatibleSessionReason::PendingOutputLimit) (#1044).
+    /// unnecessary warnings on slower connections.
     pub fn high_latency() -> Self {
         Self {
             quality_report_interval: Duration::from_millis(400),
             shutdown_delay: Duration::from_secs(10),
             max_checksum_history: 64,
-            pending_output_limit: 256,
+            pending_output_limit: PRESET_PENDING_OUTPUT_LIMIT,
             sync_retry_warning_threshold: 20,
             sync_duration_warning_ms: 10000,
             input_history_multiplier: 3,
@@ -848,17 +850,13 @@ impl ProtocolConfig {
     /// Configuration preset for debugging.
     ///
     /// Uses longer timeouts and lower warning thresholds to make
-    /// it easier to observe telemetry events during development.    ///
-    /// Its `pending_output_limit` is 64, while [`ProtocolConfig::default`] uses
-    /// 128. Player peers must share one limit, so give every player peer this
-    /// preset or set the same limit on each; the handshake rejects a mismatch
-    /// with [`IncompatibleSessionReason::PendingOutputLimit`](crate::IncompatibleSessionReason::PendingOutputLimit) (#1044).
+    /// it easier to observe telemetry events during development.
     pub fn debug() -> Self {
         Self {
             quality_report_interval: Duration::from_millis(500),
             shutdown_delay: Duration::from_secs(30),
             max_checksum_history: 128,
-            pending_output_limit: 64,
+            pending_output_limit: PRESET_PENDING_OUTPUT_LIMIT,
             sync_retry_warning_threshold: 5,
             sync_duration_warning_ms: 1000,
             input_history_multiplier: 4,
@@ -871,17 +869,12 @@ impl ProtocolConfig {
     ///
     /// Mobile networks have high variability and frequent temporary
     /// disconnections during handoffs. This preset is more tolerant
-    /// of sync delays and allows for larger output buffers.
+    /// of sync delays and long synchronization.
     ///
     /// Characteristics addressed:
     /// - High jitter requiring more buffering
     /// - Connection handoffs during WiFi/cellular switches
     /// - Higher than normal retry expectations
-    ///
-    /// Its `pending_output_limit` is 256, while [`ProtocolConfig::default`] uses
-    /// 128. Player peers must share one limit, so give every player peer this
-    /// preset or set the same limit on each; the handshake rejects a mismatch
-    /// with [`IncompatibleSessionReason::PendingOutputLimit`](crate::IncompatibleSessionReason::PendingOutputLimit) (#1044).
     pub fn mobile() -> Self {
         Self {
             // Slower quality reports to reduce bandwidth on metered connections
@@ -890,8 +883,7 @@ impl ProtocolConfig {
             shutdown_delay: Duration::from_secs(15),
             // Larger checksum history for delayed desync detection
             max_checksum_history: 64,
-            // Higher pending output limit for buffering during jitter
-            pending_output_limit: 256,
+            pending_output_limit: PRESET_PENDING_OUTPUT_LIMIT,
             // Much higher threshold before warning - mobile is expected to retry often
             sync_retry_warning_threshold: 25,
             // Longer sync expected on mobile
@@ -1385,6 +1377,9 @@ impl InputQueueConfig {
     ///
     /// Uses a larger queue (256 frames = ~4.3 seconds at 60 FPS) to allow
     /// for higher frame delays and longer rollback windows.
+    ///
+    /// Player peers must share one queue length, so give every player peer
+    /// this configuration.
     pub fn high_latency() -> Self {
         Self { queue_length: 256 }
     }

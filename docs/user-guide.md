@@ -1123,8 +1123,7 @@ Best for: WiFi with interference, congested networks, some cellular connections.
 
 ```rust
 use fortress_rollback::{
-    DesyncDetection, InputQueueConfig, ProtocolConfig, SessionBuilder,
-    SyncConfig, TimeSyncConfig,
+    DesyncDetection, ProtocolConfig, SessionBuilder, SyncConfig, TimeSyncConfig,
 };
 use web_time::Duration;
 
@@ -1138,8 +1137,6 @@ let session = SessionBuilder::<GameConfig>::new()
     .with_sync_config(SyncConfig::lossy())
     .with_protocol_config(ProtocolConfig::default())
     .with_time_sync_config(TimeSyncConfig::smooth())
-    // Large input queue for buffering
-    .with_input_queue_config(InputQueueConfig::high_latency())
     // Very generous disconnect handling
     .with_disconnect_timeout(Duration::from_millis(6000))
     .with_disconnect_notify_delay(Duration::from_millis(2500))
@@ -1154,7 +1151,6 @@ let session = SessionBuilder::<GameConfig>::new()
 
 - `SyncConfig::lossy()`: 8 sync packets ensures reliable handshake
 - `max_prediction_window(15)`: Tolerates multiple consecutive dropped packets
-- `InputQueueConfig::high_latency()`: 256-frame buffer handles bursts
 - `DesyncDetection::On { interval: 60 }`: Catches drift from lost packets early
 
 **Warning:** If packet loss exceeds 15%, rollback networking becomes impractical. Consider showing a network quality warning to users.
@@ -3613,7 +3609,7 @@ let config = ProtocolConfig {
     quality_report_interval: Duration::from_millis(200), // RTT measurement interval
     shutdown_delay: Duration::from_millis(5000),         // Cleanup delay after disconnect
     max_checksum_history: 32,                            // Checksums retained for desync
-    pending_output_limit: 128,                           // Output queue warning + decode cap
+    pending_output_limit: 256,                           // Output queue warning + decode cap
     sync_retry_warning_threshold: 10,                    // Warn after N sync retries
     sync_duration_warning_ms: 3000,                      // Warn if sync takes longer
     clock: None,                                         // None = real monotonic clock (see below)
@@ -3623,7 +3619,7 @@ let config = ProtocolConfig {
 
 The `clock` field accepts an `Option<ClockFn>` for injecting a custom time source. When `None` (the default), the protocol uses the platform's monotonic `web_time::Instant::now()`. See [Custom Clock (Time Control)](#custom-clock-time-control) for details and test examples.
 
-`pending_output_limit` also caps how many input frames a received packet may decode into. Values above `ProtocolConfig::MAX_PENDING_OUTPUT_LIMIT` are rejected during configuration validation. Every player peer must use the same limit: the handshake rejects a mismatch with `IncompatibleSessionReason::PendingOutputLimit`. The presets differ here (`high_latency()` and `mobile()` use 256, `debug()` 64, the rest 128), so give every player peer the same preset or set the limit explicitly. A spectator link does not compare it, and a spectator, which sends no inputs, acknowledges each host batch at once. Give a spectator at least its host's value: its own limit caps how many frames a host batch may decode into, so a smaller one cannot decode a backlog the host may send.
+`pending_output_limit` also caps how many input frames a received packet may decode into. Values above `ProtocolConfig::MAX_PENDING_OUTPUT_LIMIT` are rejected during configuration validation. Every player peer must use the same limit: the handshake rejects a mismatch with `IncompatibleSessionReason::PendingOutputLimit`. Every preset uses 256, so peers on different presets can play together; if you set your own value, set it on every player peer. A spectator link does not compare it, and a spectator, which sends no inputs, acknowledges each host batch at once. Give a spectator at least its host's value: its own limit caps how many frames a host batch may decode into, so a smaller one cannot decode a backlog the host may send.
 
 **Presets:**
 
@@ -3631,7 +3627,7 @@ The `clock` field accepts an `Option<ClockFn>` for injecting a custom time sourc
 - `ProtocolConfig::competitive()` - Fast quality reports (100ms), short shutdown
 - `ProtocolConfig::high_latency()` - Tolerant thresholds, longer timeouts
 - `ProtocolConfig::debug()` - Low thresholds to observe telemetry easily
-- `ProtocolConfig::mobile()` - Tolerant for mobile/cellular networks (350ms reports, large buffers)
+- `ProtocolConfig::mobile()` - Tolerant for mobile/cellular networks (350ms reports, long timeouts)
 - `ProtocolConfig::deterministic(seed)` - Fixed RNG seed for reproducible sessions; combine with `clock: Some(clock_fn)` for full determinism (controlled time + fixed RNG)
 
 ### TimeSyncConfig (Time Synchronization)
@@ -3712,7 +3708,7 @@ let config = InputQueueConfig {
 **Presets:**
 
 - `InputQueueConfig::default()` - 128 frames (~2.1s at 60 FPS)
-- `InputQueueConfig::high_latency()` - 256 frames (~4.3s at 60 FPS)
+- `InputQueueConfig::high_latency()` - 256 frames (~4.3s at 60 FPS); every player peer must use it
 - `InputQueueConfig::minimal()` - 32 frames (~0.5s at 60 FPS)
 - `InputQueueConfig::standard()` - Same as default (128 frames)
 

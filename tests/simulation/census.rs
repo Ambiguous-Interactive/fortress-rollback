@@ -389,11 +389,14 @@ fn fragmentation_schedule(fragment_drop_rate: f64) -> Schedule {
 fn input_window_boundary_schedule(heal_at: u32, include_loss: bool) -> Schedule {
     let n = 2;
     let mut config = SimConfig::smoke(n);
-    config.steps = 900;
-    config.step_dt_ms = 8;
+    config.steps = 1_800;
+    // Half the usual step keeps the longest outage (257 steps) under the disconnect timeout.
+    config.step_dt_ms = 4;
     config.noise = BackgroundNoise::Clean;
     config.input_delay = 0;
-    config.max_prediction = 127;
+    // Only a window this wide lets a player link reach the 256-frame pending-output limit.
+    config.max_prediction = 255;
+    config.input_queue_length = Some(256);
 
     let policy = if include_loss {
         LinkPolicy {
@@ -970,8 +973,8 @@ fn input_redundancy_window_recovers_at_limit_and_fails_closed_beyond() {
 
     // #1035: with the ack carried on Inputs, the first lost Input on the
     // faulted link falls one step later, so each heal below is one step later
-    // than before for the same 126 / 127 / 128 consecutive lost Inputs.
-    let control_schedule = input_window_boundary_schedule(288, false);
+    // than before for the same 254 / 255 / 256 consecutive lost Inputs.
+    let control_schedule = input_window_boundary_schedule(416, false);
     let control = run(&control_schedule, &options);
     control.expect_pass(&control_schedule);
     assert_eq!(control.net_stats.dropped_by_policy, 0);
@@ -1003,29 +1006,29 @@ fn input_redundancy_window_recovers_at_limit_and_fails_closed_beyond() {
         (schedule, first)
     };
 
-    let (below_schedule, below) = run_replayed(287);
+    let (below_schedule, below) = run_replayed(415);
     below.expect_pass(&below_schedule);
     let below_pending = below.pending_output_probe.expect("probe requested");
-    assert_eq!(below_pending.limit, 128);
-    assert_eq!(below_pending.max, 127);
-    assert_eq!(below_pending.at_heal, Some(127));
+    assert_eq!(below_pending.limit, 256);
+    assert_eq!(below_pending.max, 255);
+    assert_eq!(below_pending.at_heal, Some(255));
     assert_eq!(below_pending.first_reached_limit_at, None);
     assert_eq!(
         below.link_stats_by_link[&(0, 1)].max_consecutive_input_policy_loss_run,
-        126
+        254
     );
     assert_eq!(below.recovered_within_b, Some(true));
 
-    let (at_schedule, at) = run_replayed(288);
+    let (at_schedule, at) = run_replayed(416);
     at.expect_pass(&at_schedule);
     let at_pending = at.pending_output_probe.expect("probe requested");
-    assert_eq!(at_pending.limit, 128);
-    assert_eq!(at_pending.max, 128);
-    assert_eq!(at_pending.at_heal, Some(128));
-    assert_eq!(at_pending.first_reached_limit_at, Some(288));
+    assert_eq!(at_pending.limit, 256);
+    assert_eq!(at_pending.max, 256);
+    assert_eq!(at_pending.at_heal, Some(256));
+    assert_eq!(at_pending.first_reached_limit_at, Some(416));
     assert_eq!(
         at.link_stats_by_link[&(0, 1)].max_consecutive_input_policy_loss_run,
-        127
+        255
     );
     assert_eq!(at.recovered_within_b, Some(true));
     assert!(
@@ -1034,18 +1037,18 @@ fn input_redundancy_window_recovers_at_limit_and_fails_closed_beyond() {
     );
 
     // The next lost Input cannot grow the bounded pending-output queue beyond
-    // 128. The sender disconnects before a 129th entry is retained; the oracle
+    // 256. The sender disconnects before a 257th entry is retained; the oracle
     // therefore sees only the pinned terminal liveness failures, never queue
     // corruption, unavailable confirmed input, or state divergence.
-    let (_over_schedule, over) = run_replayed(289);
+    let (_over_schedule, over) = run_replayed(417);
     let over_pending = over.pending_output_probe.expect("probe requested");
-    assert_eq!(over_pending.limit, 128);
-    assert_eq!(over_pending.max, 128);
-    assert_eq!(over_pending.at_heal, Some(128));
-    assert_eq!(over_pending.first_reached_limit_at, Some(288));
+    assert_eq!(over_pending.limit, 256);
+    assert_eq!(over_pending.max, 256);
+    assert_eq!(over_pending.at_heal, Some(256));
+    assert_eq!(over_pending.first_reached_limit_at, Some(416));
     assert_eq!(
         over.link_stats_by_link[&(0, 1)].max_consecutive_input_policy_loss_run,
-        128
+        256
     );
     assert_eq!(
         peer_event_payload_count(&over, 0, addr_event_key(EventKind::Disconnected, 1)),

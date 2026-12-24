@@ -825,9 +825,9 @@ pub fn validate_schedule(schedule: &Schedule) -> Result<(), String> {
             schedule.config.input_delay
         ));
     }
-    if schedule.config.max_prediction > MAX_FRAME_DELAY {
+    if schedule.config.max_prediction >= MAX_SIMULATION_INPUT_QUEUE_LENGTH {
         return Err(format!(
-            "max_prediction must be <= {MAX_FRAME_DELAY} (got {})",
+            "max_prediction must be < {MAX_SIMULATION_INPUT_QUEUE_LENGTH} (got {})",
             schedule.config.max_prediction
         ));
     }
@@ -3264,8 +3264,8 @@ mod tests {
                 "materialized simulation schedules need 2..=",
             ),
             (
-                |schedule| schedule.config.max_prediction = MAX_FRAME_DELAY + 1,
-                "max_prediction must be <=",
+                |schedule| schedule.config.max_prediction = MAX_SIMULATION_INPUT_QUEUE_LENGTH,
+                "max_prediction must be <",
             ),
             (
                 |schedule| schedule.config.step_dt_ms = MAX_SIMULATION_STEP_DT_MS + 1,
