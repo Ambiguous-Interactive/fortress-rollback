@@ -2948,7 +2948,8 @@ impl<T: Config> P2PSession<T> {
 
     /// Validates and buffers a received N-peer snapshot, without applying it. A rejected snapshot
     /// is never acked and leaves an existing buffer untouched. Everything the apply would
-    /// refuse is checked here, because once this joiner acks, the mesh may commit (#1162).
+    /// refuse about the snapshot itself is checked here or by the wire decoder, because once this
+    /// joiner acks, the mesh may commit (#1162).
     #[cfg(feature = "hot-join")]
     pub(super) fn buffer_npeer_snapshot(&mut self, snapshot: StateSnapshot) {
         if snapshot.num_players != self.num_players {
@@ -3328,8 +3329,8 @@ impl<T: Config> P2PSession<T> {
         ) {
             Ok(pair) => pair,
             Err(e) => {
-                // Mostly validated at buffer time, so either the layer cannot be reset or seeded, or
-                // the checksum basis names an invalid slot. The coordinator has committed and the
+                // The snapshot was validated before the ack, so the local sync layer could not be
+                // reset or seeded. The coordinator has committed and the
                 // mesh waits for this slot, so staying HotJoining would stall it past any timeout
                 // (#953). Go quiet instead.
                 report_violation!(

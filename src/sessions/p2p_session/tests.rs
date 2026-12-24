@@ -37299,6 +37299,11 @@ mod npeer_mesh {
             c2.poll();
 
             assert_eq!(c2.buffered_frames().is_some(), buffered, "slot {slot}");
+            assert_eq!(
+                sent_message_count(&c2.session, crate::metrics::MessageKind::StateSnapshotAck) > 0,
+                buffered,
+                "slot {slot}: only an accepted snapshot is acknowledged"
+            );
             assert_eq!(c2.session.current_state(), SessionState::HotJoining);
         }
     }
