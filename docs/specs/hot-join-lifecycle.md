@@ -1014,6 +1014,9 @@ and N-peer serves alike:
 - the joiner gets a Goodbye, and its endpoint is re-armed, so a rebuilt joiner
   is turned away just as fast.
 
+An endpoint that also owns a live slot gets no Goodbye here, because it carries
+a player. Issue #1186 covers join requests from such endpoints.
+
 Survivors of an aborted N-peer serve get the usual `JoinAborted`. A join that
 committed before the halt stays committed, and the halted host still announces
 it, so the mesh cannot split over it.
