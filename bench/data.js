@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798135631103,
+  "lastUpdate": 1798135995915,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "2b3bb8415f3fc91c3b99c4b1c9c7333a68b1bd24",
-          "message": "test(sessions): pin the N-peer survivor freeze-claim gate (#1052) (#1073)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Summary\n\nThe merge-group mutation lane for #1048 missed one mutant at the\ncoordinator's survivor freeze-claim gate in `try_open_npeer_serve`:\n\n```text\nhot_join.rs: replace || with && in P2PSession<T>::try_open_npeer_serve\n    if !claim.disconnected || claim.last_frame < local_freeze { defer }\n```\n\nThe gate defers an N-peer serve while any survivor's gossiped claim for\nthe slot differs from the coordinator's local freeze. No test opened a\nserve with an unconverged claim. This PR adds one lib test and changes\nno production code.\n\nCloses #1052.\n\n## The test\n\n\n`npeer_serve_defers_while_a_survivor_claim_is_connected_or_below_the_local_freeze`\nstages a 3-player coordinator: a local player, a remote survivor and a\nreserved slot. The coordinator has `EveryFrame` saves, a local last-sent\nframe equal to the snapshot frame, and a non-NULL local freeze for the\nslot. The test sets the survivor's claim through\n`set_peer_connect_status_for_tests`, then:\n\n| Survivor's claim | Expected |\n| --- | --- |\n| connected, frame above the freeze (its freeze is unknown) | deferred:\n`hot_join_serves_deferred` +1, no serve |\n| disconnected, freeze below the coordinator's (the local mine-down is\nowed) | deferred |\n| disconnected, freeze equal to the coordinator's | serve opens |\n| disconnected, freeze above the coordinator's (that survivor owes its\nown re-adjust) | serve opens |\n| connected, with a NULL local freeze (the gate is skipped) | serve\nopens |\n\nEach defer case holds on its own, so the gate has to be an OR. Six\nmutants applied by hand each fail one case:\n- `||`→`&&` (the lane's mutant) opens the serve for the connected claim:\nit gets `(0, true)` where the test expects `(1, false)`;\n- `<`→`<=`, `<`→`!=` and `<`→`>`;\n- removing or inverting the NULL-freeze skip.\n\nThe staging sets the non-NULL freeze of a dropped and re-reserved slot\ndirectly, and it passes the survivor set in. The gate reads only those\nfields. A fresh-context review confirmed that every gate before it only\nreads state, so each deferral can only come from this gate.\n\nPLAN.md drops #1052.\n\n## Validation\n\n- fmt and clippy pass (`--workspace --all-targets` with tokio, json,\nhot-join, sync-send and paranoid).\n- Nextest: full suite 4064 and hot-join 4065, then the hot-join lib\nsuite (2555) after the review changes; all pass.\n- Preflight passes. Model impact: no mapped verification impact.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-14T14:23:16Z",
-          "tree_id": "31ead5b07851383e8436e2e7ced72ad8362aacfe",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/2b3bb8415f3fc91c3b99c4b1c9c7333a68b1bd24"
-        },
-        "date": 1797259008315,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 25789,
-            "range": "± 1154",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 13667,
-            "range": "± 201",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 484,
-            "range": "± 13",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 594,
-            "range": "± 14",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5422,
-            "range": "± 446",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5446,
             "range": "± 355",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f7fd82665b62cffef9ee77495b97dd8bfbfea6af",
+          "message": "fix(hot-join): a halted host turns joiners away (#1175) (#1182)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Merge order: #1185, then this PR.** It contains #1185's commit until\nthat merges.\n\nFixes #1175. A host that failed closed never advances again, but it\nstill accepted hot-joins. The joiner was told it had joined a session\nthat was already dead. The path for 3 or more players had the same bug.\n\n**Host.** Once halted, it aborts an open join, opens no new one, and\nsends the joiner a Goodbye. A rebuilt joiner is turned away the same\nway. A join that committed before the halt is still announced.\n\n**Joiner.** Some joiners ignored that Goodbye and waited forever: those\nusing `ContinueWithout`, including in meshes of 3 or more. A joiner that\nhas not applied a snapshot now ends and reports `Disconnected` when its\nhost says goodbye, for any reason.\n\nThere is one exception. A joiner in a mesh of 3 or more may already have\nbeen committed by a coordinator that then left. The survivors count on\nthat joiner, and halt if it goes silent. So it waits up to 10 more polls\nfor the commit, and a commit wins over the Goodbye.\n\n**Not changed:** a `ContinueWithout` joiner that already applied its\nsnapshot, or whose Goodbye is lost, can still fail closed to\n`Synchronizing` without a `Disconnected` event.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [ ] `none` — no mapped production path or symbol changed\n- [x] `updated: docs/specs/verification-manifest.toml` — two new tests\nare mapped to the five components that share `handle_event_inner`\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness: hand mutants, results in a comment\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- Four tests cover a request and an ack that arrive after the halt, for\n2 players and for 3. All four failed before the fix; the table is on the\nissue.\n- `a_commit_outlives_a_goodbye_from_a_coordinator_that_left` covers a\nregression that review found in the first version. It failed on that\nversion.\n- Controls: an earlier commit is still announced, a live player's stray\nrequest does not disconnect it, a Goodbye from anyone but the host\nchanges nothing, and a snapshot that arrives with the Goodbye is not\napplied.\n\n**Manual testing performed:**\n\n- Full suite with `tokio,json,hot-join`: 4,179 passed, 78 skipped.\n\n## Related Issues\n\nFixes #1175\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-24T17:57:46Z",
+          "tree_id": "720d826fedce20fa2f162077d6d2476ee80ba040",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/f7fd82665b62cffef9ee77495b97dd8bfbfea6af"
+        },
+        "date": 1798135993752,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 63207,
+            "range": "± 2394",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 32392,
+            "range": "± 354",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1860,
+            "range": "± 95",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1580,
+            "range": "± 82",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3139,
+            "range": "± 178",
             "unit": "ns/iter"
           }
         ]
