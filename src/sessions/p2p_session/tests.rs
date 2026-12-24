@@ -35739,29 +35739,45 @@ mod npeer_mesh {
     }
 
     /// #1175 control: a halted host dismisses joiners only. A stray request from a
-    /// live player must not disconnect that player.
+    /// live player must not disconnect that player, even if its endpoint also owns
+    /// the reserved slot that the request names.
     #[test]
     fn a_halted_host_keeps_a_live_player_that_sends_a_stray_join_request() {
-        let mut duo = mesh_with_dropped_slot(600, 6);
-        halt(&mut duo.a);
-        duo.a
-            .player_reg
-            .remotes
-            .get_mut(&addr_b())
-            .expect("A's endpoint to B")
-            .set_pending_join_request_for_test(1);
-        duo.b.events().for_each(drop);
-        duo.b_events.clear();
+        for owns_reserved_slot in [false, true] {
+            let bus = MeshBus::new();
+            let clock = MeshClock::new();
+            let mut builder = SessionBuilder::<TestConfig>::new()
+                .with_num_players(3)
+                .expect("num players")
+                .with_protocol_config(clock.protocol_config())
+                .add_player(PlayerType::Local, PlayerHandle::new(0))
+                .expect("local")
+                .add_player(PlayerType::Remote(addr_b()), PlayerHandle::new(1))
+                .expect("live player");
+            let slot = PlayerHandle::new(2);
+            let slot_addr = if owns_reserved_slot {
+                addr_b()
+            } else {
+                addr_c()
+            };
+            builder = builder
+                .add_reserved_player(slot_addr, slot)
+                .expect("reserved slot");
+            let mut host = builder
+                .start_p2p_session_skip_hot_join_build_guards_for_test(bus.socket(addr_a()))
+                .expect("host builds");
+            halt(&mut host);
+            let endpoint = host.player_reg.remotes.get_mut(&addr_b()).expect("B");
+            endpoint.force_running_for_tests();
+            endpoint.set_pending_join_request_for_test(if owns_reserved_slot { 2 } else { 1 });
 
-        for _ in 0..3 {
-            duo.poll_round(None);
+            host.poll_remote_clients();
+
+            assert!(
+                host.player_reg.remotes[&addr_b()].is_running(),
+                "owns the reserved slot: {owns_reserved_slot}"
+            );
         }
-
-        assert!(duo.a.player_reg.remotes[&addr_b()].is_running());
-        assert!(!duo
-            .b_events
-            .iter()
-            .any(|event| matches!(event, FortressEvent::Disconnected { .. })));
     }
 
     /// #1175 control: only the coordinator can turn a joiner away, and only before

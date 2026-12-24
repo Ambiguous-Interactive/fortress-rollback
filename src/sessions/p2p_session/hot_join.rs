@@ -138,8 +138,10 @@ impl<T: Config> P2PSession<T> {
     /// and the joiner behind each new request.
     #[cfg(feature = "hot-join")]
     fn refuse_joins_when_halted(&mut self, requesting: Vec<T::Address>) {
+        // alloc-bound: at most one address per registered remote endpoint.
         let mut dismissed: std::collections::BTreeSet<T::Address> =
             requesting.into_iter().collect();
+        // alloc-bound: at most one open serve per player handle.
         let serving: Vec<PlayerHandle> = self.hot_join.joining.keys().copied().collect();
         for handle in serving {
             if let Some(serve) = self.hot_join.joining.get(&handle) {
@@ -151,6 +153,13 @@ impl<T: Config> P2PSession<T> {
             dismissed.insert(serve.joiner_addr.clone()); // alloc-bound: one entry per remote endpoint.
             self.abort_npeer_serve(serve);
         }
+        // An endpoint that also owns a live slot carries a player, not only a joiner.
+        dismissed.retain(|addr| {
+            self.player_reg
+                .remotes
+                .get(addr)
+                .is_some_and(|endpoint| self.hot_join.endpoint_is_reserved(endpoint))
+        });
         for addr in &dismissed {
             self.dismiss_joiner(addr);
         }
@@ -196,15 +205,8 @@ impl<T: Config> P2PSession<T> {
         }
 
         if self.halt_confirmed_ceiling.is_some() {
-            let requesting = join_requests
-                .into_iter()
-                .filter(|(_, slot)| {
-                    self.hot_join
-                        .reserved_slots
-                        .contains(&PlayerHandle::new(*slot))
-                })
-                .map(|(addr, _)| addr)
-                .collect();
+            // alloc-bound: at most one request per registered remote endpoint.
+            let requesting = join_requests.into_iter().map(|(addr, _)| addr).collect();
             self.refuse_joins_when_halted(requesting);
             // A join that committed before the halt is still announced.
             self.poll_npeer_post_serve();
