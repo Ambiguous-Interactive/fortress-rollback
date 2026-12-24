@@ -205,7 +205,7 @@ impl<T: Config> P2PSession<T> {
     ///
     /// The latch cannot see a rollback an advance already ran but whose requests
     /// an error dropped, nor a re-simulation armed later.
-    /// [`Self::halted_uncorrected_from`] covers both (#1138).
+    /// [`Self::halted_final_frame`] covers both (#1138).
     fn cap_at_pending_rollback(&self, ceiling: Frame) -> Frame {
         let pending_rollback = self
             .sync_layer
@@ -559,7 +559,7 @@ impl<T: Config> P2PSession<T> {
                 npeer_joiner_baseline
             );
             // Every state since the snapshot holds the higher freeze (#1138).
-            self.lose_correction_from(converged.saturating_next());
+            self.cap_halted_confirmation(converged);
             self.enter_fail_closed_disconnect_state_at(confirmed_before_disconnect);
             self.teardown_npeer_joiner_terminal();
         }
@@ -1551,7 +1551,7 @@ impl<T: Config> P2PSession<T> {
                         converged,
                         joiner_baseline
                     );
-                    self.lose_correction_from(converged.saturating_next());
+                    self.cap_halted_confirmation(converged);
                     self.enter_fail_closed_disconnect_state_at(confirmed_before);
                     self.teardown_npeer_joiner_terminal();
                     return;

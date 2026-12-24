@@ -814,7 +814,7 @@ fn a_halted_session_stops_at_its_earliest_lost_correction() {
         }
         session.enter_fail_closed_disconnect_state_at(session.confirmed_frame_fold());
         for frame in lost {
-            session.lose_correction_from(Frame::new(frame));
+            session.cap_halted_confirmation(Frame::new(frame));
         }
         session.disconnect_frame = pending;
 
@@ -10545,8 +10545,8 @@ fn unseen_commit_needs_one_source_when_one_other_member_remains() {
 fn an_unseen_removal_certificate_stops_confirmation_at_its_cut() {
     for own_attempt in [false, true] {
         for (cut, lost) in [
-            (Frame::new(1), Some(Frame::new(2))),
-            (Frame::new(10), Some(Frame::new(11))),
+            (Frame::new(1), Some(Frame::new(1))),
+            (Frame::new(10), Some(Frame::new(10))),
             (Frame::NULL, None),
         ] {
             let mut session = five_player_majority_session(PlayerHandle::new(1));
@@ -10573,7 +10573,7 @@ fn an_unseen_removal_certificate_stops_confirmation_at_its_cut() {
 
             assert_eq!(session.current_state(), SessionState::Synchronizing);
             assert_eq!(
-                session.halt_lost_correction, lost,
+                session.halt_final_frame, lost,
                 "own {own_attempt}, cut {cut}"
             );
             assert_eq!(
@@ -17352,15 +17352,15 @@ fn refusing_a_cut_below_the_hold_stops_confirmation_at_the_cut() {
             Some(Frame::new(0)),
             true,
             Frame::new(3),
-            Some(Frame::new(1)),
+            Some(Frame::new(0)),
         ),
         (
             Some(Frame::new(0)),
             false,
             Frame::new(3),
-            Some(Frame::new(1)),
+            Some(Frame::new(0)),
         ),
-        (None, true, Frame::new(3), Some(Frame::new(1))),
+        (None, true, Frame::new(3), Some(Frame::new(0))),
         (Some(Frame::new(0)), true, Frame::new(0), None),
     ];
     for ((decided_cut, staged_commit, held_at, lost), already_halted) in cases
@@ -17444,7 +17444,7 @@ fn refusing_a_cut_below_the_hold_stops_confirmation_at_the_cut() {
         }
 
         assert_eq!(session.halt_confirmed_ceiling, Some(held_at));
-        assert_eq!(session.halt_lost_correction, lost);
+        assert_eq!(session.halt_final_frame, lost);
         assert!(session.confirmed_frame() <= lost.unwrap_or(held_at));
     }
 }
@@ -39416,8 +39416,8 @@ mod npeer_mesh {
             "the refused lowering changes no freeze"
         );
         assert_eq!(
-            session.halt_lost_correction,
-            Some(baseline),
+            session.halt_final_frame,
+            Some(Frame::new(baseline.as_i32() - 1)),
             "states past the refused freeze can never be corrected (#1138)"
         );
     }
@@ -39668,8 +39668,8 @@ mod npeer_mesh {
             "the ceiling must preserve the prefix safe before disconnect mutation"
         );
         assert_eq!(
-            c2.session.halt_lost_correction,
-            Some(f_low.saturating_next()),
+            c2.session.halt_final_frame,
+            Some(f_low),
             "states past the freeze can never be corrected (#1138)"
         );
     }
@@ -40393,7 +40393,7 @@ mod npeer_mesh {
                  surface (observed advance outcomes: {outcomes:?})"
         );
         assert!(
-            c2.session.confirmed_frame() <= f_low.saturating_next(),
+            c2.session.confirmed_frame() <= f_low,
             "every state the joiner holds has slot 3 frozen above {f_low}, so none past it is \
              final (#1138): {}",
             c2.session.confirmed_frame()

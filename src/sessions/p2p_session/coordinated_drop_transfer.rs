@@ -926,7 +926,7 @@ impl<T: Config> P2PSession<T> {
     /// its cut, so this session's frames past the cut are not the mesh's (#1138).
     fn coordinated_drop_halt_on_unknown_commit(&mut self, commit: DropCommit) {
         if commit.cut.is_valid() {
-            self.lose_correction_from(commit.cut.saturating_next());
+            self.cap_halted_confirmation(commit.cut);
         }
         self.enter_fail_closed_disconnect_state_at(self.confirmed_frame_fold());
         self.coordinated_drop_ack_unknown_commit(commit);

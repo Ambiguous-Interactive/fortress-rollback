@@ -386,12 +386,11 @@ where
     /// the ordinary fold, and without this their speculative default inputs would become confirmed
     /// history.
     halt_confirmed_ceiling: Option<Frame>,
-    /// First frame of a correction this halted session can never apply and that does not show as a
-    /// pending rollback (#1138): a rollback an error dropped, a freeze below a joiner's snapshot,
-    /// or a removal cut it refused. Read it
-    /// through [`halted_uncorrected_from`](Self::halted_uncorrected_from). It caps only what the
-    /// application is told: the inputs are final, so the replay keeps those frames.
-    halt_lost_correction: Option<Frame>,
+    /// Last frame this halted session can vouch for when it lost a correction that does not show as
+    /// a pending rollback (#1138): the load target of a rollback an error dropped, a dead slot's
+    /// freeze below a joiner's snapshot, or a removal cut it could not apply. Read it through
+    /// [`halted_final_frame`](Self::halted_final_frame). It caps only what the application is told.
+    halt_final_frame: Option<Frame>,
     /// Greatest bound [`confirmed_frame_fold`](Self::confirmed_frame_fold) has ever returned,
     /// before the 2-peer hot-join cap (#1046), so never below what the application has seen.
     ///
@@ -1208,7 +1207,7 @@ impl<T: Config> P2PSession<T> {
             pending_replay_checksum_refresh: None,
             disconnect_behavior,
             halt_confirmed_ceiling: None,
-            halt_lost_correction: None,
+            halt_final_frame: None,
             exposed_confirmed_high_water: AtomicI32::new(Frame::NULL.as_i32()),
             sometimes_state_seen: AtomicU8::new(0),
             coordinated_drop: CoordinatedDropState::default(),
@@ -1759,7 +1758,7 @@ impl<T: Config> P2PSession<T> {
                  cannot reach the application, so the session fails closed",
                 error
             );
-            self.lose_correction_from(if first_incorrect.is_null() {
+            self.cap_halted_confirmation(if first_incorrect.is_null() {
                 load_target
             } else {
                 std::cmp::min(load_target, first_incorrect)
@@ -2596,10 +2595,11 @@ impl<T: Config> P2PSession<T> {
     /// applying disconnect knowledge, a hot-join disconnect fold below the
     /// snapshot baseline, and an error after an advance already completed a
     /// rollback. In that last case, for a hot-join disconnect fold below the
-    /// baseline, and for a removal whose cut this session refused because it had
-    /// confirmed past it, the application never receives the correction, so the
-    /// value stops at the first frame it would have changed. A disconnect the session
-    /// learns of after the transition can lower the cap further.
+    /// baseline, and for a removal the other peers applied at a frame this
+    /// session had already confirmed past, the application never receives the
+    /// correction. The value then stops at the last frame whose state and inputs
+    /// match the other peers. A disconnect the session learns of after the
+    /// transition can lower the cap further.
     ///
     /// # 2-peer hot-join hosts
     ///
@@ -2618,13 +2618,13 @@ impl<T: Config> P2PSession<T> {
     pub fn confirmed_frame(&self) -> Frame {
         let fold = self.confirmed_frame_fold();
         self.below_two_peer_activation(
-            self.halted_uncorrected_from()
+            self.halted_final_frame()
                 .map_or(fold, |frame| std::cmp::min(fold, frame)),
         )
     }
 
     /// The fold behind [`confirmed_frame`](Self::confirmed_frame), without its caps: the 2-peer
-    /// hot-join one and [`Self::halted_uncorrected_from`]. The session's own machinery runs on
+    /// hot-join one and [`Self::halted_final_frame`]. The session's own machinery runs on
     /// this value. The hot-join cap applies to what is reported as final to the application, the
     /// spectators or the replay (#1037, #1046); the other applies to the application only (#1138).
     fn confirmed_frame_fold(&self) -> Frame {
@@ -2930,8 +2930,8 @@ impl<T: Config> P2PSession<T> {
     /// holds, which can reach past `confirmed_frame()`.
     ///
     /// After a fail-closed transition the replay can reach past
-    /// `confirmed_frame()`. It has no checksum from the first frame whose
-    /// correction the session could not apply. Frames recorded before the
+    /// `confirmed_frame()`. It has no checksum from the last frame on
+    /// that the session can vouch for. Frames recorded before the
     /// transition keep the inputs they were recorded with, even if a
     /// disconnect learned of later would have changed them.
     ///
@@ -2976,13 +2976,14 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Clears the recorded checksums a halted session cannot vouch for: those from
-    /// [`Self::halted_uncorrected_from`] on (#933, #1138).
+    /// [`Self::halted_final_frame`] on (#933, #1138).
     ///
     /// Those cells hold states that do not match the final inputs. Playback does not validate a
-    /// frame without a checksum. Runs on export, after every row and refresh is in.
+    /// frame without a checksum. The final frame's own cell was genuine; dropping it too is conservative.
+    /// Runs on export, after every row and refresh is in.
     fn void_halted_replay_checksums(&mut self) {
         let (Some(mut frame), Some(recorder)) =
-            (self.halted_uncorrected_from(), self.recording.as_mut())
+            (self.halted_final_frame(), self.recording.as_mut())
         else {
             return;
         };
@@ -3082,25 +3083,27 @@ impl<T: Config> P2PSession<T> {
         frame
     }
 
-    /// The first frame a halted session would have to re-simulate but never will, if any (#1138).
-    /// The application's states after it stay speculative.
+    /// The last frame a halted session can vouch for, if it is missing a correction (#1138). The
+    /// states after it stay speculative, and so may the inputs.
     ///
-    /// The pending rollback is read live, because gossip can lower a freeze after the halt.
-    fn halted_uncorrected_from(&self) -> Option<Frame> {
+    /// For a pending rollback that is its first frame: the state there is right, and the inputs
+    /// already are the corrected ones. It is read live, because gossip can lower a freeze after the
+    /// halt.
+    fn halted_final_frame(&self) -> Option<Frame> {
         self.halt_confirmed_ceiling?;
         let pending_rollback = self
             .sync_layer
             .check_simulation_consistency(self.disconnect_frame);
-        self.halt_lost_correction
+        self.halt_final_frame
             .into_iter()
             .chain((!pending_rollback.is_null()).then_some(pending_rollback))
             .min()
     }
 
-    /// Records that a halting session lost the correction starting at `frame` (#1138).
-    pub(super) fn lose_correction_from(&mut self, frame: Frame) {
-        self.halt_lost_correction = Some(
-            self.halt_lost_correction
+    /// Records that a halting session can vouch for no frame after `frame` (#1138).
+    pub(super) fn cap_halted_confirmation(&mut self, frame: Frame) {
+        self.halt_final_frame = Some(
+            self.halt_final_frame
                 .map_or(frame, |existing| std::cmp::min(existing, frame)),
         );
     }

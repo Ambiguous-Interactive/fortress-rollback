@@ -2129,7 +2129,7 @@ impl<T: Config> P2PSession<T> {
             .min()
             .filter(|cut| *cut < attempt.held_at);
         if let Some(cut) = refused_cut {
-            self.lose_correction_from(cut.saturating_next());
+            self.cap_halted_confirmation(cut);
         }
     }
 
