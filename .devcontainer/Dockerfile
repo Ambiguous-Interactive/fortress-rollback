@@ -87,7 +87,7 @@ RUN TLA_TOOLS_VERSION="$(tr -d '[:space:]' < /tmp/tla-tools-version)" && \
     TLA_TOOLS_DIGEST="$(tr -d '[:space:]' < /tmp/tla-tools-digest)" && \
     mkdir -p /opt/tla && \
     curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-delay 2 --retry-all-errors --max-time 120 \
-      "https://github.com/tlaplus/tlaplus/releases/download/v${TLA_TOOLS_VERSION}/tla2tools.jar" \
+      "https://github.com/Ambiguous-Interactive/fortress-rollback/releases/download/tla-tools-v${TLA_TOOLS_VERSION}/tla2tools.jar" \
       -o /opt/tla/tla2tools.jar && \
     printf '%s  %s\n' "${TLA_TOOLS_DIGEST}" /opt/tla/tla2tools.jar | sha256sum -c - && \
     printf '%s\n' "${TLA_TOOLS_VERSION}" > /opt/tla/.version

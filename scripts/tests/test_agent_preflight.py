@@ -789,9 +789,9 @@ def test_plan_checks_skips_tla_consistency_for_non_surface_specs_file() -> None:
 def test_plan_checks_selects_tla_tools_digest_only_for_pin_surfaces() -> None:
     """The network reconciliation is selected by pin changes, not by `run_all`.
 
-    An upstream TLA+ re-publish must not turn an unrelated handoff red, so the
-    check is deliberately outside `run_all`; every file that can change the pin
-    still selects it, which is what a rotation PR touches. `--full` adds the
+    A GitHub API outage must not turn an unrelated handoff red, so the check is
+    deliberately outside `run_all`; every file that can change the pin still
+    selects it. `--full` adds the
     branch-diff selection in `main()` (#729), which this pure planner does not
     model.
     """

@@ -15,12 +15,13 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "verification" / "check-tla-tools-digest.py"
 
 PINNED_DIGEST = "a" * 64
-UPSTREAM_DIGEST = "b" * 64
+PUBLISHED_DIGEST = "b" * 64
 TOKEN_VARIABLES = ("GITHUB_PERSONAL_ACCESS_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
 
 
@@ -28,14 +29,14 @@ def _release(
     *,
     version: str = "1.8.0",
     name: str = "tla2tools.jar",
-    digest: str | None = f"sha256:{UPSTREAM_DIGEST}",
+    digest: str | None = f"sha256:{PUBLISHED_DIGEST}",
     extra_assets: list[dict[str, object]] | None = None,
 ) -> dict[str, object]:
     asset: dict[str, object] = {"name": name}
     if digest is not None:
         asset["digest"] = digest
     assets = [asset, *(extra_assets or [])]
-    return {"tag_name": f"v{version}", "assets": assets}
+    return {"tag_name": f"tla-tools-v{version}", "assets": assets}
 
 
 def _write_pin(
@@ -173,13 +174,13 @@ def _serving(respond) -> Iterator[_RecordingServer]:  # type: ignore[no-untyped-
 
 
 def test_matching_fixture_digest_passes(tmp_path: Path) -> None:
-    _write_pin(tmp_path, digest=f"sha256:{UPSTREAM_DIGEST}")
+    _write_pin(tmp_path, digest=f"sha256:{PUBLISHED_DIGEST}")
     fixture = _write_fixture(tmp_path, _release())
 
     result = _run(tmp_path, "--fixture", str(fixture))
 
     assert result.returncode == 0, result.stderr
-    assert f"v1.8.0 verified: sha256 {UPSTREAM_DIGEST}" in result.stdout
+    assert f"v1.8.0 verified: sha256 {PUBLISHED_DIGEST}" in result.stdout
     assert "tla2tools.jar" in result.stdout
     assert "error:" not in result.stderr
 
@@ -195,111 +196,16 @@ def test_mismatched_fixture_digest_fails_with_one_error_line(tmp_path: Path) -> 
     assert len(errors) == 1, result.stderr
     assert "mismatch" in errors[0]
     assert f"pinned {PINNED_DIGEST}" in errors[0]
-    assert f"upstream {UPSTREAM_DIGEST}" in errors[0]
+    assert f"published {PUBLISHED_DIGEST}" in errors[0]
     assert "tla2tools.jar" in errors[0]
     assert "Traceback" not in result.stderr
-
-
-def _outputs(path: Path) -> dict[str, str]:
-    lines = path.read_text(encoding="utf-8").splitlines()
-    return dict(line.split("=", 1) for line in lines)
-
-
-def test_rotate_rewrites_a_drifted_pin_to_the_upstream_digest(tmp_path: Path) -> None:
-    """v1.8.0 is a rolling prerelease: upstream rebuilds its jar under the
-    same tag. --rotate moves the pin to the published digest for the
-    rotation workflow, which then re-runs every spec before proposing it."""
-    _, digest_file = _write_pin(tmp_path, digest=PINNED_DIGEST)
-    fixture = _write_fixture(tmp_path, _release())
-    outputs = tmp_path / "github-output"
-
-    result = _run(
-        tmp_path, "--fixture", str(fixture), "--rotate", "--github-output", str(outputs)
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert digest_file.read_text(encoding="utf-8") == f"{UPSTREAM_DIGEST}\n"
-    assert f"rotated: sha256 {PINNED_DIGEST} -> {UPSTREAM_DIGEST}" in result.stdout
-    assert _outputs(outputs) == {
-        "rotated": "true",
-        "version": "1.8.0",
-        "pinned": PINNED_DIGEST,
-        "upstream": UPSTREAM_DIGEST,
-    }
-
-
-def test_rotate_leaves_a_current_pin_alone(tmp_path: Path) -> None:
-    _, digest_file = _write_pin(tmp_path, digest=UPSTREAM_DIGEST)
-    before = digest_file.read_text(encoding="utf-8")
-    fixture = _write_fixture(tmp_path, _release())
-    outputs = tmp_path / "github-output"
-
-    result = _run(
-        tmp_path, "--fixture", str(fixture), "--rotate", "--github-output", str(outputs)
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert digest_file.read_text(encoding="utf-8") == before
-    assert "verified" in result.stdout
-    assert _outputs(outputs)["rotated"] == "false"
-
-
-def test_rotate_still_fails_closed_without_a_published_digest(tmp_path: Path) -> None:
-    _, digest_file = _write_pin(tmp_path, digest=PINNED_DIGEST)
-    before = digest_file.read_text(encoding="utf-8")
-    fixture = _write_fixture(tmp_path, _release(digest=None))
-
-    result = _run(tmp_path, "--fixture", str(fixture), "--rotate")
-
-    assert result.returncode == 1
-    assert len(_error_lines(result)) == 1, result.stderr
-    assert digest_file.read_text(encoding="utf-8") == before
-
-
-def test_warn_on_drift_reports_a_warning_and_passes(tmp_path: Path) -> None:
-    """The scheduled TLA+ lane reports drift without failing: the rotation
-    workflow resolves it, and the PR gate still fails a drifted pin."""
-    _, digest_file = _write_pin(tmp_path, digest=PINNED_DIGEST)
-    before = digest_file.read_text(encoding="utf-8")
-    fixture = _write_fixture(tmp_path, _release())
-
-    result = _run(tmp_path, "--fixture", str(fixture), "--warn-on-drift")
-
-    assert result.returncode == 0, result.stderr
-    warnings = [line for line in result.stdout.splitlines() if line.startswith("::warning::")]
-    assert len(warnings) == 1, result.stdout
-    assert f"pinned {PINNED_DIGEST}" in warnings[0]
-    assert f"upstream {UPSTREAM_DIGEST}" in warnings[0]
-    assert digest_file.read_text(encoding="utf-8") == before
-
-
-def test_warn_on_drift_still_fails_closed_without_a_published_digest(
-    tmp_path: Path,
-) -> None:
-    _write_pin(tmp_path, digest=PINNED_DIGEST)
-    fixture = _write_fixture(tmp_path, _release(digest=None))
-
-    result = _run(tmp_path, "--fixture", str(fixture), "--warn-on-drift")
-
-    assert result.returncode == 1
-    assert len(_error_lines(result)) == 1, result.stderr
-
-
-def test_rotate_and_warn_on_drift_are_exclusive(tmp_path: Path) -> None:
-    _write_pin(tmp_path)
-    fixture = _write_fixture(tmp_path, _release())
-
-    result = _run(tmp_path, "--fixture", str(fixture), "--rotate", "--warn-on-drift")
-
-    assert result.returncode == 2
-    assert "not allowed with" in result.stderr
 
 
 def test_digest_differing_in_one_byte_fails_with_both_digests(
     tmp_path: Path,
 ) -> None:
     """A prefix-only comparison must not pass a near-miss digest."""
-    near_miss = UPSTREAM_DIGEST[:-1] + ("c" if UPSTREAM_DIGEST[-1] != "c" else "d")
+    near_miss = PUBLISHED_DIGEST[:-1] + ("c" if PUBLISHED_DIGEST[-1] != "c" else "d")
     _write_pin(tmp_path, digest=near_miss)
     fixture = _write_fixture(tmp_path, _release())
 
@@ -309,7 +215,47 @@ def test_digest_differing_in_one_byte_fails_with_both_digests(
     errors = _error_lines(result)
     assert len(errors) == 1, result.stderr
     assert f"pinned {near_miss}" in errors[0]
-    assert f"upstream {UPSTREAM_DIGEST}" in errors[0]
+    assert f"published {PUBLISHED_DIGEST}" in errors[0]
+
+
+HOSTED_URL = (
+    "https://github.com/Ambiguous-Interactive/fortress-rollback/releases/download/"
+    "tla-tools-v${%s}/tla2tools.jar"
+)
+
+
+@pytest.mark.parametrize(
+    ("consumer", "variable"),
+    [
+        (".devcontainer/Dockerfile", "TLA_TOOLS_VERSION"),
+        (".devcontainer/README.md", "TLA_TOOLS_VERSION"),
+        (".devcontainer/setup-tla-tools.sh", "TLA_TOOLS_VERSION"),
+        ("docs/tlaplus-tooling-research.md", "TLA_TOOLS_VERSION"),
+        ("scripts/verification/fetch-tla-tools.sh", "VERSION"),
+        ("scripts/verification/verify-tla.sh", "TLA_TOOLS_VERSION"),
+    ],
+)
+def test_every_consumer_downloads_the_hosted_copy(consumer: str, variable: str) -> None:
+    """Upstream rebuilds v1.8.0 in place, so nothing may download from it (#777)."""
+    text = (REPO_ROOT / consumer).read_text(encoding="utf-8")
+    assert HOSTED_URL % variable in text
+    assert "tlaplus/tlaplus/releases/download" not in text
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job"),
+    [("ci-verification.yml", "tla-verification"), ("ci-pr.yml", "tla-tools-pin")],
+)
+def test_each_tla_job_fails_on_a_mismatched_pin(workflow: str, job: str) -> None:
+    """The hosted copy never changes, so a mismatch is always an error (#777)."""
+    path = REPO_ROOT / ".github" / "workflows" / workflow
+    steps = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"][job]["steps"]
+    reconcile = [step for step in steps if SCRIPT.name in str(step.get("run", ""))]
+    assert [step["run"] for step in reconcile] == [
+        f"python3 scripts/verification/{SCRIPT.name}"
+    ]
+    assert "continue-on-error" not in reconcile[0]
+    assert "if" not in reconcile[0]
 
 
 def test_missing_tools_asset_fails_closed(tmp_path: Path) -> None:
@@ -321,7 +267,7 @@ def test_missing_tools_asset_fails_closed(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert "has no tla2tools.jar asset" in result.stderr
     assert f"pinned {PINNED_DIGEST}" in result.stderr
-    assert "upstream digest unavailable" in result.stderr
+    assert "published digest unavailable" in result.stderr
 
 
 def test_asset_without_a_published_digest_fails_closed(tmp_path: Path) -> None:
@@ -333,7 +279,7 @@ def test_asset_without_a_published_digest_fails_closed(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert "has no published digest" in result.stderr
     assert f"pinned {PINNED_DIGEST}" in result.stderr
-    assert "upstream digest unavailable" in result.stderr
+    assert "published digest unavailable" in result.stderr
 
 
 def test_non_sha256_asset_digest_fails_closed(tmp_path: Path) -> None:
@@ -354,19 +300,19 @@ def test_release_tag_for_a_different_version_fails_closed(tmp_path: Path) -> Non
     result = _run(tmp_path, "--fixture", str(fixture))
 
     assert result.returncode == 1
-    assert "describes v1.9.0, not the pinned v1.8.0" in result.stderr
+    assert "describes tla-tools-v1.9.0, not the pinned tla-tools-v1.8.0" in result.stderr
     assert f"pinned {PINNED_DIGEST}" in result.stderr
 
 
 def test_version_with_a_leading_v_fails_closed(tmp_path: Path) -> None:
-    """Both the fetcher and the reconciler build the URL as `v<version>`."""
+    """Both the fetcher and the reconciler build the tag as `tla-tools-v<version>`."""
     _write_pin(tmp_path, version="v1.8.0")
 
     result = _run(tmp_path)
 
     assert result.returncode == 1
     assert "without a leading 'v'" in result.stderr
-    assert "vv1.8.0" not in result.stderr
+    assert "tla-tools-vv1.8.0" not in result.stderr
 
 
 @pytest.mark.parametrize("missing", ["version", "digest"])
@@ -411,18 +357,18 @@ def test_plain_http_to_a_public_host_fails_closed(tmp_path: Path) -> None:
 
 
 def test_loopback_api_matches_the_published_digest(tmp_path: Path) -> None:
-    _write_pin(tmp_path, digest=f"sha256:{UPSTREAM_DIGEST}")
+    _write_pin(tmp_path, digest=f"sha256:{PUBLISHED_DIGEST}")
     with _serving(_json_response(_release())) as server:
         result = _run(tmp_path, "--api-url", server.url)
 
     assert result.returncode == 0, result.stderr
     path, headers = server.requests[0]
-    assert path == "/repos/tlaplus/tlaplus/releases/tags/v1.8.0"
+    assert path == "/repos/Ambiguous-Interactive/fortress-rollback/releases/tags/tla-tools-v1.8.0"
     assert "authorization" not in headers
 
 
 def test_loopback_api_sends_the_configured_token(tmp_path: Path) -> None:
-    _write_pin(tmp_path, digest=f"sha256:{UPSTREAM_DIGEST}")
+    _write_pin(tmp_path, digest=f"sha256:{PUBLISHED_DIGEST}")
     with _serving(_json_response(_release())) as server:
         result = _run(tmp_path, "--api-url", server.url, token="test-credential")
 

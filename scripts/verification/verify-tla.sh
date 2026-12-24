@@ -50,7 +50,7 @@ if [[ -z "$TLA_TOOLS_VERSION" ]]; then
     echo "Error: TLA+ tools version is empty" >&2
     exit 1
 fi
-TLA_TOOLS_URL="${TLA_TOOLS_URL:-https://github.com/tlaplus/tlaplus/releases/download/v${TLA_TOOLS_VERSION}/tla2tools.jar}"
+TLA_TOOLS_URL="${TLA_TOOLS_URL:-https://github.com/Ambiguous-Interactive/fortress-rollback/releases/download/tla-tools-v${TLA_TOOLS_VERSION}/tla2tools.jar}"
 TLA_WORKERS="${TLA_WORKERS:-auto}"
 TLA_MEMORY="${TLA_MEMORY:-4g}"
 TLA_DEPTH="${TLA_DEPTH:-}"

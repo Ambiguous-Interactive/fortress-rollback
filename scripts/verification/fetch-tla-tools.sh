@@ -2,7 +2,7 @@
 # Fetch the repository-pinned TLA+ tools jar and verify its SHA-256.
 #
 # The managed cache is described by three files:
-#   .tla-tools-version  the pinned tlaplus release tag
+#   .tla-tools-version  the hosted copy, release `tla-tools-v<version>` here
 #   .tla-tools-digest   the release asset's SHA-256
 #   .tla-tools/         the downloaded jar plus a version+digest sentinel
 #
@@ -137,7 +137,7 @@ if [[ -z "$VERSION" ]]; then
     fail "TLA+ tools version is empty"
 fi
 if [[ -z "$URL" ]]; then
-    URL="https://github.com/tlaplus/tlaplus/releases/download/v${VERSION}/tla2tools.jar"
+    URL="https://github.com/Ambiguous-Interactive/fortress-rollback/releases/download/tla-tools-v${VERSION}/tla2tools.jar"
 fi
 
 DIGEST=""

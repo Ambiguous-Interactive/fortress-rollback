@@ -33,7 +33,7 @@ from pathlib import Path
 CACHE_DIR = ".tla-tools/"
 REMEDIATION = (
     "Files under `.tla-tools/` must never be tracked. The directory is a\n"
-    "runtime cache; the pinned upstream version lives in `.tla-tools-version`.\n"
+    "runtime cache; the pinned version lives in `.tla-tools-version`.\n"
     "\n"
     "Fix:\n"
     "    git rm --cached -r .tla-tools/\n"

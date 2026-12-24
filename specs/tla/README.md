@@ -889,34 +889,38 @@ Use the verification scripts from the project root:
 The script automatically downloads TLC tools if needed. Every managed download
 and cached jar is verified against the SHA-256 in `.tla-tools-digest`; a
 mismatch fails with one `error:` line and removes the bad file so the next run
-retries. When rotating the tools version, update `.tla-tools-version` and
-`.tla-tools-digest` together from the release asset's `sha256:` digest, then
-reconcile the pair with the published release metadata:
+retries.
+
+The TLA+ project rebuilds its `v1.8.0` jar in place, which used to break this
+pin (#777). The jar therefore comes from this repository's own releases: an
+unmodified, tested copy tagged `tla-tools-v<version>`, where `<version>` is the
+upstream version plus the TLC build stamp. An asset is never replaced, so a new
+build needs a new tag.
+
+To move to a newer build:
+
+1. Download `tla2tools.jar` from the upstream release and record its SHA-256.
+   Run every spec on a copy:
+   `TLA_TOOLS_JAR=/path/to/tla2tools.jar ./scripts/verification/verify-tla.sh`.
+   The new jar is unreviewed code, so run it in a disposable container or VM
+   with a throwaway checkout, no credentials, and no caches shared with other
+   work.
+2. Publish the original file, never the copy from the test environment, as a
+   prerelease here, tagged `tla-tools-v<version>`, with
+   its upstream build and SHA-256 in the notes. This needs maintainer approval.
+3. Update `.tla-tools-version` and `.tla-tools-digest` in the same commit, using
+   the SHA-256 recorded in step 1. Then reconcile the pair with the published
+   release metadata:
 
 ```bash
 python3 scripts/verification/check-tla-tools-digest.py
 ```
 
 The reconciler reads the GitHub releases API and fails with one `error:` line
-naming the version, the pinned digest, and the upstream digest. It runs in the
-required PR gate (`TLA+ Tools Pin Reconciliation`) whenever a candidate changes
-the pin or one of its consumers, and in the agent preflight for the same changed
-files. The TLA+ project rebuilds the rolling `tla2tools.jar` under an existing
-release tag, so the published digest can change with no commit in this
-repository. The `TLA+ Model Checking` job therefore runs it with
-`--warn-on-drift`, which turns drift into one warning. That job still fails if
-its jar cache misses: upstream no longer serves the reviewed jar, so the fetcher
-rejects the rebuilt one. The failure lasts until the rotation PR merges.
-
-The daily `TLA+ Tools Rotation` workflow
-(`.github/workflows/tla-tools-rotation.yml`) runs the reconciler with
-`--rotate`, so it rewrites `.tla-tools-digest` to the published digest on drift.
-Its `verify` job runs every spec on the rebuilt jar, holding no secrets and a
-read-only token. Only if all pass does its `propose` job, on a fresh runner that
-runs nothing from the jar, open a rotation PR as the automation App. A person
-reviews and merges it. For a manual rotation or a version change, update both
-pin files in the same commit and record the upstream release in the pull
-request.
+naming the version, the pinned digest, and the published digest. It runs in the
+`TLA+ Model Checking` job, in the required PR gate (`TLA+ Tools Pin
+Reconciliation`) whenever a candidate changes the pin or one of its consumers,
+and in the agent preflight for the same changed files.
 
 An explicit `TLA_TOOLS_JAR` that resolves outside the managed cache is
 caller-managed and skips the digest check; a relative spelling of the managed
