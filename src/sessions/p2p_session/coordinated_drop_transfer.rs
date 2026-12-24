@@ -922,12 +922,60 @@ impl<T: Config> P2PSession<T> {
         Ok(relay)
     }
 
-    /// Halts on a certificate that removed or omitted this session. The mesh dropped the target at
-    /// its cut, so this session's frames past the cut are not the mesh's (#1138).
-    fn coordinated_drop_halt_on_unknown_commit(&mut self, commit: DropCommit) {
-        if commit.cut.is_valid() {
+    /// Caps what this session reports once halted at the cut of a certificate it did not apply.
+    /// The mesh dropped the target there, so frames past the cut are not the mesh's (#1138).
+    fn cap_at_unapplied_cut(&mut self, commit: &DropCommit) {
+        if commit.cut.is_valid() && !self.coordinated_drop_applied(commit) {
             self.cap_halted_confirmation(commit.cut);
         }
+    }
+
+    /// Whether this session itself applied the removal `commit` certifies.
+    fn coordinated_drop_applied(&self, commit: &DropCommit) -> bool {
+        self.coordinated_drop
+            .committed
+            .values()
+            .any(|fence| fence.operation == commit.operation)
+            || self.coordinated_drop_commit_is_stale(commit)
+    }
+
+    /// Hears a certificate after this session halted: the survivors' cut can arrive last (#1138).
+    ///
+    /// A cut below what the session can still report needs the same evidence that would halt a
+    /// running session, or one peer could pull the reported frame back. Until it has that evidence
+    /// it does not acknowledge, because the ack stops the other members' copies.
+    pub(super) fn coordinated_drop_hear_commit_while_halted(
+        &mut self,
+        commit: DropCommit,
+        source: u16,
+    ) {
+        if self.coordinated_drop_applied(&commit) {
+            return;
+        }
+        let coordinator = PlayerHandle::new(usize::from(commit.operation.coordinator));
+        let lowers_cap = self
+            .halt_confirmed_ceiling
+            .into_iter()
+            .chain(self.halt_final_frame)
+            .all(|limit| commit.cut < limit)
+            && self.coordinated_drop_target_generation_acceptable(
+                coordinator,
+                commit.operation.coordinator_generation,
+            );
+        if lowers_cap {
+            if !self.coordinated_drop_unseen_commit_corroborated(commit, Some(source)) {
+                return;
+            }
+            self.cap_at_unapplied_cut(&commit);
+        }
+        if !self.coordinated_drop_knows_operation(commit.operation) {
+            self.coordinated_drop_ack_unknown_commit(commit);
+        }
+    }
+
+    /// Halts on a certificate that removed or omitted this session.
+    fn coordinated_drop_halt_on_unknown_commit(&mut self, commit: DropCommit) {
+        self.cap_at_unapplied_cut(&commit);
         self.enter_fail_closed_disconnect_state_at(self.confirmed_frame_fold());
         self.coordinated_drop_ack_unknown_commit(commit);
     }
@@ -1049,6 +1097,7 @@ impl<T: Config> P2PSession<T> {
             // attempt yield when it carries the same evidence a certificate
             // needs; one peer must not fail-close an active attempt.
             if self.coordinated_drop_unseen_commit_corroborated(commit, source) {
+                self.cap_at_unapplied_cut(&commit);
                 return Err(DropAbortReason::ParticipantLost);
             }
             return Ok(());

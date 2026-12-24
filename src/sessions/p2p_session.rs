@@ -2930,8 +2930,8 @@ impl<T: Config> P2PSession<T> {
     /// holds, which can reach past `confirmed_frame()`.
     ///
     /// After a fail-closed transition the replay can reach past
-    /// `confirmed_frame()`. It has no checksum from the last frame on
-    /// that the session can vouch for. Frames recorded before the
+    /// `confirmed_frame()`. Rows from the last frame the session
+    /// can vouch for onward carry no checksum. Frames recorded before the
     /// transition keep the inputs they were recorded with, even if a
     /// disconnect learned of later would have changed them.
     ///
@@ -3086,9 +3086,10 @@ impl<T: Config> P2PSession<T> {
     /// The last frame a halted session can vouch for, if it is missing a correction (#1138). The
     /// states after it stay speculative, and so may the inputs.
     ///
-    /// For a pending rollback that is its first frame: the state there is right, and the inputs
-    /// already are the corrected ones. It is read live, because gossip can lower a freeze after the
-    /// halt.
+    /// For a pending rollback that is its first frame: the state there is right, and
+    /// `confirmed_inputs` already returns what the rollback would re-simulate with, for a legacy
+    /// `Halt` drop too (blank in both). It is read live, because gossip can lower a freeze after
+    /// the halt.
     fn halted_final_frame(&self) -> Option<Frame> {
         self.halt_confirmed_ceiling?;
         let pending_rollback = self

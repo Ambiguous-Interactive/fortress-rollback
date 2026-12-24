@@ -10550,9 +10550,7 @@ fn an_unseen_removal_certificate_stops_confirmation_at_its_cut() {
             (Frame::NULL, None),
         ] {
             let mut session = five_player_majority_session(PlayerHandle::new(1));
-            for status in &mut session.local_connect_status {
-                status.last_frame = Frame::new(3);
-            }
+            confirm_through(&mut session, Frame::new(3));
             if own_attempt {
                 session
                     .begin_coordinated_drop(PlayerHandle::new(3))
@@ -10583,6 +10581,240 @@ fn an_unseen_removal_certificate_stops_confirmation_at_its_cut() {
             );
         }
     }
+}
+
+/// Makes every member report every slot received through `frame`, so the session confirms it.
+fn confirm_through(session: &mut P2PSession<TestConfig>, frame: Frame) {
+    let status = ConnectionStatus {
+        disconnected: false,
+        last_frame: frame,
+        epoch: 0,
+    };
+    for local in &mut session.local_connect_status {
+        local.last_frame = frame;
+    }
+    for endpoint in session.player_reg.remotes.values_mut() {
+        for handle in 0..session.num_players {
+            endpoint.set_peer_connect_status_for_tests(PlayerHandle::new(handle), status);
+        }
+    }
+}
+
+/// Queues `commit` in the mailbox of the endpoint at `source`, as if it had just arrived.
+fn deliver_commit(session: &mut P2PSession<TestConfig>, source: u16, commit: DropCommit) {
+    session
+        .player_reg
+        .remotes
+        .get_mut(&test_addr(9400 + source))
+        .expect("source endpoint")
+        .handle_message(&Message {
+            header: MessageHeader::new(1),
+            body: MessageBody::DropCommit(commit),
+        });
+}
+
+/// #1138: a session that halted first and hears the survivors' cut second still stops at that cut,
+/// whether the certificate names its own closed attempt or an operation it never saw. One member's
+/// copy is not evidence, so it neither moves the value nor is acknowledged.
+#[test]
+fn a_halted_session_stops_at_a_corroborated_cut_it_hears_later() {
+    for own_operation in [false, true] {
+        for same_batch in [false, true] {
+            let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let mut session = n_player_majority_session_with_socket(
+                PlayerHandle::new(1),
+                5,
+                RecordingSocket {
+                    sent: Arc::clone(&sent),
+                },
+            );
+            confirm_through(&mut session, Frame::new(3));
+            let mut commit = DropCommit {
+                cut: Frame::new(1),
+                ..unseen_removal_commit(1)
+            };
+            if own_operation {
+                session
+                    .begin_coordinated_drop(PlayerHandle::new(3))
+                    .expect("the attempt opens");
+                commit.operation = session
+                    .coordinated_drop
+                    .active
+                    .as_ref()
+                    .expect("active attempt")
+                    .operation;
+                session.coordinated_drop_fail_closed(DropAbortReason::Timeout, false);
+            } else {
+                session.enter_fail_closed_disconnect_state_at(Frame::new(3));
+            }
+            assert_eq!(session.confirmed_frame(), Frame::new(3));
+            let acks = |session: &mut P2PSession<TestConfig>| {
+                flush_session_sends(session);
+                let captured = sent.lock().expect("recording socket lock");
+                captured
+                    .iter()
+                    .filter(|message| {
+                        matches!(
+                            &message.body,
+                            MessageBody::DropReport(report)
+                                if report.stage == DropReportStage::TargetAck
+                        )
+                    })
+                    .count()
+            };
+
+            deliver_commit(&mut session, 0, commit);
+            if !same_batch {
+                session.poll_coordinated_drop();
+                deliver_commit(&mut session, 0, commit);
+                session.poll_coordinated_drop();
+                assert_eq!(
+                    session.confirmed_frame(),
+                    Frame::new(3),
+                    "one member repeating itself is not evidence"
+                );
+                assert_eq!(acks(&mut session), 0, "the member must keep sending");
+            }
+            deliver_commit(&mut session, 2, commit);
+            session.poll_coordinated_drop();
+
+            assert_eq!(session.confirmed_frame(), Frame::new(1));
+            let acked = acks(&mut session);
+            assert_eq!(acked > 0, !own_operation, "only a removed target acks");
+            deliver_commit(&mut session, 4, commit);
+            session.poll_coordinated_drop();
+            assert_eq!(session.confirmed_frame(), Frame::new(1));
+            assert_eq!(
+                acks(&mut session) > acked,
+                !own_operation,
+                "a cut already accounted for is acknowledged again at once"
+            );
+        }
+    }
+}
+
+/// #1138: certificates that say nothing about this halted session's frames leave them alone: a
+/// stale coordinator generation, an invalid cut, and a removal this session applied itself.
+#[test]
+fn a_halted_session_ignores_cuts_that_are_not_news() {
+    let commit = DropCommit {
+        cut: Frame::new(1),
+        ..unseen_removal_commit(3)
+    };
+    let mut stale_generation = commit;
+    stale_generation.operation.coordinator_generation = 7;
+    let invalid_cut = DropCommit {
+        cut: Frame::NULL,
+        ..commit
+    };
+    for (label, commit, applied, fenced) in [
+        ("stale generation", stale_generation, false, false),
+        ("invalid cut", invalid_cut, false, false),
+        ("applied, journaled", commit, true, false),
+        ("applied, fenced", commit, false, true),
+    ] {
+        let mut session = five_player_majority_session(PlayerHandle::new(1));
+        confirm_through(&mut session, Frame::new(3));
+        if applied {
+            session.coordinated_drop_record_closed_cut(&commit);
+        }
+        if fenced {
+            session.coordinated_drop.committed.insert(
+                PlayerHandle::new(3),
+                CoordinatedDropFence {
+                    operation: commit.operation,
+                    target_generation: 0,
+                    cut: commit.cut,
+                },
+            );
+        }
+        session.enter_fail_closed_disconnect_state_at(Frame::new(3));
+        for source in [0, 2, 4] {
+            deliver_commit(&mut session, source, commit);
+        }
+        let reports = sent_message_count(&session, crate::metrics::MessageKind::DropReport);
+        session.poll_coordinated_drop();
+        assert_eq!(session.confirmed_frame(), Frame::new(3), "{label}");
+        assert_eq!(
+            sent_message_count(&session, crate::metrics::MessageKind::DropReport) > reports,
+            !applied && !fenced,
+            "{label}: only a removal this session did not apply is acknowledged"
+        );
+    }
+}
+
+/// #1138: a certificate for another removal this session knows of, which makes its own attempt
+/// yield, caps it at the cut that certificate names.
+#[test]
+fn yielding_to_another_known_certificate_stops_confirmation_at_its_cut() {
+    let mut session = five_player_majority_session(PlayerHandle::new(1));
+    confirm_through(&mut session, Frame::new(3));
+    let commit = DropCommit {
+        cut: Frame::new(1),
+        ..unseen_removal_commit(2)
+    };
+    session
+        .begin_coordinated_drop(PlayerHandle::new(3))
+        .expect("the attempt opens");
+    let active = session
+        .coordinated_drop
+        .active
+        .as_mut()
+        .expect("active attempt");
+    // The lower operation: the known certificate outranks it.
+    active.operation = DropOperationId {
+        sequence: 0,
+        ..commit.operation
+    };
+    session.coordinated_drop_note_rejected(
+        commit.operation,
+        &[DropTarget {
+            handle: 2,
+            generation: 0,
+        }],
+    );
+    for source in [0, 2] {
+        deliver_commit(&mut session, source, commit);
+    }
+    session.poll_coordinated_drop();
+    assert_eq!(session.current_state(), SessionState::Synchronizing);
+    assert_eq!(session.confirmed_frame(), Frame::new(1));
+}
+
+/// #1138: the message that halts a session does not hide the cuts delivered with it.
+#[test]
+fn a_batch_that_halts_the_session_still_delivers_its_cuts() {
+    let mut session = five_player_majority_session(PlayerHandle::new(1));
+    confirm_through(&mut session, Frame::new(3));
+    session
+        .begin_coordinated_drop(PlayerHandle::new(3))
+        .expect("the attempt opens");
+    let active = session
+        .coordinated_drop
+        .active
+        .as_mut()
+        .expect("active attempt");
+    active.cut = Some(Frame::new(3));
+    let commit = DropCommit {
+        operation: active.operation,
+        cut: Frame::new(1),
+        cut_digest: 7,
+    };
+    let coordinator = commit.operation.coordinator;
+    let other = [0_u16, 2, 4]
+        .into_iter()
+        .find(|member| *member != coordinator)
+        .expect("another member");
+    assert_eq!(
+        coordinator, 0,
+        "a remote coordinator, heard before the others"
+    );
+    for source in [coordinator, other] {
+        deliver_commit(&mut session, source, commit);
+    }
+    session.poll_coordinated_drop();
+    assert_eq!(session.current_state(), SessionState::Synchronizing);
+    assert_eq!(session.confirmed_frame(), Frame::new(1));
 }
 
 /// #985 review: a source outside the epoch is never certificate evidence,
@@ -17431,9 +17663,7 @@ fn refusing_a_cut_below_the_hold_stops_confirmation_at_the_cut() {
             started_at: now,
         });
 
-        for status in &mut session.local_connect_status {
-            status.last_frame = Frame::new(3);
-        }
+        confirm_through(&mut session, Frame::new(3));
 
         if already_halted {
             session.enter_fail_closed_disconnect_state_at(held_at);
@@ -17445,7 +17675,7 @@ fn refusing_a_cut_below_the_hold_stops_confirmation_at_the_cut() {
 
         assert_eq!(session.halt_confirmed_ceiling, Some(held_at));
         assert_eq!(session.halt_final_frame, lost);
-        assert!(session.confirmed_frame() <= lost.unwrap_or(held_at));
+        assert_eq!(session.confirmed_frame(), lost.unwrap_or(held_at));
     }
 }
 
