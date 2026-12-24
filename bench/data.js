@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798064894475,
+  "lastUpdate": 1798071037336,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "59baf0d44f7c3b207f6cb56f1e3f1f80264dcc4d",
-          "message": "fix(hot-join): an N-peer joiner reserves its carried-dead slots so a later refill does not tear it down (#1049) (#1059)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1049.\n\n## Problem (P2: fails closed; the earlier joiner tears down)\n\nThe setup is a 5-player `ContinueWithout` mesh. D drops, then C drops. A\njoiner refills C; its snapshot carries D as dead with freeze 7, below\nthe snapshot baseline S = 19. A second joiner then refills D, either\nafter the first join finishes or while it is still running.\n\nThe first joiner failed closed with \"converged freeze frame NULL_FRAME …\nbelow the joiner's snapshot baseline\" and tore down, so two slots\ndropped in turn could not both be refilled.\n\n## Root cause\n\nI reproduced this and then confirmed it with temporary local prints,\nwhich have been removed. After its apply, the first joiner left its\nendpoint toward D's address open and unreserved. D's new occupant\ncompleted a handshake with that endpoint before the first joiner\naccepted D's reactivation. The occupant's default `{connected, NULL}`\nper-slot status then entered `update_player_disconnects` and lowered D's\nfreeze from 7 to NULL, below the baseline.\n\nSurvivors don't hit this. A survivor's endpoint for a dropped slot is\nclosed, and when it accepts a reactivation it reserves the slot, which\nkeeps the endpoint out of the folds until reopen.\n\n## Fix\n\n- **Apply** (`apply_buffered_npeer_snapshot`): an endpoint that carries\nno live slot gets the shape a survivor gives a slot whose reactivation\nit has accepted. Its handles go into `reserved_slots`, which keeps them\nout of the confirmed-frame and disconnect folds and suppresses their\ndisconnect and sync-timeout events. The endpoint stays open, and it is\nexcluded from the joiner's late backfill, because the reopen backfills\nthe occupant from its own activation frame.\n- **Rejected alternative:** I tried closing the endpoint first. It fixed\nthe sequential case but stalled the concurrent one. The occupant had\nalready bound to the endpoint's connection ID, the survivor's\ndirective-time rearm started a new ID era that the occupant filtered,\nand the serve waited for an ack that never came. The directive handler\nalready leaves a live channel alone, which is the reason the endpoint\nstays open.\n- **Guard** (`converge_reserved_slot_freeze`): a reserved slot's freeze\nlowering now goes through this function instead of\n`disconnect_player_at_frames`, so it gets the same snapshot-baseline\nrule. A real lowering strictly below the applied snapshot frame fails\nclosed and tears down rather than re-rolling. The latched ceiling is the\ncaller's pre-mutation `confirmed_frame`. The existing relay-residual\ntest\n`npeer_quad_committed_joiner_fold_below_snapshot_baseline_fails_closed_for_rejoin`\nnow exercises this path, and it fails with the guard disabled.\n\n## Test (red first)\n\n\n`npeer_second_join_refills_a_carried_dead_slot_while_the_first_joiner_runs`\nuses the integration `Joiner`, generalized to any slot by `build_at`. It\ncovers three orders for the second join:\n\n- `AfterFirst`: the second joiner arrives after the first join has\ncompleted.\n- `Concurrent`: both joiners start together. D's reactivation reaches C\nas C commits, so C accepts it at once. This order passed before the fix\ntoo; it stays as a regression guard and is documented that way.\n- `OccupantBoundBeforeDirective`: D's occupant connects to C while A↔D\nis blocked, and C commits and advances 40 rounds before the directive\narrives.\n\nFor each order it asserts:\n\n- both joiners reach Running and stay there;\n- the mesh and both joiners keep confirming for 60 rounds;\n- neither joiner reports an error;\n- there is no desync.\n\nOn main, `AfterFirst` and `OccupantBoundBeforeDirective` each fail on\ntheir own with the #1049 message.\n\n## Validation\n\n- fmt.\n- clippy: the workspace with all-targets and the tier's feature set, and\nwith no `hot-join`.\n- nextest: the full feature set 4044, the hot-join set 4043, lib 2537,\nsessions 348, simulation (hot-join) 502. No simulation digest moved.\n- `agent-preflight --full`.\n- Violation-site baseline updated, with one new site for the guard.\n- Model impact: none.\n\n## Review\n\nA fresh-context review found no Critical or Major problems. It checked\nevery `reserved_slots` consumer at a non-coordinator joiner, the\nreservation lifecycle (removed at reopen and at the defensive reopen on\ncommit, restored on abort), the backfill exclusion, and the guard\ncondition.\n\nIts Minor findings are fixed:\n\n- the concurrent order was not a red witness, so the delayed order was\nadded;\n- the guard now latches the caller's pre-mutation ceiling;\n- a rustdoc block was attached to the wrong function;\n- the comment now lists the reservation's other effects;\n- the violation text and the CHANGELOG wording are corrected.\n\nTwo out-of-scope items are filed: #1057 (P3 residual: an occupant bound\nlong before the directive could overflow the output limit) and #1058\n(P3, pre-existing: a build-time reserved slot carried live stays\nreserved at the joiner).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-14T07:43:25Z",
-          "tree_id": "2faade63583b5746206b3092d6bafeb3c64900e1",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/59baf0d44f7c3b207f6cb56f1e3f1f80264dcc4d"
-        },
-        "date": 1797235052261,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 61115,
-            "range": "± 1321",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 32991,
-            "range": "± 661",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1687,
-            "range": "± 106",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1555,
-            "range": "± 108",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3136,
-            "range": "± 177",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3000,
             "range": "± 184",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "608c740ff86cd795edcb2b6b6686254208050f16",
+          "message": "fix(session): keep other players' open predictions when a drop leaves nothing to re-simulate (#1170) (#1171)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** Fix a silent desync (P0, #1170) that an ordinary player drop\ncan cause with default features.\n\n**Cause.** When a re-simulation is owed at the current frame there is\nnothing to roll back, so `adjust_gamestate` reset the prediction state\nof *every* input queue and returned. If that same `advance_frame` then\nstopped at the prediction limit, nothing predicted those frames again.\nAnother player's late real input was accepted without being compared\nwith the value already simulated, so the wrong history stayed.\n\nIt needs `SaveMode::EveryFrame` (the default), 3+ players, one player\nlagging until this peer hits its prediction limit, and another dropped\nwith its last input at `current - 1`. The hot-join abort path can reach\nthe same branch.\n\n**Fix.** That branch now resets only the queues that hold a detected\nmisprediction. Their earlier frames have all arrived and matched, so\nnothing is lost. Every other queue keeps its open prediction.\n\n**Evidence.**\n\n- The new test fails on `main` for `EveryFrame` (`loaded []`: no\nrollback) and passes here. `Sparse` was never affected; the test covers\nit as a behavior check.\n- The fresh-context reviewer ran a randomized probe (not committed):\n11,998 four-player drops over windows 1-8, input delays 0-2 and both\nsave modes, compared with the true inputs. Divergent histories: 295 with\nthe old behavior, 0 with the fix.\n\n**CAP:** no posture change. **Risk.** A queue could keep stale\nprediction state; a kept prediction equals what a reset would recompute,\nbecause every arrival so far matched it. **Rollback.** Revert.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed; a comment in `Rollback.tla` now quotes the\nnew call)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (run with\n`tokio,json,hot-join,sync-send` and with no features, both `-D\nwarnings`)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `drop_at_the_current_frame_keeps_other_players_open_predictions`\n\n**Manual testing performed, on the final tree:**\n\n- `cargo tfull` 4,153 passed; nextest with `tokio,json,hot-join` 4,138\npassed; doctests; script tests 3,675 passed, 2 skipped.\n- Rustdoc with `-D warnings`; public API census unchanged; model impact\nnone; changelog, doc-claims and link checks; full agent preflight. TLC\nwas not run locally (comment-only change).\n\n## Related Issues\n\nFixes #1170. Found while testing #1148.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-23T23:55:29Z",
+          "tree_id": "54b6364c32fbe9f26bf1ffe2116e20ffd0bc097e",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/608c740ff86cd795edcb2b6b6686254208050f16"
+        },
+        "date": 1798071035379,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 40017,
+            "range": "± 1271",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 24015,
+            "range": "± 792",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 8",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1243,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2769,
+            "range": "± 182",
             "unit": "ns/iter"
           }
         ]
