@@ -35,7 +35,7 @@ time. Reserve the last 30 minutes for closeout.
 | 20–40 | Deep analysis (only if no work) or task card | At most three evidence-backed findings; pick one; claim it |
 | 40–130 | Implement red to green | Failing test or repro first; fast tier; checkpoint at 120 |
 | 130–150 | Full validation and open PR | Full tier, preflight, triggered lanes; one PR |
-| 150–165 | Review and merge cycle | At most two review rounds and two CI rounds; merge queue |
+| 150–165 | Review and merge cycle | At most 10 review rounds and 10 CI rounds; merge queue |
 | 165–180 | Closeout | PLAN, progress log, git sync, branch cleanup, handoff |
 
 Cutoffs:
@@ -265,7 +265,7 @@ Never trust a bare `gh pr edit` exit status or a hand-rolled PATCH that does not
 
 Review and CI budget:
 
-- At most two review rounds and two CI rounds.
+- At most 10 review rounds and 10 CI rounds per PR (operator, 2026-12-24).
 - Fix Critical and Major findings; record Minor findings as issues unless they affect correctness.
 - Poll checks at 10-minute intervals, not with a watch loop.
 - Twenty minutes of total CI wait per session. If the budget is exhausted, hand off the open PR.
