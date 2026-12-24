@@ -428,7 +428,8 @@ fn test_session_with_mixed_configs() -> Result<(), FortressError> {
     let remote_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 65432);
 
     let _sess = SessionBuilder::<StubConfig>::new()
-        .with_num_players(2).unwrap()
+        .with_num_players(2)
+        .unwrap()
         // Only set sync and time sync config, leave others at defaults
         .with_sync_config(SyncConfig::lan())
         .with_time_sync_config(TimeSyncConfig::lan())
