@@ -1000,14 +1000,15 @@ def test_claim_pr_is_idempotent_for_the_same_number(tmp_path: Path) -> None:
     assert state["prs"] == [101]
 
 
-def test_claim_pr_rejects_a_third_pr(tmp_path: Path) -> None:
+def test_claim_pr_rejects_a_fourth_pr(tmp_path: Path) -> None:
     path = tmp_path / "budget.json"
     session_budget.start("session-1", 180, now=START, path=path)
     session_budget.claim_pr(101, "session-1", now=START, path=path)
     session_budget.claim_pr(102, "session-1", now=START, path=path)
+    session_budget.claim_pr(103, "session-1", now=START, path=path)
 
     with pytest.raises(session_budget.BudgetError, match="exhausted"):
-        session_budget.claim_pr(103, "session-1", now=START, path=path)
+        session_budget.claim_pr(104, "session-1", now=START, path=path)
 
 
 def test_claim_pr_rejects_an_expired_budget(tmp_path: Path) -> None:
@@ -1026,6 +1027,7 @@ def test_check_reports_pr_budget_exhaustion(
     session_budget.start("session-1", 180, now=START, path=path)
     session_budget.claim_pr(101, "session-1", now=START, path=path)
     session_budget.claim_pr(102, "session-1", now=START, path=path)
+    session_budget.claim_pr(103, "session-1", now=START, path=path)
 
     exit_code = session_budget.main(["check", "--state", str(path), "--json"])
 
@@ -1033,7 +1035,7 @@ def test_check_reports_pr_budget_exhaustion(
     assert exit_code == 2
     assert payload["expired"] is False
     assert payload["pr_budget_exhausted"] is True
-    assert payload["prs"] == [101, 102]
+    assert payload["prs"] == [101, 102, 103]
 
 
 def test_touch_preserves_activity_when_the_clock_moves_back(tmp_path: Path) -> None:
@@ -1144,7 +1146,7 @@ def test_load_defaults_pr_fields_for_legacy_state(tmp_path: Path) -> None:
 
     state = session_budget.load(path)
 
-    assert state["max_prs"] == 2
+    assert state["max_prs"] == 3
     assert state["prs"] == []
     assert state["updated_at"] == "2026-11-23T12:00:00Z"
 
@@ -1211,7 +1213,7 @@ def test_touch_rejects_another_session(tmp_path: Path) -> None:
 def test_start_rejects_invalid_max_prs(tmp_path: Path) -> None:
     with pytest.raises(session_budget.BudgetError, match="max_prs"):
         session_budget.start(
-            "session-1", 180, 3, now=START, path=tmp_path / "budget.json"
+            "session-1", 180, 4, now=START, path=tmp_path / "budget.json"
         )
 
 

@@ -194,7 +194,16 @@ test("defaults missing minutes and max_prs for legacy state", () => {
 
   assert.equal(parsed.ok, true)
   assert.equal(parsed.minutes, 180)
-  assert.equal(parsed.maxPrs, 2)
+  assert.equal(parsed.maxPrs, 3)
+})
+
+test("a default lease allows three PRs and no more", () => {
+  const lease = newBudgetState("ses_a", 0)
+  const withPrs = (prs) => parseBudgetState(JSON.stringify({ ...lease, prs }), 0)
+
+  assert.equal(withPrs([1, 2]).prsExhausted, false)
+  assert.equal(withPrs([1, 2, 3]).prsExhausted, true)
+  assert.equal(newBudgetState("ses_a", 0, 180, 4).max_prs, 3)
 })
 
 test("reuses the lease for the owning session", () => {

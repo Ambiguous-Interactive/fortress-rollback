@@ -158,7 +158,7 @@ def check_plan(path: Path = PLAN_PATH) -> list[str]:
     if len(in_progress) > 1:
         issues.append(
             f"{display_path}:{in_progress[1][0]}: In progress has {len(in_progress)} items; "
-            "one session works one item"
+            "a session works one item at a time"
         )
     for line_number, line in in_progress:
         issues.extend(_check_claim(display_path, line_number, line))

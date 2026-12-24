@@ -5,7 +5,8 @@ description: "Run one agentic work session from triage to a merged green PR. Use
 
 # Session Loop
 
-One session = one item = one open authored PR, driven to a green merge or a clean handoff.
+One session = up to three items (operator, 2026-12-23), one at a time: one open authored PR, driven
+to a green merge or a clean handoff, before the next item starts.
 
 ## Authority
 
@@ -62,7 +63,7 @@ lease has expired, or the previous owner has been inactive for the handoff windo
 subagent sessions inherit their parent's lease, so starting new work needs no manual command.
 
 ```bash
-python3 scripts/ci/session-budget.py start --id session-<id> --minutes 180 --max-prs 2
+python3 scripts/ci/session-budget.py start --id session-<id> --minutes 180 --max-prs 3
 python3 scripts/ci/session-budget.py check
 python3 scripts/ci/session-budget.py claim-pr --id <session_id from check --json> --number <PR>
 python3 scripts/ci/session-budget.py touch --id <session_id from check --json>
@@ -72,14 +73,14 @@ Use the exact `session_id` that `check --json` prints. OpenCode IDs look like `s
 add a `session-` prefix to them.
 
 The plugin blocks mutating tools at 180 minutes and leaves read-only inspection available. It warns
-after the second claimed PR but keeps the tools needed to finish that PR. The operator never has to
-run `close`: a new session hands itself off automatically. At closeout the agent runs `close` so the
-next session starts with a clean lease, but a missed close only delays the handoff until the lease is
-idle or expired.
+after the last allowed claimed PR but keeps the tools needed to finish that PR. The operator never
+has to run `close`: a new session hands itself off automatically. At closeout the agent runs `close`
+so the next session starts with a clean lease, but a missed close only delays the handoff until the
+lease is idle or expired.
 
 The rolling three-hour, two-PR CI window and its PR-body session marker were removed by operator
 request on 2026-11-26. The lease still enforces the 180-minute clock and the per-session claimed-PR
-count; "one open authored PR at a time" and the two-PR session cap remain prose rules.
+count; "one open authored PR at a time" and the three-PR session cap remain prose rules.
 
 ## Step 1: Sync and triage
 
@@ -121,27 +122,28 @@ Triage in this order:
 7. Performance or allocation issues with a benchmark.
 8. Documentation, changelog, skills, or CI quality.
 
-## Step 2: Pick one item
+## Step 2: Pick the next item
 
-Pick the highest-priority **unblocked** item. One item per session; related follow-ups are allowed
-only when they share the same root cause and files and keep the diff under about 400 net lines.
+Pick the highest-priority **unblocked** item, and finish it before picking another. Related
+follow-ups are allowed in the same PR only when they share the same root cause and files and keep the
+diff under about 400 net lines.
 
 Blocked means: waiting on a maintainer decision, missing credentials, a red dependency that is not
 this session's item, or an approval that exists only in a local note. File or update the issue and
 choose the next item; do not start speculative work.
 
-### Second PR exception
+### Further PRs
 
-A second PR may be opened only when all of these hold:
+A second or third PR may be opened only when all of these hold:
 
-- The first PR is **merged**, not merely green.
-- At least 60 minutes remain in the 180-minute clock, which means the first merged by T+120.
-- The second item is independent, unblocked, and has its own task card.
+- The previous PR is **merged**, not merely green.
+- At least 60 minutes remain in the 180-minute clock, which means the previous one merged by T+120.
+- The next item is independent, unblocked, and has its own task card.
 - The session still has one open authored PR at a time.
 
-Maximum two opened PRs per session. Merging an already-open green PR from a previous session does
-not count. The exception is optional; closeout quality comes first. The lease records claimed PRs,
-but the two-PR cap is a prose rule; do not treat a missing local claim as permission to exceed it.
+Maximum three opened PRs per session. Merging an already-open green PR from a previous session does
+not count. Further PRs are optional; closeout quality comes first. The lease records claimed PRs,
+but the three-PR cap is a prose rule; do not treat a missing local claim as permission to exceed it.
 
 ## Step 3: Deep analysis (only if no work)
 
