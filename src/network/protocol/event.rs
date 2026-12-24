@@ -54,7 +54,7 @@ where
     Goodbye,
     /// The session has not received packets from the remote client since `disconnect_timeout` ms.
     NetworkInterrupted {
-        /// Milliseconds of further silence before the endpoint disconnects.
+        /// Configured milliseconds between the interruption notice and the disconnect.
         disconnect_timeout: u128,
     },
     /// Sent only after a `NetworkInterrupted` event, if communication has resumed.
