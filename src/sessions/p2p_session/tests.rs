@@ -285,6 +285,32 @@ fn session_with_simulated_frames(
         .expect("local player")
         .start_p2p_session(DummySocket)
         .expect("session");
+    simulate_four_frames(&mut session, saved, remote_inputs);
+    session
+}
+
+impl P2PSession<TestConfig> {
+    /// Corrects `first_incorrect` the way `drive_frame` does: plan, then roll back.
+    fn adjust_gamestate(
+        &mut self,
+        first_incorrect: Frame,
+        min_confirmed: Frame,
+        requests: &mut RequestVec<TestConfig>,
+    ) -> Result<(), FortressError> {
+        let load_target = self.rollback_load_target(first_incorrect, min_confirmed)?;
+        self.run_rollback(load_target, min_confirmed, requests)
+    }
+}
+
+/// Runs `session` (remote slot 0, local slot 1) through frame 4 for
+/// [`session_with_simulated_frames`].
+fn simulate_four_frames(
+    session: &mut P2PSession<TestConfig>,
+    saved: &[i32],
+    remote_inputs: [u8; 4],
+) {
+    let remote = PlayerHandle::new(0);
+    let local = PlayerHandle::new(1);
     session.state = SessionState::Running;
     for f in 0..4i32 {
         let frame = Frame::new(f);
@@ -312,7 +338,6 @@ fn session_with_simulated_frames(
             .sync_layer
             .add_remote_input(remote, PlayerInput::new(Frame::new(f), value)));
     }
-    session
 }
 
 /// The reset that drop path uses must still clear the misprediction it found,
@@ -772,11 +797,11 @@ fn a_halted_export_voids_rows_recorded_before_the_halt() {
     }
 }
 
-/// #1138: a rollback clamped to the prediction window loads a frame past the
-/// first wrong one, so the loaded state is already wrong and the cap is the
-/// first wrong frame, not the load target.
+/// #1138, #1176: an advance that would fail after a rollback the prediction
+/// window cannot reach halts before that rollback, and the cap is still the
+/// first wrong frame.
 #[test]
-fn a_dropped_window_clamped_rollback_caps_at_the_first_wrong_frame() {
+fn an_unreachable_rollback_in_a_failing_advance_caps_at_the_first_wrong_frame() {
     let mut session =
         session_with_simulated_frames(SaveMode::EveryFrame, 2, &[0, 1, 2, 3], [0, 0, 0, 0]);
     for status in &mut session.local_connect_status {
@@ -794,8 +819,236 @@ fn a_dropped_window_clamped_rollback_caps_at_the_first_wrong_frame() {
 
     assert!(result.is_err(), "{result:?}");
     assert_failed_closed(&mut session);
-    assert!(session.disconnect_frame.is_null(), "fixture: rolled back");
+    assert_eq!(session.metrics.rollback_count, 0);
     assert_eq!(session.confirmed_frame(), Frame::new(1));
+}
+
+/// A session whose drop must be re-simulated from frame 1, below its
+/// prediction window (frames 2 and 3), so the correction cannot be applied.
+fn session_with_an_unreachable_correction(save_mode: SaveMode) -> P2PSession<TestConfig> {
+    let mut session = session_with_simulated_frames(save_mode, 2, &[0, 1, 2, 3], [0, 0, 0, 0]);
+    arm_an_unreachable_correction(&mut session);
+    session
+}
+
+fn arm_an_unreachable_correction(session: &mut P2PSession<TestConfig>) {
+    for status in &mut session.local_connect_status {
+        status.last_frame = Frame::new(3);
+    }
+    let mut recorder = crate::replay::ReplayRecorder::new(2);
+    for checksum in 100..104_u128 {
+        recorder.record_frame(vec![0, 1], Some(checksum));
+    }
+    session.recording = Some(recorder);
+    session.last_recorded_frame = Frame::new(3);
+    session.disconnect_frame = Frame::new(1);
+}
+
+/// Asserts the session halted at frame 1, its last correct state, in every
+/// value it reports (#1176).
+fn assert_halted_at_the_unreachable_correction(session: &mut P2PSession<TestConfig>) {
+    assert_failed_closed(session);
+    assert_eq!(session.sync_layer.current_frame(), Frame::new(4));
+    assert_eq!(session.confirmed_frame(), Frame::new(1));
+    assert!(session.confirmed_inputs_for_frame(Frame::new(2)).is_err());
+    let replay = session.take_replay().expect("the recording exports");
+    assert_eq!(replay.checksums, vec![Some(100), None, None, None]);
+}
+
+/// #1176: re-simulating only from the window floor leaves the frames below it
+/// wrong for good, so the session must halt instead of running on.
+#[test]
+fn a_correction_below_the_prediction_window_halts_the_advance() {
+    for save_mode in [SaveMode::EveryFrame, SaveMode::Sparse] {
+        let mut session = session_with_an_unreachable_correction(save_mode);
+        session
+            .add_local_input(PlayerHandle::new(1), 1u8)
+            .expect("stage the local input");
+
+        let result = session.advance_frame();
+
+        assert!(
+            matches!(result, Err(FortressError::NotSynchronized)),
+            "{save_mode:?}: {result:?}"
+        );
+        assert_halted_at_the_unreachable_correction(&mut session);
+    }
+}
+
+/// #1176: an application can read `confirmed_frame` between a poll and the
+/// next advance, so the poll that learns of the correction must halt.
+#[test]
+fn a_correction_below_the_prediction_window_halts_the_poll() {
+    let mut session = session_with_an_unreachable_correction(SaveMode::EveryFrame);
+
+    let observer = Arc::new(crate::telemetry::CollectingObserver::new());
+    let _scope = crate::telemetry::push_violation_observer(
+        Arc::clone(&observer) as Arc<dyn ViolationObserver>
+    );
+
+    session.poll_remote_clients();
+
+    assert_eq!(session.confirmed_frame(), Frame::new(1));
+    let reported = observer.violations().len();
+    assert_eq!(reported, 1, "{:?}", observer.violations());
+    session.poll_remote_clients();
+    assert_eq!(observer.violations().len(), reported, "reported once");
+    assert_halted_at_the_unreachable_correction(&mut session);
+}
+
+/// #1176: the N-peer hot-join pause repairs mispredictions on its own path.
+#[test]
+#[cfg(feature = "hot-join")]
+fn a_correction_below_the_prediction_window_halts_a_paused_coordinator() {
+    let mut session: P2PSession<TestConfig> = SessionBuilder::new()
+        .with_num_players(2)
+        .expect("num_players")
+        .with_max_prediction_window(2)
+        .add_player(PlayerType::Remote(test_addr(8092)), PlayerHandle::new(0))
+        .expect("remote player")
+        .add_player(PlayerType::Local, PlayerHandle::new(1))
+        .expect("local player")
+        .add_player(PlayerType::Spectator(test_addr(8095)), PlayerHandle::new(2))
+        .expect("spectator")
+        .start_p2p_session(DummySocket)
+        .expect("session");
+    simulate_four_frames(&mut session, &[0, 1, 2, 3], [0, 0, 0, 0]);
+    arm_an_unreachable_correction(&mut session);
+    session.next_spectator_frame = Frame::new(2);
+
+    let result = session.advance_frame_npeer_paused();
+
+    assert!(
+        matches!(result, Err(FortressError::NotSynchronized)),
+        "{result:?}"
+    );
+    assert_eq!(session.next_spectator_frame, Frame::new(2));
+    assert_halted_at_the_unreachable_correction(&mut session);
+}
+
+/// #1176: gossip can lower a freeze inside the advance, after its poll. The
+/// check runs before the spectator flush, so a session that knows it is wrong
+/// sends its spectators no further frames.
+#[test]
+fn a_correction_learned_by_the_advance_halts_before_the_spectator_flush() {
+    let local = PlayerHandle::new(0);
+    let relay = PlayerHandle::new(1);
+    let dropped = PlayerHandle::new(2);
+    let mut session: P2PSession<TestConfig> = SessionBuilder::new()
+        .with_num_players(3)
+        .expect("num_players")
+        .with_max_prediction_window(2)
+        .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
+        .add_player(PlayerType::Local, local)
+        .expect("local player")
+        .add_player(PlayerType::Remote(test_addr(8092)), relay)
+        .expect("relay")
+        .add_player(PlayerType::Remote(test_addr(8093)), dropped)
+        .expect("dropped player")
+        .add_player(PlayerType::Spectator(test_addr(8095)), PlayerHandle::new(3))
+        .expect("spectator")
+        .start_p2p_session(DummySocket)
+        .expect("session");
+    session.state = SessionState::Running;
+    for frame in (0..4).map(Frame::new) {
+        for handle in [local, relay, dropped] {
+            let input = PlayerInput::new(frame, 1u8);
+            if handle == local {
+                assert_eq!(session.sync_layer.add_local_input(handle, input), frame);
+            } else {
+                assert!(session.sync_layer.add_remote_input(handle, input));
+            }
+            session.local_connect_status[handle.as_usize()].last_frame = frame;
+        }
+        if let FortressRequest::SaveGameState { cell, frame } =
+            session.sync_layer.save_current_state()
+        {
+            cell.save(frame, Some(0), Some(0));
+        }
+        session.sync_layer.advance_frame();
+    }
+    session
+        .sync_layer
+        .freeze_player(dropped, Frame::new(3))
+        .expect("freeze");
+    session.local_connect_status[dropped.as_usize()].disconnected = true;
+    let endpoint = session
+        .player_reg
+        .remotes
+        .get_mut(&test_addr(8092))
+        .expect("relay endpoint");
+    endpoint.force_running_for_tests();
+    for (handle, disconnected, last_frame) in
+        [(local, false, 3), (relay, false, 3), (dropped, true, 0)]
+    {
+        endpoint.set_peer_connect_status_for_tests(
+            handle,
+            ConnectionStatus {
+                disconnected,
+                last_frame: Frame::new(last_frame),
+                epoch: 0,
+            },
+        );
+    }
+    session.next_spectator_frame = Frame::new(2);
+    session.poll_remote_clients();
+    assert_eq!(
+        session.state,
+        SessionState::Running,
+        "staging: only the advance folds the gossip"
+    );
+    session.add_local_input(local, 1u8).expect("local input");
+
+    let result = session.advance_frame();
+
+    assert!(
+        matches!(result, Err(FortressError::NotSynchronized)),
+        "{result:?}"
+    );
+    assert!(session.halt_confirmed_ceiling.is_some());
+    assert_eq!(session.disconnect_frame, Frame::new(1));
+    assert_eq!(session.confirmed_frame(), Frame::new(1));
+    assert_eq!(session.next_spectator_frame, Frame::new(2));
+}
+
+/// #1176: lockstep never rolls back, so a drop's armed correction is no reason
+/// to halt it.
+#[test]
+fn an_armed_correction_does_not_halt_lockstep() {
+    let mut session = session_with_simulated_frames(SaveMode::EveryFrame, 0, &[], [0, 0, 0, 0]);
+    session.disconnect_frame = Frame::new(1);
+    session.poll_remote_clients();
+    assert_eq!(session.state, SessionState::Running);
+    session
+        .add_local_input(PlayerHandle::new(1), 1u8)
+        .expect("stage the local input");
+
+    let result = session.advance_frame();
+
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(session.state, SessionState::Running);
+    assert!(session.disconnect_frame.is_null());
+}
+
+/// #1176: a drop whose first wrong frame is exactly the window floor is fully
+/// corrected, so the session must keep running.
+#[test]
+fn a_correction_at_the_window_floor_keeps_the_session_running() {
+    let mut session = session_with_an_unreachable_correction(SaveMode::EveryFrame);
+    session.disconnect_frame = Frame::new(2);
+    session.poll_remote_clients();
+    session
+        .add_local_input(PlayerHandle::new(1), 1u8)
+        .expect("stage the local input");
+
+    let requests = session.advance_frame().expect("the rollback applies");
+
+    assert!(matches!(
+        requests.first(),
+        Some(FortressRequest::LoadGameState { frame, .. }) if *frame == Frame::new(2)
+    ));
+    assert_eq!(session.state, SessionState::Running);
+    assert!(session.disconnect_frame.is_null());
 }
 
 /// #1138: every correction a halted session cannot apply counts, and the
@@ -850,7 +1103,6 @@ fn a_dropped_batch_with_two_loads_caps_at_the_lowest() {
 
         let _ = session.fail_closed_if_rollback_dropped(
             &requests,
-            Frame::NULL,
             Frame::new(3),
             Frame::new(3),
             FortressError::NotSynchronized,
@@ -1141,7 +1393,7 @@ fn sparse_rollback_without_an_in_window_checkpoint_fails_closed() {
 }
 
 #[test]
-fn gossip_lowered_rollback_target_resimulates_within_the_rollback_window() {
+fn gossip_lowered_rollback_target_below_the_window_halts_the_session() {
     const MAX_PREDICTION: usize = 4;
     let mut session: P2PSession<TestConfig> = SessionBuilder::new()
         .with_num_players(1)
@@ -1168,37 +1420,69 @@ fn gossip_lowered_rollback_target_resimulates_within_the_rollback_window() {
     assert_eq!(session.current_frame(), Frame::new(12));
 
     // A relayed global-min freeze can arrive below the prediction-window
-    // floor. The rollback clamps the load target up to the floor (8 here),
-    // but normal confirmation has already discarded inputs below
-    // `confirmed - 1`; the re-simulation must still start from the oldest
-    // frame the live queues retain instead of failing and wedging.
+    // floor (8) and the oldest retained input (9). The advance must neither
+    // fail the same way forever while still `Running`, nor run on with frames
+    // 2..9 wrong (#1176).
     session.disconnect_frame = Frame::new(2);
-    for frame_index in 12..14i32 {
-        session
-            .add_local_input(local, frame_index as u8)
-            .expect("queue local input");
-        let requests = session
-            .advance_frame()
-            .expect("a clamped disconnect rollback must stay live");
-        for request in requests {
-            if let FortressRequest::SaveGameState { cell, frame } = request {
-                cell.save(frame, Some(frame_index as u8), None);
-            }
-        }
-    }
-    assert_eq!(session.current_frame(), Frame::new(14));
+    session
+        .add_local_input(local, 12)
+        .expect("queue local input");
+    let result = session.advance_frame();
     assert!(
-        session.disconnect_frame.is_null(),
-        "a completed resimulation must clear the armed disconnect rollback"
+        matches!(result, Err(FortressError::NotSynchronized)),
+        "{result:?}"
+    );
+    assert_eq!(session.current_state(), SessionState::Synchronizing);
+    assert_eq!(session.confirmed_frame(), Frame::new(2));
+    assert_eq!(session.current_frame(), Frame::new(12));
+    assert_eq!(session.metrics.rollback_count, 0);
+}
+
+/// Asserts `adjust_gamestate` halts instead of correcting only the frames from
+/// `earliest_start` on (#1176).
+#[track_caller]
+fn assert_rollback_halts(
+    session: &mut P2PSession<TestConfig>,
+    first_incorrect: i32,
+    earliest_start: i32,
+) {
+    let observer = Arc::new(crate::telemetry::CollectingObserver::new());
+    let _scope = crate::telemetry::push_violation_observer(
+        Arc::clone(&observer) as Arc<dyn ViolationObserver>
+    );
+    let current_frame = session.sync_layer.current_frame();
+    let mut requests = RequestVec::<TestConfig>::new();
+
+    let result =
+        session.adjust_gamestate(Frame::new(first_incorrect), Frame::new(7), &mut requests);
+
+    assert!(
+        matches!(result, Err(FortressError::NotSynchronized)),
+        "{result:?}"
+    );
+    assert!(requests.is_empty());
+    assert_eq!(session.sync_layer.current_frame(), current_frame);
+    assert_eq!(session.state, SessionState::Synchronizing);
+    assert_eq!(
+        session.halted_final_frame(),
+        Some(Frame::new(first_incorrect))
+    );
+    let expected = format!(
+        "cannot correct frame {first_incorrect}: the earliest rollback starts at frame \
+         {earliest_start} "
     );
     assert!(
-        session.metrics.rollback_count >= 1,
-        "the clamped rollback must actually re-simulate, not silently skip"
+        observer
+            .violations()
+            .iter()
+            .any(|violation| violation.message.starts_with(&expected)),
+        "{:?}",
+        observer.violations()
     );
 }
 
 #[test]
-fn adjust_gamestate_raises_the_retained_floor_at_the_exact_window_edge() {
+fn adjust_gamestate_halts_below_the_retained_floor_at_the_exact_window_edge() {
     const MAX_PREDICTION: usize = 4;
     let mut session: P2PSession<TestConfig> = SessionBuilder::new()
         .with_num_players(1)
@@ -1240,31 +1524,13 @@ fn adjust_gamestate_raises_the_retained_floor_at_the_exact_window_edge() {
         Frame::new(7)
     );
 
-    // A gossip-lowered target exactly at the window floor must still move up
-    // to the retained input edge; otherwise the re-simulation asks for a
-    // discarded input and fails even though a loadable state exists.
-    let mut requests = RequestVec::<TestConfig>::new();
-    session
-        .adjust_gamestate(Frame::new(4), Frame::new(0), &mut requests)
-        .expect("a floor-edge rollback must stay live");
-
-    let loaded = requests
-        .iter()
-        .find_map(|request| match request {
-            FortressRequest::LoadGameState { frame, .. } => Some(*frame),
-            _ => None,
-        })
-        .expect("the rollback must load a saved state");
-    assert_eq!(
-        loaded,
-        Frame::new(7),
-        "the target at the window edge must be raised to the retained input floor"
-    );
-    assert_eq!(session.sync_layer.current_frame(), Frame::new(8));
+    // A target exactly at the window floor still needs a discarded input, so
+    // the rollback could only start at the retained edge.
+    assert_rollback_halts(&mut session, 4, 7);
 }
 
 #[test]
-fn adjust_gamestate_inside_window_target_below_retained_floor_stays_live() {
+fn adjust_gamestate_inside_window_target_below_retained_floor_halts() {
     const MAX_PREDICTION: usize = 4;
     let mut session: P2PSession<TestConfig> = SessionBuilder::new()
         .with_num_players(1)
@@ -1302,33 +1568,14 @@ fn adjust_gamestate_inside_window_target_below_retained_floor_stays_live() {
         Frame::new(7)
     );
 
-    // The target (5) is strictly inside the prediction window (floor 4)
-    // but below the retained input edge (7). Raising only on the
-    // window-floor branch would leave it untouched, fail
-    // `SynchronizedInputsFailed` on the discarded frame, and wedge every
-    // later advance.
-    let mut requests = RequestVec::<TestConfig>::new();
-    session
-        .adjust_gamestate(Frame::new(5), Frame::new(0), &mut requests)
-        .expect("an in-window rollback below the retained floor must stay live");
-
-    let loaded = requests
-        .iter()
-        .find_map(|request| match request {
-            FortressRequest::LoadGameState { frame, .. } => Some(*frame),
-            _ => None,
-        })
-        .expect("the rollback must load a saved state");
-    assert_eq!(
-        loaded,
-        Frame::new(7),
-        "the in-window target must be raised to the retained input floor"
-    );
-    assert_eq!(session.sync_layer.current_frame(), Frame::new(8));
+    // The target (5) is strictly inside the prediction window (floor 4) but
+    // below the retained input edge (7). Checking only the window floor would
+    // fail on the discarded frame and wedge every later advance.
+    assert_rollback_halts(&mut session, 5, 7);
 }
 
 #[test]
-fn adjust_gamestate_advances_to_the_first_loadable_sparse_checkpoint() {
+fn adjust_gamestate_halts_when_the_first_loadable_sparse_checkpoint_is_too_late() {
     const MAX_PREDICTION: usize = 4;
     let mut session: P2PSession<TestConfig> = SessionBuilder::new()
         .with_num_players(1)
@@ -1364,7 +1611,7 @@ fn adjust_gamestate_advances_to_the_first_loadable_sparse_checkpoint() {
     assert_eq!(session.sync_layer.last_saved_frame(), Frame::new(7));
 
     // The retained input floor (6) is above the earlier sparse checkpoint
-    // (4), so the rollback must advance to the next loadable checkpoint.
+    // (4), so the first loadable checkpoint is past the frame to correct.
     session
         .sync_layer
         .set_last_confirmed_frame(Frame::new(7), SaveMode::Sparse);
@@ -1373,20 +1620,7 @@ fn adjust_gamestate_advances_to_the_first_loadable_sparse_checkpoint() {
         Frame::new(6)
     );
 
-    let mut requests = RequestVec::<TestConfig>::new();
-    session
-        .adjust_gamestate(Frame::new(4), Frame::new(0), &mut requests)
-        .expect("the sparse rollback must find the later checkpoint");
-
-    let loaded = requests
-        .iter()
-        .find_map(|request| match request {
-            FortressRequest::LoadGameState { frame, .. } => Some(*frame),
-            _ => None,
-        })
-        .expect("the rollback must load a saved state");
-    assert_eq!(loaded, Frame::new(7));
-    assert_eq!(session.sync_layer.current_frame(), Frame::new(8));
+    assert_rollback_halts(&mut session, 4, 7);
 }
 
 /// Builds an every-frame session that advanced through `advance_to` with a
@@ -1436,7 +1670,7 @@ fn session_with_a_single_checkpoint(
 
 #[test]
 fn adjust_gamestate_retained_floor_sparse_search_edges() {
-    // The retained input floor is 6 in all three rows (confirmation 7).
+    // The retained input floor is 6 unless a row says otherwise (confirmation 7).
     // Every row leaves the first candidate target without a checkpoint and
     // places the only loadable state one frame later.
 
@@ -1451,23 +1685,17 @@ fn adjust_gamestate_retained_floor_sparse_search_edges() {
             .is_err(),
         "a target exactly at the retained floor must not be treated as raised"
     );
+    assert_eq!(equal.state, SessionState::Running, "a late save may arrive");
 
-    // Raised in-window target: first_incorrect (5) is above the prediction
-    // floor (4) but below the retained floor (6). Only the raised flag can
-    // select the sparse search here; it must advance to the loadable 7.
+    // Target exactly at the window floor (4), above the retained floor (3):
+    // the search runs, and the only checkpoint (7) is too late.
+    let mut window_edge = session_with_a_single_checkpoint(8, 4, 7, 4);
+    assert_rollback_halts(&mut window_edge, 4, 7);
+
+    // In-window target (5) above the prediction floor (4) but below the
+    // retained floor (6): the checkpoint search runs and finds 7, too late.
     let mut raised = session_with_a_single_checkpoint(8, 4, 7, 7);
-    let mut requests = RequestVec::<TestConfig>::new();
-    raised
-        .adjust_gamestate(Frame::new(5), Frame::new(0), &mut requests)
-        .expect("an in-window raised target must search for a loadable checkpoint");
-    let loaded = requests
-        .iter()
-        .find_map(|request| match request {
-            FortressRequest::LoadGameState { frame, .. } => Some(*frame),
-            _ => None,
-        })
-        .expect("the rollback must load the later checkpoint");
-    assert_eq!(loaded, Frame::new(7));
+    assert_rollback_halts(&mut raised, 5, 7);
 
     // Above the floor: the target (7) is above the retained floor (6), so
     // it must not be raised into a sparse search. With no checkpoint at 7
@@ -1480,14 +1708,11 @@ fn adjust_gamestate_retained_floor_sparse_search_edges() {
             .is_err(),
         "a target above the retained floor must not be raised"
     );
+    assert_eq!(above.state, SessionState::Running);
 }
 
 #[test]
-fn adjust_gamestate_reports_gossip_lowered_target_clamped_to_floor() {
-    let observer = Arc::new(crate::telemetry::CollectingObserver::new());
-    let _scope = crate::telemetry::push_violation_observer(
-        Arc::clone(&observer) as Arc<dyn ViolationObserver>
-    );
+fn adjust_gamestate_reports_a_target_below_the_window_floor() {
     let mut session: P2PSession<TestConfig> = SessionBuilder::new()
         .with_num_players(1)
         .expect("num_players")
@@ -1496,20 +1721,9 @@ fn adjust_gamestate_reports_gossip_lowered_target_clamped_to_floor() {
         .expect("local player")
         .start_p2p_session(DummySocket)
         .expect("session");
-    let mut requests = RequestVec::<TestConfig>::new();
 
-    // A first_incorrect below the zero-clamped prediction-window floor
-    // takes the gossip-lowered-target warning path.
-    session
-        .adjust_gamestate(Frame::new(-4), Frame::new(0), &mut requests)
-        .expect("a target at the current frame only resets predictions");
-
-    assert!(
-        observer.violations().iter().any(|violation| violation
-            .message
-            .contains("rollback target -4 is below the prediction-window floor 0")),
-        "the clamped rollback target must be reported"
-    );
+    // A target below the zero-clamped prediction-window floor.
+    assert_rollback_halts(&mut session, -4, 0);
 }
 
 #[test]
@@ -1538,11 +1752,11 @@ fn adjust_gamestate_reports_sparse_checkpoint_ahead_of_first_incorrect() {
     let mut requests = RequestVec::<TestConfig>::new();
 
     // Sparse saving only tracks frame 4, which sits above first_incorrect
-    // frame 2 and no earlier checkpoint is buffered: the fail-closed gap
-    // report must fire instead of pretending the load frame is valid.
-    session
-        .adjust_gamestate(Frame::new(2), Frame::new(0), &mut requests)
-        .expect("the rollback target is clamped to the live window");
+    // frame 2, and no earlier checkpoint is buffered.
+    assert!(matches!(
+        session.adjust_gamestate(Frame::new(2), Frame::new(0), &mut requests),
+        Err(FortressError::NotSynchronized)
+    ));
 
     assert!(
         observer.violations().iter().any(|violation| violation

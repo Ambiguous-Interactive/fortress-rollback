@@ -473,8 +473,9 @@ COMMENT:
     is misprediction detected at frame 0:
         first_incorrect_frame = 0, current_frame = 0
 
-    Production code (p2p_session.rs, adjust_gamestate):
-        let load_target = frame_to_load.max(window_floor); // clamp UP to prediction-window floor
+    Production code (lifecycle.rs, rollback_load_target and run_rollback):
+        // Above first_incorrect the correction is out of reach: fail closed (#1176)
+        let load_target = frame_to_load.max(window_floor).max(retained_floor);
         if load_target >= current_frame {
             self.sync_layer.reset_detected_mispredictions();
             return Ok(());  // Skip rollback

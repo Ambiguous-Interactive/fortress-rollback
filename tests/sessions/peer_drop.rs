@@ -3979,9 +3979,8 @@ fn p2p_n4_stale_echo_freeze_dropped_slot_converges_across_survivors() -> Result<
 //     D dropped) and its small window DISCARDS the frames below `current - 4`.
 //   - Phase 5 re-opens C->A: C's relayed {disconnected, F} finally lands, A lowers
 //     its D term to F and arms a disconnect rollback to F+1 — BELOW A's window
-//     floor. The S20 out-of-window clamp (adjust_gamestate:7478,
-//     `frame_to_load.max(window_floor)`) keeps A LIVE (Ok, no stall) and
-//     re-simulates only the in-window frames with D frozen at F. The already
+//     floor. The former out-of-window clamp kept A LIVE (Ok, no stall) and
+//     re-simulated only the in-window frames with D frozen at F. The already
 //     -discarded frames in `(F, floor]` keep A's real-input state, which no longer
 //     matches C's frozen-at-F state -> a permanent divergence the relay cannot fix.
 //
@@ -4194,8 +4193,8 @@ fn p2p_n4_double_failure_certificate_partition_fails_closed() -> Result<(), Fort
     // reaches A AFTER A recorded + discarded past F. A's `update_player_disconnects`
     // now folds C (running, reporting D disconnected at F) and lowers A's D term to
     // F, arming a disconnect rollback to F+1. F+1 is BELOW A's window floor; the
-    // S20 out-of-window clamp (adjust_gamestate:7478, `frame_to_load.max(window_floor)`)
-    // keeps A LIVE (returns Ok, no stall) and re-simulates only the in-window
+    // former out-of-window clamp (now a halt, #1176)
+    // kept A LIVE (returned Ok, no stall) and re-simulated only the in-window
     // frames with D frozen at F. The frames in `(F, floor]` were already discarded
     // and KEEP A's real-input state, which no longer matches C's frozen-at-F state
     // -> a permanent cross-survivor confirmed-state DIVERGENCE the relay cannot
@@ -4498,7 +4497,7 @@ fn p2p_n5_double_failure_certificate_partition_fails_closed() -> Result<(), Fort
     ];
 
     // --- Phase 5: re-open BOTH relays. Their relayed {disconnected, F} lands on
-    // A (arming a below-window rollback the S20 clamp survives) and their
+    // A (arming a below-window rollback without the floor rounds) and their
     // `FloorReply`s answer A's round with F, so A converges. ---
     blocked.unblock(c_addr, a_addr);
     blocked.unblock(a_addr, c_addr);
@@ -4844,11 +4843,10 @@ fn p2p_remove_player_under_asymmetric_loss_freezes_dropped_peer_consistently(
 // — a permanent stall (the probe for this scenario observed A frozen at one frame
 // with 100% of `advance_frame` calls returning `OutsidePredictionWindow`).
 //
-// After the fix, `adjust_gamestate` clamps the load target UP to the window floor,
-// `load_frame` succeeds, `disconnect_frame` is cleared, and A stays live. Frames
-// below the floor remain unrecoverable (the separately documented
-// discard-before-convergence residual); this test asserts LIVENESS only, not that
-// those below-window frames are corrected.
+// Today the certified drop keeps the cut inside A's window, so A corrects every
+// frame and stays live. A target that really is below the window makes A fail
+// closed (#1176); the `a_correction_below_the_prediction_window_*` unit tests
+// cover that. This test asserts that these honest peers never get there.
 //
 // This test FAILS before the fix (A stalls, returning `OutsidePredictionWindow`)
 // and PASSES after (A keeps advancing).
@@ -5058,10 +5056,8 @@ fn p2p_continue_without_gossip_lowered_disconnect_outside_window_stays_live(
         sess1.current_frame()
     );
 
-    // Assert (no spurious violation): the out-of-window clamp must NOT fire the
-    // genuine `frame_to_load > first_incorrect` Error, and must not raise any
-    // Error/Critical FrameSync violation. At most a Warning explaining the
-    // gossip-lowered-disconnect-frame-outside-window residual is allowed.
+    // Assert (no spurious violation): no Error/Critical violation, so neither the
+    // `frame_to_load > first_incorrect` Error nor the #1176 halt fired.
     //
     // Session-59 note: `P2PSession` now routes `report_violation!` to the
     // per-session observer (via the thread-local scope installed in
@@ -5079,7 +5075,7 @@ fn p2p_continue_without_gossip_lowered_disconnect_outside_window_stays_live(
         .collect();
     assert!(
         genuine_bug_errors.is_empty(),
-        "the legitimate out-of-window clamp must not trip the genuine sparse-mode \
+        "an in-window correction must not trip the genuine sparse-mode \
          'frame_to_load > first_incorrect' Error: {genuine_bug_errors:?}"
     );
     let serious: Vec<_> = violations
@@ -5113,7 +5109,7 @@ fn p2p_continue_without_gossip_lowered_disconnect_outside_window_stays_live(
 // min `F` and sets A's `disconnect_frame = F + 1`. On A's next `advance_frame`,
 // `check_simulation_consistency` returns `first_incorrect = F + 1`, but in
 // sparse mode `adjust_gamestate` loads `frame_to_load = last_saved_frame`, which
-// is ABOVE `first_incorrect`. The S20/F8 clamp only raises the load target UP to
+// is ABOVE `first_incorrect`. The S20/F8 clamp only raised the load target UP to
 // the window floor, never down to `first_incorrect`, so frames
 // `[first_incorrect, last_saved_frame)` are never re-simulated with C correctly
 // frozen at `F`.
@@ -6142,7 +6138,7 @@ fn staggered_two_drops_opposite_order_survivors_converge_no_desync() -> Result<(
 // frame could race past `F` before the mesh agreed on `F`:
 //   (a) WINDOW FLOOR — the mechanism these red repros actually hit: the race
 //       lets `current_frame` run so far that the `F+1` rollback target falls
-//       below the prediction-window floor; the S20 clamp then re-simulates
+//       below the prediction-window floor; the former S20 clamp then re-simulated
 //       only from the floor, leaving every frame in `(F, floor)` permanently
 //       embedding C's real high-frame inputs (the constant post-floor offset
 //       in the red output shows the frozen-value re-roll itself SUCCEEDED —
@@ -6336,7 +6332,7 @@ fn p2p_n0_detect_first_remove_player_under_asymmetric_loss_converges() -> Result
     // freeze frame down to `F`. Post-fix the barrier held A's confirmed frame
     // at `F`, so the `F + 1` rollback target is inside the window and the
     // re-simulation corrects everything above `F`; pre-fix the target is below
-    // the window floor and the S20 clamp leaves the frames in `(F, floor)`
+    // the window floor and the former S20 clamp left the frames in `(F, floor)`
     // permanently embedding C's real high-frame inputs. ---
     let mut sess2_dropped = false;
     for _ in 0..80 {
@@ -6418,7 +6414,7 @@ fn p2p_n0_detect_first_remove_player_under_asymmetric_loss_converges() -> Result
 /// legitimately ran past `F` on C's REAL inputs before ANY disconnect knowledge
 /// existed anywhere, so (pre-fix) the `F + 1` rollback target is already below
 /// A's prediction-window floor when B's disconnected@F gossip arrives — the
-/// S20 clamp re-simulates only from the floor, leaving the frames in
+/// former S20 clamp re-simulated only from the floor, leaving the frames in
 /// `(F, floor)` permanently embedding C's real high-frame inputs.
 #[test]
 fn p2p_n0_race_before_any_detection_under_asymmetric_loss_converges() -> Result<(), FortressError> {
@@ -6551,7 +6547,7 @@ fn p2p_n0_race_before_any_detection_under_asymmetric_loss_converges() -> Result<
     // confirmation held at `F` (barrier), so the `F + 1` rollback target is
     // inside its window and the re-simulation replaces C's high-frame inputs
     // above `F` with the frozen value; pre-fix the phase-2/3a race pushed the
-    // window floor past `F + 1`, so the S20 clamp re-simulates only from the
+    // window floor past `F + 1`, so the former S20 clamp re-simulated only from the
     // floor and A keeps C's real inputs (wrong values) for frames > F. ---
     let mut sess1_dropped = false;
     for _ in 0..80 {

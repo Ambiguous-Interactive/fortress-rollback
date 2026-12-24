@@ -1306,6 +1306,7 @@ impl<T: Config> P2PSession<T> {
     /// # Errors
     /// - Returns a [`FortressError`] if the provided player handle refers to a remote player.
     /// - Returns a [`FortressError`] if the session is not yet ready to accept input. In this case, you either need to start the session or wait for synchronization between clients.
+    /// - Returns [`FortressError::NotSynchronized`] if the session has failed closed, for example because a correction starts before the earliest frame it can still roll back to. Rebuild the session then.
     ///
     /// [`RequestVec`]: crate::RequestVec
     #[must_use = "FortressRequests must be processed to advance the game state"]
@@ -1341,7 +1342,8 @@ impl<T: Config> P2PSession<T> {
     ///
     /// # Errors
     ///
-    /// - Returns [`FortressError::NotSynchronized`] if the session is not running.
+    /// - Returns [`FortressError::NotSynchronized`] if the session is not running, or if it fails
+    ///   closed because it can no longer correct a past frame.
     /// - Returns the same structured frame-sync, spectator-stream, save-state, or
     ///   internal errors that [`advance_frame`](Self::advance_frame) can return
     ///   while repairing a misprediction.
@@ -1459,7 +1461,6 @@ impl<T: Config> P2PSession<T> {
         // pushes again.
         let last_saved_at_entry = self.sync_layer.last_saved_frame();
         let mut requests = RequestVec::<T>::new();
-        let mut first_incorrect = Frame::NULL;
 
         /*
          * ROLLBACKS AND GAME STATE MANAGEMENT
@@ -1478,16 +1479,20 @@ impl<T: Config> P2PSession<T> {
             .take()
             .unwrap_or_else(|| self.confirmed_frame_fold());
 
+        // Before the flush: a session that cannot correct its past halts here, and its spectators
+        // must get no further frames (#1176).
+        let rollback_target = if lockstep {
+            None
+        } else {
+            self.plan_rollback(confirmed_frame)?
+        };
+
         // Before the rollback: a flush failure must not discard rollback requests the application
         // still has to execute. The flush reads only confirmed inputs, so it can run first.
         self.send_confirmed_inputs_to_spectators(confirmed_frame)?;
 
         if !lockstep {
-            // `disconnect_frame` covers a dropped player, whose input was mispredicted since then.
-            first_incorrect = self
-                .sync_layer
-                .check_simulation_consistency(self.disconnect_frame);
-            if first_incorrect != Frame::NULL {
+            if let Some(load_target) = rollback_target {
                 self.metrics.record_prediction_misses(
                     self.sync_layer
                         .count_players_with_incorrect_predictions(self.disconnect_frame),
@@ -1500,7 +1505,7 @@ impl<T: Config> P2PSession<T> {
                         telemetry.on_prediction_miss(player, frame);
                     }
                 }
-                self.adjust_gamestate(first_incorrect, confirmed_frame, &mut requests)?;
+                self.run_rollback(load_target, confirmed_frame, &mut requests)?;
                 self.disconnect_frame = Frame::NULL;
             }
 
@@ -1511,7 +1516,6 @@ impl<T: Config> P2PSession<T> {
                 {
                     return Err(self.fail_closed_if_rollback_dropped(
                         &requests,
-                        first_incorrect,
                         confirmed_frame,
                         last_saved_at_entry,
                         error,
@@ -1592,7 +1596,6 @@ impl<T: Config> P2PSession<T> {
             if let Some(error) = local_input_error {
                 return Err(self.fail_closed_if_rollback_dropped(
                     &requests,
-                    first_incorrect,
                     confirmed_frame,
                     last_saved_at_entry,
                     error,
@@ -1688,7 +1691,6 @@ impl<T: Config> P2PSession<T> {
                     };
                     return Err(self.fail_closed_if_rollback_dropped(
                         &requests,
-                        first_incorrect,
                         confirmed_frame,
                         last_saved_at_entry,
                         error,
@@ -1728,8 +1730,7 @@ impl<T: Config> P2PSession<T> {
     ///
     /// The `Err` drops the rollback's requests, but the sync layer already treats the replay as
     /// done, so a retry would continue from a state the application never reached. The correction
-    /// from `first_incorrect` on is lost (#933, #1138). A rollback clamped to the prediction window
-    /// loads a later frame, whose state already holds the wrong input.
+    /// is lost (#933, #1138).
     ///
     /// Without a completed rollback the session keeps running and the next advance retries. That
     /// `Err` still dropped any `SaveGameState` of this advance, so `last_saved_frame` returns to
@@ -1738,7 +1739,6 @@ impl<T: Config> P2PSession<T> {
     fn fail_closed_if_rollback_dropped(
         &mut self,
         requests: &RequestVec<T>,
-        first_incorrect: Frame,
         confirmed_frame: Frame,
         last_saved_at_entry: Frame,
         error: FortressError,
@@ -1758,11 +1758,9 @@ impl<T: Config> P2PSession<T> {
                  cannot reach the application, so the session fails closed",
                 error
             );
-            self.cap_halted_confirmation(if first_incorrect.is_null() {
-                load_target
-            } else {
-                std::cmp::min(load_target, first_incorrect)
-            });
+            // A rollback never loads past the first wrong frame (#1176), so the loaded state is
+            // right.
+            self.cap_halted_confirmation(load_target);
             self.enter_fail_closed_disconnect_state_at(confirmed_frame);
         } else {
             self.sync_layer.forget_dropped_saves(last_saved_at_entry);
@@ -1928,6 +1926,9 @@ impl<T: Config> P2PSession<T> {
         // Before the flush below, so its messages go out on this poll.
         #[cfg(feature = "hot-join")]
         self.poll_hot_join();
+
+        // After every step above that can arm a correction.
+        self.halt_on_unreachable_correction();
 
         for endpoint in self.player_reg.remotes.values_mut() {
             endpoint.send_all_messages(&mut self.socket);
@@ -2593,7 +2594,8 @@ impl<T: Config> P2PSession<T> {
     /// Fail-closed transitions include a removed peer observing its own
     /// removal, an explicit [`DisconnectBehavior::Halt`] drop, an error while
     /// applying disconnect knowledge, a hot-join disconnect fold below the
-    /// snapshot baseline, and an error after an advance already completed a
+    /// snapshot baseline, a correction that starts before the earliest frame
+    /// this session can still roll back to, and an error after an advance already completed a
     /// rollback. In that last case, for a hot-join disconnect fold below the
     /// baseline, and for a removal the other peers applied at a frame this
     /// session had already confirmed past, the application never receives the
