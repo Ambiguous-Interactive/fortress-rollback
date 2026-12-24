@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798073489567,
+  "lastUpdate": 1798081118552,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "88d18ddf7df878c363b0f2cceb57446f141cddf4",
-          "message": "fix(hot-join): the public confirmed accessors stay below a 2-peer serve's earliest activation (#1046) (#1062)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1046.\n\n## Problem\n\nOn a 2-peer hot-join host with a reserved slot, the confirmation fold\nexcludes the reserved slot and runs to the local slot's last frame. That\nis past the frame a serve activates at, `F = last_saved_frame`, by the\ninput delay, and further under sparse saving.\n\nA join re-simulates `[F, ..)` with the joiner's inputs. So the public\n`confirmed_frame()` and `confirmed_inputs_for_frame()` reported frames\nas final that later changed. #1037 capped the library's own consumers\n(the spectator stream, the replay recorder and `take_replay`) but left\nthe public accessors alone.\n\n## Fix\n\n- The fold moves, unchanged, to a private `confirmed_frame_fold()`. All\n28 internal callers use it, so internal behaviour is byte-identical.\nThose callers are input discard, disconnect and drop barriers,\nfail-closed ceilings, hot-join serving, and the exposed high-water mark\nused by the graceful-drop barrier.\n- `confirmed_frame()` is now\n`below_two_peer_activation(confirmed_frame_fold())`, the #1037 cap. It\napplies only while a 2-peer session holds a reserved slot; N-peer\nsessions are unaffected.\n- The cap now matches the serve gate exactly. A serve never activates at\nor below a reserved slot's last frame (the departed player's freeze\nafter a graceful drop), so the cap is the lowest, over reserved slots,\nof `max(last_saved_frame - 1, freeze)`, clamped at `Frame::NULL`.\n- Without the freeze term, a graceful drop pulled the public value under\nthe freeze.\n  - Without the clamp, the value was `Frame(-2)` before the first save.\n- The #1037 spectator and replay cap shares the function, so it no\nlonger holds back frames through the freeze either.\n- `confirmed_inputs_for_frame()` uses the capped value, and now folds\nonce instead of twice.\n- `confirmed_frame()` gains a \"2-peer hot-join hosts\" doc section, and\nthe CHANGELOG has an entry.\n\n### Verification manifest\n\n`confirmed_frame` is mapped in two components (coordinated-barrier and\ndouble-failure-relay). The models describe the fold, so\n`confirmed_frame_fold` is now mapped alongside it, and\n`p2p_session_modules_keep_mapped_entry_points_test_visible` pins it.\nThat is the mapped-test update the model-impact gate counts. The other\nfour flagged components (provisional-ready, terminal-epoch,\ncoordinator-failover, participant-split-view) saw only the call-site\nrename.\n\n`remote_slot_confirmed_bound_skips_reserved_hot_join_endpoint` asserted\nfold semantics through the public accessor. It now asserts on\n`confirmed_frame_fold()`.\n\n## Test (red first)\n\n`public_confirmed_inputs_stay_final_across_a_two_peer_join` extends the\n#1037 harness `run_spectated_two_peer_join`. On every host step it reads\n`confirmed_frame()` and records slot 1 through\n`confirmed_inputs_for_frame()` the first time each frame is reported\nconfirmed. After the join, it compares each recorded value with what the\nhost finally simulated. It runs across host delays 0 and 2, with\nEveryFrame and Sparse saving.\n\nOn main (3fe84ea5) it fails even at host delay 0 with EveryFrame: frame\n16 was reported confirmed as `0` and finally simulated as `2051`.\n\n`public_confirmed_frame_stops_at_a_reserved_slots_earliest_activation`\n(lib) pins three things: the NULL clamp, the freeze floor after a\ngraceful drop, and the last-save bound past the freeze. It fails against\nthe cap without the freeze term and the clamp.\n\n## Behaviour note\n\nWhile the slot is reserved, the public value trails the current frame,\ntypically by two frames and by up to `max_prediction + 1` under Sparse.\nIt advances only as the session saves, so an application that stops\nadvancing doesn't see its last simulated frames confirm until it resumes\nor the slot is filled. This is documented on `confirmed_frame()` and in\nthe CHANGELOG.\n\n## Review\n\nA fresh-context review found no Critical or Major problems. It checked\nthat:\n\n- none of the 28 internal call sites reports to the application;\n- `NotConfirmed` is built only in `confirmed_inputs_for_frame`;\n- no event carries a confirmed frame, and the confirmation-lag metric\nmeasures lag, not finality;\n- the `remotes.len() <= 1` check is the same one that selects the 2-peer\nserve path;\n- a joiner (#1058) and an N-peer joiner (#1049) are unaffected.\n\nIts Minors are fixed:\n\n- the freeze-aware cap removes a new dip after a graceful drop;\n- the `Frame(-2)` clamp;\n- the trailing-distance doc;\n- the `exposed_confirmed_high_water`, `take_replay` and\n`record_confirmed_inputs_through` docs.\n\nIt noted one pre-existing behaviour that this change doesn't alter:\nduring an open 2-peer serve, the fold itself can drop to NULL.\n\n## Validation\n\n- fmt and clippy:\n`hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census`,\n`tokio,json`, and no features, all with all targets; all clean.\n- Nextest: full suite 4046, hot-join 4047, simulation 502; all pass.\n- `agent-preflight --full` passes, including model impact and rustdoc.\n- The public API snapshot is unchanged, and the violation-site baseline\nmatches.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-14T08:45:35Z",
-          "tree_id": "2897ef28dd68c78eed9526d3f5e6f2c07a451edd",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/88d18ddf7df878c363b0f2cceb57446f141cddf4"
-        },
-        "date": 1797238721873,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 40173,
-            "range": "± 583",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 23501,
-            "range": "± 86",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1249,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2762,
-            "range": "± 162",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5438,
             "range": "± 578",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ecb3e35e3cbd99d8a161245b868b030a148b977b",
+          "message": "fix(session): a halted session no longer confirms frames it can never correct (#1138) (#1174)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** Fix #1138 (operator-approved, 2026-12-23, choosing the more\ncorrect option): after a session fails closed, `confirmed_frame()` could\nreport frames whose states the application still holds wrong.\n\n**Cause.** The ceiling set at the halt sees only a rollback that is\npending at that moment. It misses five cases:\n\n- **a dropped rollback:** an advance completes a rollback, then fails,\nand the `Err` drops the requests;\n- **a later correction:** gossip lowers a dropped player's last frame\nafter the halt;\n- **a refused correction:** a hot-joiner learns of a disconnect from\nbefore its snapshot, which it has no history to redo. In an existing\ntest it reported frame 18 when the states were wrong from frame 4;\n- **a refused removal:** the other survivors may apply a removal cut\nthat this session refused because it had already confirmed past it, or\ngave up before it heard the cut;\n- **its own removal:** a certificate that removed or left out this\nsession names the cut, but the session kept its value above it. In a\nsimulated one-way partition the isolated peer reported 104 when the mesh\nagreed only through 95; it now reports 95.\n\n**Fix.** A halted session now tracks the last frame it can vouch for.\n\n- `confirmed_frame()` and `confirmed_inputs_for_frame()` stop there.\n- A session that hears a certificate after it halted lowers its value\nonly with the evidence that would halt a running session (two members),\nand acknowledges it only then, because the ack stops the other copies.\n- The internal value that the drop and hot-join protocols use does not\nchange.\n- An exported replay keeps its frames, with no checksum from that frame\non. Before, rows recorded before the halt could keep the checksum of a\nwrong state. This replaces the separate checksum handling from #933.\n\n**Evidence.** The first two cases failed on the unfixed code (recorded\nin #1138). A fresh-context reviewer broke the first version by running\ncode: it found the last two cases and the replay checksum gap, and all\nare fixed here. Each hand-made mutation of the new logic (30) fails at\nleast one test.\n\nCodeRabbit found that an attempt discarded after the halt lost its cut.\nFixing that showed the last case. The reviewer then broke the first\nversion of that fix (one forged certificate could pull a halted\nsession's value to 0) and found that certificates for a closed attempt\nwere ignored. Both are fixed, and its last pass on 13b3c1be reports no\nCritical or Major finding.\n\n**Known limits, filed as #1177 (P3):** certificate copies heard before\nthe halt are not all kept as evidence, and a hot-joiner does not know\nthe cuts of removals it imported. Older problems found on the way:\n#1175, #1176.\n\n**CAP:** PC/EC as before; no posture change. **Risk.** A halted session\nreports a lower `confirmed_frame()` than before. Running sessions are\nunaffected. **Rollback.** Revert; no wire change.\n\n**Session note.** The operator signed off up to 10 CI rounds for this PR\non 2026-12-24.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [ ] `none` — no mapped production path or symbol changed\n- [x] `updated: mapped tests` — `confirmed_frame` is mapped to\n`coordinated-barrier` and `double-failure-relay`. The models describe\nthe internal fold, which does not change. New mapped tests check that.\n`provisional-ready` and `coordinator-failover` gained mapped tests for\nthe certificate path. Their scopes say the halted public value is not\nmodeled. TLC and Kani were not re-run, because no model or proof changed\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (run with\n`tokio,json,hot-join,sync-send` and with no features, both `-D\nwarnings`)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- Added in `src/sessions/p2p_session/tests.rs`:\n`failing_closed_after_a_dropped_rollback_does_not_confirm_its_speculative_frames`,\n`a_freeze_lowered_after_failing_closed_lowers_the_confirmed_frame`,\n`a_halted_export_voids_rows_recorded_before_the_halt`,\n`a_dropped_window_clamped_rollback_caps_at_the_first_wrong_frame`,\n`a_halted_session_stops_at_its_earliest_lost_correction`,\n`a_dropped_batch_with_two_loads_caps_at_the_lowest`,\n`refusing_a_cut_below_the_hold_stops_confirmation_at_the_cut`,\n`an_unseen_removal_certificate_stops_confirmation_at_its_cut`,\n`a_halted_session_stops_at_a_corroborated_cut_it_hears_later`,\n`a_halted_session_ignores_cuts_that_are_not_news`,\n`a_batch_that_halts_the_session_still_delivers_its_cuts`,\n`yielding_to_another_known_certificate_stops_confirmation_at_its_cut`.\n-\n`asymmetric_one_way_partition_isolated_peer_exposes_only_a_bounded_tail`\npinned the old value (the shared prefix plus the tail) and now expects\nthe shared prefix.\n- Three hot-join baseline tests gained assertions.\n- `replay_checksum_settling_stops_at_the_resimulation_window` lost its\n`discard` half, because that function is gone. The export tests cover\nthe replacement.\n\n- `resetting_detected_mispredictions_clears_the_detected_one` closes a\ngap from #1171: one mutant survived its merge-queue mutation run, and\nthis test kills it.\n\n**Checks run locally on 13b3c1be:** clippy (default and all features),\nrustdoc, `cargo tfull` (4,173 passed) and nextest with\n`tokio,json,hot-join` (4,158 passed), doctests, script tests (3,675\npassed, 2 skipped), API census, model impact, changelog, links and\npreflight all pass.\n\n## Related Issues\n\nFixes #1138. Relates to #933, #1137.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-24T02:43:07Z",
+          "tree_id": "f9d0fb7ce41e56c7d2fff9a2c3fcd8b9e70f494d",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/ecb3e35e3cbd99d8a161245b868b030a148b977b"
+        },
+        "date": 1798081116641,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 33947,
+            "range": "± 625",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 19175,
+            "range": "± 416",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 757,
+            "range": "± 63",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 846,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 6273,
+            "range": "± 122",
             "unit": "ns/iter"
           }
         ]
