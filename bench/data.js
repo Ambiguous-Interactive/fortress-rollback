@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798082750266,
+  "lastUpdate": 1798084312001,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "0a885e558a7951b0956c298093e6865d5a31dcb7",
-          "message": "fix(network): count dropped messages by reason in PeerMetrics instead of tracing them (#1047, part 1) (#1064)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nRefs #1047, part 1 of 2: the network protocol. Part 2 covers the\nsession, hot-join, rng and input-queue sites and adds a lint that\nforbids new log macros.\n\n## Problem\n\nOperator direction: the library must not report conditions through\n`trace!` or other log macros, which an embedding application cannot\nread, count or act on. It should emit structured telemetry instead.\n`src/network/` reported every dropped message only as a trace line.\n\n## Changes\n\n| Site | Now |\n| --- | --- |\n| A message after the endpoint shut down |\n`PeerMetrics::messages_dropped_after_shutdown` |\n| A message whose connection id does not match the bound one |\n`PeerMetrics::messages_dropped_stale_connection` |\n| A message the protocol state does not admit, and an unbound `Goodbye`\nduring sync | `PeerMetrics::messages_dropped_out_of_state` |\n| A stale or duplicate `FloorReply` |\n`PeerMetrics::floor_replies_superseded` |\n| A `FloorRequest` or `FloorReply` for the reserved round 0, or an\nunsolicited or incomplete `FloorReply` |\n`PeerMetrics::floor_messages_rejected` |\n| Per-message handle, queue, send and encode traces | Removed:\n`messages_*_by_kind`, `packets_*`, `datagrams_sent` and `input_bytes_*`\nalready cover them |\n| The line before `NetworkResumed` | Removed: the event is the signal |\n| A stale ack frame | Removed: every `Input` repeats the newest ack, and\n`pending_output_len` shows whether the backlog drains |\n| The send queue cleared at shutdown | Removed: the endpoint is terminal\n|\n\nThe counters are cumulative over the endpoint's life, like the other\n`PeerMetrics` counters, and reset when a hot-join rebuilds the endpoint.\nThe `PeerMetrics` type doc now says so for every counter. Each increment\nis a `saturating_add` on a branch that already returned early, so the\naccepted-message path is unchanged. No log macro remains in\n`src/network/`.\n\n`docs/telemetry.md` lists the five counters, and the public API snapshot\ngains the five fields (2967 symbols). Two #1046 CHANGELOG entries are\nmerged to keep `[Unreleased]` within its 24-entry release budget.\n\n## Tests (red first)\n\n- `handle_message_counts_each_dropped_message_by_reason` covers three\ndrops: out of state (a `KeepAlive` while synchronizing, and an unbound\n`Goodbye`), a stale connection id once bound, and after shutdown. It\nalso asserts that every delivered message still counts as received.\n- `floor_round_drops_are_counted_as_superseded_or_rejected` covers the\nrejects (a round-0 request, a round-0 reply, an unsolicited reply and an\nincomplete reply), the superseded replies (a duplicate and an older\nreply), and that the accepted reply lands.\n- `peer_metrics_account_for_bidirectional_traffic` (integration) asserts\nthat an honest link drops nothing, through the real poll-to-handler\npath.\n\nThe red commit f4d218b4 adds the fields, plumbed but not recorded, and\nboth tests fail (every counter reads 0).\n\n## Review\n\nA fresh-context review found no Critical or Major problems. It checked\nthat:\n\n- the hot path is unchanged and the combined floor-reply branch behaves\nthe same as before;\n- no tracing remains under `src/network`;\n- the stale-connection counter can't fire on the never-synced wildcard\nor on same-era honest traffic;\n- both tests are exact and non-vacuous.\n\nIts Minors are fixed:\n\n- a round-0 `FloorReply` counted as superseded; it is now rejected;\n- the `PeerMetrics` type doc was out of date (the counter list and the\nreset at rebuild);\n- the `messages_dropped_out_of_state` wording;\n- the CHANGELOG scope, and \"at or below\" in the #1046 entry;\n- the integration guard was added.\n\nOn its design question, I kept counters only, with no violation, for a\npeer's malformed floor messages. The issue's rule reserves\n`report_violation!` for local defects and security downgrades, and these\nsites were trace-only before.\n\n## Validation\n\n- fmt and clippy:\n`hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census`,\n`tokio,json`, and no features, all with all targets; all clean.\n- Nextest: full suite 4051, hot-join 4050, simulation 502, network 231;\nall pass.\n- `agent-preflight --full` passes, and rustdoc `-D warnings` is clean.\n- The public API snapshot matches, and the violation-site baseline\nmatches.\n- Model impact: none.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-14T09:30:09Z",
-          "tree_id": "c831eadd175172796d04997673e74e8f6cd6a36c",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/0a885e558a7951b0956c298093e6865d5a31dcb7"
-        },
-        "date": 1797241469218,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60994,
-            "range": "± 608",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 30837,
-            "range": "± 209",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1862,
-            "range": "± 107",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1554,
-            "range": "± 85",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2850,
-            "range": "± 278",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 7110,
             "range": "± 336",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "523d5f07f22aa3d3ae072ec13cef4abdac9f70b3",
+          "message": "fix(config): players on different network presets can play together (#1173) (#1179)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** Item A1 of the API review #1173 (operator-approved\n2026-12-24): players on different network presets can play together.\n\n**Cause.** The handshake refuses player peers whose\n`pending_output_limit` or input-queue length differ, and the presets set\ndifferent values for both. A player on `with_high_latency_defaults`\ncould not join one on `with_lan_defaults` or `with_internet_defaults`.\n#1173 named only the limit; the new test showed the queue length as\nwell.\n\n**Fix.**\n\n- The default and every `ProtocolConfig` preset use one\n`pending_output_limit`, 256. It was 128 for `default` and `competitive`,\nand 64 for `debug`.\n- `with_high_latency_defaults` no longer changes the input queue.\n- The user guide's lossy-network recipe and the migration example no\nlonger set a 256-frame queue, which had the same problem.\n\n**Why 256 and not 128.** 128 would make mobile hosts drop a slow\nspectator sooner than today. Memory is used only while a link is behind.\n\n**What changes at runtime.**\n\n- Player links: almost nothing. With the default queue, prediction\nwindow plus input delay is at most 127, so lost inputs could reach the\nold limit only at the very edge and can no longer reach the new one.\n- A spectator that is alive but never acknowledges is dropped after\nabout 4.3 s at 60 FPS, not 2.1 s.\n- `with_high_latency_defaults` with a window plus delay above 127 now\nfails to start with a clear error, and needs the 256-frame queue set on\nevery player peer. The migration guide says so.\n\n**Evidence.** `every_pair_of_builder_presets_can_play_together` connects\nall 16 pairs. Before the fix it failed with `QueueLength { ours: 128,\ntheirs: 256 }`.\n\n**Boundary test.**\n`input_redundancy_window_recovers_at_limit_and_fails_closed_beyond`\nproves recovery at the limit and a clean failure one frame past it. It\nmoved to 256, which needs a 255-frame window and a 256-frame queue, so\nthe simulation harness now allows a window as long as its largest queue.\nIt steps 4 ms, not 8, to keep the outage under the disconnect timeout.\n\n**CAP:** PC/EC as before; no posture change. **Risk.** A peer on 0.16\npresets and one on this version refuse each other, with the reason in\nthe event. **Rollback.** Revert; no wire format change.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [x] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: ...`\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (run with\n`tokio,json,hot-join,sync-send` and with no features, both `-D\nwarnings`)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:** the preset-pair test above; the boundary test;\nexact-value tests of the presets, now also asserting that all presets\nshare the default limit.\n\n**Checks run locally:** clippy (default and all features), rustdoc and\nits private-link check, `cargo tfull` (4,177 passed), nextest with\n`tokio,json,hot-join` (4,162 passed), doctests, script tests (3,675\npassed, 2 skipped), the bench listing, API census, model impact,\nchangelog, links and preflight all pass.\n\n**Nightly probes run locally,** because PR CI does not run them: all 8\nseed shards (seed base 20261224), the fleet and census probes, and both\nsweep matrices pass. One probe fails,\n`oversized_input_fragment_loss_is_bounded_and_recovers`; it fails the\nsame way on `main` (#1133). Not run: the four-million-frame soak, which\npins its own limit of 128, and the nightly real-UDP tests.\n\n**Review.** An independent review found no Critical or Major problem in\nthis change. Its three documentation findings are fixed.\n\n## Related Issues\n\nRelates to #1173, #1044.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-24T03:35:01Z",
+          "tree_id": "6ffb815ba484cdf15acfa0f2c2e740232d8cd16c",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/523d5f07f22aa3d3ae072ec13cef4abdac9f70b3"
+        },
+        "date": 1798084309659,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 42348,
+            "range": "± 1417",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 25505,
+            "range": "± 180",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 783,
+            "range": "± 107",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1012,
+            "range": "± 16",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 7973,
+            "range": "± 112",
             "unit": "ns/iter"
           }
         ]
