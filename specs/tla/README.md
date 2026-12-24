@@ -901,6 +901,9 @@ To move to a newer build:
 
 1. Download `tla2tools.jar` from the upstream release and run every spec on it:
    `TLA_TOOLS_JAR=/path/to/tla2tools.jar ./scripts/verification/verify-tla.sh`.
+   The new jar is unreviewed code, so run it in a disposable container or VM
+   with a throwaway checkout, no credentials, and no caches shared with other
+   work.
 2. Publish that file as a prerelease here, tagged `tla-tools-v<version>`, with
    its upstream build and SHA-256 in the notes. This needs maintainer approval.
 3. Update `.tla-tools-version` and `.tla-tools-digest` in the same commit, then
