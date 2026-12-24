@@ -39515,8 +39515,18 @@ mod npeer_mesh {
     fn npeer_joiner_survives_a_survivor_it_has_not_heard_from_yet() {
         let mut duo = quad_mesh_with_dead_d_and_dropped_c(600, 6);
         let mut c2 = RealJoiner::new_quad(&duo.bus.clone(), &duo.clock.clone());
-        let (_, serve_f, _) = drive_quad_join_to_running(&mut duo, &mut c2);
+        let (serve_s, serve_f, _) = drive_quad_join_to_running(&mut duo, &mut c2);
         let freeze = c2.session.local_connect_status[3].last_frame;
+        let unheard = &c2.session.player_reg.remotes[&addr_b()];
+        for slot in 0..4 {
+            let view = unheard.peer_connect_status(PlayerHandle::new(slot));
+            let expected = if slot == 3 { freeze } else { serve_s };
+            assert_eq!(
+                (view.disconnected, view.last_frame),
+                (slot == 3, expected),
+                "slot {slot}: the joiner starts from the snapshot's view of B"
+            );
+        }
 
         for round in 0..120_u8 {
             poll_round_real(&mut duo, &mut c2);
@@ -39538,7 +39548,18 @@ mod npeer_mesh {
 
         assert_eq!(c2.session.current_state(), SessionState::Running);
         assert_eq!(c2.session.local_connect_status[3].last_frame, freeze);
-        assert!(c2.session.confirmed_frame() > serve_f);
+        let confirmed = [&duo.a, &duo.b, &c2.session]
+            .map(P2PSession::confirmed_frame)
+            .into_iter()
+            .min()
+            .expect("three peers");
+        assert!(confirmed.as_i32() > serve_f.as_i32() + 20, "{confirmed}");
+        for frame in serve_f.as_i32()..=confirmed.as_i32() {
+            let state = duo.a_shadow.states.get(&frame);
+            assert!(state.is_some(), "A saved frame {frame}");
+            assert_eq!(state, duo.b_shadow.states.get(&frame), "B, frame {frame}");
+            assert_eq!(state, c2.shadow.states.get(&frame), "joiner, frame {frame}");
+        }
     }
 
     /// Advances the live quad peers (A, B, the rejoined C2) with

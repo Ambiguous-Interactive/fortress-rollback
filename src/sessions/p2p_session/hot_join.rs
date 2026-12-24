@@ -3443,9 +3443,10 @@ impl<T: Config> P2PSession<T> {
         }
         // A live peer this joiner has not heard from yet still has the default `{connected, NULL}`
         // view of every slot. Next to another peer's claim that a slot is dead, that reads as a
-        // freeze at `NULL`, below this joiner's baseline, and tears it down (#1169). The coordinator
-        // captured `S` only once every survivor had confirmed it, so the stamped statuses hold for
-        // each of them. See "Joiner endpoint cache bootstrap" in `docs/specs/hot-join-lifecycle.md`.
+        // freeze at `NULL`, below this joiner's baseline, and tears it down (#1169). A seed confirms
+        // nothing the loaded snapshot does not hold: live slots are claimed through at most `S`, and
+        // a peer's real, lower freeze still wins the merge. See "Joiner endpoint cache bootstrap" in
+        // `docs/specs/hot-join-lifecycle.md`.
         for endpoint in self.player_reg.remotes.values_mut() {
             if !endpoint_carries_a_live_slot(
                 endpoint.handle_slice(),

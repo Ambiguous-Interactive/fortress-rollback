@@ -1334,10 +1334,18 @@ link to a survivor can finish the handshake after its link to the
 coordinator, and until that survivor's first `Input` arrives the default
 view says `{connected, NULL}` for every slot. Next to the coordinator's
 claim that a slot is dead, that reads as a freeze at `NULL`, below the
-joiner's snapshot baseline, and the joiner used to tear itself down. The
-seeds are faithful because the coordinator captures `S` only once every
-survivor has confirmed it. A lower freeze that a survivor really claims
-still wins, because the gossip merge keeps the minimum.
+joiner's snapshot baseline, and the joiner used to tear itself down.
+
+A seed is not proof of what that survivor holds: the coordinator's capture
+gate does not consult a peer it has pruned or is still synchronizing with.
+The seeds are safe for three other reasons:
+
+- Live slots are claimed through at most `S`, which the state the joiner
+  loaded already contains.
+- Confirming past `S` needs real gossip from every running, unreserved
+  peer, and each packet carries that peer's claims for all slots.
+- A lower freeze that a survivor really claims still wins, because the
+  gossip merge keeps the minimum. The joiner then fails closed.
 
 ## Connection IDs across a re-arm
 
