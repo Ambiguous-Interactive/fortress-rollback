@@ -27,7 +27,7 @@ use crate::common::{
 use fortress_rollback::sessions::replay_session::ReplaySession;
 use fortress_rollback::{
     DesyncDetection, FortressError, FortressEvent, FortressRequest, Frame, InvalidRequestKind,
-    P2PSession, PlayerHandle, PlayerType, ProtocolConfig, SaveMode, SessionBuilder,
+    P2PSession, PlayerHandle, PlayerType, ProtocolConfig, SaveMode, SessionBuilder, SessionState,
 };
 use std::net::SocketAddr;
 
@@ -552,6 +552,55 @@ fn recover_confirmed_inputs_records_prediction_matching_row_without_rollback(
     );
     assert_eq!(replay.metadata.skipped_frames, 0);
     assert_eq!(replay_desync_frames(replay), Vec::<Frame>::new());
+    Ok(())
+}
+
+/// #1176 review: recovery before the first advance leaves no saved state, and
+/// with a one-frame window sparse saving then forces a save. Nothing is wrong
+/// yet, so the session must keep running.
+#[test]
+fn recover_confirmed_inputs_before_the_first_advance_keeps_the_session_running(
+) -> Result<(), FortressError> {
+    for save_mode in [SaveMode::EveryFrame, SaveMode::Sparse] {
+        for max_prediction in [1, 2, 8] {
+            for input_delay in [0, 2] {
+                let case = format!("{save_mode:?}, window {max_prediction}, delay {input_delay}");
+                let clock = TestClock::new();
+                let (s1, s2, a1, a2, _links) = channel_pair();
+                let build = |socket, local: usize, peer| {
+                    SessionBuilder::<StubConfig>::new()
+                        .with_protocol_config(protocol_config(&clock))
+                        .with_save_mode(save_mode)
+                        .with_max_prediction_window(max_prediction)
+                        .with_input_delay(input_delay)?
+                        .add_player(PlayerType::Local, PlayerHandle::new(local))?
+                        .add_player(PlayerType::Remote(peer), PlayerHandle::new(1 - local))?
+                        .start_p2p_session(socket)
+                };
+                let mut sess1 = build(s1, 0, a2)?;
+                let mut sess2 = build(s2, 1, a1)?;
+                synchronize_sessions_deterministic(
+                    &mut sess1,
+                    &mut sess2,
+                    &clock,
+                    &SyncConfig::default(),
+                )
+                .expect("sessions synchronize");
+                let mut stub1 = GameStub::new();
+                let mut stub2 = GameStub::new();
+
+                let recovered = sess1.recover_confirmed_inputs();
+                assert!(recovered.is_ok(), "{case}: {recovered:?}");
+                stub1.handle_requests(recovered?);
+                drive_lockstep(
+                    &mut sess1, &mut sess2, &mut stub1, &mut stub2, &clock, 0, 30,
+                )?;
+
+                assert_eq!(sess1.current_state(), SessionState::Running, "{case}");
+                assert!(sess1.current_frame() > Frame::new(0), "{case}");
+            }
+        }
+    }
     Ok(())
 }
 

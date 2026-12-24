@@ -39,9 +39,10 @@ dropping peer under asymmetric loss, with two damage mechanisms:
 
 - **Window floor (the mechanism the red repros actually hit):** the
   race lets `current_frame` run so far that the `F + 1` rollback
-  target falls below the prediction-window floor; the S20 clamp then
-  re-simulates only from the floor, leaving every frame in
-  `(F, floor)` permanently uncorrected (the constant post-floor offset
+  target falls below the prediction-window floor. The session then
+  re-simulated only from the floor, leaving every frame in
+  `(F, floor)` permanently uncorrected; it now fails closed instead (see
+  [Rollback reach](#rollback-reach)) (the constant post-floor offset
   in the red-test output shows the frozen-value re-roll itself had
   SUCCEEDED — only the resimulation was clamped short).
 - **Ring eviction (extreme stagger only):** the dropped slot's input
@@ -192,7 +193,8 @@ survivors.
   the dead origin) could otherwise confirm and DISCARD the dropped
   slot's real inputs in `(F, window_floor]`; the relayed
   `{disconnected, F}` then lands, the rollback target `F + 1` is below
-  the prediction-window floor, the S20 clamp keeps us live, and the
+  the prediction-window floor (such a session used to stay live; it now
+  [fails closed](#rollback-reach)), and the
   discarded frames keep our real-input state while the relaying survivor
   froze at `F` — a permanent cross-survivor confirmed-STATE divergence
   whose CONVERGED confirmed inputs still match (frozen at `F` on both),
@@ -283,6 +285,47 @@ reserved-endpoint guard (aligned when the N-peer survivor machinery made
 reserved endpoints coexist with multi-survivor folds): without it, a
 reserved endpoint's default `{connected, NULL}` cache would both block
 mesh agreement and mine convergence overrides down to `NULL` there.
+
+## Rollback reach
+
+Source: `P2PSession::rollback_load_target` in `src/sessions/p2p_session/lifecycle.rs`.
+
+A rollback can only start inside the prediction window, at an input the queues
+still hold, and in sparse mode at a checkpoint. If the first wrong frame lies
+below all of those, the frames in between can never be corrected. The session
+used to re-simulate the part it could reach, warn, and run on with a state it
+knew was wrong. It now fails closed at the first wrong frame (#1176): the
+advance returns `NotSynchronized`, `confirmed_frame()` and replay checksums stop
+there, and spectators get no further frames. A poll that learns of such a
+correction halts at once, so the application cannot read a confirmed frame past
+it. Frames already sent to spectators cannot be taken back.
+
+A certified drop never needs this, for any number of players:
+
+- the cut is at or above `held_at` on every participant that applies it, because
+  a lower one is refused and fails closed;
+- `held_at` is at or above every frame the session ever confirmed; and
+- the current frame is at most `max_prediction` past the last confirmed frame,
+  and inputs are kept from the frame before it.
+
+So the rollback to the cut starts at the window floor at the lowest. Uncertified
+gossip about a connected player fails closed on its own (#1003). What is left is
+a freeze lowered without a certificate: the hot-join corners in
+[Pending-reactivation clamp](#pending-reactivation-clamp) and
+[Reactivation shield](#reactivation-shield), which need a mesh of 4 or more and
+a second failure during the join.
+
+Two cases are outside this check:
+
+- **Lockstep** never rolls back and never needs to. It simulates a frame only
+  once the frame is confirmed, so an accepted cut is never below a frame it ran.
+- **A save the application never filled.** If the chosen start frame has no
+  state to load, the advance returns an error, the session frame does not move,
+  and the next call retries, because the save may still arrive. Until then
+  `confirmed_frame()` and the replay are not capped.
+
+Sparse saving also rolls back only to force a save. No frame is wrong then, so
+that rollback may start later than asked and never halts the session.
 
 ## Relay-topology gate
 
@@ -738,8 +781,9 @@ Both windows, both worlds:
   requires the same N>=4 relay double-failure (acceptance was
   convergence-gated and full-mesh claims are monotone-down),
   and its post-restore re-adjust then targets confirmed history
-  — the identical wedge the relay residual produces through the
-  generic disconnect path with no attempt involved.
+  — the same outcome the relay residual produces through the
+  generic disconnect path with no attempt involved. If the target is
+  out of reach, the session fails closed ([Rollback reach](#rollback-reach)).
 
 ## Accepting a floor reply
 

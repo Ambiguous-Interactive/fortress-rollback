@@ -1310,15 +1310,15 @@ impl<T: Config> P2PSession<T> {
         // speculation from before the pause.
         let confirmed_frame = self.confirmed_frame_fold();
 
+        // Before the flush, as in the normal advance (#1176).
+        let rollback_target = self.plan_rollback(confirmed_frame)?;
+
         // Flush before the rollback, so a flush failure cannot discard a built batch. No input is
         // discarded while paused (`set_last_confirmed_frame` is not called): the snapshot still
         // needs its source data.
         self.send_confirmed_inputs_to_spectators(confirmed_frame)?;
 
-        let first_incorrect = self
-            .sync_layer
-            .check_simulation_consistency(self.disconnect_frame);
-        if !first_incorrect.is_null() {
+        if let Some(load_target) = rollback_target {
             self.metrics.record_prediction_misses(
                 self.sync_layer
                     .count_players_with_incorrect_predictions(self.disconnect_frame),
@@ -1331,7 +1331,7 @@ impl<T: Config> P2PSession<T> {
                     telemetry.on_prediction_miss(player, frame);
                 }
             }
-            self.adjust_gamestate(first_incorrect, confirmed_frame, &mut requests)?;
+            self.run_rollback(load_target, confirmed_frame, &mut requests)?;
             self.disconnect_frame = Frame::NULL;
         }
 

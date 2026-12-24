@@ -616,23 +616,81 @@ impl<T: Config> P2PSession<T> {
         self.record_hot_join_activation();
     }
 
-    /// Rolls back to `min_confirmed` and re-simulates with the latest inputs.
+    /// The frame to load to correct every pending misprediction and drop, or `None`
+    /// if there is nothing to correct.
     ///
     /// # Errors
-    /// `InvalidFrameStructured` if the frame to load is invalid, `SynchronizedInputsFailed`
-    /// if a re-simulated frame's inputs cannot be assembled. The session is then
-    /// left unchanged (#900), so the next advance retries the rollback.
-    pub(super) fn adjust_gamestate(
+    /// See [`Self::rollback_load_target`].
+    pub(super) fn plan_rollback(
+        &mut self,
+        min_confirmed: Frame,
+    ) -> Result<Option<Frame>, FortressError> {
+        let first_incorrect = self
+            .sync_layer
+            .check_simulation_consistency(self.disconnect_frame);
+        if first_incorrect.is_null() {
+            return Ok(None);
+        }
+        self.rollback_load_target(first_incorrect, min_confirmed)
+            .map(Some)
+    }
+
+    /// Fails the session closed as soon as a drop needs a correction it cannot
+    /// apply, so `confirmed_frame` never covers the wrong frames, even before the
+    /// next advance (#1176).
+    pub(super) fn halt_on_unreachable_correction(&mut self) {
+        if self.disconnect_frame.is_null()
+            || self.state != SessionState::Running
+            || self.in_lockstep_mode()
+        {
+            return;
+        }
+        // An error already halted the session and reported why.
+        let _halted = self.plan_rollback(self.confirmed_frame_fold());
+    }
+
+    /// Picks the frame a rollback loads to correct `first_incorrect`.
+    ///
+    /// # Errors
+    /// `NotSynchronized` if no loadable frame at or below `first_incorrect` is left.
+    /// The frames in between would stay wrong for good, so the session fails closed
+    /// at `first_incorrect` instead of running on (#1176). Certified drops keep
+    /// their cut inside the window; see "Rollback reach" in
+    /// `docs/specs/confirmed-frame-fold.md`.
+    pub(super) fn rollback_load_target(
         &mut self,
         first_incorrect: Frame,
         min_confirmed: Frame,
-        requests: &mut RequestVec<T>,
-    ) -> Result<(), FortressError> {
+    ) -> Result<Frame, FortressError> {
+        let (load_target, retained_floor) = self.nearest_rollback_start(first_incorrect);
+        if load_target > first_incorrect {
+            report_violation!(
+                ViolationSeverity::Error,
+                ViolationKind::FrameSync,
+                "cannot correct frame {}: the earliest rollback starts at frame {} (current {}, \
+                 max_prediction {}, oldest servable input {}); failing closed",
+                first_incorrect,
+                load_target,
+                self.sync_layer.current_frame(),
+                self.max_prediction,
+                retained_floor
+            );
+            self.cap_halted_confirmation(first_incorrect);
+            self.enter_fail_closed_disconnect_state_at(min_confirmed);
+            return Err(FortressError::NotSynchronized);
+        }
+        Ok(load_target)
+    }
+
+    /// The loadable frame nearest to `first_incorrect` that a rollback can start at,
+    /// and the oldest input frame the queues can serve. The start is above
+    /// `first_incorrect` if nothing at or below it is in reach.
+    fn nearest_rollback_start(&self, first_incorrect: Frame) -> (Frame, Frame) {
         let current_frame = self.sync_layer.current_frame();
         let window_floor = safe_frame_sub!(
             current_frame,
             self.max_prediction as i32,
-            "adjust_gamestate"
+            "nearest_rollback_start"
         )
         .max(Frame::new(0));
 
@@ -660,38 +718,17 @@ impl<T: Config> P2PSession<T> {
             first_incorrect
         };
 
-        // Checked before the window clamp, so it still catches a sparse rollback
-        // with no saved state at or below `first_incorrect`.
-        if frame_to_load > first_incorrect {
-            report_violation!(
-                ViolationSeverity::Error,
-                ViolationKind::FrameSync,
-                "frame_to_load {} > first_incorrect {} - this indicates a bug",
-                frame_to_load,
-                first_incorrect
-            );
-        }
-
-        // Clamp the target up to the prediction-window floor: `load_frame` rejects
-        // anything older, and `disconnect_frame` is cleared only after a successful
-        // adjust, so a disconnect frame gossiped below the window would stall every
-        // later advance. Frames below the floor stay uncorrected.
+        // A rollback can only start inside the prediction window, and at an input
+        // the queues still hold: confirmation discards them through `confirmed - 1`,
+        // which can sit above the window floor. `Frame::NULL` is below every target.
         let retained_floor = self
             .sync_layer
             .oldest_servable_input_frame(&self.local_connect_status);
-        let mut load_target = frame_to_load.max(window_floor);
-        // Confirmation discards inputs through `confirmed - 1`, which can sit above
-        // `window_floor`. Re-simulating below the oldest retained input would fail
-        // with `SynchronizedInputsFailed` and wedge every later advance. Raise even
-        // when the window clamp did not fire: a gossip-lowered target can sit
-        // inside the window yet below the discard edge. `Frame::NULL` is below
-        // every target, so the `max` is then a no-op.
-        let raised_to_retained_floor = load_target < retained_floor;
-        load_target = load_target.max(retained_floor);
-        if frame_to_load <= window_floor || raised_to_retained_floor {
-            // Sparse saving may have no checkpoint at that exact frame, so start
-            // from the first loadable one. With none in the window, keep the target
-            // so `load_frame` fails closed rather than skipping the rollback.
+        let mut load_target = frame_to_load.max(window_floor).max(retained_floor);
+        if frame_to_load <= window_floor || frame_to_load < retained_floor {
+            // Sparse saving may have no checkpoint at that exact frame, so take the
+            // first loadable one. With none in the window, keep the target so
+            // `load_frame` reports it.
             let loadable = (load_target.as_i32()..current_frame.as_i32())
                 .find(|&frame| {
                     self.sync_layer
@@ -703,42 +740,22 @@ impl<T: Config> P2PSession<T> {
                 load_target = frame;
             }
         }
-        if load_target > first_incorrect {
-            // The discard-before-convergence residual, not the sparse bug the
-            // Error above guards. The disconnect frame is cleared after this
-            // adjust, so it warns once per lowering (a failed replay retries and
-            // warns again).
-            if frame_to_load <= window_floor {
-                report_violation!(
-                    ViolationSeverity::Warning,
-                    ViolationKind::FrameSync,
-                    "rollback target {} is below the prediction-window floor {} (current {}, \
-                     max_prediction {}); re-simulating from {}. Frames below {} cannot be \
-                     corrected for the gossip-lowered disconnect frame.",
-                    frame_to_load,
-                    window_floor,
-                    current_frame,
-                    self.max_prediction,
-                    load_target,
-                    load_target
-                );
-            } else {
-                report_violation!(
-                    ViolationSeverity::Warning,
-                    ViolationKind::FrameSync,
-                    "rollback target {} is below the oldest servable input frame {} \
-                     (current {}, max_prediction {}); re-simulating from {}. Frames below {} \
-                     cannot be corrected.",
-                    frame_to_load,
-                    retained_floor,
-                    current_frame,
-                    self.max_prediction,
-                    load_target,
-                    load_target
-                );
-            }
-        }
+        (load_target, retained_floor)
+    }
 
+    /// Loads `load_target` and re-simulates up to the current frame.
+    ///
+    /// # Errors
+    /// `InvalidFrameStructured` if the frame to load is invalid, `SynchronizedInputsFailed`
+    /// if a re-simulated frame's inputs cannot be assembled. The session is then
+    /// left unchanged (#900), so the next advance retries the rollback.
+    pub(super) fn run_rollback(
+        &mut self,
+        load_target: Frame,
+        min_confirmed: Frame,
+        requests: &mut RequestVec<T>,
+    ) -> Result<(), FortressError> {
+        let current_frame = self.sync_layer.current_frame();
         // A misprediction at the current frame (e.g. frame 0) leaves nothing to
         // roll back; the next advance uses the corrected inputs. Other queues keep
         // their open predictions: this call may not advance (at the prediction
@@ -2061,7 +2078,10 @@ impl<T: Config> P2PSession<T> {
             if confirmed_frame >= self.sync_layer.current_frame() {
                 requests.push(self.sync_layer.save_current_state());
             } else {
-                self.adjust_gamestate(last_saved, confirmed_frame, requests)?;
+                // No frame is known wrong here, so a later start only skips frames that
+                // are already right. It must not halt the session.
+                let (load_target, _) = self.nearest_rollback_start(last_saved);
+                self.run_rollback(load_target, confirmed_frame, requests)?;
             }
 
             let expected_saved_frame =
@@ -2070,7 +2090,7 @@ impl<T: Config> P2PSession<T> {
                 && self.sync_layer.last_saved_frame() != expected_saved_frame
             {
                 // Reachable in sparse mode only: a gossip-lowered confirmed frame
-                // below the window-clamped rollback target is never re-simulated,
+                // below the rollback target is never re-simulated,
                 // so no save lands. The session stays live, and the suite does not
                 // construct this (`scripts/simulation/violation_census.py`).
                 report_violation!(

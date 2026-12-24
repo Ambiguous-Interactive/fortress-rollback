@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Pre-existing:** a failover spectator drops, with a `Disconnected` event, a host that runs more than `buffer_size` frames past the last resolved frame. Such a host overwrote frames it had acked and wedged the spectator once a silent primary timed out (#1147).
 - **Pre-existing:** with `SaveMode::EveryFrame`, a player dropped with its last input one frame behind a peer stopped at its prediction limit made that peer forget its predictions of other players. A wrong prediction was then never corrected, and the peer desynced (#1170).
 - **Pre-existing:** with two hot-joiners queued in a mesh of 4 or more machines, one lost `JoinCommitted` or `JoinAborted` could strand the first joiner until it timed out. The host now keeps answering it, and holds the next join until a commit is heard or a timeout passes (#1148).
+- **Pre-existing:** a session that learns it must correct a frame older than it can still roll back to now fails closed at that frame. It used to correct only the later frames, log a warning, and run on with a wrong state it reported as confirmed (#1176).
 
 ## [0.16.0] - 2026-12-20
 
