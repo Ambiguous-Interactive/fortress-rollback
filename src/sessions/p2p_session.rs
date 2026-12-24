@@ -495,9 +495,12 @@ where
     /// Delivers the last N-peer serve's outcome after the serve is gone, so delivery tolerates
     /// loss.
     npeer_post: Option<NPeerPostServe<T>>,
-    /// After an abort, a new N-peer serve opens only once the last saved frame passes this value
-    /// (R3). Every attempt's `(handle, F)` pair is then unique, so stale lifecycle messages are
-    /// recognizable. `Frame::NULL` means no guard.
+    /// The last concluded N-peer serve of each joiner address, for a joiner that still waits for
+    /// its outcome after the next serve replaced [`Self::npeer_post`] (#1148).
+    npeer_outcomes: BTreeMap<T::Address, NPeerOutcome>,
+    /// After a commit or an abort, a new N-peer serve opens only once the last saved frame passes
+    /// this value (R3). Every attempt's `(handle, F)` pair is then unique, so stale lifecycle
+    /// messages are recognizable. `Frame::NULL` means no guard.
     npeer_next_serve_min_frame: Frame,
     /// Survivor side of the mesh's single in-flight join, driven by
     /// [`poll_npeer_survivor`](P2PSession::poll_npeer_survivor) on every hot-join build.
@@ -537,6 +540,7 @@ impl<T: Config> Default for HotJoinState<T> {
             npeer: None,
             serve_polling: false,
             npeer_post: None,
+            npeer_outcomes: BTreeMap::new(),
             npeer_next_serve_min_frame: Frame::NULL,
             pending_reactivation: None,
             npeer_closed_attempt_frames: BTreeMap::new(),
@@ -647,6 +651,12 @@ impl<T: Config> HotJoinState<T> {
             || self.pending_reactivation.is_some()
     }
 
+    /// R3: the next N-peer serve must pick a snapshot frame strictly later than `snapshot_frame`.
+    fn require_next_npeer_serve_past(&mut self, snapshot_frame: Frame) {
+        self.npeer_next_serve_min_frame =
+            std::cmp::max(self.npeer_next_serve_min_frame, snapshot_frame);
+    }
+
     /// Whether this session carries hot-join state that can change connect status outside the event
     /// pass, so [`poll_hot_join`](P2PSession::poll_hot_join) must drop the confirmed-frame cache.
     fn carries_orchestration_state(&self) -> bool {
@@ -700,14 +710,27 @@ where
     polls_since_serve: usize,
 }
 
+/// How the last N-peer serve for one joiner address ended.
+#[cfg(feature = "hot-join")]
+#[derive(Clone, Copy, Debug)]
+struct NPeerOutcome {
+    /// `true` = `JoinCommitted`, `false` = `JoinAborted`.
+    committed: bool,
+    handle: PlayerHandle,
+    /// The activation frame `F` of the attempt.
+    frame: Frame,
+    /// `S = F - 1`, which the joiner acks.
+    snapshot_frame: Frame,
+}
+
 /// Delivers the outcome of the last concluded N-peer serve.
 ///
 /// The outcome goes to the joiner and every survivor for [`NPEER_JOIN_LIFECYCLE_RESENDS`] polls,
 /// then every poll to each survivor that has not acknowledged it, up to the serve timeout (#1084).
 /// A survivor that misses it stays reopened and holds the mesh's confirmed frame below `F`.
 ///
-/// After that it still answers: a joiner's repeated `StateSnapshotAck` triggers one more send, for
-/// an abort too, because a buffered joiner never re-requests. See "Delivering a join's outcome" in
+/// The next serve replaces this, so a joiner's repeated `StateSnapshotAck` is answered from
+/// [`NPeerOutcome`] instead. See "Delivering a join's outcome" in
 /// `docs/specs/hot-join-lifecycle.md`.
 #[cfg(feature = "hot-join")]
 struct NPeerPostServe<T>
@@ -719,8 +742,6 @@ where
     handle: PlayerHandle,
     /// The activation frame `F` of the attempt.
     frame: Frame,
-    /// `S = F - 1`, which a duplicate `StateSnapshotAck` must match.
-    snapshot_frame: Frame,
     joiner_addr: T::Address,
     survivors: std::collections::BTreeSet<T::Address>,
     /// Remaining polls of the proactive burst.
@@ -730,6 +751,8 @@ where
     /// Remaining polls of the until-acknowledged phase, counted only past the burst. Starts at the
     /// serve timeout.
     ack_wait_polls_left: usize,
+    /// Remaining polls for which an unheard commit may hold back the next serve (#1148).
+    hold_polls_left: usize,
 }
 
 /// Survivor side of the mesh's single in-flight join, created by a valid `ReactivateSlot{h, F}`.
@@ -1219,6 +1242,7 @@ impl<T: Config> P2PSession<T> {
                 npeer: None,
                 serve_polling: false,
                 npeer_post: None,
+                npeer_outcomes: BTreeMap::new(),
                 npeer_next_serve_min_frame: Frame::NULL,
                 pending_reactivation: None,
                 npeer_closed_attempt_frames: BTreeMap::new(),

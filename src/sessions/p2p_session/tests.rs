@@ -4384,12 +4384,12 @@ fn every_hot_join_orchestration_field_invalidates_the_poll_fold() {
             committed: true,
             handle: PlayerHandle::new(1),
             frame: Frame::new(1),
-            snapshot_frame: Frame::new(0),
             joiner_addr: addr,
             survivors: std::collections::BTreeSet::new(),
             resends_left: 1,
             awaiting_ack: std::collections::BTreeSet::new(),
             ack_wait_polls_left: 0,
+            hold_polls_left: 0,
         });
     });
     assert_detected("pending reactivation", |hot_join| {
@@ -39357,6 +39357,408 @@ mod npeer_mesh {
         );
     }
 
+    /// A real joiner session for slot 3 of the quad mesh, coordinated by A. Its
+    /// sync timeout is raised so it keeps waiting while a test withholds a serve.
+    fn quad_slot_d_occupant(duo: &Duo) -> P2PSession<TestConfig> {
+        SessionBuilder::<TestConfig>::new()
+            .with_num_players(4)
+            .expect("num players")
+            .with_protocol_config(duo.clock.protocol_config())
+            .with_sync_config(SyncConfig {
+                sync_timeout: Some(Duration::from_secs(600)),
+                ..SyncConfig::default()
+            })
+            .with_desync_detection_mode(DesyncDetection::On { interval: 2 })
+            .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
+            .add_player(PlayerType::Remote(addr_a()), PlayerHandle::new(0))
+            .expect("remote A")
+            .add_player(PlayerType::Remote(addr_b()), PlayerHandle::new(1))
+            .expect("remote B")
+            .add_player(PlayerType::Remote(addr_c()), PlayerHandle::new(2))
+            .expect("remote C")
+            .add_player(PlayerType::Local, PlayerHandle::new(3))
+            .expect("local D")
+            .start_hot_join_session_skip_build_guards_for_test(duo.bus.socket(addr_d()), addr_a())
+            .expect("D's occupant builds")
+    }
+
+    /// Two joiners queue for slots 2 and 3, and the first `lost_sends` messages of
+    /// kind `outcome` from A to `lost_to` are lost. Returns the attempts A served, in order, the
+    /// fewest polls of the wait for a commit left when one opened, and whether all
+    /// four peers confirmed 10 frames past the last activation.
+    fn drive_two_queued_joiners(
+        duo: &mut Duo,
+        c2: &mut RealJoiner,
+        d2: &mut P2PSession<TestConfig>,
+        lost_to: SocketAddr,
+        outcome: &'static str,
+        lost_sends: u64,
+    ) -> (Vec<(PlayerHandle, Frame)>, usize, bool) {
+        // Slot 2 is served first; slot 3's request is already waiting then.
+        duo.bus.block(addr_d(), addr_a(), "JoinRequest");
+        duo.bus.block(addr_a(), lost_to, outcome);
+        let mut served: Vec<(PlayerHandle, Frame)> = Vec::new();
+        let mut c2_applied = false;
+        let mut d2_applied = false;
+        let mut d2_shadow = Shadow::default();
+        let mut shortest_hold = usize::MAX;
+        for i in 0..2400_u32 {
+            let hold = duo
+                .a
+                .hot_join
+                .npeer_post
+                .as_ref()
+                .map_or(usize::MAX, |post| post.hold_polls_left);
+            poll_round_real(duo, c2);
+            d2.poll_remote_clients();
+            for event in d2.events() {
+                assert!(
+                    !matches!(event, FortressEvent::DesyncDetected { .. }),
+                    "slot 3 desynced: {event:?}"
+                );
+            }
+            if let Some(open) = duo.a.hot_join.npeer.as_ref() {
+                let attempt = (open.handle, open.activation_frame);
+                if served.last() != Some(&attempt) {
+                    served.push(attempt);
+                    shortest_hold = shortest_hold.min(hold);
+                }
+                duo.bus.unblock(addr_d(), addr_a(), "JoinRequest");
+            }
+            let lost = duo.bus.drop_count(addr_a(), lost_to, outcome);
+            if lost >= 1 {
+                duo.bus.unblock(addr_b(), addr_a(), "ReactivateSlotAck");
+            }
+            if lost >= lost_sends {
+                duo.bus.unblock(addr_a(), lost_to, outcome);
+            }
+            if i % 3 != 2 {
+                continue;
+            }
+            // Like an application: each peer advances until its prediction window is full.
+            let input = u8::try_from(i % 8).expect("small input");
+            for (session, slot, shadow) in [
+                (&mut duo.a, 0, &mut duo.a_shadow),
+                (&mut duo.b, 1, &mut duo.b_shadow),
+            ] {
+                try_advance_capped(
+                    session,
+                    slot,
+                    70 + input,
+                    shadow,
+                    apply_requests_disconnect_folding,
+                );
+            }
+            for (session, slot, applied, shadow) in [
+                (&mut c2.session, 2, &mut c2_applied, &mut c2.shadow),
+                (&mut *d2, 3, &mut d2_applied, &mut d2_shadow),
+            ] {
+                if session.current_state() != SessionState::Running {
+                    continue;
+                }
+                // The first advance only applies the snapshot and its bridge frame.
+                if *applied {
+                    try_advance_capped(
+                        session,
+                        slot,
+                        C_REJOIN_INPUT,
+                        shadow,
+                        apply_requests_disconnect_folding,
+                    );
+                } else {
+                    let requests = session.advance_frame().expect("bridge advance");
+                    apply_requests_disconnect_folding(&requests, shadow);
+                    *applied = true;
+                }
+            }
+            // Every peer confirms past the last activation frame with the others' inputs.
+            let target = served.last().map_or(Frame::NULL, |(_, f)| *f + 10);
+            if c2_applied
+                && d2_applied
+                && [&duo.a, &duo.b, &c2.session, &*d2]
+                    .iter()
+                    .all(|session| session.confirmed_frame() >= target)
+            {
+                let desynced = [&duo.a_events, &duo.b_events, &c2.events]
+                    .iter()
+                    .any(|events| {
+                        events
+                            .iter()
+                            .any(|event| matches!(event, FortressEvent::DesyncDetected { .. }))
+                    });
+                assert!(!desynced, "no peer reports a desync");
+                return (served, shortest_hold, true);
+            }
+        }
+        (served, shortest_hold, false)
+    }
+
+    fn assert_two_queued_joiners_complete(lost_to: SocketAddr, lost_sends: u64) {
+        let mut duo = quad_mesh_with_dead_d_and_dropped_c(600, 6);
+        let mut c2 = RealJoiner::new_quad(&duo.bus.clone(), &duo.clock.clone());
+        let mut d2 = quad_slot_d_occupant(&duo);
+        let (served, hold, joined) = drive_two_queued_joiners(
+            &mut duo,
+            &mut c2,
+            &mut d2,
+            lost_to,
+            "JoinCommitted",
+            lost_sends,
+        );
+        assert!(
+            joined,
+            "both joiners run after {lost_sends} lost JoinCommitted to {lost_to} \
+             (served {served:?}, slot 2 {:?} buffered {:?}, slot 3 {:?})",
+            c2.session.current_state(),
+            c2.buffered_frames(),
+            d2.current_state()
+        );
+        assert!(hold > 0, "slot 3 did not wait longer than it had to");
+        let slots: Vec<_> = served.iter().map(|(handle, _)| handle.as_usize()).collect();
+        assert_eq!(
+            slots,
+            [2, 3],
+            "each slot joins on its first serve: {served:?}"
+        );
+        assert!(
+            served.windows(2).all(|pair| pair[0].1 < pair[1].1),
+            "activation frames strictly increase across attempts (R3): {served:?}"
+        );
+    }
+
+    /// #1148: the next serve waited for nothing, so it replaced the record that
+    /// answers a joiner which missed `JoinCommitted`.
+    #[test]
+    fn npeer_next_serve_waits_until_the_previous_joiner_hears_its_commit() {
+        assert_two_queued_joiners_complete(addr_c(), 1);
+    }
+
+    /// #1148: a longer loss toward a survivor, which would have to guess the
+    /// outcome from the next directive.
+    #[test]
+    fn npeer_next_serve_waits_until_survivors_hear_the_previous_commit() {
+        assert_two_queued_joiners_complete(addr_b(), 100);
+    }
+
+    /// #1148: a joiner that misses a whole burst of the outcome keeps acking its
+    /// snapshot, and A answers even though the next serve replaced the announcer.
+    #[test]
+    fn npeer_joiner_hears_its_outcome_after_the_next_serve_opened() {
+        const TIMEOUT_POLLS: usize = 60;
+        // The abort: A times slot 2's serve out because B's ack is blocked. The
+        // commit: it is lost for longer than the next serve waits for it.
+        for (outcome, block_survivor_ack, lost_sends) in
+            [("JoinAborted", true, 30), ("JoinCommitted", false, 100)]
+        {
+            let mut duo = quad_mesh_with_dead_d_and_dropped_c(TIMEOUT_POLLS, 6);
+            let mut c2 = RealJoiner::new_quad(&duo.bus.clone(), &duo.clock.clone());
+            let mut d2 = quad_slot_d_occupant(&duo);
+            if block_survivor_ack {
+                duo.bus.block(addr_b(), addr_a(), "ReactivateSlotAck");
+            }
+            let (served, _, joined) =
+                drive_two_queued_joiners(&mut duo, &mut c2, &mut d2, addr_c(), outcome, lost_sends);
+            assert_eq!(
+                served.get(1).map(|(handle, _)| handle.as_usize()),
+                Some(3),
+                "staging: slot 3's serve opens while slot 2's joiner waits: {served:?}"
+            );
+            assert!(
+                joined,
+                "both joiners run after a lost {outcome} (served {served:?}, slot 2 {:?} buffered \
+                 {:?}, slot 3 {:?}, lost {})",
+                c2.session.current_state(),
+                c2.buffered_frames(),
+                d2.current_state(),
+                duo.bus.drop_count(addr_a(), addr_c(), outcome)
+            );
+        }
+    }
+
+    /// #1148: a later attempt for the same joiner can end before its snapshot is
+    /// sent. The joiner then still acks the older one, and must hear that it is over.
+    #[test]
+    fn npeer_joiner_hears_that_an_older_attempt_is_over() {
+        let mut duo = quad_mesh_with_dead_d_and_dropped_c(60, 6);
+        let mut c2 = RealJoiner::new_quad(&duo.bus.clone(), &duo.clock.clone());
+        duo.bus.block(addr_b(), addr_a(), "ReactivateSlotAck");
+        duo.bus.block(addr_a(), addr_c(), "JoinAborted");
+        let mut aborted = false;
+        for i in 0..900_u32 {
+            poll_round_real(&mut duo, &mut c2);
+            if duo.bus.drop_count(addr_a(), addr_c(), "JoinAborted") > 0 {
+                aborted = true;
+                break;
+            }
+            if i % 3 == 2 {
+                advance_duo_each_guarded_disconnect_folding(&mut duo, 1, 2);
+            }
+        }
+        assert!(
+            aborted && c2.buffered_frames().is_some(),
+            "staging: the joiner waits for the lost abort"
+        );
+        let outcome = duo
+            .a
+            .hot_join
+            .npeer_outcomes
+            .get_mut(&addr_c())
+            .expect("A keeps the outcome");
+        outcome.frame += 5;
+        outcome.snapshot_frame += 5;
+        duo.a.hot_join.npeer_post = None;
+        duo.bus.unblock(addr_a(), addr_c(), "JoinAborted");
+        for _ in 0..6 {
+            poll_round_real(&mut duo, &mut c2);
+        }
+        assert!(
+            c2.buffered_frames().is_none(),
+            "the joiner dropped the attempt that is over"
+        );
+    }
+
+    /// #1148: a commit arms R3 as an abort does. Every peer heard, but A has not
+    /// advanced since slot 2's snapshot, so slot 3 must not reuse its frame.
+    #[test]
+    fn npeer_next_serve_after_a_commit_needs_a_later_snapshot_frame() {
+        let mut duo = quad_mesh_with_dead_d_and_dropped_c(600, 6);
+        let mut c2 = RealJoiner::new_quad(&duo.bus.clone(), &duo.clock.clone());
+        let mut d2 = quad_slot_d_occupant(&duo);
+        let mut committed_f = Frame::NULL;
+        for i in 0..900_u32 {
+            // Not inside `advance_frame`'s own poll, after which A would advance.
+            poll_round_real(&mut duo, &mut c2);
+            if let Some(post) = &duo.a.hot_join.npeer_post {
+                assert!(post.committed, "staging: slot 2's serve commits");
+                committed_f = post.frame;
+                break;
+            }
+            if i % 3 == 2 && duo.a.hot_join.npeer.is_none() {
+                advance_duo_each_guarded_disconnect_folding(&mut duo, 1, 2);
+            }
+        }
+        assert!(!committed_f.is_null(), "staging: slot 2's serve concluded");
+        for _ in 0..60 {
+            poll_round_real(&mut duo, &mut c2);
+            d2.poll_remote_clients();
+            // One input at F shows that the joiner heard. It stops there, because
+            // #1169 tears a joiner down that runs ahead of B's first gossip.
+            if c2.session.current_state() == SessionState::Running
+                && duo.a.local_connect_status[2].last_frame < committed_f
+            {
+                try_advance_capped(
+                    &mut c2.session,
+                    2,
+                    C_REJOIN_INPUT,
+                    &mut c2.shadow,
+                    apply_requests_disconnect_folding,
+                );
+            }
+            assert!(
+                duo.a.hot_join.npeer.is_none(),
+                "no serve reuses slot 2's snapshot frame"
+            );
+        }
+        assert!(
+            !duo.a.npeer_commit_blocks_serve(),
+            "staging: every peer heard slot 2's outcome"
+        );
+        try_advance_capped(
+            &mut duo.a,
+            0,
+            1,
+            &mut duo.a_shadow,
+            apply_requests_disconnect_folding,
+        );
+        for _ in 0..3 {
+            poll_round_real(&mut duo, &mut c2);
+            d2.poll_remote_clients();
+        }
+        let next = duo.a.hot_join.npeer.as_ref().expect("slot 3's serve opens");
+        assert!(
+            next.activation_frame > committed_f,
+            "R3 orders the attempts"
+        );
+    }
+
+    /// #1148: a joiner that dies before it hears its commit stops holding the next
+    /// serve back once its endpoint disconnects, well before the wait expires.
+    #[test]
+    fn npeer_next_serve_does_not_wait_for_a_dead_joiner() {
+        let mut duo = quad_mesh_with_dead_d_and_dropped_c(600, 6);
+        let mut c2 = RealJoiner::new_quad(&duo.bus.clone(), &duo.clock.clone());
+        let mut held = 0_u32;
+        for i in 0..900_u32 {
+            let post = duo.a.hot_join.npeer_post.as_ref();
+            if let Some(hold) = post.map(|post| post.hold_polls_left) {
+                if !duo.a.npeer_commit_blocks_serve() {
+                    assert!(held > 0, "staging: the joiner died before it heard");
+                    assert!(hold > 0, "the wait ended with the joiner, not by expiry");
+                    assert!(
+                        duo.a.local_connect_status[2].disconnected,
+                        "the wait lasts until the joiner disconnects"
+                    );
+                    return;
+                }
+                held += 1;
+            } else {
+                c2.poll();
+            }
+            duo.poll_round(None);
+            if i % 3 == 2 {
+                advance_duo_each_guarded_disconnect_folding(&mut duo, 1, 2);
+            }
+        }
+        panic!("the dead joiner still holds the next serve back (held {held} polls)");
+    }
+
+    /// #1148: the wait is bounded, so a survivor that never acknowledges a commit
+    /// delays the next serve by the serve timeout and no longer.
+    #[test]
+    fn npeer_next_serve_opens_once_the_wait_for_an_unheard_commit_expires() {
+        const TIMEOUT_POLLS: usize = 60;
+        let mut duo = quad_mesh_with_dead_d_and_dropped_c(TIMEOUT_POLLS, 6);
+        let mut c2 = RealJoiner::new_quad(&duo.bus.clone(), &duo.clock.clone());
+        let mut d2 = quad_slot_d_occupant(&duo);
+        duo.bus.block(addr_a(), addr_b(), "JoinCommitted");
+        let _ = drive_quad_join_to_running(&mut duo, &mut c2);
+        // The joiner's input shows that it heard, so only B holds the serve back.
+        try_advance_capped(
+            &mut c2.session,
+            2,
+            C_REJOIN_INPUT,
+            &mut c2.shadow,
+            apply_requests_disconnect_folding,
+        );
+        let mut held = 0_usize;
+        while duo.a.hot_join.npeer.is_none() {
+            let hold = duo
+                .a
+                .hot_join
+                .npeer_post
+                .as_ref()
+                .expect("slot 2's outcome is still being delivered")
+                .hold_polls_left;
+            held += 1;
+            assert!(
+                held <= 2 * TIMEOUT_POLLS,
+                "slot 3's serve opens (hold {hold})"
+            );
+            poll_round_real(&mut duo, &mut c2);
+            d2.poll_remote_clients();
+            if duo.a.hot_join.npeer.is_some() {
+                assert_eq!(hold, 0, "the serve opened before the wait expired");
+            }
+            try_advance_capped(
+                &mut duo.a,
+                0,
+                1,
+                &mut duo.a_shadow,
+                apply_requests_disconnect_folding,
+            );
+        }
+    }
+
     /// #1057: an N-peer joiner keeps an endpoint its snapshot carried dead
     /// reserved and open for the slot's next occupant (#1049). An occupant
     /// that binds to it long before the coordinator's `ReactivateSlot` reaches
@@ -39402,26 +39804,7 @@ mod npeer_mesh {
         let mut duo = quad_mesh_with_dead_d_and_dropped_c(600, 6);
         let mut c2 = RealJoiner::new_quad(&duo.bus.clone(), &duo.clock.clone());
         let _ = drive_quad_join_to_running(&mut duo, &mut c2);
-        let mut d2 = SessionBuilder::<TestConfig>::new()
-            .with_num_players(4)
-            .expect("num players")
-            .with_protocol_config(duo.clock.protocol_config())
-            .with_sync_config(SyncConfig {
-                sync_timeout: Some(Duration::from_secs(600)),
-                ..SyncConfig::default()
-            })
-            .with_desync_detection_mode(DesyncDetection::On { interval: 2 })
-            .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
-            .add_player(PlayerType::Remote(addr_a()), PlayerHandle::new(0))
-            .expect("remote A")
-            .add_player(PlayerType::Remote(addr_b()), PlayerHandle::new(1))
-            .expect("remote B")
-            .add_player(PlayerType::Remote(addr_c()), PlayerHandle::new(2))
-            .expect("remote C")
-            .add_player(PlayerType::Local, PlayerHandle::new(3))
-            .expect("local D")
-            .start_hot_join_session_skip_build_guards_for_test(duo.bus.socket(addr_d()), addr_a())
-            .expect("D's occupant builds");
+        let mut d2 = quad_slot_d_occupant(&duo);
         let mut d2_events = Vec::new();
         let poll_all = |duo: &mut Duo,
                         c2: &mut RealJoiner,
