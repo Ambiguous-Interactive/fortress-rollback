@@ -59,7 +59,7 @@ exclude = [
     "^https://github\\.com/wallstop/fortress-rollback/releases/tag/v",
     "^https://github\\.com/wallstop/fortress-rollback/issues/new\\?.*template=",
     # Shell-script examples interpolate this at runtime; the literal URL is intentionally invalid.
-    "^https://github\\.com/tlaplus/tlaplus/releases/download/v(\\$|%24)(\\{|%7[Bb])TLA_TOOLS_VERSION(\\}|%7[Dd])/tla2tools\\.jar$",
+    "^https://github\\.com/Ambiguous-Interactive/fortress-rollback/releases/download/tla-tools-v(\\$|%24)(\\{|%7[Bb])TLA_TOOLS_VERSION(\\}|%7[Dd])/tla2tools\\.jar$",
 
     # Known external-checker false positives (TLA+ docs, a downed CMU PMG
     # citation server, and a paywalled PDF).

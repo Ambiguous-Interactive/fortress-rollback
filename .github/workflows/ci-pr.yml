@@ -218,10 +218,10 @@ jobs:
     permissions:
       contents: read
 
-  # The TLA+ tools pin is self-consistent but can name a digest upstream never
-  # published; the TLA+ lane only runs post-merge, so a wrong rotation can merge
-  # green and turn `main` red (issue #665). Reconcile the pin with the release
-  # asset's published `sha256:` digest whenever a candidate changes the pin or
+  # The TLA+ tools pin is self-consistent but can name a digest nobody
+  # published; the TLA+ lane only runs post-merge, so a wrong pin can merge
+  # green and turn `main` red (issue #665). Reconcile the pin with the hosted
+  # copy's published `sha256:` digest whenever a candidate changes the pin or
   # one of its consumers. Unrelated PRs are classified out, so a GitHub API
   # outage cannot block the rest of the gate.
   tla-tools-pin:
@@ -234,7 +234,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Reconcile the pinned digest with upstream release metadata
+      - name: Reconcile the pinned digest with the hosted copy
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/verification/check-tla-tools-digest.py

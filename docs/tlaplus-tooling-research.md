@@ -159,8 +159,10 @@ jobs:
         run: |
           mkdir -p deps/tools
           TLA_TOOLS_VERSION="$(tr -d '[:space:]' < .tla-tools-version)"
-          curl -L -o deps/tools/tla2tools.jar \
-            "https://github.com/tlaplus/tlaplus/releases/download/v${TLA_TOOLS_VERSION}/tla2tools.jar"
+          curl -fL -o deps/tools/tla2tools.jar \
+            "https://github.com/Ambiguous-Interactive/fortress-rollback/releases/download/tla-tools-v${TLA_TOOLS_VERSION}/tla2tools.jar"
+          printf '%s  %s\n' "$(tr -d '[:space:]' < .tla-tools-digest)" \
+            deps/tools/tla2tools.jar | sha256sum -c -
 
       - name: Parse TLA+ modules (SANY)
         run: |
@@ -368,13 +370,15 @@ CONSTRAINT StateConstraint
 set -euo pipefail
 
 DEPS_DIR="${1:-deps}"
-TLA_TOOLS_VERSION="${2:-$(tr -d '[:space:]' < .tla-tools-version)}"
+TLA_TOOLS_VERSION="$(tr -d '[:space:]' < .tla-tools-version)"
+TLA_TOOLS_DIGEST="$(tr -d '[:space:]' < .tla-tools-digest)"
 
 mkdir -p "$DEPS_DIR/tools"
 
 # Download tla2tools.jar
-curl -L -o "$DEPS_DIR/tools/tla2tools.jar" \
-  "https://github.com/tlaplus/tlaplus/releases/download/v${TLA_TOOLS_VERSION}/tla2tools.jar"
+curl -fL -o "$DEPS_DIR/tools/tla2tools.jar" \
+  "https://github.com/Ambiguous-Interactive/fortress-rollback/releases/download/tla-tools-v${TLA_TOOLS_VERSION}/tla2tools.jar"
+printf '%s  %s\n' "$TLA_TOOLS_DIGEST" "$DEPS_DIR/tools/tla2tools.jar" | sha256sum -c -
 
 # Download community modules (optional)
 curl -L -o "$DEPS_DIR/community-modules.jar" \

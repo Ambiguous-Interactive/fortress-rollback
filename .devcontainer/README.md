@@ -594,7 +594,7 @@ using a copied or downloaded jar. For a fully manual download:
 mkdir -p .tla-tools
 TLA_TOOLS_VERSION="$(tr -d '[:space:]' < .tla-tools-version)"
 TLA_TOOLS_DIGEST="$(tr -d '[:space:]' < .tla-tools-digest)"
-curl --proto '=https' --tlsv1.2 -sSfL "https://github.com/tlaplus/tlaplus/releases/download/v${TLA_TOOLS_VERSION}/tla2tools.jar" -o .tla-tools/tla2tools.jar
+curl --proto '=https' --tlsv1.2 -sSfL "https://github.com/Ambiguous-Interactive/fortress-rollback/releases/download/tla-tools-v${TLA_TOOLS_VERSION}/tla2tools.jar" -o .tla-tools/tla2tools.jar
 printf '%s  %s\n' "${TLA_TOOLS_DIGEST}" .tla-tools/tla2tools.jar | sha256sum -c -
 ```
 

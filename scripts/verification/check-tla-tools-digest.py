@@ -1,33 +1,27 @@
 #!/usr/bin/env python3
-"""Reconcile the pinned TLA+ tools digest with upstream release metadata.
+"""Reconcile the pinned TLA+ tools digest with the hosted copy's metadata.
 
 `.tla-tools-version` and `.tla-tools-digest` are self-consistent on their own:
 the fetcher verifies that the downloaded jar matches the committed digest, but
-nothing proves the committed pair names the artifact the TLA+ project actually
-published. A mistyped or stale pair therefore merges green and only fails the
-post-merge TLA+ lane (issue #665). This helper closes that gap by comparing the
-pin with the release asset's published `sha256:` digest.
+nothing proves the committed pair names a published artifact. A mistyped or
+stale pair therefore merges green and only fails the post-merge TLA+ lane (issue
+#665). This helper closes that gap by comparing the pin with the release asset's
+published `sha256:` digest.
 
-The TLA+ project rebuilds the rolling `tla2tools.jar` for an existing release
-tag, so the upstream digest can change without a commit here. Every failure is
-one `error:` line naming the version, the pinned digest, and the upstream
-digest. Two modes handle that drift. `--warn-on-drift` reports it as one
-`::warning::` line and exits 0; the scheduled `CI - Verification` lane uses it.
-`--rotate` rewrites `--digest-file` to the published digest and exits 0; the
-`TLA+ Tools Rotation` workflow uses it before re-running every spec. Neither mode
-relaxes any other check, so a missing asset or digest still fails.
+The TLA+ project rebuilds its `v1.8.0` jar in place, so this repository hosts a
+tested, unmodified copy as the release `tla-tools-v<version>` (issue #777). That
+asset is never replaced, so every difference is a failure: one `error:` line
+naming the version, the pinned digest, and the published digest.
 
 Usage:
     python3 scripts/verification/check-tla-tools-digest.py
     python3 scripts/verification/check-tla-tools-digest.py --fixture release.json
 
 Options:
-    --rotate             On drift, rewrite the digest file and exit 0
-    --warn-on-drift      On drift, print one ::warning:: line and exit 0
-    --github-output PATH Append rotated=, version=, pinned=, upstream= step outputs
-    --version-file PATH  Pinned TLA+ release (default: <project>/.tla-tools-version)
+    --version-file PATH  Pinned hosted copy (default: <project>/.tla-tools-version)
     --digest-file PATH   Pinned jar digest (default: <project>/.tla-tools-digest)
-    --repository OWNER/NAME  Source repository (default: tlaplus/tlaplus)
+    --repository OWNER/NAME  Hosting repository
+                         (default: Ambiguous-Interactive/fortress-rollback)
     --api-url URL        GitHub API base (default: https://api.github.com)
     --fixture PATH       Replay a recorded release payload instead of the network
     --timeout SECONDS    HTTP timeout (default: 30)
@@ -37,8 +31,7 @@ or `GITHUB_TOKEN`; the token is only ever sent to the validated API URL and is
 never printed. Redirects are refused so a bearer token cannot be forwarded to a
 different origin.
 
-Exit codes: 0 when the pin matches the published asset, or on a digest mismatch
-under `--rotate` or `--warn-on-drift`; 1 for any other mismatch, missing
+Exit codes: 0 when the pin matches the published asset; 1 for a mismatch, missing
 metadata, unreadable pin, or transport failure; 2 for a usage error.
 """
 
@@ -67,7 +60,8 @@ from json_contract import is_member  # noqa: E402
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_VERSION_FILE = PROJECT_ROOT / ".tla-tools-version"
 DEFAULT_DIGEST_FILE = PROJECT_ROOT / ".tla-tools-digest"
-DEFAULT_REPOSITORY = "tlaplus/tlaplus"
+DEFAULT_REPOSITORY = "Ambiguous-Interactive/fortress-rollback"
+TAG_PREFIX = "tla-tools-v"
 DEFAULT_API_URL = "https://api.github.com"
 ASSET_NAME = "tla2tools.jar"
 HTTP_TIMEOUT_SECONDS = 30
@@ -120,8 +114,8 @@ def read_pin(version_file: Path, digest_file: Path) -> Pin:
             f"the TLA+ tools version file at {version_file} is not a release tag: {version!r}"
         )
     if version.startswith("v"):
-        # Both the fetcher and the reconciler build the tag as `v<version>`, so
-        # a leading `v` would request `vv<version>` from GitHub.
+        # Both the fetcher and the reconciler build the tag as
+        # `tla-tools-v<version>`, so a leading `v` would be doubled.
         raise PinError(
             f"the TLA+ tools version file at {version_file} must be a bare "
             f"release number without a leading 'v': {version!r}"
@@ -151,9 +145,10 @@ def asset_digest(payload: object, pin: Pin) -> str:
     tag = release.get("tag_name")
     if not isinstance(tag, str) or not tag:
         raise PinError(f"release metadata has no tag_name ({pinned})")
-    if tag != f"v{version}":
+    if tag != f"{TAG_PREFIX}{version}":
         raise PinError(
-            f"release metadata describes {tag}, not the pinned v{version} ({pinned})"
+            f"release metadata describes {tag}, not the pinned "
+            f"{TAG_PREFIX}{version} ({pinned})"
         )
     assets = release.get("assets")
     if not isinstance(assets, list):
@@ -168,7 +163,7 @@ def asset_digest(payload: object, pin: Pin) -> str:
         if not isinstance(digest, str) or not digest:
             raise PinError(
                 f"release v{version} asset {ASSET_NAME} has no published digest "
-                f"({pinned}, upstream digest unavailable)"
+                f"({pinned}, published digest unavailable)"
             )
         if not digest.lower().startswith("sha256:"):
             raise PinError(
@@ -180,7 +175,7 @@ def asset_digest(payload: object, pin: Pin) -> str:
         )
     raise PinError(
         f"release v{version} has no {ASSET_NAME} asset "
-        f"({pinned}, upstream digest unavailable)"
+        f"({pinned}, published digest unavailable)"
     )
 
 
@@ -244,7 +239,7 @@ def fetch_release(
     token: str,
 ) -> object:
     """Fetch the GitHub release metadata for one tag."""
-    url = f"{api_url}/repos/{repository}/releases/tags/v{version}"
+    url = f"{api_url}/repos/{repository}/releases/tags/{TAG_PREFIX}{version}"
     headers = {
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
@@ -292,14 +287,14 @@ def reconcile(
     payload: object,
     repository: str,
 ) -> str:
-    """Compare the pin with the payload and return the upstream digest."""
-    upstream = asset_digest(payload, pin)
-    if upstream != pin.digest:
+    """Compare the pin with the payload and return the published digest."""
+    published = asset_digest(payload, pin)
+    if published != pin.digest:
         raise PinError(
             f"TLA+ tools digest mismatch for v{pin.version}: pinned {pin.digest}, "
-            f"upstream {upstream} ({repository} release asset {ASSET_NAME})"
+            f"published {published} ({repository} release asset {ASSET_NAME})"
         )
-    return upstream
+    return published
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -326,39 +321,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=HTTP_TIMEOUT_SECONDS,
         help=f"HTTP timeout in seconds (default: {HTTP_TIMEOUT_SECONDS})",
     )
-    drift = parser.add_mutually_exclusive_group()
-    drift.add_argument(
-        "--rotate",
-        action="store_true",
-        help=(
-            "On drift, rewrite --digest-file with the published digest and "
-            "exit 0 (the TLA+ Tools Rotation workflow)"
-        ),
-    )
-    drift.add_argument(
-        "--warn-on-drift",
-        action="store_true",
-        help=(
-            "Report drift as one ::warning:: line and exit 0 (the scheduled "
-            "TLA+ lane; the rotation workflow resolves the drift)"
-        ),
-    )
-    parser.add_argument(
-        "--github-output",
-        type=Path,
-        help="Append rotated=, version=, pinned= and upstream= to this file",
-    )
     return parser
-
-
-def write_github_output(path: Path, values: Mapping[str, str]) -> None:
-    """Append `key=value` lines for a GitHub Actions step output."""
-    try:
-        with path.open("a", encoding="utf-8") as handle:
-            for key, value in values.items():
-                handle.write(f"{key}={value}\n")
-    except OSError as error:
-        raise PinError(f"cannot write step outputs to {path}: {error}") from error
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -380,48 +343,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.timeout,
                 token_from_environment(),
             )
-        if args.rotate or args.warn_on_drift:
-            upstream = asset_digest(payload, pin)
-        else:
-            upstream = reconcile(pin, payload, repository)
-        rotated = upstream != pin.digest and args.rotate
-        if rotated:
-            try:
-                args.digest_file.write_text(f"{upstream}\n", encoding="utf-8")
-            except OSError as error:
-                raise PinError(
-                    f"cannot rewrite the TLA+ tools digest file at "
-                    f"{args.digest_file}: {error}"
-                ) from error
-        if args.github_output is not None:
-            write_github_output(
-                args.github_output,
-                {
-                    "rotated": "true" if rotated else "false",
-                    "version": pin.version,
-                    "pinned": pin.digest,
-                    "upstream": upstream,
-                },
-            )
+        published = reconcile(pin, payload, repository)
     except PinError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    if rotated:
-        print(
-            f"TLA+ tools pin v{pin.version} rotated: sha256 {pin.digest} -> "
-            f"{upstream} ({repository} release asset {ASSET_NAME})"
-        )
-    elif upstream != pin.digest:
-        print(
-            f"::warning::TLA+ tools digest drift for v{pin.version}: pinned "
-            f"{pin.digest}, upstream {upstream} ({repository} release asset "
-            f"{ASSET_NAME}); the TLA+ Tools Rotation workflow proposes the new pin"
-        )
-    else:
-        print(
-            f"TLA+ tools pin v{pin.version} verified: sha256 {upstream} matches "
-            f"{repository} release asset {ASSET_NAME}"
-        )
+    print(
+        f"TLA+ tools pin v{pin.version} verified: sha256 {published} matches "
+        f"{repository} release asset {ASSET_NAME}"
+    )
     return 0
 
 

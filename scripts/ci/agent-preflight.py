@@ -269,8 +269,8 @@ CACHE_WALK_PREFIXES: dict[str, tuple[str, ...]] = {}
 # therefore need no `CHECK_INPUT_PREFIXES` entry.
 # `ruff` is the first such check: the wrapper's fail-closed version gate must
 # run every time, or a downgraded local Ruff could pass preflight and fail CI.
-# `tla-tools-digest` is the second: the upstream release asset can change with
-# no file in the tree changing, so a cached pass would hide pin drift (#665).
+# `tla-tools-digest` is the second: it reads a release asset, and a cached pass
+# would hide one that was removed or replaced (#665).
 # `mypy` joins them for the same reason: the wrapper fails closed on a missing
 # or mismatched pinned binary, and that state is invisible to a
 # content-addressed key (#723).
@@ -279,7 +279,7 @@ CACHE_WALK_PREFIXES: dict[str, tuple[str, ...]] = {}
 NON_CACHEABLE_CHECKS = frozenset({"ruff", "mypy", "cargo-shear", "tla-tools-digest"})
 
 # Checks that only a changed input selects, never `run_all` alone: each can
-# fail on state the branch did not cause (upstream pin drift for
+# fail on state the branch did not cause (a GitHub API outage for
 # `tla-tools-digest`, #665; an empty post-release [Unreleased] for
 # `changelog-release-ready`, #987).
 SELECTION_ONLY_CHECKS = frozenset({"tla-tools-digest", "changelog-release-ready"})
@@ -1379,15 +1379,14 @@ def plan_checks(
         )
 
     # Deliberately not part of `run_all`: this check needs the GitHub API, and an
-    # upstream TLA+ re-publish must not turn an unrelated handoff red (issue
-    # #665). `--full` still selects it when the branch diff names a pin surface
+    # outage must not turn an unrelated handoff red (issue #665). `--full` still selects it when the branch diff names a pin surface
     # (issue #729); a synced `main` never does.
     if tla_pin_changed:
         checks.append(
             PlannedCheck(
                 check_id="tla-tools-digest",
                 description=(
-                    "reconcile .tla-tools-digest with the pinned TLA+ release "
+                    "reconcile .tla-tools-digest with the hosted TLA+ tools "
                     "asset's published sha256 digest"
                 ),
                 command=[
@@ -1395,12 +1394,12 @@ def plan_checks(
                     "scripts/verification/check-tla-tools-digest.py",
                 ],
                 fix_hint=(
-                    "Compare the pinned digest with the upstream release asset "
+                    "Compare the pinned digest with the hosted release asset "
                     "and update .tla-tools-version and .tla-tools-digest together "
                     "from the asset's published sha256: digest. Do not edit the "
                     "digest to match a partial or hand-downloaded jar."
                 ),
-                # The correct pin is an upstream decision, not a local rewrite.
+                # A new pin needs a new hosted, tested copy, not a local rewrite.
                 fix_command=None,
             )
         )

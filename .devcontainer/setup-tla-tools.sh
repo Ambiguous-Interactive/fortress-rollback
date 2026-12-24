@@ -127,7 +127,7 @@ fi
 
 echo "Downloading TLA+ tools v${TLA_TOOLS_VERSION}..."
 if ! curl --proto "=https" --tlsv1.2 -fsSL --retry 5 --retry-delay 2 --retry-all-errors --max-time 120 \
-    "https://github.com/tlaplus/tlaplus/releases/download/v${TLA_TOOLS_VERSION}/tla2tools.jar" \
+    "https://github.com/Ambiguous-Interactive/fortress-rollback/releases/download/tla-tools-v${TLA_TOOLS_VERSION}/tla2tools.jar" \
     -o "${TLA_TOOLS_JAR}"; then
     rm -f "${TLA_TOOLS_JAR}"
     fail "failed to download TLA+ tools v${TLA_TOOLS_VERSION}"
