@@ -112,17 +112,56 @@ impl<T: Config> P2PSession<T> {
         if clear_retry {
             self.hot_join.clear_serve_retry(handle);
         }
+        self.dismiss_joiner(addr);
+    }
+
+    /// Sends the joiner at `addr` a Goodbye, so it stops waiting on this host, and re-arms its
+    /// endpoint so a rebuilt joiner can reach this host again.
+    #[cfg(feature = "hot-join")]
+    fn dismiss_joiner(&mut self, addr: &T::Address) {
         if let Some(endpoint) = self.player_reg.remotes.get_mut(addr) {
             endpoint.send_goodbye_now(&mut self.socket, 0);
             if let Err(e) = endpoint.rearm_for_rejoin() {
                 report_violation!(
                     ViolationSeverity::Error,
                     ViolationKind::InternalError,
-                    "Failed to re-arm reserved-slot endpoint at {:?} after a split join; the slot stays reserved but cannot serve a fresh session until re-armed: {}",
+                    "Failed to re-arm reserved-slot endpoint at {:?} after dismissing its joiner; the slot stays reserved but cannot serve a fresh session until re-armed: {}",
                     addr,
                     e
                 );
             }
+        }
+    }
+
+    /// Turns joiners away from a halted host (#1175). The host never advances again, so a join
+    /// would leave the joiner on a dead session. Aborts every open serve, and dismisses its joiner
+    /// and the joiner behind each new request.
+    #[cfg(feature = "hot-join")]
+    fn refuse_joins_when_halted(&mut self, requesting: Vec<T::Address>) {
+        // alloc-bound: at most one address per registered remote endpoint.
+        let mut dismissed: std::collections::BTreeSet<T::Address> =
+            requesting.into_iter().collect();
+        // alloc-bound: at most one open serve per player handle.
+        let serving: Vec<PlayerHandle> = self.hot_join.joining.keys().copied().collect();
+        for handle in serving {
+            if let Some(serve) = self.hot_join.joining.get(&handle) {
+                dismissed.insert(serve.addr.clone()); // alloc-bound: one entry per remote endpoint.
+            }
+            self.abort_hot_join_serve(handle);
+        }
+        if let Some(serve) = self.hot_join.npeer.take() {
+            dismissed.insert(serve.joiner_addr.clone()); // alloc-bound: one entry per remote endpoint.
+            self.abort_npeer_serve(serve);
+        }
+        // An endpoint that also owns a live slot carries a player, not only a joiner.
+        dismissed.retain(|addr| {
+            self.player_reg
+                .remotes
+                .get(addr)
+                .is_some_and(|endpoint| self.hot_join.endpoint_is_reserved(endpoint))
+        });
+        for addr in &dismissed {
+            self.dismiss_joiner(addr);
         }
     }
 
@@ -138,6 +177,8 @@ impl<T: Config> P2PSession<T> {
     /// 4. **Time out** a serve open for the configured number of polls (default
     ///    [`DEFAULT_HOT_JOIN_SERVE_TIMEOUT_POLLS`]). The slot stays reserved, so the joiner may
     ///    retry.
+    ///
+    /// A halted host serves nobody; see [`Self::refuse_joins_when_halted`].
     #[cfg(feature = "hot-join")]
     pub(super) fn poll_hot_join_host(&mut self) {
         // Phase 1: open new serves.
@@ -161,6 +202,16 @@ impl<T: Config> P2PSession<T> {
                     endpoint.peer_addr()
                 );
             }
+        }
+
+        if self.halt_confirmed_ceiling.is_some() {
+            // alloc-bound: at most one request per registered remote endpoint.
+            let requesting = join_requests.into_iter().map(|(addr, _)| addr).collect();
+            self.refuse_joins_when_halted(requesting);
+            // A join that committed before the halt is still announced.
+            self.poll_npeer_post_serve();
+            self.answer_npeer_snapshot_acks();
+            return;
         }
 
         for (addr, requested) in join_requests {
@@ -2581,8 +2632,8 @@ impl<T: Config> P2PSession<T> {
             self.poll_hot_join_joiner_npeer();
             return;
         }
-        // A halted session must never go Running on a late snapshot; only a rebuild recovers it.
-        if self.halt_confirmed_ceiling.is_some() {
+        // A halted or torn-down session must never go Running on a late snapshot; only a rebuild recovers it.
+        if joiner.torn_down || self.halt_confirmed_ceiling.is_some() {
             return;
         }
         let host_addr = joiner.host_addr.clone();
@@ -2908,6 +2959,9 @@ impl<T: Config> P2PSession<T> {
         if let Some(committed) = committed {
             self.handle_npeer_joiner_committed(&committed);
         }
+        if self.expire_commit_grace() {
+            return;
+        }
 
         // Re-ack while buffered, for at most the serve timeout. On exhaustion, tear down for good
         // instead of retrying: the unheard outcome may be the commit. Then the slot is no longer
@@ -2937,7 +2991,7 @@ impl<T: Config> P2PSession<T> {
                 }
                 // Stale retransmits of its snapshot must never re-buffer it.
                 self.record_closed_joiner_attempt(frame);
-                self.teardown_npeer_joiner_terminal();
+                self.teardown_joiner_terminal();
                 return;
             }
             if let Some(endpoint) = self.player_reg.remotes.get_mut(&host_addr) {
@@ -3119,14 +3173,60 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Terminally tears down this N-peer joiner session; see [`JoinerState::torn_down`].
+    /// Ends a join that has applied no snapshot when its host, at `addr`, says goodbye. Returns
+    /// `true` if that settled the event.
+    ///
+    /// A buffered N-peer attempt was acked, so the coordinator may have committed it just before it
+    /// left, and then the survivors count on this joiner. The commit can arrive with the Goodbye or
+    /// shortly after it, so such a joiner first waits a few polls for it (see
+    /// [`Self::expire_commit_grace`]) while the ordinary path queues the coordinator's removal.
+    #[cfg(feature = "hot-join")]
+    pub(super) fn end_join_on_host_goodbye(&mut self, addr: &T::Address) -> bool {
+        let Some(joiner) = self.hot_join.joiner.as_mut() else {
+            return false;
+        };
+        if joiner.applied_frame.is_some() || joiner.host_addr != *addr {
+            return false;
+        }
+        if joiner.buffered.is_some() {
+            joiner.commit_grace_polls = Some(NPEER_JOIN_LIFECYCLE_RESENDS);
+            return false;
+        }
+        self.teardown_joiner_terminal();
+        true
+    }
+
+    /// Tears the joiner down once the coordinator is gone and its commit can no longer be expected:
+    /// the attempt was aborted, or [`JoinerState::commit_grace_polls`] ran out. Returns `true` if it
+    /// did.
+    #[cfg(feature = "hot-join")]
+    fn expire_commit_grace(&mut self) -> bool {
+        let Some(joiner) = self.hot_join.joiner.as_mut() else {
+            return false;
+        };
+        let Some(polls_left) = joiner.commit_grace_polls else {
+            return false;
+        };
+        if joiner.applied_frame.is_some() {
+            return false;
+        }
+        if joiner.buffered.is_some() && polls_left > 0 {
+            joiner.commit_grace_polls = Some(polls_left - 1);
+            return false;
+        }
+        joiner.buffered = None;
+        self.teardown_joiner_terminal();
+        true
+    }
+
+    /// Terminally tears down this joiner session, 2-peer or N-peer; see [`JoinerState::torn_down`].
     ///
     /// Disconnecting every endpoint is the step that recovers the mesh: survivors can only time out
     /// a silent peer, and their drop handling is what makes the slot joinable again. The
     /// `Disconnected` event is the same signal the app gets when the coordinator dies, so one
     /// recovery covers both: rebuild the session and rejoin. Idempotent.
     #[cfg(feature = "hot-join")]
-    pub(super) fn teardown_npeer_joiner_terminal(&mut self) {
+    pub(super) fn teardown_joiner_terminal(&mut self) {
         let Some(joiner) = self.hot_join.joiner.as_mut() else {
             return;
         };
@@ -3197,7 +3297,7 @@ impl<T: Config> P2PSession<T> {
                             addr
                         );
                         self.enter_fail_closed_disconnect_state_at(self.confirmed_frame_fold());
-                        self.teardown_npeer_joiner_terminal();
+                        self.teardown_joiner_terminal();
                         return;
                     }
                     if let Some(joiner) = self.hot_join.joiner.as_mut() {
@@ -3340,7 +3440,7 @@ impl<T: Config> P2PSession<T> {
                     snapshot_frame,
                     e
                 );
-                self.teardown_npeer_joiner_terminal();
+                self.teardown_joiner_terminal();
                 return;
             },
         };
@@ -3354,7 +3454,7 @@ impl<T: Config> P2PSession<T> {
                 "N-peer hot-join snapshot at frame {} carries a non-canonical checksum basis; rejecting it fail-closed",
                 buffered.snapshot.frame
             );
-            self.teardown_npeer_joiner_terminal();
+            self.teardown_joiner_terminal();
             return;
         }
         if !basis.slots_are_valid_for(self.num_players) {
@@ -3365,7 +3465,7 @@ impl<T: Config> P2PSession<T> {
                 buffered.snapshot.frame,
                 self.num_players
             );
-            self.teardown_npeer_joiner_terminal();
+            self.teardown_joiner_terminal();
             return;
         }
         self.checksum_basis.adopt(&basis);
