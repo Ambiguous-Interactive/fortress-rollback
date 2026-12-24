@@ -899,15 +899,18 @@ build needs a new tag.
 
 To move to a newer build:
 
-1. Download `tla2tools.jar` from the upstream release and run every spec on it:
+1. Download `tla2tools.jar` from the upstream release and record its SHA-256.
+   Run every spec on a copy:
    `TLA_TOOLS_JAR=/path/to/tla2tools.jar ./scripts/verification/verify-tla.sh`.
    The new jar is unreviewed code, so run it in a disposable container or VM
    with a throwaway checkout, no credentials, and no caches shared with other
    work.
-2. Publish that file as a prerelease here, tagged `tla-tools-v<version>`, with
+2. Publish the original file, never the copy from the test environment, as a
+   prerelease here, tagged `tla-tools-v<version>`, with
    its upstream build and SHA-256 in the notes. This needs maintainer approval.
-3. Update `.tla-tools-version` and `.tla-tools-digest` in the same commit, then
-   reconcile the pair with the published release metadata:
+3. Update `.tla-tools-version` and `.tla-tools-digest` in the same commit, using
+   the SHA-256 recorded in step 1. Then reconcile the pair with the published
+   release metadata:
 
 ```bash
 python3 scripts/verification/check-tla-tools-digest.py
