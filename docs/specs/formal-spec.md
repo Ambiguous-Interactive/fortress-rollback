@@ -1108,7 +1108,7 @@ regressions are
 | `INPUT_QUEUE_LENGTH`         | 128           | Max inputs per player queue                                     |
 | `NULL_FRAME`                 | -1            | Invalid/uninitialized frame sentinel                            |
 | `NUM_SYNC_PACKETS`           | 5             | Sync roundtrips before Running                                  |
-| `pending_output_limit`       | 128 (default) | Max pending output messages and decoded input frames (bounded by `ProtocolConfig::MAX_PENDING_OUTPUT_LIMIT`) |
+| `pending_output_limit`       | 256 (default) | Max pending output messages and decoded input frames (bounded by `ProtocolConfig::MAX_PENDING_OUTPUT_LIMIT`) |
 | `DEFAULT_MAX_DECODED_LEN`    | 64 MiB        | Hard cap for RLE decoded bytes before delta frame splitting             |
 | `MAX_RECEIVE_MESSAGES_PER_POLL` | 256        | Built-in socket receive-poll raw attempt and decoded message cap        |
 | `UDP_SHUTDOWN_TIMER`         | 5000ms        | Disconnected → Shutdown delay                                   |

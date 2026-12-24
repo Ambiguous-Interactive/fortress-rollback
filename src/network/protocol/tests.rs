@@ -6443,7 +6443,7 @@ fn protocol_config_default_values() {
     assert_eq!(config.quality_report_interval, Duration::from_millis(200));
     assert_eq!(config.shutdown_delay, Duration::from_secs(5));
     assert_eq!(config.max_checksum_history, 32);
-    assert_eq!(config.pending_output_limit, 128);
+    assert_eq!(config.pending_output_limit, 256);
     assert_eq!(config.sync_retry_warning_threshold, 10);
     assert_eq!(config.sync_duration_warning_ms, 3000);
 }
@@ -6454,7 +6454,7 @@ fn protocol_config_competitive_preset() {
     assert_eq!(config.quality_report_interval, Duration::from_millis(100));
     assert_eq!(config.shutdown_delay, Duration::from_secs(3));
     assert_eq!(config.max_checksum_history, 32);
-    assert_eq!(config.pending_output_limit, 128);
+    assert_eq!(config.pending_output_limit, 256);
     assert_eq!(config.sync_retry_warning_threshold, 10);
     assert_eq!(config.sync_duration_warning_ms, 2000);
 }
@@ -6476,7 +6476,7 @@ fn protocol_config_debug_preset() {
     assert_eq!(config.quality_report_interval, Duration::from_millis(500));
     assert_eq!(config.shutdown_delay, Duration::from_secs(30));
     assert_eq!(config.max_checksum_history, 128);
-    assert_eq!(config.pending_output_limit, 64);
+    assert_eq!(config.pending_output_limit, 256);
     assert_eq!(config.sync_retry_warning_threshold, 5);
     assert_eq!(config.sync_duration_warning_ms, 1000);
 }

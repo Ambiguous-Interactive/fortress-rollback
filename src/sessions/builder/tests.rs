@@ -1045,7 +1045,8 @@ fn with_high_latency_defaults_applies_expected_configs() {
     assert_eq!(builder.sync_config, SyncConfig::mobile());
     assert_eq!(builder.protocol_config, ProtocolConfig::mobile());
     assert_eq!(builder.time_sync_config, TimeSyncConfig::mobile());
-    assert_eq!(builder.input_queue_config, InputQueueConfig::high_latency());
+    // The handshake compares the queue length, so no preset changes it (#1173).
+    assert_eq!(builder.input_queue_config, InputQueueConfig::default());
     assert_eq!(builder.input_delay, 4);
 }
 

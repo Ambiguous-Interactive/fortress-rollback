@@ -1033,7 +1033,8 @@ impl<T: Config> SessionBuilder<T> {
     /// #     type State = ();
     /// #     type Address = std::net::SocketAddr;
     /// # }
-    /// // For high-latency networks, use a larger queue
+    /// // For a prediction window plus input delay above 127, use a larger queue.
+    /// // Every player peer needs the same length.
     /// let builder = SessionBuilder::<MyConfig>::new()
     ///     .with_input_queue_config(InputQueueConfig::high_latency());
     ///
@@ -1312,9 +1313,8 @@ impl<T: Config> SessionBuilder<T> {
     /// # Configuration Applied
     ///
     /// - **Sync**: Robust handshake with more retries ([`SyncConfig::mobile()`])
-    /// - **Protocol**: Tolerant settings with larger buffers ([`ProtocolConfig::mobile()`])
+    /// - **Protocol**: Tolerant settings with slower reports ([`ProtocolConfig::mobile()`])
     /// - **Time Sync**: Large window for stable sync ([`TimeSyncConfig::mobile()`])
-    /// - **Input Queue**: Larger queue for longer history ([`InputQueueConfig::high_latency()`])
     /// - **Input Delay**: 4 frames (helps absorb jitter spikes)
     ///
     /// # Errors
@@ -1340,12 +1340,10 @@ impl<T: Config> SessionBuilder<T> {
     /// [`SyncConfig::mobile()`]: crate::SyncConfig::mobile
     /// [`ProtocolConfig::mobile()`]: crate::ProtocolConfig::mobile
     /// [`TimeSyncConfig::mobile()`]: crate::TimeSyncConfig::mobile
-    /// [`InputQueueConfig::high_latency()`]: crate::InputQueueConfig::high_latency
     pub fn with_high_latency_defaults(self) -> Result<Self, FortressError> {
         self.with_sync_config(SyncConfig::mobile())
             .with_protocol_config(ProtocolConfig::mobile())
             .with_time_sync_config(TimeSyncConfig::mobile())
-            .with_input_queue_config(InputQueueConfig::high_latency())
             .with_input_delay(4)
     }
 

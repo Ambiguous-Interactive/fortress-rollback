@@ -240,7 +240,7 @@ fn mismatched_pending_output_limits_fail_the_handshake_before_running() -> Resul
 
     let events_a: Vec<_> = session_a.events().collect();
     let events_b: Vec<_> = session_b.events().collect();
-    for (events, addr, ours, theirs) in [(&events_a, addr_b, 16, 128), (&events_b, addr_a, 128, 16)]
+    for (events, addr, ours, theirs) in [(&events_a, addr_b, 16, 256), (&events_b, addr_a, 256, 16)]
     {
         let incompatible: Vec<_> = events
             .iter()
@@ -369,5 +369,44 @@ fn spectator_link_ignores_the_input_queue_length() -> Result<(), FortressError> 
         FortressEvent::Synchronized { addr } if *addr == spectator_addr
     )));
     assert_eq!(spectator.current_state(), SessionState::Running);
+    Ok(())
+}
+
+/// #1173: the presets describe one player's own link, so a player on mobile data must be able to
+/// join a player on a LAN. Every pair of builder presets has to complete the handshake.
+#[test]
+fn every_pair_of_builder_presets_can_play_together() -> Result<(), FortressError> {
+    type Preset =
+        fn(SessionBuilder<StubConfig>) -> Result<SessionBuilder<StubConfig>, FortressError>;
+    let presets: [(&str, Preset); 4] = [
+        ("none", Ok),
+        ("lan", |builder| Ok(builder.with_lan_defaults())),
+        ("internet", SessionBuilder::with_internet_defaults),
+        ("high latency", SessionBuilder::with_high_latency_defaults),
+    ];
+    for (name_a, preset_a) in presets {
+        for (name_b, preset_b) in presets {
+            let (socket_a, socket_b, addr_a, addr_b) = create_channel_pair();
+            let mut session_a = preset_a(SessionBuilder::<StubConfig>::new())?
+                .add_player(PlayerType::Local, PlayerHandle::new(0))?
+                .add_player(PlayerType::Remote(addr_b), PlayerHandle::new(1))?
+                .start_p2p_session(socket_a)?;
+            let mut session_b = preset_b(SessionBuilder::<StubConfig>::new())?
+                .add_player(PlayerType::Remote(addr_a), PlayerHandle::new(0))?
+                .add_player(PlayerType::Local, PlayerHandle::new(1))?
+                .start_p2p_session(socket_b)?;
+            // The channel answers each poll at once, so no retry timer has to fire.
+            for _ in 0..200 {
+                session_a.poll_remote_clients();
+                session_b.poll_remote_clients();
+            }
+            let events: Vec<_> = session_a.events().chain(session_b.events()).collect();
+            assert_eq!(
+                (session_a.current_state(), session_b.current_state()),
+                (SessionState::Running, SessionState::Running),
+                "{name_a} with {name_b}: {events:?}"
+            );
+        }
+    }
     Ok(())
 }
