@@ -865,7 +865,7 @@ where
     /// first reaches `Running` ([`P2PSession::backfill_joiner_pending_inputs`]). If the window
     /// cannot be queued, the joiner tears down (#953).
     pending_backfill: std::collections::BTreeSet<T::Address>,
-    /// Set once by [`P2PSession::teardown_npeer_joiner_terminal`], when this session cannot recover
+    /// Set once by [`P2PSession::teardown_joiner_terminal`], when this session cannot recover
     /// and the application must rebuild it.
     ///
     /// It must latch: an endpoint that disconnected still counts as synchronized, so a bare
@@ -874,6 +874,9 @@ where
     /// does nothing, and every remote endpoint stays disconnected so the survivors' timeouts can
     /// recover the slot. See "Torn-down joiner contract" in `docs/specs/hot-join-lifecycle.md`.
     torn_down: bool,
+    /// N-peer only: polls left to hear a commit from a coordinator that said goodbye while an
+    /// attempt was buffered. `None` until then; see [`P2PSession::end_join_on_host_goodbye`].
+    commit_grace_polls: Option<usize>,
 }
 
 /// An N-peer joiner's received but unapplied snapshot (see [`JoinerState::buffered`]).
@@ -891,7 +894,7 @@ where
     /// Polls spent waiting for the attempt's outcome.
     ///
     /// At `hot_join.serve_timeout_polls` the joiner tears down for good
-    /// ([`P2PSession::teardown_npeer_joiner_terminal`]). It cannot retry in-session: the outcome it
+    /// ([`P2PSession::teardown_joiner_terminal`]). It cannot retry in-session: the outcome it
     /// missed may have been the commit, and then the live but silent slot would stall the whole
     /// mesh. The budget counts this session's own polls, so a fast poller gets a shorter window;
     /// too small a budget costs a re-join, never a wedge. See "Buffered-attempt budget" in
@@ -1236,6 +1239,7 @@ impl<T: Config> P2PSession<T> {
                     closed_attempt_snapshot_frame: Frame::NULL,
                     pending_backfill: std::collections::BTreeSet::new(),
                     torn_down: false,
+                    commit_grace_polls: None,
                 }),
                 serve_timeout_polls: hot_join.serve_timeout_polls,
                 max_snapshot_wire_bytes: hot_join.max_snapshot_wire_bytes,
@@ -3798,6 +3802,12 @@ impl<T: Config> P2PSession<T> {
             Event::Disconnected | Event::Goodbye => {
                 // Read before the paths below change endpoint, status or freeze state.
                 let confirmed_before_disconnect = self.confirmed_frame_fold();
+                // Only its host can complete a join, so a joiner that the host turned away is over
+                // (#1175). A coordinated drop of the host could not start before the snapshot.
+                #[cfg(feature = "hot-join")]
+                if peer_sent_goodbye && self.end_join_on_host_goodbye(&addr) {
+                    return;
+                }
                 // If this endpoint is the joiner of a reopened reactivation, close the attempt
                 // first. An abort re-reserves the slot, so the branch below swallows the event; a
                 // commit falls through to an ordinary drop of the live slot.

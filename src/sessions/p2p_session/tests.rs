@@ -4074,7 +4074,7 @@ fn hot_join_joiner_abandons_deferred_intents_on_terminal_teardown() {
         .queued
         .contains(&PlayerHandle::new(2)));
 
-    joiner.teardown_npeer_joiner_terminal();
+    joiner.teardown_joiner_terminal();
 
     assert!(
         joiner.coordinated_drop.queued.is_empty(),
@@ -4895,6 +4895,7 @@ fn every_hot_join_orchestration_field_invalidates_the_poll_fold() {
             closed_attempt_snapshot_frame: Frame::NULL,
             pending_backfill: std::collections::BTreeSet::new(),
             torn_down: false,
+            commit_grace_polls: None,
         });
     });
     assert_detected("in-flight serve", |hot_join| {
@@ -35375,6 +35376,450 @@ mod npeer_mesh {
         assert!(session.confirmed_frame() <= halt_ceiling);
     }
 
+    /// A Running 2-peer host with a reserved slot, a few frames in.
+    fn running_two_peer_host(bus: &MeshBus, clock: &MeshClock) -> P2PSession<TestConfig> {
+        let local = PlayerHandle::new(0);
+        let mut host = SessionBuilder::<TestConfig>::new()
+            .with_num_players(2)
+            .expect("num players")
+            .with_protocol_config(clock.protocol_config())
+            .with_hot_join(true)
+            .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
+            .add_player(PlayerType::Local, local)
+            .expect("host local")
+            .add_reserved_player(addr_c(), PlayerHandle::new(1))
+            .expect("reserved slot")
+            .start_p2p_session(bus.socket(addr_a()))
+            .expect("host builds");
+        host.poll_remote_clients();
+        let mut shadow = Shadow::default();
+        for _ in 0..5 {
+            host.add_local_input(local, 1).expect("host input");
+            apply_requests(&host.advance_frame().expect("host advances"), &mut shadow);
+        }
+        host.events().for_each(drop);
+        host
+    }
+
+    fn two_peer_joiner(
+        bus: &MeshBus,
+        clock: &MeshClock,
+        behavior: DisconnectBehavior,
+    ) -> P2PSession<TestConfig> {
+        SessionBuilder::<TestConfig>::new()
+            .with_num_players(2)
+            .expect("num players")
+            .with_protocol_config(clock.protocol_config())
+            .with_disconnect_behavior(behavior)
+            .add_player(PlayerType::Remote(addr_a()), PlayerHandle::new(0))
+            .expect("joiner remote host")
+            .add_player(PlayerType::Local, PlayerHandle::new(1))
+            .expect("joiner local")
+            .start_hot_join_session(bus.socket(addr_c()), addr_a())
+            .expect("joiner builds")
+    }
+
+    fn halt(session: &mut P2PSession<TestConfig>) -> Frame {
+        session.enter_fail_closed_disconnect_state_at(session.confirmed_frame_fold());
+        session.confirmed_frame()
+    }
+
+    /// Polls until the joiner reports its host gone; panics after 20 polls, far
+    /// below the serve timeout and the 2 s disconnect timeout.
+    fn poll_until_refused(
+        clock: &MeshClock,
+        joiner: &mut P2PSession<TestConfig>,
+        mut poll_others: impl FnMut(),
+    ) {
+        for _ in 0..20 {
+            poll_others();
+            joiner.poll_remote_clients();
+            clock.advance(POLL_INTERVAL);
+            if joiner.events().any(
+                |event| matches!(event, FortressEvent::Disconnected { addr } if addr == addr_a()),
+            ) {
+                assert_ne!(joiner.current_state(), SessionState::Running);
+                return;
+            }
+        }
+        panic!("the joiner kept waiting on a halted host");
+    }
+
+    fn assert_no_join_events(session: &mut P2PSession<TestConfig>) {
+        for event in session.events() {
+            assert!(
+                !matches!(
+                    event,
+                    FortressEvent::JoinRequested { .. } | FortressEvent::PeerJoined { .. }
+                ),
+                "{event:?}"
+            );
+        }
+    }
+
+    /// #1175: a halted 2-peer host never advances again, so it opens no serve.
+    /// It turns each joiner away at once, a rebuilt one too.
+    #[test]
+    fn a_halted_two_peer_host_refuses_a_join_request() {
+        let bus = MeshBus::new();
+        let clock = MeshClock::new();
+        let mut host = running_two_peer_host(&bus, &clock);
+        let confirmed = halt(&mut host);
+
+        for behavior in [
+            DisconnectBehavior::Halt,
+            DisconnectBehavior::ContinueWithout,
+        ] {
+            let mut joiner = two_peer_joiner(&bus, &clock, behavior);
+            poll_until_refused(&clock, &mut joiner, || host.poll_remote_clients());
+        }
+
+        assert_no_join_events(&mut host);
+        assert!(host.hot_join.joining.is_empty());
+        assert_eq!(host.confirmed_frame(), confirmed);
+    }
+
+    /// #1175: an ack that reaches a halted 2-peer host commits nothing. The open
+    /// serve is aborted and the joiner told.
+    #[test]
+    fn a_halted_two_peer_host_aborts_an_open_serve() {
+        let bus = MeshBus::new();
+        let clock = MeshClock::new();
+        let slot = PlayerHandle::new(1);
+        let mut host = running_two_peer_host(&bus, &clock);
+        let mut joiner = two_peer_joiner(&bus, &clock, DisconnectBehavior::Halt);
+        bus.block(addr_c(), addr_a(), "StateSnapshotAck");
+        for _ in 0..40 {
+            host.poll_remote_clients();
+            joiner.poll_remote_clients();
+            clock.advance(POLL_INTERVAL);
+            if joiner.current_state() == SessionState::Running {
+                break;
+            }
+        }
+        // Drain the last request, so only the open serve can lead to the refusal.
+        host.poll_remote_clients();
+        assert!(host.hot_join.joining.contains_key(&slot), "a serve is open");
+        joiner.events().for_each(drop);
+        host.events().for_each(drop);
+        let confirmed = halt(&mut host);
+        bus.unblock(addr_c(), addr_a(), "StateSnapshotAck");
+        joiner.poll_remote_clients();
+
+        host.poll_remote_clients();
+
+        assert!(host.hot_join.joining.is_empty());
+        assert!(host.hot_join.reserved_slots.contains(&slot));
+        assert_no_join_events(&mut host);
+        assert_eq!(host.confirmed_frame(), confirmed);
+        joiner.poll_remote_clients();
+        assert!(joiner
+            .events()
+            .any(|event| matches!(event, FortressEvent::Disconnected { .. })));
+    }
+
+    /// #1175: a halted N-peer coordinator opens no serve either.
+    #[test]
+    fn a_halted_coordinator_refuses_a_join_request() {
+        let mut duo = mesh_with_dropped_slot(600, 6);
+        let confirmed = halt(&mut duo.a);
+        let mut c2 = RealJoiner::new(&duo.bus.clone(), &duo.clock.clone());
+        let clock = duo.clock.clone();
+
+        poll_until_refused(&clock, &mut c2.session, || {
+            duo.a.poll_remote_clients();
+            duo.b.poll_remote_clients();
+        });
+
+        assert_no_join_events(&mut duo.a);
+        assert!(duo.a.hot_join.npeer.is_none());
+        assert_eq!(duo.a.confirmed_frame(), confirmed);
+    }
+
+    /// #1175: a coordinator that halts mid-serve aborts it. The joiner is told,
+    /// and the survivor hears the abort and freezes the slot again.
+    #[test]
+    fn a_halted_coordinator_aborts_an_open_serve() {
+        let slot = PlayerHandle::new(2);
+        let mut duo = mesh_with_dropped_slot(600, 6);
+        let mut c2 = RealJoiner::new(&duo.bus.clone(), &duo.clock.clone());
+        duo.bus.block(addr_c(), addr_a(), "StateSnapshotAck");
+        for round in 0..60 {
+            duo.poll_round(None);
+            c2.session.poll_remote_clients();
+            duo.advance_both(round, round);
+            if c2.buffered_frames().is_some()
+                && duo
+                    .a
+                    .hot_join
+                    .npeer
+                    .as_ref()
+                    .is_some_and(|serve| serve.pending_acks.is_empty())
+            {
+                break;
+            }
+        }
+        assert!(
+            c2.buffered_frames().is_some(),
+            "the joiner holds a snapshot"
+        );
+        assert!(
+            duo.b.hot_join.pending_reactivation.is_some(),
+            "B reopened the slot"
+        );
+        // Drain the last request, so only the open serve can lead to the refusal.
+        duo.poll_round(None);
+        c2.session.events().for_each(drop);
+        duo.a.events().for_each(drop);
+        let confirmed = halt(&mut duo.a);
+        // The Goodbye alone must do it: without `JoinAborted` there is no retry.
+        duo.bus.block(addr_a(), addr_c(), "JoinAborted");
+        duo.bus.unblock(addr_c(), addr_a(), "StateSnapshotAck");
+        c2.session.poll_remote_clients();
+
+        let clock = duo.clock.clone();
+        poll_until_refused(&clock, &mut c2.session, || {
+            duo.a.poll_remote_clients();
+            duo.b.poll_remote_clients();
+        });
+
+        assert!(duo.a.hot_join.npeer.is_none());
+        assert!(duo.a.hot_join.reserved_slots.contains(&slot));
+        assert_no_join_events(&mut duo.a);
+        assert_eq!(duo.a.confirmed_frame(), confirmed);
+        assert!(duo.b.hot_join.pending_reactivation.is_none());
+        assert!(duo.b.local_connect_status[slot.as_usize()].disconnected);
+        assert!(!duo
+            .b
+            .events()
+            .any(|event| matches!(event, FortressEvent::PeerJoined { .. })));
+    }
+
+    /// #1175: a snapshot can arrive together with the Goodbye. A joiner that was
+    /// turned away must not start running on it.
+    #[test]
+    fn a_dismissed_two_peer_joiner_ignores_a_snapshot_that_came_with_the_goodbye() {
+        for (goodbye, state) in [
+            (false, SessionState::Running),
+            (true, SessionState::HotJoining),
+        ] {
+            let bus = MeshBus::new();
+            let clock = MeshClock::new();
+            let mut joiner = two_peer_joiner(&bus, &clock, DisconnectBehavior::Halt);
+            let host = joiner
+                .player_reg
+                .remotes
+                .get_mut(&addr_a())
+                .expect("host endpoint");
+            host.set_received_snapshot_for_test(StateSnapshot {
+                frame: Frame::new(5),
+                num_players: 2,
+                state_bytes: crate::network::codec::encode(&7_u8).expect("state encodes"),
+                bridge_inputs: Vec::new(),
+                bridge_statuses: Vec::new(),
+                checksum: None,
+                certified_dropped: Vec::new(),
+                checksum_basis: crate::network::messages::ChecksumBasis::none(),
+            });
+            if goodbye {
+                joiner.handle_event(Event::Goodbye, Arc::from([PlayerHandle::new(0)]), addr_a());
+            }
+
+            joiner.poll_remote_clients();
+
+            assert_eq!(joiner.current_state(), state, "goodbye: {goodbye}");
+        }
+    }
+
+    /// #1175 review: a coordinator can commit a join and leave. Its Goodbye can
+    /// reach the joiner together with the commit, or a few polls earlier. The
+    /// commit wins: tearing the joiner down would also halt the survivor.
+    #[test]
+    fn a_commit_outlives_a_goodbye_from_a_coordinator_that_left() {
+        for commit_delay in [0, 3] {
+            let slot = PlayerHandle::new(2);
+            let mut duo = mesh_with_dropped_slot(600, 6);
+            let mut c2 = RealJoiner::new(&duo.bus.clone(), &duo.clock.clone());
+            let mut committed = Frame::NULL;
+            for round in 0..60 {
+                // C falls behind once it acked, so it reads the end in one poll.
+                duo.poll_round(None);
+                if duo
+                    .a
+                    .hot_join
+                    .npeer_post
+                    .as_ref()
+                    .is_some_and(|post| post.committed)
+                {
+                    committed = duo.a.hot_join.npeer_post.as_ref().unwrap().frame;
+                    break;
+                }
+                c2.poll();
+                duo.advance_both(round, round);
+            }
+            assert!(!committed.is_null(), "staging: A committed the join");
+            assert!(c2.buffered_frames().is_some());
+            for _ in 0..5 {
+                duo.poll_round(None);
+            }
+            if commit_delay > 0 {
+                // Lose the commit burst; it is delivered by hand below.
+                duo.bus
+                    .inboxes
+                    .lock()
+                    .expect("MeshBus mutex poisoned")
+                    .entry(addr_c())
+                    .or_default()
+                    .retain(|(_, message)| body_kind(&message.body) != "JoinCommitted");
+            }
+            for handle in [PlayerHandle::new(1), slot] {
+                duo.a.disconnect_player(handle).expect("A leaves");
+            }
+
+            for round in 0..200_u32 {
+                duo.b.poll_remote_clients();
+                if commit_delay > 0 && round == commit_delay {
+                    c2.coordinator_proto_mut()
+                        .set_received_join_committed_for_test(JoinCommitted {
+                            handle: 2,
+                            frame: committed,
+                        });
+                }
+                c2.poll();
+                for (session, handle, shadow) in [
+                    (&mut duo.b, 1, &mut duo.b_shadow),
+                    (&mut c2.session, 2, &mut c2.shadow),
+                ] {
+                    if session.current_state() == SessionState::Running {
+                        try_advance_capped(session, handle, 7, shadow, apply_requests);
+                    }
+                }
+                duo.clock.advance(POLL_INTERVAL);
+            }
+
+            for session in [&duo.b, &c2.session] {
+                assert_eq!(
+                    session.current_state(),
+                    SessionState::Running,
+                    "delay {commit_delay}"
+                );
+                assert!(
+                    session.confirmed_frame() > committed + 50,
+                    "delay {commit_delay}"
+                );
+            }
+        }
+    }
+
+    /// #1175 control: a halted host dismisses joiners only. A stray request from a
+    /// live player must not disconnect that player.
+    #[test]
+    fn a_halted_host_keeps_a_live_player_that_sends_a_stray_join_request() {
+        let mut duo = mesh_with_dropped_slot(600, 6);
+        halt(&mut duo.a);
+        duo.a
+            .player_reg
+            .remotes
+            .get_mut(&addr_b())
+            .expect("A's endpoint to B")
+            .set_pending_join_request_for_test(1);
+        duo.b.events().for_each(drop);
+        duo.b_events.clear();
+
+        for _ in 0..3 {
+            duo.poll_round(None);
+        }
+
+        assert!(duo.a.player_reg.remotes[&addr_b()].is_running());
+        assert!(!duo
+            .b_events
+            .iter()
+            .any(|event| matches!(event, FortressEvent::Disconnected { .. })));
+    }
+
+    /// #1175 control: only the coordinator can turn a joiner away, and only before
+    /// the join applied. Other goodbyes keep the ordinary path.
+    #[test]
+    fn a_goodbye_ends_a_join_only_from_the_coordinator_before_the_apply() {
+        for (from, applied, ends) in [
+            (addr_a(), false, true),
+            (addr_b(), false, false),
+            (addr_a(), true, false),
+        ] {
+            let mut duo = mesh_with_dropped_slot(600, 6);
+            let mut c2 = RealJoiner::new(&duo.bus.clone(), &duo.clock.clone());
+            if applied {
+                for round in 0..60 {
+                    poll_round_real(&mut duo, &mut c2);
+                    duo.advance_both(round, round);
+                    if c2.session.current_state() == SessionState::Running {
+                        break;
+                    }
+                }
+                assert_eq!(c2.session.current_state(), SessionState::Running);
+            }
+
+            c2.session.handle_event(
+                Event::Goodbye,
+                Arc::from([PlayerHandle::new(usize::from(from == addr_b()))]),
+                from,
+            );
+
+            let torn_down = c2
+                .session
+                .hot_join
+                .joiner
+                .as_ref()
+                .is_some_and(|j| j.torn_down);
+            assert_eq!(torn_down, ends, "goodbye from {from}, applied: {applied}");
+        }
+    }
+
+    /// #1175 control: a serve that committed before the halt stays committed. The
+    /// halted coordinator still announces it, so the mesh does not split.
+    #[test]
+    fn a_halted_coordinator_still_announces_an_earlier_commit() {
+        let mut duo = mesh_with_dropped_slot(600, 6);
+        let mut c2 = RealJoiner::new(&duo.bus.clone(), &duo.clock.clone());
+        duo.bus.block(addr_a(), addr_c(), "JoinCommitted");
+        for round in 0..60 {
+            duo.poll_round(None);
+            c2.session.poll_remote_clients();
+            duo.advance_both(round, round);
+            if duo
+                .a
+                .hot_join
+                .npeer_post
+                .as_ref()
+                .is_some_and(|post| post.committed)
+            {
+                break;
+            }
+        }
+        assert!(duo
+            .a
+            .hot_join
+            .npeer_post
+            .as_ref()
+            .is_some_and(|post| post.committed));
+        assert_eq!(c2.session.current_state(), SessionState::HotJoining);
+        halt(&mut duo.a);
+        // Outlast the proactive resends, so the joiner's own ack must be answered.
+        for _ in 0..20 {
+            duo.poll_round(None);
+            c2.session.poll_remote_clients();
+        }
+        assert_eq!(c2.session.current_state(), SessionState::HotJoining);
+        duo.bus.unblock(addr_a(), addr_c(), "JoinCommitted");
+
+        for _ in 0..20 {
+            duo.poll_round(None);
+            c2.session.poll_remote_clients();
+        }
+
+        assert_eq!(c2.session.current_state(), SessionState::Running);
+    }
+
     /// N4 flagship — the full 3-peer happy path through the REAL joiner
     /// lifecycle: drop → rejoin → buffer (HotJoining, claims capped, no
     /// user-visible load) → commit burst LOST (the per-poll re-ack +
@@ -43674,6 +44119,7 @@ fn reactivation_in_flight_detects_each_field_alone() {
             closed_attempt_snapshot_frame: Frame::NULL,
             pending_backfill: std::collections::BTreeSet::new(),
             torn_down: false,
+            commit_grace_polls: None,
         });
     });
     in_flight("two-peer serve", &|hot_join| {

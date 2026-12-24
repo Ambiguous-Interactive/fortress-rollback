@@ -561,7 +561,7 @@ impl<T: Config> P2PSession<T> {
             // Every state since the snapshot holds the higher freeze (#1138).
             self.cap_halted_confirmation(converged);
             self.enter_fail_closed_disconnect_state_at(confirmed_before_disconnect);
-            self.teardown_npeer_joiner_terminal();
+            self.teardown_joiner_terminal();
         }
     }
 
@@ -1570,7 +1570,7 @@ impl<T: Config> P2PSession<T> {
                     );
                     self.cap_halted_confirmation(converged);
                     self.enter_fail_closed_disconnect_state_at(confirmed_before);
-                    self.teardown_npeer_joiner_terminal();
+                    self.teardown_joiner_terminal();
                     return;
                 }
             }

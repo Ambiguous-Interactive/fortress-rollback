@@ -775,11 +775,11 @@ machinery recover the slot, rejoin with a fresh session.
 
 ## Terminal joiner teardown
 
-Source: `P2PSession::teardown_npeer_joiner_terminal` in `src/sessions/p2p_session/hot_join.rs`.
+Source: `P2PSession::teardown_joiner_terminal` in `src/sessions/p2p_session/hot_join.rs`.
 
-Terminal teardown of this N-peer joiner session (chunk N5 fix
-round 1) — the conclusion shared by the buffered-attempt timeout, the
-committed joiner's baseline-violation fail-closed, a failed apply on
+Terminal teardown of this joiner session (chunk N5 fix
+round 1) — the conclusion shared by a goodbye from the host before the
+apply (#1175), the buffered-attempt timeout, the committed joiner's baseline-violation fail-closed, a failed apply on
 the matching commit (#965), and a failed late activation-window
 backfill (#953; see "Torn-down joiner contract" for the full contract):
 
@@ -807,7 +807,7 @@ state transitions).
 
 ## Repeated Disconnected events at teardown
 
-Source: `P2PSession::teardown_npeer_joiner_terminal` in `src/sessions/p2p_session/hot_join.rs`.
+Source: `P2PSession::teardown_joiner_terminal` in `src/sessions/p2p_session/hot_join.rs`.
 
 Double-emission note (fix round 2): the `torn_down` latch means the
 TEARDOWN emits at most once — every caller (buffered-attempt
@@ -1001,6 +1001,38 @@ A commit also arms R3, as an abort does: the next serve needs a later snapshot f
 orders attempts from one coordinator by activation frame alone, whichever slot they are for, so two
 slots must not share one.
 
+## Joins at a halted host
+
+Source: `P2PSession::refuse_joins_when_halted` in `src/sessions/p2p_session/hot_join.rs`.
+
+A host that failed closed never advances again, so a join would leave the
+joiner on a dead session (#1175). From the next poll after the halt, for 2-peer
+and N-peer serves alike:
+
+- an open serve is aborted, even if the joiner's ack has already arrived;
+- no new serve opens; and
+- the joiner gets a Goodbye, and its endpoint is re-armed, so a rebuilt joiner
+  is turned away just as fast.
+
+Survivors of an aborted N-peer serve get the usual `JoinAborted`. A join that
+committed before the halt stays committed, and the halted host still announces
+it, so the mesh cannot split over it.
+
+A joiner that has applied no snapshot tears down when its host, halted or not,
+says goodbye (see [Terminal joiner teardown](#terminal-joiner-teardown)). It
+reports `Disconnected` and stays `HotJoining`. The ordinary path cannot serve
+it under `ContinueWithout`: the removal of the host would wait for a snapshot
+that never comes. A joiner that already applied one takes the ordinary path:
+under `ContinueWithout` it can fail closed to `Synchronizing` without that
+event. Either way, the application rebuilds the session to join again.
+
+An N-peer joiner that holds a buffered snapshot has acked it, so a coordinator
+that leaves may have committed the join first. The survivors then count on the
+joiner, and halt if it goes dark while they remove the coordinator. The commit
+can arrive in the same poll as the Goodbye, or shortly after it. The joiner
+therefore waits up to `NPEER_JOIN_LIFECYCLE_RESENDS` more polls for it. A
+commit wins, and an abort ends the wait at once.
+
 ## Closing a pending reactivation
 
 Source: `PendingReactivation` in `src/sessions/p2p_session.rs`.
@@ -1039,7 +1071,7 @@ reaching the session's `hot_join.serve_timeout_polls` budget (the
 serve-side symmetry partner: neither side outwaits the other's
 conclusion by an unbounded margin) the buffer is discarded, the
 attempt tombstoned, and the joiner TEARS DOWN TERMINALLY
-(`P2PSession::teardown_npeer_joiner_terminal` — fix round 1,
+(`P2PSession::teardown_joiner_terminal` — fix round 1,
 MAJOR-1). An in-session retry is unsound here: the unheard close may
 have been the COMMIT (this joiner already acked, so the barrier may
 have fired), after which the slot is no longer reserved, a resumed
@@ -1063,7 +1095,7 @@ commit-flavor stall above.
 Source: `JoinerState::torn_down` in `src/sessions/p2p_session.rs`.
 
 Terminal-teardown latch (chunk N5 fix round 1). Set by
-`P2PSession::teardown_npeer_joiner_terminal` when this joiner
+`P2PSession::teardown_joiner_terminal` when this joiner
 concludes its session is unrecoverable: the buffered-attempt timeout
 fired with no lifecycle close (the attempt's outcome is unknowable —
 a lost-commit world has no in-session recovery at all), the
