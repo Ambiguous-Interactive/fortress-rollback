@@ -54,7 +54,7 @@
 //! ```
 //!
 //! [`Replay`]: crate::replay::Replay
-//! [`ReplaySession`]: crate::sessions::replay_session::ReplaySession
+//! [`ReplaySession`]: crate::ReplaySession
 
 use std::collections::VecDeque;
 use std::fmt;

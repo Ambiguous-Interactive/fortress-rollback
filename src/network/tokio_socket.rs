@@ -402,7 +402,8 @@ impl TokioUdpSocket {
     /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
     /// let mut socket = TokioUdpSocket::bind_to_port(7000).await?;
     /// let target: SocketAddr = "192.168.1.2:7000".parse()?;
-    /// # let received: Vec<u8> = Vec::new();
+    /// // A packet that your own transport received.
+    /// let received: Vec<u8> = receive_packet().await?;
     /// let (msg, _) = codec::decode_message(&received)?;
     ///
     /// // Wait for socket to be writable before sending

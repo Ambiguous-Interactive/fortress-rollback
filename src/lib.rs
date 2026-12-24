@@ -423,7 +423,7 @@ pub mod __internal {
     ///
     /// # Errors
     ///
-    /// Returns the same [`CodecError`](crate::network::codec::CodecError) a
+    /// Returns the same [`CodecError`](crate::codec::CodecError) a
     /// joiner's snapshot decode returns for malformed bytes.
     #[cfg(feature = "hot-join")]
     #[doc(hidden)]
@@ -2592,7 +2592,7 @@ pub trait Config: 'static + Send + Sync {
 /// and 256 decoded messages.
 ///
 /// When converting received peer bytes into [`Message`], use
-/// [`crate::network::codec::decode_message`]. It validates every `Message`
+/// [`crate::codec::decode_message`]. It validates every `Message`
 /// length prefix against the remaining packet before allocating; generic
 /// bincode decoding does not.
 #[cfg(feature = "sync-send")]
@@ -2712,7 +2712,7 @@ pub trait Config: 'static {
 /// and 256 decoded messages.
 ///
 /// When converting received peer bytes into [`Message`], use
-/// [`crate::network::codec::decode_message`]. It validates every `Message`
+/// [`crate::codec::decode_message`]. It validates every `Message`
 /// length prefix against the remaining packet before allocating; generic
 /// bincode decoding does not.
 #[cfg(not(feature = "sync-send"))]

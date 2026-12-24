@@ -941,7 +941,7 @@ impl Message {
     /// This is the true payload size a [`NonBlockingSocket`](crate::NonBlockingSocket)
     /// transmits, used for bandwidth accounting. It is computed arithmetically
     /// (alloc-free) and kept wire-exact by a property test against
-    /// [`codec::encode`](crate::network::codec::encode).
+    /// [`codec::encode`](crate::codec::encode).
     pub(crate) fn encoded_len(&self) -> usize {
         const HEADER: usize = 8;
         HEADER + self.body.encoded_len()

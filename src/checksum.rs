@@ -303,7 +303,7 @@ impl std::fmt::Display for ChecksumAlgorithm {
 /// For hot-path error handling, we use structured enums. See
 /// [`RleDecodeReason`] for an example.
 ///
-/// [`CodecError`]: crate::network::codec::CodecError
+/// [`CodecError`]: crate::codec::CodecError
 /// [`RleDecodeReason`]: crate::RleDecodeReason
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChecksumError {

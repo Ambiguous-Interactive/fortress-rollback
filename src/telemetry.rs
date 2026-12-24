@@ -1946,7 +1946,7 @@ macro_rules! try_check_invariants {
 /// }
 /// ```
 ///
-/// [`SessionBuilder::with_telemetry()`]: crate::sessions::builder::SessionBuilder::with_telemetry
+/// [`SessionBuilder::with_telemetry()`]: crate::SessionBuilder::with_telemetry
 #[cfg(feature = "sync-send")]
 pub trait SessionTelemetry: Send + Sync {
     /// Called when a rollback occurs.
@@ -1982,7 +1982,7 @@ pub trait SessionTelemetry: Send + Sync {
 /// All methods have default no-op implementations. Override only the events
 /// you care about.
 ///
-/// [`SessionBuilder::with_telemetry()`]: crate::sessions::builder::SessionBuilder::with_telemetry
+/// [`SessionBuilder::with_telemetry()`]: crate::SessionBuilder::with_telemetry
 #[cfg(not(feature = "sync-send"))]
 pub trait SessionTelemetry {
     /// Called when a rollback occurs.

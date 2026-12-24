@@ -11,7 +11,7 @@
 //! # Bounded deserialization (allocation and recursion depth)
 //!
 //! A received `StateSnapshot::state_bytes` is peer-controlled. The wire-level
-//! [`decode_message`](crate::network::codec::decode_message) already bounds the
+//! [`decode_message`](crate::codec::decode_message) already bounds the
 //! `state_bytes` *length prefix* to the packet, so the `&[u8]` reaching
 //! `deserialize_state` is finite. But the bytes themselves still describe a
 //! user `Config::State` whose `Deserialize` impl may contain length-prefixed
@@ -250,7 +250,7 @@ fn validate_snapshot_wire_size(
 /// allocations they perform directly. See
 /// `codec::decode_bounded` for the full bincode allocation-bound analysis. The
 /// incoming `bytes` slice is itself already bounded to the packet by chunk-2's
-/// [`decode_message`](crate::network::codec::decode_message).
+/// [`decode_message`](crate::codec::decode_message).
 ///
 /// # Allocation AND recursion depth are bounded
 ///
