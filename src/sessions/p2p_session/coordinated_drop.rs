@@ -2134,6 +2134,17 @@ impl<T: Config> P2PSession<T> {
         }
         self.coordinated_drop_record_terminal_targets(attempt.operation, &attempt.targets);
         self.coordinated_drop_close_operation(attempt.operation);
+        // The survivors may still apply a cut below what this session confirmed, so its frames past
+        // that cut are not theirs, and it never re-simulates them (#1138).
+        let refused_cut = attempt
+            .cut
+            .into_iter()
+            .chain(attempt.pending_commit.map(|commit| commit.cut))
+            .min()
+            .filter(|cut| *cut < attempt.held_at);
+        if let Some(cut) = refused_cut {
+            self.lose_correction_from(cut.saturating_next());
+        }
         self.enter_fail_closed_disconnect_state_at(attempt.held_at);
         report_violation!(
             ViolationSeverity::Error,
