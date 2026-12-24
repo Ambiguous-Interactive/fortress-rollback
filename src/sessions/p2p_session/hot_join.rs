@@ -1696,6 +1696,9 @@ impl<T: Config> P2PSession<T> {
         // gossip convergence, and its fail-closed path, can run again.
         self.coordinated_drop.committed.remove(&handle);
         self.hot_join.reserved_slots.insert(handle);
+        // Now, not at the next check: a retry's directive can reopen the slot in this same poll,
+        // which would hide that the joiner left the fold (#1167).
+        self.reset_floor_round_on_prune();
 
         // Frames at or past F may have been simulated with the joiner's real inputs, which no other
         // survivor will confirm. Recompute them with the restored value.

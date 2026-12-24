@@ -3367,33 +3367,48 @@ fn floor_round_invariant_checker_reports_invalid_serial_state() {
         .contains("floor reply seq 2 exceeds request seq 1"));
 }
 
-/// FLOOR-ROUND prune detection: `detect_prune_transition` returns `true`
-/// exactly on the running→pruned edge (and only once per edge), the signal
-/// the session counts to bump its prune generation.
+/// `detect_fold_exit` returns `true` once for each time the endpoint leaves the
+/// fold, here by stopping.
 #[test]
-fn detect_prune_transition_fires_once_on_running_to_pruned_edge() {
+fn detect_fold_exit_fires_once_on_running_to_pruned_edge() {
     let mut protocol = running_protocol_three_slots();
     assert!(protocol.is_running());
 
     // First call records "was running" (no prior state) -> no edge yet.
-    assert!(
-        !protocol.detect_prune_transition(),
-        "still running: no prune"
-    );
-    assert!(
-        !protocol.detect_prune_transition(),
-        "still running: no prune"
-    );
+    assert!(!protocol.detect_fold_exit(false), "still running: no prune");
+    assert!(!protocol.detect_fold_exit(false), "still running: no prune");
 
     protocol.disconnect();
     assert!(
-        protocol.detect_prune_transition(),
+        protocol.detect_fold_exit(false),
         "running -> pruned edge fires once"
     );
     assert!(
-        !protocol.detect_prune_transition(),
+        !protocol.detect_fold_exit(false),
         "the edge does not re-fire while it stays pruned"
     );
+}
+
+/// #1167: reserving a running endpoint's slot takes it out of the fold too.
+#[test]
+fn detect_fold_exit_fires_once_when_a_running_endpoint_is_reserved() {
+    let mut protocol = running_protocol_three_slots();
+    assert!(!protocol.detect_fold_exit(false));
+    assert!(protocol.detect_fold_exit(true));
+    assert!(!protocol.detect_fold_exit(true));
+    protocol.disconnect();
+    assert!(!protocol.detect_fold_exit(true), "it had already left");
+}
+
+/// #1167: a rebuild between two checks must not hide that the endpoint left.
+#[cfg(feature = "hot-join")]
+#[test]
+fn detect_fold_exit_fires_after_a_rearm_of_a_folded_endpoint() {
+    let mut protocol = running_protocol_three_slots();
+    assert!(!protocol.detect_fold_exit(false));
+    protocol.rearm_for_rejoin().expect("re-arm");
+    assert!(protocol.detect_fold_exit(false));
+    assert!(!protocol.detect_fold_exit(false));
 }
 
 /// Connect-status vector for [slot0 connected, slot1 connected, slot2 X].

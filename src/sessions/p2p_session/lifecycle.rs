@@ -438,6 +438,9 @@ impl<T: Config> P2PSession<T> {
                 let affected_handles: Vec<PlayerHandle> =
                     endpoint.handles().iter().copied().collect();
                 endpoint.disconnect_remote();
+                // Now, not at the next check: the application may read
+                // `confirmed_frame()` first (#1167).
+                self.reset_floor_round_on_prune();
 
                 for &handle in &affected_handles {
                     let converged_last_frame = {
@@ -1120,16 +1123,21 @@ impl<T: Config> P2PSession<T> {
         !reserved
     }
 
-    /// On any running-to-pruned endpoint transition, resets every endpoint's
-    /// floor freshness, so the observer completes a new round before trusting any
-    /// relay's floor. Returns whether an endpoint pruned.
+    /// When an endpoint has left the fold since the last call (it stopped, was
+    /// re-armed, or was reserved again), resets every endpoint's floor freshness,
+    /// so the observer completes a new round before trusting any relay's floor.
+    /// Returns whether one left.
     ///
-    /// Run it after every pass that can prune an endpoint, so a prune later in the
-    /// same advance cannot leave a stale fresh generation behind.
+    /// Every step that takes an endpoint out of the fold runs it at once. Each poll
+    /// and advance also runs it, as a backstop.
     pub(super) fn reset_floor_round_on_prune(&mut self) -> bool {
         let mut pruned_any = false;
         for endpoint in self.player_reg.remotes.values_mut() {
-            if endpoint.detect_prune_transition() {
+            #[cfg(feature = "hot-join")]
+            let reserved = self.hot_join.endpoint_is_reserved(endpoint);
+            #[cfg(not(feature = "hot-join"))]
+            let reserved = false;
+            if endpoint.detect_fold_exit(reserved) {
                 pruned_any = true;
             }
         }

@@ -28738,6 +28738,269 @@ mod npeer_mesh {
         }
     }
 
+    /// Five real sessions, driven only through the public API: the hot-join
+    /// host A (handle 0) and the plain peers B, C, D and E.
+    struct FiveMesh {
+        bus: MeshBus,
+        clock: MeshClock,
+        peers: Vec<(P2PSession<TestConfig>, Shadow)>,
+    }
+
+    impl FiveMesh {
+        const PLAYERS: usize = 5;
+        const HOST: usize = 0;
+
+        fn addrs() -> [SocketAddr; Self::PLAYERS] {
+            [addr_a(), addr_b(), addr_c(), addr_d(), addr_e()]
+        }
+
+        fn builder(clock: &MeshClock, local: usize) -> SessionBuilder<TestConfig> {
+            let mut builder = SessionBuilder::<TestConfig>::new()
+                .with_num_players(Self::PLAYERS)
+                .expect("num players")
+                .with_protocol_config(clock.protocol_config())
+                .with_disconnect_behavior(DisconnectBehavior::ContinueWithout);
+            for (index, addr) in Self::addrs().into_iter().enumerate() {
+                let player = if index == local {
+                    PlayerType::Local
+                } else {
+                    PlayerType::Remote(addr)
+                };
+                builder = builder
+                    .add_player(player, PlayerHandle::new(index))
+                    .expect("player");
+            }
+            builder
+        }
+
+        fn synchronized() -> Self {
+            let bus = MeshBus::new();
+            let clock = MeshClock::new();
+            let mut peers: Vec<_> = (0..Self::PLAYERS)
+                .map(|local| {
+                    let session = Self::builder(&clock, local)
+                        .with_hot_join(local == Self::HOST)
+                        .start_p2p_session(bus.socket(Self::addrs()[local]))
+                        .expect("session builds");
+                    (session, Shadow::default())
+                })
+                .collect();
+            for _ in 0..300 {
+                for (session, _) in &mut peers {
+                    session.poll_remote_clients();
+                }
+                clock.advance(POLL_INTERVAL);
+                if peers
+                    .iter()
+                    .all(|(session, _)| session.current_state() == SessionState::Running)
+                {
+                    return Self { bus, clock, peers };
+                }
+            }
+            panic!("the mesh did not synchronize");
+        }
+
+        fn session(&self, peer: usize) -> &P2PSession<TestConfig> {
+            &self.peers[peer].0
+        }
+
+        fn endpoint(&self, peer: usize, remote: usize) -> &UdpProtocol<TestConfig> {
+            self.session(peer)
+                .player_reg
+                .remotes
+                .get(&Self::addrs()[remote])
+                .expect("remote endpoint")
+        }
+
+        /// One frame: every peer not in `silent` makes one `advance_frame` call,
+        /// which polls once.
+        fn step(&mut self, silent: &[usize]) {
+            for index in 0..Self::PLAYERS {
+                if !silent.contains(&index) {
+                    self.advance(index);
+                }
+            }
+            self.clock.advance(POLL_INTERVAL);
+        }
+
+        fn advance(&mut self, peer: usize) {
+            let (session, shadow) = &mut self.peers[peer];
+            let input = u8::try_from(peer).expect("small handle");
+            session
+                .add_local_input(PlayerHandle::new(peer), input)
+                .expect("local input");
+            let requests = session.advance_frame().expect("advance");
+            apply_requests(&requests, shadow);
+        }
+    }
+
+    /// How a joiner whose serve never commits leaves the fold of a survivor that
+    /// has reopened its slot.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum JoinerExit {
+        /// The joiner goes silent: its endpoint is pruned and re-armed in one poll.
+        Dies,
+        /// The host's serve times out: the slot is reserved again while the
+        /// joiner's endpoint keeps running.
+        ServeAborts,
+        /// As `ServeAborts`, but B hears of it only from the retry's directive:
+        /// it closes the old attempt and reopens the slot in the same poll.
+        AbortIsLost,
+    }
+
+    /// #1167: B reopens C's slot before the host commits the join, so C is in B's
+    /// fold when the attempt ends. Relay floors from before that exit must stop
+    /// counting as fresh, or B trusts a round that C's departure outdated.
+    #[track_caller]
+    fn assert_joiner_exit_resets_floor_freshness(exit: JoinerExit) {
+        const SURVIVOR: usize = 1;
+        const JOINER: usize = 2;
+        const RELAYS: [usize; 2] = [FiveMesh::HOST, 3];
+        const DROPPED: usize = 4;
+        let addrs = FiveMesh::addrs();
+        let mut mesh = FiveMesh::synchronized();
+        for _ in 0..10 {
+            mesh.step(&[]);
+        }
+        // E stays out, which keeps B's relay gate engaged.
+        for (removed, silent) in [(DROPPED, &[DROPPED][..]), (JOINER, &[JOINER, DROPPED][..])] {
+            mesh.peers[FiveMesh::HOST]
+                .0
+                .remove_player(PlayerHandle::new(removed))
+                .expect("host removes the player");
+            for _ in 0..20 {
+                mesh.step(silent);
+            }
+            assert!(mesh.endpoint(SURVIVOR, removed).has_stopped());
+        }
+
+        // The host never hears that C applied its snapshot, so it cannot commit.
+        mesh.bus
+            .block(addrs[JOINER], addrs[FiveMesh::HOST], "StateSnapshotAck");
+        let mut joiner = FiveMesh::builder(&mesh.clock, JOINER)
+            .start_hot_join_session(mesh.bus.socket(addrs[JOINER]), addrs[FiveMesh::HOST])
+            .expect("joiner builds");
+        let folded = |mesh: &FiveMesh| {
+            mesh.endpoint(SURVIVOR, JOINER).is_running()
+                && !mesh
+                    .session(SURVIVOR)
+                    .hot_join
+                    .reserved_slots
+                    .contains(&PlayerHandle::new(JOINER))
+        };
+        let relays_fresh = |mesh: &FiveMesh| {
+            RELAYS.map(|relay| mesh.endpoint(SURVIVOR, relay).floor_round_is_fresh())
+        };
+        for _ in 0..200 {
+            joiner.poll_remote_clients();
+            mesh.step(&[JOINER, DROPPED]);
+            if folded(&mesh) && relays_fresh(&mesh) == [true; 2] {
+                break;
+            }
+        }
+        assert!(folded(&mesh), "B reopened C's slot");
+
+        if exit == JoinerExit::AbortIsLost {
+            mesh.bus
+                .block(addrs[FiveMesh::HOST], addrs[SURVIVOR], "JoinAborted");
+        }
+        let attempt = |mesh: &FiveMesh| {
+            let pending = mesh
+                .session(SURVIVOR)
+                .hot_join
+                .pending_reactivation
+                .as_ref();
+            pending.map(|pending| pending.frame)
+        };
+        for _ in 0..1_000 {
+            let gate_before = mesh.session(SURVIVOR).pessimistic_floor_relay_topology();
+            let before = (attempt(&mesh), relays_fresh(&mesh));
+            if exit != JoinerExit::Dies {
+                joiner.poll_remote_clients();
+            }
+            // Checked right after the poll, where an application may already read
+            // `confirmed_frame()`.
+            mesh.peers[SURVIVOR].0.poll_remote_clients();
+            let left = attempt(&mesh) != before.0;
+            if left {
+                assert_eq!(
+                    (folded(&mesh), mesh.endpoint(SURVIVOR, JOINER).is_running()),
+                    match exit {
+                        JoinerExit::Dies => (false, false),
+                        JoinerExit::ServeAborts => (false, true),
+                        JoinerExit::AbortIsLost => (true, true),
+                    },
+                    "C left the fold another way"
+                );
+                assert!(gate_before, "B's relay gate was engaged");
+                assert_eq!(before.1, [true; 2], "both relays were fresh");
+                assert_eq!(
+                    relays_fresh(&mesh),
+                    [false; 2],
+                    "B still trusts floors from before C left"
+                );
+                return;
+            }
+            mesh.advance(SURVIVOR);
+            mesh.step(&[SURVIVOR, JOINER, DROPPED]);
+        }
+        panic!("C never left B's fold");
+    }
+
+    #[test]
+    fn reopened_joiner_death_resets_every_relays_floor_freshness() {
+        assert_joiner_exit_resets_floor_freshness(JoinerExit::Dies);
+    }
+
+    #[test]
+    fn aborted_serve_of_a_live_joiner_resets_every_relays_floor_freshness() {
+        assert_joiner_exit_resets_floor_freshness(JoinerExit::ServeAborts);
+    }
+
+    #[test]
+    fn unheard_serve_abort_resets_every_relays_floor_freshness() {
+        assert_joiner_exit_resets_floor_freshness(JoinerExit::AbortIsLost);
+    }
+
+    /// An ordinary drop resets the floors in the poll that prunes, not at the
+    /// next check.
+    #[test]
+    fn dropped_player_resets_every_relays_floor_freshness_in_the_pruning_poll() {
+        const OBSERVER: usize = 1;
+        // Both go silent at once. The one dropped last never reports the other
+        // dropped, which keeps the observer's relay gate engaged in between.
+        const DROPPED: [usize; 2] = [2, 4];
+        let mut mesh = FiveMesh::synchronized();
+        for _ in 0..10 {
+            mesh.step(&[]);
+        }
+        for removed in DROPPED {
+            mesh.peers[FiveMesh::HOST]
+                .0
+                .remove_player(PlayerHandle::new(removed))
+                .expect("host removes the player");
+        }
+        let running = |mesh: &FiveMesh| {
+            let endpoints = DROPPED.map(|removed| mesh.endpoint(OBSERVER, removed).is_running());
+            endpoints.into_iter().filter(|&running| running).count()
+        };
+        let relays_fresh = |mesh: &FiveMesh| {
+            [FiveMesh::HOST, 3].map(|relay| mesh.endpoint(OBSERVER, relay).floor_round_is_fresh())
+        };
+        for _ in 0..200 {
+            let before = (running(&mesh), relays_fresh(&mesh));
+            mesh.peers[OBSERVER].0.poll_remote_clients();
+            if before.0 == 1 && running(&mesh) == 0 {
+                assert_eq!(before.1, [true; 2], "the first drop's round completed");
+                assert_eq!(relays_fresh(&mesh), [false; 2]);
+                return;
+            }
+            mesh.advance(OBSERVER);
+            mesh.step(&[OBSERVER, DROPPED[0], DROPPED[1]]);
+        }
+        panic!("the drops did not commit one after the other");
+    }
+
     /// Builds the 3-peer mesh (A coordinator, B survivor, C full session),
     /// synchronizes it, advances `pre_drop_rounds` lockstep rounds, then
     /// gracefully drops C on both A and B and advances a few more rounds.
