@@ -4382,7 +4382,6 @@ impl<T: Config> fmt::Debug for P2PSession<T> {
             .field("disconnect_frame", &self.disconnect_frame)
             .field("disconnect_behavior", &self.disconnect_behavior)
             .field("halt_confirmed_ceiling", &self.halt_confirmed_ceiling)
-            .field("halt_lost_correction", &self.halt_lost_correction)
             .field("current_frame", &self.sync_layer.current_frame())
             .field("frames_ahead", &self.frames_ahead)
             .field("desync_detection", &self.desync_detection)
