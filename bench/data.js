@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798091176903,
+  "lastUpdate": 1798135631103,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "a8434134d72b165cc0ae652bcbe5393afc26d51d",
-          "message": "test(sessions): kill the six missed mutants tracked in #1061 (#1068)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Summary\n\nThe non-blocking mutation lane reported six surviving mutants in the\nmerge groups of #1059, #1062 and #1066. This PR kills them with lib\ntests, simplifies one redundant condition, and closes one latent hazard\nthe review found in the guarded function.\n\n**Fix:** `converge_reserved_slot_freeze` is only called with a strict\nlowering. A call that lowered nothing on a freeze already below an\nN-peer joiner's snapshot baseline used to fall through and arm\n`disconnect_frame` at or below the snapshot frame: a rollback past the\nonly saved history, which `disconnect_player_at_frames` refuses. It now\nreturns first. No real call path changes.\n\nCloses #1061.\n\n## Mutants\n\n| Mutant | Origin | Now |\n| --- | --- | --- |\n| `lifecycle.rs` `converge_reserved_slot_freeze`: `&&`→`\\|\\|` | #1059 |\nguard rewritten; its mutants killed |\n| same guard, first `<`→`<=` | #1059 | guard rewritten; its mutants\nkilled |\n| same guard, second `<`→`<=` | #1059 | guard rewritten; its mutants\nkilled |\n| `hot_join.rs` `apply_buffered_npeer_snapshot`: `&&`→`\\|\\|` in\n`!is_running() && !is_synchronized()` | #1059 | condition simplified |\n| `hot_join.rs` `npeer_activation_frame_is_sane`: `>`→`>=` against\n`confirmed_frame_fold()` | #1062 | killed |\n| `rng.rs` `report_os_entropy_failure`: delete `!` | #1066 | killed |\n\n## Tests\n\nApart from the no-op assertion, which fails on main, these tests cover\ncode that is already correct. The evidence is that each mutant, applied\nby hand, fails its test:\n\n- `npeer_joiner_freeze_convergence_fails_closed_only_below_its_baseline`\nuses a committed quad joiner whose snapshot carried slot 3 dead below\nits baseline. The guard now reads `converged < baseline`, then the no-op\ncheck. The test pins three cases:\n- a call that lowers nothing: changes nothing and arms no re-simulation.\nThis fails on main.\n- a lowering exactly to the baseline: accepted, matching the strict `<`\nin `disconnect_player_at_frames`. The above-baseline freeze is staged;\nit stands in for a slot that dropped after the join and was reserved.\n- a lowering below it: fails closed (`Synchronizing`,\n`halt_confirmed_ceiling` at the caller's ceiling), tears the joiner\ndown, and changes no freeze.\n\n  The new guard's `<`→`<=` and `==`→`!=` mutants each fail it.\n- `npeer_activation_frame_must_sit_above_the_confirmed_fold` sets up a\nhost whose confirmed fold (7) runs ahead of\n`sync_layer.last_confirmed_frame()` (5). An activation at the fold is\nrefused, and one just above it is accepted.\n- `os_entropy_failure_is_reported_once_as_a_violation` now checks the\nviolation count after each call, not only at the end. Under the mutant,\nthe first call is silent and the second reports, so the total alone\ncould not tell.\n\n### The simplification\n\n`is_running()` implies `is_synchronized()` (`Running` is one of its\nstates), so `!is_running() && !is_synchronized()` equals\n`!is_synchronized()`. The dropped term only bred an equivalent mutant.\nThe simplified condition's own delete-`!` mutant fails 13 N-peer tests.\n\nPLAN.md drops #1061 from the P3 list.\n\n## Validation\n\n- fmt, clippy (`--workspace --all-targets` with hot-join, tokio, json,\nsync-send, paranoid, trace-validation and violation-census, plus\n`--no-default-features`).\n- Nextest: full suite and hot-join (4063 and 4064 tests), simulation\n502; all pass.\n- Preflight and plan hygiene pass. Model impact: no mapped verification\nimpact.\n- Each killed mutant, and each of the new guard's mutants, was applied\nby hand, and its test fails. The old guard fails the no-op assertion.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-14T11:30:51Z",
-          "tree_id": "44564a4c95878db5078cc95d1f5a3b311737a984",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/a8434134d72b165cc0ae652bcbe5393afc26d51d"
-        },
-        "date": 1797248599817,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 25613,
-            "range": "± 1143",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 13777,
-            "range": "± 927",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 471,
-            "range": "± 15",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 590,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5339,
-            "range": "± 221",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5385,
             "range": "± 206",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "1eafb828b4bdd897b5ceb388f196c3bd900d5a02",
+          "message": "fix(ci): format and doc links for Rust 1.101 (#1184) (#1185)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nRust 1.101.0 became `stable` and broke two CI checks on existing code.\nThis PR makes both pass again:\n\n- `cargo fmt` with 1.101: builder chains are indented differently. Test\nfiles only.\n- Three links in module docs (`src/rle.rs`, `src/clock_lease.rs`) that\nthe new rustdoc rejects.\n\nNo behavior changes. #1182 waits for this PR.\n\n## Type of Change\n\n- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [ ] 🧪 Test (adding or updating tests)\n- [x] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (no logic changed)\n- [ ] I have added tests that prove my fix is effective or my feature\nworks (the two CI checks are the test)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(nothing user-facing)\n\n## Testing\n\n**Tests added/modified:**\n\n- None. Existing tests are only reformatted.\n\n**Manual testing performed, all on rustc 1.101.0:**\n\n- Full suite with `tokio,json,hot-join`: 4,169 passed, 78 skipped.\nDoctests pass.\n- Clippy with and without features, the rustdoc link check, and full\nagent preflight.\n\n## Related Issues\n\nCloses #1184\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-24T17:53:13Z",
+          "tree_id": "273978d71f67972ff05597d9995be4877e491b48",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/1eafb828b4bdd897b5ceb388f196c3bd900d5a02"
+        },
+        "date": 1798135629314,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 26006,
+            "range": "± 408",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 13718,
+            "range": "± 1095",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 707,
+            "range": "± 49",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 590,
+            "range": "± 11",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5446,
+            "range": "± 355",
             "unit": "ns/iter"
           }
         ]
