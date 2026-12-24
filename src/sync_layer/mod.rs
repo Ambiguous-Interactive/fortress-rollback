@@ -370,7 +370,7 @@ impl<T: Config> SyncLayer<T> {
     /// * `max_prediction` - Maximum frames of prediction allowed
     /// * `queue_length` - The size of the input queue circular buffer per player
     ///
-    /// Production construction uses [`Self::try_with_queue_length`] so invalid
+    /// Production construction uses `Self::try_with_queue_length` so invalid
     /// configuration and failed reservations can be returned as structured
     /// errors. This compatibility wrapper reports the error and returns an
     /// empty internal layer rather than panicking or allocating unchecked.
@@ -383,7 +383,7 @@ impl<T: Config> SyncLayer<T> {
     /// internal testing (`SyncLayer` is re-exported under
     /// [`__internal`](crate::__internal) with no stability guarantees); the
     /// production session path never hits this fallback because it constructs
-    /// via the fallible [`Self::try_with_queue_length`] and propagates the
+    /// via the fallible `Self::try_with_queue_length` and propagates the
     /// structured error. Callers that need to distinguish or recover from
     /// construction failures must use the fallible constructor directly.
     #[must_use]
@@ -738,7 +738,7 @@ impl<T: Config> SyncLayer<T> {
     ///
     /// All input queues share the same configured `queue_length`, so this is
     /// the same value for every player, even where the rings hold more frames
-    /// (see [`Self::try_for_p2p`]). Returns `0` when no input queues are
+    /// (see `Self::try_for_p2p`). Returns `0` when no input queues are
     /// present, which only occurs in degenerate sessions with zero players.
     #[must_use]
     pub fn max_frame_delay(&self) -> usize {

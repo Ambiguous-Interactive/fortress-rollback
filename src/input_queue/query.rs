@@ -36,7 +36,7 @@ impl<T: Config> InputQueue<T> {
     /// # Mid-session delay change
     ///
     /// Increasing the delay replicates the most recently added input across the new
-    /// gap. This matches the strategy used by [`advance_queue_head`] for initial
+    /// gap. This matches the strategy used by `advance_queue_head` for initial
     /// delay setup, and is consistent with what the network protocol expects (the
     /// remote peer must observe the same input sequence on both sides). The
     /// trade-off is that "held" inputs (e.g., an attack button) will continue for
@@ -53,8 +53,6 @@ impl<T: Config> InputQueue<T> {
     ///   than the current delay and inputs have already been added.
     /// - Returns [`InternalErrorKind::InputQueueGapFillFailed`] if gap-fill replication
     ///   fails (indicates an internal invariant violation).
-    ///
-    /// [`advance_queue_head`]: Self::advance_queue_head
     pub fn set_frame_delay(&mut self, delay: usize) -> Result<(), FortressError> {
         self.set_frame_delay_with_reclaim_floor(delay, None)
     }

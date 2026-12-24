@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking:** the string-based `FortressError::{InvalidRequest, InvalidFrame, SerializationError, InternalError, SocketError}`, which 0.16 no longer returned. Use the `Structured` variants (#1163).
 - **Breaking:** `SessionBuilder::with_max_frames_behind` and `with_catchup_speed`: use `with_spectator_config`. `with_sparse_saving_mode`: use `with_save_mode` (#1163).
+- **Breaking:** the hidden public modules `error`, `frame_info`, `input_queue`, `sync_layer` and `time_sync`. Import public types from the crate root, such as `fortress_rollback::FortressError`; the internal ones stay only in the unstable `__internal` (#1173).
 
 ### Fixed
 
