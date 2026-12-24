@@ -158,6 +158,7 @@ site_id	kind	message_json
 7429ddb0a570d0e2	InternalError	"\"Remote endpoint at {:?} had no handles during disconnect; using requested handle {}\""
 76c353b7e1c9c14d	NetworkProtocol	"\"{} receive attempts reached per-poll cap of {} datagram(s)\""
 773178f453ee3d84	Configuration	"\"N-peer hot-join serve for slot {} requires at least one local player on the coordinator (the pause caps survivors via the local slots' gossiped last-input frames); ignoring the join request\""
+7a29f3019a977bce	NetworkProtocol	"\"Rejecting N-peer hot-join snapshot at frame {}: its checksum basis names a slot outside {} players\""
 7aa9a069722c1043	InternalError	"\"Failed to measure default input type serialization: {}\""
 7b3eeb8fd9259827	FrameSync	"\"SavedStates allocation failed for max_prediction {}: {}. Falling back to a one-cell buffer.\""
 7b68801bd3a70753	FrameSync	"\"No connected players found when computing confirmed_frame - returning 0 as fallback\""
