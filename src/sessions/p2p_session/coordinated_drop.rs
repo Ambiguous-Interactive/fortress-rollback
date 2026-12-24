@@ -2117,6 +2117,22 @@ impl<T: Config> P2PSession<T> {
         );
     }
 
+    /// Caps confirmation at the cut of an `attempt` this halting session gives up (#1138).
+    ///
+    /// The survivors may still apply a cut below what this session confirmed. Its frames past that
+    /// cut are not theirs, and it never re-simulates them.
+    fn lose_refused_cut(&mut self, attempt: &CoordinatedDropAttempt<T::Address>) {
+        let refused_cut = attempt
+            .cut
+            .into_iter()
+            .chain(attempt.pending_commit.map(|commit| commit.cut))
+            .min()
+            .filter(|cut| *cut < attempt.held_at);
+        if let Some(cut) = refused_cut {
+            self.lose_correction_from(cut.saturating_next());
+        }
+    }
+
     pub(super) fn coordinated_drop_fail_closed(&mut self, reason: DropAbortReason, relay: bool) {
         let Some(attempt) = self.coordinated_drop.active.take() else {
             return;
@@ -2134,17 +2150,7 @@ impl<T: Config> P2PSession<T> {
         }
         self.coordinated_drop_record_terminal_targets(attempt.operation, &attempt.targets);
         self.coordinated_drop_close_operation(attempt.operation);
-        // The survivors may still apply a cut below what this session confirmed, so its frames past
-        // that cut are not theirs, and it never re-simulates them (#1138).
-        let refused_cut = attempt
-            .cut
-            .into_iter()
-            .chain(attempt.pending_commit.map(|commit| commit.cut))
-            .min()
-            .filter(|cut| *cut < attempt.held_at);
-        if let Some(cut) = refused_cut {
-            self.lose_correction_from(cut.saturating_next());
-        }
+        self.lose_refused_cut(&attempt);
         self.enter_fail_closed_disconnect_state_at(attempt.held_at);
         report_violation!(
             ViolationSeverity::Error,
@@ -3892,6 +3898,7 @@ impl<T: Config> P2PSession<T> {
                 .is_some_and(|attempt| attempt.phase != CoordinatedDropPhase::Committed)
             {
                 if let Some(attempt) = self.coordinated_drop.active.take() {
+                    self.lose_refused_cut(&attempt);
                     for target in &attempt.targets {
                         self.coordinated_drop
                             .halted_targets

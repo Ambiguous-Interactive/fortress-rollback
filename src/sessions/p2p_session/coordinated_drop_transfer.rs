@@ -922,6 +922,16 @@ impl<T: Config> P2PSession<T> {
         Ok(relay)
     }
 
+    /// Halts on a certificate that removed or omitted this session. The mesh dropped the target at
+    /// its cut, so this session's frames past the cut are not the mesh's (#1138).
+    fn coordinated_drop_halt_on_unknown_commit(&mut self, commit: DropCommit) {
+        if commit.cut.is_valid() {
+            self.lose_correction_from(commit.cut.saturating_next());
+        }
+        self.enter_fail_closed_disconnect_state_at(self.confirmed_frame_fold());
+        self.coordinated_drop_ack_unknown_commit(commit);
+    }
+
     pub(super) fn coordinated_drop_accept_commit(
         &mut self,
         commit: DropCommit,
@@ -1003,8 +1013,7 @@ impl<T: Config> P2PSession<T> {
             ),
             (Some(active), false) if active != commit.operation
         ) {
-            self.enter_fail_closed_disconnect_state_at(self.confirmed_frame_fold());
-            self.coordinated_drop_ack_unknown_commit(commit);
+            self.coordinated_drop_halt_on_unknown_commit(commit);
             return Ok(());
         }
         let Some(active_operation) = self
@@ -1027,8 +1036,7 @@ impl<T: Config> P2PSession<T> {
             {
                 return Ok(());
             }
-            self.enter_fail_closed_disconnect_state_at(self.confirmed_frame_fold());
-            self.coordinated_drop_ack_unknown_commit(commit);
+            self.coordinated_drop_halt_on_unknown_commit(commit);
             return Ok(());
         };
         if active_operation != commit.operation {

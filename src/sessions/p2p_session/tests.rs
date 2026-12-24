@@ -10538,6 +10538,53 @@ fn unseen_commit_needs_one_source_when_one_other_member_remains() {
     );
 }
 
+/// #1138: a session that learns it was removed, or left out of a removal,
+/// also learns the cut the others applied. Its frames after that cut are not
+/// theirs, whether or not it has an attempt of its own open.
+#[test]
+fn an_unseen_removal_certificate_stops_confirmation_at_its_cut() {
+    for own_attempt in [false, true] {
+        for (cut, lost) in [
+            (Frame::new(1), Some(Frame::new(2))),
+            (Frame::new(10), Some(Frame::new(11))),
+            (Frame::NULL, None),
+        ] {
+            let mut session = five_player_majority_session(PlayerHandle::new(1));
+            for status in &mut session.local_connect_status {
+                status.last_frame = Frame::new(3);
+            }
+            if own_attempt {
+                session
+                    .begin_coordinated_drop(PlayerHandle::new(3))
+                    .expect("the attempt opens");
+            }
+            let confirmed_before = session.confirmed_frame_fold();
+            let commit = DropCommit {
+                cut,
+                ..unseen_removal_commit(1)
+            };
+
+            for source in [0, 2] {
+                assert_eq!(
+                    session.coordinated_drop_accept_commit(commit, Some(source)),
+                    Ok(())
+                );
+            }
+
+            assert_eq!(session.current_state(), SessionState::Synchronizing);
+            assert_eq!(
+                session.halt_lost_correction, lost,
+                "own {own_attempt}, cut {cut}"
+            );
+            assert_eq!(
+                session.confirmed_frame(),
+                lost.map_or(confirmed_before, |lost| confirmed_before.min(lost)),
+                "own {own_attempt}, cut {cut}"
+            );
+        }
+    }
+}
+
 /// #985 review: a source outside the epoch is never certificate evidence,
 /// even where one member's certificate would suffice.
 #[test]
@@ -17295,11 +17342,12 @@ fn commit_rejects_a_cut_below_the_admitted_hold() {
 
 /// #1138: the survivors may apply a removal cut this session refused because
 /// it already confirmed past it. Its frames after the cut differ from theirs,
-/// so the halted session must not report them confirmed.
+/// so the halted session must not report them confirmed. An attempt that an
+/// earlier halt discards counts too.
 #[test]
 fn refusing_a_cut_below_the_hold_stops_confirmation_at_the_cut() {
     // (decided cut, staged commit, hold, expected cap)
-    for (decided_cut, staged_commit, held_at, lost) in [
+    let cases = [
         (
             Some(Frame::new(0)),
             true,
@@ -17314,7 +17362,11 @@ fn refusing_a_cut_below_the_hold_stops_confirmation_at_the_cut() {
         ),
         (None, true, Frame::new(3), Some(Frame::new(1))),
         (Some(Frame::new(0)), true, Frame::new(0), None),
-    ] {
+    ];
+    for ((decided_cut, staged_commit, held_at, lost), already_halted) in cases
+        .into_iter()
+        .flat_map(|case| [(case, false), (case, true)])
+    {
         let mut session = five_player_majority_session(PlayerHandle::new(1));
         for frame_index in 0..=1 {
             let frame = Frame::new(frame_index);
@@ -17383,7 +17435,13 @@ fn refusing_a_cut_below_the_hold_stops_confirmation_at_the_cut() {
             status.last_frame = Frame::new(3);
         }
 
-        session.coordinated_drop_fail_closed(DropAbortReason::ConflictingHistory, false);
+        if already_halted {
+            session.enter_fail_closed_disconnect_state_at(held_at);
+            session.drive_coordinated_drop();
+            assert!(session.coordinated_drop.active.is_none());
+        } else {
+            session.coordinated_drop_fail_closed(DropAbortReason::ConflictingHistory, false);
+        }
 
         assert_eq!(session.halt_confirmed_ceiling, Some(held_at));
         assert_eq!(session.halt_lost_correction, lost);
