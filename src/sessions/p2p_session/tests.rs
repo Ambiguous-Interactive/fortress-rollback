@@ -37293,6 +37293,8 @@ mod npeer_mesh {
             let mut snapshot = seam_snapshot(Frame::new(5), 7, &[1, 2, 3]);
             snapshot.checksum_basis.events = vec![(Frame::new(3), slot)];
             assert!(snapshot.checksum_basis.is_valid(), "the wire accepts it");
+            // An endpoint sends no ack before it runs.
+            c2.coordinator_proto_mut().force_running_for_tests();
             c2.coordinator_proto_mut()
                 .set_received_snapshot_for_test(snapshot);
 
