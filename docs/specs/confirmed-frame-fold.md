@@ -389,9 +389,13 @@ fold before the host commits the join (#1167):
 - The survivor misses that abort and learns of it from the retry's
   `ReactivateSlot`. It closes the old attempt and reopens the slot in one poll.
 
-So the reset runs at the step that takes the endpoint out: in
-`P2PSession::disconnect_player_at_frames` for a drop, and in
-`P2PSession::restore_pre_reopen_frozen_state` for an aborted attempt. Each poll
+A joiner has one more case: applying its snapshot reserves each slot carried dead,
+whose next occupant may already run with it.
+
+So the reset runs at the step that takes the endpoint out:
+`P2PSession::disconnect_player_at_frames` for a drop,
+`P2PSession::restore_pre_reopen_frozen_state` for an aborted attempt, and
+`P2PSession::apply_buffered_npeer_snapshot` for a joiner. Each poll
 and advance also compares every endpoint's membership with the last check, and a
 re-arm carries the last observed value over to the rebuilt endpoint. A reserved
 endpoint that stops was not in the fold, so it resets nothing.

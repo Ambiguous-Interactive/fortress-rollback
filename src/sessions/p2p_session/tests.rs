@@ -41127,6 +41127,44 @@ mod npeer_mesh {
         );
     }
 
+    /// #1167: applying the snapshot reserves D's endpoint, which D's next occupant
+    /// may already be running on. It leaves the joiner's fold there, so floors
+    /// from before are not fresh any more, even before the next advance.
+    #[test]
+    fn npeer_joiner_snapshot_apply_resets_relay_floor_freshness() {
+        let mut duo = quad_mesh_with_dead_d_and_dropped_c(600, 6);
+        let mut c2 = RealJoiner::new_quad(&duo.bus.clone(), &duo.clock.clone());
+        let mut d2 = quad_slot_d_occupant(&duo);
+        duo.bus.block(addr_d(), addr_a(), "JoinRequest");
+        let d = PlayerHandle::new(3);
+        for i in 0..900_u32 {
+            d2.poll_remote_clients();
+            duo.poll_round(None);
+            if i % 3 == 2 {
+                advance_duo_each_guarded_disconnect_folding(&mut duo, 70, 71);
+            }
+            // As if a round had completed just before the snapshot applies.
+            seed_floor_round_fresh(&mut c2.session);
+            // B is still handshaking, so A is the only relay the joiner has.
+            let fresh = |session: &P2PSession<TestConfig>| {
+                session.player_reg.remotes[&addr_a()].floor_round_is_fresh()
+            };
+            let fresh_before = fresh(&c2.session);
+            let occupied = c2.session.player_reg.remotes[&addr_d()].is_running();
+            c2.poll();
+            if c2.session.hot_join.reserved_slots.contains(&d) {
+                assert!(occupied, "D's occupant was running with the joiner");
+                assert!(fresh_before);
+                assert!(
+                    !fresh(&c2.session),
+                    "a floor from before the apply is trusted"
+                );
+                return;
+            }
+        }
+        panic!("the joiner never applied its snapshot");
+    }
+
     /// A real joiner session for slot 3 of the quad mesh, coordinated by A. Its
     /// sync timeout is raised so it keeps waiting while a test withholds a serve.
     fn quad_slot_d_occupant(duo: &Duo) -> P2PSession<TestConfig> {

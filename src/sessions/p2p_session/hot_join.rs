@@ -3519,6 +3519,8 @@ impl<T: Config> P2PSession<T> {
                 self.hot_join.reserved_slots.insert(handle);
             }
         }
+        // An occupant that already runs on such an endpoint leaves the fold here (#1167).
+        self.reset_floor_round_on_prune();
 
         // Stamp from the carried statuses. A carried-dead slot stays dead: stamping it live would
         // resurrect it in this joiner's gossip. A live slot is claimed through at most S, which the

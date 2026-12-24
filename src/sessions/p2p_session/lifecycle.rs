@@ -1128,8 +1128,8 @@ impl<T: Config> P2PSession<T> {
     /// so the observer completes a new round before trusting any relay's floor.
     /// Returns whether one left.
     ///
-    /// Every step that takes an endpoint out of the fold runs it at once. Each poll
-    /// and advance also runs it, as a backstop.
+    /// Every step of a live session that takes an endpoint out of the fold runs it
+    /// at once. Each poll and advance also runs it, as a backstop.
     pub(super) fn reset_floor_round_on_prune(&mut self) -> bool {
         let mut pruned_any = false;
         for endpoint in self.player_reg.remotes.values_mut() {
