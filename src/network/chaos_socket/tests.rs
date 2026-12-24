@@ -387,15 +387,15 @@ fn test_asymmetric_loss() {
 #[test]
 fn test_loss_rate_clamping() {
     let config = ChaosConfig::builder()
-            .packet_loss_rate(1.5) // Should clamp to 1.0
-            .build();
+        .packet_loss_rate(1.5) // Should clamp to 1.0
+        .build();
 
     assert_eq!(config.send_loss_rate, 1.0);
     assert_eq!(config.receive_loss_rate, 1.0);
 
     let config2 = ChaosConfig::builder()
-            .packet_loss_rate(-0.5) // Should clamp to 0.0
-            .build();
+        .packet_loss_rate(-0.5) // Should clamp to 0.0
+        .build();
 
     assert_eq!(config2.send_loss_rate, 0.0);
     assert_eq!(config2.receive_loss_rate, 0.0);
@@ -1321,9 +1321,9 @@ fn test_latency_zero_immediate_delivery() {
 fn test_latency_high_values_accepted() {
     // Just verify these don't panic or overflow
     let config = ChaosConfig::builder()
-            .latency_ms(10_000) // 10 seconds
-            .jitter_ms(5_000) // 5 seconds
-            .build();
+        .latency_ms(10_000) // 10 seconds
+        .jitter_ms(5_000) // 5 seconds
+        .build();
 
     assert_eq!(config.latency, Duration::from_secs(10));
     assert_eq!(config.jitter, Duration::from_secs(5));
@@ -1546,10 +1546,10 @@ fn test_reorder_buffer_single_packet() {
     inner.to_receive.push((addr, msg));
 
     let config = ChaosConfig::builder()
-            .reorder_buffer_size(5)
-            .reorder_rate(1.0) // 100% reorder rate, but can't reorder 1 packet
-            .seed(42)
-            .build();
+        .reorder_buffer_size(5)
+        .reorder_rate(1.0) // 100% reorder rate, but can't reorder 1 packet
+        .seed(42)
+        .build();
     let mut socket = ChaosSocket::new(inner, config);
 
     // First receive puts packet in buffer
@@ -1582,10 +1582,10 @@ fn test_reorder_buffer_disabled_when_size_zero() {
     }
 
     let config = ChaosConfig::builder()
-            .reorder_buffer_size(0) // Disabled
-            .reorder_rate(1.0)
-            .seed(42)
-            .build();
+        .reorder_buffer_size(0) // Disabled
+        .reorder_rate(1.0)
+        .seed(42)
+        .build();
     let mut socket = ChaosSocket::new(inner, config);
 
     // All packets should be delivered immediately (no buffering)
@@ -1610,10 +1610,10 @@ fn test_reorder_buffer_disabled_when_rate_zero() {
     }
 
     let config = ChaosConfig::builder()
-            .reorder_buffer_size(5)
-            .reorder_rate(0.0) // Disabled
-            .seed(42)
-            .build();
+        .reorder_buffer_size(5)
+        .reorder_rate(0.0) // Disabled
+        .seed(42)
+        .build();
     let mut socket = ChaosSocket::new(inner, config);
 
     // All packets should be delivered immediately (no buffering)

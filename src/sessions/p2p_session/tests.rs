@@ -34511,28 +34511,25 @@ mod npeer_mesh {
             protocol_config: ProtocolConfig,
         ) -> Self {
             let session = SessionBuilder::<TestConfig>::new()
-                    .with_num_players(3)
-                    .expect("num players")
-                    .with_protocol_config(protocol_config)
-                    .with_hot_join_serve_timeout_polls(serve_timeout_polls)
-                    .expect("joiner poll budget")
-                    .with_desync_detection_mode(desync_detection)
-                    .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
-                    .add_player(PlayerType::Remote(addr_a()), PlayerHandle::new(0))
-                    .expect("joiner remote A")
-                    .add_player(PlayerType::Remote(addr_b()), PlayerHandle::new(1))
-                    .expect("joiner remote B")
-                    .add_player(PlayerType::Local, PlayerHandle::new(2))
-                    .expect("joiner local")
-                    // N-peer joiner construction is publicly supported (S20
-                    // guard lift, chunk N5; `RealJoiner::new_public` proves
-                    // the real entry point); the fixtures keep the test-only
-                    // bypass for harness-staging flexibility.
-                    .start_hot_join_session_skip_build_guards_for_test(
-                        bus.socket(addr_c()),
-                        addr_a(),
-                    )
-                    .expect("real joiner builds");
+                .with_num_players(3)
+                .expect("num players")
+                .with_protocol_config(protocol_config)
+                .with_hot_join_serve_timeout_polls(serve_timeout_polls)
+                .expect("joiner poll budget")
+                .with_desync_detection_mode(desync_detection)
+                .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
+                .add_player(PlayerType::Remote(addr_a()), PlayerHandle::new(0))
+                .expect("joiner remote A")
+                .add_player(PlayerType::Remote(addr_b()), PlayerHandle::new(1))
+                .expect("joiner remote B")
+                .add_player(PlayerType::Local, PlayerHandle::new(2))
+                .expect("joiner local")
+                // N-peer joiner construction is publicly supported (S20
+                // guard lift, chunk N5; `RealJoiner::new_public` proves
+                // the real entry point); the fixtures keep the test-only
+                // bypass for harness-staging flexibility.
+                .start_hot_join_session_skip_build_guards_for_test(bus.socket(addr_c()), addr_a())
+                .expect("real joiner builds");
             assert!(
                 session
                     .hot_join
@@ -34737,24 +34734,21 @@ mod npeer_mesh {
         let clock = MeshClock::new();
 
         let npeer_result = SessionBuilder::<TestConfig>::new()
-                .with_num_players(3)
-                .expect("num players")
-                .with_protocol_config(clock.protocol_config())
-                .with_save_mode(SaveMode::Sparse)
-                .add_player(PlayerType::Remote(addr_a()), PlayerHandle::new(0))
-                .expect("joiner remote A")
-                .add_player(PlayerType::Remote(addr_b()), PlayerHandle::new(1))
-                .expect("joiner remote B")
-                .add_player(PlayerType::Local, PlayerHandle::new(2))
-                .expect("joiner local")
-                // The bypass skips the public build guards but NOT the
-                // save-mode gate, which lives in the shared construction tail
-                // and holds for the public path (the S20 guard lifted in N5)
-                // and the bypass alike.
-                .start_hot_join_session_skip_build_guards_for_test(
-                    bus.socket(addr_c()),
-                    addr_a(),
-                );
+            .with_num_players(3)
+            .expect("num players")
+            .with_protocol_config(clock.protocol_config())
+            .with_save_mode(SaveMode::Sparse)
+            .add_player(PlayerType::Remote(addr_a()), PlayerHandle::new(0))
+            .expect("joiner remote A")
+            .add_player(PlayerType::Remote(addr_b()), PlayerHandle::new(1))
+            .expect("joiner remote B")
+            .add_player(PlayerType::Local, PlayerHandle::new(2))
+            .expect("joiner local")
+            // The bypass skips the public build guards but NOT the
+            // save-mode gate, which lives in the shared construction tail
+            // and holds for the public path (the S20 guard lifted in N5)
+            // and the bypass alike.
+            .start_hot_join_session_skip_build_guards_for_test(bus.socket(addr_c()), addr_a());
         assert!(
             matches!(
                 npeer_result,
@@ -39371,27 +39365,27 @@ mod npeer_mesh {
         // N5 no-desync battery).
         let quad_detection = DesyncDetection::On { interval: 2 };
         let a = SessionBuilder::<TestConfig>::new()
-                .with_num_players(4)
-                .expect("num players")
-                .with_protocol_config(clock.protocol_config())
-                .with_desync_detection_mode(quad_detection)
-                .with_hot_join(true)
-                .with_hot_join_serve_timeout_polls(serve_timeout_polls)
-                .expect("serve timeout")
-                .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
-                .add_player(PlayerType::Local, PlayerHandle::new(0))
-                .expect("A local")
-                .add_player(PlayerType::Remote(addr_b()), PlayerHandle::new(1))
-                .expect("A remote B")
-                .add_player(PlayerType::Remote(addr_c()), PlayerHandle::new(2))
-                .expect("A remote C")
-                .add_player(PlayerType::Remote(addr_d()), PlayerHandle::new(3))
-                .expect("A remote D")
-                // N-peer hot-join construction is publicly supported (S20
-                // guard lift, chunk N5); the fixtures keep the test-only
-                // bypass for harness-staging flexibility.
-                .start_p2p_session_skip_hot_join_build_guards_for_test(bus.socket(addr_a()))
-                .expect("A builds");
+            .with_num_players(4)
+            .expect("num players")
+            .with_protocol_config(clock.protocol_config())
+            .with_desync_detection_mode(quad_detection)
+            .with_hot_join(true)
+            .with_hot_join_serve_timeout_polls(serve_timeout_polls)
+            .expect("serve timeout")
+            .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
+            .add_player(PlayerType::Local, PlayerHandle::new(0))
+            .expect("A local")
+            .add_player(PlayerType::Remote(addr_b()), PlayerHandle::new(1))
+            .expect("A remote B")
+            .add_player(PlayerType::Remote(addr_c()), PlayerHandle::new(2))
+            .expect("A remote C")
+            .add_player(PlayerType::Remote(addr_d()), PlayerHandle::new(3))
+            .expect("A remote D")
+            // N-peer hot-join construction is publicly supported (S20
+            // guard lift, chunk N5); the fixtures keep the test-only
+            // bypass for harness-staging flexibility.
+            .start_p2p_session_skip_hot_join_build_guards_for_test(bus.socket(addr_a()))
+            .expect("A builds");
 
         let b = SessionBuilder::<TestConfig>::new()
             .with_num_players(4)

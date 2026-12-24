@@ -32,7 +32,7 @@
 //!
 //! The supported paths live in this module. The duplicate
 //! `__internal::{rle_encode,rle_decode}` aliases were removed at the reviewed
-//! 0.14 semver boundary; callers should use [`rle::encode`] or [`rle::decode`]
+//! 0.14 semver boundary; callers should use [`encode`] or [`decode`]
 //! directly.
 
 use crate::error::allocation_failed;

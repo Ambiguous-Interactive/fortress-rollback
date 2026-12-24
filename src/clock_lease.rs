@@ -1,7 +1,7 @@
 //! One protocol-clock reading shared by everything a session call does (#1036).
 //!
 //! A session entry point (adding input, advancing a frame, polling) opens a
-//! [`ClockLease`](crate::clock_lease::ClockLease). The first protocol-clock read inside it is cached on the
+//! [`ClockLease`]. The first protocol-clock read inside it is cached on the
 //! thread, and every later read of the same clock in that call returns the
 //! cached instant. A call therefore reads the clock once however many remote
 //! endpoints, messages and sends it handles, instead of about ten times per

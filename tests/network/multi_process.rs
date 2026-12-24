@@ -5277,11 +5277,12 @@ fn test_heavy_burst_loss() {
     skip_if_no_peer_binary!();
     // Use bursty_survivable profile which is aggressive but reliable with stress_test preset.
     // See function docstring for the rationale behind this choice.
-    let scenario = NetworkScenario::symmetric("bursty_survivable", NetworkProfile::bursty_survivable())
-        .with_frames(80)
-        .with_input_delay(3)
-        .with_timeout(180) // Generous timeout for slow CI environments
-        .with_sync_preset("stress_test");
+    let scenario =
+        NetworkScenario::symmetric("bursty_survivable", NetworkProfile::bursty_survivable())
+            .with_frames(80)
+            .with_input_delay(3)
+            .with_timeout(180) // Generous timeout for slow CI environments
+            .with_sync_preset("stress_test");
 
     let (result1, result2) = scenario.run_test(10410);
 
