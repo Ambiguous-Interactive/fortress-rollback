@@ -222,16 +222,13 @@ pub mod checksum;
 /// See the [`prelude`] module documentation for the full list of included types.
 pub mod prelude;
 
-// Internal modules - made pub for re-export in __internal, but doc(hidden) for API cleanliness
+// Internal modules. Their public items are re-exported at the crate root or in `__internal`.
 /// One protocol-clock reading per session call (#1036).
 pub(crate) mod clock_lease;
-#[doc(hidden)]
-pub mod error;
-#[doc(hidden)]
-pub mod frame_info;
+pub(crate) mod error;
+pub(crate) mod frame_info;
 pub mod hash;
-#[doc(hidden)]
-pub mod input_queue;
+pub(crate) mod input_queue;
 /// Always-on, pull-based session metrics ([`SessionMetrics`]).
 pub mod metrics;
 /// Internal `Vec` replacement that swaps to a stack-backed inline buffer under
@@ -254,8 +251,7 @@ pub mod rng;
 mod serialization_golden_bincode_2_0_1;
 #[doc(hidden)]
 pub mod sync;
-#[doc(hidden)]
-pub mod sync_layer;
+pub(crate) mod sync_layer;
 pub mod telemetry;
 /// Shared test configuration for property-based testing.
 ///
@@ -263,8 +259,7 @@ pub mod telemetry;
 /// Miri-aware case count reduction for faster testing under the interpreter.
 #[cfg(test)]
 pub(crate) mod test_config;
-#[doc(hidden)]
-pub mod time_sync;
+pub(crate) mod time_sync;
 #[doc(hidden)]
 pub mod sessions {
     #[doc(hidden)]

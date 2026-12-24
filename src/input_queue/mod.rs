@@ -889,7 +889,7 @@ impl<T: Config> InputQueue<T> {
     /// `last_added_frame` is still whatever it was when the slot froze, the very
     /// next [`Self::add_input`] would have to be the immediately sequential
     /// frame. Callers reactivating a slot at a non-zero activation frame should
-    /// therefore follow this with [`Self::reset_to_frame`], which both unfreezes
+    /// therefore follow this with `Self::reset_to_frame`, which both unfreezes
     /// and repositions the queue to accept inputs from the activation frame
     /// onward.
     // dead_code: consumed by chunk 5's session orchestration (host reactivation
@@ -940,7 +940,7 @@ impl<T: Config> InputQueue<T> {
     /// reactivated host queue, or `T::Input::default()` if none was preserved) —
     /// semantically correct for that pre-activation frame. [`Self::confirmed_input`]
     /// for any frame *below* that returns
-    /// [`InvalidRequestKind::NoConfirmedInput`](crate::error::InvalidRequestKind::NoConfirmedInput).
+    /// [`InvalidRequestKind::NoConfirmedInput`].
     /// Callers (the chunk-5 session orchestration) must therefore never request a
     /// reactivated slot's `confirmed_input` for frames below its activation frame
     /// minus one.

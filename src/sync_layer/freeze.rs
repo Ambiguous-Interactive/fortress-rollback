@@ -342,7 +342,7 @@ impl<T: Config> SyncLayer<T> {
     /// After reactivation, [`Self::confirmed_input`] for the reactivated slot is
     /// only valid for frames `>= frame - 1` (see [`InputQueue::reset_to_frame`]'s
     /// "Pre-activation `confirmed_input` surface" note); requesting a lower frame
-    /// yields [`InvalidRequestKind::NoConfirmedInput`](crate::error::InvalidRequestKind::NoConfirmedInput).
+    /// yields [`InvalidRequestKind::NoConfirmedInput`].
     ///
     /// # Errors
     /// Returns [`FortressError::InvalidPlayerHandle`] if `player_handle` is out
