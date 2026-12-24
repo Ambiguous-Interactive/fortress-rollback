@@ -2754,6 +2754,95 @@ fn staged_npeer_serve_reports_stale_ack_invalid_handle_and_missing_status() {
     );
 }
 
+/// #1148: an ack belongs to the open serve for that joiner, of either kind. A serve for another
+/// joiner does not claim it, so the recorded outcome answers it.
+#[test]
+#[cfg(feature = "hot-join")]
+fn a_recorded_outcome_leaves_the_acks_of_an_open_serve_alone() {
+    use crate::network::messages::{StateSnapshot, StateSnapshotAck};
+
+    let first = test_addr(9115);
+    let second = test_addr(9116);
+    // (address of an open N-peer serve, address of an open 2-peer serve, ack left for the serve)
+    for (npeer, two_peer, kept) in [
+        (None, None, false),
+        (Some(first), None, true),
+        (Some(second), None, false),
+        (None, Some(first), true),
+        (None, Some(second), false),
+    ] {
+        let mut host: P2PSession<TestConfig> = SessionBuilder::new()
+            .with_num_players(3)
+            .expect("num_players")
+            .add_player(PlayerType::Local, PlayerHandle::new(0))
+            .expect("local player")
+            .add_reserved_player(first, PlayerHandle::new(1))
+            .expect("reserved one")
+            .add_reserved_player(second, PlayerHandle::new(2))
+            .expect("reserved two")
+            .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
+            .expect("staged serving host");
+        let snapshot = || StateSnapshot {
+            frame: Frame::new(4),
+            num_players: 3,
+            state_bytes: vec![0],
+            bridge_inputs: Vec::new(),
+            bridge_statuses: Vec::new(),
+            checksum: None,
+            certified_dropped: Vec::new(),
+            checksum_basis: crate::network::messages::ChecksumBasis::none(),
+        };
+        host.hot_join.npeer_outcomes.insert(
+            first,
+            NPeerOutcome {
+                handle: PlayerHandle::new(1),
+                snapshot_frame: Frame::new(4),
+                frame: Frame::new(5),
+                committed: true,
+            },
+        );
+        host.hot_join.npeer = npeer.map(|joiner_addr| NPeerServe {
+            handle: PlayerHandle::new(1),
+            joiner_addr,
+            snapshot_frame: Frame::new(4),
+            activation_frame: Frame::new(5),
+            snapshot: Some(snapshot()),
+            joiner_acked: false,
+            survivors: std::collections::BTreeSet::new(),
+            pending_acks: std::collections::BTreeSet::new(),
+            polls_since_serve: 0,
+        });
+        if let Some(addr) = two_peer {
+            host.hot_join.joining.insert(
+                PlayerHandle::new(1),
+                JoinServe {
+                    addr,
+                    frame: Frame::new(4),
+                    snapshot: snapshot(),
+                    polls_since_serve: 0,
+                },
+            );
+        }
+        let endpoint = host.player_reg.remotes.get_mut(&first).expect("endpoint");
+        endpoint.force_running_for_tests();
+        endpoint.handle_message(&Message {
+            header: MessageHeader::new(1),
+            body: MessageBody::StateSnapshotAck(StateSnapshotAck {
+                frame: Frame::new(4),
+            }),
+        });
+
+        host.answer_npeer_snapshot_acks();
+
+        let endpoint = host.player_reg.remotes.get_mut(&first).expect("endpoint");
+        assert_eq!(
+            endpoint.take_received_snapshot_ack().is_some(),
+            kept,
+            "N-peer serve {npeer:?}, 2-peer serve {two_peer:?}"
+        );
+    }
+}
+
 #[test]
 #[cfg(feature = "hot-join")]
 fn npeer_serve_aborts_before_capture_when_saved_frame_moved() {
@@ -37193,6 +37282,34 @@ mod npeer_mesh {
         assert_eq!(c2.session.current_state(), SessionState::HotJoining);
     }
 
+    /// #1162: a checksum basis naming a slot outside the match is rejected before the ack too.
+    /// After the ack the mesh may commit a join that the apply would then refuse.
+    #[test]
+    fn npeer_joiner_rejects_snapshot_with_out_of_range_basis_slot_before_ack() {
+        for (slot, buffered) in [(1, true), (3, false), (u32::MAX, false)] {
+            let bus = MeshBus::new();
+            let clock = MeshClock::new();
+            let mut c2 = RealJoiner::new(&bus, &clock);
+            let mut snapshot = seam_snapshot(Frame::new(5), 7, &[1, 2, 3]);
+            snapshot.checksum_basis.events = vec![(Frame::new(3), slot)];
+            assert!(snapshot.checksum_basis.is_valid(), "the wire accepts it");
+            // An endpoint sends no ack before it runs.
+            c2.coordinator_proto_mut().force_running_for_tests();
+            c2.coordinator_proto_mut()
+                .set_received_snapshot_for_test(snapshot);
+
+            c2.poll();
+
+            assert_eq!(c2.buffered_frames().is_some(), buffered, "slot {slot}");
+            assert_eq!(
+                sent_message_count(&c2.session, crate::metrics::MessageKind::StateSnapshotAck) > 0,
+                buffered,
+                "slot {slot}: only an accepted snapshot is acknowledged"
+            );
+            assert_eq!(c2.session.current_state(), SessionState::HotJoining);
+        }
+    }
+
     /// S34 fix round 1, MAJOR-1 (session half): the joiner's apply must
     /// stamp its connection-status table from the CARRIED per-slot
     /// statuses — live slots connected through `S`, a carried-dead slot's
@@ -39505,6 +39622,63 @@ mod npeer_mesh {
         (serve_s, serve_f, c2.shadow.state)
     }
 
+    /// #1169: a joiner whose link to a survivor has carried no `Input` yet
+    /// holds that survivor's default view, connected with no input received,
+    /// for every slot. Folded with a claim that another slot is dead, it reads
+    /// as a freeze at `NULL`, below the joiner's snapshot. Silence is not a
+    /// claim, so the joiner must keep running. One poll per advance leaves
+    /// the window open; no packet is lost.
+    #[test]
+    fn npeer_joiner_survives_a_survivor_it_has_not_heard_from_yet() {
+        let mut duo = quad_mesh_with_dead_d_and_dropped_c(600, 6);
+        let mut c2 = RealJoiner::new_quad(&duo.bus.clone(), &duo.clock.clone());
+        let (serve_s, serve_f, _) = drive_quad_join_to_running(&mut duo, &mut c2);
+        let freeze = c2.session.local_connect_status[3].last_frame;
+        let unheard = &c2.session.player_reg.remotes[&addr_b()];
+        for slot in 0..4 {
+            let view = unheard.peer_connect_status(PlayerHandle::new(slot));
+            let expected = if slot == 3 { freeze } else { serve_s };
+            assert_eq!(
+                (view.disconnected, view.last_frame),
+                (slot == 3, expected),
+                "slot {slot}: the joiner starts from the snapshot's view of B"
+            );
+        }
+
+        for round in 0..120_u8 {
+            poll_round_real(&mut duo, &mut c2);
+            advance_duo_each_guarded_disconnect_folding(&mut duo, 90 + round % 8, 91 + round % 8);
+            // Like a game loop, advance on every tick, also at the prediction limit.
+            try_advance_capped(
+                &mut c2.session,
+                2,
+                C_REJOIN_INPUT,
+                &mut c2.shadow,
+                apply_requests_disconnect_folding,
+            );
+            assert_eq!(
+                c2.session.current_state(),
+                SessionState::Running,
+                "round {round}: the joiner tore itself down"
+            );
+        }
+
+        assert_eq!(c2.session.current_state(), SessionState::Running);
+        assert_eq!(c2.session.local_connect_status[3].last_frame, freeze);
+        let confirmed = [&duo.a, &duo.b, &c2.session]
+            .map(P2PSession::confirmed_frame)
+            .into_iter()
+            .min()
+            .expect("three peers");
+        assert!(confirmed.as_i32() > serve_f.as_i32() + 20, "{confirmed}");
+        for frame in serve_f.as_i32()..=confirmed.as_i32() {
+            let state = duo.a_shadow.states.get(&frame);
+            assert!(state.is_some(), "A saved frame {frame}");
+            assert_eq!(state, duo.b_shadow.states.get(&frame), "B, frame {frame}");
+            assert_eq!(state, c2.shadow.states.get(&frame), "joiner, frame {frame}");
+        }
+    }
+
     /// Advances the live quad peers (A, B, the rejoined C2) with
     /// disconnect-folding shadows until all three confirm `>= target`
     /// (bounded; asserts on exhaustion).
@@ -40437,6 +40611,7 @@ mod npeer_mesh {
         let mut c2 = RealJoiner::new_quad(&duo.bus.clone(), &duo.clock.clone());
         let _ = drive_quad_join_to_running(&mut duo, &mut c2);
         let mut d2 = quad_slot_d_occupant(&duo);
+        let mut d2_shadow = Shadow::default();
         let mut d2_events = Vec::new();
         let poll_all = |duo: &mut Duo,
                         c2: &mut RealJoiner,
@@ -40520,7 +40695,8 @@ mod npeer_mesh {
             if d2.current_frame().as_i32() - d2.confirmed_frame().as_i32() < 6 {
                 d2.add_local_input(PlayerHandle::new(3), 7)
                     .expect("occupant local input");
-                let _ = d2.advance_frame().expect("occupant advance");
+                let requests = d2.advance_frame().expect("occupant advance");
+                apply_requests_disconnect_folding(&requests, &mut d2_shadow);
             }
             let target = Frame::new(base.get_or_insert(d2.confirmed_frame()).as_i32() + 20);
             let reopened_on_c2 = c2

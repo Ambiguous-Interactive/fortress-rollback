@@ -2899,10 +2899,11 @@ impl<T: Config> UdpProtocol<T> {
         }
     }
 
-    /// Seeds a rebuilt joiner endpoint's cached view of `handle`. Its default `{connected,
-    /// NULL}` views would otherwise pin the session's confirmed frame at `NULL` until the
-    /// joiner's first gossip arrives. The caller caps each live seed at its own receipt, so
-    /// a seed cannot confirm an input the session does not hold.
+    /// Seeds this endpoint's cached view of `handle` after a hot-join, on a joiner's rebuilt
+    /// endpoint and on the joiner's own endpoints (#1169). The default `{connected, NULL}` views
+    /// would otherwise pin the session's confirmed frame at `NULL`, or lower a dead slot's freeze
+    /// to it, until the peer's first gossip arrives. The caller caps each live seed at its own
+    /// receipt, so a seed cannot confirm an input the session does not hold.
     ///
     /// Does not arm the `reactivation_floor`, whose guarantee covers only the reactivated
     /// slot. See "Joiner endpoint cache bootstrap" in `docs/specs/hot-join-lifecycle.md`.

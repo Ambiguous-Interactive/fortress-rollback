@@ -657,7 +657,7 @@ impl<T: Config> P2PSession<T> {
     /// until it tears down. This does not depend on [`NPeerPostServe`], which the next serve
     /// replaces (#1148).
     #[cfg(feature = "hot-join")]
-    fn answer_npeer_snapshot_acks(&mut self) {
+    pub(super) fn answer_npeer_snapshot_acks(&mut self) {
         for (addr, outcome) in &self.hot_join.npeer_outcomes {
             // An open serve for the same endpoint owns its acks.
             let serving = self
@@ -2947,9 +2947,9 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Validates and buffers a received N-peer snapshot, without applying it. A rejected snapshot
-    /// is never acked and leaves an existing buffer untouched. The state bytes, bridge inputs and
-    /// statuses are checked here, because once this joiner acks, the mesh may commit. The checksum
-    /// basis's slot range is checked only at the apply.
+    /// is never acked and leaves an existing buffer untouched. Everything the apply would
+    /// refuse about the snapshot itself is checked here or by the wire decoder, because once this
+    /// joiner acks, the mesh may commit (#1162).
     #[cfg(feature = "hot-join")]
     pub(super) fn buffer_npeer_snapshot(&mut self, snapshot: StateSnapshot) {
         if snapshot.num_players != self.num_players {
@@ -3067,6 +3067,20 @@ impl<T: Config> P2PSession<T> {
                 "Rejecting N-peer hot-join snapshot at frame {}: a slot is carried frozen above the snapshot frame ({:?}); its post-snapshot ring history cannot be bridged",
                 snapshot.frame,
                 snapshot.bridge_statuses
+            );
+            return;
+        }
+        // The wire decoder already refused a non-canonical basis.
+        if !snapshot
+            .checksum_basis
+            .slots_are_valid_for(self.num_players)
+        {
+            report_violation!(
+                ViolationSeverity::Warning,
+                ViolationKind::NetworkProtocol,
+                "Rejecting N-peer hot-join snapshot at frame {}: its checksum basis names a slot outside {} players",
+                snapshot.frame,
+                self.num_players
             );
             return;
         }
@@ -3315,8 +3329,8 @@ impl<T: Config> P2PSession<T> {
         ) {
             Ok(pair) => pair,
             Err(e) => {
-                // Mostly validated at buffer time, so either the layer cannot be reset or seeded, or
-                // the checksum basis names an invalid slot. The coordinator has committed and the
+                // The snapshot was validated before the ack, so the local sync layer could not be
+                // reset or seeded. The coordinator has committed and the
                 // mesh waits for this slot, so staying HotJoining would stall it past any timeout
                 // (#953). Go quiet instead.
                 report_violation!(
@@ -3439,6 +3453,24 @@ impl<T: Config> P2PSession<T> {
                     Self::arm_status_epoch(status, false);
                     status.last_frame = snapshot_frame;
                 },
+            }
+        }
+        // A live peer this joiner has not heard from yet still has the default `{connected, NULL}`
+        // view of every slot. Next to another peer's claim that a slot is dead, that reads as a
+        // freeze at `NULL`, below this joiner's baseline, and tears it down (#1169). A seed confirms
+        // nothing the loaded snapshot does not hold: live slots are claimed through at most `S`, and
+        // a peer's real, lower freeze still wins the merge. See "Joiner endpoint cache bootstrap" in
+        // `docs/specs/hot-join-lifecycle.md`.
+        for endpoint in self.player_reg.remotes.values_mut() {
+            if !endpoint_carries_a_live_slot(
+                endpoint.handle_slice(),
+                &buffered.snapshot.bridge_statuses,
+            ) {
+                continue;
+            }
+            for (idx, status) in self.local_connect_status.iter().enumerate() {
+                endpoint
+                    .seed_peer_connect_status_for_joiner_bootstrap(PlayerHandle::new(idx), *status);
             }
         }
         // The mesh played `S` with the joining slot still frozen, so spectators get `S` under the
