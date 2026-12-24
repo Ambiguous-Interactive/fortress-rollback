@@ -455,6 +455,7 @@ impl<T: Config> P2PSession<T> {
 
         self.poll_npeer_host_serve();
         self.poll_npeer_post_serve();
+        self.answer_npeer_snapshot_acks();
     }
 
     /// The survivors of a prospective N-peer serve: every running, non-reserved remote endpoint
@@ -493,6 +494,10 @@ impl<T: Config> P2PSession<T> {
     ) {
         // One join at a time, mesh-wide (R6).
         if self.hot_join.npeer.is_some() || !self.hot_join.joining.is_empty() {
+            self.metrics.record_hot_join_serve_deferral();
+            return;
+        }
+        if self.npeer_commit_blocks_serve() {
             self.metrics.record_hot_join_serve_deferral();
             return;
         }
@@ -554,7 +559,7 @@ impl<T: Config> P2PSession<T> {
         }
 
         // R3: `(handle, F)` must be unique per attempt, so stale lifecycle messages can be told
-        // apart. The coordinator must advance past the aborted attempt's snapshot frame first.
+        // apart. The coordinator must advance past the last attempt's snapshot frame first.
         if !self.hot_join.npeer_next_serve_min_frame.is_null()
             && snapshot_frame <= self.hot_join.npeer_next_serve_min_frame
         {
@@ -598,7 +603,7 @@ impl<T: Config> P2PSession<T> {
 
         let activation_frame = safe_frame_add!(snapshot_frame, 1, "try_open_npeer_serve");
 
-        // One join at a time makes the previous attempt's memo obsolete.
+        // `npeer_commit_blocks_serve` found a commit heard, or gave up on it.
         self.hot_join.npeer_post = None;
 
         let pending_acks = survivors.clone();
@@ -615,6 +620,81 @@ impl<T: Config> P2PSession<T> {
         });
 
         self.enqueue_event(FortressEvent::JoinRequested { handle, addr });
+    }
+
+    /// Returns `true` while the last serve's commit may be unheard, so a new serve must not replace
+    /// its announcement (#1148).
+    ///
+    /// A survivor that missed a commit would have to guess it from the next directive. A joiner
+    /// that missed it cannot take part in the next serve until it hears. An abort needs no wait:
+    /// a survivor's guess is right without the message, and
+    /// [`answer_npeer_snapshot_acks`](Self::answer_npeer_snapshot_acks) keeps telling the joiner.
+    /// The wait is bounded, so a peer that never answers cannot block other joins for good.
+    #[cfg(feature = "hot-join")]
+    pub(super) fn npeer_commit_blocks_serve(&self) -> bool {
+        let Some(post) = &self.hot_join.npeer_post else {
+            return false;
+        };
+        if !post.committed || post.hold_polls_left == 0 {
+            return false;
+        }
+        // The joiner sends input only once it applied the commit.
+        let joiner_heard = self
+            .local_connect_status
+            .get(post.handle.as_usize())
+            .is_some_and(|status| status.last_frame >= post.frame);
+        let joiner_running = self
+            .player_reg
+            .remotes
+            .get(&post.joiner_addr)
+            .is_some_and(UdpProtocol::is_running);
+        !post.awaiting_ack.is_empty() || (joiner_running && !joiner_heard)
+    }
+
+    /// Answers each joiner that still acks the snapshot of a concluded N-peer serve.
+    ///
+    /// A buffered joiner acks every poll and never requests again, so without an answer it waits
+    /// until it tears down. This does not depend on [`NPeerPostServe`], which the next serve
+    /// replaces (#1148).
+    #[cfg(feature = "hot-join")]
+    fn answer_npeer_snapshot_acks(&mut self) {
+        for (addr, outcome) in &self.hot_join.npeer_outcomes {
+            // An open serve for the same endpoint owns its acks.
+            let serving = self
+                .hot_join
+                .npeer
+                .as_ref()
+                .is_some_and(|serve| serve.joiner_addr == *addr)
+                || self
+                    .hot_join
+                    .joining
+                    .values()
+                    .any(|serve| serve.addr == *addr);
+            if serving {
+                continue;
+            }
+            let Some(endpoint) = self.player_reg.remotes.get_mut(addr) else {
+                continue;
+            };
+            let Some(acked) = endpoint.take_received_snapshot_ack() else {
+                continue;
+            };
+            let handle = outcome.handle.as_usize();
+            if acked == outcome.snapshot_frame && outcome.committed {
+                endpoint.send_join_committed(handle, outcome.frame);
+            } else if acked <= outcome.snapshot_frame {
+                // Any older attempt for this joiner is over too, and its slot is not live from it.
+                let frame = safe_frame_add!(acked, 1, "P2PSession::answer_npeer_snapshot_acks");
+                endpoint.send_join_aborted(handle, frame);
+            }
+        }
+    }
+
+    /// Keeps the outcome that [`answer_npeer_snapshot_acks`](Self::answer_npeer_snapshot_acks)
+    /// gives the joiner at `addr`.
+    #[cfg(feature = "hot-join")]
+    fn record_npeer_outcome(&mut self, addr: &T::Address, outcome: NPeerOutcome) {
+        self.hot_join.npeer_outcomes.insert(addr.clone(), outcome); // alloc-bound: one entry per remote endpoint (registry-sized).
     }
 
     /// Returns `true` while a freeze-frame convergence re-adjust that would re-simulate from at or
@@ -993,16 +1073,26 @@ impl<T: Config> P2PSession<T> {
         );
 
         self.hot_join.reserved_slots.remove(&handle);
+        self.hot_join.require_next_npeer_serve_past(snapshot_frame);
+        self.record_npeer_outcome(
+            &joiner_addr,
+            NPeerOutcome {
+                committed: true,
+                handle,
+                frame: activation_frame,
+                snapshot_frame,
+            },
+        );
         self.hot_join.npeer_post = Some(NPeerPostServe {
             committed: true,
             handle,
             frame: activation_frame,
-            snapshot_frame,
             joiner_addr: joiner_addr.clone(),
             awaiting_ack: survivors.clone(), // alloc-bound: one registry-sized set per concluded serve.
             survivors,
             resends_left: NPEER_JOIN_LIFECYCLE_RESENDS,
             ack_wait_polls_left: self.hot_join.serve_timeout_polls,
+            hold_polls_left: self.hot_join.serve_timeout_polls,
         });
 
         self.enqueue_event(FortressEvent::PeerJoined {
@@ -1030,20 +1120,26 @@ impl<T: Config> P2PSession<T> {
             endpoint.clear_pending_output();
         }
 
-        // R3: the next serve must pick a strictly later frame.
-        self.hot_join.npeer_next_serve_min_frame =
-            std::cmp::max(self.hot_join.npeer_next_serve_min_frame, snapshot_frame);
-
+        self.hot_join.require_next_npeer_serve_past(snapshot_frame);
+        self.record_npeer_outcome(
+            &joiner_addr,
+            NPeerOutcome {
+                committed: false,
+                handle,
+                frame: activation_frame,
+                snapshot_frame,
+            },
+        );
         self.hot_join.npeer_post = Some(NPeerPostServe {
             committed: false,
             handle,
             frame: activation_frame,
-            snapshot_frame,
             joiner_addr,
             awaiting_ack: survivors.clone(), // alloc-bound: one registry-sized set per concluded serve.
             survivors,
             resends_left: NPEER_JOIN_LIFECYCLE_RESENDS,
             ack_wait_polls_left: self.hot_join.serve_timeout_polls,
+            hold_polls_left: self.hot_join.serve_timeout_polls,
         });
     }
 
@@ -1071,33 +1167,16 @@ impl<T: Config> P2PSession<T> {
 
     /// Announces a concluded attempt's outcome one poll: a bounded burst, then every poll to each
     /// survivor that has not acknowledged it with a concluded `ReactivateSlotAck`, for up to the
-    /// serve timeout (#1084). A duplicate joiner `StateSnapshotAck` or a survivor's waiting ack
-    /// proves the sender has not heard the outcome and re-arms one resend. The memo lives until the
-    /// next N-peer serve.
+    /// serve timeout (#1084). A survivor's waiting ack proves that it has not heard the outcome and
+    /// re-arms one resend. The memo lives until the next N-peer serve;
+    /// [`answer_npeer_snapshot_acks`](Self::answer_npeer_snapshot_acks) answers the joiner.
     #[cfg(feature = "hot-join")]
     pub(super) fn poll_npeer_post_serve(&mut self) {
         let Some(mut post) = self.hot_join.npeer_post.take() else {
             return;
         };
 
-        // Answer the joiner for either outcome. A buffered joiner re-acks every poll and never
-        // re-requests, so this is the only way to re-deliver a lost burst; answering commits only
-        // left a joiner whose whole `JoinAborted` burst was lost waiting forever. An open 2-peer
-        // serve for the same endpoint owns this drain instead.
-        if self
-            .hot_join
-            .joining
-            .values()
-            .all(|serve| serve.addr != post.joiner_addr)
-        {
-            if let Some(endpoint) = self.player_reg.remotes.get_mut(&post.joiner_addr) {
-                if let Some(acked) = endpoint.take_received_snapshot_ack() {
-                    if acked == post.snapshot_frame {
-                        post.resends_left = post.resends_left.max(1);
-                    }
-                }
-            }
-        }
+        post.hold_polls_left = post.hold_polls_left.saturating_sub(1);
 
         // A reopened survivor re-acks until it hears the outcome; a concluded ack ends its resends.
         for addr in &post.survivors {

@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Pre-existing:** a coordinated drop during initial synchronization waits up to its 2 s deadline for a peer still synchronizing with the coordinator. It used to fail closed at once, or commit without that peer, which then failed closed and stalled the others (#1128).
 - **Pre-existing:** a failover spectator drops, with a `Disconnected` event, a host that runs more than `buffer_size` frames past the last resolved frame. Such a host overwrote frames it had acked and wedged the spectator once a silent primary timed out (#1147).
 - **Pre-existing:** with `SaveMode::EveryFrame`, a player dropped with its last input one frame behind a peer stopped at its prediction limit made that peer forget its predictions of other players. A wrong prediction was then never corrected, and the peer desynced (#1170).
+- **Pre-existing:** with two hot-joiners queued in a mesh of 4 or more machines, one lost `JoinCommitted` or `JoinAborted` could strand the first joiner until it timed out. The host now keeps answering it, and holds the next join until a commit is heard or a timeout passes (#1148).
 
 ## [0.16.0] - 2026-12-20
 

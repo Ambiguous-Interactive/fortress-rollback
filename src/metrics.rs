@@ -588,9 +588,9 @@ pub struct SessionMetrics {
     /// - while a timed-out slot's retry backoff runs;
     /// - on a 2-peer host, until its saved frame passes the frame a rejoined
     ///   slot's departed player last confirmed;
-    /// - on an N-peer mesh, until its saved frame passes the previous
-    ///   attempt's, the slot is frozen locally, and every survivor's freeze
-    ///   claim agrees.
+    /// - on an N-peer mesh, until every peer heard the previous commit (for at
+    ///   most the serve timeout), its saved frame passes the previous attempt's,
+    ///   the slot is frozen locally, and every survivor's freeze claim agrees.
     ///
     /// Requests the host refuses outright (a slot that is not reserved, a
     /// duplicate for an open serve, an unsupported configuration) are not

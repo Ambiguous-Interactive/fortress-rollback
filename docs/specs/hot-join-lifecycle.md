@@ -654,7 +654,7 @@ late-apply lifecycle, §5, and bridge frame, §8). One poll step:
    keeps returning `NotSynchronized`) and start acking
    `StateSnapshotAck(S)` every poll — the first ack feeds the
    coordinator's commit barrier, every later one is the convergence
-   ping its post-serve responder answers (in BOTH outcomes) with one
+   ping `answer_npeer_snapshot_acks` answers (in BOTH outcomes) with one
    more lifecycle resend, which is what makes a fully lost
    `JoinCommitted`/`JoinAborted` burst recoverable. Buffering is
    frame-MONOTONE (S34 fix round 1, CRITICAL-1(b)): a strictly newer
@@ -754,7 +754,7 @@ drops every input forever (a permanent mesh stall).
 Source: `P2PSession::poll_hot_join_joiner_npeer` in `src/sessions/p2p_session/hot_join.rs`.
 
 Re-ack cadence while (still) buffered — the loop that makes a lost
-lifecycle burst recoverable: the coordinator's post-serve responder
+lifecycle burst recoverable: the coordinator's `answer_npeer_snapshot_acks`
 answers each matching straggler `StateSnapshotAck` with one more
 lifecycle resend (S33 residual 2). Each buffered poll also ages the
 bounded buffered-attempt budget (chunk N5, S34 residual 2 — see
@@ -949,7 +949,7 @@ The `NPEER_JOIN_LIFECYCLE_RESENDS` budget only paces the *proactive* fan-out; de
 participant is reliable-until-converged regardless: a reopened survivor
 keeps re-acking `ReactivateSlotAck{h, F}` each poll until it hears the
 outcome, and the joiner re-sends its `StateSnapshotAck` likewise — the
-coordinator's post-serve responder answers each straggler with one more
+coordinator answers each straggler with one more
 lifecycle resend. Past the burst, the coordinator also re-sends to each
 survivor every poll until its concluded `ReactivateSlotAck` arrives, for up
 to the serve timeout (#1084). One delivery then suffices rather than a ping
@@ -967,13 +967,39 @@ whole mesh's confirmed frame below `F`; the coordinator cannot then advance
 the frame-based retry backoff it owes, so re-sending only on a survivor ping
 left the mesh frozen until a ping and a resend both got through.
 
-It additionally outlives its resend budget as a responder in BOTH
-outcomes (S34 fix round 1, CRITICAL-1): a duplicate
-`StateSnapshotAck` from the joiner (which re-acks every poll until it
-observes the outcome) re-arms one more lifecycle send, making joiner-side
-lifecycle delivery effectively reliable for chunk N4 — committed AND
-aborted alike (a buffered joiner never re-requests, so a lost abort burst
-has no other re-delivery path).
+The joiner re-acks every poll until it observes the outcome, and
+`answer_npeer_snapshot_acks` sends it one more lifecycle message per ack, for
+an abort as well as a commit: a buffered joiner never re-requests, so a lost
+abort burst has no other re-delivery path (S34 fix round 1, CRITICAL-1).
+
+### After the next serve opens
+
+Source: `npeer_commit_blocks_serve` and `answer_npeer_snapshot_acks` in
+`src/sessions/p2p_session/hot_join.rs`, `NPeerOutcome` in `src/sessions/p2p_session.rs` (#1148).
+
+The coordinator keeps one `NPeerPostServe`, and opening a serve replaces it. With two joiners
+queued for different slots, the second serve used to open one poll after the first concluded, so
+one lost message stranded a peer: a buffered joiner stops requesting and waits for an outcome that
+nobody sends any more, then tears down on its serve timeout, and a survivor has to guess the outcome
+from the next `ReactivateSlot`. Two rules close this.
+
+**A joiner is always answered.** `npeer_outcomes` keeps the last concluded attempt of each joiner
+address. Each `StateSnapshotAck` for it is answered, whether or not another joiner's serve is open.
+An ack for an older snapshot than that attempt's gets `JoinAborted`: an attempt that a later one
+followed is over, and its slot is not live from it. No message from the joiner is taken as proof
+that it heard an abort. In particular a `JoinRequest` is not, because one sent before the joiner
+buffered the snapshot can arrive after the abort.
+
+**After a commit, the next serve waits.** It stays deferred while a running survivor has not
+acknowledged the commit, or while the joiner is running and has not sent input at or past `F`,
+which it does only after it applies. An abort needs no such wait: without commit evidence a
+survivor closes the attempt as aborted, which is right. The wait ends after the serve timeout's
+worth of polls, whatever messages arrive, so a peer that never answers cannot block other joins for
+good. Each deferred poll counts in `SessionMetrics::hot_join_serves_deferred`.
+
+A commit also arms R3, as an abort does: the next serve needs a later snapshot frame. A survivor
+orders attempts from one coordinator by activation frame alone, whichever slot they are for, so two
+slots must not share one.
 
 ## Closing a pending reactivation
 
@@ -1005,7 +1031,7 @@ Polls this attempt has spent buffered awaiting its lifecycle close
 (chunk N5, S34 residual 2). The per-poll re-ack + the coordinator's
 outcome-symmetric responder make a lost lifecycle BURST recoverable,
 but a permanently lossy joiner-bound path (acks flow, closes never
-arrive) — or a future multi-slot serve orphaning the post-serve memo —
+arrive) — or a coordinator that keeps polling but never answers —
 would otherwise leave the buffer waiting forever (a buffered joiner
 stops requesting, so nothing else can ever unstick it). Incremented
 once per `P2PSession::poll_remote_clients` while buffered; on
