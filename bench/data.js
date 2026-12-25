@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798174724070,
+  "lastUpdate": 1798175394704,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "edc7d4f1e52ba24e925c651bd3866cacf0ab820d",
-          "message": "fix(network): a spectator acknowledges every host batch at once (#1082) (#1088)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1082.\n\n## Problem\n\nUnder #1035, a receiver may owe the ack of a one-frame batch, so the\n`Input` it sends the next frame can carry it. A spectator sends no\n`Input`. Its owed ack therefore went out alone, after `input_ack_delay`,\nabout three quarters of a frame. Waiting saved nothing and spent\nround-trip budget that the host measures against its own\n`pending_output_limit`.\n\nThe handshake does not compare that limit on a spectator link (#1044).\nSo a host whose limit was under half its spectator's could drop the\nspectator sooner.\n\n## Change\n\nI took the issue's smallest option, which needs no wire change. An\nendpoint on a spectator link now acks every batch at once.\n\n- **Detecting the link:** a spectator link advertises input-queue length\n0 on both ends (#912), and every player path validates a length of at\nleast 2. The new `on_spectator_link()` checks for 0.\n- **Which end:** only the spectator's end of such a link receives\n`Input`.\n- **Player links:** unchanged.\n- **Bandwidth:** the cost is one `InputAck` per host batch, as before\n#1035. Deferral saved essentially nothing on a spectator link, because\nno `Input` ever carries the ack there.\n\n## Tests\n\n\n`network::protocol::tests::a_spectator_link_acknowledges_every_batch_at_once`:\n\n- **Red on `main`:** the spectator owes the ack at frame 0.\n- **Spectator row:** a host-side endpoint with limit 2, under half the\nspectator's 128. It gets each ack back at once, its queue empties every\nframe, and it never reaches its limit.\n- **Player-link row:** keeps the owed ack.\n\n**Hand mutants:**\n\n- `on_spectator_link` returning `true` turns 4 tests red: this test's\nplayer row plus three existing ack tests.\n- `on_spectator_link` returning `false` turns the new test red.\n\n## Validation\n\n- `cargo fmt --check`, and clippy over all targets with the full feature\nset and `-D warnings`.\n- `cargo tfull`: 4080 passed. Hot-join workspace suite: 4081 passed.\nPreflight `--full`: all checks passed.\n- The all-targets listing that the merge-group mutation baseline runs\n(`cargo nextest list --locked --all-targets --features\ntokio,json,hot-join,violation-census`): clean, after #1086.\n- Model impact: no mapped verification impact. No pinned simulation\ntrace changed, since none runs a spectator.\n\n## Review\n\nOne fresh-context review round found no code defect. It verified three\nthings:\n\n- `queue_length == 0` is exactly the spectator-link condition on every\npath that constructs or rearms an endpoint.\n- The change has no interaction with the other `on_input` paths.\n- No test relied on spectators deferring.\n\nIt found one Major documentation error: my first draft said the host's\nlimit bounds the link whatever its spectator uses. That is false,\nbecause the spectator's own limit caps how many frames a host batch may\ndecode into. `ProtocolConfig::pending_output_limit` and the user guide\nnow tell users to give a spectator at least its host's value.\n\n## Housekeeping\n\n- The CHANGELOG is at its 24-entry budget, so the #1035 entry now notes\nthat a spectator still acks at once.\n- PLAN drops #1082.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-15T02:37:47Z",
-          "tree_id": "a9846e10ab118dd0b4fde7b9ff195c439ca4db2f",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/edc7d4f1e52ba24e925c651bd3866cacf0ab820d"
-        },
-        "date": 1797303033715,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 26236,
-            "range": "± 1618",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 14332,
-            "range": "± 287",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 491,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 596,
-            "range": "± 56",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5540,
-            "range": "± 335",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 7981,
             "range": "± 121",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "7fe561213623681a6d3e5cb833e71fc569286dd3",
+          "message": "refactor(api): remove the NetworkStats checksum fields (#1196) (#1215)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Merge order: second of three** (after #1211, before the #593 slice).\n\n**Breaking:** removes `last_compared_frame`, `local_checksum`,\n`remote_checksum` and `checksums_match` from `NetworkStats`. They were\nfilled only from reports still waiting for comparison, so they were\nempty right after one. The check that the user guide showed missed real\ndesyncs.\n\n**Adds** one gauge, `PeerMetrics::last_verified_frame`: the newest frame\nat which this peer's checksum matched ours. The operator chose it to\nclose the one gap found: with three or more players, nothing else said\nhow far one given peer is verified.\n\nCloses #1196\n\n## Evidence\n\n- **Red first** (numbers on #1196): in 271 checks after a real desync,\n`checksums_match` reported it 0 times and `sync_health` 271 times. That\nscenario is now `sync_health_reports_a_real_desync_on_every_check`.\n- **Coverage of the four fields:** `sync_health` and `DesyncDetected`\ngive the desync, its frame and both checksums. `Pending` and `InSync`\ngive the rest.\n- **Public symbols:** 1,948 before, 1,942 after (8 paths removed, 2\nadded).\n- **Hand mutants:** 8 of 8 caught. Two were missed at first, so there\nare new tests for a spectator's statistics and for every `NetworkStats`\nvalue.\n- **Full suites:** 4,207 tests (`tokio,json`, workspace) and 4,192 (with\n`hot-join`), 163 doctests, script tests, clippy with no features and\nwith the exact CI set, rustdoc links, census.\n- **Review:** a fresh-context reviewer found only wording to fix, which\nis done.\n\n## Risks\n\n- Code that reads these fields stops compiling. `docs/migration.md` maps\neach field, and the user guide now uses `sync_health`.\n- `last_verified_frame` never goes down. After a later drop rewrites\nconfirmed history, it can name a frame compared before the rewrite. Its\ndocs say so.\n\n**Rollback:** revert. No wire change.\n\n## Type of Change\n\n- [x] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-25T04:54:43Z",
+          "tree_id": "589794b9fe28722b7882ec9acb5f3f4597133e4e",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/7fe561213623681a6d3e5cb833e71fc569286dd3"
+        },
+        "date": 1798175392373,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 38622,
+            "range": "± 557",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 24502,
+            "range": "± 809",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1090,
+            "range": "± 20",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1244,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2777,
+            "range": "± 164",
             "unit": "ns/iter"
           }
         ]
