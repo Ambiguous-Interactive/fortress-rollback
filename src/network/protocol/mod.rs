@@ -1602,7 +1602,8 @@ impl<T: Config> UdpProtocol<T> {
         self.expected_slots = slot_claim(&self.handles, local_slots);
     }
 
-    /// States slots this session did not register, as a faulty peer would.
+    /// States slots this session did not register, also in the sync requests queued already. For
+    /// tests of what a session does behind the handshake.
     #[cfg(all(test, feature = "hot-join"))]
     pub(crate) fn forge_slots_for_tests(
         &mut self,
@@ -1611,6 +1612,11 @@ impl<T: Config> UdpProtocol<T> {
     ) {
         self.local_handshake.slots = slot_claim(local_slots, remote_slots);
         self.expected_slots = slot_claim(remote_slots, local_slots);
+        for message in &mut self.send_queue {
+            if let MessageBody::SyncRequest(request) = &mut message.body {
+                request.slots = self.local_handshake.slots;
+            }
+        }
     }
 
     /// Lets this endpoint accept a matching peer after it refused another one. For an endpoint

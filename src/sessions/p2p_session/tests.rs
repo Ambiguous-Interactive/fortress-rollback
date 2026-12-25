@@ -36259,7 +36259,8 @@ mod npeer_mesh {
 
     /// #1186: a live player whose endpoint also owns a reserved slot asks for that slot.
     /// The host opens no serve and keeps the player, on a running and on a halted host, in
-    /// the 2-peer and the N-peer shape.
+    /// the 2-peer and the N-peer shape. The builder and the handshake (#1195) both refuse this
+    /// layout, so the owners of the reserved slot state only the live one.
     #[test]
     fn a_join_request_from_a_live_player_opens_no_serve() {
         for npeer in [false, true] {
@@ -36273,6 +36274,20 @@ mod npeer_mesh {
                 let mut seats = vec![seat(0, addr_b()), seat(1, addr_d())];
                 if npeer {
                     seats.push(seat(3, addr_b()));
+                }
+                for (index, local) in [(0, 0), (2, 3)] {
+                    if let Some(owner) = seats.get_mut(index) {
+                        owner
+                            .session
+                            .player_reg
+                            .remotes
+                            .get_mut(&addr_b())
+                            .expect("an endpoint to B")
+                            .forge_slots_for_tests(
+                                &[PlayerHandle::new(local)],
+                                &[PlayerHandle::new(1)],
+                            );
+                    }
                 }
                 drive(&clock, &mut seats, 20);
                 let before = seats[0].session.current_frame();
@@ -36397,9 +36412,9 @@ mod npeer_mesh {
                 "{case}: {:?}",
                 joiner.events
             );
-            // A forged joiner's first request left before the forgery, so the host may refuse that.
-            assert!(
-                forged || refused(&seats[0], addr_b()),
+            assert_eq!(
+                refused(&seats[0], addr_b()),
+                !forged,
                 "{case}: {:?}",
                 seats[0].events
             );
