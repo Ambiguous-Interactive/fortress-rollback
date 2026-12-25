@@ -67,7 +67,6 @@ const RECOMMENDATION_INTERVAL: Frame = Frame::new(60);
 /// Smallest wait worth recommending; shorter waits only cause micro-stutter.
 const MIN_RECOMMENDATION: u32 = 3;
 
-/// The builder's default event-queue size.
 #[cfg(test)]
 const DEFAULT_MAX_EVENT_QUEUE_SIZE: usize = 100;
 
@@ -76,11 +75,8 @@ const DEFAULT_MAX_EVENT_QUEUE_SIZE: usize = 100;
 const FOLD_ENDPOINTS_INLINE: usize = 16;
 
 /// Mismatching confirmed-frame checksums from one peer at which the library logs its one-time
-/// trust-downgrade warning.
-///
-/// A single mismatch may be a malicious or buggy peer's bad checksum; a count this high shows that
-/// the divergence persists. The library never ejects the peer: with two endpoints it cannot tell
-/// which side is wrong. Applications read [`P2PSession::peer_checksum_mismatch_count`].
+/// warning. A count this high shows that the divergence persists. The peer is never ejected: with
+/// two endpoints the library cannot tell which side is wrong.
 pub(crate) const CHECKSUM_MISMATCH_TRUST_DOWNGRADE_THRESHOLD: u32 = 10;
 
 /// The checksum cadence as a [`Frame`] delta. A cadence beyond the frame range means "at the
@@ -89,7 +85,6 @@ fn checksum_interval_frame_delta(interval: u32) -> i32 {
     i32::try_from(interval).unwrap_or(i32::MAX)
 }
 
-/// Whether `frame` is on the checksum schedule: a positive multiple of `interval_frames`.
 fn is_checksum_schedule_frame(frame: Frame, interval_frames: i32) -> bool {
     interval_frames > 0
         && frame.as_i32() >= interval_frames
@@ -141,31 +136,23 @@ fn checksum_history_oldest_frame(frame_to_send: Frame, max_history: usize, inter
     Frame::new(oldest)
 }
 
-/// Default polls a host keeps a hot-join serve open before aborting it (about 10 s at 60 fps).
-/// Override with
-/// [`SessionBuilder::with_hot_join_serve_timeout_polls`](crate::SessionBuilder::with_hot_join_serve_timeout_polls).
-///
-/// The host is paused while a serve is open, so this bounds how long an abandoned join can stall
-/// it. It also bounds an N-peer joiner's wait ([`BufferedNPeerSnapshot::polls_buffered`]).
+/// Default polls a host keeps a hot-join serve open before aborting it (about 10 s at 60 fps). The
+/// host is paused meanwhile, so this bounds how long an abandoned join can stall it. It also bounds
+/// an N-peer joiner's wait ([`BufferedNPeerSnapshot::polls_buffered`]).
 #[cfg(feature = "hot-join")]
 pub(crate) const DEFAULT_HOT_JOIN_SERVE_TIMEOUT_POLLS: usize = 600;
 
-/// Default maximum encoded hot-join snapshot wire-message size.
 #[cfg(feature = "hot-join")]
 pub(crate) const DEFAULT_HOT_JOIN_MAX_SNAPSHOT_WIRE_BYTES: usize =
     crate::sessions::hot_join::DEFAULT_HOT_JOIN_MAX_SNAPSHOT_WIRE_BYTES;
 
-/// Default polls a joiner re-sends its `StateSnapshotAck` after applying the snapshot, to tolerate
-/// loss. It stops early once host inputs for frames `>= F` arrive. Override with
-/// [`SessionBuilder::with_hot_join_ack_resends`](crate::SessionBuilder::with_hot_join_ack_resends).
+/// Default polls a 2-peer joiner re-sends its `StateSnapshotAck` for, in case it is lost. It stops
+/// early once host inputs for frames `>= F` arrive.
 #[cfg(feature = "hot-join")]
 pub(crate) const DEFAULT_HOT_JOIN_ACK_RESENDS: usize = 30;
 
 /// Polls over which an N-peer coordinator re-sends a concluded serve's outcome to the joiner and
-/// every survivor.
-///
-/// Afterwards it keeps re-sending to each survivor that has not acknowledged, up to the serve
-/// timeout (#1084). See "Delivering a join's outcome" in `docs/specs/hot-join-lifecycle.md`.
+/// every survivor. See [`NPeerPostServe`] for what follows.
 #[cfg(feature = "hot-join")]
 pub(crate) const NPEER_JOIN_LIFECYCLE_RESENDS: usize = 10;
 
@@ -264,7 +251,6 @@ where
     T: Config,
 {
     num_players: usize,
-    /// The most frames the session rolls back; every older game state is final.
     max_prediction: usize,
     /// The input delay of every local player. One packet carries all their inputs under one frame
     /// number, so different delays would put inputs on the wrong frame (#1200).
@@ -279,23 +265,17 @@ where
 
     socket: Box<dyn NonBlockingSocket<T::Address>>,
     player_reg: PlayerRegistry<T>,
-    /// Per player slot: connection status and the last received input frame.
     local_connect_status: Vec<ConnectionStatus>,
 
-    /// The next confirmed frame to send to the spectators.
     next_spectator_frame: Frame,
     /// Per player slot, the hot-join reopens the spectator stream has not yet forwarded, in
-    /// activation order (#1097). Each entry holds at most `SPECTATOR_REOPEN_HISTORY` reopens
-    /// inline.
+    /// activation order (#1097).
     #[cfg(feature = "hot-join")]
     spectator_reopens: Vec<spectator_status::SpectatorReopens>,
-    /// Scratch: the connect status of the frame being forwarded to spectators, one entry per
-    /// player.
+    /// Scratch: the connect status of the frame being forwarded to spectators.
     #[cfg(feature = "hot-join")]
     spectator_frame_status: Vec<ConnectionStatus>,
-    /// The earliest frame at which the next [`FortressEvent::WaitRecommendation`] may be sent.
     next_recommended_sleep: Frame,
-    /// Our estimated lead, in frames, over the remote clients.
     frames_ahead: i32,
 
     event_queue: VecDeque<FortressEvent<T>>,
@@ -309,7 +289,6 @@ where
     /// engaged. When it next finds the gate off, it resets every relay's floor freshness once, so a
     /// later re-engage without a prune waits for a fresh round (#995).
     floor_round_gate_engaged: bool,
-    /// Counts confirmed-frame mesh folds.
     #[cfg(test)]
     confirmed_frame_folds: std::sync::atomic::AtomicU64,
     /// The last relay-gate evaluation: 0 for none, 1 off, 2 on.
@@ -318,7 +297,6 @@ where
     /// Makes the fold walk the endpoint map per slot, so a test can compare the two paths.
     #[cfg(test)]
     confirmed_frame_map_walk: std::sync::atomic::AtomicBool,
-    /// Counts folds that read the collected endpoint list.
     #[cfg(test)]
     confirmed_frame_inline_folds: std::sync::atomic::AtomicU64,
     /// Counts disconnect-fold entries that passed the healthy early-out.
@@ -330,14 +308,12 @@ where
     /// Counts `slot_round_incomplete` endpoint walks that passed the relay-topology gate (#986).
     #[cfg(test)]
     slot_round_walks: std::sync::atomic::AtomicU64,
-    /// Local inputs for the next frame, indexed by player handle.
     local_inputs: Vec<Option<PlayerInput<T::Input>>>,
     /// Scratch: one frame of inputs, encoded once and shared by every endpoint that sends it
     /// (#893).
     shared_input_bytes: Vec<u8>,
 
     desync_detection: DesyncDetection,
-    /// Our own checksums by frame, compared against each peer's reports.
     local_checksum_history: BTreeMap<Frame, u128>,
     /// Scratch: the pending reports one endpoint's checksum comparison has finished with.
     /// `ProtocolConfig::max_checksum_history` bounds it.
@@ -386,28 +362,20 @@ where
     /// The graceful-drop barrier reports this because the fold itself may dip. Atomic, so the
     /// public accessor stays `&self` and the session keeps its `Send`/`Sync` auto-traits.
     exposed_confirmed_high_water: AtomicI32,
-    /// Observation-only bits for the stable v1 sometimes-state registry.
     sometimes_state_seen: AtomicU8,
-    /// The graceful-drop barrier.
     coordinated_drop: CoordinatedDropState<T::Address>,
-    /// Opt-in coordinated-drop trace recorder. Boxed so the feature does not grow every session.
+    /// Boxed so the feature does not grow every session.
     #[cfg(feature = "trace-validation")]
     coordinated_drop_trace: Option<Box<CoordinatedDropTraceRecorder>>,
     /// Accepted donor announcements from participants that could donate only after their inventory
     /// report. Diagnostic only.
     coordinated_drop_donor_announcements: u64,
-    /// Backfill chunks installed from an announced grid. Diagnostic only.
     coordinated_drop_announced_backfill_chunks: u64,
-    /// All installed backfill chunks. Diagnostic only.
     coordinated_drop_backfill_chunks: u64,
 
     metrics: SessionMetrics,
-    /// Whether an overflow was already warned about since the last [`events`](P2PSession::events)
-    /// drain.
     event_discard_warned: bool,
-    /// Whether a scheduled checksum frame saved without a checksum was already warned about.
     checksumless_save_warned: bool,
-    /// Whether an unknown source address was already warned about.
     unknown_source_warned: bool,
 
     #[cfg(feature = "hot-join")]
@@ -424,9 +392,7 @@ where
 struct HotJoinTiming {
     /// When the joiner session was built. `None` on a session that did not hot-join.
     join_started_at: Option<web_time::Instant>,
-    /// When the joiner first reached `Running`.
     became_running_at: Option<web_time::Instant>,
-    /// `poll_remote_clients` calls made while still `HotJoining`.
     polls_while_joining: u64,
 }
 
@@ -446,26 +412,18 @@ where
     /// [`check_initial_sync`](P2PSession::check_initial_sync) skips its endpoint, so the host
     /// reaches `Running` without it.
     ///
-    /// On the serving host a handle stays here while its serve is open and leaves only when the
-    /// join completes. A survivor removes it at the reopen and restores it on an abort. Besides
-    /// [`add_reserved_player`](crate::SessionBuilder::add_reserved_player), slots are added when a
-    /// serving host drops a peer cleanly
-    /// ([`rearm_dropped_slot_for_rejoin`](P2PSession::rearm_dropped_slot_for_rejoin)), when a
-    /// survivor accepts a slot's reactivation, and when an N-peer joiner applies a snapshot
-    /// carrying dead slots.
+    /// On the serving host a handle leaves only when the join completes. A survivor removes it at
+    /// the reopen and restores it on an abort.
     reserved_slots: std::collections::BTreeSet<PlayerHandle>,
-    /// Whether this session serves hot-joins.
     accept_hot_join: bool,
     /// Open 2-peer serves, by the handle being filled. The slot stays frozen until the joiner's ack
     /// arrives, and the host is paused while any serve is open (see
     /// [`advance_frame`](P2PSession::advance_frame)).
     joining: BTreeMap<PlayerHandle, JoinServe<T>>,
-    /// Present only on a joiner
-    /// ([`SessionBuilder::start_hot_join_session`](crate::SessionBuilder::start_hot_join_session)).
+    /// Present only on a joiner.
     joiner: Option<JoinerState<T>>,
     /// Serve timeout in polls. The builder guarantees `>= 2`.
     serve_timeout_polls: usize,
-    /// Largest encoded `StateSnapshot` message the host will serve.
     max_snapshot_wire_bytes: usize,
     /// Joiner-side ack-resend budget in polls. With 0 the joiner acks exactly once.
     ack_resends: usize,
@@ -477,8 +435,6 @@ where
     /// the serve out of [`Self::npeer`], so this keeps it visible to
     /// [`Self::reactivation_in_flight`] (#995).
     serve_polling: bool,
-    /// Delivers the last N-peer serve's outcome after the serve is gone, so delivery tolerates
-    /// loss.
     npeer_post: Option<NPeerPostServe<T>>,
     /// The last concluded N-peer serve of each joiner address, for a joiner that still waits for
     /// its outcome after the next serve replaced [`Self::npeer_post`] (#1148).
@@ -580,27 +536,23 @@ impl<T: Config> HotJoinState<T> {
     /// (#1057): this session does not serve hot-joins, and it has not started an input stream to
     /// the endpoint.
     ///
-    /// The slot's occupant does not ack inputs until the slot reopens, so earlier ones would fill
-    /// `pending_output`, whose overflow re-arms the endpoint and strands the occupant. The reopen
-    /// backfills it. A started stream must keep flowing without a gap. See "Withholding inputs from
-    /// a reserved endpoint" in `docs/specs/hot-join-lifecycle.md`.
+    /// The occupant acks no input until the slot reopens, so earlier ones would overflow
+    /// `pending_output`. A started stream must keep flowing without a gap. See "Withholding inputs
+    /// from a reserved endpoint" in `docs/specs/hot-join-lifecycle.md`.
     fn withholds_inputs_from_reserved(&self, endpoint: &UdpProtocol<T>) -> bool {
         !self.accept_hot_join
             && self.endpoint_is_reserved(endpoint)
             && !endpoint.input_stream_started()
     }
 
-    /// Whether a new serve for `handle` may open at `saved_frame`.
     fn serve_retry_allows(&self, handle: PlayerHandle, saved_frame: Frame) -> bool {
         self.serve_retry
             .get(&handle)
             .is_none_or(|retry| saved_frame >= retry.min_saved_frame)
     }
 
-    /// Records a timed-out serve and schedules the next eligible frame.
-    ///
-    /// The delay doubles per consecutive timeout, from 1 up to 256 frames. It counts frames, not
-    /// polls, because the host advances only while unpaused, so each aborted pause is repaid with
+    /// The delay doubles per consecutive timeout, up to 256 frames. It counts frames, not polls,
+    /// because the host advances only while unpaused, so each aborted pause is repaid with
     /// progress.
     fn record_serve_timeout(&mut self, handle: PlayerHandle, served_frame: Frame) {
         let retry = self.serve_retry.entry(handle).or_insert(ServeRetry {
@@ -657,17 +609,14 @@ impl<T: Config> HotJoinState<T> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ServeRetry {
     consecutive_timeouts: u32,
-    /// Earliest saved frame at which a new serve may open.
     min_saved_frame: Frame,
 }
 
 /// The coordinator's open **N-peer** serve.
 ///
-/// Unlike [`JoinServe`], the snapshot is not captured when the serve opens: the saved state at `S`
-/// may still embed predicted survivor inputs. The coordinator pauses, which fixes `S` and `F`, and
-/// captures once its confirmed frame reaches `S` with no misprediction pending. Survivors receive
-/// `ReactivateSlot{h, F}` from the first poll. See "Wait-then-capture gate and its liveness limit"
-/// in `docs/specs/hot-join-lifecycle.md`.
+/// Unlike [`JoinServe`], it captures the snapshot only once the confirmed frame reaches `S` with no
+/// misprediction pending: before that, the saved state may embed predicted survivor inputs. See
+/// "Wait-then-capture gate and its liveness limit" in `docs/specs/hot-join-lifecycle.md`.
 #[cfg(feature = "hot-join")]
 struct NPeerServe<T>
 where
@@ -691,7 +640,6 @@ where
     polls_since_serve: usize,
 }
 
-/// How the last N-peer serve for one joiner address ended.
 #[cfg(feature = "hot-join")]
 #[derive(Clone, Copy, Debug)]
 struct NPeerOutcome {
@@ -704,14 +652,10 @@ struct NPeerOutcome {
     snapshot_frame: Frame,
 }
 
-/// Delivers the outcome of the last concluded N-peer serve.
-///
-/// The outcome goes to the joiner and every survivor for [`NPEER_JOIN_LIFECYCLE_RESENDS`] polls,
-/// then every poll to each survivor that has not acknowledged it, up to the serve timeout (#1084).
-/// A survivor that misses it stays reopened and holds the mesh's confirmed frame below `F`.
-///
-/// The next serve replaces this, so a joiner's repeated `StateSnapshotAck` is answered from
-/// [`NPeerOutcome`] instead. See "Delivering a join's outcome" in
+/// Delivers the outcome of the last concluded N-peer serve: to the joiner and every survivor for
+/// [`NPEER_JOIN_LIFECYCLE_RESENDS`] polls, then to each survivor that has not acknowledged it, up
+/// to the serve timeout (#1084). A survivor that misses it stays reopened and holds the mesh's
+/// confirmed frame below `F`. See "Delivering a join's outcome" in
 /// `docs/specs/hot-join-lifecycle.md`.
 #[cfg(feature = "hot-join")]
 struct NPeerPostServe<T>
@@ -725,9 +669,7 @@ where
     frame: Frame,
     joiner_addr: T::Address,
     survivors: std::collections::BTreeSet<T::Address>,
-    /// Remaining polls of the proactive burst.
     resends_left: usize,
-    /// Survivors that have not acknowledged the outcome.
     awaiting_ack: std::collections::BTreeSet<T::Address>,
     /// Remaining polls of the until-acknowledged phase, counted only past the burst. Starts at the
     /// serve timeout.
@@ -739,10 +681,8 @@ where
 /// Survivor side of the mesh's single in-flight join, created by a valid `ReactivateSlot{h, F}`.
 ///
 /// Once reopened, it never ends on a timeout or on observed input progress: neither proves the
-/// outcome, and guessing wrong is a permanent silent desync. The coordinator's outcome message ends
-/// it. If a dead endpoint, a newer directive, a removal or a disconnect overtakes that message,
-/// [`P2PSession::close_unheard_reopened_attempt`] ends it by commit evidence. See "Closing a
-/// pending reactivation" in `docs/specs/hot-join-lifecycle.md`.
+/// outcome, and guessing wrong is a permanent silent desync. See "Closing a pending reactivation"
+/// in `docs/specs/hot-join-lifecycle.md`.
 #[cfg(feature = "hot-join")]
 struct PendingReactivation<T>
 where
@@ -798,13 +738,11 @@ enum FloorArming {
     SeedOnly,
 }
 
-/// Joiner-side hot-join state.
 #[cfg(feature = "hot-join")]
 struct JoinerState<T>
 where
     T: Config,
 {
-    /// The handle this joiner fills.
     local_handle: PlayerHandle,
     /// The host, or for an N-peer mesh the coordinator that serves the snapshot.
     host_addr: T::Address,
@@ -825,12 +763,8 @@ where
     /// inputs for frames at or past the acked frame arrive.
     ack_resends_remaining: usize,
     /// N-peer only: the received snapshot, held unapplied until the coordinator's matching
-    /// `JoinCommitted{handle, F}` arrives. The session stays
-    /// [`HotJoining`](SessionState::HotJoining) meanwhile.
-    ///
-    /// A matching `JoinAborted` discards it for a retry, and a strictly newer snapshot replaces it.
-    /// The coordinator's death, the buffered-attempt timeout
-    /// ([`BufferedNPeerSnapshot::polls_buffered`]) or a failed apply (#965) ends the attempt.
+    /// `JoinCommitted{handle, F}` arrives. A matching `JoinAborted` discards it for a retry, and a
+    /// strictly newer snapshot replaces it.
     buffered: Option<BufferedNPeerSnapshot<T>>,
     /// The highest snapshot frame of any attempt this joiner closed, or `Frame::NULL`.
     ///
@@ -845,14 +779,12 @@ where
     /// first reaches `Running` ([`P2PSession::backfill_joiner_pending_inputs`]). If the window
     /// cannot be queued, the joiner tears down (#953).
     pending_backfill: std::collections::BTreeSet<T::Address>,
-    /// Set once by [`P2PSession::teardown_joiner_terminal`], when this session cannot recover
-    /// and the application must rebuild it.
+    /// Set once by [`P2PSession::teardown_joiner_terminal`], when the application must rebuild this
+    /// session.
     ///
     /// It must latch: an endpoint that disconnected still counts as synchronized, so a bare
-    /// `Synchronizing` state would resume on the next disconnect event. While set,
-    /// [`check_initial_sync`](P2PSession::check_initial_sync) refuses `Running`, the joiner poll
-    /// does nothing, and every remote endpoint stays disconnected so the survivors' timeouts can
-    /// recover the slot. See "Torn-down joiner contract" in `docs/specs/hot-join-lifecycle.md`.
+    /// `Synchronizing` state would resume on the next disconnect event. See "Torn-down joiner
+    /// contract" in `docs/specs/hot-join-lifecycle.md`.
     torn_down: bool,
     /// N-peer only: polls left to hear a commit from a coordinator that said goodbye while an
     /// attempt was buffered. `None` until then; see [`P2PSession::end_join_on_host_goodbye`].
@@ -873,16 +805,13 @@ where
     activation_frame: Frame,
     /// Polls spent waiting for the attempt's outcome.
     ///
-    /// At `hot_join.serve_timeout_polls` the joiner tears down for good
-    /// ([`P2PSession::teardown_joiner_terminal`]). It cannot retry in-session: the outcome it
-    /// missed may have been the commit, and then the live but silent slot would stall the whole
-    /// mesh. The budget counts this session's own polls, so a fast poller gets a shorter window;
-    /// too small a budget costs a re-join, never a wedge. See "Buffered-attempt budget" in
+    /// At `hot_join.serve_timeout_polls` the joiner tears down for good. It cannot retry
+    /// in-session: the outcome it missed may have been the commit, and then the live but silent
+    /// slot would stall the whole mesh. See "Buffered-attempt budget" in
     /// `docs/specs/hot-join-lifecycle.md`.
     polls_buffered: usize,
 }
 
-/// Hot-join configuration handed from [`crate::SessionBuilder`] to [`P2PSession::new`].
 #[cfg(feature = "hot-join")]
 pub(crate) struct HotJoinConfig<T>
 where
@@ -891,7 +820,6 @@ where
     pub(crate) reserved_slots: std::collections::BTreeSet<PlayerHandle>,
     pub(crate) accept_hot_join: bool,
     pub(crate) joiner: Option<JoinerStateInit<T>>,
-    /// The builder guarantees `>= 2`.
     pub(crate) serve_timeout_polls: usize,
     pub(crate) max_snapshot_wire_bytes: usize,
     pub(crate) ack_resends: usize,
@@ -905,7 +833,6 @@ where
 {
     pub(crate) local_handle: PlayerHandle,
     pub(crate) host_addr: T::Address,
-    /// See [`JoinerState::npeer`].
     pub(crate) npeer: bool,
 }
 
@@ -943,7 +870,6 @@ fn decode_coordinated_drop_backfill_input<I: serde::de::DeserializeOwned>(
     Ok(input)
 }
 
-/// Whether the shared frame driver advances the simulation or only repairs the confirmed prefix.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FrameDriveMode {
     /// Require local input, send it, and advance one frame.
@@ -952,30 +878,22 @@ enum FrameDriveMode {
     Recover,
 }
 
-/// Coordinated graceful drop: state transitions and driving.
 mod coordinated_drop;
-/// Coordinated graceful drop: donor selection, backfill transfer, and commit certificate staging.
 mod coordinated_drop_transfer;
 
-/// Hot-join and N-peer orchestration.
 #[cfg(feature = "hot-join")]
 mod hot_join;
 
-/// The connect status each frame is forwarded to spectators with around a hot-join reopen (#1097).
 #[cfg(feature = "hot-join")]
 mod spectator_status;
 
-/// Connection lifecycle, sync health, and pessimistic floors.
 mod lifecycle;
 
-/// Hidden diagnostics and deterministic-simulation probes.
 mod diagnostics;
 
-/// Player-handle classification and address lookup.
 mod handles;
 
 impl<T: Config> P2PSession<T> {
-    /// Creates a session; called by [`SessionBuilder`](crate::SessionBuilder).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         num_players: usize,
@@ -1897,13 +1815,8 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Removes a remote player from the session and continues with the remaining peers (graceful
-    /// drop), whatever the session's [`DisconnectBehavior`].
-    ///
-    /// [`DisconnectBehavior`] only governs **automatic** removal on a disconnect timeout:
-    ///
-    /// - `DisconnectBehavior::Halt` (default) + auto-timeout → session halts.
-    /// - `DisconnectBehavior::ContinueWithout` + auto-timeout → graceful drop.
-    /// - `remove_player(...)` (any `DisconnectBehavior`) → graceful drop.
+    /// drop), whatever the session's [`DisconnectBehavior`], which only governs **automatic**
+    /// removal on a disconnect timeout.
     ///
     /// The call starts, or joins, an asynchronous operation: `Ok` means the intent was accepted,
     /// not that the removal committed. The survivors hold their confirmed frame, agree on the
@@ -1952,9 +1865,7 @@ impl<T: Config> P2PSession<T> {
     ///   held several players, none of their slots can be refilled: a joiner fills exactly one slot,
     ///   so the host turns it away.
     /// - If the slot is in the middle of a hot-join reactivation, the call first closes that
-    ///   attempt. Without evidence that the join committed, the slot's frozen state is restored and
-    ///   the call typically reports the slot as already removed. With it, the removal applies to
-    ///   the live slot. See [`halt_and_disconnect`](Self::halt_and_disconnect).
+    ///   attempt; see [`halt_and_disconnect`](Self::halt_and_disconnect).
     /// - A joiner that has not applied its snapshot queues the removal until it does. If the
     ///   snapshot already shows the target dropped, the removal is satisfied without a
     ///   `PeerDropped`. If the join ends first, the removal is lost with the session, so bound the
@@ -2354,7 +2265,6 @@ impl<T: Config> P2PSession<T> {
         state
     }
 
-    /// Records one post-poll coordinated-drop snapshot.
     #[cfg(feature = "trace-validation")]
     fn record_coordinated_drop_trace(&mut self) {
         if self.coordinated_drop_trace.is_none() {
@@ -2631,7 +2541,6 @@ impl<T: Config> P2PSession<T> {
         metrics
     }
 
-    /// Returns current bounded-container lengths for integration diagnostics.
     pub(crate) fn container_lengths_for_tests(&self) -> (usize, usize, usize) {
         (
             self.event_queue.len(),
@@ -3065,7 +2974,6 @@ impl<T: Config> P2PSession<T> {
         }
 
         if gap_after.is_some() {
-            // See the rustdoc.
             let local_players = local_handles.len();
             if local_players > 1 {
                 return Err(
@@ -3252,16 +3160,10 @@ impl<T: Config> P2PSession<T> {
     /// One divergence that spans many frames counts many times. The count resets only when the
     /// peer's slot is re-armed for a hot-join.
     ///
-    /// # When to use it
-    ///
-    /// If you trust the peers, a [`SyncHealth::DesyncDetected`] on a confirmed frame is a permanent
-    /// divergence: end the session cleanly and surface diagnostics.
-    ///
-    /// If you do not, a *single* mismatch may be a malicious or buggy peer sending one bad
-    /// checksum, while a count that **climbs** marks a peer that persistently disagrees. The
-    /// library logs one warning when the count crosses an internal threshold but **never ejects**
-    /// the peer: with two endpoints it cannot tell which side is wrong. Quarantine a peer only if
-    /// you can corroborate who is wrong.
+    /// A single mismatch may be a malicious or buggy peer sending one bad checksum; a count that
+    /// **climbs** marks a peer that persistently disagrees. The library logs one warning but
+    /// **never ejects** the peer: with two endpoints it cannot tell which side is wrong. Quarantine
+    /// a peer only if you can corroborate who is wrong.
     #[must_use]
     pub fn peer_checksum_mismatch_count(&self, player_handle: PlayerHandle) -> Option<u32> {
         let PlayerType::Remote(addr) = self.player_reg.handles.get(&player_handle)? else {
@@ -3378,7 +3280,6 @@ impl<T: Config> P2PSession<T> {
         false
     }
 
-    /// Handles one protocol event.
     fn handle_event_inner(
         &mut self,
         event: Event<T>,
@@ -3548,8 +3449,6 @@ impl<T: Config> P2PSession<T> {
                         self.enqueue_event(FortressEvent::Disconnected { addr });
                     },
                     Some(PlayerType::Local) | None => {
-                        // Unreachable by construction: `resolve_disconnect_handle` returns only
-                        // `Remote`/`Spectator` handles or `None`. Retained as fail-closed defense.
                         report_violation!(
                             ViolationSeverity::Error,
                             ViolationKind::InternalError,
@@ -3834,7 +3733,6 @@ impl<T: Config> P2PSession<T> {
                                     );
                                 }
                             } else {
-                                // Per peer: a match with one remote must not vouch for another.
                                 remote.last_verified_frame = match remote.last_verified_frame {
                                     Some(current) if current >= remote_frame => Some(current),
                                     _ => Some(remote_frame),
@@ -4019,7 +3917,6 @@ impl<T: Config> fmt::Debug for P2PSession<T> {
 }
 
 impl<T: Config> InvariantChecker for P2PSession<T> {
-    /// Checks that no desync has been detected with any remote peer.
     fn check_invariants(&self) -> Result<(), InvariantViolation> {
         for (handle, health) in self.all_sync_health() {
             if let SyncHealth::DesyncDetected {
