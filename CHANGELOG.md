@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `SessionBuilder::start_spectator_session` and `start_spectator_session_multi` return `Result` with the exact startup error instead of `Option`, replacing `try_start_spectator_session` and `try_start_spectator_session_multi`. Add `.ok()` to keep an `Option` (#1163).
 - **Breaking:** `SessionBuilder`'s `Debug` output shows `max_frames_behind` and `catchup_speed` only inside `spectator_config` (#1163).
 - **Breaking:** every network preset uses one `pending_output_limit`, 256 (default was 128, `debug()` 64), and `with_high_latency_defaults` leaves the input queue alone. Players on different presets, such as LAN and high latency, used to refuse each other (#1173).
+- **Breaking:** `P2PSession::disconnect_player` is renamed to `halt_and_disconnect`, because it ends the session. To drop one player and keep playing, use `remove_player` (#1173).
+- **Breaking:** `to_json` and `to_json_pretty` on the metrics and violation types return `Result` instead of `Option`, replacing `try_to_json` and `try_to_json_pretty`. Add `.ok()` to keep an `Option` (#1173).
+- **Breaking:** `add_local_player`, `add_remote_player` and `add_reserved_player` all take a `PlayerHandle`, and take it first. The first two took a `usize`; the last took the address first (#1173).
 
 ### Removed
 
@@ -26,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `SessionBuilder::with_max_frames_behind` and `with_catchup_speed`: use `with_spectator_config`. `with_sparse_saving_mode`: use `with_save_mode` (#1163).
 - **Breaking:** the hidden public modules `error`, `frame_info`, `input_queue`, `sync_layer` and `time_sync`. Import public types from the crate root, such as `fortress_rollback::FortressError`; the internal ones stay only in the unstable `__internal` (#1173).
 - **Breaking:** the hidden public modules `sessions` and `network`. Import from the crate root, such as `fortress_rollback::ReplaySession`; `network::codec` is now `fortress_rollback::codec`, and internal items stay only in `__internal` (#1173).
+- **Breaking:** the `_iter` form of each handle getter on `P2PSession`, `SyncTestSession` and `PlayerRegistry`, such as `local_player_handles_iter`. Use the name without `_iter`, which returns a `HandleVec` (#1173).
 
 ### Fixed
 

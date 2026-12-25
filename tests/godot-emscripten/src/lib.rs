@@ -642,7 +642,7 @@ fn run_hot_join_probe() -> Result<(), String> {
         .with_hot_join(true)
         .add_player(PlayerType::Local, PlayerHandle::new(0))
         .map_err(|error| format!("hot-join host local player: {error}"))?
-        .add_reserved_player(SECOND_ADDRESS, PlayerHandle::new(1))
+        .add_reserved_player(PlayerHandle::new(1), SECOND_ADDRESS)
         .map_err(|error| format!("hot-join host reserved slot: {error}"))?
         .start_p2p_session(host_socket)
         .map_err(|error| format!("hot-join host session: {error}"))?;
@@ -866,7 +866,7 @@ fn run_certified_epoch_probe() -> Result<(), String> {
         .map_err(|error| format!("certified-epoch host local player: {error}"))?
         .add_player(PlayerType::Remote(MESH_PEER_ADDRESS), PlayerHandle::new(1))
         .map_err(|error| format!("certified-epoch host remote player: {error}"))?
-        .add_reserved_player(MESH_JOINER_ADDRESS, PlayerHandle::new(2))
+        .add_reserved_player(PlayerHandle::new(2), MESH_JOINER_ADDRESS)
         .map_err(|error| format!("certified-epoch host reserved slot: {error}"))?
         .start_p2p_session(host_socket)
         .map_err(|error| format!("certified-epoch host session: {error}"))?;
@@ -881,7 +881,7 @@ fn run_certified_epoch_probe() -> Result<(), String> {
         .map_err(|error| format!("certified-epoch peer host slot: {error}"))?
         .add_player(PlayerType::Local, PlayerHandle::new(1))
         .map_err(|error| format!("certified-epoch peer local slot: {error}"))?
-        .add_reserved_player(MESH_JOINER_ADDRESS, PlayerHandle::new(2))
+        .add_reserved_player(PlayerHandle::new(2), MESH_JOINER_ADDRESS)
         .map_err(|error| format!("certified-epoch peer reserved slot: {error}"))?
         .start_p2p_session(peer_socket)
         .map_err(|error| format!("certified-epoch peer session: {error}"))?;

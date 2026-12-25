@@ -56,7 +56,7 @@ fn bench_all_local_p2p_frame(c: &mut Criterion) {
                     .expect("configure all-local P2P benchmark");
                 for player in 0..num_players {
                     builder = builder
-                        .add_local_player(player)
+                        .add_local_player(PlayerHandle::new(player))
                         .expect("add all-local P2P benchmark player");
                 }
                 let mut session = builder

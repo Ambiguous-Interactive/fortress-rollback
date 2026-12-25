@@ -710,7 +710,7 @@ mod tests {
             .with_hot_join(true)
             .add_player(PlayerType::Local, PlayerHandle::new(0))
             .expect("hot-join host local player must be accepted")
-            .add_reserved_player(BrowserPeer(1), PlayerHandle::new(1))
+            .add_reserved_player(PlayerHandle::new(1), BrowserPeer(1))
             .expect("hot-join host reserved slot must be accepted")
             .start_p2p_session(host_socket)
             .expect("browser hot-join host must build");
@@ -936,7 +936,7 @@ mod tests {
             .expect("certified-snapshot host local player must be accepted")
             .add_player(PlayerType::Remote(BrowserPeer(1)), PlayerHandle::new(1))
             .expect("certified-snapshot host remote player must be accepted")
-            .add_reserved_player(BrowserPeer(2), PlayerHandle::new(2))
+            .add_reserved_player(PlayerHandle::new(2), BrowserPeer(2))
             .expect("certified-snapshot host reserved slot must be accepted")
             .start_p2p_session(host_socket)
             .expect("certified-snapshot host must build");
@@ -951,7 +951,7 @@ mod tests {
             .expect("certified-snapshot peer host slot must be accepted")
             .add_player(PlayerType::Local, PlayerHandle::new(1))
             .expect("certified-snapshot peer local slot must be accepted")
-            .add_reserved_player(BrowserPeer(2), PlayerHandle::new(2))
+            .add_reserved_player(PlayerHandle::new(2), BrowserPeer(2))
             .expect("certified-snapshot peer reserved slot must be accepted")
             .start_p2p_session(peer_socket)
             .expect("certified-snapshot peer must build");

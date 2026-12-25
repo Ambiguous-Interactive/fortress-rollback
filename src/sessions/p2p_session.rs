@@ -2009,7 +2009,7 @@ impl<T: Config> P2PSession<T> {
     /// - If the slot is in the middle of a hot-join reactivation, the call first closes that
     ///   attempt. Without evidence that the join committed, the slot's frozen state is restored and
     ///   the call typically reports the slot as already removed. With it, the removal applies to
-    ///   the live slot. See [`disconnect_player`](Self::disconnect_player).
+    ///   the live slot. See [`halt_and_disconnect`](Self::halt_and_disconnect).
     /// - A joiner that has not applied its snapshot queues the removal until it does. If the
     ///   snapshot already shows the target dropped, the removal is satisfied without a
     ///   `PeerDropped`. If the join ends first, the removal is lost with the session, so bound the
@@ -2020,9 +2020,9 @@ impl<T: Config> P2PSession<T> {
     /// Only the **Remote** endpoint at the address is removed. A `Spectator` registered at the same
     /// address keeps running until it disconnects on its own.
     ///
-    /// # Difference from [`Self::disconnect_player`]
+    /// # Difference from [`Self::halt_and_disconnect`]
     ///
-    /// `disconnect_player` neither freezes the input queue nor emits `PeerDropped`, and it halts
+    /// `halt_and_disconnect` neither freezes the input queue nor emits `PeerDropped`, and it halts
     /// this session.
     ///
     /// # Errors
@@ -2032,7 +2032,7 @@ impl<T: Config> P2PSession<T> {
     ///   player.
     /// - Returns [`InvalidRequestKind::PlayerAlreadyRemoved`] if `player_handle` is already marked
     ///   disconnected, whether by this method, by an automatic removal, or by
-    ///   [`Self::disconnect_player`].
+    ///   [`Self::halt_and_disconnect`].
     /// - Returns [`InvalidRequestKind::WrongProtocolState`] if the session has already failed
     ///   closed, or is a hot-join joiner that has torn down.
     /// - Returns a [`FortressError::InternalErrorStructured`] if a registered handle has no input
@@ -2115,13 +2115,16 @@ impl<T: Config> P2PSession<T> {
         self.begin_coordinated_drop(player_handle)
     }
 
-    /// Disconnects a remote player, and every other remote player at the same address, from the
-    /// session.
+    /// Ends this session: halts it and disconnects a remote player, with every other remote player
+    /// at the same address.
     ///
-    /// For a remote player this halts this session. Peers that learn of the disconnect only from
-    /// this session's connection-status gossip hold no certificate for it, so they fail closed too,
-    /// whatever their [`DisconnectBehavior`] (#1003). To drop a peer and keep the rest of the mesh
-    /// running, use [`remove_player`](Self::remove_player).
+    /// The session never advances again, whatever its [`DisconnectBehavior`], and emits no event for
+    /// the disconnect. Peers that learn of it only from this session's connection-status gossip hold
+    /// no certificate for it, so they fail closed too, whatever their own [`DisconnectBehavior`]
+    /// (#1003). To drop one player and keep playing, use [`remove_player`](Self::remove_player).
+    ///
+    /// A spectator handle is the exception: only that spectator is disconnected, and the session
+    /// keeps running.
     ///
     /// # Spectator endpoints at the same address
     ///
@@ -2155,7 +2158,10 @@ impl<T: Config> P2PSession<T> {
     /// [`InvalidRequestKind::DisconnectLocalPlayer`]: crate::error::InvalidRequestKind::DisconnectLocalPlayer
     /// [`InvalidRequestKind::AlreadyDisconnected`]: crate::error::InvalidRequestKind::AlreadyDisconnected
     #[must_use = "disconnect errors should be handled"]
-    pub fn disconnect_player(&mut self, player_handle: PlayerHandle) -> Result<(), FortressError> {
+    pub fn halt_and_disconnect(
+        &mut self,
+        player_handle: PlayerHandle,
+    ) -> Result<(), FortressError> {
         let _violation_scope = self.scoped_violation_observer();
         match self.player_reg.handles.get(&player_handle) {
             None => Err(InvalidRequestKind::DisconnectInvalidHandle {

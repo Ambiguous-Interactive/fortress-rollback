@@ -57,44 +57,14 @@ impl<T: Config> PlayerRegistry<T> {
         }
     }
 
-    /// Returns an iterator over local player handles.
-    ///
-    /// This is a zero-allocation alternative to [`local_player_handles`].
-    /// Use this when you only need to iterate once or want to avoid allocation.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use fortress_rollback::PlayerRegistry;
-    /// # use fortress_rollback::{PlayerHandle, PlayerType};
-    /// # use std::net::SocketAddr;
-    /// # struct TestConfig;
-    /// # impl fortress_rollback::Config for TestConfig {
-    /// #     type Input = u8;
-    /// #     type State = u8;
-    /// #     type Address = SocketAddr;
-    /// # }
-    /// let mut registry = PlayerRegistry::<TestConfig>::new();
-    /// registry.handles.insert(PlayerHandle::new(0), PlayerType::Local);
-    ///
-    /// for handle in registry.local_player_handles_iter() {
-    ///     assert_eq!(handle, PlayerHandle::new(0));
-    /// }
-    /// ```
-    ///
-    /// [`local_player_handles`]: Self::local_player_handles
-    #[must_use = "iterators are lazy and do nothing unless consumed"]
-    pub fn local_player_handles_iter(&self) -> impl Iterator<Item = PlayerHandle> + '_ {
+    /// [`Self::local_player_handles`] without the collect, for internal callers.
+    pub(crate) fn local_player_handles_iter(&self) -> impl Iterator<Item = PlayerHandle> + '_ {
         self.handles
             .iter()
             .filter_map(|(k, v)| matches!(v, PlayerType::Local).then_some(*k))
     }
 
     /// Returns handles for all local players.
-    ///
-    /// For a zero-allocation alternative, see [`local_player_handles_iter`].
-    ///
-    /// [`local_player_handles_iter`]: Self::local_player_handles_iter
     #[must_use]
     pub fn local_player_handles(&self) -> HandleVec {
         self.local_player_handles_iter().collect()
@@ -131,45 +101,14 @@ impl<T: Config> PlayerRegistry<T> {
         }
     }
 
-    /// Returns an iterator over remote player handles.
-    ///
-    /// This is a zero-allocation alternative to [`remote_player_handles`].
-    /// Use this when you only need to iterate once or want to avoid allocation.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use fortress_rollback::PlayerRegistry;
-    /// # use fortress_rollback::{PlayerHandle, PlayerType};
-    /// # use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-    /// # struct TestConfig;
-    /// # impl fortress_rollback::Config for TestConfig {
-    /// #     type Input = u8;
-    /// #     type State = u8;
-    /// #     type Address = SocketAddr;
-    /// # }
-    /// let mut registry = PlayerRegistry::<TestConfig>::new();
-    /// let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
-    /// registry.handles.insert(PlayerHandle::new(1), PlayerType::Remote(addr));
-    ///
-    /// for handle in registry.remote_player_handles_iter() {
-    ///     assert_eq!(handle, PlayerHandle::new(1));
-    /// }
-    /// ```
-    ///
-    /// [`remote_player_handles`]: Self::remote_player_handles
-    #[must_use = "iterators are lazy and do nothing unless consumed"]
-    pub fn remote_player_handles_iter(&self) -> impl Iterator<Item = PlayerHandle> + '_ {
+    /// [`Self::remote_player_handles`] without the collect, for internal callers.
+    pub(crate) fn remote_player_handles_iter(&self) -> impl Iterator<Item = PlayerHandle> + '_ {
         self.handles
             .iter()
             .filter_map(|(k, v)| matches!(v, PlayerType::Remote(_)).then_some(*k))
     }
 
     /// Returns handles for all remote players.
-    ///
-    /// For a zero-allocation alternative, see [`remote_player_handles_iter`].
-    ///
-    /// [`remote_player_handles_iter`]: Self::remote_player_handles_iter
     #[must_use]
     pub fn remote_player_handles(&self) -> HandleVec {
         self.remote_player_handles_iter().collect()
@@ -205,45 +144,14 @@ impl<T: Config> PlayerRegistry<T> {
         }
     }
 
-    /// Returns an iterator over spectator handles.
-    ///
-    /// This is a zero-allocation alternative to [`spectator_handles`].
-    /// Use this when you only need to iterate once or want to avoid allocation.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use fortress_rollback::PlayerRegistry;
-    /// # use fortress_rollback::{PlayerHandle, PlayerType};
-    /// # use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-    /// # struct TestConfig;
-    /// # impl fortress_rollback::Config for TestConfig {
-    /// #     type Input = u8;
-    /// #     type State = u8;
-    /// #     type Address = SocketAddr;
-    /// # }
-    /// let mut registry = PlayerRegistry::<TestConfig>::new();
-    /// let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9090);
-    /// registry.handles.insert(PlayerHandle::new(10), PlayerType::Spectator(addr));
-    ///
-    /// for handle in registry.spectator_handles_iter() {
-    ///     assert_eq!(handle, PlayerHandle::new(10));
-    /// }
-    /// ```
-    ///
-    /// [`spectator_handles`]: Self::spectator_handles
-    #[must_use = "iterators are lazy and do nothing unless consumed"]
-    pub fn spectator_handles_iter(&self) -> impl Iterator<Item = PlayerHandle> + '_ {
+    /// [`Self::spectator_handles`] without the collect, for internal callers.
+    pub(crate) fn spectator_handles_iter(&self) -> impl Iterator<Item = PlayerHandle> + '_ {
         self.handles
             .iter()
             .filter_map(|(k, v)| matches!(v, PlayerType::Spectator(_)).then_some(*k))
     }
 
     /// Returns handles for all spectators.
-    ///
-    /// For a zero-allocation alternative, see [`spectator_handles_iter`].
-    ///
-    /// [`spectator_handles_iter`]: Self::spectator_handles_iter
     #[must_use]
     pub fn spectator_handles(&self) -> HandleVec {
         self.spectator_handles_iter().collect()
@@ -264,35 +172,8 @@ impl<T: Config> PlayerRegistry<T> {
         self.spectator_handles_iter().count()
     }
 
-    /// Returns an iterator over handles associated with a given address.
-    ///
-    /// This is a zero-allocation alternative to [`handles_by_address`].
-    /// Use this when you only need to iterate once or want to avoid allocation.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use fortress_rollback::PlayerRegistry;
-    /// # use fortress_rollback::{PlayerHandle, PlayerType};
-    /// # use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-    /// # struct TestConfig;
-    /// # impl fortress_rollback::Config for TestConfig {
-    /// #     type Input = u8;
-    /// #     type State = u8;
-    /// #     type Address = SocketAddr;
-    /// # }
-    /// let mut registry = PlayerRegistry::<TestConfig>::new();
-    /// let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
-    /// registry.handles.insert(PlayerHandle::new(1), PlayerType::Remote(addr));
-    ///
-    /// for handle in registry.handles_by_address_iter(&addr) {
-    ///     assert_eq!(handle, PlayerHandle::new(1));
-    /// }
-    /// ```
-    ///
-    /// [`handles_by_address`]: Self::handles_by_address
-    #[must_use = "iterators are lazy and do nothing unless consumed"]
-    pub fn handles_by_address_iter<'a>(
+    /// [`Self::handles_by_address`] without the collect, for internal callers.
+    pub(crate) fn handles_by_address_iter<'a>(
         &'a self,
         addr: &'a T::Address,
     ) -> impl Iterator<Item = PlayerHandle> + 'a {
@@ -305,10 +186,6 @@ impl<T: Config> PlayerRegistry<T> {
     }
 
     /// Returns all handles associated with a given address.
-    ///
-    /// For a zero-allocation alternative, see [`handles_by_address_iter`].
-    ///
-    /// [`handles_by_address_iter`]: Self::handles_by_address_iter
     #[must_use]
     pub fn handles_by_address(&self, addr: &T::Address) -> HandleVec {
         self.handles_by_address_iter(addr).collect()
@@ -470,42 +347,14 @@ impl<T: Config> PlayerRegistry<T> {
         self.remote_player_handles_iter().count()
     }
 
-    /// Returns an iterator over all registered player handles.
-    ///
-    /// This is a zero-allocation alternative to [`all_player_handles`].
-    /// Handles are returned in sorted order (BTreeMap iteration order).
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use fortress_rollback::PlayerRegistry;
-    /// # use fortress_rollback::{PlayerHandle, PlayerType};
-    /// # use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-    /// # struct TestConfig;
-    /// # impl fortress_rollback::Config for TestConfig {
-    /// #     type Input = u8;
-    /// #     type State = u8;
-    /// #     type Address = SocketAddr;
-    /// # }
-    /// let mut registry = PlayerRegistry::<TestConfig>::new();
-    /// registry.handles.insert(PlayerHandle::new(0), PlayerType::Local);
-    /// let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
-    /// registry.handles.insert(PlayerHandle::new(1), PlayerType::Remote(addr));
-    ///
-    /// let count = registry.all_player_handles_iter().count();
-    /// assert_eq!(count, 2);
-    /// ```
-    ///
-    /// [`all_player_handles`]: Self::all_player_handles
-    #[must_use = "iterators are lazy and do nothing unless consumed"]
-    pub fn all_player_handles_iter(&self) -> impl Iterator<Item = PlayerHandle> + '_ {
+    /// [`Self::all_player_handles`] without the collect, for internal callers.
+    pub(crate) fn all_player_handles_iter(&self) -> impl Iterator<Item = PlayerHandle> + '_ {
         self.handles.keys().copied()
     }
 
     /// Returns all registered player handles in sorted order.
     ///
     /// This includes local players, remote players, and spectators.
-    /// For a zero-allocation alternative, see [`all_player_handles_iter`].
     ///
     /// # Examples
     ///
@@ -527,8 +376,6 @@ impl<T: Config> PlayerRegistry<T> {
     /// let handles = registry.all_player_handles();
     /// assert_eq!(handles.len(), 2);
     /// ```
-    ///
-    /// [`all_player_handles_iter`]: Self::all_player_handles_iter
     #[must_use]
     pub fn all_player_handles(&self) -> HandleVec {
         self.all_player_handles_iter().collect()

@@ -11,30 +11,7 @@
 use super::*;
 
 impl<T: Config> P2PSession<T> {
-    /// Returns an iterator over local player handles.
-    ///
-    /// This is a zero-allocation alternative to [`local_player_handles`].
-    /// Use this when you only need to iterate once or want to avoid allocation.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// for handle in session.local_player_handles_iter() {
-    ///     session.add_local_input(handle, get_local_input())?;
-    /// }
-    /// ```
-    ///
-    /// [`local_player_handles`]: Self::local_player_handles
-    #[must_use = "iterators are lazy and do nothing unless consumed"]
-    pub fn local_player_handles_iter(&self) -> impl Iterator<Item = PlayerHandle> + '_ {
-        self.player_reg.local_player_handles_iter()
-    }
-
     /// Returns the handles of local players that have been added.
-    ///
-    /// For a zero-allocation alternative, see [`local_player_handles_iter`].
-    ///
-    /// [`local_player_handles_iter`]: Self::local_player_handles_iter
     #[must_use]
     pub fn local_player_handles(&self) -> HandleVec {
         self.player_reg.local_player_handles()
@@ -90,26 +67,6 @@ impl<T: Config> P2PSession<T> {
     #[must_use = "returns the local player handle which should be used"]
     pub fn local_player_handle_required(&self) -> Result<PlayerHandle, FortressError> {
         self.player_reg.local_player_handle_required()
-    }
-
-    /// Returns an iterator over remote player handles.
-    ///
-    /// This is a zero-allocation alternative to [`remote_player_handles`].
-    /// Use this when you only need to iterate once or want to avoid allocation.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// for handle in session.remote_player_handles_iter() {
-    ///     let stats = session.network_stats(handle)?;
-    ///     println!("Remote player {:?}: ping={}ms", handle, stats.ping);
-    /// }
-    /// ```
-    ///
-    /// [`remote_player_handles`]: Self::remote_player_handles
-    #[must_use = "iterators are lazy and do nothing unless consumed"]
-    pub fn remote_player_handles_iter(&self) -> impl Iterator<Item = PlayerHandle> + '_ {
-        self.player_reg.remote_player_handles_iter()
     }
 
     /// Returns the first remote player's handle, if any.
@@ -249,29 +206,9 @@ impl<T: Config> P2PSession<T> {
         self.player_reg.num_remote_players()
     }
 
-    /// Returns an iterator over all registered player handles.
-    ///
-    /// This is a zero-allocation alternative to [`all_player_handles`].
-    /// Handles are returned in sorted order (BTreeMap iteration order).
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// for handle in session.all_player_handles_iter() {
-    ///     println!("Player handle: {:?}", handle);
-    /// }
-    /// ```
-    ///
-    /// [`all_player_handles`]: Self::all_player_handles
-    #[must_use = "iterators are lazy and do nothing unless consumed"]
-    pub fn all_player_handles_iter(&self) -> impl Iterator<Item = PlayerHandle> + '_ {
-        self.player_reg.all_player_handles_iter()
-    }
-
     /// Returns all registered player handles in sorted order.
     ///
     /// This includes local players, remote players, and spectators.
-    /// For a zero-allocation alternative, see [`all_player_handles_iter`].
     ///
     /// # Examples
     ///
@@ -280,79 +217,24 @@ impl<T: Config> P2PSession<T> {
     ///     println!("Player handle: {:?}", handle);
     /// }
     /// ```
-    ///
-    /// [`all_player_handles_iter`]: Self::all_player_handles_iter
     #[must_use]
     pub fn all_player_handles(&self) -> HandleVec {
         self.player_reg.all_player_handles()
     }
 
     /// Returns the handles of remote players that have been added.
-    ///
-    /// For a zero-allocation alternative, see [`remote_player_handles_iter`].
-    ///
-    /// [`remote_player_handles_iter`]: Self::remote_player_handles_iter
     #[must_use]
     pub fn remote_player_handles(&self) -> HandleVec {
         self.player_reg.remote_player_handles()
     }
 
-    /// Returns an iterator over spectator handles.
-    ///
-    /// This is a zero-allocation alternative to [`spectator_handles`].
-    /// Use this when you only need to iterate once or want to avoid allocation.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// for handle in session.spectator_handles_iter() {
-    ///     println!("Spectator: {:?}", handle);
-    /// }
-    /// ```
-    ///
-    /// [`spectator_handles`]: Self::spectator_handles
-    #[must_use = "iterators are lazy and do nothing unless consumed"]
-    pub fn spectator_handles_iter(&self) -> impl Iterator<Item = PlayerHandle> + '_ {
-        self.player_reg.spectator_handles_iter()
-    }
-
     /// Returns the handles of spectators that have been added.
-    ///
-    /// For a zero-allocation alternative, see [`spectator_handles_iter`].
-    ///
-    /// [`spectator_handles_iter`]: Self::spectator_handles_iter
     #[must_use]
     pub fn spectator_handles(&self) -> HandleVec {
         self.player_reg.spectator_handles()
     }
 
-    /// Returns an iterator over handles associated with a given address.
-    ///
-    /// This is a zero-allocation alternative to [`handles_by_address`].
-    /// Use this when you only need to iterate once or want to avoid allocation.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// for handle in session.handles_by_address_iter(&peer_addr) {
-    ///     println!("Handle at {}: {:?}", peer_addr, handle);
-    /// }
-    /// ```
-    ///
-    /// [`handles_by_address`]: Self::handles_by_address
-    #[must_use = "iterators are lazy and do nothing unless consumed"]
-    pub fn handles_by_address_iter<'a>(
-        &'a self,
-        addr: &'a T::Address,
-    ) -> impl Iterator<Item = PlayerHandle> + 'a {
-        self.player_reg.handles_by_address_iter(addr)
-    }
-
     /// Returns all handles associated to a certain address.
-    ///
-    /// For a zero-allocation alternative, see [`handles_by_address_iter`].
-    ///
-    /// [`handles_by_address_iter`]: Self::handles_by_address_iter
     #[must_use]
     pub fn handles_by_address(&self, addr: &T::Address) -> HandleVec {
         self.player_reg.handles_by_address(addr)

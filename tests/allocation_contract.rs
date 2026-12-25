@@ -495,7 +495,7 @@ fn warmed_all_local_p2p_frame_stats(num_players: usize) -> [(Frame, Stats); 3] {
         .with_desync_detection_mode(DesyncDetection::Off);
     for player in 0..num_players {
         builder = builder
-            .add_local_player(player)
+            .add_local_player(PlayerHandle::new(player))
             .expect("add allocation-contract P2P local player");
     }
     let mut session: P2PSession<AllocationConfig> = builder
@@ -595,17 +595,17 @@ fn warmed_networked_p2p_send_settled_stats(num_players: usize, settle: Duration)
     for player in 0..num_players {
         if player + 1 == num_players {
             builder_a = builder_a
-                .add_remote_player(player, addr_b)
+                .add_remote_player(PlayerHandle::new(player), addr_b)
                 .expect("add allocation-contract remote player to A");
             builder_b = builder_b
-                .add_local_player(player)
+                .add_local_player(PlayerHandle::new(player))
                 .expect("add allocation-contract local player to B");
         } else {
             builder_a = builder_a
-                .add_local_player(player)
+                .add_local_player(PlayerHandle::new(player))
                 .expect("add allocation-contract local player to A");
             builder_b = builder_b
-                .add_remote_player(player, addr_a)
+                .add_remote_player(PlayerHandle::new(player), addr_a)
                 .expect("add allocation-contract remote player to B");
         }
     }
@@ -789,9 +789,9 @@ fn synchronized_mesh(
             }
             for (player, addr) in addresses.iter().enumerate() {
                 builder = if player == local {
-                    builder.add_local_player(player)
+                    builder.add_local_player(PlayerHandle::new(player))
                 } else {
-                    builder.add_remote_player(player, *addr)
+                    builder.add_remote_player(PlayerHandle::new(player), *addr)
                 }
                 .expect("add mesh allocation-contract player");
             }
@@ -1324,17 +1324,17 @@ fn warmed_networked_p2p_receive_batch_stats(
     for player in 0..num_players {
         if player + 1 == num_players {
             builder_a = builder_a
-                .add_remote_player(player, addr_b)
+                .add_remote_player(PlayerHandle::new(player), addr_b)
                 .expect("add receive-contract remote player to A");
             builder_b = builder_b
-                .add_local_player(player)
+                .add_local_player(PlayerHandle::new(player))
                 .expect("add receive-contract local player to B");
         } else {
             builder_a = builder_a
-                .add_local_player(player)
+                .add_local_player(PlayerHandle::new(player))
                 .expect("add receive-contract local player to A");
             builder_b = builder_b
-                .add_remote_player(player, addr_a)
+                .add_remote_player(PlayerHandle::new(player), addr_a)
                 .expect("add receive-contract remote player to B");
         }
     }
@@ -1669,23 +1669,22 @@ fn warmed_hot_paths_obey_allocation_contracts() {
     #[cfg(feature = "hot-join")]
     hostile_snapshot_decodes_allocate_in_proportion_to_their_bytes();
 
-    // Handle iterators publicly document zero allocation. The collecting
-    // convenience API is allowed one bounded spill above HandleVec's inline
-    // capacity of eight.
+    // A handle list allocates nothing up to HandleVec's inline capacity of eight, and may spill
+    // once above it.
+    let session: SyncTestSession<AllocationConfig> = SessionBuilder::new()
+        .with_num_players(8)
+        .expect("configure eight-player allocation contract")
+        .start_synctest_session()
+        .expect("construct eight-player allocation contract");
+    let (handles, inline_stats) = measure(|| black_box(&session).local_player_handles());
+    assert_eq!(handles.len(), 8);
+    assert_zero_allocations("eight-player HandleVec", inline_stats);
+
     let session: SyncTestSession<AllocationConfig> = SessionBuilder::new()
         .with_num_players(16)
         .expect("configure sixteen-player allocation contract")
         .start_synctest_session()
         .expect("construct sixteen-player allocation contract");
-    let (handle_sum, iterator_stats) = measure(|| {
-        black_box(&session)
-            .local_player_handles_iter()
-            .map(PlayerHandle::as_usize)
-            .sum::<usize>()
-    });
-    assert_eq!(handle_sum, 120);
-    assert_zero_allocations("local_player_handles_iter", iterator_stats);
-
     let (handles, collecting_stats) = measure(|| session.local_player_handles());
     assert_eq!(handles.len(), 16);
     assert_allocation_ceiling("sixteen-player HandleVec spill", collecting_stats, 1, 256);

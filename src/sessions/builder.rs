@@ -397,13 +397,13 @@ impl<T: Config> SessionBuilder<T> {
         Ok(self)
     }
 
-    /// Adds a local player at the specified handle index.
+    /// Adds a local player at the given handle.
     ///
     /// This is a convenience wrapper around [`Self::add_player`] with [`PlayerType::Local`].
     ///
     /// # Arguments
     ///
-    /// * `handle` - The player handle index (0-based)
+    /// * `handle` - The player handle (0-based)
     ///
     /// # Errors
     ///
@@ -423,20 +423,20 @@ impl<T: Config> SessionBuilder<T> {
     /// # }
     /// let builder = SessionBuilder::<TestConfig>::new()
     ///     .with_num_players(2)?
-    ///     .add_local_player(0)?;
+    ///     .add_local_player(PlayerHandle::new(0))?;
     /// # Ok::<(), FortressError>(())
     /// ```
-    pub fn add_local_player(self, handle: usize) -> Result<Self, FortressError> {
-        self.add_player(PlayerType::Local, PlayerHandle::new(handle))
+    pub fn add_local_player(self, handle: PlayerHandle) -> Result<Self, FortressError> {
+        self.add_player(PlayerType::Local, handle)
     }
 
-    /// Adds a remote player at the specified handle index.
+    /// Adds a remote player at the given handle.
     ///
     /// This is a convenience wrapper around [`Self::add_player`] with [`PlayerType::Remote`].
     ///
     /// # Arguments
     ///
-    /// * `handle` - The player handle index (0-based)
+    /// * `handle` - The player handle (0-based)
     /// * `addr` - The network address of the remote player
     ///
     /// # Errors
@@ -458,11 +458,15 @@ impl<T: Config> SessionBuilder<T> {
     /// let addr: SocketAddr = "127.0.0.1:7000".parse()?;
     /// let builder = SessionBuilder::<TestConfig>::new()
     ///     .with_num_players(2)?
-    ///     .add_remote_player(0, addr)?;
+    ///     .add_remote_player(PlayerHandle::new(0), addr)?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn add_remote_player(self, handle: usize, addr: T::Address) -> Result<Self, FortressError> {
-        self.add_player(PlayerType::Remote(addr), PlayerHandle::new(handle))
+    pub fn add_remote_player(
+        self,
+        handle: PlayerHandle,
+        addr: T::Address,
+    ) -> Result<Self, FortressError> {
+        self.add_player(PlayerType::Remote(addr), handle)
     }
 
     /// Enables (or disables) serving hot-joins for this session (host role).
@@ -517,7 +521,7 @@ impl<T: Config> SessionBuilder<T> {
     /// [`start_hot_join_session`](Self::start_hot_join_session) from the **same
     /// address** the dropped peer used (the host keys the slot's endpoint by that
     /// address). Slots dropped via the legacy
-    /// [`disconnect_player`](P2PSession::disconnect_player) (a `Halt`-style
+    /// [`halt_and_disconnect`](P2PSession::halt_and_disconnect) (a `Halt`-style
     /// disconnect), or dropped while hot-join serving is disabled, are **not** made
     /// re-joinable. Neither are slots that shared one address, such as a couch
     /// co-op peer's: a joiner fills exactly one slot, so the host turns it away.
@@ -595,8 +599,8 @@ impl<T: Config> SessionBuilder<T> {
     #[cfg(feature = "hot-join")]
     pub fn add_reserved_player(
         mut self,
-        addr: T::Address,
         handle: PlayerHandle,
+        addr: T::Address,
     ) -> Result<Self, FortressError> {
         self = self.add_player(PlayerType::Remote(addr), handle)?;
         self.reserved_slots.insert(handle);

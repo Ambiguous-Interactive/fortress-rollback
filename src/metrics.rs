@@ -750,47 +750,26 @@ impl SessionMetrics {
         self.checksum_history_high_water = self.checksum_history_high_water.max(len);
     }
 
-    /// Serializes this snapshot to compact JSON while preserving errors.
+    /// Serializes this snapshot to compact JSON.
     ///
     /// # Errors
     ///
     /// Returns [`JsonSerializationError`] if serialization fails or the exact
     /// output buffer cannot be reserved.
     #[cfg(feature = "json")]
-    pub fn try_to_json(&self) -> Result<String, JsonSerializationError> {
+    pub fn to_json(&self) -> Result<String, JsonSerializationError> {
         serialize_json(self, JsonStyle::Compact)
     }
 
-    /// Serializes this snapshot to a compact JSON string.
-    ///
-    /// This compatibility wrapper returns `None` for any error from
-    /// [`try_to_json`](Self::try_to_json). Use the fallible method when the
-    /// failure cause matters.
-    #[cfg(feature = "json")]
-    #[must_use]
-    pub fn to_json(&self) -> Option<String> {
-        self.try_to_json().ok()
-    }
-
-    /// Serializes this snapshot to pretty-printed JSON while preserving errors.
+    /// Serializes this snapshot to pretty-printed JSON.
     ///
     /// # Errors
     ///
     /// Returns [`JsonSerializationError`] if serialization fails or the exact
     /// output buffer cannot be reserved.
     #[cfg(feature = "json")]
-    pub fn try_to_json_pretty(&self) -> Result<String, JsonSerializationError> {
+    pub fn to_json_pretty(&self) -> Result<String, JsonSerializationError> {
         serialize_json(self, JsonStyle::Pretty)
-    }
-
-    /// Serializes this snapshot to a pretty-printed JSON string.
-    ///
-    /// This compatibility wrapper returns `None` for any error from
-    /// [`try_to_json_pretty`](Self::try_to_json_pretty).
-    #[cfg(feature = "json")]
-    #[must_use]
-    pub fn to_json_pretty(&self) -> Option<String> {
-        self.try_to_json_pretty().ok()
     }
 }
 
@@ -832,42 +811,24 @@ pub struct HotJoinMetrics {
 
 #[cfg(all(feature = "hot-join", feature = "json"))]
 impl HotJoinMetrics {
-    /// Serializes this snapshot to compact JSON while preserving errors.
+    /// Serializes this snapshot to compact JSON.
     ///
     /// # Errors
     ///
     /// Returns [`JsonSerializationError`] if serialization fails or the exact
     /// output buffer cannot be reserved.
-    pub fn try_to_json(&self) -> Result<String, JsonSerializationError> {
+    pub fn to_json(&self) -> Result<String, JsonSerializationError> {
         serialize_json(self, JsonStyle::Compact)
     }
 
-    /// Serializes this snapshot to a compact JSON string.
-    ///
-    /// This compatibility wrapper returns `None` for any error from
-    /// [`try_to_json`](Self::try_to_json).
-    #[must_use]
-    pub fn to_json(&self) -> Option<String> {
-        self.try_to_json().ok()
-    }
-
-    /// Serializes this snapshot to pretty-printed JSON while preserving errors.
+    /// Serializes this snapshot to pretty-printed JSON.
     ///
     /// # Errors
     ///
     /// Returns [`JsonSerializationError`] if serialization fails or the exact
     /// output buffer cannot be reserved.
-    pub fn try_to_json_pretty(&self) -> Result<String, JsonSerializationError> {
+    pub fn to_json_pretty(&self) -> Result<String, JsonSerializationError> {
         serialize_json(self, JsonStyle::Pretty)
-    }
-
-    /// Serializes this snapshot to a pretty-printed JSON string.
-    ///
-    /// This compatibility wrapper returns `None` for any error from
-    /// [`try_to_json_pretty`](Self::try_to_json_pretty).
-    #[must_use]
-    pub fn to_json_pretty(&self) -> Option<String> {
-        self.try_to_json_pretty().ok()
     }
 }
 
@@ -1274,46 +1235,26 @@ pub struct PeerMetrics {
 }
 
 impl PeerMetrics {
-    /// Serializes this snapshot to compact JSON while preserving errors.
+    /// Serializes this snapshot to compact JSON.
     ///
     /// # Errors
     ///
     /// Returns [`JsonSerializationError`] if serialization fails or the exact
     /// output buffer cannot be reserved.
     #[cfg(feature = "json")]
-    pub fn try_to_json(&self) -> Result<String, JsonSerializationError> {
+    pub fn to_json(&self) -> Result<String, JsonSerializationError> {
         serialize_json(self, JsonStyle::Compact)
     }
 
-    /// Serializes this snapshot to a compact JSON string.
-    ///
-    /// This compatibility wrapper returns `None` for any error from
-    /// [`try_to_json`](Self::try_to_json).
-    #[cfg(feature = "json")]
-    #[must_use]
-    pub fn to_json(&self) -> Option<String> {
-        self.try_to_json().ok()
-    }
-
-    /// Serializes this snapshot to pretty-printed JSON while preserving errors.
+    /// Serializes this snapshot to pretty-printed JSON.
     ///
     /// # Errors
     ///
     /// Returns [`JsonSerializationError`] if serialization fails or the exact
     /// output buffer cannot be reserved.
     #[cfg(feature = "json")]
-    pub fn try_to_json_pretty(&self) -> Result<String, JsonSerializationError> {
+    pub fn to_json_pretty(&self) -> Result<String, JsonSerializationError> {
         serialize_json(self, JsonStyle::Pretty)
-    }
-
-    /// Serializes this snapshot to a pretty-printed JSON string.
-    ///
-    /// This compatibility wrapper returns `None` for any error from
-    /// [`try_to_json_pretty`](Self::try_to_json_pretty).
-    #[cfg(feature = "json")]
-    #[must_use]
-    pub fn to_json_pretty(&self) -> Option<String> {
-        self.try_to_json_pretty().ok()
     }
 }
 

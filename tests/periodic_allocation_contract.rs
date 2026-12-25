@@ -264,9 +264,9 @@ fn advanced_clock_session_pair_with(
         .with_sync_config(sync_config)
         .with_disconnect_timeout(disconnect_timeout)
         .with_desync_detection_mode(DesyncDetection::Off)
-        .add_local_player(0)
+        .add_local_player(PlayerHandle::new(0))
         .expect("add local player 0 to the periodic fixture")
-        .add_remote_player(1, addr_b)
+        .add_remote_player(PlayerHandle::new(1), addr_b)
         .expect("add remote player 1 to the periodic fixture");
     let builder_b = SessionBuilder::new()
         .with_num_players(2)
@@ -275,9 +275,9 @@ fn advanced_clock_session_pair_with(
         .with_sync_config(sync_config)
         .with_disconnect_timeout(disconnect_timeout)
         .with_desync_detection_mode(DesyncDetection::Off)
-        .add_remote_player(0, addr_a)
+        .add_remote_player(PlayerHandle::new(0), addr_a)
         .expect("add remote player 0 to the periodic fixture")
-        .add_local_player(1)
+        .add_local_player(PlayerHandle::new(1))
         .expect("add local player 1 to the periodic fixture");
 
     let mut session_a: P2PSession<AllocationConfig> = builder_a

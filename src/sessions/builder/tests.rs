@@ -453,7 +453,7 @@ fn single_local_builder() -> SessionBuilder<TestConfig> {
     SessionBuilder::<TestConfig>::new()
         .with_num_players(1)
         .unwrap()
-        .add_local_player(0)
+        .add_local_player(PlayerHandle::new(0))
         .unwrap()
 }
 
@@ -487,7 +487,7 @@ fn start_p2p_session_reports_not_enough_players_for_huge_player_count_quickly() 
     let err = SessionBuilder::<TestConfig>::new()
         .with_num_players(usize::MAX)
         .unwrap()
-        .add_local_player(0)
+        .add_local_player(PlayerHandle::new(0))
         .unwrap()
         .start_p2p_session(DummySocket)
         .unwrap_err();
@@ -734,9 +734,9 @@ fn start_p2p_session_reports_time_sync_allocation_failure() {
         .with_time_sync_config(TimeSyncConfig {
             window_size: usize::MAX,
         })
-        .add_local_player(0)
+        .add_local_player(PlayerHandle::new(0))
         .unwrap()
-        .add_remote_player(1, test_addr(7_000))
+        .add_remote_player(PlayerHandle::new(1), test_addr(7_000))
         .unwrap()
         .start_p2p_session(DummySocket)
         .unwrap_err();
@@ -825,7 +825,7 @@ fn test_add_local_player_behaves_like_add_player_local() {
     let builder_convenience = SessionBuilder::<TestConfig>::new()
         .with_num_players(2)
         .unwrap()
-        .add_local_player(0)
+        .add_local_player(PlayerHandle::new(0))
         .expect("add_local_player should succeed");
 
     let builder_explicit = SessionBuilder::<TestConfig>::new()
@@ -857,7 +857,7 @@ fn test_add_remote_player_behaves_like_add_player_remote() {
     let builder_convenience = SessionBuilder::<TestConfig>::new()
         .with_num_players(2)
         .unwrap()
-        .add_remote_player(0, addr)
+        .add_remote_player(PlayerHandle::new(0), addr)
         .expect("add_remote_player should succeed");
 
     let builder_explicit = SessionBuilder::<TestConfig>::new()
@@ -883,11 +883,11 @@ fn test_add_local_player_propagates_handle_in_use_error() {
     let builder = SessionBuilder::<TestConfig>::new()
         .with_num_players(2)
         .unwrap()
-        .add_local_player(0)
+        .add_local_player(PlayerHandle::new(0))
         .expect("First add should succeed");
 
     // Act - try to add another player at the same handle
-    let result = builder.add_local_player(0);
+    let result = builder.add_local_player(PlayerHandle::new(0));
 
     // Assert - should return an error
     assert!(result.is_err());
@@ -901,7 +901,7 @@ fn test_add_local_player_propagates_invalid_handle_error() {
         .unwrap();
 
     // Act - try to add a player at an invalid handle (out of range)
-    let result = builder.add_local_player(5);
+    let result = builder.add_local_player(PlayerHandle::new(5));
 
     // Assert - should return an error
     assert!(result.is_err());
@@ -914,11 +914,11 @@ fn test_add_remote_player_propagates_handle_in_use_error() {
     let builder = SessionBuilder::<TestConfig>::new()
         .with_num_players(2)
         .unwrap()
-        .add_remote_player(0, addr)
+        .add_remote_player(PlayerHandle::new(0), addr)
         .expect("First add should succeed");
 
     // Act - try to add another player at the same handle
-    let result = builder.add_remote_player(0, addr);
+    let result = builder.add_remote_player(PlayerHandle::new(0), addr);
 
     // Assert - should return an error
     assert!(result.is_err());
@@ -933,7 +933,7 @@ fn test_add_remote_player_propagates_invalid_handle_error() {
         .unwrap();
 
     // Act - try to add a player at an invalid handle (out of range)
-    let result = builder.add_remote_player(5, addr);
+    let result = builder.add_remote_player(PlayerHandle::new(5), addr);
 
     // Assert - should return an error
     assert!(result.is_err());
@@ -946,9 +946,9 @@ fn test_add_local_player_and_add_remote_player_can_be_combined() {
     let builder = SessionBuilder::<TestConfig>::new()
         .with_num_players(2)
         .unwrap()
-        .add_local_player(0)
+        .add_local_player(PlayerHandle::new(0))
         .expect("add_local_player should succeed")
-        .add_remote_player(1, addr)
+        .add_remote_player(PlayerHandle::new(1), addr)
         .expect("add_remote_player should succeed");
 
     // Assert
@@ -977,7 +977,7 @@ fn with_lan_defaults_returns_valid_builder() {
         .with_lan_defaults();
 
     // Assert: Builder is in a valid state and can accept players
-    let result = builder.add_local_player(0);
+    let result = builder.add_local_player(PlayerHandle::new(0));
     assert!(result.is_ok());
 }
 
@@ -991,7 +991,7 @@ fn with_internet_defaults_returns_valid_builder() {
         .expect("with_internet_defaults should succeed");
 
     // Assert: Builder is in a valid state and can accept players
-    let result = builder.add_local_player(0);
+    let result = builder.add_local_player(PlayerHandle::new(0));
     assert!(result.is_ok());
 }
 
@@ -1005,7 +1005,7 @@ fn with_high_latency_defaults_returns_valid_builder() {
         .expect("with_high_latency_defaults should succeed");
 
     // Assert: Builder is in a valid state and can accept players
-    let result = builder.add_local_player(0);
+    let result = builder.add_local_player(PlayerHandle::new(0));
     assert!(result.is_ok());
 }
 

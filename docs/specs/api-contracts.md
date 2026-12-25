@@ -60,7 +60,7 @@ items and aliases that rendered rustdoc omits; this table remains the behavioral
 | `SessionBuilder::start_spectator_session{,_multi}` | Core; native and WASM with a compatible socket | Spectator session tests, `sync-send`, `hot-join`, browser compile | `Option` erased startup errors; empty or duplicate failover hosts created ambiguous/unreachable sessions | Return exact errors and validate hosts before endpoints; #1163 removed the `Option` wrappers. Issue #310 regressions cover exact errors, stable duplicate indices, and unchanged host order. |
 | `rle::{try_,}encode` | Core; all targets | Protocol compression, unit/property/fuzz tests | Allocation refusal collapsed to the same `[]` as valid empty input | Keep `try_encode` as the authoritative API; retain `encode` only as a documented violation-reporting compatibility fallback. Injected allocation refusal is distinct from `Ok([])`; golden RLE bytes are unchanged. |
 | `__internal::{try_,}{delta_,}encode` | Unstable `__internal`; all targets | Protocol send path and compression unit/property tests | Public empty-vector wrappers hid invalid widths or allocation refusal | Expose the existing structured Result paths; retain explicitly documented wrappers. Protocol send paths already use the fallible forms; wire bytes are unchanged. |
-| `{SessionMetrics,PeerMetrics,HotJoinMetrics,SpecViolation,InvariantViolation}::{try_,}to_json{,_pretty}` | `json`; all targets supported by `serde_json` | Metrics/telemetry tests and operator documentation | `Option<String>` erased serializer/allocation causes; direct `serde_json::to_string` could not make output reservation fallible | Add shared exact-count, fallible-reserve Result APIs with source-preserving `JsonSerializationError`; keep `Option` wrappers as explicit `.ok()` compatibility behavior. Failure injection and byte-identity regressions cover both formats. |
+| `{SessionMetrics,PeerMetrics,HotJoinMetrics,SpecViolation,InvariantViolation}::to_json{,_pretty}` | `json`; all targets supported by `serde_json` | Metrics/telemetry tests and operator documentation | `Option<String>` erased serializer/allocation causes; direct `serde_json::to_string` could not make output reservation fallible | Add shared exact-count, fallible-reserve Result APIs with source-preserving `JsonSerializationError`; keep `Option` wrappers as explicit `.ok()` compatibility behavior. Failure injection and byte-identity regressions cover both formats. |
 | `TokioUdpSocket` after `P2PSession` ownership | `tokio`; native Linux, macOS, and Windows | Adapter units and compile matrix previously; real loopback session matrix now | Socket helpers worked before ownership, but no runtime oracle proved the synchronous session driver after the move | A bounded ten-second test moves two ephemeral adapters into sessions, synchronizes without sleeps as an oracle, confirms four frames, checks peer traffic, and asserts deterministic convergence. Issue #312 CI runs it on all three native operating systems and retains failure logs. |
 | Raw-byte browser `NonBlockingSocket` adapter | Browser `wasm32-unknown-unknown` only; excluded from Emscripten | Custom-socket example and browser compile previously; browser runner now | Compile-only coverage could miss clock/runtime, malformed decode, unbounded draining, or session-handshake failures | A browser-run bounded raw channel uses `codec::{encode,decode_message}`, rejects injected malformed packets, limits each receive call to eight attempts, synchronizes two sessions, and confirms two convergent frames. Target-specific dependencies remain browser-only. |
 | Complete callable public path census | No-default and complete production-API feature profiles | Pinned rustdoc JSON, source reachability graph, checked snapshot, parser fixtures, and cargo-semver-checks | Rendered rustdoc omitted callable hidden modules, associated items, and aliases; accidental path removal could evade review | Keep 1,986 current symbol rows (1,980 textual paths), including associated paths beneath aliases, under explicit owner, availability, usage, risk, and disposition rows. Retain compatibility and verification paths unless a reviewed migration records their replacement; issue #313 removes only two unused `__internal` RLE aliases at the 0.14 boundary. |
@@ -289,7 +289,7 @@ the notification delay is greater than the disconnect timeout.
 
 - Default is `DisconnectBehavior::Halt`, preserving the legacy GGRS-style halt-on-drop semantics.
 - `DisconnectBehavior::ContinueWithout` enables coordinated graceful peer drop on the **automatic** disconnect-timeout path. Survivors hold confirmation until the same certificate described for `remove_player` commits; only then are `PeerDropped` and `Disconnected` emitted and remaining peers continue advancing. Automatic timeout requires another live remote endpoint as an independent witness and a strict majority of the agreed membership (the target slot stays in the denominator) to remain reachable; without both, the session fails closed without `PeerDropped`. Explicit `remove_player` derives its participant set from the same agreed membership epoch minus the operation's targets in every session state, including initial `Synchronizing`: a two-player session therefore still commits a one-survivor certificate, while an isolated minority in a larger session fails closed instead of certifying a split-view cut. A removal requested before the session reaches `Running` needs the same strict majority; if it cannot reach that quorum the operation fails closed and latches the session's terminal halt state, so the caller must report or rebuild the session. A hot-join joiner that has not yet applied its initial snapshot defers an explicit removal until the apply imports the survivors' certified membership exclusions; the operation then starts against the canonical epoch. If the join terminates first, the intent is dropped with the session; if the snapshot already certifies the target dropped, the snapshot satisfies the request without a new `PeerDropped`.
-- The setting governs only the automatic-timeout path. The explicit `P2PSession::remove_player` always performs a graceful drop regardless of this setting; the legacy `P2PSession::disconnect_player` retains its non-graceful semantics regardless of this setting.
+- The setting governs only the automatic-timeout path. The explicit `P2PSession::remove_player` always performs a graceful drop regardless of this setting; `P2PSession::halt_and_disconnect` ends the session regardless of this setting.
 
 ---
 
@@ -604,10 +604,10 @@ remote-frame aging assumes symmetric one-way delay (`RTT/2`), so asymmetric path
 
 ---
 
-### `disconnect_player(&mut self, handle: PlayerHandle) -> Result<(), FortressError>`
+### `halt_and_disconnect(&mut self, handle: PlayerHandle) -> Result<(), FortressError>`
 
 ```rust
-/// Manually disconnect a player (legacy halt-on-drop semantics).
+/// End this session: halt it and disconnect a remote player.
 ```
 
 **Pre:** None — all caller-side conditions are validated and returned via the Errors section below.
@@ -616,7 +616,8 @@ remote-frame aging assumes symmetric one-way delay (`RTT/2`), so asymmetric path
 
 - Every player handle owned by the dropped endpoint is marked as disconnected on the local connection-status table (multi-handle endpoints — multiple handles sharing a single address — are wound down in full)
 - The corresponding network endpoint is disconnected
-- Future inputs for any disconnected handle use the default value (the input queue is **not** frozen — see `remove_player` for coordinated graceful drop, which freezes at the certified cut)
+- For a remote handle the session halts: it returns to `Synchronizing` and never advances again. A spectator handle disconnects only that spectator, and the session keeps running
+- The input queue is **not** frozen — see `remove_player` for coordinated graceful drop, which freezes at the certified cut
 
 **Errors:**
 
@@ -630,8 +631,8 @@ remote-frame aging assumes symmetric one-way delay (`RTT/2`), so asymmetric path
 **Notes:**
 
 - Does **not** freeze the player's input queue and does **not** emit `FortressEvent::PeerDropped`.
-- Always preserves halt-on-drop semantics regardless of the configured `DisconnectBehavior`: remaining peers no longer produce confirmed inputs from the dropped peer's endpoint, so `advance_frame` cannot make progress past that peer's last confirmed frame.
-- For an explicit graceful drop, prefer `remove_player`.
+- Halts regardless of the configured `DisconnectBehavior`.
+- To drop one player and keep playing, use `remove_player`.
 - When `player_handle` is **Remote**, operates on the Remote endpoint at the address only — a `Spectator` endpoint registered at the same `T::Address` is independent and is **not** affected, remaining running until it disconnects on its own. When `player_handle` is **Spectator**, only that specific spectator endpoint is disconnected; any Remote endpoint at the same address is left running. Co-locating a `Remote` and a `Spectator` at the same address is unusual; this note documents the behavior for that edge case.
 
 ---
@@ -664,7 +665,7 @@ remote-frame aging assumes symmetric one-way delay (`RTT/2`), so asymmetric path
 
 - `InvalidRequestStructured { kind: DisconnectInvalidHandle { handle } }` - handle not registered, or refers to a spectator
 - `InvalidRequestStructured { kind: DisconnectLocalPlayer { handle } }` - handle refers to a local player
-- `InvalidRequestStructured { kind: PlayerAlreadyRemoved { handle } }` - handle is already marked disconnected (either via a prior `remove_player` call, via auto-removal under `DisconnectBehavior::ContinueWithout`, or via a previous explicit `disconnect_player` call)
+- `InvalidRequestStructured { kind: PlayerAlreadyRemoved { handle } }` - handle is already marked disconnected (either via a prior `remove_player` call, via auto-removal under `DisconnectBehavior::ContinueWithout`, or via a previous explicit `halt_and_disconnect` call)
 - `InvalidRequestStructured { kind: WrongProtocolState { .. } }` - the session has already failed closed with a latched confirmed ceiling; a terminal session rejects a new local removal before mutating membership or creating an attempt
 - `InternalErrorStructured { kind: DisconnectStatusNotFound { handle } | IndexOutOfBounds(..) }` - internal-invariant violation (a registered handle has no corresponding input queue or connection-status entry); should not occur in correct code, treat as a library bug
 
@@ -973,7 +974,7 @@ FortressRequest::AdvanceFrame { inputs }
 | `InputDelayDecreaseUnsupported { current, requested }`        | `P2PSession::set_input_delay`                             | `requested < current` after inputs have been added                                                                                                                                                           | Mid-session decreases are not supported; carry the lower delay over to the next session                         |
 | `InputDelayMidSessionMultiLocalUnsupported { local_players }` | `P2PSession::set_input_delay`                             | Mid-session increase attempted with more than one local player on this peer                                                                                                                                  | Set the delay before adding inputs (typically via `SessionBuilder::with_input_delay`) when running multi-local  |
 | `InputDelayMidSessionPendingOutputFull { delta, capacity }`   | `P2PSession::set_input_delay`                             | Mid-session increase would enqueue `delta` gap-fill frames, exceeding remote `pending_output_limit` `capacity`                                                                                               | Apply the change in smaller increments, or wait for the remote to acknowledge outstanding inputs and retry      |
-| `PlayerAlreadyRemoved { handle }`                             | `P2PSession::remove_player`                               | `remove_player` called when the handle is already marked disconnected — either by a previous `remove_player` call, by auto-removal via `ContinueWithout`, or by a previous explicit `disconnect_player` call | Treat as a no-op; the peer is already in the graceful-drop terminal state                                       |
+| `PlayerAlreadyRemoved { handle }`                             | `P2PSession::remove_player`                               | `remove_player` called when the handle is already marked disconnected — either by a previous `remove_player` call, by auto-removal via `ContinueWithout`, or by a previous explicit `halt_and_disconnect` call | Treat as a no-op; the peer is already in the graceful-drop terminal state                                       |
 | `NotLocalPlayer { handle }` *(pre-existing variant)*          | `P2PSession::set_input_delay` / `P2PSession::input_delay` | `handle` is not registered as a local player (it may be a remote player, spectator, or unregistered)                                                                                                         | Pass a registered local player handle (use `SessionBuilder::add_player(PlayerType::Local, ..)` to register one) |
 
 ### Selected `InternalErrorKind` Variants — Runtime Input Delay
@@ -1058,7 +1059,7 @@ not wait for a socket-wide outbound buffer to empty after each message.
 
 ## Fallible JSON and Compression
 
-### `try_to_json` / `try_to_json_pretty`
+### `to_json` / `to_json_pretty`
 
 **Pre:** The `json` feature is enabled.
 
@@ -1069,9 +1070,6 @@ pass.
 **Errors:** `JsonSerializationError::Serialization` preserves the `serde_json::Error`;
 `Allocation` preserves `TryReserveError` and the requested byte count; `InvalidUtf8` preserves the
 conversion error if the serializer violates its UTF-8 contract.
-
-**Compatibility:** `to_json` / `to_json_pretty` return `.ok()` from the corresponding fallible
-method. Their `None` value intentionally erases the cause and is not recommended for incident data.
 
 **Panics:** Never
 

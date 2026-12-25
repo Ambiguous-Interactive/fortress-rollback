@@ -71,8 +71,9 @@ fn clock_reads_per_warmed_frame(num_players: usize) -> usize {
                 .expect("set the mesh player count")
                 .with_protocol_config(protocol_config)
                 .with_desync_detection_mode(DesyncDetection::Off);
-            for (player, addr) in addrs.iter().enumerate() {
-                builder = if player == local {
+            for (index, addr) in addrs.iter().enumerate() {
+                let player = PlayerHandle::new(index);
+                builder = if index == local {
                     builder.add_local_player(player)
                 } else {
                     builder.add_remote_player(player, *addr)
