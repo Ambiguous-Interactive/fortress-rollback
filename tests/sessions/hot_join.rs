@@ -1330,6 +1330,11 @@ fn a_lost_first_sync_request_is_retried_at_any_checksum_interval() -> Result<(),
             "{mode:?}: the joiner must get in after the host's first SyncRequest is lost; the host sent {} in all",
             sync_requests.load(Ordering::Relaxed)
         );
+        // Without this, a socket that recognizes no `SyncRequest`, and so drops none, would pass.
+        assert!(
+            sync_requests.load(Ordering::Relaxed) > 1,
+            "{mode:?}: the host's first SyncRequest must be lost and sent again"
+        );
     }
     Ok(())
 }
