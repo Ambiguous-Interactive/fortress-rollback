@@ -4057,6 +4057,18 @@ fn hot_join_joiner_explicit_duplicate_of_coordinator_keeps_fail_closed_path() {
         !joiner.queued_intent_must_wait_for_snapshot(PlayerHandle::new(0)),
         "a coordinator-loss intent must keep its automatic fail-closed path"
     );
+
+    // Once the snapshot is imported, the explicit request wins for the coordinator too.
+    joiner
+        .hot_join
+        .joiner
+        .as_mut()
+        .expect("joiner state")
+        .applied_frame = Some(Frame::new(0));
+    joiner
+        .queue_coordinated_drop_intent(PlayerHandle::new(0), false)
+        .expect("explicit duplicate");
+    assert_eq!(queued_origin(&joiner, 0), Some("explicit"));
 }
 
 /// A terminal hot-join teardown abandons queued removal intents (they can
