@@ -1302,9 +1302,11 @@ protocol, or allocation error when startup fails.
 `stream_delay` must be smaller than `buffer_size`.
 
 For failover spectators created with `start_spectator_session_multi`, unresolved
-frames use the highest-priority currently connected host by builder order as the
-canonical source. Lower-priority host snapshots remain provisional while a
-higher-priority host is connected, and if that host disconnects before a frame
+frames use the highest-priority synchronized host by builder order as the
+canonical source. A host that has not synchronized yet does not hold back the
+others. Once it does, its inputs are compared with theirs, also for frames that
+have already played and are still buffered. Lower-priority host snapshots remain
+provisional while a higher-priority host is synchronized, and if that host disconnects before a frame
 resolves the next surviving host is promoted only for unresolved frames.
 A spectator stages each host's frames at most `buffer_size` frames past the
 last resolved frame. A lower-priority host that runs further ahead, for example

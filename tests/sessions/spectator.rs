@@ -16,15 +16,19 @@
 use crate::common::stubs::{GameStub, StateStub, StubConfig, StubInput};
 use crate::common::{
     assert_spectator_synchronized, create_channel_pair, create_channel_triple,
-    create_unconnected_socket, synchronize_spectator_deterministic, BlockedLinks, FilterSocket,
-    TestClock, MAX_SYNC_ITERATIONS, POLL_INTERVAL_DETERMINISTIC,
+    create_unconnected_socket, synchronize_spectator_deterministic, BlockedLinks, ChannelSocket,
+    FilterSocket, TestClock, MAX_SYNC_ITERATIONS, POLL_INTERVAL_DETERMINISTIC,
 };
 use fortress_rollback::{
     telemetry::CollectingObserver, FortressError, FortressEvent, FortressRequest, Frame,
-    InputQueueConfig, InputVec, InvalidRequestKind, PlayerHandle, PlayerType, ProtocolConfig,
-    RequestVec, SessionBuilder, SessionState, SpectatorConfig, SyncConfig,
+    InputQueueConfig, InputVec, InvalidRequestKind, Message, NonBlockingSocket, PlayerHandle,
+    PlayerType, ProtocolConfig, RequestVec, SessionBuilder, SessionState, SpectatorConfig,
+    SyncConfig,
 };
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::Duration;
 
 /// Helper: creates a `ProtocolConfig` with the given test clock.
@@ -2459,5 +2463,177 @@ fn test_seek_to_current_frame_returns_missing_state() -> Result<(), FortressErro
     spec_game.handle_requests(ok);
     assert_eq!(spec.current_frame(), Frame::new(n - 1));
 
+    Ok(())
+}
+
+/// Loses every `SyncReply` it sends while `lossy`. The receiver then synchronizes late, although the
+/// sender already runs.
+struct LosesSyncReplies {
+    inner: ChannelSocket,
+    lossy: Arc<AtomicBool>,
+}
+
+impl NonBlockingSocket<std::net::SocketAddr> for LosesSyncReplies {
+    fn send_to(&mut self, msg: &Message, addr: &std::net::SocketAddr) {
+        if self.lossy.load(Ordering::Relaxed) && format!("{msg:?}").contains("SyncReply") {
+            return;
+        }
+        self.inner.send_to(msg, addr);
+    }
+
+    fn receive_all_messages(&mut self) -> Vec<(std::net::SocketAddr, Message)> {
+        self.inner.receive_all_messages()
+    }
+}
+
+/// The first of two hosts. Both play all slots alone, so the second never waits for the first.
+#[derive(Clone, Copy, Debug)]
+struct FirstHost {
+    /// Its sync replies to the spectator are lost before this step. `None` if it never runs.
+    heard_from: Option<u32>,
+    /// It plays other inputs than the second host.
+    wrong: bool,
+}
+
+/// What a spectator of two hosts saw.
+#[derive(Debug)]
+struct Followed {
+    /// The input of player 0 in each played frame. Frame `f` has input `2 * f`, or `2 * f + 1`
+    /// from a wrong host.
+    played: Vec<u32>,
+    /// How many frames had played when the first host's link synchronized.
+    played_before_first: Option<usize>,
+    diverged: bool,
+    hosts_left: usize,
+}
+
+const FOLLOW_STEPS: u32 = 1_000;
+
+fn follow_two_hosts(first: FirstHost) -> Result<Followed, FortressError> {
+    let clock = TestClock::new();
+    let (socket1, socket2, socket3, addr1, addr2, addr3) = create_channel_triple();
+    let lossy = Arc::new(AtomicBool::new(true));
+    let host = |inner, lossy| {
+        SessionBuilder::<StubConfig>::new()
+            .with_num_players(2)?
+            .with_protocol_config(protocol_config(&clock))
+            .add_player(PlayerType::Local, PlayerHandle::new(0))?
+            .add_player(PlayerType::Local, PlayerHandle::new(1))?
+            .add_player(PlayerType::Spectator(addr3), PlayerHandle::new(2))?
+            .start_p2p_session(LosesSyncReplies { inner, lossy })
+    };
+    let mut hosts = [
+        host(socket1, Arc::clone(&lossy))?,
+        host(socket2, Arc::new(AtomicBool::new(false)))?,
+    ];
+    let mut spectator = SessionBuilder::<StubConfig>::new()
+        .with_num_players(2)?
+        .with_protocol_config(protocol_config(&clock))
+        .start_spectator_session_multi(&[addr1, addr2], socket3)?;
+
+    let mut stubs = [GameStub::new(), GameStub::new()];
+    let mut followed = Followed {
+        played: Vec::new(),
+        played_before_first: None,
+        diverged: false,
+        hosts_left: 0,
+    };
+    for step in 0..FOLLOW_STEPS {
+        if first.heard_from == Some(step) {
+            lossy.store(false, Ordering::Relaxed);
+        }
+        for (index, host) in hosts.iter_mut().enumerate() {
+            if index == 0 && first.heard_from.is_none() {
+                continue;
+            }
+            host.poll_remote_clients();
+            if host.current_state() != SessionState::Running {
+                continue;
+            }
+            let frame = u32::try_from(host.current_frame().as_i32()).unwrap();
+            let inp = 2 * frame + u32::from(index == 0 && first.wrong);
+            for player in 0..2 {
+                host.add_local_input(PlayerHandle::new(player), StubInput { inp })?;
+            }
+            stubs[index].handle_requests(host.advance_frame()?);
+        }
+        spectator.poll_remote_clients();
+        for event in spectator.events() {
+            match event {
+                FortressEvent::Synchronized { addr } if addr == addr1 => {
+                    followed.played_before_first = Some(followed.played.len());
+                },
+                FortressEvent::SpectatorDivergence { .. } => followed.diverged = true,
+                _ => {},
+            }
+        }
+        let requests = advance_frame_allowing(spectator.advance_frame(), |error| {
+            matches!(
+                error,
+                FortressError::PredictionThreshold
+                    | FortressError::NotSynchronized
+                    | FortressError::SpectatorDivergence { .. }
+            )
+        });
+        for request in requests.into_iter().flatten() {
+            if let FortressRequest::AdvanceFrame { inputs } = request {
+                followed.played.push(inputs[0].0.inp);
+            }
+        }
+        clock.advance(Duration::from_millis(16));
+    }
+    followed.hosts_left = spectator.num_hosts();
+    Ok(followed)
+}
+
+/// #1201: a first host that never answers, or answers late, does not hold back the second. The late
+/// one is out for longer than the spectator's buffer.
+#[test]
+fn a_first_host_that_is_not_synchronized_does_not_hold_back_the_second() -> Result<(), FortressError>
+{
+    for heard_from in [None, Some(30), Some(100)] {
+        let followed = follow_two_hosts(FirstHost {
+            heard_from,
+            wrong: false,
+        })?;
+        assert!(!followed.diverged, "{heard_from:?}");
+        assert_eq!(followed.hosts_left, 2, "{heard_from:?}");
+        let every_frame: Vec<u32> = (0..).map(|f| 2 * f).take(followed.played.len()).collect();
+        assert_eq!(followed.played, every_frame, "{heard_from:?}");
+        // The handshake takes a few steps.
+        assert!(
+            followed.played.len() > FOLLOW_STEPS as usize - 20,
+            "{heard_from:?}: only {} frames played",
+            followed.played.len()
+        );
+        assert_eq!(followed.played_before_first.is_some(), heard_from.is_some());
+        if let Some(played) = followed.played_before_first {
+            assert!(played > 0, "{heard_from:?}: the first host was not late");
+        }
+    }
+    Ok(())
+}
+
+/// #1201: the first host is compared from the moment it synchronizes, also on the frames that have
+/// already played. Hosts that are synchronized from the start are compared before anything plays.
+#[test]
+fn a_late_first_host_with_other_inputs_is_a_divergence() -> Result<(), FortressError> {
+    for (heard_from, plays) in [(0, false), (30, true), (100, true)] {
+        let followed = follow_two_hosts(FirstHost {
+            heard_from: Some(heard_from),
+            wrong: true,
+        })?;
+        assert!(followed.diverged, "heard from step {heard_from}");
+        assert_eq!(!followed.played.is_empty(), plays, "step {heard_from}");
+        assert!(
+            followed.played.iter().all(|input| input % 2 == 0),
+            "step {heard_from}: a frame of the wrong host played"
+        );
+        assert!(
+            followed.played.len() < heard_from as usize + 20,
+            "step {heard_from}: {} frames played after the first host was heard",
+            followed.played.len()
+        );
+    }
     Ok(())
 }

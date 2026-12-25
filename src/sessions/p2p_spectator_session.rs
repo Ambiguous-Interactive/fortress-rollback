@@ -188,8 +188,8 @@ where
     latched_frozen_inputs: Vec<Option<FrozenInput<T::Input>>>,
     host_connect_status: Vec<ConnectionStatus>,
     socket: Box<dyn NonBlockingSocket<T::Address>>,
-    /// In priority order: the first host that is not leaving is the canonical source of unresolved
-    /// frames. A host that disconnects is removed.
+    /// In priority order. The canonical source of unresolved frames is
+    /// [`Self::first_surviving_host`]. A host that disconnects is removed.
     hosts: Vec<UdpProtocol<T>>,
     host_snapshots: Vec<Vec<Option<HostFrameSnapshot<T::Input>>>>,
     /// Per host and player, that host's own latest report of the slot as dropped, or `None` if it
@@ -244,7 +244,7 @@ where
     unknown_source_warned: bool,
     spectator_divergence: Option<SpectatorDivergenceState<T::Address>>,
     /// Hosts that leave during the current poll. Cross-host comparisons skip them while another
-    /// host remains, so a failover cannot latch a divergence against a host that is gone.
+    /// synchronized host remains, so a failover cannot latch a divergence against a host that is gone.
     disconnecting_hosts: Vec<usize>,
     /// Hosts whose events this poll has handled and that must be removed. Reserved at construction
     /// for every host, so polling does not allocate for it.
@@ -1337,8 +1337,20 @@ impl<T: Config> SpectatorSession<T> {
         }
     }
 
+    /// The host that unresolved frames come from: the first synchronized one that is not leaving.
+    ///
+    /// A host that has not synchronized has sent nothing, so it must not hold back the others
+    /// (#1201), and it does not count as a survivor of the ones that leave. If no host in the list is
+    /// synchronized, the first that is not leaving counts.
+    fn first_surviving_host(&self) -> Option<usize> {
+        let any_synchronized = self.hosts.iter().any(UdpProtocol::is_synchronized);
+        self.hosts.iter().enumerate().position(|(index, host)| {
+            !self.host_is_disconnect_pending(index) && (host.is_synchronized() || !any_synchronized)
+        })
+    }
+
     fn has_surviving_host(&self) -> bool {
-        (0..self.hosts.len()).any(|host_index| !self.host_is_disconnect_pending(host_index))
+        self.first_surviving_host().is_some()
     }
 
     fn latch_spectator_divergence(
@@ -1778,7 +1790,8 @@ enum MergeOutcome {
 ///
 /// **Remaining gap, on the safe side.** A real reactivation is not followed if no canonical host
 /// has a witness for it, because its drop reports never arrived or all arrived before the previous
-/// follow. The slot then stays frozen until such a host reports a drop again.
+/// follow, or because an earlier host became canonical when it synchronized after the player was
+/// back (#1201). The slot then stays frozen until such a host reports a drop again.
 fn merge_connection_status(
     current: &mut ConnectionStatus,
     incoming: ConnectionStatus,

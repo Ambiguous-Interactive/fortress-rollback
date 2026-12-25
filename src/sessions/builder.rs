@@ -1706,10 +1706,10 @@ impl<T: Config> SessionBuilder<T> {
     /// Starts a [`SpectatorSession`] that follows several peers ("hosts") of the same match, so
     /// that it survives losing some of them. Each host must have registered this spectator.
     ///
-    /// The order of `host_addrs` is the priority: each frame comes from the first host that has not
-    /// left. A host that never connects has not left either, so while it comes first no frame
-    /// plays. If two hosts send different inputs for the same player and frame, the session reports
-    /// a violation, emits [`FortressEvent::SpectatorDivergence`], and every later
+    /// The order of `host_addrs` is the priority: each frame comes from the first host that is
+    /// synchronized and has not left. A host is compared with the others from the moment it
+    /// synchronizes, also on frames that have already played if they are still buffered. If two
+    /// hosts send different inputs for the same player and frame, the session reports a violation, emits [`FortressEvent::SpectatorDivergence`], and every later
     /// [`advance_frame`](SpectatorSession::advance_frame) returns
     /// [`FortressError::SpectatorDivergence`].
     ///

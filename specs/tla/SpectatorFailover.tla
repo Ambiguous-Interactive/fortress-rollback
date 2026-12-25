@@ -124,7 +124,7 @@ EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANTS HOSTS,
     \* Ordered set of redundant hosts (e.g. {1,2,3});
-    \* canonical = the lowest-numbered live host.
+    \* production commits from its first synchronized one.
          MAX_FRAME,    \* Maximum freeze frame value for model checking.
          NULL_FRAME
 \* Sentinel for "no witness" / initial (-1 in impl).
@@ -204,7 +204,7 @@ HostReport(h) ==
 (***************************************************************************)
 (* Min over a NON-EMPTY set of frame numbers. CHOOSE ranges over frame        *)
 (* VALUES only (never over HOSTS), so it is symmetry-safe -- though this spec   *)
-(* uses no SYMMETRY anyway (host index is privileged: canonical = min live).  *)
+(* uses no SYMMETRY anyway (it checks a liveness property).                   *)
 (***************************************************************************)
 Min(S) == CHOOSE x \in S: \A y \in S: x <= y
 
@@ -213,11 +213,12 @@ Min2(x, y) == IF x <= y THEN x ELSE y
 Max2(x, y) == IF x >= y THEN x ELSE y
 
 (***************************************************************************)
-(* Canonical host = the lowest-numbered LIVE host (production:                *)
-(* `(0..hosts.len()).find(|i| !disconnect_pending(i))`, :1521). Failover       *)
-(* removes a host from `live`, shifting the canonical to the next survivor.   *)
+(* Canonical host. Production commits from the first host that is synchronized *)
+(* and not leaving (`first_surviving_host`). The choice moves to a later host  *)
+(* when one leaves, and back to an earlier one that synchronizes late (#1201). *)
+(* The model lets ANY live host commit at each step, which covers both and     *)
+(* does not depend on when a host synchronizes.                                *)
 (***************************************************************************)
-Canonical == Min(live)
 
 (***************************************************************************)
 (* Type Invariant                                                          *)
@@ -373,8 +374,8 @@ Witnessed(c) ==
   /\ witness[c] >= latch.lastFrame
 
 CommitCanonical ==
-  /\ LET c == Canonical
-         incoming ==
+  /\ \E c \in live:
+     LET incoming ==
            IF staged[c].disconnected
            THEN [ disconnected |-> TRUE, lastFrame |-> ConvergedFreeze(c) ]
            ELSE staged[c]
@@ -488,10 +489,10 @@ NoFalseResurrection ==
 (* exactly, then c rejoins and reports connected), so this is non-vacuous.       *)
 (***************************************************************************)
 GateAcceptsBoundaryWitness ==
-  LET c == Canonical IN ( /\ latch.disconnected
-                          /\ ~staged[c].disconnected
-                          /\ witness[c] # NULL_FRAME
-                          /\ witness[c] = latch.lastFrame ) => Witnessed(c)
+  \A c \in live: ( /\ latch.disconnected
+                   /\ ~staged[c].disconnected
+                   /\ witness[c] # NULL_FRAME
+                   /\ witness[c] = latch.lastFrame ) => Witnessed(c)
 
 SafetyInvariant ==
   /\ TypeInvariant

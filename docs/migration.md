@@ -847,9 +847,9 @@ match err {
 
 Failover spectators created with `start_spectator_session_multi` no longer use
 first-arrival wins for unresolved frames. The canonical source is the
-highest-priority currently connected host by the order supplied to
+highest-priority synchronized host by the order supplied to
 `start_spectator_session_multi`; lower-priority host data is provisional while a
-higher-priority host remains connected. If the canonical host disconnects before
+higher-priority host remains synchronized. If the canonical host disconnects before
 a frame resolves, the next surviving host is promoted for unresolved frames only.
 Connection status is copied from the chosen host's whole-frame snapshot rather
 than merged across hosts. Connected hosts that provide conflicting input for the

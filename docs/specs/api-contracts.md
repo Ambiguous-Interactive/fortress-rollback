@@ -772,10 +772,12 @@ remote-frame aging assumes symmetric one-way delay (`RTT/2`), so asymmetric path
   `SpectatorStreamEnded { frame }` is returned: no host remains to supply the
   missing frame, and inputs arriving later from a removed host are rejected as
   unknown sources.
-- For redundant hosts, unresolved frames use the highest-priority currently
-  connected host by `start_spectator_session_multi` order as the canonical
-  source. Lower-priority host snapshots are provisional while a higher-priority
-  host remains connected; if the higher-priority host disconnects before a
+- For redundant hosts, unresolved frames use the highest-priority synchronized
+  host by `start_spectator_session_multi` order as the canonical source. A host
+  that has not synchronized does not hold back the others; it is compared with
+  them from the moment it synchronizes, also on resolved frames that are still
+  buffered. Lower-priority host snapshots are provisional while a higher-priority
+  host remains synchronized; if the higher-priority host disconnects before a
   frame resolves, the next surviving host is promoted only for unresolved
   frames.
 - Host connection status is copied from the selected canonical host's
