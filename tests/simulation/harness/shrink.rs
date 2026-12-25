@@ -13,7 +13,7 @@ use super::{RunOptions, RunReport};
 use crate::common::sim_net::{
     BandwidthPolicy, FragmentationPolicy, GilbertElliottPolicy, LinkPolicy,
 };
-use fortress_rollback::metrics::EventKind;
+use fortress_rollback::EventKind;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 

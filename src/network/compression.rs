@@ -16,7 +16,7 @@ use crate::error::{allocation_failed, try_reserve_hint};
 use crate::report_violation;
 use crate::rle;
 use crate::telemetry::{ViolationKind, ViolationSeverity};
-use crate::{DeltaDecodeReason, FortressError, InternalErrorKind, RleDecodeReason};
+use crate::{FortressError, InternalErrorKind, RleDecodeReason};
 
 /// Maximum number of per-frame buffers [`delta_decode`] will produce.
 ///
@@ -29,6 +29,96 @@ pub const MAX_DELTA_DECODED_FRAMES: usize = 4096;
 // Compression Error Types
 // =============================================================================
 
+/// Represents why a delta decode operation failed.
+///
+/// Using an enum instead of String allows for zero-allocation error construction
+/// and programmatic error inspection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeltaDecodeReason {
+    /// The reference bytes were empty.
+    EmptyReference,
+    /// The data length is not a multiple of the reference length.
+    DataLengthMismatch {
+        /// The length of the data buffer.
+        data_len: usize,
+        /// The length of the reference buffer.
+        reference_len: usize,
+    },
+    /// The reference bytes index was out of bounds.
+    ReferenceIndexOutOfBounds {
+        /// The index that was out of bounds.
+        index: usize,
+        /// The length of the reference buffer.
+        length: usize,
+    },
+    /// The data index was out of bounds.
+    DataIndexOutOfBounds {
+        /// The index that was out of bounds.
+        index: usize,
+        /// The length of the data buffer.
+        length: usize,
+    },
+    /// The delta-decoded byte stream would produce too many per-frame buffers.
+    DecodedFrameCountExceedsMaximum {
+        /// Number of decoded frame buffers declared by the byte stream.
+        frame_count: usize,
+        /// Maximum allowed number of decoded frame buffers.
+        max: usize,
+    },
+    /// The decoder could not reserve memory for decoded delta output.
+    AllocationFailed {
+        /// Static context for the allocation site.
+        context: &'static str,
+        /// Number of elements requested at the allocation site.
+        requested_elements: usize,
+    },
+}
+
+impl fmt::Display for DeltaDecodeReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyReference => write!(f, "reference bytes is empty"),
+            Self::DataLengthMismatch {
+                data_len,
+                reference_len,
+            } => {
+                write!(
+                    f,
+                    "data length {} is not a multiple of reference length {}",
+                    data_len, reference_len
+                )
+            },
+            Self::ReferenceIndexOutOfBounds { index, length } => {
+                write!(
+                    f,
+                    "reference bytes index {} out of bounds (length: {})",
+                    index, length
+                )
+            },
+            Self::DataIndexOutOfBounds { index, length } => {
+                write!(f, "data index {} out of bounds (length: {})", index, length)
+            },
+            Self::DecodedFrameCountExceedsMaximum { frame_count, max } => {
+                write!(
+                    f,
+                    "decoded frame count {} exceeds maximum {}",
+                    frame_count, max
+                )
+            },
+            Self::AllocationFailed {
+                context,
+                requested_elements,
+            } => {
+                write!(
+                    f,
+                    "failed to reserve {} elements for {}",
+                    requested_elements, context
+                )
+            },
+        }
+    }
+}
+
 /// Error type for compression and decompression operations.
 ///
 /// This error type distinguishes between RLE encoding/decoding errors and
@@ -38,7 +128,7 @@ pub const MAX_DELTA_DECODED_FRAMES: usize = 4096;
 /// # Structured Error Data
 ///
 /// Both variants use structured reason types ([`RleDecodeReason`] and
-/// [`DeltaDecodeReason`]) instead of strings, enabling zero-allocation error
+/// `DeltaDecodeReason`) instead of strings, enabling zero-allocation error
 /// construction on hot paths and programmatic error inspection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CompressionError {
@@ -75,8 +165,8 @@ impl From<CompressionError> for FortressError {
             CompressionError::RleDecode { reason } => Self::InternalErrorStructured {
                 kind: InternalErrorKind::RleDecodeError { reason },
             },
-            CompressionError::DeltaDecode { reason } => Self::InternalErrorStructured {
-                kind: InternalErrorKind::DeltaDecodeError { reason },
+            CompressionError::DeltaDecode { .. } => Self::InternalErrorStructured {
+                kind: InternalErrorKind::Custom("delta decode failed"),
             },
         }
     }
@@ -181,7 +271,7 @@ pub(crate) fn try_delta_encode_into<'a>(
             "delta_encode: reference bytes is empty"
         );
         return Err(FortressError::InternalErrorStructured {
-            kind: InternalErrorKind::DeltaEncodeEmptyReference,
+            kind: InternalErrorKind::Custom("delta encode failed: reference bytes is empty"),
         });
     }
 
@@ -210,10 +300,9 @@ pub(crate) fn try_delta_encode_into<'a>(
                 ref_bytes.len()
             );
             return Err(FortressError::InternalErrorStructured {
-                kind: InternalErrorKind::DeltaEncodeInputLengthMismatch {
-                    input_len: input_bytes.len(),
-                    reference_len: ref_bytes.len(),
-                },
+                kind: InternalErrorKind::Custom(
+                    "delta encode failed: input length does not match reference length",
+                ),
             });
         }
 

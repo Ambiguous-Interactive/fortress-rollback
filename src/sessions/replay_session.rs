@@ -7,7 +7,7 @@
 //! # Example
 //!
 //! ```
-//! use fortress_rollback::replay::{Replay, ReplayMetadata};
+//! use fortress_rollback::{Replay, ReplayMetadata};
 //! use fortress_rollback::ReplaySession;
 //! use fortress_rollback::Session;
 //! use serde::{Deserialize, Serialize};
@@ -90,7 +90,7 @@ use crate::{
 /// # Example
 ///
 /// ```
-/// use fortress_rollback::replay::{Replay, ReplayMetadata};
+/// use fortress_rollback::{Replay, ReplayMetadata};
 /// use fortress_rollback::ReplaySession;
 /// use fortress_rollback::{Config, Session, Frame};
 /// use serde::{Deserialize, Serialize};
@@ -166,7 +166,7 @@ impl<T: Config> ReplaySession<T> {
     /// # Example
     ///
     /// ```
-    /// use fortress_rollback::replay::{Replay, ReplayMetadata};
+    /// use fortress_rollback::{Replay, ReplayMetadata};
     /// use fortress_rollback::ReplaySession;
     /// use fortress_rollback::{Config, Frame};
     /// use serde::{Deserialize, Serialize};
@@ -221,7 +221,7 @@ impl<T: Config> ReplaySession<T> {
     /// # Example
     ///
     /// ```
-    /// use fortress_rollback::replay::{Replay, ReplayMetadata};
+    /// use fortress_rollback::{Replay, ReplayMetadata};
     /// use fortress_rollback::ReplaySession;
     /// use fortress_rollback::{Config, Frame, Session, FortressRequest};
     /// use serde::{Deserialize, Serialize};
@@ -346,7 +346,7 @@ impl<T: Config> ReplaySession<T> {
     /// # Example
     ///
     /// ```
-    /// # use fortress_rollback::replay::{Replay, ReplayMetadata};
+    /// # use fortress_rollback::{Replay, ReplayMetadata};
     /// # use fortress_rollback::ReplaySession;
     /// # use fortress_rollback::Config;
     /// # use serde::{Deserialize, Serialize};
@@ -391,7 +391,7 @@ impl<T: Config> ReplaySession<T> {
     /// # Example
     ///
     /// ```
-    /// # use fortress_rollback::replay::{Replay, ReplayMetadata};
+    /// # use fortress_rollback::{Replay, ReplayMetadata};
     /// # use fortress_rollback::ReplaySession;
     /// # use fortress_rollback::{Config, Frame, Session};
     /// # use serde::{Deserialize, Serialize};
@@ -432,7 +432,7 @@ impl<T: Config> ReplaySession<T> {
     /// # Example
     ///
     /// ```
-    /// # use fortress_rollback::replay::{Replay, ReplayMetadata};
+    /// # use fortress_rollback::{Replay, ReplayMetadata};
     /// # use fortress_rollback::ReplaySession;
     /// # use fortress_rollback::Config;
     /// # use serde::{Deserialize, Serialize};
@@ -471,7 +471,7 @@ impl<T: Config> ReplaySession<T> {
     /// # Example
     ///
     /// ```
-    /// # use fortress_rollback::replay::{Replay, ReplayMetadata};
+    /// # use fortress_rollback::{Replay, ReplayMetadata};
     /// # use fortress_rollback::ReplaySession;
     /// # use fortress_rollback::{Config, Session};
     /// # use serde::{Deserialize, Serialize};
@@ -524,7 +524,7 @@ impl<T: Config> ReplaySession<T> {
     /// # Example
     ///
     /// ```
-    /// # use fortress_rollback::replay::{Replay, ReplayMetadata};
+    /// # use fortress_rollback::{Replay, ReplayMetadata};
     /// # use fortress_rollback::ReplaySession;
     /// # use fortress_rollback::Config;
     /// # use serde::{Deserialize, Serialize};
@@ -676,7 +676,7 @@ impl<T: Config> ReplaySession<T> {
     /// # Example
     ///
     /// ```
-    /// # use fortress_rollback::replay::{Replay, ReplayMetadata};
+    /// # use fortress_rollback::{Replay, ReplayMetadata};
     /// # use fortress_rollback::ReplaySession;
     /// # use fortress_rollback::{Config, Session, FortressRequest};
     /// # use serde::{Deserialize, Serialize};

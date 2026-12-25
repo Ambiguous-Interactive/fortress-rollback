@@ -11,7 +11,8 @@ Fortress Rollback is the correctness-first, verified fork of the original `ggrs`
 
 The next release removes API and import paths that duplicated another form (#1163, #1173), renames one method,
 removes four `NetworkStats` fields that hid desyncs (#1196), and gives all local players of a session one input delay
-(#1200). It also removes an event that was never sent (#1223). This is what to use instead of each
+(#1200). It also removes an event that was never sent (#1223), and types and error variants with no use outside the
+library (#1240). This is what to use instead of each
 removed item:
 
 | Removed | Use instead |
@@ -39,6 +40,10 @@ removed item:
 | `fortress_rollback::network::codec` | `fortress_rollback::codec` |
 | `fortress_rollback::network::tokio_socket` | `fortress_rollback::tokio_socket` |
 | Other paths through `sessions`, `network`, `error`, `frame_info`, `input_queue`, `sync_layer` or `time_sync` | The same name at the crate root, such as `fortress_rollback::ReplaySession`. Internal items are only in the unstable `__internal` (#1173) |
+| `fortress_rollback::metrics::…`, `fortress_rollback::replay::…` | The same name at the crate root, such as `fortress_rollback::SessionMetrics` (#1240) |
+| `PlayerRegistry` | `P2PSession`'s own methods, such as `local_player_handles`, `remote_player_handles` and `player_type` (#1240) |
+| `DeltaDecodeReason`, `InternalErrorKind::{DeltaDecodeError, DeltaEncodeEmptyReference, DeltaEncodeInputLengthMismatch}` | Nothing: delete the match arms. These are bugs in the library, now reported as `InternalErrorKind::Custom`; the violation log has the details (#1240) |
+| `InvalidRequestKind::{InputDelayTooLarge, MaxFramesBehindInvalid, CatchupSpeedInvalid}`, `SerializationErrorKind::SpectatorEndpointCreationFailed`, `InvalidFrameReason::Negative` | Nothing: delete the match arms. Nothing returned them (#1240) |
 
 Release 0.16 no longer returned the removed error variants, so a match only needs those arms deleted.
 If you built one yourself, use the matching kind's `Custom(&'static str)` variant. It takes a static

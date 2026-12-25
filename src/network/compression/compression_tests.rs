@@ -220,13 +220,6 @@ fn test_delta_decode_reason_decoded_frame_count_exceeds_maximum() {
 }
 
 #[test]
-fn test_delta_decode_reason_unknown() {
-    let reason = DeltaDecodeReason::Unknown;
-    let display = format!("{}", reason);
-    assert!(display.contains("unknown delta decode error"));
-}
-
-#[test]
 fn test_delta_decode_reason_is_copy() {
     let reason = DeltaDecodeReason::EmptyReference;
     let reason2 = reason;
@@ -285,14 +278,12 @@ fn test_compression_error_to_fortress_error() {
         reason: DeltaDecodeReason::EmptyReference,
     };
     let fortress_err: FortressError = delta_err.into();
-    match fortress_err {
+    assert_eq!(
+        fortress_err,
         FortressError::InternalErrorStructured {
-            kind: InternalErrorKind::DeltaDecodeError { reason },
-        } => {
-            assert_eq!(reason, DeltaDecodeReason::EmptyReference);
-        },
-        _ => panic!("Expected InternalErrorStructured with DeltaDecodeError"),
-    }
+            kind: InternalErrorKind::Custom("delta decode failed"),
+        }
+    );
 
     // Test RleDecode conversion
     let rle_err = CompressionError::RleDecode {
@@ -699,10 +690,9 @@ fn try_delta_encode_length_mismatched_inputs_are_rejected() {
     assert!(matches!(
         err,
         FortressError::InternalErrorStructured {
-            kind: InternalErrorKind::DeltaEncodeInputLengthMismatch {
-                input_len: 2,
-                reference_len: 3
-            }
+            kind: InternalErrorKind::Custom(
+                "delta encode failed: input length does not match reference length"
+            )
         }
     ));
 }
@@ -736,7 +726,7 @@ fn try_delta_encode_empty_reference_is_rejected() {
     assert!(matches!(
         err,
         FortressError::InternalErrorStructured {
-            kind: InternalErrorKind::DeltaEncodeEmptyReference
+            kind: InternalErrorKind::Custom("delta encode failed: reference bytes is empty")
         }
     ));
 }

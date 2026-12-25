@@ -425,7 +425,7 @@ impl SocketMetrics {
 /// # Example
 ///
 /// ```
-/// # use fortress_rollback::metrics::SessionMetrics;
+/// # use fortress_rollback::SessionMetrics;
 /// let metrics = SessionMetrics::default();
 /// assert_eq!(metrics.events_discarded_total, 0);
 /// assert_eq!(metrics.frames_advanced, 0);
@@ -1096,7 +1096,7 @@ impl Serialize for MessageKindCounts {
 /// # Example
 ///
 /// ```
-/// # use fortress_rollback::metrics::PeerMetrics;
+/// # use fortress_rollback::PeerMetrics;
 /// let metrics = PeerMetrics::default();
 /// assert_eq!(metrics.bytes_sent, 0);
 /// assert_eq!(metrics.packets_received, 0);
