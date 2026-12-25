@@ -444,8 +444,13 @@ fn normalize_runtime_trace(
         ) {
             assert_eq!(ordered.event.state, ProtocolState::Synchronizing);
             assert_eq!(ordered.event.incompatibility, None);
+            let earlier =
+                initial_remaining[ordered.peer].replace(ordered.event.sync_remaining_roundtrips);
+            assert_eq!(
+                earlier, None,
+                "the model has no restart: an endpoint waiting for a joiner is out of scope (#1219)"
+            );
             assert!(!ordered.event.timeout_event_sent);
-            initial_remaining[ordered.peer] = Some(ordered.event.sync_remaining_roundtrips);
         }
     }
     let initial_sync_remaining = [
