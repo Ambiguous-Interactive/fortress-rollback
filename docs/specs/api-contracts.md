@@ -1000,10 +1000,11 @@ Applications should treat the event as terminal, destroy the session, and
 rebuild it after correcting the reported configuration. `DisconnectBehavior`
 is local policy and is not compared.
 
-An endpoint that waits for a hot-joiner refuses only that joiner. The host's
-session plays on and must not be destroyed, and a later sync request that
-matches is accepted, so a corrected joiner at the same address can get in. The
-event is then emitted once per refused joiner.
+An endpoint that waits for a hot-joiner refuses only that joiner. Its session
+plays on and must not be destroyed, and a later sync request that matches is
+accepted, so a corrected joiner at the same address can get in. The endpoint
+still emits the event once, for the first joiner it refuses. After a joiner
+played and left, the slot gets a new endpoint, which can emit it again.
 
 ### Selected `FortressEvent` Variants — Disconnect, Graceful Drop, and Input Delay
 

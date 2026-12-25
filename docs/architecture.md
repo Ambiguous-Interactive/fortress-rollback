@@ -504,7 +504,7 @@ loop {
 
 - `Synchronizing { count, total }` — Progress updates
 - `Synchronized { addr }` — Peer fully synchronized
-- `IncompatibleSession { addr, reason }` — Terminal configuration mismatch
+- `IncompatibleSession { addr, reason }` — Configuration mismatch; terminal, except where a slot waits for a hot-joiner
 
 Each protocol-v6 sync request and reply carries the peer's compatibility floor,
 player count, fixed serialized input width, frame rate, maximum prediction
@@ -532,7 +532,9 @@ endpoint: it emits `IncompatibleSession` once, stops retry and timeout activity,
 never reports `Synchronized`, and continues answering sync requests with its own
 configuration so the other peer can diagnose the same problem. The session
 remains in `Synchronizing` until the application tears it down or rebuilds it
-with matching settings.
+with matching settings. An endpoint that waits for a hot-joiner is the exception:
+it refuses only that joiner. The session plays on, and the endpoint accepts a
+later request that matches.
 
 `DisconnectBehavior` is deliberately absent because it controls only local
 post-disconnect policy. The digest detects accidental configuration drift; it

@@ -3576,8 +3576,8 @@ If they do not, each endpoint emits one
 `FortressEvent::IncompatibleSession { addr, reason }`, stops its sync retries,
 and remains in `SessionState::Synchronizing`. Treat this event as terminal for
 that session and rebuild it after correcting the reported field. A mismatch
-does not later produce `SyncTimeout`. The exception is a host with a slot
-reserved for a hot-joiner: it refuses only that joiner, keeps playing, and
+does not later produce `SyncTimeout`. The exception is a session with a slot
+that waits for a hot-joiner: it refuses only that joiner, keeps playing, and
 accepts a corrected one.
 
 Network-session values must fit the fixed handshake fields: player count,

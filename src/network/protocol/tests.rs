@@ -1173,6 +1173,63 @@ fn handshake_mismatch_reports_each_field_in_locked_precedence_order() {
     }
 }
 
+/// #1195: requests that mismatch and match by turns switch the refusal off and on, but only the
+/// first one is an event. An endpoint for a live player stays refused.
+#[cfg(feature = "hot-join")]
+#[test]
+fn an_endpoint_that_awaits_a_joiner_reports_one_refusal() {
+    for awaits_joiner in [false, true] {
+        let mut protocol = create_protocol(player_handles(&[0]), 2, 1, 8);
+        #[cfg(feature = "trace-validation")]
+        protocol.activate_handshake_trace(16).unwrap();
+        if awaits_joiner {
+            protocol.await_joiner();
+        }
+        protocol.synchronize().unwrap();
+        protocol.event_queue.clear();
+        let matching = matching_sync_request(&protocol, 1);
+        let mut wrong = matching;
+        wrong.config.num_players = 3;
+
+        for turn in 0..3 {
+            protocol.on_sync_request(wrong);
+            assert!(protocol.handshake_failed.is_some(), "turn {turn}");
+            protocol.on_sync_request(matching);
+            assert_eq!(
+                protocol.handshake_failed.is_none(),
+                awaits_joiner,
+                "turn {turn}"
+            );
+            #[cfg(feature = "trace-validation")]
+            assert_eq!(
+                protocol
+                    .handshake_trace()
+                    .unwrap()
+                    .unwrap()
+                    .last()
+                    .unwrap()
+                    .action,
+                HandshakeTraceAction::HandleRequest {
+                    request_id: 1,
+                    disposition: if awaits_joiner {
+                        HandshakeRequestDisposition::Observed
+                    } else {
+                        HandshakeRequestDisposition::AlreadyIncompatible
+                    },
+                }
+            );
+        }
+
+        assert_eq!(protocol.event_queue.len(), 1);
+        assert!(matches!(
+            protocol.event_queue.front(),
+            Some(Event::Incompatible {
+                reason: IncompatibleSessionReason::NumPlayers { ours: 2, theirs: 3 },
+            })
+        ));
+    }
+}
+
 #[test]
 fn mismatched_request_replies_with_ours_and_fails_exactly_once() {
     let mut protocol: UdpProtocol<TestConfig> =

@@ -64,7 +64,7 @@ pub enum HandshakeRequestDisposition {
     Observed,
     /// The request was answered and its incompatible configuration failed the handshake.
     Incompatible,
-    /// The request was answered after an earlier incompatibility became terminal.
+    /// The request was answered, and an earlier incompatibility still stands.
     AlreadyIncompatible,
     /// The request was answered outside the local synchronizing phase.
     AnsweredOnly,

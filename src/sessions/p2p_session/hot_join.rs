@@ -3546,6 +3546,8 @@ impl<T: Config> P2PSession<T> {
                 }
             } else {
                 endpoint.set_defer_input_processing(false);
+                // The slot's next occupant may be a corrected joiner (#1195).
+                endpoint.await_joiner();
                 carried_dead_handles.extend(endpoint.handle_slice().iter().copied());
             }
         }

@@ -429,6 +429,9 @@ where
     /// one must not shut out the next (#1195).
     #[cfg(feature = "hot-join")]
     awaits_joiner: bool,
+    /// Whether [`Event::Incompatible`] was sent. Peers that match and mismatch by turns must not
+    /// flood the event queue.
+    incompatible_reported: bool,
 
     // protocol configuration
     protocol_config: ProtocolConfig,
@@ -1038,6 +1041,7 @@ impl<T: Config> UdpProtocol<T> {
             handshake_failed: None,
             #[cfg(feature = "hot-join")]
             awaits_joiner: false,
+            incompatible_reported: false,
 
             protocol_config,
 
@@ -1849,12 +1853,12 @@ impl<T: Config> UdpProtocol<T> {
         {
             let disposition = if self.state != ProtocolState::Synchronizing {
                 HandshakeRequestDisposition::AnsweredOnly
+            } else if self.handshake_failed.is_none() {
+                HandshakeRequestDisposition::Observed
             } else if already_incompatible {
                 HandshakeRequestDisposition::AlreadyIncompatible
-            } else if self.handshake_failed.is_some() {
-                HandshakeRequestDisposition::Incompatible
             } else {
-                HandshakeRequestDisposition::Observed
+                HandshakeRequestDisposition::Incompatible
             };
             self.record_handshake_trace(
                 HandshakeTraceAction::HandleRequest {
@@ -2017,7 +2021,10 @@ impl<T: Config> UdpProtocol<T> {
         match (self.handshake_failed, mismatch) {
             (None, Some(reason)) => {
                 self.handshake_failed = Some(reason);
-                self.event_queue.push_back(Event::Incompatible { reason });
+                if !self.incompatible_reported {
+                    self.incompatible_reported = true;
+                    self.event_queue.push_back(Event::Incompatible { reason });
+                }
             },
             #[cfg(feature = "hot-join")]
             (Some(_), None) if self.awaits_joiner => self.handshake_failed = None,

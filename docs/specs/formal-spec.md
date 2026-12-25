@@ -546,7 +546,7 @@ handshake_failed != None →
     state = Synchronizing
     ∧ no further SyncRequest retries
     ∧ no SyncTimeout event
-    ∧ exactly one IncompatibleSession event
+    ∧ exactly one IncompatibleSession event over the endpoint's life
     ∧ every received SyncRequest still receives local_handshake
 
 awaits_joiner ∧ first_mismatch(local_handshake, request.handshake) = None →
