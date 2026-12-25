@@ -158,7 +158,11 @@ Membership is **CP** by design:
   stopped. A removed peer's request does not outlive it, so one
   link failing in both directions removes one of its two peers, not both (#1125). Every
   certificate was already a majority of its epoch; this keeps the second one from being
-  minted for a peer no surviving member wanted gone.
+  minted for a peer no surviving member wanted gone. A re-queued removal keeps its
+  origin. If it came from a timeout, and the application did not ask for it with
+  `remove_player` too, it needs a reachable strict majority of the current epoch
+  again. An epoch that shrank to two members meanwhile then fails closed instead of
+  letting one of them certify alone (#1221).
 - **Confirmed-history hold**: a participant that already exposed a confirmed frame
   above the locked cut does not rewind it. The Ready and commit gates reject
   `cut < held_at`, and a late inventory report above an already-locked cut is

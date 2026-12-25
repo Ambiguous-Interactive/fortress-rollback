@@ -56,6 +56,9 @@ the other peer keeps playing with the survivors. A peer adopts another peer's re
 own only if it asked for that removal itself, through its application's `remove_player` or its own
 disconnect verdict on the target (a silence timeout, a send-queue overflow, or a goodbye), or if its
 endpoint for the target has stopped. A removed peer's request therefore does not outlive it (#1125).
+A removal that is queued again keeps its origin: one that came from a timeout still needs a
+reachable strict majority of the membership at that time, unless the application asks for it with
+`remove_player` (#1221).
 
 An asymmetric (one-way) partition is terminal for the isolated peer. Its outbound traffic stops
 while the majority's inputs keep arriving, so it can confirm up to its prediction window past the

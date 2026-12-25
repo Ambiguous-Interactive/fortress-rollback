@@ -4057,6 +4057,18 @@ fn hot_join_joiner_explicit_duplicate_of_coordinator_keeps_fail_closed_path() {
         !joiner.queued_intent_must_wait_for_snapshot(PlayerHandle::new(0)),
         "a coordinator-loss intent must keep its automatic fail-closed path"
     );
+
+    // Once the snapshot is imported, the explicit request wins for the coordinator too.
+    joiner
+        .hot_join
+        .joiner
+        .as_mut()
+        .expect("joiner state")
+        .applied_frame = Some(Frame::new(0));
+    joiner
+        .queue_coordinated_drop_intent(PlayerHandle::new(0), false)
+        .expect("explicit duplicate");
+    assert_eq!(queued_origin(&joiner, 0), Some("explicit"));
 }
 
 /// A terminal hot-join teardown abandons queued removal intents (they can
@@ -45495,6 +45507,7 @@ fn superseding_prepare_pair() -> (DropPrepare, DropPrepare) {
 enum RequeueReason {
     None,
     Explicit,
+    Automatic,
     EndpointStopped,
     Goodbye,
 }
@@ -45513,11 +45526,11 @@ fn apply_requeue_reason(
         .expect("target endpoint");
     match reason {
         RequeueReason::None => {},
-        RequeueReason::Explicit => {
-            session
-                .coordinated_drop
-                .local_requests
-                .insert(PlayerHandle::new(target));
+        RequeueReason::Explicit | RequeueReason::Automatic => {
+            session.coordinated_drop.local_requests.insert(
+                PlayerHandle::new(target),
+                matches!(reason, RequeueReason::Automatic),
+            );
         },
         RequeueReason::EndpointStopped => endpoint.disconnect(),
         RequeueReason::Goodbye => endpoint.handle_message(&Message {
@@ -45527,9 +45540,33 @@ fn apply_requeue_reason(
     }
 }
 
-const REQUEUE_CASES: [(RequeueReason, bool); 4] = [
+/// The origin a re-queued removal must have (#1221): only an explicit request makes it explicit.
+/// `None` if nothing for `target` is queued.
+fn queued_origin(session: &P2PSession<TestConfig>, target: usize) -> Option<&'static str> {
+    let handle = PlayerHandle::new(target);
+    let automatic = session.coordinated_drop.queued_automatic.contains(&handle);
+    let queued = session.coordinated_drop.queued.contains(&handle);
+    assert!(
+        queued || !automatic,
+        "an origin without a queued intent for {target}"
+    );
+    queued.then_some(if automatic { "automatic" } else { "explicit" })
+}
+
+impl RequeueReason {
+    fn requeued_origin(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Explicit => Some("explicit"),
+            Self::Automatic | Self::EndpointStopped | Self::Goodbye => Some("automatic"),
+        }
+    }
+}
+
+const REQUEUE_CASES: [(RequeueReason, bool); 5] = [
     (RequeueReason::None, false),
     (RequeueReason::Explicit, true),
+    (RequeueReason::Automatic, true),
     (RequeueReason::EndpointStopped, true),
     (RequeueReason::Goodbye, true),
 ];
@@ -45565,10 +45602,11 @@ fn a_lost_removal_stands_only_for_a_local_request_or_local_evidence() {
 
 /// #1125: when another prepare supersedes an inventory attempt, its target is
 /// re-queued only with a reason. The attempt came from another peer's
-/// proposal, which this peer must not adopt as its own removal.
+/// proposal, which this peer must not adopt as its own removal. #1221: it keeps
+/// the origin of this peer's request.
 #[test]
 fn a_superseded_removal_is_requeued_only_with_a_reason() {
-    for (reason, requeued) in REQUEUE_CASES {
+    for (reason, _) in REQUEUE_CASES {
         let mut session = five_player_majority_session(PlayerHandle::new(0));
         let (later, earlier) = superseding_prepare_pair();
         let target = later.targets[0].handle;
@@ -45580,21 +45618,18 @@ fn a_superseded_removal_is_requeued_only_with_a_reason() {
             .coordinated_drop_accept_prepare(earlier, None)
             .expect("the lower operation supersedes it during inventory");
         assert_eq!(
-            session
-                .coordinated_drop
-                .queued
-                .contains(&PlayerHandle::new(usize::from(target))),
-            requeued,
+            queued_origin(&session, usize::from(target)),
+            reason.requeued_origin(),
             "{reason:?}"
         );
     }
 }
 
 /// #1125: a `Superseded` abort of an inventory attempt re-queues its target
-/// only with a reason.
+/// only with a reason. #1221: it keeps the origin of this peer's request.
 #[test]
 fn an_aborted_removal_is_requeued_only_with_a_reason() {
-    for (reason, requeued) in REQUEUE_CASES {
+    for (reason, _) in REQUEUE_CASES {
         let mut session = five_player_majority_session(PlayerHandle::new(0));
         let prepare = coordinator_zero_prepare(4, 5);
         let operation = prepare.operation;
@@ -45614,11 +45649,8 @@ fn an_aborted_removal_is_requeued_only_with_a_reason() {
         );
         assert!(session.coordinated_drop.active.is_none(), "{reason:?}");
         assert_eq!(
-            session
-                .coordinated_drop
-                .queued
-                .contains(&PlayerHandle::new(4)),
-            requeued,
+            queued_origin(&session, 4),
+            reason.requeued_origin(),
             "{reason:?}"
         );
     }
@@ -45684,7 +45716,7 @@ fn a_local_removal_request_is_recorded_unless_it_cannot_start() {
             session
                 .coordinated_drop
                 .local_requests
-                .contains(&PlayerHandle::new(handle)),
+                .contains_key(&PlayerHandle::new(handle)),
             "handle {handle}"
         );
     }
@@ -45697,13 +45729,13 @@ fn a_local_removal_request_is_recorded_unless_it_cannot_start() {
         !session
             .coordinated_drop
             .local_requests
-            .contains(&PlayerHandle::new(9)),
+            .contains_key(&PlayerHandle::new(9)),
         "a request that cannot start is not recorded"
     );
     session
         .coordinated_drop
         .local_requests
-        .insert(PlayerHandle::new(0));
+        .insert(PlayerHandle::new(0), true);
     assert!(session
         .begin_coordinated_drop(PlayerHandle::new(0))
         .is_err());
@@ -45711,7 +45743,8 @@ fn a_local_removal_request_is_recorded_unless_it_cannot_start() {
         session
             .coordinated_drop
             .local_requests
-            .contains(&PlayerHandle::new(0)),
+            .get(&PlayerHandle::new(0))
+            == Some(&true),
         "a failed retry keeps the entry an earlier request recorded"
     );
 }
@@ -45725,7 +45758,7 @@ fn a_reopened_slot_forgets_its_local_removal_request() {
     session
         .coordinated_drop
         .local_requests
-        .insert(PlayerHandle::new(4));
+        .insert(PlayerHandle::new(4), false);
     assert!(session.reopen_local_connect_status(
         PlayerHandle::new(4),
         Frame::new(20),
@@ -45743,7 +45776,7 @@ fn a_reactivated_slot_forgets_its_local_removal_request() {
     session
         .coordinated_drop
         .local_requests
-        .insert(PlayerHandle::new(4));
+        .insert(PlayerHandle::new(4), false);
     session.record_committed_reactivation(PlayerHandle::new(4), Frame::new(20));
     assert!(session.coordinated_drop.local_requests.is_empty());
 }
@@ -45767,7 +45800,7 @@ fn an_explicit_request_for_any_handle_of_the_endpoint_stands() {
     session
         .coordinated_drop
         .local_requests
-        .insert(PlayerHandle::new(2));
+        .insert(PlayerHandle::new(2), false);
     assert!(
         session.coordinated_drop_requeue_stands(PlayerHandle::new(1)),
         "a request for handle 2 keeps the removal named by handle 1"
@@ -45802,4 +45835,189 @@ fn a_synchronizing_endpoint_is_no_evidence_for_a_requeue() {
         session.coordinated_drop_requeue_stands(PlayerHandle::new(1)),
         "a stopped endpoint is evidence"
     );
+}
+
+/// #1221: a rebased deferred prepare is queued with the origin of this peer's request. With two
+/// members left, only an explicit request may certify alone; an automatic one fails closed.
+#[test]
+fn a_rebased_removal_in_a_two_member_session_needs_an_explicit_request() {
+    for (reason, certifies) in [
+        (RequeueReason::Explicit, true),
+        (RequeueReason::Automatic, false),
+        (RequeueReason::EndpointStopped, false),
+    ] {
+        let mut session = n_player_majority_session(PlayerHandle::new(0), 3);
+        settle_committed_drop_for_tests(&mut session, 1, 3);
+        session
+            .coordinated_drop
+            .certified_dropped
+            .insert(PlayerHandle::new(1));
+        assert_eq!(session.coordinated_drop_membership_epoch(), [0, 2]);
+        session
+            .coordinated_drop
+            .deferred_prepares
+            .push_back(DeferredDropPrepare {
+                prepare: coordinator_zero_prepare(2, 3),
+                source: Some(1),
+            });
+        apply_requeue_reason(&mut session, 2, reason);
+        session.drive_coordinated_drop();
+        assert_eq!(
+            session.local_connect_status[2].disconnected, certifies,
+            "{reason:?}: the removal is certified"
+        );
+        assert_eq!(
+            session.halt_confirmed_ceiling.is_none(),
+            certifies,
+            "{reason:?}: the session keeps running"
+        );
+    }
+}
+
+/// #1221: the recorded origin follows the rule of a queued duplicate, also while the target's own
+/// attempt is open, when nothing is queued: an explicit request upgrades an automatic one, and an
+/// automatic one never downgrades an explicit one.
+#[test]
+fn a_repeated_removal_request_records_the_explicit_origin() {
+    for (first, second, recorded) in [
+        (true, true, true),
+        (true, false, false),
+        (false, true, false),
+        (false, false, false),
+    ] {
+        let mut session = five_player_majority_session(PlayerHandle::new(0));
+        let target = PlayerHandle::new(4);
+        for automatic in [first, second] {
+            session
+                .begin_coordinated_drop_with_origin(target, automatic)
+                .expect("the request is accepted");
+        }
+        assert!(session.coordinated_drop.queued.is_empty());
+        assert_eq!(
+            session.coordinated_drop.local_requests.get(&target),
+            Some(&recorded),
+            "automatic: {first} then {second}"
+        );
+    }
+}
+
+/// #1224 review: a request starts or queues with the origin that is recorded for it, not with its
+/// own.
+#[test]
+fn a_repeated_removal_request_queues_with_the_recorded_origin() {
+    for (earlier, automatic, queued) in [
+        (true, true, "automatic"),
+        (true, false, "explicit"),
+        (false, true, "explicit"),
+        (false, false, "explicit"),
+    ] {
+        let mut session = five_player_majority_session(PlayerHandle::new(0));
+        session
+            .begin_coordinated_drop(PlayerHandle::new(3))
+            .expect("another removal is open");
+        let target = PlayerHandle::new(4);
+        session
+            .coordinated_drop
+            .local_requests
+            .insert(target, earlier);
+        session
+            .begin_coordinated_drop_with_origin(target, automatic)
+            .expect("the request is accepted");
+        assert_eq!(
+            queued_origin(&session, 4),
+            Some(queued),
+            "automatic: {earlier} then {automatic}"
+        );
+    }
+}
+
+/// #1221: an attempt names a multi-handle endpoint by its first handle, so an explicit request for
+/// any of its handles makes the re-queued removal explicit.
+#[test]
+fn a_requeued_multi_handle_removal_is_automatic_only_if_every_request_was() {
+    for (requests, origin) in [
+        (&[(1, true)][..], "automatic"),
+        (&[(1, true), (2, true)][..], "automatic"),
+        (&[(1, true), (2, false)][..], "explicit"),
+        (&[(2, false)][..], "explicit"),
+    ] {
+        let mut session = create_multi_handle_remote_session();
+        for (handle, automatic) in requests {
+            session
+                .coordinated_drop
+                .local_requests
+                .insert(PlayerHandle::new(*handle), *automatic);
+        }
+        session.requeue_lost_coordinated_drop(&[DropTarget {
+            handle: 1,
+            generation: 0,
+        }]);
+        assert_eq!(queued_origin(&session, 1), Some(origin), "{requests:?}");
+    }
+}
+
+/// #1221: before the snapshot import an explicit intent waits, so one automatic request for a
+/// multi-handle endpoint keeps the re-queued removal automatic.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_requeued_multi_handle_removal_stays_automatic_before_the_snapshot_import() {
+    let (mut joiner, _host) = hot_join_joiner_pending_snapshot_exclusions();
+    let mut session = create_multi_handle_remote_session();
+    session.hot_join.joiner = joiner.hot_join.joiner.take();
+    assert!(!session.coordinated_drop_epoch_is_imported());
+    for (handle, automatic) in [(1, true), (2, false)] {
+        session
+            .coordinated_drop
+            .local_requests
+            .insert(PlayerHandle::new(handle), automatic);
+    }
+    session.requeue_lost_coordinated_drop(&[DropTarget {
+        handle: 1,
+        generation: 0,
+    }]);
+    assert_eq!(queued_origin(&session, 1), Some("automatic"));
+}
+
+/// #1221 review: a re-queued removal is named by the endpoint's first handle, so a later explicit
+/// request for another handle must upgrade it before it is drained. Otherwise a two-member session
+/// would fail closed although the application asked for the removal.
+#[test]
+fn an_explicit_request_for_a_sibling_handle_upgrades_a_requeued_removal() {
+    for asked in [true, false] {
+        let mut session = create_multi_handle_remote_session();
+        session
+            .player_reg
+            .remotes
+            .get_mut(&test_addr(8080))
+            .expect("shared endpoint")
+            .force_running_for_tests();
+        assert_eq!(session.coordinated_drop_membership_epoch().len(), 2);
+        let sibling = PlayerHandle::new(2);
+        session
+            .coordinated_drop
+            .local_requests
+            .insert(sibling, true);
+        session.requeue_lost_coordinated_drop(&[DropTarget {
+            handle: 1,
+            generation: 0,
+        }]);
+        assert_eq!(queued_origin(&session, 1), Some("automatic"));
+        if asked {
+            session
+                .coordinated_drop
+                .local_requests
+                .insert(sibling, false);
+            session
+                .queue_coordinated_drop_intent(sibling, false)
+                .expect("the explicit request is queued");
+        }
+        session.drive_coordinated_drop();
+        assert_eq!(
+            session.halt_confirmed_ceiling.is_none(),
+            asked,
+            "asked: {asked}"
+        );
+        assert_eq!(session.local_connect_status[1].disconnected, asked);
+        assert_eq!(session.local_connect_status[2].disconnected, asked);
+    }
 }

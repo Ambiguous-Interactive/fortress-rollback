@@ -107,48 +107,68 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
+    /// Whether a request that repeats an earlier one for the same target is automatic.
+    ///
+    /// Once the hot-join epoch is canonical, an explicit duplicate makes an automatic request
+    /// explicit, and an automatic duplicate changes nothing. Before the import, an automatic
+    /// duplicate makes an explicit request automatic, and an explicit duplicate makes an automatic
+    /// one explicit unless the target is the join coordinator.
+    fn coordinated_drop_merged_origin(
+        &self,
+        player_handle: PlayerHandle,
+        earlier_automatic: bool,
+        automatic: bool,
+    ) -> bool {
+        // Before the import, an explicit intent waits for a snapshot that may never arrive, so a
+        // target already timing out must be automatic to keep its fail-closed path. For the same
+        // reason the join coordinator's intent stays automatic. An explicit request for any other
+        // target waits for the canonical epoch rather than start with a stale participant set.
+        let imported = self.coordinated_drop_epoch_is_imported();
+        if automatic {
+            earlier_automatic || !imported
+        } else {
+            earlier_automatic
+                && !imported
+                && self.coordinated_drop_handle_is_join_coordinator(player_handle)
+        }
+    }
+
     /// Appends one removal intent to the queue that [`Self::drive_coordinated_drop`] drains once no
     /// operation is open. The queue holds at most `num_players` handles; a duplicate is idempotent.
-    ///
-    /// Once the hot-join epoch is canonical, an explicit duplicate makes an automatic intent
-    /// explicit, and an automatic duplicate changes nothing. Before the import, an automatic
-    /// duplicate makes an explicit intent automatic, and an explicit duplicate makes an automatic
-    /// one explicit unless the target is the join coordinator.
     pub(super) fn queue_coordinated_drop_intent(
         &mut self,
         player_handle: PlayerHandle,
         automatic: bool,
     ) -> Result<(), FortressError> {
-        if self.coordinated_drop.queued.contains(&player_handle) {
-            // Before the import, an explicit intent waits for a snapshot that may never arrive, so
-            // a target already timing out must be automatic to keep its fail-closed path. For the
-            // same reason the join coordinator's intent stays automatic. An explicit request for
-            // any other target waits for the canonical epoch rather than start with a stale
-            // participant set.
-            if automatic && !self.coordinated_drop_epoch_is_imported() {
-                self.coordinated_drop.queued_automatic.insert(player_handle);
-            } else if !automatic
-                && (self.coordinated_drop_epoch_is_imported()
-                    || !self.coordinated_drop_handle_is_join_coordinator(player_handle))
-            {
-                self.coordinated_drop
-                    .queued_automatic
-                    .remove(&player_handle);
-            }
-            return Ok(());
-        }
-        if self.coordinated_drop.queued.len() >= self.num_players {
+        if !self.coordinated_drop.queued.contains(&player_handle)
+            && self.coordinated_drop.queued.len() >= self.num_players
+        {
             return Err(FortressError::InternalErrorStructured {
                 kind: InternalErrorKind::Custom(
                     "coordinated drop intent queue reached the player bound",
                 ),
             });
         }
+        self.insert_coordinated_drop_intent(player_handle, automatic);
+        Ok(())
+    }
+
+    /// Queues the removal of a registered player, which keeps the queue within `num_players`. A
+    /// duplicate settles the origin by [`Self::coordinated_drop_merged_origin`].
+    fn insert_coordinated_drop_intent(&mut self, player_handle: PlayerHandle, automatic: bool) {
+        let duplicate = !self.coordinated_drop.queued.insert(player_handle);
+        let earlier_automatic = self
+            .coordinated_drop
+            .queued_automatic
+            .remove(&player_handle);
+        let automatic = if duplicate {
+            self.coordinated_drop_merged_origin(player_handle, earlier_automatic, automatic)
+        } else {
+            automatic
+        };
         if automatic {
             self.coordinated_drop.queued_automatic.insert(player_handle);
         }
-        self.coordinated_drop.queued.insert(player_handle);
-        Ok(())
     }
 
     /// Whether `handle`'s queued intent must wait for the hot-join snapshot import.
@@ -172,7 +192,7 @@ impl<T: Config> P2PSession<T> {
     /// coordinator's loss ([`Self::close_reopened_pending_after_coordinator_loss`]). A serve
     /// commits, or aborts at `serve_timeout_polls`.
     ///
-    /// The gate matters for an explicit removal, a peer's goodbye, and a re-queued removal. An
+    /// The gate matters for an explicit removal and a peer's goodbye, re-queued or not. An
     /// automatic timeout on a two-member view already fails closed before it starts, because one
     /// reachable member of two is not the strict majority
     /// [`Self::automatic_drop_survivor_quorum_met`] needs.
@@ -1577,17 +1597,35 @@ impl<T: Config> P2PSession<T> {
     ///
     /// Every caller is this peer asking for the removal itself: `remove_player`, its own disconnect
     /// verdict, or a queued intent. The request is recorded so it is re-queued if another operation
-    /// supersedes its attempt (#1125), and forgotten if it cannot start.
+    /// supersedes its attempt (#1125), and forgotten if it cannot start. Its origin is recorded
+    /// too, by the same rule as for a queued duplicate, so an automatic removal keeps its quorum
+    /// check when it is re-queued (#1221).
     pub(super) fn begin_coordinated_drop_with_origin(
         &mut self,
         player_handle: PlayerHandle,
         automatic: bool,
     ) -> Result<(), FortressError> {
         // alloc-bound: one entry per player handle.
-        let recorded = self.coordinated_drop.local_requests.insert(player_handle);
-        let started = self.start_coordinated_drop(player_handle, automatic);
-        if started.is_err() && recorded {
-            self.coordinated_drop.local_requests.remove(&player_handle);
+        let earlier = self
+            .coordinated_drop
+            .local_requests
+            .get(&player_handle)
+            .copied();
+        let origin = earlier.map_or(automatic, |earlier_automatic| {
+            self.coordinated_drop_merged_origin(player_handle, earlier_automatic, automatic)
+        });
+        self.coordinated_drop
+            .local_requests
+            .insert(player_handle, origin);
+        let started = self.start_coordinated_drop(player_handle, origin);
+        if started.is_err() {
+            match earlier {
+                Some(earlier_automatic) => self
+                    .coordinated_drop
+                    .local_requests
+                    .insert(player_handle, earlier_automatic),
+                None => self.coordinated_drop.local_requests.remove(&player_handle),
+            };
         }
         started
     }
@@ -1901,8 +1939,7 @@ impl<T: Config> P2PSession<T> {
 
     /// Whether a removal of `target` that lost its attempt, superseded by another operation or
     /// rebased after a membership change, still has a reason to run here (#1125). Re-queueing makes
-    /// it this peer's own removal, which no later check questions, so it stands only while the
-    /// target is connected here and either
+    /// it this peer's own removal, so it stands only while the target is connected here and either
     ///
     /// - this peer itself asked to remove any handle of the target's endpoint (recorded by
     ///   [`Self::begin_coordinated_drop_with_origin`]); or
@@ -1931,7 +1968,7 @@ impl<T: Config> P2PSession<T> {
         if self
             .player_reg
             .handles_by_address_iter(addr)
-            .any(|handle| self.coordinated_drop.local_requests.contains(&handle))
+            .any(|handle| self.coordinated_drop.local_requests.contains_key(&handle))
         {
             return true;
         }
@@ -1939,6 +1976,47 @@ impl<T: Config> P2PSession<T> {
             .remotes
             .get(addr)
             .is_none_or(|endpoint| endpoint.has_stopped() || endpoint.has_reported_disconnect())
+    }
+
+    /// Whether the requests recorded for `target`'s endpoint leave its removal automatic.
+    ///
+    /// An attempt names the endpoint by its first handle, but a timeout or the application may have
+    /// named another one, so every handle of the endpoint counts. One explicit request makes the
+    /// removal explicit. Before the hot-join import one automatic request keeps it automatic,
+    /// because an explicit one waits for a snapshot that may never arrive. Without a recorded
+    /// request, the removal stands on this peer's own evidence and is automatic.
+    fn coordinated_drop_recorded_automatic(&self, target: PlayerHandle) -> bool {
+        let Some(PlayerType::Remote(addr)) = self.player_reg.handles.get(&target) else {
+            return true;
+        };
+        let mut timed_out = false;
+        let mut explicit = false;
+        for handle in self.player_reg.handles_by_address_iter(addr) {
+            match self.coordinated_drop.local_requests.get(&handle) {
+                Some(true) => timed_out = true,
+                Some(false) => explicit = true,
+                None => {},
+            }
+        }
+        !explicit || (timed_out && !self.coordinated_drop_epoch_is_imported())
+    }
+
+    /// Queues a removal that lost its attempt again, if it still stands
+    /// ([`Self::coordinated_drop_requeue_stands`]). `targets` is the lost attempt's target set.
+    ///
+    /// The membership may have shrunk since the request, so an automatic removal must stay
+    /// automatic: one queued as explicit would skip the survivor-majority check, and the last of
+    /// two members would certify the other's removal alone (#1221).
+    pub(super) fn requeue_lost_coordinated_drop(&mut self, targets: &[DropTarget]) {
+        let Some(target) = targets.first() else {
+            return;
+        };
+        let handle = PlayerHandle::new(usize::from(target.handle));
+        if !self.coordinated_drop_requeue_stands(handle) {
+            return;
+        }
+        let automatic = self.coordinated_drop_recorded_automatic(handle);
+        self.insert_coordinated_drop_intent(handle, automatic);
     }
 
     /// Whether a prepare names exactly one endpoint's handles and the current survivor set.
@@ -2331,12 +2409,7 @@ impl<T: Config> P2PSession<T> {
                 }),
                 &superseded.targets,
             );
-            if let Some(target) = superseded.targets.first() {
-                let handle = PlayerHandle::new(usize::from(target.handle));
-                if self.coordinated_drop_requeue_stands(handle) {
-                    self.coordinated_drop.queued.insert(handle);
-                }
-            }
+            self.requeue_lost_coordinated_drop(&superseded.targets);
             self.coordinated_drop_record_terminal_targets(
                 superseded.operation,
                 &superseded.targets,
@@ -2992,12 +3065,7 @@ impl<T: Config> P2PSession<T> {
         {
             let attempt = self.coordinated_drop.active.take();
             if let Some(attempt) = attempt {
-                if let Some(target) = attempt.targets.first() {
-                    let handle = PlayerHandle::new(usize::from(target.handle));
-                    if self.coordinated_drop_requeue_stands(handle) {
-                        self.coordinated_drop.queued.insert(handle);
-                    }
-                }
+                self.requeue_lost_coordinated_drop(&attempt.targets);
                 self.coordinated_drop_record_terminal_targets(attempt.operation, &attempt.targets);
                 self.coordinated_drop_close_operation(attempt.operation);
             }
@@ -3451,12 +3519,7 @@ impl<T: Config> P2PSession<T> {
             };
             let prepare = deferred.prepare;
             if !self.coordinated_drop_prepare_matches_current_membership(&prepare) {
-                if let Some(target) = prepare.targets.first() {
-                    let handle = PlayerHandle::new(usize::from(target.handle));
-                    if self.coordinated_drop_requeue_stands(handle) {
-                        self.coordinated_drop.queued.insert(handle);
-                    }
-                }
+                self.requeue_lost_coordinated_drop(&prepare.targets);
                 self.coordinated_drop_record_terminal_targets(prepare.operation, &prepare.targets);
                 self.coordinated_drop_close_operation(prepare.operation);
                 continue;
@@ -3482,7 +3545,9 @@ impl<T: Config> P2PSession<T> {
                 automatic.and_then(|handle| self.coordinated_drop.queued.take(&handle))
             };
             if let Some(handle) = next {
-                let automatic = self.coordinated_drop.queued_automatic.remove(&handle);
+                // The application may have asked for another handle of the same endpoint since.
+                let automatic = self.coordinated_drop.queued_automatic.remove(&handle)
+                    && self.coordinated_drop_recorded_automatic(handle);
                 // Another survivor's request may have committed while this intent was queued, or
                 // the imported snapshot may already exclude the target. The removal is satisfied
                 // either way, without a new `PeerDropped`.
