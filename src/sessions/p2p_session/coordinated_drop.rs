@@ -1617,7 +1617,7 @@ impl<T: Config> P2PSession<T> {
         self.coordinated_drop
             .local_requests
             .insert(player_handle, origin);
-        let started = self.start_coordinated_drop(player_handle, automatic);
+        let started = self.start_coordinated_drop(player_handle, origin);
         if started.is_err() {
             match earlier {
                 Some(earlier_automatic) => self

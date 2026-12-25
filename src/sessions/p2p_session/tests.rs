@@ -45901,6 +45901,36 @@ fn a_repeated_removal_request_records_the_explicit_origin() {
     }
 }
 
+/// #1224 review: a request starts or queues with the origin that is recorded for it, not with its
+/// own.
+#[test]
+fn a_repeated_removal_request_queues_with_the_recorded_origin() {
+    for (earlier, automatic, queued) in [
+        (true, true, "automatic"),
+        (true, false, "explicit"),
+        (false, true, "explicit"),
+        (false, false, "explicit"),
+    ] {
+        let mut session = five_player_majority_session(PlayerHandle::new(0));
+        session
+            .begin_coordinated_drop(PlayerHandle::new(3))
+            .expect("another removal is open");
+        let target = PlayerHandle::new(4);
+        session
+            .coordinated_drop
+            .local_requests
+            .insert(target, earlier);
+        session
+            .begin_coordinated_drop_with_origin(target, automatic)
+            .expect("the request is accepted");
+        assert_eq!(
+            queued_origin(&session, 4),
+            Some(queued),
+            "automatic: {earlier} then {automatic}"
+        );
+    }
+}
+
 /// #1221: an attempt names a multi-handle endpoint by its first handle, so an explicit request for
 /// any of its handles makes the re-queued removal explicit.
 #[test]
