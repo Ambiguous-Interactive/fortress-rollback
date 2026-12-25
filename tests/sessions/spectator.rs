@@ -2614,6 +2614,27 @@ fn a_first_host_that_is_not_synchronized_does_not_hold_back_the_second() -> Resu
     Ok(())
 }
 
+/// #1231: a first host whose sync replies arrive only after it closed the link sends no inputs. It
+/// must not end the stream.
+#[test]
+fn a_first_host_that_already_closed_the_link_does_not_end_the_stream() -> Result<(), FortressError>
+{
+    for heard_from in [300, 400, 480, 600] {
+        let followed = follow_two_hosts(FirstHost {
+            heard_from: Some(heard_from),
+            wrong: false,
+        })?;
+        assert!(
+            followed.played.len() > FOLLOW_STEPS as usize - 20,
+            "heard from step {heard_from}: only {} frames played, {} hosts left",
+            followed.played.len(),
+            followed.hosts_left
+        );
+        assert_eq!(followed.played_before_first, None, "step {heard_from}");
+    }
+    Ok(())
+}
+
 /// #1201: the first host is compared from the moment it synchronizes, also on the frames that have
 /// already played. Hosts that are synchronized from the start are compared before anything plays.
 #[test]

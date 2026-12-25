@@ -1866,7 +1866,10 @@ impl<T: Config> UdpProtocol<T> {
             // message is admitted: a disconnected address must not influence another
             // operation's cut, readiness, or commit accounting.
             ProtocolState::Disconnected => match body {
-                MessageBody::SyncRequest(_) => true,
+                // A spectator still in its handshake would synchronize with a host that sends no
+                // more inputs, and wait for it (#1231). A player must get the answer: it learns
+                // the connection ID from it, and then that the link is gone.
+                MessageBody::SyncRequest(_) => !self.on_spectator_link(),
                 MessageBody::DropReport(report) => report.stage == DropReportStage::TargetAck,
                 _ => false,
             },
