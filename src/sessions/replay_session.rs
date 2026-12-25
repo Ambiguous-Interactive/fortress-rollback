@@ -8,7 +8,7 @@
 //!
 //! ```
 //! use fortress_rollback::replay::{Replay, ReplayMetadata};
-//! use fortress_rollback::sessions::replay_session::ReplaySession;
+//! use fortress_rollback::ReplaySession;
 //! use fortress_rollback::Session;
 //! use serde::{Deserialize, Serialize};
 //! use std::net::SocketAddr;
@@ -54,7 +54,7 @@
 //! ```
 //!
 //! [`Replay`]: crate::replay::Replay
-//! [`ReplaySession`]: crate::sessions::replay_session::ReplaySession
+//! [`ReplaySession`]: crate::ReplaySession
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -91,7 +91,7 @@ use crate::{
 ///
 /// ```
 /// use fortress_rollback::replay::{Replay, ReplayMetadata};
-/// use fortress_rollback::sessions::replay_session::ReplaySession;
+/// use fortress_rollback::ReplaySession;
 /// use fortress_rollback::{Config, Session, Frame};
 /// use serde::{Deserialize, Serialize};
 /// use std::net::SocketAddr;
@@ -167,7 +167,7 @@ impl<T: Config> ReplaySession<T> {
     ///
     /// ```
     /// use fortress_rollback::replay::{Replay, ReplayMetadata};
-    /// use fortress_rollback::sessions::replay_session::ReplaySession;
+    /// use fortress_rollback::ReplaySession;
     /// use fortress_rollback::{Config, Frame};
     /// use serde::{Deserialize, Serialize};
     /// use std::net::SocketAddr;
@@ -222,7 +222,7 @@ impl<T: Config> ReplaySession<T> {
     ///
     /// ```
     /// use fortress_rollback::replay::{Replay, ReplayMetadata};
-    /// use fortress_rollback::sessions::replay_session::ReplaySession;
+    /// use fortress_rollback::ReplaySession;
     /// use fortress_rollback::{Config, Frame, Session, FortressRequest};
     /// use serde::{Deserialize, Serialize};
     /// use std::net::SocketAddr;
@@ -347,7 +347,7 @@ impl<T: Config> ReplaySession<T> {
     ///
     /// ```
     /// # use fortress_rollback::replay::{Replay, ReplayMetadata};
-    /// # use fortress_rollback::sessions::replay_session::ReplaySession;
+    /// # use fortress_rollback::ReplaySession;
     /// # use fortress_rollback::Config;
     /// # use serde::{Deserialize, Serialize};
     /// # use std::net::SocketAddr;
@@ -392,7 +392,7 @@ impl<T: Config> ReplaySession<T> {
     ///
     /// ```
     /// # use fortress_rollback::replay::{Replay, ReplayMetadata};
-    /// # use fortress_rollback::sessions::replay_session::ReplaySession;
+    /// # use fortress_rollback::ReplaySession;
     /// # use fortress_rollback::{Config, Frame, Session};
     /// # use serde::{Deserialize, Serialize};
     /// # use std::net::SocketAddr;
@@ -433,7 +433,7 @@ impl<T: Config> ReplaySession<T> {
     ///
     /// ```
     /// # use fortress_rollback::replay::{Replay, ReplayMetadata};
-    /// # use fortress_rollback::sessions::replay_session::ReplaySession;
+    /// # use fortress_rollback::ReplaySession;
     /// # use fortress_rollback::Config;
     /// # use serde::{Deserialize, Serialize};
     /// # use std::net::SocketAddr;
@@ -472,7 +472,7 @@ impl<T: Config> ReplaySession<T> {
     ///
     /// ```
     /// # use fortress_rollback::replay::{Replay, ReplayMetadata};
-    /// # use fortress_rollback::sessions::replay_session::ReplaySession;
+    /// # use fortress_rollback::ReplaySession;
     /// # use fortress_rollback::{Config, Session};
     /// # use serde::{Deserialize, Serialize};
     /// # use std::net::SocketAddr;
@@ -525,7 +525,7 @@ impl<T: Config> ReplaySession<T> {
     ///
     /// ```
     /// # use fortress_rollback::replay::{Replay, ReplayMetadata};
-    /// # use fortress_rollback::sessions::replay_session::ReplaySession;
+    /// # use fortress_rollback::ReplaySession;
     /// # use fortress_rollback::Config;
     /// # use serde::{Deserialize, Serialize};
     /// # use std::net::SocketAddr;
@@ -677,7 +677,7 @@ impl<T: Config> ReplaySession<T> {
     ///
     /// ```
     /// # use fortress_rollback::replay::{Replay, ReplayMetadata};
-    /// # use fortress_rollback::sessions::replay_session::ReplaySession;
+    /// # use fortress_rollback::ReplaySession;
     /// # use fortress_rollback::{Config, Session, FortressRequest};
     /// # use serde::{Deserialize, Serialize};
     /// # use std::net::SocketAddr;

@@ -24,7 +24,7 @@ use crate::common::{
     poll_with_advance, synchronize_sessions_deterministic, BlockedLinks, FilterSocket, SyncConfig,
     TestClock,
 };
-use fortress_rollback::sessions::replay_session::ReplaySession;
+use fortress_rollback::ReplaySession;
 use fortress_rollback::{
     DesyncDetection, FortressError, FortressEvent, FortressRequest, Frame, InvalidRequestKind,
     P2PSession, PlayerHandle, PlayerType, ProtocolConfig, SaveMode, SessionBuilder, SessionState,

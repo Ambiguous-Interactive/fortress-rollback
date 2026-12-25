@@ -14,7 +14,7 @@
 use libfuzzer_sys::fuzz_target;
 
 // Import the Message type and codec from the public API
-use fortress_rollback::network::codec;
+use fortress_rollback::codec;
 use fortress_rollback::Message;
 
 fuzz_target!(|data: &[u8]| {

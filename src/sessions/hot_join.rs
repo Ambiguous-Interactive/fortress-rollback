@@ -11,7 +11,7 @@
 //! # Bounded deserialization (allocation and recursion depth)
 //!
 //! A received `StateSnapshot::state_bytes` is peer-controlled. The wire-level
-//! [`decode_message`](crate::network::codec::decode_message) already bounds the
+//! [`decode_message`](crate::codec::decode_message) already bounds the
 //! `state_bytes` *length prefix* to the packet, so the `&[u8]` reaching
 //! `deserialize_state` is finite. But the bytes themselves still describe a
 //! user `Config::State` whose `Deserialize` impl may contain length-prefixed
@@ -41,7 +41,7 @@
 //! hostile peer is a clean decode error, not an uncatchable abort. (A
 //! `Config::State` nested *within* that generous limit decodes normally; the
 //! limit is far deeper than any realistic game state.) See `decode_bounded` /
-//! `codec_depth` in the [`codec`](crate::network::codec) module for the full
+//! `codec_depth` in the [`codec`] module for the full
 //! allocation- and depth-bound analysis.
 
 use crate::network::codec;
@@ -250,7 +250,7 @@ fn validate_snapshot_wire_size(
 /// allocations they perform directly. See
 /// `codec::decode_bounded` for the full bincode allocation-bound analysis. The
 /// incoming `bytes` slice is itself already bounded to the packet by chunk-2's
-/// [`decode_message`](crate::network::codec::decode_message).
+/// [`decode_message`](crate::codec::decode_message).
 ///
 /// # Allocation AND recursion depth are bounded
 ///
@@ -581,7 +581,7 @@ where
 ///   applying an older snapshot to a running layer would violate sync-layer
 ///   frame ordering).
 /// - [`FortressError::InvalidRequestStructured`] with
-///   [`InvalidRequestKind::Custom`](crate::InvalidRequestKind::Custom) if the
+///   [`InvalidRequestKind::Custom`] if the
 ///   joiner layer is otherwise non-fresh.
 /// - Any error `SyncLayer::inject_snapshot_state` can return.
 // dead_code: consumed by chunk 5's joiner snapshot orchestration.

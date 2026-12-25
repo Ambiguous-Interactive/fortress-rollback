@@ -616,7 +616,7 @@ impl<T: Config> UdpProtocol<T> {
 
     /// Flushes any queued `pending_output` entries through the wire by
     /// triggering a `send_pending_output` call. Used in tandem with
-    /// [`enqueue_replicated_input`] when bulk-pushing gap-fill frames after a
+    /// [`Self::enqueue_replicated_input`] when bulk-pushing gap-fill frames after a
     /// mid-session frame-delay change.
     pub(crate) fn flush_pending_output(&mut self, connect_status: &[ConnectionStatus]) {
         if self.state != ProtocolState::Running {

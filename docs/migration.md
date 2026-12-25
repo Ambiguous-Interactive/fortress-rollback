@@ -9,7 +9,7 @@ Fortress Rollback is the correctness-first, verified fork of the original `ggrs`
 
 ## Upgrading from 0.16
 
-The next release removes API that duplicated another form (#1163). Each removed item has a direct
+The next release removes API and import paths that duplicated another form (#1163, #1173). Each removed item has a direct
 replacement:
 
 | Removed | Use instead |
@@ -24,6 +24,9 @@ replacement:
 | `FortressError::SerializationError { context }` | `SerializationErrorStructured { kind }` |
 | `FortressError::InternalError { context }` | `InternalErrorStructured { kind }` |
 | `FortressError::SocketError { context }` | `SocketErrorStructured { kind }` |
+| `fortress_rollback::network::codec` | `fortress_rollback::codec` |
+| `fortress_rollback::network::tokio_socket` | `fortress_rollback::tokio_socket` |
+| Other paths through `sessions`, `network`, `error`, `frame_info`, `input_queue`, `sync_layer` or `time_sync` | The same name at the crate root, such as `fortress_rollback::ReplaySession`. Internal items are only in the unstable `__internal` (#1173) |
 
 Release 0.16 no longer returned the removed error variants, so a match only needs those arms deleted.
 If you built one yourself, use the matching kind's `Custom(&'static str)` variant. It takes a static
@@ -251,7 +254,7 @@ one deployment unit.
 | 0.9 | 0.10 | The v1 prefix appears as an unknown legacy body discriminant, so the packet is discarded and the old default waits indefinitely unless the application configured its own timeout. |
 
 The `NonBlockingSocket` typed-message API is unchanged. Custom transports that
-receive raw bytes should decode them with `network::codec::decode_message` and
+receive raw bytes should decode them with `codec::decode_message` and
 use `classify_wire_bytes` for rate-limited diagnostics. Packet recordings,
 byte-preserving relays, and replay fixtures must be re-recorded for protocol v1.
 

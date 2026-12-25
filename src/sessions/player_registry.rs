@@ -65,7 +65,7 @@ impl<T: Config> PlayerRegistry<T> {
     /// # Examples
     ///
     /// ```
-    /// # use fortress_rollback::sessions::player_registry::PlayerRegistry;
+    /// # use fortress_rollback::PlayerRegistry;
     /// # use fortress_rollback::{PlayerHandle, PlayerType};
     /// # use std::net::SocketAddr;
     /// # struct TestConfig;
@@ -139,7 +139,7 @@ impl<T: Config> PlayerRegistry<T> {
     /// # Examples
     ///
     /// ```
-    /// # use fortress_rollback::sessions::player_registry::PlayerRegistry;
+    /// # use fortress_rollback::PlayerRegistry;
     /// # use fortress_rollback::{PlayerHandle, PlayerType};
     /// # use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     /// # struct TestConfig;
@@ -213,7 +213,7 @@ impl<T: Config> PlayerRegistry<T> {
     /// # Examples
     ///
     /// ```
-    /// # use fortress_rollback::sessions::player_registry::PlayerRegistry;
+    /// # use fortress_rollback::PlayerRegistry;
     /// # use fortress_rollback::{PlayerHandle, PlayerType};
     /// # use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     /// # struct TestConfig;
@@ -272,7 +272,7 @@ impl<T: Config> PlayerRegistry<T> {
     /// # Examples
     ///
     /// ```
-    /// # use fortress_rollback::sessions::player_registry::PlayerRegistry;
+    /// # use fortress_rollback::PlayerRegistry;
     /// # use fortress_rollback::{PlayerHandle, PlayerType};
     /// # use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     /// # struct TestConfig;
@@ -319,7 +319,7 @@ impl<T: Config> PlayerRegistry<T> {
     /// # Examples
     ///
     /// ```
-    /// # use fortress_rollback::sessions::player_registry::PlayerRegistry;
+    /// # use fortress_rollback::PlayerRegistry;
     /// # use fortress_rollback::{PlayerHandle, PlayerType};
     /// # use std::net::SocketAddr;
     /// # struct TestConfig;
@@ -345,7 +345,7 @@ impl<T: Config> PlayerRegistry<T> {
     /// # Examples
     ///
     /// ```
-    /// # use fortress_rollback::sessions::player_registry::PlayerRegistry;
+    /// # use fortress_rollback::PlayerRegistry;
     /// # use fortress_rollback::{PlayerHandle, PlayerType};
     /// # use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     /// # struct TestConfig;
@@ -372,7 +372,7 @@ impl<T: Config> PlayerRegistry<T> {
     /// # Examples
     ///
     /// ```
-    /// # use fortress_rollback::sessions::player_registry::PlayerRegistry;
+    /// # use fortress_rollback::PlayerRegistry;
     /// # use fortress_rollback::{PlayerHandle, PlayerType};
     /// # use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     /// # struct TestConfig;
@@ -399,7 +399,7 @@ impl<T: Config> PlayerRegistry<T> {
     /// # Examples
     ///
     /// ```
-    /// # use fortress_rollback::sessions::player_registry::PlayerRegistry;
+    /// # use fortress_rollback::PlayerRegistry;
     /// # use fortress_rollback::{PlayerHandle, PlayerType};
     /// # use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     /// # struct TestConfig;
@@ -425,7 +425,7 @@ impl<T: Config> PlayerRegistry<T> {
     /// # Examples
     ///
     /// ```
-    /// # use fortress_rollback::sessions::player_registry::PlayerRegistry;
+    /// # use fortress_rollback::PlayerRegistry;
     /// # use fortress_rollback::{PlayerHandle, PlayerType};
     /// # use std::net::SocketAddr;
     /// # struct TestConfig;
@@ -450,7 +450,7 @@ impl<T: Config> PlayerRegistry<T> {
     /// # Examples
     ///
     /// ```
-    /// # use fortress_rollback::sessions::player_registry::PlayerRegistry;
+    /// # use fortress_rollback::PlayerRegistry;
     /// # use fortress_rollback::{PlayerHandle, PlayerType};
     /// # use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     /// # struct TestConfig;
@@ -478,7 +478,7 @@ impl<T: Config> PlayerRegistry<T> {
     /// # Examples
     ///
     /// ```
-    /// # use fortress_rollback::sessions::player_registry::PlayerRegistry;
+    /// # use fortress_rollback::PlayerRegistry;
     /// # use fortress_rollback::{PlayerHandle, PlayerType};
     /// # use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     /// # struct TestConfig;
@@ -510,7 +510,7 @@ impl<T: Config> PlayerRegistry<T> {
     /// # Examples
     ///
     /// ```
-    /// # use fortress_rollback::sessions::player_registry::PlayerRegistry;
+    /// # use fortress_rollback::PlayerRegistry;
     /// # use fortress_rollback::{PlayerHandle, PlayerType};
     /// # use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     /// # struct TestConfig;

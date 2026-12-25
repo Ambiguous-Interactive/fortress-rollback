@@ -47,13 +47,13 @@
 //! let restored = Replay::<MyInput>::from_bytes(&bytes)?;
 //! assert_eq!(restored.num_players, 2);
 //! assert_eq!(restored.frames.len(), 10);
-//! # Ok::<(), fortress_rollback::network::codec::CodecError>(())
+//! # Ok::<(), fortress_rollback::codec::CodecError>(())
 //! ```
 //!
 //! [`SessionBuilder`]: crate::SessionBuilder
 //! [`with_recording`]: crate::SessionBuilder::with_recording
 //! [`P2PSession::into_replay`]: crate::P2PSession::into_replay
-//! [`ReplaySession`]: crate::sessions::replay_session::ReplaySession
+//! [`ReplaySession`]: crate::ReplaySession
 
 use std::fmt;
 
@@ -113,7 +113,7 @@ pub struct Replay<I> {
     /// are compared against freshly computed checksums to detect
     /// non-determinism.
     ///
-    /// [`ReplaySession::new_with_validation`]: crate::sessions::replay_session::ReplaySession::new_with_validation
+    /// [`ReplaySession::new_with_validation`]: crate::ReplaySession::new_with_validation
     pub checksums: Vec<Option<u128>>,
     /// Metadata about the replay.
     pub metadata: ReplayMetadata,
@@ -214,10 +214,10 @@ where
     /// };
     /// let bytes = replay.to_bytes()?;
     /// assert!(!bytes.is_empty());
-    /// # Ok::<(), fortress_rollback::network::codec::CodecError>(())
+    /// # Ok::<(), fortress_rollback::codec::CodecError>(())
     /// ```
     ///
-    /// [`CodecError`]: crate::network::codec::CodecError
+    /// [`CodecError`]: crate::codec::CodecError
     pub fn to_bytes(&self) -> CodecResult<Vec<u8>> {
         codec::encode(self)
     }
@@ -252,10 +252,10 @@ where
     /// let bytes = replay.to_bytes()?;
     /// let restored = Replay::<u8>::from_bytes(&bytes)?;
     /// assert_eq!(restored.num_players, 2);
-    /// # Ok::<(), fortress_rollback::network::codec::CodecError>(())
+    /// # Ok::<(), fortress_rollback::codec::CodecError>(())
     /// ```
     ///
-    /// [`CodecError`]: crate::network::codec::CodecError
+    /// [`CodecError`]: crate::codec::CodecError
     pub fn from_bytes(bytes: &[u8]) -> CodecResult<Self> {
         Self::from_bytes_with_config(bytes, ReplayDecodeConfig::default())
     }
@@ -267,7 +267,7 @@ where
     /// Returns a [`CodecError`] if the byte stream is malformed, fails the
     /// caller's configured policy, or fails replay validation.
     ///
-    /// [`CodecError`]: crate::network::codec::CodecError
+    /// [`CodecError`]: crate::codec::CodecError
     pub fn from_bytes_with_config(bytes: &[u8], config: ReplayDecodeConfig) -> CodecResult<Self> {
         decode_replay(bytes, config)
     }

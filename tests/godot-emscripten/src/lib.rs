@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use fortress_replay_fixture::{EXPECTED_DIGEST, EXPECTED_FRAMES, EXPECTED_REQUEST_DIGEST};
-use fortress_rollback::network::codec;
+use fortress_rollback::codec;
 use fortress_rollback::{
     ClockFn, Config, DisconnectBehavior, FortressEvent, FortressRequest, Frame, Message,
     NetworkStats, NonBlockingSocket, P2PSession, PlayerHandle, PlayerType, ProtocolConfig,

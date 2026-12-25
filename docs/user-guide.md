@@ -667,7 +667,7 @@ For advanced use cases, you can compute checksums manually using the lower-level
 
 ```rust
 use fortress_rollback::checksum::{hash_bytes_fnv1a, fletcher16};
-use fortress_rollback::network::codec::encode;
+use fortress_rollback::codec::encode;
 
 // Serialize state to bytes
 let bytes = encode(&game_state)?;
@@ -679,7 +679,7 @@ let fnv_checksum = hash_bytes_fnv1a(&bytes);
 let fletcher_checksum = u128::from(fletcher16(&bytes));
 ```
 
-> **Note:** The `network::codec` module uses a fixed-integer bincode-compatible configuration backed by the maintained `bincode-next` fork. It ensures deterministic serialization across platforms and is the same configuration used internally for network messages.
+> **Note:** The `codec` module uses a fixed-integer bincode-compatible configuration backed by the maintained `bincode-next` fork. It ensures deterministic serialization across platforms and is the same configuration used internally for network messages.
 
 ---
 
@@ -1544,7 +1544,7 @@ compare the same frames. Rollback never loads these saves. Handle them like any 
 Implement `NonBlockingSocket` for custom networking:
 
 ```text
-use fortress_rollback::{network::codec, Message, NonBlockingSocket};
+use fortress_rollback::{codec, Message, NonBlockingSocket};
 
 const MAX_MESSAGES_PER_POLL: usize = 64;
 
@@ -2370,7 +2370,7 @@ Matchbox provides:
 Matchbox's optional `ggrs` feature implements the upstream GGRS `NonBlockingSocket` trait only, not Fortress Rollback's trait. Leave that feature disabled and build a local adapter around a raw `WebRtcChannel`:
 
 1. Create the rollback channel with `WebRtcSocket::new_unreliable`, take channel `0`, call `WebRtcChannel::split`, and run the socket's message-loop future on the browser executor.
-2. In the adapter's `send_to`, serialize Fortress `Message` values with `fortress_rollback::network::codec::encode` and pass the bytes through the split sender.
+2. In the adapter's `send_to`, serialize Fortress `Message` values with `fortress_rollback::codec::encode` and pass the bytes through the split sender.
 3. In `receive_all_messages`, poll at most a fixed number of items from the split receiver and decode each with `codec::decode_message`, leaving excess packets queued for later. Do not use `WebRtcChannel::receive()` here because it drains the entire Matchbox queue into a new `Vec`.
 4. Implement Fortress Rollback's `NonBlockingSocket<matchbox_socket::PeerId>` for that local adapter and pass it to `SessionBuilder`.
 
@@ -2385,7 +2385,7 @@ select `wasm-bindgen` dependencies for the distinct Emscripten target.
 For other transports, implement `NonBlockingSocket`:
 
 ```text
-use fortress_rollback::{network::codec, Message, NonBlockingSocket};
+use fortress_rollback::{codec, Message, NonBlockingSocket};
 
 const MAX_MESSAGES_PER_POLL: usize = 64;
 

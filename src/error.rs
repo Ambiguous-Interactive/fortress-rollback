@@ -23,7 +23,7 @@
 //! Other modules provide their own structured error types:
 //!
 //! - [`crate::network::compression::CompressionError`]: RLE and delta decode errors.
-//! - [`crate::network::codec::CodecError`]: Serialization/deserialization errors.
+//! - [`crate::codec::CodecError`]: Serialization/deserialization errors.
 //! - [`crate::checksum::ChecksumError`]: Checksum computation errors.
 //!
 //! # Usage Examples

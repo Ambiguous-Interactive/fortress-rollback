@@ -2300,7 +2300,7 @@ impl<T: Config> SessionBuilder<T> {
     /// ```
     ///
     /// [`Replay`]: crate::replay::Replay
-    /// [`ReplaySession`]: crate::sessions::replay_session::ReplaySession
+    /// [`ReplaySession`]: crate::ReplaySession
     ///
     /// # Errors
     ///
@@ -2360,7 +2360,7 @@ impl<T: Config> SessionBuilder<T> {
     /// ```
     ///
     /// [`Replay`]: crate::replay::Replay
-    /// [`ReplaySession`]: crate::sessions::replay_session::ReplaySession
+    /// [`ReplaySession`]: crate::ReplaySession
     /// [`FortressRequest::SaveGameState`]: crate::FortressRequest::SaveGameState
     /// [`FortressRequest::AdvanceFrame`]: crate::FortressRequest::AdvanceFrame
     /// [`FortressEvent::ReplayDesync`]: crate::FortressEvent::ReplayDesync

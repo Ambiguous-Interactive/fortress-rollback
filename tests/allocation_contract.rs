@@ -22,7 +22,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use fortress_rollback::__internal::{ConnectionStatus, Event, PlayerInput};
-use fortress_rollback::network::codec;
+use fortress_rollback::codec;
 use fortress_rollback::{
     Config, DesyncDetection, FortressRequest, Frame, Message, MessageKind, NonBlockingSocket,
     P2PSession, PlayerHandle, ProtocolConfig, SessionBuilder, SessionState, SyncTestSession,
