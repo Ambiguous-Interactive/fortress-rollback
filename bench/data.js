@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798171891591,
+  "lastUpdate": 1798174724070,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "4633b343ceaf8454643585004e3b9ea46b4edc98",
-          "message": "fix(bench): the decode benchmark's Input carries the v5 blank_reference byte (#1086)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Problem\n\n#1085 (closing #1074) gave every protocol-v5 `Input` a one-byte\n`blank_reference` flag after `ack_frame`. `benches/p2p_session.rs`\nhand-builds an `Input` packet for its decode benchmark and did not add\nthe byte. Its setup therefore read the first byte of the input-bytes\nlength prefix (96) as the flag and panicked: `invalid boolean value 96\nfor input.blank_reference`.\n\n`cargo nextest run --all-targets` lists bench targets by running them,\nso the merge-group **Mutation Baseline** failed after #1085 (run\n49430446889). The main **Benchmarks** lane runs the same setup. No PR\nlane runs bench code, which is how this got past #1085's CI and its\nlocal validation.\n\n## Change\n\nThe bench's packet gains the flag byte. The packet is a first batch\n(`start_frame` 0, no ack), so a real sender would set the flag to `1`.\n\n## Validation\n\n- **Red on `main` (ebda2d2f):** `cargo nextest list --locked\n--all-targets --features tokio,json,hot-join,violation-census` fails\nwith the panic above.\n- **Fixed:** the listing is clean, and `cargo nextest run --locked\n--benches` with the same features passes (2678 tests).\n- `cargo fmt --check`, and clippy over the bench targets with `-D\nwarnings`.\n- A repository-wide search found no other hand-built `Input` wire bytes\noutside `src/network/codec/tests.rs`, which #1085 already updated.\n\n## Follow-up\n\nI filed the CI gap, that PR lanes never run bench setup code, as an\nissue.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-15T02:16:34Z",
-          "tree_id": "3a96ccce040cd20c095a2f8a4ae95c4b48762e9f",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/4633b343ceaf8454643585004e3b9ea46b4edc98"
-        },
-        "date": 1797301794570,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 38525,
-            "range": "± 3549",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 17071,
-            "range": "± 903",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 572,
-            "range": "± 71",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 757,
-            "range": "± 14",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5976,
-            "range": "± 252",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5382,
             "range": "± 158",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "7e2c972b8b4688a506660371bb9ab5a9e3dab720",
+          "message": "fix(protocol): pace the sync retry on its own timer (#1194, #1199) (#1211)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Merge order: first of three** (then #1196, then the #593 slice).\n\n**#1194.** An endpoint that is still synchronizing sent its next\n`SyncRequest` only after `sync_retry_interval` without sending\n*anything*. Checksum reports and replies to the peer's requests also\ncounted, so they postponed the retry of a lost request, forever at\n`DesyncDetection::On { interval: 1 }`. The retry now has its own timer.\n\n**#1199.** Tests for `SyncTestSession::local_player_handle`, and a doc\nexample that asserts `Some`. The acting-source condition in\n`coordinated_drop_accept_prepare_with_act` is gone: an active drop\nattempt can never meet an acting prepare. The argument is on #1199.\n\nCloses #1194\nCloses #1199\n\n## Evidence\n\n- **Red first:** with the old timer the joiner never gets in at interval\n1 (\"the host sent 1 in all\"), and no retry leaves while checksum reports\nare sent every 10 ms.\n- **No other timer has the fault.** Details, and why checksum reports to\nendpoints that are not running stay, are on #1194.\n- **Hand mutants:** 11 of 11 caught, over every changed function body.\n- **Full suites:** 4,208 tests (`ci-rust.yml` feature set) and 4,193\n(`hot-join`), 163 doctests, 3,669 script tests, clippy with no features\nand with the exact CI set, rustdoc links, preflight. Digests also pass\non i686.\n- **Nightly simulation filter, run locally:** all 8 seed shards and the\ntargeted probes pass. It caught one stale count that PR CI cannot see\n(H-POLLCAP).\n- **TLA+:** `CoordinatorFailover`, `CoordinatorFailoverCompeting` and\n`CoordinatedDropTraceContract` pass.\n- **Review:** a fresh-context reviewer tried to refute the reachability\nargument and could not. Its findings are fixed.\n\n## Risks\n\n- **More handshake traffic on slow links.** Sync requests per endpoint\ngo from 5 to 6 at 200 to 400 ms round trip, well under the default\nwarning at 10. Sessions start sooner: at 300 ms after 60 steps instead\nof 100.\n- **Many pinned simulation numbers moved**, because each seed's timing\nshifts:\n- The digests, the severe pacing row and `sweep-v3.json` are\nre-measured. The six 2-player sweep rows had drifted earlier and only\nnow got refreshed.\n- The announced-donor row and the lagging-freeze rows needed new seeds\nto reach the same code. Their assertions did not change.\n- The input-delay lag check compares the mean of 8 seeds instead of one\nseed, with the same 1% bound. One seed varies by a few percent either\nway.\n\n**Rollback:** revert the commit. No wire or API change.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-25T04:43:47Z",
+          "tree_id": "f373c37b3cde32383679eb6f8999bc39fbc153f9",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/7e2c972b8b4688a506660371bb9ab5a9e3dab720"
+        },
+        "date": 1798174721577,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 46668,
+            "range": "± 610",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 27825,
+            "range": "± 288",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 847,
+            "range": "± 80",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1024,
+            "range": "± 8",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 7981,
+            "range": "± 121",
             "unit": "ns/iter"
           }
         ]
