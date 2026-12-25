@@ -1103,7 +1103,7 @@ def test_weekly_conductor_enqueues_the_release_pr_with_the_release_app() -> None
     assert run.index("AUTO_COMMIT_APP_ID") < run.index("RELEASE_APP_ID")
     assert "exit 1" in run, "a missing App fails the merge instead of stalling it"
     assert str(token["uses"]).startswith(
-        "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc"
+        "actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e"
     )
     permissions = {
         key: value for key, value in token["with"].items() if key.startswith("permission-")
