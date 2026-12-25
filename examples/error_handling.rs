@@ -325,7 +325,7 @@ fn runtime_input_delay_and_remove_errors() -> ExampleResult {
     let mut session = session_result?;
 
     println!("1. set_input_delay error variants:");
-    demonstrate_set_input_delay_errors(&mut session, local_handle)?;
+    demonstrate_set_input_delay_errors(&mut session)?;
 
     println!("\n2. remove_player error variants:");
     demonstrate_remove_player_errors(&mut session, local_handle, remote_handle)?;
@@ -351,18 +351,17 @@ fn runtime_input_delay_and_remove_errors() -> ExampleResult {
 /// any unexpected `FortressError`; never `unwrap`/`expect`/`panic!`.
 fn demonstrate_set_input_delay_errors<C: Config>(
     session: &mut fortress_rollback::P2PSession<C>,
-    local_handle: PlayerHandle,
 ) -> ExampleResult {
     // Initial-setup decrease is allowed (no inputs added yet); use that path
     // to leave the session in a deterministic state.
-    if let Err(err) = session.set_input_delay(local_handle, 1) {
+    if let Err(err) = session.set_input_delay(1) {
         return Err(err.into());
     }
 
     // Now request a decrease again. This is still pre-input so it succeeds —
     // we set up the conditions for a *mid-session* decrease in `runtime`
     // tests; this function focuses on shape-matching every variant.
-    if let Err(err) = session.set_input_delay(local_handle, 0) {
+    if let Err(err) = session.set_input_delay(0) {
         return Err(err.into());
     }
 
@@ -370,8 +369,8 @@ fn demonstrate_set_input_delay_errors<C: Config>(
     // the three new `InputDelay*` variants. We do not need to actually
     // trigger every error here — the request says "demonstrate the API".
     let demo_target = 4_usize;
-    match session.set_input_delay(local_handle, demo_target) {
-        Ok(()) => println!("   set_input_delay(.., {demo_target}) accepted."),
+    match session.set_input_delay(demo_target) {
+        Ok(()) => println!("   set_input_delay({demo_target}) accepted."),
         Err(FortressError::InvalidRequestStructured {
             kind: InvalidRequestKind::InputDelayDecreaseUnsupported { current, requested },
         }) => {

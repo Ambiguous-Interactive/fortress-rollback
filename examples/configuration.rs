@@ -468,14 +468,14 @@ fn disconnect_behavior_setup() -> ExampleResult {
 ///
 /// Constraints (each surfaced via a structured `InvalidRequestKind` variant):
 ///
-/// - `NotLocalPlayer { handle }` — handle is not registered as a local player.
 /// - `FrameDelayTooLarge { delay, max_delay }` — delay exceeds the queue's
 ///   `max_frame_delay()`.
 /// - `InputDelayDecreaseUnsupported { current, requested }` — once inputs
 ///   have been added, only increases are permitted (decreases are allowed
 ///   before the first input is added).
 /// - `InputDelayMidSessionMultiLocalUnsupported { local_players }` — a
-///   mid-session increase requires exactly one local player on this peer.
+///   mid-session increase does not support more than one local player on this
+///   peer.
 /// - `InputDelayMidSessionPendingOutputFull { delta, capacity }` — the
 ///   gap-fill frames the increase would enqueue exceed a remote's
 ///   `pending_output_limit` capacity. Apply the change in smaller increments
@@ -504,12 +504,12 @@ fn runtime_input_delay_demo() -> ExampleResult {
     let mut session = session_result?;
 
     // Read the current delay (set via `with_input_delay(2)` above).
-    let delay = session.input_delay(local_handle)?;
+    let delay = session.input_delay();
     println!("   Initial input delay: {delay} frame(s)");
 
     // Apply an *initial-setup* increase (no inputs added yet → applies cleanly
     // with no gap-fill replication).
-    match session.set_input_delay(local_handle, 3) {
+    match session.set_input_delay(3) {
         Ok(()) => println!("   Increased input delay to 3 frame(s)."),
         Err(FortressError::InvalidRequestStructured {
             kind: InvalidRequestKind::InputDelayMidSessionPendingOutputFull { delta, capacity },
@@ -538,14 +538,14 @@ fn runtime_input_delay_demo() -> ExampleResult {
     }
 
     // Confirm the new delay round-tripped via the getter.
-    let delay = session.input_delay(local_handle)?;
+    let delay = session.input_delay();
     println!("   Updated input delay: {delay} frame(s)");
 
     // Exercising the decrease path. Decreases are only allowed before any
     // input has been added; once inputs exist, the call returns
     // `InputDelayDecreaseUnsupported` and the session retains the higher
     // delay. Game code typically surfaces the rejection to the player.
-    match session.set_input_delay(local_handle, 1) {
+    match session.set_input_delay(1) {
         Ok(()) => println!("   Decreased input delay to 1 frame (initial-setup path)."),
         Err(FortressError::InvalidRequestStructured {
             kind: InvalidRequestKind::InputDelayDecreaseUnsupported { current, requested },

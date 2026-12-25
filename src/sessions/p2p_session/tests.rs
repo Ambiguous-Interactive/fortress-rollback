@@ -8071,10 +8071,10 @@ fn runtime_input_delay_respects_combined_rollback_storage_bound() {
     let local = PlayerHandle::new(0);
 
     session
-        .set_input_delay(local, 119)
+        .set_input_delay(119)
         .expect("8 prediction + 119 delay exactly fits the default ring");
     let error = session
-        .set_input_delay(local, 120)
+        .set_input_delay(120)
         .expect_err("combined span one beyond the ring must be rejected");
     assert!(matches!(
         error,
@@ -8091,6 +8091,101 @@ fn runtime_input_delay_respects_combined_rollback_storage_bound() {
         session.sync_layer.frame_delay(local).expect("local queue"),
         119,
         "rejected increase must not mutate the queue"
+    );
+    assert_eq!(session.input_delay(), 119);
+}
+
+/// #1200: every local player gets the delay, whether the builder or the setter chose it, and no
+/// remote player does.
+#[test]
+fn input_delay_applies_to_every_local_player_and_no_remote() {
+    let mut session = SessionBuilder::<TestConfig>::new()
+        .with_num_players(3)
+        .unwrap()
+        .with_input_delay(2)
+        .unwrap()
+        .add_player(PlayerType::Local, PlayerHandle::new(0))
+        .unwrap()
+        .add_player(PlayerType::Remote(test_addr(8080)), PlayerHandle::new(1))
+        .unwrap()
+        .add_player(PlayerType::Local, PlayerHandle::new(2))
+        .unwrap()
+        .start_p2p_session(DummySocket)
+        .unwrap();
+    let delays = |session: &P2PSession<TestConfig>| {
+        [0, 1, 2].map(|slot| {
+            session
+                .sync_layer
+                .frame_delay(PlayerHandle::new(slot))
+                .unwrap()
+        })
+    };
+    assert_eq!((session.input_delay(), delays(&session)), (2, [2, 0, 2]));
+
+    // Before the first input, both directions work.
+    for delay in [5, 1] {
+        session.set_input_delay(delay).unwrap();
+        assert_eq!(
+            (session.input_delay(), delays(&session)),
+            (delay, [delay, 0, delay])
+        );
+    }
+}
+
+/// Once two local players have added inputs, a change of their delay is refused and changes
+/// neither of them. The current delay stays a no-op.
+#[test]
+fn input_delay_change_after_inputs_with_two_local_players_changes_nothing() {
+    let mut session = create_two_local_players_session();
+    let handles = [PlayerHandle::new(0), PlayerHandle::new(1)];
+    session.set_input_delay(2).unwrap();
+    for handle in handles {
+        session.add_local_input(handle, 1).unwrap();
+    }
+    session.advance_frame().unwrap();
+
+    session.set_input_delay(2).unwrap();
+    assert!(matches!(
+        session.set_input_delay(3),
+        Err(FortressError::InvalidRequestStructured {
+            kind: InvalidRequestKind::InputDelayMidSessionMultiLocalUnsupported {
+                local_players: 2
+            }
+        })
+    ));
+    assert!(matches!(
+        session.set_input_delay(1),
+        Err(FortressError::InvalidRequestStructured {
+            kind: InvalidRequestKind::InputDelayDecreaseUnsupported {
+                current: 2,
+                requested: 1
+            }
+        })
+    ));
+    assert_eq!(session.input_delay(), 2);
+    for handle in handles {
+        assert_eq!(session.sync_layer.frame_delay(handle).unwrap(), 2);
+    }
+}
+
+/// A session with no local player has nothing to delay, so any valid delay is accepted.
+#[test]
+fn input_delay_without_local_players_is_accepted() {
+    let mut session = SessionBuilder::<TestConfig>::new()
+        .with_num_players(1)
+        .unwrap()
+        .add_player(PlayerType::Remote(test_addr(8080)), PlayerHandle::new(0))
+        .unwrap()
+        .start_p2p_session(DummySocket)
+        .unwrap();
+    session.set_input_delay(3).unwrap();
+    assert_eq!(session.input_delay(), 3);
+    assert_eq!(
+        session
+            .sync_layer
+            .frame_delay(PlayerHandle::new(0))
+            .unwrap(),
+        0
     );
 }
 
@@ -41900,12 +41995,9 @@ mod npeer_mesh {
             poll_all(&mut duo, &mut c2, &mut d2, &mut d2_events);
             advance_trio(&mut duo, &mut c2, k);
             if k == 10 {
-                let delay = c2
-                    .session
-                    .input_delay(PlayerHandle::new(2))
-                    .expect("joiner input delay");
+                let delay = c2.session.input_delay();
                 c2.session
-                    .set_input_delay(PlayerHandle::new(2), delay + 2)
+                    .set_input_delay(delay + 2)
                     .expect("the joiner raises its input delay");
             }
             let endpoint = c2

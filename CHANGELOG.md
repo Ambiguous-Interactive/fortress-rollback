@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `to_json` and `to_json_pretty` on the metrics and violation types return `Result` instead of `Option`, replacing `try_to_json` and `try_to_json_pretty`. Add `.ok()` to keep an `Option` (#1173).
 - **Breaking:** `add_local_player`, `add_remote_player` and `add_reserved_player` all take a `PlayerHandle`, and take it first. The first two took a `usize`; the last took the address first (#1173).
 
+- **Breaking:** `P2PSession::set_input_delay` and `input_delay` take no player handle, and `input_delay` returns `usize`: all local players of a session share one delay. Different delays on one machine desynced the peers from the first frames (#1200).
+
 ### Removed
 
 - **Breaking:** the string-based `FortressError::{InvalidRequest, InvalidFrame, SerializationError, InternalError, SocketError}`, which 0.16 no longer returned. Use the `Structured` variants (#1163).

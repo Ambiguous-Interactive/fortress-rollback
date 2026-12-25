@@ -1929,16 +1929,12 @@ impl<I: Copy + Default> PredictionStrategy<I> for MyPrediction {
 
 ### Adjusting Input Delay at Runtime
 
-`SessionBuilder::with_input_delay` fixes the input delay for the lifetime of a session. For matches that span variable network conditions, you can also adjust a local player's delay **after the session has started** via two `P2PSession` methods:
+`SessionBuilder::with_input_delay` fixes the input delay for the lifetime of a session. For matches that span variable network conditions, you can also adjust the delay **after the session has started** via two `P2PSession` methods. All local players of a session share one delay, because they share one packet per frame; remote players keep their own:
 
 ```rust
 // In `P2PSession<C>`:
-pub fn input_delay(&self, player_handle: PlayerHandle) -> Result<usize, FortressError>;
-pub fn set_input_delay(
-    &mut self,
-    player_handle: PlayerHandle,
-    delay: usize,
-) -> Result<(), FortressError>;
+pub fn input_delay(&self) -> usize;
+pub fn set_input_delay(&mut self, delay: usize) -> Result<(), FortressError>;
 ```
 
 This enables hybrid delay+rollback netcode: keep the delay low when the link is healthy and raise it when round-trip time or jitter spikes, so misprediction frequency stays manageable without paying the full latency cost up front. See [Network Quality Monitoring](#network-quality-monitoring) for the `NetworkStats` fields you would typically feed into the decision.
@@ -1948,7 +1944,7 @@ This enables hybrid delay+rollback netcode: keep the delay low when the link is 
 Mid-session adjustments are deliberately limited so that the input stream remains strictly monotonic for every remote peer:
 
 - **Increases only.** Lowering the delay after inputs have been added would require dropping inputs that may already have been transmitted to remote peers. Decreasing returns [`InvalidRequestKind::InputDelayDecreaseUnsupported`](specs/api-contracts.md#selected-invalidrequestkind-variants--runtime-input-delay-and-peer-removal).
-- **Single local player on this peer.** The protocol bundles all local players' inputs into a single packet per frame. Synthesizing replicated bytes for the *other* local players' gap frames would require knowing inputs they have not yet produced, so increases are rejected with [`InvalidRequestKind::InputDelayMidSessionMultiLocalUnsupported`](specs/api-contracts.md#selected-invalidrequestkind-variants--runtime-input-delay-and-peer-removal) when more than one local player is registered. Use [`SessionBuilder::with_input_delay`](#setting-up-a-p2p-session) instead, before adding inputs, when you need to fix the delay for couch-co-op setups.
+- **At most one local player on this peer.** With more than one local player, an increase is rejected with [`InvalidRequestKind::InputDelayMidSessionMultiLocalUnsupported`](specs/api-contracts.md#selected-invalidrequestkind-variants--runtime-input-delay-and-peer-removal). For couch co-op, set the delay before adding inputs, typically with [`SessionBuilder::with_input_delay`](#setting-up-a-p2p-session).
 - **Pending-output capacity.** A mid-session increase enqueues `delta = new_delay - current_delay` *gap-fill* frames into every remote endpoint's pending-output buffer. If `delta` is larger than the smallest remaining capacity across remote endpoints, the call returns [`InvalidRequestKind::InputDelayMidSessionPendingOutputFull`](specs/api-contracts.md#selected-invalidrequestkind-variants--runtime-input-delay-and-peer-removal) with `delta` and `capacity` populated for diagnostics. Apply the change in smaller increments or wait for outstanding inputs to be acknowledged.
 
 A no-op call (`delay == current_delay`) returns `Ok(())` without touching the queue. Setting a delay **before any input has been added** behaves like the builder method: it applies cleanly with no gap-fill, including decreases.
@@ -1974,7 +1970,6 @@ const MAX_INPUT_DELAY: usize = 8;
 /// the delay as monotonically non-decreasing for the lifetime of a session.
 fn adapt_input_delay<C: Config>(
     session: &mut P2PSession<C>,
-    local_handle: PlayerHandle,
     remote_handle: PlayerHandle,
 ) -> Result<(), FortressError> {
     let stats = match session.network_stats(remote_handle) {
@@ -1987,7 +1982,7 @@ fn adapt_input_delay<C: Config>(
         Err(other) => return Err(other),
     };
 
-    let current = session.input_delay(local_handle)?;
+    let current = session.input_delay();
     let target = if stats.ping >= HIGH_PING_THRESHOLD_MS {
         current.saturating_add(1).min(MAX_INPUT_DELAY)
     } else {
@@ -1998,7 +1993,7 @@ fn adapt_input_delay<C: Config>(
         return Ok(());
     }
 
-    match session.set_input_delay(local_handle, target) {
+    match session.set_input_delay(target) {
         Ok(()) => Ok(()),
         // Apply the change in smaller increments next tick.
         Err(FortressError::InvalidRequestStructured {
@@ -2018,14 +2013,13 @@ fn adapt_input_delay<C: Config>(
 The decrease path is rejected explicitly so games can surface a meaningful error to the player:
 
 ```rust
-use fortress_rollback::{Config, FortressError, InvalidRequestKind, P2PSession, PlayerHandle};
+use fortress_rollback::{Config, FortressError, InvalidRequestKind, P2PSession};
 
 fn try_lower_delay<C: Config>(
     session: &mut P2PSession<C>,
-    handle: PlayerHandle,
     target: usize,
 ) -> Result<(), FortressError> {
-    match session.set_input_delay(handle, target) {
+    match session.set_input_delay(target) {
         Ok(()) => Ok(()),
         Err(FortressError::InvalidRequestStructured {
             kind: InvalidRequestKind::InputDelayDecreaseUnsupported { current, requested },

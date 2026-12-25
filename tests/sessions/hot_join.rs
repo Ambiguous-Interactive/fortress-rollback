@@ -528,14 +528,14 @@ fn hot_join_joiner_rejects_a_raised_input_delay_until_it_runs() -> Result<(), Fo
 
     assert!(
         matches!(
-            joiner.set_input_delay(PlayerHandle::new(1), 2),
+            joiner.set_input_delay(2),
             Err(FortressError::InvalidRequestStructured {
                 kind: fortress_rollback::InvalidRequestKind::NotSupported { .. }
             })
         ),
         "a raised input delay must be rejected while the joiner is HotJoining"
     );
-    joiner.set_input_delay(PlayerHandle::new(1), 0)?;
+    joiner.set_input_delay(0)?;
 
     let mut host_stub = GameStub::new();
     let mut joiner_stub = GameStub::new();
@@ -550,7 +550,7 @@ fn hot_join_joiner_rejects_a_raised_input_delay_until_it_runs() -> Result<(), Fo
             if joiner_frames == 0 {
                 // Running, before the first input: an increase takes the
                 // ordinary gap-fill path again.
-                joiner.set_input_delay(PlayerHandle::new(1), 2)?;
+                joiner.set_input_delay(2)?;
             }
             advance_session(&mut joiner, &mut joiner_stub, PlayerHandle::new(1), 3)?;
             joiner_frames += 1;

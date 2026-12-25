@@ -2,9 +2,8 @@
 //!
 //! Covers:
 //! - `P2PSession::set_input_delay` and `P2PSession::input_delay` round-trip.
-//! - Validation of error paths: non-local handles, oversized delays.
-//! - Per-player isolation: changing one local player's delay does not affect
-//!   another's.
+//! - Validation of oversized delays.
+//! - Two local players share one delay and stay in sync with the remote (#1200).
 //! - Mid-session **increase** of input delay succeeds end-to-end: the queue
 //!   back-fills, the network protocol replays the gap-fill frames to the
 //!   remote peer, and both peers continue to advance without disconnects,
@@ -32,8 +31,9 @@ use crate::common::{
 };
 use fortress_rollback::telemetry::{CollectingObserver, ViolationSeverity};
 use fortress_rollback::{
-    ChaosConfig, FortressError, FortressEvent, InputQueueConfig, InvalidRequestKind, PlayerHandle,
-    PlayerType, ProtocolConfig, SessionBuilder, SessionState,
+    ChaosConfig, DesyncDetection, FortressError, FortressEvent, Frame, InputQueueConfig,
+    InvalidRequestKind, PlayerHandle, PlayerType, ProtocolConfig, SessionBuilder, SessionState,
+    SyncHealth,
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -60,56 +60,14 @@ fn p2p_set_input_delay_changes_delay() -> Result<(), FortressError> {
         .start_p2p_session(socket)?;
 
     // Initial delay should match the builder configuration.
-    assert_eq!(sess.input_delay(PlayerHandle::new(0))?, 0);
+    assert_eq!(sess.input_delay(), 0);
 
-    sess.set_input_delay(PlayerHandle::new(0), 2)?;
-    assert_eq!(sess.input_delay(PlayerHandle::new(0))?, 2);
+    sess.set_input_delay(2)?;
+    assert_eq!(sess.input_delay(), 2);
 
     // Setting again to a different (larger) value also works.
-    sess.set_input_delay(PlayerHandle::new(0), 5)?;
-    assert_eq!(sess.input_delay(PlayerHandle::new(0))?, 5);
-
-    Ok(())
-}
-
-#[test]
-fn p2p_set_input_delay_rejects_remote_player() -> Result<(), FortressError> {
-    let clock = TestClock::new();
-    let (socket, _addr) = create_unconnected_socket(11010);
-    let remote_addr: SocketAddr = ([127, 0, 0, 1], 11011).into();
-
-    let mut sess = SessionBuilder::<StubConfig>::new()
-        .with_protocol_config(protocol_config(&clock))
-        .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_player(PlayerType::Remote(remote_addr), PlayerHandle::new(1))?
-        .start_p2p_session(socket)?;
-
-    let err = sess
-        .set_input_delay(PlayerHandle::new(1), 2)
-        .expect_err("setting delay on remote player should fail");
-    assert!(
-        matches!(
-            err,
-            FortressError::InvalidRequestStructured {
-                kind: InvalidRequestKind::NotLocalPlayer { .. }
-            }
-        ),
-        "expected NotLocalPlayer error, got {err:?}"
-    );
-
-    // input_delay() should also reject remote handles.
-    let err = sess
-        .input_delay(PlayerHandle::new(1))
-        .expect_err("reading delay on remote player should fail");
-    assert!(
-        matches!(
-            err,
-            FortressError::InvalidRequestStructured {
-                kind: InvalidRequestKind::NotLocalPlayer { .. }
-            }
-        ),
-        "expected NotLocalPlayer error, got {err:?}"
-    );
+    sess.set_input_delay(5)?;
+    assert_eq!(sess.input_delay(), 5);
 
     Ok(())
 }
@@ -128,7 +86,7 @@ fn p2p_set_input_delay_rejects_too_large() -> Result<(), FortressError> {
 
     // Use a clearly oversized delay - the default queue length is 128, max delay 127.
     let err = sess
-        .set_input_delay(PlayerHandle::new(0), 10_000)
+        .set_input_delay(10_000)
         .expect_err("oversized delay should fail");
     assert!(
         matches!(
@@ -143,35 +101,62 @@ fn p2p_set_input_delay_rejects_too_large() -> Result<(), FortressError> {
     Ok(())
 }
 
+/// #1200: an `Input` packet has one frame number for all of its sender's slots. When two local
+/// players had different delays, the remote filed one player's inputs under the wrong frame, and
+/// the peers desynced from the first frames.
 #[test]
-fn p2p_input_delay_unaffected_by_other_player() -> Result<(), FortressError> {
-    // Both players are local in a single session.
+fn p2p_set_input_delay_with_two_local_players_stays_in_sync() -> Result<(), FortressError> {
     let clock = TestClock::new();
-    let (socket, _addr) = create_unconnected_socket(11030);
-
-    let mut sess = SessionBuilder::<StubConfig>::new()
-        .with_protocol_config(protocol_config(&clock))
-        .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_player(PlayerType::Local, PlayerHandle::new(1))?
-        .with_input_delay(1)?
-        .start_p2p_session(socket)?;
-
-    assert_eq!(sess.input_delay(PlayerHandle::new(0))?, 1);
-    assert_eq!(sess.input_delay(PlayerHandle::new(1))?, 1);
-
-    sess.set_input_delay(PlayerHandle::new(0), 4)?;
-
-    assert_eq!(
-        sess.input_delay(PlayerHandle::new(0))?,
-        4,
-        "player 0 delay should reflect the new value"
+    let (s1, s2, a1, a2) = create_channel_pair();
+    let builder = || {
+        SessionBuilder::<StubConfig>::new()
+            .with_num_players(3)?
+            .with_protocol_config(protocol_config(&clock))
+            .with_desync_detection_mode(DesyncDetection::On { interval: 1 })
+            .with_input_delay(1)
+    };
+    let (h0, h1, h2) = (
+        PlayerHandle::new(0),
+        PlayerHandle::new(1),
+        PlayerHandle::new(2),
     );
-    assert_eq!(
-        sess.input_delay(PlayerHandle::new(1))?,
-        1,
-        "player 1 delay should be unaffected"
-    );
+    let mut sess1 = builder()?
+        .add_player(PlayerType::Local, h0)?
+        .add_player(PlayerType::Local, h1)?
+        .add_player(PlayerType::Remote(a2), h2)?
+        .start_p2p_session(s1)?;
+    let mut sess2 = builder()?
+        .add_player(PlayerType::Remote(a1), h0)?
+        .add_player(PlayerType::Remote(a1), h1)?
+        .add_player(PlayerType::Local, h2)?
+        .start_p2p_session(s2)?;
 
+    sess1.set_input_delay(3)?;
+
+    synchronize_sessions_deterministic(&mut sess1, &mut sess2, &clock, &SyncConfig::default())
+        .expect("sessions should synchronize");
+    let mut stub1 = GameStub::new();
+    let mut stub2 = GameStub::new();
+    let mut events = Vec::new();
+    for i in 0..60_u32 {
+        poll_with_advance(&mut sess1, &mut sess2, &clock, 3);
+        sess1.add_local_input(h0, StubInput { inp: i * 3 })?;
+        sess1.add_local_input(h1, StubInput { inp: i * i + 1 })?;
+        sess2.add_local_input(h2, StubInput { inp: i })?;
+        stub1.handle_requests(sess1.advance_frame()?);
+        stub2.handle_requests(sess2.advance_frame()?);
+        events.extend(sess1.events());
+        events.extend(sess2.events());
+    }
+
+    assert_no_failure_events(&events, "two local players with a raised delay");
+    assert!(
+        sess2.confirmed_frame() > Frame::new(40),
+        "the match must confirm frames, got {}",
+        sess2.confirmed_frame()
+    );
+    assert_eq!(sess1.sync_health(h2), Some(SyncHealth::InSync));
+    assert_eq!(sess2.sync_health(h0), Some(SyncHealth::InSync));
     Ok(())
 }
 
@@ -296,8 +281,8 @@ fn p2p_set_input_delay_mid_session_increase_succeeds() -> Result<(), FortressErr
     // Mid-session delay increase from 0 -> 3. This bumps `last_added_frame`
     // forward by 3 inside sess1's input queue and must keep both peers
     // consistent (no desync, no sequence violation, no disconnect).
-    sess1.set_input_delay(PlayerHandle::new(0), 3)?;
-    assert_eq!(sess1.input_delay(PlayerHandle::new(0))?, 3);
+    sess1.set_input_delay(3)?;
+    assert_eq!(sess1.input_delay(), 3);
 
     // Phase 2: drive 10 more frames after the change. Inputs continue to be
     // consistent so the local prediction matches the remote input -- if the
@@ -342,7 +327,7 @@ fn p2p_set_input_delay_mid_session_increase_succeeds() -> Result<(), FortressErr
     );
 
     // Final delay is still 3.
-    assert_eq!(sess1.input_delay(PlayerHandle::new(0))?, 3);
+    assert_eq!(sess1.input_delay(), 3);
 
     Ok(())
 }
@@ -391,8 +376,8 @@ fn p2p_set_input_delay_mid_session_increase_works_with_large_delta() -> Result<(
     let frame_before_change_2 = sess2.current_frame();
 
     // Large delta: 0 -> 8.
-    sess1.set_input_delay(PlayerHandle::new(0), 8)?;
-    assert_eq!(sess1.input_delay(PlayerHandle::new(0))?, 8);
+    sess1.set_input_delay(8)?;
+    assert_eq!(sess1.input_delay(), 8);
 
     // Phase 2: 12 more frames.
     drive_frames(
@@ -411,7 +396,7 @@ fn p2p_set_input_delay_mid_session_increase_works_with_large_delta() -> Result<(
     assert_eq!(sess2.current_state(), SessionState::Running);
     assert_eq!(sess1.current_frame(), frame_before_change_1 + 12);
     assert_eq!(sess2.current_frame(), frame_before_change_2 + 12);
-    assert_eq!(sess1.input_delay(PlayerHandle::new(0))?, 8);
+    assert_eq!(sess1.input_delay(), 8);
 
     Ok(())
 }
@@ -481,8 +466,8 @@ fn p2p_set_input_delay_mid_session_survives_seeded_chaos() -> Result<(), Fortres
 
     let frame_before_change_1 = sess1.current_frame();
     let frame_before_change_2 = sess2.current_frame();
-    sess1.set_input_delay(PlayerHandle::new(0), 3)?;
-    assert_eq!(sess1.input_delay(PlayerHandle::new(0))?, 3);
+    sess1.set_input_delay(3)?;
+    assert_eq!(sess1.input_delay(), 3);
 
     drive_frames(
         &mut sess1,
@@ -547,7 +532,7 @@ fn p2p_set_input_delay_pending_output_full_preserves_delay() -> Result<(), Fortr
     let frame_before = sess1.current_frame();
     let confirmed_before = sess1.confirmed_frame();
     let err = sess1
-        .set_input_delay(PlayerHandle::new(0), 1)
+        .set_input_delay(1)
         .expect_err("pending-output capacity should reject the delay increase");
     assert!(
         matches!(
@@ -562,7 +547,7 @@ fn p2p_set_input_delay_pending_output_full_preserves_delay() -> Result<(), Fortr
         "expected InputDelayMidSessionPendingOutputFull, got {err:?}"
     );
 
-    assert_eq!(sess1.input_delay(PlayerHandle::new(0))?, 0);
+    assert_eq!(sess1.input_delay(), 0);
     assert_eq!(
         sess1.current_frame(),
         frame_before,
@@ -618,7 +603,7 @@ fn p2p_set_input_delay_mid_session_decrease_returns_error() -> Result<(), Fortre
 
     // Attempt to decrease the delay. This must be rejected.
     let err = sess1
-        .set_input_delay(PlayerHandle::new(0), 0)
+        .set_input_delay(0)
         .expect_err("decreasing input delay mid-session should return an error");
 
     assert!(
@@ -635,7 +620,7 @@ fn p2p_set_input_delay_mid_session_decrease_returns_error() -> Result<(), Fortre
     );
 
     // Delay stays unchanged.
-    assert_eq!(sess1.input_delay(PlayerHandle::new(0))?, 2);
+    assert_eq!(sess1.input_delay(), 2);
 
     Ok(())
 }
@@ -693,7 +678,7 @@ fn p2p_set_input_delay_mid_session_multi_local_returns_error() -> Result<(), For
     // Now attempt to increase delay for a single local player on sess1 while
     // there are still 2 local players. Must be rejected.
     let err = sess1
-        .set_input_delay(PlayerHandle::new(0), 2)
+        .set_input_delay(2)
         .expect_err("multi-local mid-session increase should be rejected");
 
     assert!(
@@ -709,8 +694,7 @@ fn p2p_set_input_delay_mid_session_multi_local_returns_error() -> Result<(), For
     );
 
     // Delay stays at 0 after the rejected attempt.
-    assert_eq!(sess1.input_delay(PlayerHandle::new(0))?, 0);
-    assert_eq!(sess1.input_delay(PlayerHandle::new(1))?, 0);
+    assert_eq!(sess1.input_delay(), 0);
 
     Ok(())
 }

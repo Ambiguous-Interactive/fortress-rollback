@@ -271,16 +271,13 @@ impl InputBytes {
                     });
                 }
 
-                // Track the frame - use the first non-NULL frame we see.
-                // All inputs in a single send *should* have the same frame, but if not,
-                // log it and continue with the first frame (the data is still valid).
+                // Use the first non-NULL frame. The packet has one frame number for all players, so
+                // the receiver files an input with another frame under the wrong one.
                 if frame == Frame::NULL && input.frame != Frame::NULL {
                     frame = input.frame;
                 } else if frame != Frame::NULL && input.frame != Frame::NULL && frame != input.frame
                 {
-                    // This indicates a bug in the calling code, but we can still
-                    // proceed - the serialized bytes are correct, just the frame
-                    // metadata is inconsistent.
+                    // A bug in the calling code: all local players share one input delay (#1200).
                     report_violation!(
                         ViolationSeverity::Warning,
                         ViolationKind::InternalError,
