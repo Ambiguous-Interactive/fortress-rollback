@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798158204002,
+  "lastUpdate": 1798164938289,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "068d8370347ffa3ee3f6664ab1187391688b22b4",
-          "message": "fix(sessions): a checksum frame saved without a checksum is skipped, not waited on (#1077) (#1078)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1077 (finding 1 of bug-hunt digest #1069, lens\n`desync-checksum-replay`).\n\n## Defect\n\n`check_checksum_send_interval` advanced `last_sent_checksum_frame` only\npast an exact saved cell that held a checksum. A scheduled frame the\napplication saved without one kept the cursor on that frame until its\ncell was overwritten.\n\n- **Advancing play:** the stall lasted up to the ring's length. It then\nreported a misleading `Cell not found` violation and skipped the frames\nin between.\n- **`recover_confirmed_inputs`:** nothing overwrote the cell, so no\nlater frame was ever reported. Desync detection stopped while\n`sync_health` kept answering from the last verified frame.\n\n## Fix\n\nWaiting cannot bring a checksum:\n\n- Only the application writes cells.\n- A rollback never re-saves the frame it loads, and replays only frames\nabove the confirmed one.\n- A coordinated drop never cuts below the confirmed frame.\n- A hot-join re-simulation arms `disconnect_frame`, which the existing\ndeferral catches before this point.\n\nThe cursor now skips the frame. Telemetry is structured:\n\n- Every skip counts in the new\n`SessionMetrics::checksum_frames_saved_without_checksum`, documented in\n`docs/telemetry.md`. `SessionMetrics` is `#[non_exhaustive]`, so the new\nfield is not a breaking change.\n- The first skip reports one `StateManagement` warning telling the\napplication to include a checksum or set `DesyncDetection::Off`. An\napplication that never supplies one at `interval: 1` gets one warning,\nnot one per frame.\n- History pruning still runs against the scheduled frame. The `if let`\nbecame a `let … else`, and every other path is unchanged: the\nbasis-token defensive return, pruning before insertion, and the\nhigh-water metric on insert.\n\n## Tests\n\n| Test | On main | Here |\n| --- | --- | --- |\n|\n`sessions::p2p::a_checksumless_save_does_not_block_later_checksum_reports`\n(EveryFrame and Sparse, held still by `recover_confirmed_inputs`) |\nverified `[2, 2]`, frame 6 never reported | `[6, 6]`; one skip and one\nwarning per peer; no cell miss |\n|\n`sessions::p2p::a_checksumless_lockstep_save_is_skipped_not_reported_missing`\n| cursor held, then a lockstep cell miss | skipped at once; verified\npast frame 4 |\n|\n`p2p_session::tests::checksumless_saves_warn_once_and_count_every_frame`\n| n/a (new counter) | 3 counted, 1 warning |\n|\n`p2p_session::tests::missing_local_checksum_still_prunes_history_by_scheduled_frame`\n(from #232) | pinned the retry | pins the skip, the counter and the\nwarning; pruning assertions kept |\n\nHand mutants, each killed: the cursor not advanced (both save modes, and\nlockstep), the warn-once latch removed, the warning suppressed, and the\ncounter dropped (a compile-time kill).\n\n## Docs\n\n- The user guide says what a checksum-less scheduled save does, and no\nlonger says checksums are \"computed automatically\".\n- Its generic game-loop example now saves\n`compute_checksum(&*game_state).ok()`. The markdown verifier auto-skips\nthat block, so I compiled it by hand in a scratch crate.\n- The two #995 floor-round CHANGELOG entries are merged into one,\nkeeping the \"after one drop\" qualifier, so `[Unreleased]` stays within\nits 24-entry budget.\n\n## Validation\n\n- `cargo fmt --check` and clippy (all targets, full feature set, `-D\nwarnings`).\n- `cargo tfull`, the hot-join workspace suite, and `agent-preflight\n--full` on the rebased tree: 4073 and 4074 passed; 34 preflight checks\npassed.\n- `violation_sites.py --write`: the baseline gains the one new site.\n- `public_api_census.py --write`: the snapshot gains\n`SessionMetrics::checksum_frames_saved_without_checksum` and its\n`metrics::` re-export, classified like `hot_join_serves_deferred`. CI\nround 1 caught this, because local preflight does not run the census.\n- `model-impact.py affected --base origin/main`: no mapped verification\nimpact.\n\n## Review\n\nA fresh-context review found no Critical or Major issue. It reproduced\nthe red result on main and confirmed the safety argument mode by mode:\nEveryFrame, Sparse, lockstep, recovery, 2-peer and N-peer hot-join,\n`release_floor` and peer alignment.\n\nFixed here:\n\n- Minor: the lockstep path and the unit test's warning had no coverage.\n- Nits: a stale lockstep comment, the safety comment's overclaim, the\nCHANGELOG qualifier, the user-guide example and wording, and the warning\nvolume, now warn-once plus a counter.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-14T16:33:50Z",
-          "tree_id": "bc0f1ad264928ef55fa7aaf1e1b3794648b81133",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/068d8370347ffa3ee3f6664ab1187391688b22b4"
-        },
-        "date": 1797266860426,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 33719,
-            "range": "± 2862",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 16070,
-            "range": "± 721",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 538,
-            "range": "± 101",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 722,
-            "range": "± 39",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5383,
-            "range": "± 104",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2877,
             "range": "± 212",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "06399e57250b64f23d2eebf52065ecacd4530bfa",
+          "message": "fix(hot-join): refuse joins for a slot that shares its address (#1186) (#1193)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nFixes #1186. **Merge order: first of three this session.**\n\nA hot-join request for a reserved slot whose address also holds another\nslot went wrong in three ways:\n\n- a live player at that address was disconnected (2 machines);\n- the whole mesh stopped until the serve timed out (3+ machines);\n- when the join completed, for example for one slot of a departed couch\nco-op peer, the match desynced.\n\nThe cause is shared. A joiner sends input for exactly one player, but an\nendpoint splits each packet over every slot it owns.\n\n**Can anyone use this layout legitimately? No.** It looks fine while\nexactly two frames are in flight, and desyncs otherwise. Evidence and\nthe full reasoning are on the issue.\n\n**Fix, in both places:**\n\n- `start_p2p_session` rejects a reserved slot that shares its address\nwith another remote player.\n- The host refuses such a request at runtime too, because the slots of a\ndropped couch co-op peer become reserved after the build. A live\nplayer's request is ignored. A joiner is turned away at once instead of\nwaiting forever.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n\nThe builder now returns an error for a layout that could only desync.\n\n## Verification Impact\n\n- [x] `none` — `model-impact.py affected --base origin/main` reports no\nmapped change\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n\n## Testing\n\n**Tests added** (each failed first on be3b1283, except the halted-host\ncases):\n\n- `a_join_request_from_a_live_player_opens_no_serve`: running and halted\nhost, 2 and 3+ machines. The halted cases already passed since #1182 and\nstay as controls.\n- `a_joiner_for_a_slot_that_shares_its_address_is_turned_away`: 2 and 3+\nmachines.\n- `a_reserved_slot_that_shares_its_address_is_rejected`: the builder,\nwith a spectator at the same address as the accepted control.\n\n**Checks:** 4,204 tests (`tfull`) and 4,189 (`tokio,json,hot-join`)\npass, as do doctests, rustdoc, clippy with no features and with the\nexact `ci-rust.yml` set, the script tests and the full preflight. Six\nhand mutants of the new logic were all killed.\n\n**Risk:** a session built with the rejected layout now fails at start.\n**Rollback:** revert this PR.\n\n## Related Issues\n\nFixes #1186\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-25T02:01:27Z",
+          "tree_id": "b5497a7176567bbfb7d09ebd90641e128dbd4bd8",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/06399e57250b64f23d2eebf52065ecacd4530bfa"
+        },
+        "date": 1798164936258,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 61922,
+            "range": "± 2945",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 30870,
+            "range": "± 666",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1740,
+            "range": "± 96",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1579,
+            "range": "± 72",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3143,
+            "range": "± 199",
             "unit": "ns/iter"
           }
         ]
