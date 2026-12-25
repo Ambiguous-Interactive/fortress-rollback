@@ -298,7 +298,7 @@ fn input_delay_trades_latency_for_work_at_a_fixed_window() {
     );
     // Within 1%: a reduction bought by deeper lag would show as frames of
     // extra lag. One seed's means differ by a few percent either way, so this
-    // compares the mean over eight; over 80 seeds delay 3 is 1.5% shallower.
+    // compares the mean over eight; over 80 seeds delay 3 is 1.8% shallower.
     #[allow(clippy::cast_precision_loss)]
     let mean_lag = |input_delay| {
         let seeds = SEED..SEED + 8;

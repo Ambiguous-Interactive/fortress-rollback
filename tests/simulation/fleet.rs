@@ -5693,7 +5693,7 @@ fn nightly_rare_state_coverage_cell_is_present_and_exercises_ring_and_prediction
 /// still below it. A 750-step run lets every survivor catch up, which left the
 /// row vacuous: making the arm fail unconditionally kept it green (#990). These
 /// interleavings end 21 to 30 steps after the remove at step 618. They came
-/// from a search over end steps 624 to 750 in strides of 3, PCT seeds `0..24`
+/// from a search over end steps 624 to 747 in strides of 3, PCT seeds `0..24`
 /// and 0 to 2 priority changes, which reached the arm in 109 of 3,024 runs, all
 /// ending between steps 639 and 660. Each run must pass, and together they
 /// must reach the arm (`lagging_freeze_observations_skipped`), so a protocol
