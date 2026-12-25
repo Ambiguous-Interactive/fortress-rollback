@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798234426634,
+  "lastUpdate": 1798235387741,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "df78f5e11a0b59c312836df643cff32550e48260",
-          "message": "fix(spectator): order connection-status epochs across the u16 wrap (#1119) (#1120)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nFixes #1119. It also takes the bot's review follow-up from #1117: a\nstale slot that cannot be recorded now fails closed, by dropping the\nhost.\n\n## Problem\n\nA host arms a slot's `ConnectionStatus::epoch` with `wrapping_add` on\nevery connected/disconnected transition. The spectator ordered epochs as\nplain integers in five places, all in `convergence.rs`:\n- the per-host high-water, and since #1117 the stale mask that keeps a\nreport's freeze out of convergence;\n- the drop-witness reset;\n- the reactivation provenance check;\n- the adopted-drop witness.\n\nAfter 65,536 transitions of one slot on one host, the epoch wraps to 0:\n- the follow of a drop at 65535 fails provenance (`0 >= 65535`);\n- every later report from that host looks stale;\n- so the spectator stops tracking the slot.\n\nThe mesh side compares epochs only for equality, so this is\nspectator-only.\n\n## Fix\n\n- **`epoch_newer(a, b)`:** serial-number order (RFC 1982). `a` is newer\niff the forward distance from `b` is in `1..0x8000`. One host's epochs\nstay within a short window of each other, so the order is unambiguous.\nAll five sites use it.\n- **`epoch_at_or_after(a, b)`:** `a == b || epoch_newer(a, b)`. The two\ngates that need a report at or past an epoch use it: the provenance gate\nand the stale check. At exactly `0x8000` apart neither epoch is newer,\nso these gates fail closed there: the report is stale and unwitnessed.\nThat case is unreachable in practice.\n- **`host_status_epoch` becomes `Option<u16>`:** before a host's first\nreport there is nothing to compare with. Without this, a first epoch at\nor above `0x8000`, such as the one a hot-joined host carries from its\nsnapshot, would look older than an initial 0 and be marked stale.\n- **The high-water never moves back:** a stale report no longer touches\nit. Before, `max` did the same job.\n- **Fail closed (from #1117's review):** if a stale slot cannot be\nrecorded, which needs more than 64 slots and an allocation failure,\n`witness_host_status_reports` returns `None`. It marks every stale slot\nin a read-only first pass, so it has changed nothing by then.\n- **Drop the host rather than stall:** the input was already acked and\nwill not be re-sent, so a report the spectator cannot stage leaves its\nframe incomplete for good. `handle_host_input` now returns `false` in\nthat case, and the caller drops the host with a `Disconnected` event, as\nit does for an input without a snapshot. The same applies when the frame\nsnapshot itself cannot be allocated: before, that was a silent return\nthat stalled the stream; it now reports an Error violation and drops the\nhost.\n\nThe CHANGELOG folds this into the spectator entry: 274 characters, 24\nentries. The violation baseline is now 333: one message changed, and the\nsnapshot allocation failure is a new Error site.\n\n## Tests (red first)\n\n| Test | Case | On main |\n| --- | --- | --- |\n| `a_follow_across_the_epoch_wrap_is_followed` | a drop at epoch 65535,\nthen a follow at epoch 0 | **fails**: the follow is refused, and the\nslot stays frozen |\n| `a_lower_freeze_after_the_epoch_wrap_is_folded` | two hosts across the\nwrap; host 1's lower freeze (7) of the drop at epoch 1 | **fails**: host\n1's report looks stale, and the latch stays at 9 |\n| `a_hosts_first_report_is_never_stale` | a host whose first report\ncarries epoch 40,001 lowers the freeze | passes; it pins the `Option`\nhigh-water against a naive serial change |\n| `the_drop_witness_and_high_water_order_epochs_across_the_wrap` | the\nwitness resets from 65535 to 1; two later reports at 65535 are both\nstale; the high-water stays 1 | |\n| `epoch_order_is_serial` | boundaries of both orders: equal, ±1, the\nwrap, `0x7fff`, `0x8000`, `0x8001` | |\n| `a_report_half_the_epoch_space_away_is_refused` | provenance and\nstaleness at `0x8000` from the witness or high-water | |\n| `a_first_report_past_half_the_epoch_space_is_not_stale` | the\nunit-level form of the first-report check | |\n| `adopting_a_drop_after_the_wrap_resets_the_witness` | the adopted-drop\nsite, across the wrap | |\n\nEnd to end, `a_lower_freeze_after_the_epoch_wrap_is_folded` needs the\nfollow at epoch 0 first, so on main it fails there.\n`the_drop_witness_and_high_water_order_epochs_across_the_wrap` pins the\nepoch-1 report's staleness on its own.\n\nHand mutants, each caught:\n- `<= 0x8000`, and no zero check;\n- a high-water that moves back on a stale report, and one that starts at\n`Some(0)`;\n- strict provenance, and the half-range form of provenance and\nstaleness;\n- plain `>` for the witness reset and the adopted drop, and plain `<`\nfor staleness;\n- a second pass that ignores the stale mask;\n- `epoch_at_or_after` without equality.\n\nThe drop-the-host paths need an allocation failure to reach, so no test\ncovers them.\n\n## Model (`SpectatorReactivationEpoch.tla`)\n\nThe spec compared generations as integers, so it could not see the wrap.\n- **Statuses** still carry the generation, for the ground-truth\ninvariants.\n- **Every spectator-side epoch comparison** goes through `EpochNewer`.\nIt compares wire epochs `Wire(g) = (EPOCH_BASE + g) % EPOCH_MOD` in\nserial order, as `epoch_newer` does.\n- **The high-water** no longer moves back on a stale report.\n- **The stale check and the provenance gate** use `EpochAtOrAfter`, as\nproduction does.\n\nAll configs run at `EPOCH_MOD = 8` and `EPOCH_BASE = 6`, so generations\n0..3 travel as wire epochs 6, 7, 0, 1. That puts every gate across the\nwrap.\n\n| Config | Result |\n| --- | --- |\n| `Epoch` (default, CI) | PASS, 10,890 distinct states |\n| `EpochProvOnly` | PASS, 10,946 distinct states |\n| `EpochBlind` | `NoFalseResurrection` violated, as before |\n| **`EpochWrapBlind`** (new; pre-#1119 plain order, both gates on) |\n`GateAcceptsBoundaryWitness` violated: a genuine rejoin after the wrap\nis frozen out |\n\nI ran TLC locally with the cached `tla2tools.jar`, whose SHA-256 matches\nthe pinned `.tla-tools-digest`. On main, the TLA+ job is red for an\nunrelated reason: the download digest mismatch tracked by #1093.\n\n## Validation\n\n- **Formatting and lints:** `cargo fmt` OK. `clippy` OK, both with\n`--all-targets --features hot-join,tokio,json` and without features.\n- **Tests:**\n  - full suite: 4,132 passed;\n  - hot-join suite: 4,133 passed;\n  - spectator tests: 210 passed;\n- `cargo nextest list --locked --all-targets --features\ntokio,json,hot-join,violation-census` OK.\n- **Preflight:** `preflight --full` OK.\n- **Checks:**\n  - public API census matches (2,983 symbols);\n  - violation baseline: 333, matching;\n  - changelog release-ready: OK;\n  - TLA config consistency: OK, and its tests pass (39);\n  - model impact: verification update present.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T04:59:23Z",
-          "tree_id": "829be1303cfdd102ea4c78f285167dba288fdf6e",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/df78f5e11a0b59c312836df643cff32550e48260"
-        },
-        "date": 1797570747216,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 40057,
-            "range": "± 137",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 24840,
-            "range": "± 126",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1243,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2770,
-            "range": "± 166",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 6287,
             "range": "± 166",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "e2ce92e2f7d559ddcdfbce35f0554aa38d2a6024",
+          "message": "refactor(api)!: remove public paths and error variants nobody needs (#1240) (#1243)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nRelates to #1240. The operator approved groups 1, 3, 4, 5 and 8 to\nstart. No capability is lost. The public API snapshot goes from 1,940 to\n1,713 symbols.\n\n| Group | Removed | Use instead |\n| --- | --- | --- |\n| 1 | The public module `metrics` | The same names at the crate root |\n| 3 | `PlayerRegistry`, also from `__internal` | `P2PSession`'s own\nmethods |\n| 4 | The public module `replay` | The same names at the crate root;\n`MAX_ZERO_SIZED_INPUTS` is now there too |\n| 5 | `DeltaDecodeReason`, `InternalErrorKind::{DeltaDecodeError,\nDeltaEncodeEmptyReference, DeltaEncodeInputLengthMismatch}` | Nothing.\nThese report library bugs, now as `InternalErrorKind::Custom` |\n| 8 | Error variants that nothing built:\n`InvalidRequestKind::{InputDelayTooLarge, MaxFramesBehindInvalid,\nCatchupSpeedInvalid}`,\n`SerializationErrorKind::SpectatorEndpointCreationFailed`,\n`InvalidFrameReason::Negative` | Nothing |\n\n**Worth a look**\n\n- For group 5, the two byte lengths of a delta-encode mismatch are no\nlonger in the error. They are still in the violation that is reported at\nthe same place.\n- The overview texts of the `metrics` and `replay` modules no longer\nappear in the generated docs. Each type keeps its own docs, and\n`docs/replay.md` covers replays.\n- Seven doc examples of `PlayerRegistry` are gone with the type. Its\nunit tests cover the same methods.\n- The changelog was full, so two #1173 entries became one.\n\nThe migration guide lists every removed item. The other groups of #1240\nare untouched.\n\n**Checks:** 4,204 tests with `hot-join,json`, doc tests, rustdoc links,\n3,673 script tests, Clippy (no features and the full CI set), preflight\n`--full`, and `cargo check` of the fuzz and replay-fixture crates.\n\"Semver Check\" is expected to be red until the release.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-25T21:33:45Z",
+          "tree_id": "eb81630ee9f31d2fadcb89f682fce938ca202665",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/e2ce92e2f7d559ddcdfbce35f0554aa38d2a6024"
+        },
+        "date": 1798235385502,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 61929,
+            "range": "± 2448",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 30360,
+            "range": "± 777",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1684,
+            "range": "± 139",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1554,
+            "range": "± 49",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3001,
+            "range": "± 187",
             "unit": "ns/iter"
           }
         ]
