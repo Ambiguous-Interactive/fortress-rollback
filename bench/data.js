@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798191087474,
+  "lastUpdate": 1798220222176,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "4b7a1d8fa281e5c7a981b643c75625e6e9846035",
-          "message": "fix(spectator): send each forwarded frame with the status it had (#1097) (#1102)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1097. The operator chose per-frame status (no wire change) over\nadding the reopen frame to `ConnectionStatus`.\n\n## Problem\n\nA spectator labels each frame from the connect-status of the packet that\ndelivered it. A status names a dropped slot's freeze frame, but never\nthe frame the slot reopened at. A host sent every frame with its status\nat send time, and re-sent every unacknowledged frame with its *current*\nstatus. So:\n\n1. **Frozen frames sent after a reopen.** A host forwards a frame only\nonce it is confirmed, so it can reopen a slot before it forwards the\nframes below the activation frame. Those frames, whether first sent or\nre-sent after the reopen, arrived connected. The spectator played the\nforwarded value as `Confirmed`, where the mesh played the frozen input\nas `Disconnected`.\n2. **Late follow.** If the slot dropped again before the host forwarded\nits first live frames, or the packets of that era were lost until then,\nevery packet showed the slot disconnected. A disconnected→disconnected\nmerge only takes the lower freeze, so the spectator never followed the\nreopen.\n\n## Fix\n\n**Host** (`src/sessions/p2p_session/spectator_status.rs`):\n- All four host reopen sites go through `reopen_local_connect_status`:\nthe 2-peer serve, the N-peer coordinator commit, the survivor's reopen,\nand a survivor's reopen on `JoinCommitted`. The N-peer joiner's apply\ncalls `record_spectator_reopen` for its own slot. A reopen that ended a\ndrop is recorded as `SpectatorReopen { activation, frozen, live }`, but\nonly while a spectator is attached. Without one, the stream never runs\nto forget it.\n- Each slot keeps its owed reopens in activation order, inline in a\n`SmallVec` with no heap use, at most 4. A fifth reopen drops the oldest\nand reports a violation. In an honest mesh one or two are owed at a\ntime: each needs a drop and a hot-join round trip, and the stream trails\nthe confirmed frame.\n- Each forwarded frame gets the status that held for it:\n  - below the earliest activation frame: the drop that reopen ended;\n- from a reopen's activation frame up to the freeze of the drop that\nended its live era: connected, in the reopen's epoch. That drop is the\none the next reopen ended, or the current status after the latest\nreopen;\n  - past that freeze: the drop.\n- A record is forgotten once the stream forwards its activation frame:\nthe spectator has then seen the slot connected. It is also forgotten\nwhen that reopen is reverted (`restore_pre_reopen_frozen_state`, matched\nby activation frame). The per-frame table is a reused per-player\nscratch, so a frame costs no allocation.\n\n**Endpoint** (`src/network/protocol/status_runs.rs`, `transport.rs`):\n- A spectator link keeps the status each unacknowledged frame was queued\nwith. Consecutive frames whose slots share an era (the same\n`disconnected` and `epoch`) form one run, so an advancing `last_frame`\nstarts no new run. A run allocates only when an era changes, and runs\nare trimmed on ack.\n- A re-send that spans runs goes out as one `Input` per run. A later\nbatch is encoded against the frame before it (`blank_reference =\nfalse`), which the receiver already decodes against\n(`recv_inputs[start_frame - 1]`). The run lookup walks forward from the\nprevious frame's run, so a send is O(frames + runs).\n- Without any ack, only the first batch goes out. A receiver that holds\nnothing decodes a batch against the blank input, so a lone continuation\nwould be misread. With an ack held, a receiver that missed the first\nbatch drops the later one as a gap (pinned).\n- A slot still in a run's era is sent with its current status, so a\nlowered freeze still reaches the spectator. While every slot stays in\nthe era of the unacknowledged frames, there is one run and the packet is\nbyte-identical to before.\n- After an era change, a re-send of the frames queued before it keeps\ntheir era, including a poll-time retry with nothing new queued. A\nspectator reads a status only from frames it newly receives, so those\nframes must carry their own.\n- If a frame's status cannot be recorded (an allocation failure), the\nspectator link closes before queueing it: a violation, a Goodbye, and\n`Event::Disconnected`, on which the session drops the spectator. Sending\nthe frame under the previous run would make its label permanent once\nacked, and skipping it would shift every later frame's number (#1103).\n- Player links record nothing and are unchanged.\n\n`frozen_eras`' residual doc is rewritten, and `docs/architecture.md`\nlists the new endpoint field. The CHANGELOG #1039 entry now covers\n#1097, and `[Unreleased]` stays at 24 entries, none over 280 characters.\n`PLAN.md` drops the landed #1084 follow-up and queues #1090 item 1 and\n#1101. Two new violation sites are added to the baseline: a link closed\nbecause a run could not be recorded, and a reopen history overflow.\n`PLAN.md` also queues #1103 (P2).\n\n## Tests\n\n| Test | Pins |\n| --- | --- |\n| `a_spectator_link_resends_each_frame_with_its_own_status`: frames\n0..=3 are lost under the drop, then 4..=6 go out connected; checks each\nframe's decoded input and status | **fails on main 48bc9d4b**: frames\n0..=3 arrive connected |\n| `a_spectator_link_splits_a_resend_at_a_status_change`: with an ack\nheld, two batches; the later alone is a gap; together they decode to the\ninputs sent | **fails on main** on the batch count |\n| `a_host_forwards_each_frame_with_the_status_it_had`: slot dropped at\n2, reopened at 6, dropped at 7, all before the stream forwards frame 0.\nIt forwards 0..=8 through `send_confirmed_inputs_to_spectators`, the\nspectator acking each, and asserts every frame's status | its API is\nnew, so it cannot run on main as is. It fails if the send site sends the\ncurrent status (main's behaviour), or never forgets a forwarded record |\n| `a_host_resend_spanning_a_reopen_splits_by_status`: the same host with\nframes 4..=8 unacknowledged; the re-send is one `Input` per status, each\nfrom its first frame | fails if the split ignores status changes |\n| `a_reverted_reopen_is_forgotten_by_the_spectator_stream`:\n`restore_pre_reopen_frozen_state` forgets the reverted record | fails if\nthe revert forgets nothing |\n| `a_spectator_link_that_cannot_record_a_status_closes` | the close\nitself; the call site needs an allocation failure to reach |\n| `a_second_reopen_before_the_stream_catches_up_keeps_the_first`: drop,\nreopen at 6, drop at 8, reopen at 12, before the stream reaches 6; then\nthe cap overflow | fails with the earlier single-record version of this\nPR |\n|\n`npeer_joiner_with_own_spectator_flushes_contiguously_from_snapshot_frame`,\nextended: the joiner forwards S under the carried drop and F live |\nfails if the apply records nothing |\n| `a_spectator_reopen_is_kept_until_reverted_or_forwarded`,\n`spectator_status::tests::*`, `status_runs::tests::*` | unit pins |\n\nAn earlier revision of this PR said its host test failed on main. Review\nfound it passed there and pinned nothing: frames below a 2-peer\nactivation are skipped as unservable, and the Input it read predated the\nreopen. It is replaced by\n`a_host_forwards_each_frame_with_the_status_it_had`. That skip has a\npre-existing consequence on a started stream, filed as #1103.\n\nEvery operator in the new code was mutated by hand. Each mutant fails a\ntest above or does not compile, with three exceptions:\n- `run_from(None, ..)` in place of `run_from(run, ..)` changes only the\ncost.\n- The `epoch != live.epoch` check in `live_status` is defensive: every\ndrop raises the epoch, so deleting it changes nothing. Flipping it to\n`==` fails.\n- The record-failure branch at the call site needs an allocation failure\nto reach.\n\n## Validation\n\n- Tier on 8fed5f29: fmt, clippy (lib and all targets, with and without\n`hot-join`), full suite 4111, hot-join suite 4112, preflight,\nall-targets listing, API census, model impact (none mapped),\nprotocol-version claims and the violation-site baseline (327) all pass.\n- Two fresh-context review rounds: round 1 found one Major (the host\ntest pinned nothing), round 2 found no Critical or Major; all their\nMinors are fixed here.\n- Not changed: the send path's per-run status `Vec`s allocate\ninfallibly, as the `clone_into` they replace did.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T01:01:29Z",
-          "tree_id": "0e99444cac0d0e3f40535ff72d10f2eb76dab1d9",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/4b7a1d8fa281e5c7a981b643c75625e6e9846035"
-        },
-        "date": 1797556565267,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 38589,
-            "range": "± 178",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 25005,
-            "range": "± 137",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 12",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1244,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2775,
-            "range": "± 167",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2843,
             "range": "± 193",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "c2fa42ca6175214edcdafbf61c3ce2ef7674d0c9",
+          "message": "fix(sessions): keep the origin of a re-queued timeout removal (#1221) (#1224)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Merge order: first of three** (next: #1223, then a #593 slice).\n\nA timeout removal that lost its attempt to another removal was queued\nagain without its origin. It then counted as an explicit request and\nskipped the survivor-majority check. If the other removal had shrunk the\nsession to two machines, one of them removed the other alone, although\nthat peer was alive and connected. Both could then play on with\ndifferent histories.\n\n**Reproduced.** Three real sessions on `ContinueWithout`, no hot-join: A\ntimes out on B, B's removal of C supersedes A's attempt, the link\nrecovers, C is removed, and A then certifies B's removal alone. Before\nthe fix the new test fails with\n\n```text\nassertion `left == right` failed: A must not certify B's removal alone after its own timeout\n  left: [PlayerHandle(2), PlayerHandle(1)]\n right: [PlayerHandle(2)]\n```\n\n**Fix.** Each recorded local request now has its origin, and all three\nrequeue branches use one helper that keeps it. Only an explicit request\n(`remove_player`, or a goodbye that the session handled) makes a removal\nexplicit. In the case above, A now fails closed, as it does for any\ntimeout in a two-machine session.\n\nIf an endpoint plays several slots, a request for any of them counts,\nalso one made after the removal was queued again. A reviewer found that\ncase in the first version of this fix.\n\n**Behavior to know:** a goodbye that arrives after the same peer already\ntimed out changes nothing, because the endpoint reports only the first\nof the two. Such a removal now fails closed in a two-machine session. It\ndid so before too, unless it had been queued again.\n\nFixes #1221\n\n## CAP posture\n\nUnchanged: membership is PC/EC and fails closed. This closes a path\naround the rule. `docs/specs/consensus-posture.md` and\n`docs/reconnect-playbook.md` now say what happens to a removal that is\nqueued again.\n\n## Risks and rollback\n\nA session that used to go on alone after this sequence now stops. That\nis the documented rule. No wire or API change. Rollback: revert this\ncommit.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n\n## Verification Impact\n\n- [x] `none` — `model-impact.py affected --base origin/main` passes\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`rebased_timeout_does_not_become_lone_explicit_drop_after_epoch_shrink`:\nthe three-session test from the issue.\n- The existing tests of the three requeue branches now check the origin,\nwith a new automatic case.\n- `a_rebased_removal_in_a_two_member_session_needs_an_explicit_request`:\nexplicit still succeeds with two members, automatic fails closed.\n- Hand mutants: 14 faults in the new code, each caught by a test.\n- Repeated requests (also for a join coordinator after the snapshot),\nendpoints with several slots, and a joiner before its snapshot.\n\nRun locally on `72e91839`: `cargo tfull`, the `hot-join` suite,\ndoctests, Clippy with no features and with the full set, rustdoc, script\ntests, and `agent-preflight.py --full`. The real-UDP peer tests ran too.\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-25T17:23:31Z",
+          "tree_id": "2bf480b22fefd4e98485eea5bfdfe486ceed8458",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/c2fa42ca6175214edcdafbf61c3ce2ef7674d0c9"
+        },
+        "date": 1798220220206,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39981,
+            "range": "± 171",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 25961,
+            "range": "± 108",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1090,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1243,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2785,
+            "range": "± 166",
             "unit": "ns/iter"
           }
         ]
