@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798164938289,
+  "lastUpdate": 1798165808752,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "503225ed0bb5d209a5922eb33a0a90b33717f762",
-          "message": "test(simulation): the PCT lagging-survivor row reaches its oracle arm again, and proves it (#990) (#1079)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #990.\n\n## Problem\n\n`pct_lagging_survivor_does_not_fake_a_freeze_divergence` was written to\nreach the freeze-frame oracle's lagging-survivor arm, where a survivor\nwhose confirmed prefix ends before the earliest observed freeze has\nnothing to disagree with. It no longer reached it.\n\nThe oracle judges the final state, and the row had grown to 750 steps,\nso every survivor caught up past the freeze before the end. Mutating the\narm to fail unconditionally left the row green.\n\n## Search\n\nThe search used the D14 lossy graceful-remove schedule with the arm\nmutated to fail. Its mutated failures were tagged so they could be told\napart from the reaching arm's.\n\n| End steps | PCT seeds | Priority changes | Runs | Reached the arm |\n| --- | --- | --- | --- | --- |\n| 750 | `0..300` | 0, 1, 2, 3, 5, 8 | 1,800 | 0 |\n| 624 to 750, stride 3 | `0..24` | 0 to 2 | 3,096 | 76, all ending at\nsteps 639–654; none with any other oracle failure |\n\nPositive control: the synthetic\n`oracle_ignores_lagging_survivor_before_the_freeze_frame` goes red under\nthe same mutation.\n\nThe arm is reachable only when a run ends just after the step-618 remove\ncommits on the first survivor while another is still below the freeze.\n\n## Change\n\n- **Oracle:** `Verdict` gains `lagging_freeze_observations_skipped`,\ncounted in exactly that arm, next to the existing\n`violation_allowlist_hits`. The shrinker's synthetic verdict sets it to\n0.\n- **Short runs:** the row runs four searched interleavings ending 21 to\n30 steps after the remove, before the step-649 heal. They are (end step,\nseed, changes) `(639, 9, 1)`, `(642, 14, 0)`, `(645, 13, 2)` and `(648,\n1, 0)`. The first keeps the original PCT parameters, though PCT draws\nits change step modulo the run length, so the interleaving differs.\n- Each run must pass and replay exactly, and together they must reach\nthe arm.\n- On failure the row prints each run's skips and final confirmed frames,\nand says whether to search earlier or later end steps.\n- **Full-length run:** a 900-step run with seed 9 and one change covers\nthe other side. Every survivor passes the freeze (no skipped\nobservation) and recovers after the heal: `recovered_within_b ==\nSome(true)`, and the post-heal liveness check runs.\n- **Synthetic test:** it now also pins the count at 1.\n- **Pin dropped:** the row's `final_confirmed` pin is gone. It only\ndetected schedule changes, and it churned with each protocol change\n(#979, #1035).\n- PLAN.md drops #990.\n\n## Proof\n\nEach mutant turns both the row and the synthetic test red:\n\n- the issue's mutation, `None if max_frame >= expected.frame || true`;\n- the count never incremented;\n- the count incremented on every matching observation.\n\n## Validation\n\n- `cargo fmt --check`, and clippy over all targets with the full feature\nset and `-D warnings`.\n- `cargo tfull` and the hot-join workspace suite: 4073 and 4074 passed\non the rebased tree.\n- The simulation binary: 486 passed.\n- `agent-preflight --full`: all checks passed.\n- `model-impact.py affected --base origin/main`: no mapped verification\nimpact.\n\n## Review\n\nA fresh-context review found no Critical or Major issue. It confirmed:\n\n- the counter sits exactly on the lagging arm, and cannot count\nrecords-less, dead or non-`Running` peers;\n- the shortened schedules are valid, because `heal_at = steps` with no\n`HealAll` is the shrinker's \"no heal\" convention;\n- shrinker identity and census comparisons are unaffected.\n\nFixed here:\n\n- Minor: the dropped long run left no check that survivors finish the\nremove; the 900-step run restores it.\n- Minor: the \"original interleaving\" comment was wrong.\n- Nits: the search stride and the half-open seed range; per-run data in\nthe failure message.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-14T16:47:43Z",
-          "tree_id": "396061ac983b3468c8ac398f74ecab90c2d650a6",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/503225ed0bb5d209a5922eb33a0a90b33717f762"
-        },
-        "date": 1797267653810,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 49174,
-            "range": "± 314",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 29576,
-            "range": "± 172",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1407,
-            "range": "± 21",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1602,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3199,
-            "range": "± 251",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3143,
             "range": "± 199",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "560a6ce0e2e633d07824954e1a9da092dc699570",
+          "message": "refactor(api): name halt_and_disconnect and keep one form per method (#1173) (#1197)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nCloses #1173 (parts A2 and B). **Merge order: second of three this\nsession, after #1193.** Breaking, with no behavior change.\n\n| Before | After |\n| --- | --- |\n| `P2PSession::disconnect_player` | `halt_and_disconnect`, documented as\nending the session. `remove_player` stays the way to drop one player and\nkeep playing |\n| `to_json` (`Option`) and `try_to_json` (`Result`), same for `_pretty`\n| `to_json` and `to_json_pretty`, returning `Result` |\n| Two forms of each handle getter: `x()` and `x_iter()` | `x()`,\nreturning a `HandleVec` |\n| `add_local_player(usize)`, `add_remote_player(usize, addr)`,\n`add_reserved_player(addr, PlayerHandle)` | All take a `PlayerHandle`,\nand take it first |\n\n**Why the plain getters stay.** Outside `src`, our tests, examples and\ndocs call the plain form 20 times and the `_iter` form 3 times. The\nplain form also returns an owned list, so a loop over it can call\n`add_local_input`; an iterator borrows the session and cannot. It does\nnot allocate for up to eight handles, and `allocation_contract` now\nasserts that. The `_iter` forms on `PlayerRegistry` stay crate-private\nfor internal use.\n\n**One exception worth knowing:** `halt_and_disconnect` on a *spectator*\nhandle disconnects only that spectator, and the session keeps running,\nas before. The rustdoc and user guide now say so.\n\n`start_replay_session_with_validation` is unchanged.\n\nPublic symbols: 1,986 before, **1,948** after.\n\n## Type of Change\n\n- [x] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n\n## Verification Impact\n\n- [x] `none` — `model-impact.py affected --base origin/main` reports no\nmapped change\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n\n## Testing\n\n**Tests changed:** call sites only, plus these.\n\n- Assertions that compared two forms of one method are gone with the\nsecond form. The values they checked are still asserted on the form that\nstays.\n- `allocation_contract`: the zero-allocation check of\n`local_player_handles_iter` moved to `local_player_handles` with eight\nplayers. The 16-player ceiling is unchanged.\n\n**Checks:** 4,204 tests (`tokio,json`) and 4,189 (`tokio,json,hot-join`)\npass, as do doctests, rustdoc, clippy with no features and with the\nexact `ci-rust.yml` set, the script tests, the API census and the full\npreflight. There is no new logic, so no hand mutants.\n\n**Risk:** callers must rename; `docs/migration.md` has a table.\n**Rollback:** revert this PR.\n\n## Related Issues\n\nCloses #1173\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-25T02:15:56Z",
+          "tree_id": "5b2221c921c24741feeff16c1368f084ca59cead",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/560a6ce0e2e633d07824954e1a9da092dc699570"
+        },
+        "date": 1798165806539,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 61782,
+            "range": "± 3011",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 32717,
+            "range": "± 331",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1706,
+            "range": "± 96",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1565,
+            "range": "± 67",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3150,
+            "range": "± 183",
             "unit": "ns/iter"
           }
         ]
