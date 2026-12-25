@@ -271,8 +271,8 @@ impl<T: Config> SpectatorSession<T> {
     /// latched keeps the spectator's adopt self-consistent: per-host in-order
     /// delivery guarantees that host's later connected report postdates this
     /// drop in its own stream, so following it merely undoes the spectator's
-    /// own adopt. See the adopt-arm interaction notes on
-    /// [`merge_connection_status`] for the analyzed soundness cost.
+    /// own adopt. See "Why an adopt re-arms one" on
+    /// [`merge_connection_status`] for the soundness cost.
     pub(super) fn witness_adopted_drop(
         &mut self,
         host_index: usize,

@@ -25,10 +25,7 @@ use crate::{
 
 mod convergence;
 
-/// The number of frames the spectator advances in a single step during normal operation.
-///
-/// When not catching up to the host, spectators advance one frame at a time to maintain
-/// smooth playback. During catchup mode (when far behind), `catchup_speed` is used instead.
+/// Frames advanced per call when not catching up.
 const NORMAL_SPEED: usize = 1;
 
 struct HostFrameSnapshot<I>
@@ -42,30 +39,26 @@ where
     stale: StaleSlots,
 }
 
-/// Whether connection-status epoch `a` is newer than `b` in serial-number
-/// order (RFC 1982): the forward distance from `b` to `a` is in `1..0x8000`.
-/// A host arms its epochs with `wrapping_add`, and the epochs one host
-/// reports stay within a short window of each other, so this order holds
-/// across the `u16` wrap where `>` does not (#1119). At a distance of exactly
-/// `0x8000` neither epoch is newer.
+/// Whether connection-status epoch `a` is newer than `b` in serial-number order (RFC 1982): the
+/// forward distance from `b` to `a` is in `1..0x8000`. Unlike `>`, this holds across the `u16` wrap
+/// (#1119), because the epochs one host reports stay close together. At a distance of exactly
+/// `0x8000` neither is newer.
 fn epoch_newer(a: u16, b: u16) -> bool {
     let distance = a.wrapping_sub(b);
     distance != 0 && distance < 0x8000
 }
 
-/// Whether connection-status epoch `a` is `b` or newer ([`epoch_newer`]). An
-/// epoch exactly half the space away from `b` is neither, so a gate that
-/// needs a report at or past `b` refuses it rather than guess (#1119).
+/// Whether connection-status epoch `a` is `b` or newer ([`epoch_newer`]). False for an epoch
+/// exactly half the space away, so a gate refuses it rather than guess (#1119).
 fn epoch_at_or_after(a: u16, b: u16) -> bool {
     a == b || epoch_newer(a, b)
 }
 
-/// The slots of one host report whose [`ConnectionStatus::epoch`] was not at
-/// or after ([`epoch_at_or_after`]) that host's high-water for them when it
-/// arrived ([`SpectatorSession::host_status_epoch`]): an earlier cycle than the
-/// host's own stream had already reported, so its freeze must not lower a
-/// later cycle's (#1101). A bitset that stays empty, with no allocation,
-/// unless a slot is stale, and holds 64 slots inline.
+/// The slots of one host report whose [`ConnectionStatus::epoch`] was not at or after
+/// ([`epoch_at_or_after`]) what that host had already reported
+/// ([`SpectatorSession::host_status_epoch`]). Such a freeze belongs to an earlier drop cycle and
+/// must not lower a later one's (#1101). A bitset that holds 64 slots inline and stays empty unless
+/// a slot is stale.
 #[derive(Debug, Default)]
 struct StaleSlots(SmallVec<[u64; 1]>);
 
@@ -78,8 +71,7 @@ impl StaleSlots {
             if !stale_growth_allowed() || self.0.try_reserve(missing).is_err() {
                 return false;
             }
-            // alloc-bound: one word per 64 slots. Exactly the words reserved
-            // just above, so this cannot allocate.
+            // alloc-bound: one word per 64 slots, reserved just above, so this cannot allocate.
             self.0.extend(std::iter::repeat_n(0, missing));
         }
         let Some(bits) = self.0.get_mut(word) else {
@@ -96,12 +88,9 @@ impl StaleSlots {
     }
 }
 
-/// Whether a [`StaleSlots`] may grow. Always outside unit tests. A unit test
-/// can refuse every growth, even into the inline word that a real allocator
-/// cannot fail, to reach the drop of a host whose acked input cannot be
-/// staged: the path a failed allocation takes past 64 slots (#1123). One
-/// function serves both builds, so no compiled-out variant leaves mutants
-/// only the other could catch.
+/// Whether a [`StaleSlots`] may grow. A unit test can refuse growth to reach the path of a failed
+/// allocation, which drops the host (#1123). One function serves both builds, so no compiled-out
+/// variant leaves mutants only the other could catch.
 fn stale_growth_allowed() -> bool {
     #[cfg(test)]
     let refused = tests::STALE_GROWTH_REFUSED.with(std::cell::Cell::get);
@@ -163,16 +152,12 @@ struct SpectatorDivergenceState<A> {
     _marker: std::marker::PhantomData<A>,
 }
 
-/// [`SpectatorSession`] provides all functionality to connect to a remote host in a peer-to-peer fashion.
+/// Receives the confirmed inputs of a running match from one or more hosts and plays them, without
+/// contributing input.
 ///
-/// The host will broadcast all confirmed inputs to this session.
-/// This session can be used to spectate a session without contributing to the game input.
-///
-/// This type implements the [`Session`] trait. Note that [`add_local_input`](Session::add_local_input)
-/// and [`local_player_handle_required`](Session::local_player_handle_required) return
-/// "not supported" errors, since spectators do not contribute input.
-///
-/// [`Session`]: crate::Session
+/// Implements [`Session`]. [`add_local_input`](Session::add_local_input) and
+/// [`local_player_handle_required`](Session::local_player_handle_required) always return
+/// [`InvalidRequestKind::NotSupported`].
 pub struct SpectatorSession<T>
 where
     T: Config,
@@ -180,110 +165,62 @@ where
     state: SessionState,
     num_players: usize,
     buffer_size: usize,
-    /// The canonical host's forwarded input per committed frame and player,
-    /// indexed by `frame.buffer_index(buffer_size)`. A frozen value is read
-    /// from here (the input at the freeze frame); playback reads
-    /// [`Self::labels`].
+    /// The canonical host's forwarded input per committed frame and player, indexed by
+    /// `frame.buffer_index(buffer_size)`. Playback reads [`Self::labels`]; this supplies the value
+    /// a frozen slot repeats.
     inputs: Vec<Vec<PlayerInput<T::Input>>>,
-    /// What each committed frame plays, per player: the `(input, status)`
-    /// pair [`Self::inputs_at_frame`] returns (#1039). Parallel to
-    /// [`Self::inputs`] and tagged with its frame, so a slot the ring reused
-    /// is never misread. A frame is labelled when it commits, from the
-    /// latched [`Self::host_connect_status`] at that point; a later change
-    /// to the latch relabels only the frames that change affects:
+    /// What each committed frame plays, per player (#1039). Parallel to [`Self::inputs`], and
+    /// tagged with its frame so a reused ring slot is never misread.
     ///
-    /// - adopting a drop at `F`, or lowering the latched freeze to `F`,
-    ///   relabels the current cycle's frames above `F` frozen
-    ///   (`relabel_current_cycle`);
-    /// - lowering a closed era's freeze relabels that era's frames
-    ///   (`relabel_frozen_era`);
-    /// - following a reactivation relabels nothing: the frames before it
-    ///   keep what they played.
+    /// A frame is labelled when it commits, from [`Self::host_connect_status`] at that point. Later
+    /// changes relabel only the frames they affect, so a frame plays the same however many follows
+    /// land before playback or a seek reaches it:
     ///
-    /// So a frame plays the same however many follows land before playback,
-    /// or a seek, reaches it.
+    /// - adopting a drop at `F`, or lowering the latched freeze to `F`, relabels the current
+    ///   cycle's frames above `F` (`relabel_current_cycle`);
+    /// - lowering a closed era's freeze relabels that era's frames (`converge_frozen_era`);
+    /// - following a reactivation relabels nothing.
     labels: Vec<Vec<FrameLabel<T::Input>>>,
-    /// Per player, the input at the latched freeze frame, kept while the
-    /// slot stays dropped at that frame, so frames committed after the
-    /// freeze frame leaves the input ring still play the frozen value
-    /// rather than the canonical host's own forwarded one (#1039). `None`
-    /// while the slot is live, while the freeze frame has not committed yet
-    /// (a host's status runs ahead of the frames it forwards), or when the
-    /// freeze frame had already left the ring when it was latched.
+    /// Per player, the input at the latched freeze frame, so frames committed after that frame
+    /// leaves the ring still play the frozen value (#1039). `None` while the slot is live, while
+    /// the freeze frame has not committed yet (a host's status runs ahead of its frames), or if the
+    /// freeze frame was not in the ring when it was latched.
     latched_frozen_inputs: Vec<Option<FrozenInput<T::Input>>>,
     host_connect_status: Vec<ConnectionStatus>,
     socket: Box<dyn NonBlockingSocket<T::Address>>,
-    /// One or more redundant hosts feeding confirmed inputs to this spectator.
-    ///
-    /// Unresolved frames use the highest-priority currently connected host by
-    /// this vector's order as the canonical source. A host that disconnects is
-    /// removed; spectation continues while at least one host remains. See
-    /// [`SpectatorSession::num_hosts`].
+    /// In priority order: the first host that is not leaving is the canonical source of unresolved
+    /// frames. A host that disconnects is removed.
     hosts: Vec<UdpProtocol<T>>,
     host_snapshots: Vec<Vec<Option<HostFrameSnapshot<T::Input>>>>,
-    /// Per-host disconnect-witness provenance: `host_drop_witness[host][player]`
-    /// records that host's own most-recent forwarded **drop** of the slot — its
-    /// freeze `last_frame` and the [`ConnectionStatus::epoch`] generation it
-    /// dropped at (`None` if it has not dropped the slot in the current,
-    /// not-yet-consumed cycle). A drop report at a strictly NEWER epoch resets
-    /// the witness to the new cycle; one at the SAME epoch max-merges the freeze
-    /// (retransmits / pre-convergence-high views); one at a STRICTLY OLDER epoch
-    /// than [`Self::host_status_epoch`] is a reordered earlier-cycle packet and
-    /// is ignored. RE-ARMED at commit time for the committing host whenever its
-    /// snapshot's drop is adopted into a connected slot
-    /// ([`Self::witness_adopted_drop`] — a follow can consume the arrival-time
-    /// witness between staging and commit, and a spectator-authored freeze must
-    /// stay re-openable by its author), and CONSUMED — cleared for the player
-    /// across all hosts — whenever a reactivation is followed
-    /// ([`Self::consume_drop_witnesses`]).
+    /// Per host and player, that host's own latest report of the slot as dropped, or `None` if it
+    /// has not reported a drop in the current cycle.
     ///
-    /// This gates the `disconnected -> connected` reactivation FOLLOW in
-    /// [`merge_connection_status`]: a genuine hot-join re-open is gossiped by a
-    /// host that itself previously gossiped the slot disconnected (every live
-    /// host transitions its own `local_connect_status` through the drop before
-    /// the rearm re-opens it, and gossip rides every packet, so a live witness
-    /// re-establishes itself after consumption), whereas a stale lagging host
-    /// that never observed the drop gossips connected without ever having
-    /// reported the drop. The follow additionally requires the connected
-    /// report's epoch to be `>=` the witnessed drop's epoch (a genuine
-    /// reactivation strictly postdates the drop that bumped the generation; a
-    /// reordered PRE-drop connected snapshot carries the older pre-drop epoch and
-    /// is rejected) — see [`Self::reactivation_provenance`]. Kept index-parallel
-    /// with [`Self::hosts`]/[`Self::host_snapshots`] (entries are removed
-    /// together in [`Self::remove_disconnected_hosts_from`]).
+    /// This gates following a reactivation ([`Self::reactivation_provenance`]): a host that really
+    /// reopened a slot reported it dropped first, while a lagging host that never saw the drop did
+    /// not. Reports update it on arrival ([`Self::witness_host_status_reports`]), adopting a drop
+    /// re-arms the committing host's entry ([`Self::witness_adopted_drop`]), and a follow clears
+    /// the player's entries for all hosts ([`Self::consume_drop_witnesses`]). See
+    /// [`merge_connection_status`].
+    ///
+    /// Index-parallel with [`Self::hosts`], as are [`Self::host_snapshots`] and
+    /// [`Self::host_status_epoch`].
     host_drop_witness: Vec<Vec<Option<DropWitness>>>,
-    /// Per-host high-water [`ConnectionStatus::epoch`] generation:
-    /// `host_status_epoch[host][player]` is the newest epoch this spectator has
-    /// observed in that host's forwarded connect-status stream for the slot, in
-    /// serial-number order ([`epoch_newer`]), or `None` before the first report.
-    /// Every report that is not stale, connected or disconnected, advances it;
-    /// a stale one leaves it alone. It is the cross-cycle discriminator the
-    /// consumed witness table cannot provide: a reordered earlier-cycle drop
-    /// report arriving after a follow consumed the witness re-arms it on a
-    /// pre-epoch gate, but its epoch is older than this high-water (which the
-    /// reactivation the host forwarded already advanced), so the re-arm is
-    /// rejected. Unlike the witness it is NOT consumed (it is a watermark that
-    /// only moves forward, not per-cycle provenance).
-    /// Index-parallel with [`Self::host_drop_witness`].
+    /// Per host and player, the newest [`ConnectionStatus::epoch`] seen in that host's reports
+    /// ([`epoch_newer`]), or `None` before the first one. An older report is stale and is ignored,
+    /// so it cannot restore a witness that a follow cleared. A follow does not reset this.
     host_status_epoch: Vec<Vec<Option<u16>>>,
-    /// Per-player frozen eras that followed reactivations closed, oldest
-    /// first: each covers the frames strictly between the prior freeze frame
-    /// and the frame whose commit followed the reactivation (#1033). The
-    /// labels of those frames already say what they play ([`Self::labels`]);
-    /// the eras only bound convergence. A late report that lowers a closed
-    /// cycle's freeze lowers its era (`converge_frozen_era`) and relabels the
-    /// era's frames, never the current cycle's, and never to or below the
-    /// follow before it. Follows commit at strictly increasing frames, and an
-    /// era is pruned once all its frames have left the input ring, so at most
-    /// `buffer_size` eras per player are live.
+    /// Per player, the closed drop cycles that a late report may still correct, oldest first. An
+    /// era covers the frames strictly between a freeze frame and the frame whose commit followed
+    /// the reactivation (#1033). [`Self::labels`] already says what those frames play.
     ///
-    /// A status never names the frame a slot reopened at, so hosts send each
-    /// frame under the status that held for it (#1097). Frames below a
-    /// reopened slot's activation frame go out under the drop the reopen
-    /// ended, even when the host forwards them after reopening. The slot's
-    /// first live frames go out connected, even when it dropped again before
-    /// they were forwarded. Each keeps that status on every re-send. A follow
-    /// therefore lands at the first live frame the spectator commits.
+    /// A late report that lowers a closed cycle's freeze lowers its era and relabels the era's
+    /// frames (`converge_frozen_era`), never the current cycle's, and never below the follow before
+    /// it. Follows commit at strictly increasing frames, and each follow prunes the eras that have
+    /// left the input ring, so at most `buffer_size` eras per player are kept.
+    ///
+    /// A status never names the frame a slot reopened at, so hosts send each frame, and every
+    /// re-send of it, under the status that held for it (#1097). A follow therefore lands at the
+    /// first live frame the spectator commits.
     frozen_eras: Vec<FrozenEras>,
     canonical_hosts: Vec<Option<CanonicalFrameHost<T::Address>>>,
     event_queue: VecDeque<FortressEvent<T>>,
@@ -291,61 +228,37 @@ where
     last_recv_frame: Frame,
     max_frames_behind: usize,
     catchup_speed: usize,
-    /// Number of frames to hold playback back from the live edge (anti-stream-sniping).
+    /// Frames that playback is held back from the live edge.
     stream_delay: usize,
-    /// Whether the spectator records game state every frame to support rewind/seek.
     enable_rewind: bool,
-    /// Per-frame saved game-state ring buffer used for rewind/seek.
-    ///
-    /// Empty when [`Self::enable_rewind`] is `false`. When rewind is enabled,
-    /// its length equals [`Self::buffer_size`] and each slot is indexed by
-    /// `frame.buffer_index(buffer_size)`.
+    /// Saved game states, indexed like [`Self::inputs`]. Empty unless [`Self::enable_rewind`] is
+    /// set.
     state_buffer: Vec<GameStateCell<T::State>>,
-    /// Optional observer for specification violations.
     violation_observer: Option<Arc<dyn ViolationObserver>>,
-    /// Hard event-queue bound; routine events are discarded first on overflow.
     max_event_queue_size: usize,
-    /// Cumulative, always-on session metrics (see [`SpectatorSession::metrics`]).
     metrics: SessionMetrics,
-    /// Whether an event-queue-overflow `Warning` has already been reported since
-    /// the last [`events`](SpectatorSession::events) drain. Rate-limits the
-    /// overflow violation to one per overflow episode; `metrics` keeps the full
-    /// history regardless.
+    /// Whether an overflow was already warned about since the last
+    /// [`events`](SpectatorSession::events) drain.
     event_discard_warned: bool,
-    /// Whether this session has already reported its one unknown-source
-    /// diagnostic. The cumulative metric preserves the full count.
+    /// Whether an unknown source address was already warned about.
     unknown_source_warned: bool,
     spectator_divergence: Option<SpectatorDivergenceState<T::Address>>,
-    /// Host indices that will emit `Disconnected` during the current poll.
-    /// Cross-host comparisons must ignore these hosts so same-poll failover
-    /// cannot falsely latch divergence against a host that is no longer connected.
+    /// Hosts that leave during the current poll. Cross-host comparisons skip them while another
+    /// host remains, so a failover cannot latch a divergence against a host that is gone.
     disconnecting_hosts: Vec<usize>,
-    /// Host indices whose disconnect event has already been handled this poll.
-    ///
-    /// Constructor-reserved to the immutable host-count bound and cleared after
-    /// every poll so the input-idle hot path does not allocate scratch storage.
+    /// Hosts whose events this poll has handled and that must be removed. Reserved at construction
+    /// for every host, so polling does not allocate for it.
     disconnected_hosts: Vec<usize>,
-    /// Per-host event batches staged before same-poll disconnect handling.
-    ///
-    /// Constructor-reserved to the immutable host-count bound. Draining with
-    /// `pop_front` preserves host order and retains the allocation for reuse.
+    /// Each host's events, staged so that all leaving hosts are known before any event is handled.
+    /// Reserved at construction for every host.
     host_event_batches: VecDeque<HostEventBatch<T>>,
-    /// How often, and how widely, the label ring was rewritten. Tests pin
-    /// that a relabel runs only when a latch or era actually freezes more,
-    /// and never visits more than `buffer_size` frames. Zero-sized outside
-    /// tests.
+    /// How often, and how widely, labels were rewritten. Zero-sized outside tests.
     relabel_stats: RelabelStats,
 }
 
 impl<T: Config> SpectatorSession<T> {
-    /// Creates a new [`SpectatorSession`] for a spectator.
-    /// The session will receive inputs from all players from the given host(s) directly.
-    /// The session will use the provided socket.
-    ///
-    /// `hosts` may contain more than one endpoint for failover: unresolved frames
-    /// use the highest-priority currently connected host by host order as their
-    /// canonical source, and the session keeps advancing while at least one host
-    /// remains connected.
+    /// Creates a session; called by [`SessionBuilder`](crate::SessionBuilder). See [`Self::hosts`]
+    /// for the order of `hosts`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         num_players: usize,
@@ -359,7 +272,6 @@ impl<T: Config> SpectatorSession<T> {
         violation_observer: Option<Arc<dyn ViolationObserver>>,
         event_queue_size: usize,
     ) -> Result<Self, FortressError> {
-        // host connection status
         let mut host_connect_status = Vec::new();
         host_connect_status
             .try_reserve_exact(num_players)
@@ -368,10 +280,9 @@ impl<T: Config> SpectatorSession<T> {
             host_connect_status.push(ConnectionStatus::default());
         }
 
-        // Use at least 1 for buffer size to prevent panics
+        // Never 0, which would panic as a modulus.
         let actual_buffer_size = buffer_size.max(1);
 
-        // When rewind is enabled, allocate one game-state cell per ring slot.
         let mut state_buffer = Vec::new();
         if enable_rewind {
             state_buffer
@@ -441,8 +352,7 @@ impl<T: Config> SpectatorSession<T> {
             row.try_reserve_exact(num_players).map_err(|_err| {
                 allocation_failed("spectator.host_status_epoch_row", num_players)
             })?;
-            // Fills the just-reserved exact capacity in place (no reallocation).
-            // alloc-bound: `num_players` is the session-validated player count, bounded at construction (parallels the `host_drop_witness` row).
+            // alloc-bound: `num_players` entries, reserved exactly above.
             row.resize(num_players, None);
             host_status_epoch.push(row);
         }
@@ -475,7 +385,7 @@ impl<T: Config> SpectatorSession<T> {
             .try_reserve_exact(num_players)
             .map_err(|_err| allocation_failed("spectator.frozen_eras", num_players))?;
         for _ in 0..num_players {
-            // Empty until a follow: allocates nothing here.
+            // Allocates nothing until a follow.
             frozen_eras.push(FrozenEras::default());
         }
 
@@ -541,13 +451,8 @@ impl<T: Config> SpectatorSession<T> {
         })
     }
 
-    /// Returns the number of hosts currently feeding this spectator.
-    ///
-    /// For a single-host spectator this starts at `1` and may drop to `0` if
-    /// the host disconnects. For a failover spectator created via
-    /// [`SessionBuilder::start_spectator_session_multi`], this starts at the
-    /// number of supplied addresses and drops by one each time a host
-    /// disconnects, letting the application observe redundancy in real time.
+    /// Returns the number of hosts still connected or connecting. It starts at the number of
+    /// addresses given to the builder and drops by one each time a host leaves, down to `0`.
     ///
     /// # Example
     ///
@@ -576,17 +481,13 @@ impl<T: Config> SpectatorSession<T> {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
-    /// [`SessionBuilder::start_spectator_session_multi`]: crate::SessionBuilder::start_spectator_session_multi
     #[must_use = "the host count should be inspected"]
     pub fn num_hosts(&self) -> usize {
         self.hosts.len()
     }
 
-    /// Returns `true` if this spectator records state for rewind/seek.
-    ///
-    /// This reflects the [`SpectatorConfig::enable_rewind`] setting the session
-    /// was built with. When `false`, [`Self::seek_to_frame`] returns a
-    /// "not supported" error.
+    /// Returns `true` if this spectator records state for [`Self::seek_to_frame`], as set by
+    /// [`SpectatorConfig::enable_rewind`].
     ///
     /// # Example
     ///
@@ -623,11 +524,10 @@ impl<T: Config> SpectatorSession<T> {
         self.enable_rewind
     }
 
-    /// Returns the configured stream delay in frames.
+    /// Returns the stream delay in frames, as set by [`SpectatorConfig::stream_delay`].
     ///
-    /// This reflects the [`SpectatorConfig::stream_delay`] setting the session
-    /// was built with. The spectator never advances past
-    /// `last_received_frame - stream_delay`.
+    /// While a host remains, playback never passes the newest received frame minus this delay.
+    /// After the last host leaves, the held-back frames play too.
     ///
     /// # Example
     ///
@@ -664,12 +564,9 @@ impl<T: Config> SpectatorSession<T> {
         self.stream_delay
     }
 
-    /// Computes the most recent frame the spectator is currently allowed to view.
-    ///
-    /// This is the live edge ([`Self::last_recv_frame`]) pulled back by
-    /// [`Self::stream_delay`] frames. It stays clamped to [`Frame::NULL`] when
-    /// no delayed frame is viewable yet, so callers never try to grab a negative
-    /// frame.
+    /// The newest frame playback may reach: the live edge minus [`Self::stream_delay`], or
+    /// [`Frame::NULL`] if that is negative. Once every host has left there is nothing to hold back
+    /// from, so it is the live edge itself.
     fn viewable_frame(&self) -> Frame {
         if self.hosts.is_empty() && self.spectator_divergence.is_none() {
             return self.last_recv_frame;
@@ -693,18 +590,17 @@ impl<T: Config> SpectatorSession<T> {
             })
     }
 
-    /// Returns the current [`SessionState`] of a session.
+    /// Returns the current [`SessionState`].
     #[must_use]
     pub fn current_state(&self) -> SessionState {
         self.state
     }
 
-    /// Returns the number of frames behind the host
+    /// Returns how many frames playback is behind the newest frame received from the hosts.
     #[must_use]
     pub fn frames_behind_host(&self) -> usize {
         let _violation_scope = self.scoped_violation_observer();
-        // Gracefully handle the case where current_frame somehow exceeds last_recv_frame.
-        // This shouldn't happen in normal operation, but we report it and return 0 rather than panic.
+        // Not expected in normal operation.
         if self.current_frame > self.last_recv_frame {
             report_violation!(
                 ViolationSeverity::Warning,
@@ -723,16 +619,12 @@ impl<T: Config> SpectatorSession<T> {
         (diff > 0).then(|| usize::try_from(diff).unwrap_or(usize::MAX))
     }
 
-    /// Used to fetch some statistics about the quality of the network connection.
-    ///
-    /// For a multi-host (failover) spectator this reports stats for the first
-    /// currently-connected host, so the reported peer can change after a failover
-    /// removes the original first host.
+    /// Returns network statistics for the first remaining host, in priority order. After that host
+    /// leaves, they describe the next one.
     ///
     /// # Errors
-    /// - Returns [`NotSynchronized`] if the session is not connected to other clients yet.
-    ///
-    /// [`NotSynchronized`]: FortressError::NotSynchronized
+    /// Returns [`NotSynchronized`](FortressError::NotSynchronized) if no host remains, or if the
+    /// session started connecting to the first one less than one second ago.
     #[must_use = "network stats should be inspected or logged"]
     pub fn network_stats(&self) -> Result<NetworkStats, FortressError> {
         self.hosts
@@ -741,16 +633,10 @@ impl<T: Config> SpectatorSession<T> {
             .network_stats()
     }
 
-    /// Returns the local player handle.
-    ///
-    /// Spectators do not have a local player, so this always returns a
-    /// "not supported" error.
+    /// Always fails, because a spectator has no local player.
     ///
     /// # Errors
-    ///
     /// Always returns [`InvalidRequestKind::NotSupported`].
-    ///
-    /// [`InvalidRequestKind::NotSupported`]: crate::InvalidRequestKind::NotSupported
     #[must_use = "returns the local player handle which should be used"]
     pub fn local_player_handle_required(&self) -> FortressResult<PlayerHandle> {
         Err(InvalidRequestKind::NotSupported {
@@ -759,16 +645,10 @@ impl<T: Config> SpectatorSession<T> {
         .into())
     }
 
-    /// Adds local input for the given player.
-    ///
-    /// Spectators do not contribute input, so this always returns a
-    /// "not supported" error.
+    /// Always fails, because a spectator contributes no input.
     ///
     /// # Errors
-    ///
     /// Always returns [`InvalidRequestKind::NotSupported`].
-    ///
-    /// [`InvalidRequestKind::NotSupported`]: crate::InvalidRequestKind::NotSupported
     #[must_use = "error should be handled"]
     pub fn add_local_input(
         &mut self,
@@ -781,104 +661,51 @@ impl<T: Config> SpectatorSession<T> {
         .into())
     }
 
-    /// Returns all events that happened since last queried for events. When an
-    /// event arrives at capacity, the oldest queued routine progress/advisory
-    /// event is discarded first. If only durable events are queued, an incoming
-    /// routine is discarded; an incoming durable replaces the oldest durable.
+    /// Returns all events since the last call. If the queue filled up in between, some were
+    /// discarded; see
+    /// [`SessionBuilder::with_event_queue_size`](crate::SessionBuilder::with_event_queue_size).
     #[must_use = "events should be handled to react to session state changes"]
     pub fn events(&mut self) -> EventDrain<'_, T> {
-        // Draining starts a new overflow episode: re-arm the warning emitted by
-        // `record_event_discard` when a bounded enqueue discards an event.
+        // Re-arms the overflow warning.
         self.event_discard_warned = false;
         EventDrain::from_drain(self.event_queue.drain(..))
     }
 
-    /// Returns a snapshot of this spectator's cumulative [`SessionMetrics`].
+    /// Returns a copy of this session's cumulative [`SessionMetrics`].
     ///
-    /// Cumulative counters and high-water marks are always-on and monotonic for
-    /// the life of the session; current-value gauges may move in either
-    /// direction. The returned snapshot is cheap to read (`Copy`). A non-zero
-    /// [`events_discarded_total`](SessionMetrics::events_discarded_total) means
-    /// the application is draining [`events`](Self::events) slower than they
-    /// arrive and has lost notifications.
-    /// [`unknown_source_packets`](SessionMetrics::unknown_source_packets)
-    /// counts decoded messages ignored because their source address is not a
-    /// configured host endpoint.
-    ///
-    /// [`SessionMetrics`] is shared with [`P2PSession`](crate::P2PSession), so
-    /// per-kind categories a spectator never emits (for example
-    /// `wait_recommendation`) stay at zero here.
+    /// Counters and high-water marks only grow; gauges move both ways. A non-zero
+    /// [`events_discarded_total`](SessionMetrics::events_discarded_total) means events were lost
+    /// because [`events`](Self::events) is drained too slowly.
+    /// [`unknown_source_packets`](SessionMetrics::unknown_source_packets) counts messages ignored
+    /// because they came from no current host. Counters for events a spectator never emits stay at
+    /// zero.
     pub fn metrics(&self) -> SessionMetrics {
         let mut metrics = self.metrics;
         metrics.socket = self.socket.socket_metrics();
         metrics
     }
 
-    /// Returns an exact encoded [`PeerMetrics`] snapshot for the host at
-    /// `host_index`, or `None` if the index is out of range. Sent counters are
-    /// protocol enqueue demand, not socket-adapter or network acceptance.
+    /// Returns the [`PeerMetrics`] of the host at `host_index`, or `None` if the index is out of
+    /// range. See [`P2PSession::peer_metrics`](crate::P2PSession::peer_metrics) for the fields. The
+    /// counters are valid from the start, before the host has synchronized.
     ///
-    /// Hosts are addressed by dense index below
-    /// [`num_hosts()`](Self::num_hosts),
-    /// in the builder-priority order passed to
-    /// [`start_spectator_session_multi`]. Unlike
-    /// [`P2PSession::peer_metrics`], which takes an opaque
-    /// [`PlayerHandle`], a spectator has no player handles for its upstream
-    /// hosts, so it uses the same index space as `num_hosts()` — and returns an
-    /// [`Option`] (à la [`slice::get`]) rather than a `Result`, since an
-    /// out-of-range index is the only failure mode.
-    ///
-    /// The returned counters (cumulative bytes/packets sent and received, the
-    /// per-[`MessageKind`](crate::metrics::MessageKind) breakdown, input
-    /// compression totals, and the connection gauges) are always-on and valid
-    /// from endpoint construction — the host need not be synchronized. See
-    /// [`P2PSession::peer_metrics`] for the field semantics.
-    ///
-    /// **Failover caveat:** when a host disconnects it is removed and the
-    /// remaining hosts are compacted (lower-priority survivors shift down to
-    /// fill the gap). A host endpoint is never rebuilt, so the counters at a
-    /// fixed `host_index` do not reset across a failover — they discontinuously
-    /// **jump** to the promoted survivor's own already-running totals. Per-index
-    /// rate math is therefore only meaningful between failovers; re-anchor after
-    /// [`num_hosts()`](Self::num_hosts) changes. This mirrors the documented
-    /// instability of [`network_stats`](Self::network_stats), which reports the
-    /// first host.
-    ///
-    /// [`P2PSession::peer_metrics`]: crate::P2PSession::peer_metrics
-    /// [`start_spectator_session_multi`]: crate::SessionBuilder::start_spectator_session_multi
+    /// Indices run below [`num_hosts()`](Self::num_hosts), in priority order. When a host leaves,
+    /// the ones after it move down, so an index then reports another host's totals. Compute rates
+    /// only while `num_hosts()` is unchanged.
     #[must_use = "peer metrics should be inspected or logged"]
     pub fn peer_metrics(&self, host_index: usize) -> Option<PeerMetrics> {
         self.hosts.get(host_index).map(UdpProtocol::peer_metrics)
     }
 
-    /// Returns a reference to the violation observer, if one was configured.
-    ///
-    /// This allows checking for violations that occurred during session operations
-    /// when using a [`CollectingObserver`] or similar.
-    ///
-    /// [`CollectingObserver`]: crate::telemetry::CollectingObserver
+    /// Returns the violation observer, if one was configured.
     #[must_use]
     pub fn violation_observer(&self) -> Option<&Arc<dyn ViolationObserver>> {
         self.violation_observer.as_ref()
     }
 
-    /// Installs the session's configured violation observer (if any) as the
-    /// current thread's scoped observer for the duration of a public entry
-    /// point, so every `report_violation!` emitted beneath it routes to the
-    /// per-session observer; without one, violations fall back to the default
-    /// [`TracingObserver`]. It also opens the thread's clock lease, so the call
-    /// shares one protocol-clock reading (#1036).
-    ///
-    /// Mirrors the scoping in [`P2PSession`] and [`SyncTestSession`]. Nested
-    /// entry points (e.g. `advance_frame` calling `poll_remote_clients`) push
-    /// the same observer twice and pop in LIFO order, which is harmless, and
-    /// share the outer call's clock reading. Sites
-    /// that already hold the observer in hand use `report_violation_to!` and
-    /// route directly regardless of this scope.
-    ///
-    /// [`TracingObserver`]: crate::telemetry::TracingObserver
-    /// [`P2PSession`]: crate::P2PSession
-    /// [`SyncTestSession`]: crate::SyncTestSession
+    /// Holds, for the length of a public call, the session's violation observer as the thread's
+    /// current one and the thread's clock lease, so the call shares one protocol-clock reading
+    /// (#1036). Nested entry points may open it again.
     #[inline]
     fn scoped_violation_observer(&self) -> crate::clock_lease::CallScope {
         crate::clock_lease::CallScope::open(
@@ -889,17 +716,9 @@ impl<T: Config> SpectatorSession<T> {
         )
     }
 
-    /// Computes the request-batch preallocation capacity for [`advance_frame`].
-    ///
-    /// `frames_to_advance` is clamped to `buffer_size` because the advance loop
-    /// breaks once `frame_to_grab` passes the viewable boundary, and the number
-    /// of buffered-but-unsimulated frames can never exceed `buffer_size`. This
-    /// keeps the allocation bounded even when an unvalidated `catchup_speed`
-    /// (e.g. from a directly constructed [`crate::SpectatorConfig`]) is pathologically
-    /// large. When rewind is enabled each advanced frame also emits a
-    /// `SaveGameState`, so the batch can hold up to twice as many requests.
-    ///
-    /// [`advance_frame`]: Self::advance_frame
+    /// The number of requests to reserve for one [`advance_frame`](Self::advance_frame) call.
+    /// Bounded by `buffer_size` because `catchup_speed` has no limit and no batch can be longer: if
+    /// the stream ran further ahead, the next frame was overwritten and the advance fails.
     fn advance_capacity(
         frames_to_advance: usize,
         buffer_size: usize,
@@ -913,25 +732,27 @@ impl<T: Config> SpectatorSession<T> {
         }
     }
 
-    /// You should call this to notify Fortress Rollback that you are ready to advance your gamestate by a single frame.
-    /// Returns an order-sensitive [`RequestVec`]. You should fulfill all requests in the exact order they are provided.
-    /// Failure to do so will result in incorrect game state, potential desync, or errors returned from subsequent API calls.
+    /// Advances playback and returns the requests to fulfill, in order. Skipping or reordering them
+    /// corrupts the game state.
+    ///
+    /// It advances one frame, or
+    /// [`SpectatorConfig::catchup_speed`](crate::SpectatorConfig::catchup_speed) frames when
+    /// playback is more than `max_frames_behind` behind the newest frame that `stream_delay` allows.
+    /// With a speed of `0`, the result is empty while playback is that far behind, except that after
+    /// the last host leaves each call still plays one buffered frame. With rewind enabled, a
+    /// `SaveGameState` precedes each `AdvanceFrame`.
     ///
     /// # Errors
-    /// - Returns [`NotSynchronized`] if the session is not yet ready to accept input.
-    ///   In this case, you either need to start the session or wait for synchronization between clients.
-    /// - Returns [`PredictionThreshold`] while waiting for host inputs, as long as at
-    ///   least one host is still connected.
-    /// - Returns [`SpectatorStreamEnded`] once every host has disconnected and no
-    ///   host remains to complete synchronization or supply the next frame. The
-    ///   buffered prefix is drained first when the session was already running;
-    ///   later packets from a removed host are treated as unknown sources and
-    ///   cannot resume playback.
-    ///
-    /// [`RequestVec`]: crate::RequestVec
-    /// [`NotSynchronized`]: FortressError::NotSynchronized
-    /// [`PredictionThreshold`]: FortressError::PredictionThreshold
-    /// [`SpectatorStreamEnded`]: FortressError::SpectatorStreamEnded
+    /// - Returns [`NotSynchronized`](FortressError::NotSynchronized) until a host has synchronized.
+    /// - Returns [`PredictionThreshold`](FortressError::PredictionThreshold) while the next frame
+    ///   has not arrived, or is held back by the stream delay.
+    /// - Returns [`SpectatorTooFarBehind`](FortressError::SpectatorTooFarBehind) if newer inputs
+    ///   have overwritten the next frame.
+    /// - Returns [`SpectatorDivergence`](FortressError::SpectatorDivergence), on every later call
+    ///   too, once hosts sent different inputs for the same player and frame.
+    /// - Returns [`SpectatorStreamEnded`](FortressError::SpectatorStreamEnded) once every host has
+    ///   left and the buffered frames are played. Hosts do not reconnect, so no new frame can
+    ///   arrive; [`seek_to_frame`](Self::seek_to_frame) can still replay buffered ones.
     #[must_use = "FortressRequests must be processed to advance the game state"]
     pub fn advance_frame(&mut self) -> FortressResult<RequestVec<T>> {
         let _violation_scope = self.scoped_violation_observer();
@@ -939,18 +760,15 @@ impl<T: Config> SpectatorSession<T> {
             return Err(err);
         }
 
-        // receive info from host, trigger events and send messages
         self.poll_remote_clients();
 
         if let Some(err) = self.spectator_divergence_error() {
             return Err(err);
         }
 
-        // A host can send `Goodbye` after its sync binding but before the
-        // session ever sees `Synchronized`. Once that last host is removed no
-        // future host can complete synchronization, so report the terminal
-        // truncation here rather than returning `NotSynchronized` forever. A
-        // running spectator still falls through to drain any buffered frames.
+        // A host can say goodbye before the session sees `Synchronized`. With no host left nothing
+        // can synchronize, so report the end instead of `NotSynchronized` forever. A running
+        // session still drains its buffered frames below.
         if self.hosts.is_empty() && self.state != SessionState::Running {
             return Err(FortressError::SpectatorStreamEnded {
                 frame: self.current_frame.try_add(1)?,
@@ -961,22 +779,14 @@ impl<T: Config> SpectatorSession<T> {
             return Err(FortressError::NotSynchronized);
         }
 
-        // The most recent frame the spectator may display. With stream_delay == 0
-        // this is the live edge; otherwise it trails the live edge so playback is
-        // held back from the host's most recent inputs.
         let viewable = self.viewable_frame();
 
-        // How far behind the viewable edge we are. We use this (rather than the raw
-        // distance to the live edge) so a configured stream_delay does not force the
-        // spectator into perpetual catchup mode.
+        // Measured from the viewable edge, so a stream delay does not cause constant catch-up.
         let effective_behind =
             Self::positive_frame_distance(viewable, self.current_frame).unwrap_or(0);
 
         let frames_to_advance = if effective_behind > self.max_frames_behind {
-            // With no host left this is the terminal drain: deliver the
-            // buffered prefix before reporting SpectatorStreamEnded even when
-            // catch-up is disabled. While a host remains, a zero catch-up
-            // speed still means "do not advance while behind".
+            // With no host left, drain the buffered frames even if catch-up is disabled.
             if self.hosts.is_empty() {
                 self.catchup_speed.max(1)
             } else {
@@ -986,9 +796,7 @@ impl<T: Config> SpectatorSession<T> {
             NORMAL_SPEED
         };
 
-        // Reserve fallibly for the expected catch-up batch. In normal operation
-        // this stays inline; when users configure a very large catchup_speed, a
-        // failed heap reservation becomes a structured error instead of an abort.
+        // Reserve fallibly: a very large `catchup_speed` must not abort the process.
         let capacity =
             Self::advance_capacity(frames_to_advance, self.buffer_size, self.enable_rewind);
         let mut requests = RequestVec::<T>::new();
@@ -997,30 +805,17 @@ impl<T: Config> SpectatorSession<T> {
             .map_err(|_err| allocation_failed("spectator.advance.requests", capacity))?;
 
         for _ in 0..frames_to_advance {
-            // get inputs for the next frame
             let frame_to_grab = self.current_frame.try_add(1)?;
 
-            // Respect the stream-delay boundary: never advance past the viewable
-            // frame. If no earlier frame was gathered in this batch, the post-loop
-            // guard reports PredictionThreshold so callers know playback is waiting
-            // for newer host inputs to move the delayed boundary forward.
             if frame_to_grab > viewable {
                 break;
             }
 
             match self.inputs_at_frame(frame_to_grab) {
                 Ok(synced_inputs) => {
-                    // SAVE/SEEK FRAME INVARIANT (the crux of rewind support):
-                    //
-                    // The GameStub/contract requires SaveGameState{frame: F} be emitted
-                    // when the user's game is AT frame F. The spectator's `current_frame`
-                    // is the LAST simulated frame (starts at NULL == -1); the user's game
-                    // frame == current_frame + 1 (the next frame to simulate). So when we
-                    // are about to simulate `frame_to_grab` (== current_frame + 1), the
-                    // user's game is exactly at `frame_to_grab`. We therefore emit
-                    // SaveGameState{frame: frame_to_grab} BEFORE AdvanceFrame. The saved
-                    // cell labeled F holds the state at the START of frame F, stored in
-                    // state_buffer[F.buffer_index(buffer_size)].
+                    // `current_frame` is the last simulated frame, so the game is now at the start
+                    // of `frame_to_grab`. Save it under that label before the advance: a cell
+                    // labelled `F` holds the state at the start of frame `F`.
                     if self.enable_rewind {
                         if let Some(cell) = self.save_cell_for(frame_to_grab) {
                             requests.push(FortressRequest::SaveGameState {
@@ -1034,29 +829,16 @@ impl<T: Config> SpectatorSession<T> {
                         inputs: synced_inputs,
                     });
 
-                    // advance the frame, but only after grabbing the inputs succeeded
                     self.current_frame = frame_to_grab;
                 },
-                // Nothing more is available yet — stop and return whatever progress we
-                // have already gathered (returning partial progress is correct; the old
-                // code discarded gathered catchup requests on a mid-batch error here).
+                // Return the frames gathered so far.
                 Err(FortressError::PredictionThreshold) => break,
-                // A genuine error (e.g. SpectatorTooFarBehind) must propagate.
                 Err(other) => return Err(other),
             }
         }
 
-        // Preserve the historical Ok(empty) result when no advance was even attempted
-        // (e.g. catchup_speed == 0 while behind). Only surface "nothing available yet"
-        // as PredictionThreshold when we actually tried to advance at least one frame.
-        //
-        // Once every host has disconnected there is no source left for the missing
-        // frame: a final input that arrives in a later poll is rejected as an unknown
-        // source after the host slot is removed. Report the terminal truncation
-        // explicitly instead of wedging callers on PredictionThreshold forever. This
-        // outranks the catch-up-disabled compatibility behavior: `catchup_speed == 0`
-        // makes no advance attempt while behind, so without this check a drained
-        // session would return Ok(empty) on every call forever.
+        // Checked before the empty result below: with `catchup_speed == 0` no advance was
+        // attempted, and a drained session would return `Ok` with no requests forever.
         if self.hosts.is_empty() && requests.is_empty() {
             return Err(FortressError::SpectatorStreamEnded {
                 frame: self.current_frame.try_add(1)?,
@@ -1069,45 +851,34 @@ impl<T: Config> SpectatorSession<T> {
         Ok(requests)
     }
 
-    /// Returns the rewind ring cell for `frame`, cloned so the user can save into it.
-    ///
-    /// Cloning shares the underlying storage (the cell is backed by an `Arc<Mutex<…>>`),
-    /// so a save through the returned clone is visible via [`Self::state_buffer`]. Returns
-    /// `None` only if `frame` cannot be mapped to a ring slot (negative frame or empty
-    /// buffer), which should not happen for the valid `frame_to_grab` values used here.
+    /// The rewind cell to save `frame` into. A clone shares its storage with
+    /// [`Self::state_buffer`].
     fn save_cell_for(&self, frame: Frame) -> Option<GameStateCell<T::State>> {
         let idx = frame.buffer_index(self.buffer_size)?;
         self.state_buffer.get(idx).cloned()
     }
 
-    /// Seeks the spectator to `target_frame` within the buffered rewind window.
-    /// After the returned requests are processed, [`current_frame()`](Self::current_frame)
-    /// `== target_frame` and the game state reflects all frames up to and including
-    /// `target_frame`.
+    /// Moves playback to `target_frame`, backwards or forwards. Once the returned
+    /// [`LoadGameState`](crate::FortressRequest::LoadGameState) request is handled, the game state
+    /// includes every frame up to and including `target_frame`, and
+    /// [`advance_frame`](Self::advance_frame) continues from there.
     ///
-    /// Because every in-window frame is saved (when rewind is enabled), a seek is a single
-    /// [`LoadGameState`](crate::FortressRequest::LoadGameState) — no re-simulation is
-    /// required. After seeking backwards, a normal [`advance_frame`](Self::advance_frame)
-    /// resumes from `target_frame` (catchup may kick in to return to the live edge).
-    /// Forward-seeking to a previously visited frame still held in the ring is also
-    /// supported.
+    /// The target must be an earlier frame than the newest one played, because the state after a
+    /// frame is saved only when the next one is played. It must also still be in the buffer of
+    /// [`SpectatorConfig::buffer_size`](crate::SpectatorConfig::buffer_size) states.
     ///
-    /// The seekable upper bound is [`current_frame()`](Self::current_frame) `- 1`:
-    /// seeking to `target` loads the saved cell labeled `target + 1`, and the cell
-    /// labeled `current_frame + 1` is only saved on the *next* advance, so seeking
-    /// to the exact current frame returns [`MissingState`](InvalidFrameReason::MissingState).
+    /// Inputs are buffered separately, counted from the newest received frame. If playback lags
+    /// behind that frame, a seek near the oldest saved state can succeed and the next
+    /// `advance_frame` still return [`FortressError::SpectatorTooFarBehind`]. Seek to a later saved
+    /// frame whose next input is still buffered. If there is none, playback cannot recover.
     ///
     /// # Errors
     ///
-    /// - Returns [`InvalidRequestKind::NotSupported`] if rewind was not enabled via
-    ///   [`SpectatorConfig::enable_rewind`].
+    /// - Returns [`InvalidRequestKind::NotSupported`] if [`SpectatorConfig::enable_rewind`] is off.
     /// - Returns [`FortressError::InvalidFrameStructured`] with
-    ///   [`InvalidFrameReason::MustBeNonNegative`] if `target_frame` is negative.
-    /// - Returns [`FortressError::FrameArithmeticOverflow`] if `target_frame + 1`
-    ///   cannot be represented.
-    /// - Returns [`FortressError::InvalidFrameStructured`] with
-    ///   [`InvalidFrameReason::MissingState`] if the requested frame's state has rolled
-    ///   out of the ring or was never saved.
+    ///   [`InvalidFrameReason::MustBeNonNegative`] if `target_frame` is negative, or with
+    ///   [`InvalidFrameReason::MissingState`] if its state was never saved or has left the buffer.
+    /// - Returns [`FortressError::FrameArithmeticOverflow`] if `target_frame` is the largest frame.
     ///
     /// # Example
     ///
@@ -1139,9 +910,6 @@ impl<T: Config> SpectatorSession<T> {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
-    /// [`InvalidRequestKind::NotSupported`]: crate::InvalidRequestKind::NotSupported
-    /// [`InvalidFrameReason::MustBeNonNegative`]: crate::InvalidFrameReason::MustBeNonNegative
-    /// [`InvalidFrameReason::MissingState`]: crate::InvalidFrameReason::MissingState
     /// [`SpectatorConfig::enable_rewind`]: crate::SpectatorConfig::enable_rewind
     #[must_use = "FortressRequests must be processed to seek the game state"]
     pub fn seek_to_frame(&mut self, target_frame: Frame) -> FortressResult<RequestVec<T>> {
@@ -1160,9 +928,7 @@ impl<T: Config> SpectatorSession<T> {
             });
         }
 
-        // The saved-state label we need is `target_frame + 1`: loading the cell
-        // labeled `label` restores the user's game to frame `label`, which leaves
-        // current_frame == label - 1 == target_frame.
+        // The state after `target_frame` is the one at the start of the next frame.
         let label = target_frame.try_add(1)?;
 
         let idx =
@@ -1181,8 +947,7 @@ impl<T: Config> SpectatorSession<T> {
             })?
             .clone();
 
-        // The requested state has rolled out of the ring (a newer frame overwrote
-        // the slot) or was never saved.
+        // Overwritten by a newer frame, or never saved.
         if cell.frame() != label {
             return Err(FortressError::InvalidFrameStructured {
                 frame: target_frame,
@@ -1196,13 +961,11 @@ impl<T: Config> SpectatorSession<T> {
         Ok(requests)
     }
 
-    /// Receive UDP packages, distribute them to corresponding UDP endpoints, handle all occurring events and send all outgoing UDP packages.
-    /// Should be called periodically by your application to give Fortress Rollback a chance to do internal work like packet transmissions.
+    /// Receives and handles network messages, updates the host list, and sends pending messages.
+    /// Call it regularly, also between [`advance_frame`](Self::advance_frame) calls, which poll
+    /// too.
     pub fn poll_remote_clients(&mut self) {
         let _violation_scope = self.scoped_violation_observer();
-        // Get all udp packets and distribute them to associated endpoints.
-        // The endpoints will handle their packets, which will trigger both events and UDP replies.
-        // Route each message to the FIRST host that claims to handle it, then stop.
         for (from, msg) in &self.socket.receive_all_messages() {
             let mut known_source = false;
             for host in &mut self.hosts {
@@ -1226,17 +989,11 @@ impl<T: Config> SpectatorSession<T> {
             }
         }
 
-        // Handle all events locally, recording which hosts disconnected this poll.
-        // Host events are drained into a per-host temporary first to avoid a
-        // borrow conflict between the mutable host poll and event handling that
-        // mutates the wider spectator session. Every batch is collected before
-        // handling begins so hosts that emit Disconnected later in host order are
-        // already excluded from unresolved-frame canonical comparisons.
-        //
+        // Collect every host's events before handling any, so hosts that leave this poll are
+        // already excluded from comparisons.
         let hosts_len = self.hosts.len();
 
-        // alloc-bound: disconnecting host indices are deduplicated on insertion,
-        // so this vector is bounded by the number of hosts present at poll start.
+        // alloc-bound: distinct host indices, at most the hosts present at poll start.
         self.disconnecting_hosts.clear();
         if self
             .disconnecting_hosts
@@ -1253,9 +1010,7 @@ impl<T: Config> SpectatorSession<T> {
             return;
         }
 
-        // alloc-bound: disconnected host indices are deduplicated on insertion,
-        // so this retained vector is bounded by the number of hosts present at
-        // construction (hosts can only be removed).
+        // alloc-bound: distinct host indices, at most the hosts present at construction.
         self.disconnected_hosts.clear();
         if self
             .disconnected_hosts
@@ -1273,9 +1028,7 @@ impl<T: Config> SpectatorSession<T> {
             return;
         }
 
-        // alloc-bound: one drained event batch is stored per host present at
-        // poll start, so this retained collection is bounded by the immutable
-        // construction-time host count.
+        // alloc-bound: one batch per host present at poll start.
         self.host_event_batches.clear();
         if self
             .host_event_batches
@@ -1294,10 +1047,8 @@ impl<T: Config> SpectatorSession<T> {
         }
 
         for host_index in 0..hosts_len {
-            // alloc-bound: this temporary is scoped to one host's drained
-            // protocol events for one poll. Growth is fallible, so an
-            // unexpectedly large protocol queue reports an internal violation
-            // instead of risking allocator abort.
+            // alloc-bound: one host's events from one poll. Growth is fallible, so a very large
+            // protocol queue reports a violation instead of aborting.
             let mut host_events = Vec::new();
             let addr = {
                 let Some(host) = self.hosts.get_mut(host_index) else {
@@ -1305,19 +1056,12 @@ impl<T: Config> SpectatorSession<T> {
                 };
                 let addr = host.peer_addr();
                 let events = host.poll(&self.host_connect_status);
-                // Best-effort single bulk reservation: prefer the (untrusted)
-                // upper bound, falling back to the lower bound when the upper is
-                // absent. `try_reserve_hint` reserves with saturating arithmetic
-                // and silently ignores failure, so it never aborts and never
-                // changes behavior; the per-event guard below is the load-bearing
-                // panic-free growth path.
+                // One best-effort bulk reservation. It ignores failure; the check in the loop below
+                // is what keeps growth from aborting.
                 let (lower_bound, upper_bound) = events.size_hint();
                 try_reserve_hint(&mut host_events, upper_bound.or(Some(lower_bound)), 1);
                 for event in events {
-                    // The bulk pre-reservation above covers the common case in a
-                    // single allocation; this fallible guard keeps growth
-                    // panic-free when the untrusted size_hint under-reported.
-                    // reserve-in-loop: guards an under-reporting/absent size_hint.
+                    // reserve-in-loop: covers a `size_hint` that was too low.
                     if host_events.try_reserve(1).is_err() {
                         report_violation_to!(
                             &self.violation_observer,
@@ -1341,14 +1085,13 @@ impl<T: Config> SpectatorSession<T> {
 
         self.process_host_event_batches();
 
-        // send out all pending UDP messages
         for host in &mut self.hosts {
             host.send_all_messages(&mut self.socket);
         }
     }
 
-    /// Handles the event batches this poll drained, then removes the hosts
-    /// that disconnected during it and commits the frames that are ready.
+    /// Handles the events this poll drained, removes the hosts that left, and commits the frames
+    /// that are ready.
     fn process_host_event_batches(&mut self) {
         for batch in &self.host_event_batches {
             if !batch
@@ -1364,25 +1107,18 @@ impl<T: Config> SpectatorSession<T> {
         }
 
         while let Some(batch) = self.host_event_batches.pop_front() {
-            // A graceful host disconnects by sending Goodbye *after* its final
-            // reliable inputs, but UDP does not preserve datagram order: the
-            // Goodbye can be decoded first within the same drained batch. Process
-            // every event in this poll before tombstoning the host so a reversed
-            // (Goodbye, Input) order still records the final prefix. Hosts are
-            // removed after the loop; later-poll stragglers remain out of scope.
+            // UDP can deliver a host's Goodbye before its final inputs, so handle its whole batch
+            // before removing it.
             let mut disconnect_observed = false;
             for event in batch.events {
                 if self.disconnected_hosts.contains(&batch.host_index) {
                     continue;
                 }
-                // Collapse duplicate terminal events while still allowing a
-                // final input that was decoded after the first one.
                 if disconnect_observed && matches!(&event, Event::Disconnected | Event::Goodbye) {
                     continue;
                 }
-                // A host leaves once per poll: report it once, whether it
-                // disconnected, said goodbye, or was dropped for an input it
-                // could not stage, and however many of those follow (#1121).
+                // Report a leaving host once, whatever the reason and however many terminal events
+                // follow (#1121).
                 if self
                     .handle_event(batch.host_index, event, batch.addr.clone())
                     .is_some()
@@ -1399,10 +1135,8 @@ impl<T: Config> SpectatorSession<T> {
             }
         }
 
-        // With no host surviving this poll, commit what the leaving hosts
-        // staged before they are removed. The batches ran in host order, so a
-        // host dropped for an input it could not stage may still have been
-        // canonical when an earlier batch's leaving host staged its final
+        // With no host left, commit what the leaving hosts staged. A host dropped for an input it
+        // could not stage may still have been canonical when an earlier batch staged its final
         // frame, which then waited on the dropped host's snapshot (#1121).
         if !self.has_surviving_host() {
             for host_index in 0..self.hosts.len() {
@@ -1410,10 +1144,6 @@ impl<T: Config> SpectatorSession<T> {
             }
         }
 
-        // Remove any hosts that disconnected during this poll. host_index is only
-        // used during event handling above (before removal), so removing entries now
-        // is safe. The shared `host_connect_status` is not per-host, so removal does
-        // not disturb it.
         let mut disconnected_hosts = std::mem::take(&mut self.disconnected_hosts);
         self.remove_disconnected_hosts_from(&mut disconnected_hosts);
         self.disconnected_hosts = disconnected_hosts;
@@ -1449,31 +1179,29 @@ impl<T: Config> SpectatorSession<T> {
 
         retain_surviving_hosts(&mut self.hosts, disconnected_hosts);
         retain_surviving_hosts(&mut self.host_snapshots, disconnected_hosts);
-        // Keep the disconnect-witness table index-parallel with `hosts`: a
-        // surviving host's witness rows must follow it to its new index, or a
-        // promoted host would inherit the removed host's drop provenance and a
-        // stale-connected gossip could wrongly pass the reactivation gate.
+        // These tables must stay index-parallel with `hosts`, or a promoted host would inherit the
+        // removed host's drop reports and could wrongly pass the reactivation gate.
         retain_surviving_hosts(&mut self.host_drop_witness, disconnected_hosts);
-        // The epoch watermark is likewise per-host and must follow its host to
-        // the new index alongside the witness it discriminates.
         retain_surviving_hosts(&mut self.host_status_epoch, disconnected_hosts);
         disconnected_hosts.clear();
     }
 
-    /// Returns the current frame of a session.
+    /// Returns the playback position, or [`Frame::NULL`] before the first frame.
+    ///
+    /// [`advance_frame`](Self::advance_frame) and [`seek_to_frame`](Self::seek_to_frame) move it
+    /// when they return, before your game handles their requests.
     #[must_use]
     pub fn current_frame(&self) -> Frame {
         self.current_frame
     }
 
-    /// Returns the number of players this session was constructed with.
+    /// Returns the number of players in the watched match.
     #[must_use]
     pub fn num_players(&self) -> usize {
         self.num_players
     }
 
     fn inputs_at_frame(&self, frame_to_grab: Frame) -> Result<InputVec<T::Input>, FortressError> {
-        // Validate frame is valid before computing index
         if frame_to_grab.is_null() || frame_to_grab.as_i32() < 0 {
             report_violation!(
                 ViolationSeverity::Error,
@@ -1538,10 +1266,8 @@ impl<T: Config> SpectatorSession<T> {
                 match labels.get(player_index) {
                     Some(label) if label.frame == frame_to_grab => (label.input, label.status),
                     _ => {
-                        // Every commit labels the frame it writes, so an
-                        // input without its label means the two rings fell
-                        // out of step. Surface it rather than guess a
-                        // frozen status.
+                        // Every commit labels the frame it writes, so the two rings are out of
+                        // step.
                         report_violation!(
                             ViolationSeverity::Error,
                             ViolationKind::InternalError,
@@ -1556,17 +1282,9 @@ impl<T: Config> SpectatorSession<T> {
             .collect())
     }
 
-    /// Returns the input the spectator committed for `player_index` at
-    /// `frame`, or `None` if that frame is not in the ring buffer (evicted or
-    /// never committed).
-    ///
-    /// A frozen slot plays the input at its freeze frame (see
-    /// [`Self::frame_label`]). The lookup validates the buffered entry's frame
-    /// so a ring-buffer slot reused for a later frame is rejected rather than
-    /// misread.
+    /// The forwarded input committed for `player_index` at `frame`, or `None` if it is not in the
+    /// ring. A frozen slot may play another value; see [`Self::frame_label`].
     fn committed_input_at(&self, player_index: usize, frame: Frame) -> Option<T::Input> {
-        // `buffer_index` already returns `None` for null/negative frames
-        // (`Frame::NULL == -1`), so no separate guard is needed.
         let buffer_index = frame.buffer_index(self.buffer_size)?;
         let entry = self.inputs.get(buffer_index)?.get(player_index)?;
         if entry.frame != frame {
@@ -1608,16 +1326,13 @@ impl<T: Config> SpectatorSession<T> {
         self.disconnecting_hosts.contains(&host_index)
     }
 
-    /// Marks `host_index` as leaving this poll because it sent an input this
-    /// spectator could not stage; the caller returns it for removal. The input was
-    /// acked, so it will not be re-sent, and that frame can never complete
-    /// from this host's snapshots: the host stops being canonical at once, so
-    /// it does not hold back the other hosts' commits for the rest of the poll
-    /// (#1121).
+    /// Marks `host_index` as leaving this poll because it sent an input that could not be staged.
+    /// The input was already acked and will not be re-sent, so that frame can never complete from
+    /// this host. Marking it now stops it from holding back the other hosts' commits (#1121). The
+    /// caller returns it for removal.
     fn drop_host_for_input(&mut self, host_index: usize) {
         if !self.disconnecting_hosts.contains(&host_index) {
-            // alloc-bound: distinct indices below the poll's host count, within
-            // the capacity `poll` reserved for every host.
+            // alloc-bound: distinct host indices, within the capacity reserved for every host.
             self.disconnecting_hosts.push(host_index);
         }
     }
@@ -1658,20 +1373,7 @@ impl<T: Config> SpectatorSession<T> {
         });
     }
 
-    /// Corrects a test queue that is already over `max_event_queue_size`, dropping
-    /// the oldest queued routine first, or the oldest durable if none is routine.
-    /// Production enqueue retains the incoming event's identity: at capacity it
-    /// evicts the oldest queued routine first; otherwise it discards an incoming
-    /// routine or replaces the oldest durable with an incoming durable.
-    ///
-    /// Overflow means the application is draining events slower than they
-    /// arrive; the dropped events are lost. This used to happen silently
-    /// (defect D9). Every drop is now recorded in [`SessionMetrics`] (total +
-    /// per-[`EventKind`](crate::metrics::EventKind)), and one rate-limited
-    /// `Warning` violation is reported per overflow episode (the flag is cleared
-    /// on each [`events`](Self::events) drain) so the loss is observable via
-    /// [`metrics`](Self::metrics) and any registered violation observer without
-    /// flooding on a churn burst.
+    /// Trims a queue that a test overfilled, with the eviction order of [`Self::enqueue_event`].
     #[cfg(test)]
     fn trim_event_queue(&mut self) {
         while self.event_queue.len() > self.max_event_queue_size {
@@ -1684,9 +1386,8 @@ impl<T: Config> SpectatorSession<T> {
         self.metrics.observe_event_queue_len(self.event_queue.len());
     }
 
-    /// Enqueues within the fallibly reserved hard cap: evict the oldest queued
-    /// routine first; otherwise discard an incoming routine or replace the oldest
-    /// durable with an incoming durable.
+    /// Enqueues within the reserved cap; see [`enqueue_event_bounded`] for what is evicted. A
+    /// discard is counted in the metrics and warned about once per [`events`](Self::events) drain.
     fn enqueue_event(&mut self, event: FortressEvent<T>) {
         if let Some(dropped) =
             enqueue_event_bounded(&mut self.event_queue, self.max_event_queue_size, event)
@@ -1784,14 +1485,9 @@ impl<T: Config> SpectatorSession<T> {
         false
     }
 
-    /// Handles a single protocol event originating from `host_index`.
-    ///
-    /// Returns `Some(host_index)` if the event was an [`Event::Disconnected`] or
-    /// [`Event::Goodbye`], or if this host must be dropped for an input it could
-    /// not stage, signalling that this host should be removed from
-    /// [`Self::hosts`] after all events for this poll have been processed; the
-    /// caller reports it once as [`FortressEvent::Disconnected`]. Returns `None`
-    /// otherwise.
+    /// Handles one protocol event from `host_index`. Returns `Some(host_index)` if the host must be
+    /// removed once this poll's events are handled: it disconnected, said goodbye, or sent an input
+    /// that could not be staged. The caller reports it as [`FortressEvent::Disconnected`].
     fn handle_event(
         &mut self,
         host_index: usize,
@@ -1800,7 +1496,6 @@ impl<T: Config> SpectatorSession<T> {
     ) -> Option<usize> {
         let mut disconnected_host = None;
         match event {
-            // forward to user
             Event::Synchronizing {
                 total,
                 count,
@@ -1815,36 +1510,30 @@ impl<T: Config> SpectatorSession<T> {
                     elapsed_ms,
                 });
             },
-            // forward to user
             Event::NetworkInterrupted { disconnect_timeout } => {
                 self.enqueue_event(FortressEvent::NetworkInterrupted {
                     addr,
                     disconnect_timeout,
                 });
             },
-            // forward to user
             Event::NetworkResumed => {
                 self.enqueue_event(FortressEvent::NetworkResumed { addr });
             },
-            // synced with a host, then forward to user. The first host to sync flips
-            // the session to Running; subsequent hosts are idempotent.
+            // The first host to synchronize starts the session; for later ones this changes
+            // nothing.
             Event::Synchronized => {
                 self.state = SessionState::Running;
                 self.enqueue_event(FortressEvent::Synchronized { addr });
             },
-            // disconnect the host; the caller forwards it to the user and
-            // removes the host after all events have been handled.
             Event::Disconnected | Event::Goodbye => {
                 disconnected_host = Some(host_index);
             },
-            // forward sync timeout to user
             Event::SyncTimeout { elapsed_ms } => {
                 self.enqueue_event(FortressEvent::SyncTimeout { addr, elapsed_ms });
             },
             Event::Incompatible { reason } => {
                 self.enqueue_event(FortressEvent::IncompatibleSession { addr, reason });
             },
-            // add the input and all associated information
             Event::Input {
                 input,
                 player,
@@ -1855,10 +1544,9 @@ impl<T: Config> SpectatorSession<T> {
                     disconnected_host = Some(host_index);
                 }
             },
-            // Unreachable: the builder enables snapshots on every host endpoint
-            // (#899). Without one, this host's gossip can never be merged, and
-            // its inputs are already acked, so skipping them would stall the
-            // stream silently. Drop the host instead, so the user sees it.
+            // Unreachable: the builder enables snapshots on every host endpoint (#899). Without one
+            // the host's gossip cannot be merged, and the input is already acked, so skipping it
+            // would stall the stream silently. Drop the host instead, which the user sees.
             Event::Input {
                 input,
                 player,
@@ -1881,10 +1569,8 @@ impl<T: Config> SpectatorSession<T> {
     }
 }
 
-/// Removes the entries at `disconnected_hosts` (sorted, deduplicated host
-/// indices) from a host-index-parallel table, keeping every surviving entry in
-/// its original relative order so the table stays aligned with
-/// [`SpectatorSession::hosts`] after the removal re-indexes survivors.
+/// Removes the entries at `disconnected_hosts` (sorted, deduplicated) from a table that is
+/// index-parallel with [`SpectatorSession::hosts`], keeping the order of the rest.
 fn retain_surviving_hosts<E>(entries: &mut Vec<E>, disconnected_hosts: &[usize]) {
     let mut host_index = 0;
     entries.retain(|_entry| {
@@ -1894,12 +1580,10 @@ fn retain_surviving_hosts<E>(entries: &mut Vec<E>, disconnected_hosts: &[usize])
     });
 }
 
-/// What one player's committed frame plays: the `(input, status)` pair
-/// [`SpectatorSession::inputs_at_frame`] returns. See
-/// [`SpectatorSession::labels`].
+/// What one player plays at one committed frame. See [`SpectatorSession::labels`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FrameLabel<I> {
-    /// The frame this label belongs to; [`Frame::NULL`] until first written.
+    /// [`Frame::NULL`] until first written.
     frame: Frame,
     input: I,
     status: InputStatus,
@@ -1915,8 +1599,7 @@ impl<I: Default> FrameLabel<I> {
     }
 }
 
-/// Test-only counts of label-ring rewrites. See
-/// [`SpectatorSession::relabel_stats`].
+/// See [`SpectatorSession::relabel_stats`].
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Default)]
 struct RelabelStats {
@@ -1949,7 +1632,6 @@ impl RelabelStats {
     }
 }
 
-/// Outside tests the relabel counts are not kept.
 #[cfg(not(test))]
 #[derive(Clone, Copy, Debug)]
 struct RelabelStats;
@@ -1972,17 +1654,15 @@ impl RelabelStats {
     fn visit(&self, _first: i32, _last: i32) {}
 }
 
-/// The input at a latched freeze frame. See
-/// [`SpectatorSession::latched_frozen_inputs`].
+/// See [`SpectatorSession::latched_frozen_inputs`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FrozenInput<I> {
     freeze: Frame,
     input: I,
 }
 
-/// The frames a followed reactivation closed: strictly after `freeze` (the
-/// slot's latched freeze frame when the follow landed) and strictly before
-/// `followed_at` (the frame whose commit followed it). See
+/// The frames strictly after `freeze` (the latched freeze when the follow landed) and strictly
+/// before `followed_at` (the frame whose commit followed the reactivation). See
 /// [`SpectatorSession::frozen_eras`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FrozenEra {
@@ -1990,14 +1670,13 @@ struct FrozenEra {
     followed_at: Frame,
 }
 
-/// One player's closed frozen eras (see [`SpectatorSession::frozen_eras`]).
+/// One player's closed eras. See [`SpectatorSession::frozen_eras`].
 #[derive(Debug)]
 struct FrozenEras {
     /// Sorted by strictly increasing `followed_at`, and disjoint.
     eras: VecDeque<FrozenEra>,
-    /// The `followed_at` of the newest era pruned from the ring, or
-    /// [`Frame::NULL`]: every frame below it belongs to a cycle the spectator
-    /// can no longer read, so no late report may lower an era below it.
+    /// The `followed_at` of the newest pruned era, or [`Frame::NULL`]. Frames below it have left
+    /// the input ring, so no late report may lower an era below it.
     pruned_follow: Frame,
 }
 
@@ -2011,24 +1690,20 @@ impl Default for FrozenEras {
 }
 
 impl FrozenEras {
-    /// Index of the only era that can hold `frame`: the first one that
-    /// follows after it.
+    /// Index of the only era that can hold `frame`: the first with a later follow.
     fn index_of(&self, frame: Frame) -> usize {
         self.eras.partition_point(|era| era.followed_at <= frame)
     }
 
-    /// The frame below which every frame belongs to a closed cycle: the
-    /// newest follow, kept or pruned.
+    /// The newest follow, kept or pruned. Every frame below it belongs to a closed cycle.
     fn closed_until(&self) -> Frame {
         self.eras
             .back()
             .map_or(self.pruned_follow, |era| era.followed_at)
     }
 
-    /// The lowest frame a live drop may relabel: just past the latest
-    /// closed era's freeze, whose frames at or below it were live in that
-    /// cycle. With no era kept (none recorded yet, or a record that failed
-    /// after pruning), the newest follow.
+    /// The lowest frame a live drop may relabel: just past the latest closed era's freeze, because
+    /// frames up to that freeze were live. With no era kept, the newest follow.
     fn current_cycle_floor(&self) -> Frame {
         self.eras.back().map_or(self.pruned_follow, |era| {
             Frame::new(era.freeze.as_i32().saturating_add(1))
@@ -2036,141 +1711,74 @@ impl FrozenEras {
     }
 }
 
-/// A host's most-recent forwarded drop of a slot, recorded in
-/// [`SpectatorSession::host_drop_witness`]: the freeze frame it dropped at and
-/// the [`ConnectionStatus::epoch`] generation of that drop. The epoch lets
-/// [`SpectatorSession::reactivation_provenance`] discriminate drop cycles a bare
-/// freeze frame cannot (an earlier cycle's pre-convergence-high freeze can
-/// numerically cover a later cycle's converged freeze).
+/// A host's report of a dropped slot, kept in [`SpectatorSession::host_drop_witness`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DropWitness {
-    /// Highest freeze `last_frame` reported for this drop cycle.
+    /// Highest freeze frame reported for this drop cycle.
     freeze: Frame,
-    /// The [`ConnectionStatus::epoch`] generation of this drop.
+    /// Tells drop cycles apart, which the freeze cannot: an earlier cycle's high freeze can cover a
+    /// later cycle's converged one.
     epoch: u16,
 }
 
-/// Whether a host's `disconnected -> connected` report may be followed as a
-/// genuine reactivation. Computed per (canonical host, player) by
-/// [`SpectatorSession::reactivation_provenance`] from the per-host
-/// disconnect-witness table; only the `(disconnected, connected)` arm of
-/// [`merge_connection_status`] consults it.
+/// Whether a host's report that a dropped slot is connected again may be followed. Decided by
+/// [`SpectatorSession::reactivation_provenance`]; only [`merge_connection_status`] uses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReactivationProvenance {
-    /// The reporting host's own gossip previously reported this slot
-    /// disconnected at (or above) the spectator's latched freeze frame, so its
-    /// connected report is a genuine re-open and must be followed.
+    /// The host itself reported this drop, at or above the latched freeze frame, so it reopened the
+    /// slot.
     Witnessed,
-    /// The reporting host never reported this slot disconnected for the
-    /// latched drop; its connected report is indistinguishable from a stale
-    /// pre-drop view and must not resurrect the latched drop.
+    /// The host did not, so its report may be a stale view from before the drop.
     Unwitnessed,
 }
 
-/// What [`merge_connection_status`] did to the spectator's persistent slot,
-/// reported so the commit path can maintain the disconnect-witness table:
-/// a follow must consume every host's witness for the player
-/// ([`SpectatorSession::consume_drop_witnesses`]) and an adopt must re-arm the
-/// COMMITTING host's witness at the adopted freeze
-/// ([`SpectatorSession::witness_adopted_drop`]).
+/// What [`merge_connection_status`] did, so the commit can maintain
+/// [`SpectatorSession::host_drop_witness`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MergeOutcome {
-    /// The `(disconnected, connected)` arm followed a witnessed reactivation.
+    /// A witnessed reactivation was followed. The caller must clear every host's witness for the
+    /// player ([`SpectatorSession::consume_drop_witnesses`]).
     FollowedReactivation,
-    /// The `(connected, disconnected)` arm latched a fresh drop at the
-    /// incoming freeze frame.
+    /// A connected slot was latched as dropped. The caller must re-arm the committing host's
+    /// witness ([`SpectatorSession::witness_adopted_drop`]).
     AdoptedDrop,
-    /// No state transition: the freeze frame converged down, the connected
-    /// `last_frame` advanced, or an unwitnessed connected report was blocked.
+    /// Neither: a `last_frame` moved, or an unwitnessed connected report was ignored.
     NoTransition,
 }
 
-/// Fold a canonical host's per-player connect-status into the spectator's
-/// persistent view. This is NOT a pure monotonic latch — it must follow a
-/// genuine reactivation so a hot-join spectator does not freeze a slot that the
-/// live mesh has brought back. The contract, by `(current, incoming)` state:
+/// Folds the canonical host's status for one player into the spectator's latched one. By `(current,
+/// incoming)`:
 ///
-/// - both disconnected: converge the freeze `last_frame` DOWN to the global
-///   minimum. Never raise an already-frozen slot's freeze frame — a later
-///   canonical host (redundant hosts failing over under asymmetric loss) must
-///   not push the spectator's input-status path back to `Confirmed` for frames
-///   the mesh already froze. This is the always-safe part of the fix and the
-///   spectator analog of the protocol `on_input` convergence (audit F4,
-///   Session 20).
-/// - `current` disconnected, `incoming` connected: FOLLOW the reactivation
-///   (`*current = incoming`) — but only when `provenance` is `Witnessed`, i.e.
-///   the reporting host's own gossip previously reported this slot
-///   disconnected for the latched drop. A hot-join host that re-opens a
-///   dropped slot transitions its own `local_connect_status` through the drop
-///   and gossips both states to spectators (`p2p_session.rs`), so a genuine
-///   re-open always comes from a disconnect witness; a stale lagging host that
-///   never observed the drop is `Unwitnessed` and must NOT resurrect a
-///   permanently-dropped slot's label when it becomes the canonical source
-///   (the critic-#1 reactivation residual, closed via per-host provenance —
-///   no "usually-right" heuristic). A followed re-open CONSUMES every host's
-///   witness for the player ([`SpectatorSession::consume_drop_witnesses`]) so
-///   the re-opened cycle's provenance — including a pre-convergence-high view
-///   that numerically covers a later drop's converged freeze — cannot
-///   authorize re-opening the next drop.
-/// - `current` connected, `incoming` disconnected: adopt the drop at the
-///   incoming freeze frame.
-/// - both connected: advance the `last_frame` via max.
+/// - Both disconnected: lower the freeze frame to the smaller one, never raise it. Another host may
+///   become canonical with a higher freeze, and must not turn frames the mesh froze back to
+///   `Confirmed`.
+/// - `current` disconnected, `incoming` connected: follow the reactivation, but only if
+///   `provenance` is `Witnessed`. A host that reopens a slot has reported it dropped first. A
+///   lagging host that never saw the drop has not, and must not revive the slot when it becomes
+///   canonical.
+/// - `current` connected, `incoming` disconnected: adopt the drop.
+/// - Both connected: raise `last_frame`.
 ///
-/// Returns the [`MergeOutcome`] so the caller can maintain the witness table:
-/// after a [`MergeOutcome::FollowedReactivation`] it must consume the witness
-/// table for this player ([`SpectatorSession::consume_drop_witnesses`]) so the
-/// re-opened drop's provenance cannot leak into the next drop cycle, and after
-/// a [`MergeOutcome::AdoptedDrop`] it must re-arm the committing host's
-/// witness at the adopted freeze ([`SpectatorSession::witness_adopted_drop`])
-/// so a spectator-authored freeze remains re-openable by its own author (see
-/// the adopt-arm interaction below).
+/// **Telling drop cycles apart.** A host arms a new [`ConnectionStatus::epoch`] on every transition
+/// (`P2PSession::arm_status_epoch`). That blocks two false reactivations:
 ///
-/// Cross-cycle / within-cycle discrimination is by the per-slot
-/// [`ConnectionStatus::epoch`] generation the owning host arms on every
-/// `connected <-> disconnected` transition (`P2PSession::arm_status_epoch`),
-/// tracked per (host, player) as a high-water in
-/// [`SpectatorSession::host_status_epoch`] and recorded with each drop in
-/// [`DropWitness::epoch`]. The two formerly fail-open corners (Session 31's
-/// documented residuals) are CLOSED by it:
+/// - An earlier cycle's drop report that arrives after a follow cleared the witnesses is older than
+///   the host's [`SpectatorSession::host_status_epoch`], so it cannot arm a witness again.
+/// - A host's own connected report from before the drop is older than the witnessed drop, so
+///   [`SpectatorSession::reactivation_provenance`] refuses it.
 ///
-/// - **Cross-cycle (CLOSED):** a drop-era report from an EARLIER cycle that
-///   ARRIVES only after a follow consumed the witnesses can no longer re-arm
-///   stale provenance — [`SpectatorSession::witness_host_status_reports`] only
-///   records a drop whose epoch is at or after the host's high-water, and
-///   a host that forwarded the intervening reactivation has already advanced its
-///   high-water past the stale drop's generation, so the re-arm is rejected.
-/// - **Within-cycle (CLOSED):** a host's own REORDERED PRE-drop connected
-///   snapshot carries the older pre-drop generation, so the
-///   incoming-epoch-at-or-after-the-witness clause in
-///   [`SpectatorSession::reactivation_provenance`] rejects it (a genuine
-///   reactivation strictly postdates the drop that bumped the generation).
+/// **Why a follow clears the witnesses.** A host's high view of the reopened drop can cover the
+/// next drop's converged freeze, and would allow reviving that one too.
 ///
-/// Residual (documented, NARROW): one fail-closed micro-window remains (the safe
-/// direction, self-correcting) — a genuine reactivation gossiped only by hosts
-/// whose drop-era packets never reached this spectator, or only before the
-/// previous follow consumed the witness with no drop-bearing packet after it, is
-/// not followed; the spectator keeps the frozen label until the host's next
-/// drop-bearing packet re-establishes provenance. (In the legacy uniform-epoch
-/// world — peers that never arm the epoch, all reports at generation `0` — the
-/// `>=` gate and the not-strictly-below witness test are inert, so the gate
-/// reduces exactly to the pre-epoch freeze-only behavior, with the old
-/// transient corners; no regression for un-upgraded peers.)
+/// **Why an adopt re-arms one.** A drop snapshot staged before a follow can commit after it, and
+/// freezes the slot again although the follow cleared the host's witness. Without a new one that
+/// host could never reopen the slot. Its later connected report follows the drop in its own stream,
+/// so following it only undoes this adopt. [`SpectatorSession::converge_latched_drop_status`] needs
+/// no such step: it only lowers a freeze, which more witnesses then cover.
 ///
-/// Adopt-arm interaction (commit-time re-arm): the `(connected, disconnected)`
-/// ADOPT arm is unconditional, so a stale STAGED drop snapshot that commits
-/// after a follow consumed the witness table re-freezes the just-reactivated
-/// slot — a freeze the SPECTATOR authored, leaving the committing host's own
-/// witness `None`. The mitigation re-arms the COMMITTING host's witness at the
-/// adopted freeze and generation (`witness_adopted_drop`, mirroring the
-/// newer-resets / same-max-merges policy) whenever the adopt arm fires: the
-/// spectator just made that host's report the latch, and per-host in-order
-/// delivery means that host's later connected report postdates this drop in its
-/// own stream (carrying a strictly newer generation), so following it merely
-/// undoes the spectator's own adopt. The late-arrival path
-/// ([`SpectatorSession::converge_latched_drop_status`]) needs no analogous
-/// re-arm: it only LOWERS an already-disconnected slot's freeze frame (never
-/// adopts from connected), and lowering the latch only widens the set of
-/// witnesses that cover it.
+/// **Remaining gap, on the safe side.** A real reactivation is not followed if no canonical host
+/// has a witness for it, because its drop reports never arrived or all arrived before the previous
+/// follow. The slot then stays frozen until such a host reports a drop again.
 fn merge_connection_status(
     current: &mut ConnectionStatus,
     incoming: ConnectionStatus,
@@ -2183,26 +1791,19 @@ fn merge_connection_status(
         },
         (true, false) => match provenance {
             ReactivationProvenance::Witnessed => {
-                // Follow the genuine reactivation; preserves hot-join re-open
-                // (no regression vs the old raw overwrite).
                 *current = incoming;
                 MergeOutcome::FollowedReactivation
             },
             ReactivationProvenance::Unwitnessed => {
-                // Stale-connected gossip from a host that never witnessed the
-                // latched drop: keep the frozen label. The mesh froze every
-                // frame past `current.last_frame`, so resurrecting here would
-                // silently replay unfrozen values for frozen frames.
+                // The mesh froze every frame past `current.last_frame`; reviving the slot here
+                // would play unfrozen values for them.
                 MergeOutcome::NoTransition
             },
         },
         (false, true) => {
             current.disconnected = true;
             current.last_frame = incoming.last_frame;
-            // Carry the adopting host's drop generation onto the latch. The latch
-            // epoch is informational (the reactivation gate reads the per-host
-            // witness/incoming epochs, never the latch); this just keeps it
-            // faithful to the drop the spectator latched.
+            // Informational: the reactivation gate reads only the per-host epochs.
             current.epoch = incoming.epoch;
             MergeOutcome::AdoptedDrop
         },
