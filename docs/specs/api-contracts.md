@@ -697,20 +697,20 @@ remote-frame aging assumes symmetric one-way delay (`RTT/2`), so asymmetric path
 
 ---
 
-### `set_input_delay(&mut self, player_handle: PlayerHandle, delay: usize) -> Result<(), FortressError>`
+### `set_input_delay(&mut self, delay: usize) -> Result<(), FortressError>`
 
 ```rust
-/// Adjust the input delay for a local player at runtime.
+/// Sets the input delay of this session's local players.
 ```
 
 **Pre:** `delay` is within the configured `max_frame_delay()` of the input queue (set via `InputQueueConfig::max_frame_delay`; defaults to `queue_length - 1`). All other caller-side conditions are validated and returned via the Errors section below.
 
 **Post:**
 
-- The local player's frame-delay is set to `delay`
+- The frame-delay of every local player is set to `delay`
 - **No-op case** (`delay == current_delay`): no further side effects
 - **Initial-setup case** (no inputs added yet): the new delay applies cleanly with no gap-fill replication. Decreases are also permitted in this case.
-- **Mid-session increase case** (`delay > current_delay` after inputs have been added on a peer with exactly one local player):
+- **Mid-session increase case** (`delay > current_delay` after inputs have been added on a peer with one local player):
   - The input queue replicates the most recently added input across `delta = delay - current_delay` new gap frames
   - The same replicated frames are pushed onto every remote endpoint's pending-output buffer and flushed
   - The local connection-status `last_frame` is advanced to match the queue's new `last_added_frame`
@@ -718,8 +718,9 @@ remote-frame aging assumes symmetric one-way delay (`RTT/2`), so asymmetric path
 
 **Errors:**
 
-- `InvalidRequestStructured { kind: NotLocalPlayer { handle } }` - handle is not a local player
 - `InvalidRequestStructured { kind: FrameDelayTooLarge { delay, max_delay } }` - `delay` exceeds `queue_length - 1`
+- `InvalidRequestStructured { kind: ConfigValueOutOfRange { .. } }` - `max_prediction + delay` exceeds `queue_length - 1`
+- `NotSupported` - `delay` is non-zero while the session is `HotJoining` (`hot-join` feature)
 - `InvalidRequestStructured { kind: InputDelayDecreaseUnsupported { current, requested } }` - `requested < current` and inputs have already been added
 - `InvalidRequestStructured { kind: InputDelayMidSessionMultiLocalUnsupported { local_players } }` - mid-session increase attempted with more than one local player on this peer
 - `InvalidRequestStructured { kind: InputDelayMidSessionPendingOutputFull { delta, capacity } }` - mid-session increase would push more gap-fill frames into a remote's pending-output buffer than the configured `pending_output_limit` allows
@@ -734,19 +735,17 @@ remote-frame aging assumes symmetric one-way delay (`RTT/2`), so asymmetric path
 
 ---
 
-### `input_delay(&self, player_handle: PlayerHandle) -> Result<usize, FortressError>`
+### `input_delay(&self) -> usize`
 
 ```rust
-/// Return the current input delay (in frames) for a local player.
+/// Returns the input delay, in frames, of this session's local players.
 ```
 
-**Pre:** None — all caller-side conditions are validated and returned via the Errors section below.
+**Pre:** None
 
-**Post:** Returns the current frame-delay for `player_handle`
+**Post:** Returns the delay that all local players share
 
-**Errors:**
-
-- `InvalidRequestStructured { kind: NotLocalPlayer { handle } }` - handle is not a local player
+**Errors:** None
 
 **Panics:** Never
 
@@ -975,7 +974,6 @@ FortressRequest::AdvanceFrame { inputs }
 | `InputDelayMidSessionMultiLocalUnsupported { local_players }` | `P2PSession::set_input_delay`                             | Mid-session increase attempted with more than one local player on this peer                                                                                                                                  | Set the delay before adding inputs (typically via `SessionBuilder::with_input_delay`) when running multi-local  |
 | `InputDelayMidSessionPendingOutputFull { delta, capacity }`   | `P2PSession::set_input_delay`                             | Mid-session increase would enqueue `delta` gap-fill frames, exceeding remote `pending_output_limit` `capacity`                                                                                               | Apply the change in smaller increments, or wait for the remote to acknowledge outstanding inputs and retry      |
 | `PlayerAlreadyRemoved { handle }`                             | `P2PSession::remove_player`                               | `remove_player` called when the handle is already marked disconnected — either by a previous `remove_player` call, by auto-removal via `ContinueWithout`, or by a previous explicit `halt_and_disconnect` call | Treat as a no-op; the peer is already in the graceful-drop terminal state                                       |
-| `NotLocalPlayer { handle }` *(pre-existing variant)*          | `P2PSession::set_input_delay` / `P2PSession::input_delay` | `handle` is not registered as a local player (it may be a remote player, spectator, or unregistered)                                                                                                         | Pass a registered local player handle (use `SessionBuilder::add_player(PlayerType::Local, ..)` to register one) |
 
 ### Selected `InternalErrorKind` Variants — Runtime Input Delay
 

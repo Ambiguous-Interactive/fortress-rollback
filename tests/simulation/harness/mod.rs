@@ -4297,7 +4297,6 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                     // mid-session increase gap-fills and flushes to remotes; a
                     // failure (e.g. pending-output full) is a real error the
                     // oracle must surface, not swallow.
-                    let handle = PlayerHandle::new(*peer);
                     let session = &mut peers[*peer].session;
                     if differential.is_some()
                         && (session.current_state() != SessionState::Running
@@ -4315,7 +4314,7 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                         );
                     } else {
                         let current_frame = session.current_frame().as_i32();
-                        match session.set_input_delay(handle, *delay) {
+                        match session.set_input_delay(*delay) {
                             Ok(()) => {
                                 if differential.is_some() {
                                     let previous = differential_input_delay_control.replace(

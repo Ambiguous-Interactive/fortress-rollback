@@ -266,6 +266,9 @@ where
     num_players: usize,
     /// The most frames the session rolls back; every older game state is final.
     max_prediction: usize,
+    /// The input delay of every local player. One packet carries all their inputs under one frame
+    /// number, so different delays would put inputs on the wrong frame (#1200).
+    input_delay: usize,
     sync_layer: SyncLayer<T>,
     save_mode: SaveMode,
 
@@ -1138,6 +1141,7 @@ impl<T: Config> P2PSession<T> {
             state,
             num_players,
             max_prediction,
+            input_delay,
             save_mode,
             socket,
             local_connect_status,
@@ -2958,7 +2962,10 @@ impl<T: Config> P2PSession<T> {
         self.frames_ahead
     }
 
-    /// Adjusts the input delay for a local player at runtime.
+    /// Sets the input delay of this session's local players.
+    ///
+    /// All local players share one delay, because they share one packet per frame. Remote players
+    /// keep their own.
     ///
     /// A small fixed delay (1-3 frames) reduces how often inputs are mispredicted. Call this in
     /// response to [`FortressEvent::InputDelayRecommendation`] events or your own heuristics.
@@ -2969,10 +2976,8 @@ impl<T: Config> P2PSession<T> {
     ///   gap, both locally and toward every remote peer, so the input sequence has no holes.
     /// - You **cannot decrease** it once inputs have been added, because that would drop inputs
     ///   that may already have been sent.
-    /// - An increase needs **exactly one local player on this peer**. With more, set the delay
-    ///   before adding any input (typically with [`SessionBuilder::with_input_delay`]): all local
-    ///   players share one packet per frame, and the others have not produced their inputs for the
-    ///   gap yet.
+    /// - An increase is not supported with **more than one local player**. Set the delay before
+    ///   adding any input, typically with [`SessionBuilder::with_input_delay`].
     ///
     /// # Hot-join interaction (`hot-join` feature)
     ///
@@ -2985,7 +2990,6 @@ impl<T: Config> P2PSession<T> {
     ///   `Running`, increases work as usual.
     ///
     /// # Errors
-    /// - Returns [`FortressError`] if `player_handle` is not a registered local player.
     /// - Returns [`FortressError`] (`NotSupported`) if `delay` is non-zero while the session is
     ///   `HotJoining` (`hot-join` feature).
     /// - Returns [`FortressError`] (`FrameDelayTooLarge`) if `delay` exceeds `queue_length - 1`.
@@ -3003,28 +3007,14 @@ impl<T: Config> P2PSession<T> {
     /// # Example
     ///
     /// ```no_run
-    /// use fortress_rollback::{
-    ///     Config, FortressError, FortressEvent, P2PSession, PlayerHandle,
-    /// };
+    /// use fortress_rollback::{Config, FortressError, P2PSession};
     ///
-    /// fn apply_recommendations<C: Config>(
+    /// fn raise_input_delay<C: Config>(
     ///     session: &mut P2PSession<C>,
+    ///     recommended_delay: usize,
     /// ) -> Result<(), FortressError> {
-    ///     // Collect recommendations first to avoid simultaneous mutable borrows
-    ///     // of the session via events() and set_input_delay().
-    ///     let recommendations: Vec<(PlayerHandle, usize)> = session
-    ///         .events()
-    ///         .filter_map(|event| match event {
-    ///             FortressEvent::InputDelayRecommendation {
-    ///                 player_handle,
-    ///                 suggested_delay,
-    ///                 ..
-    ///             } => Some((player_handle, suggested_delay)),
-    ///             _ => None,
-    ///         })
-    ///         .collect();
-    ///     for (handle, delay) in recommendations {
-    ///         session.set_input_delay(handle, delay)?;
+    ///     if recommended_delay > session.input_delay() {
+    ///         session.set_input_delay(recommended_delay)?;
     ///     }
     ///     Ok(())
     /// }
@@ -3032,18 +3022,8 @@ impl<T: Config> P2PSession<T> {
     ///
     /// [`FortressEvent::InputDelayRecommendation`]: crate::FortressEvent::InputDelayRecommendation
     /// [`SessionBuilder::with_input_delay`]: crate::SessionBuilder::with_input_delay
-    pub fn set_input_delay(
-        &mut self,
-        player_handle: PlayerHandle,
-        delay: usize,
-    ) -> Result<(), FortressError> {
+    pub fn set_input_delay(&mut self, delay: usize) -> Result<(), FortressError> {
         let _violation_scope = self.scoped_violation_observer();
-        if !self.player_reg.is_local_player(player_handle) {
-            return Err(InvalidRequestKind::NotLocalPlayer {
-                handle: player_handle,
-            }
-            .into());
-        }
         // Applying the snapshot positions every queue for delay 0 (#953).
         #[cfg(feature = "hot-join")]
         if self.state == SessionState::HotJoining && delay != 0 {
@@ -3073,18 +3053,21 @@ impl<T: Config> P2PSession<T> {
             .into());
         }
 
-        let current_delay = self.sync_layer.frame_delay(player_handle)?;
-        let prev_last_added = self.sync_layer.last_added_frame(player_handle)?;
-
         // Only a mid-session increase needs gap-fill on the protocol layer; the input queue handles
-        // the other cases alone.
-        let mid_session_increase = !prev_last_added.is_null()
-            && delay > current_delay
-            && delay <= self.sync_layer.max_frame_delay();
+        // the other cases alone. Local players add their inputs together, so the first one shows
+        // whether the session has any.
+        let local_handles = self.player_reg.local_player_handles();
+        let mut gap_after = None;
+        if let Some(&player_handle) = local_handles.first() {
+            let last_added = self.sync_layer.last_added_frame(player_handle)?;
+            if !last_added.is_null() && delay > self.input_delay {
+                gap_after = Some((player_handle, last_added));
+            }
+        }
 
-        if mid_session_increase {
+        if gap_after.is_some() {
             // See the rustdoc.
-            let local_players = self.player_reg.num_local_players();
+            let local_players = local_handles.len();
             if local_players > 1 {
                 return Err(
                     InvalidRequestKind::InputDelayMidSessionMultiLocalUnsupported { local_players }
@@ -3093,7 +3076,7 @@ impl<T: Config> P2PSession<T> {
             }
             // Check that every remote has room before mutating the input queue. Spectators get
             // confirmed inputs through a separate stream.
-            let delta = delay - current_delay;
+            let delta = delay - self.input_delay;
             let mut min_capacity = usize::MAX;
             for endpoint in self.player_reg.remotes.values() {
                 // One gap-fill entry would start a withheld stream (#1057). The reopen backfills
@@ -3114,11 +3097,14 @@ impl<T: Config> P2PSession<T> {
             }
         }
 
-        self.sync_layer.set_frame_delay(player_handle, delay)?;
-
-        if !mid_session_increase {
-            return Ok(());
+        for &player_handle in &local_handles {
+            self.sync_layer.set_frame_delay(player_handle, delay)?;
         }
+        self.input_delay = delay;
+
+        let Some((player_handle, prev_last_added)) = gap_after else {
+            return Ok(());
+        };
 
         let new_last_added = self.sync_layer.last_added_frame(player_handle)?;
         let mut frame = safe_frame_add!(prev_last_added, 1, "P2PSession::set_input_delay gap fill");
@@ -3154,36 +3140,10 @@ impl<T: Config> P2PSession<T> {
         Ok(())
     }
 
-    /// Returns the current input delay, in frames, of a local player.
-    ///
-    /// # Errors
-    /// - Returns [`FortressError`] if `player_handle` is not a registered local player.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use fortress_rollback::{Config, FortressError, P2PSession, PlayerHandle};
-    ///
-    /// fn maybe_apply_recommendation<C: Config>(
-    ///     session: &mut P2PSession<C>,
-    ///     local_handle: PlayerHandle,
-    ///     recommended_delay: usize,
-    /// ) -> Result<(), FortressError> {
-    ///     let current = session.input_delay(local_handle)?;
-    ///     if recommended_delay > current {
-    ///         session.set_input_delay(local_handle, recommended_delay)?;
-    ///     }
-    ///     Ok(())
-    /// }
-    /// ```
-    pub fn input_delay(&self, player_handle: PlayerHandle) -> Result<usize, FortressError> {
-        if !self.player_reg.is_local_player(player_handle) {
-            return Err(InvalidRequestKind::NotLocalPlayer {
-                handle: player_handle,
-            }
-            .into());
-        }
-        self.sync_layer.frame_delay(player_handle)
+    /// Returns the input delay, in frames, of this session's local players.
+    #[must_use]
+    pub fn input_delay(&self) -> usize {
+        self.input_delay
     }
 
     /// Returns the session's [`DesyncDetection`] mode.

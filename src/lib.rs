@@ -1940,8 +1940,8 @@ where
         /// The lower-priority host address that supplied conflicting input.
         conflicting_addr: T::Address,
     },
-    /// Recommends adjusting the input delay for a local player based on
-    /// observed network conditions.
+    /// Recommends adjusting the input delay based on observed network
+    /// conditions. A session has one delay for all its local players.
     ///
     /// **No built-in emitter currently produces this event.** The variant
     /// exists so that applications and future library features (such as a
@@ -1951,10 +1951,9 @@ where
     ///
     /// [`P2PSession::set_input_delay`]: crate::P2PSession::set_input_delay
     InputDelayRecommendation {
-        /// The player handle this recommendation applies to.
+        /// The local player whose inputs prompted the recommendation.
         player_handle: PlayerHandle,
-        /// The current input delay (in frames) for this player at the time
-        /// of emission.
+        /// The current input delay (in frames) at the time of emission.
         current_delay: usize,
         /// The suggested input delay (in frames).
         suggested_delay: usize,

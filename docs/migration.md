@@ -9,8 +9,9 @@ Fortress Rollback is the correctness-first, verified fork of the original `ggrs`
 
 ## Upgrading from 0.16
 
-The next release removes API and import paths that duplicated another form (#1163, #1173), renames one method, and
-removes four `NetworkStats` fields that hid desyncs (#1196). Each removed item has a replacement:
+The next release removes API and import paths that duplicated another form (#1163, #1173), renames one method,
+removes four `NetworkStats` fields that hid desyncs (#1196), and gives all local players of a session one input delay
+(#1200). Each removed item has a replacement:
 
 | Removed | Use instead |
 | --- | --- |
@@ -26,6 +27,8 @@ removes four `NetworkStats` fields that hid desyncs (#1196). Each removed item h
 | `FortressError::SocketError { context }` | `SocketErrorStructured { kind }` |
 | `NetworkStats::checksums_match`, `local_checksum`, `remote_checksum` | `P2PSession::sync_health(handle)`, or the `DesyncDetected` event |
 | `NetworkStats::last_compared_frame` | `P2PSession::peer_metrics(handle)?.last_verified_frame`, which counts only matching frames |
+| `P2PSession::set_input_delay(handle, delay)` | `set_input_delay(delay)`, which sets every local player of the session. A session without remote players can no longer give its players different delays |
+| `P2PSession::input_delay(handle)?` | `input_delay()`, which returns the `usize` itself |
 | `P2PSession::disconnect_player` | `halt_and_disconnect` to end the session, or `remove_player` to drop one player and keep playing |
 | `try_to_json`, `try_to_json_pretty` | `to_json`, `to_json_pretty`, which now return `Result` |
 | `local_player_handles_iter`, `remote_player_handles_iter`, `spectator_handles_iter`, `all_player_handles_iter`, `handles_by_address_iter` | The same name without `_iter`, which returns a `HandleVec` |
@@ -50,6 +53,10 @@ if session.network_stats(handle)?.checksums_match == Some(false) { /* ... */ }
 // After
 if let Some(SyncHealth::DesyncDetected { frame, .. }) = session.sync_health(handle) { /* ... */ }
 ```
+
+Local players share one packet per frame, with one frame number. Different delays on one machine put an input on the
+wrong frame, and the peers desynced. If you set a delay for each local player in a loop, call `set_input_delay` once.
+Peers on other machines can still use other delays.
 
 `halt_and_disconnect` behaves as `disconnect_player` did. The old name hid that it ends the session,
 so check each call: most code that kicks a player wants `remove_player`.
@@ -1024,11 +1031,10 @@ let session = SessionBuilder::<GameConfig>::new()
 // After: read the current delay and increase it mid-session in response to
 // network conditions. Decreases mid-session are not supported.
 const MAX_INPUT_DELAY: usize = 8;
-let local = PlayerHandle::new(0);
 let stats = session.network_stats(remote_handle)?;
-let current = session.input_delay(local)?;
+let current = session.input_delay();
 if stats.ping > 120 && current < MAX_INPUT_DELAY {
-    match session.set_input_delay(local, current.saturating_add(1).min(MAX_INPUT_DELAY)) {
+    match session.set_input_delay(current.saturating_add(1).min(MAX_INPUT_DELAY)) {
         Ok(()) => { /* applied */ },
         Err(FortressError::InvalidRequestStructured {
             kind: InvalidRequestKind::InputDelayMidSessionPendingOutputFull { .. },

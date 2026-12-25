@@ -9072,7 +9072,7 @@ mod npeer_hot_join_joiner_integration {
         let mut joiner = Joiner::build(&mesh)?;
         assert!(
             matches!(
-                joiner.session.set_input_delay(H_C, 2),
+                joiner.session.set_input_delay(2),
                 Err(FortressError::InvalidRequestStructured {
                     kind: fortress_rollback::InvalidRequestKind::NotSupported { .. }
                 })
@@ -9082,7 +9082,7 @@ mod npeer_hot_join_joiner_integration {
 
         let serve_s = drive_joiner_to_running(&mut mesh, &mut joiner);
         // Once the joiner runs, an increase takes the ordinary gap-fill path.
-        joiner.session.set_input_delay(H_C, 2)?;
+        joiner.session.set_input_delay(2)?;
         run_mesh_and_joiner(&mut mesh, &mut joiner, 60);
         assert!(
             !joiner

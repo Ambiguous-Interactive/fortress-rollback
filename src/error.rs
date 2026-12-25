@@ -691,14 +691,8 @@ pub enum InvalidRequestKind {
     /// Increasing input delay mid-session is not supported when the peer hosts
     /// more than one local player.
     ///
-    /// The protocol bundles all local players' inputs into a single packet per
-    /// frame. Increasing the delay for one local player would require
-    /// synthesizing replicated bytes for the other local players at the gap
-    /// frames before those players have produced inputs for those frames,
-    /// which is not deterministically representable. Set the desired delay
-    /// before adding any inputs (typically via
-    /// [`crate::SessionBuilder::with_input_delay`]) when running with multiple
-    /// local players.
+    /// Set the delay before adding any inputs, typically via
+    /// [`crate::SessionBuilder::with_input_delay`].
     InputDelayMidSessionMultiLocalUnsupported {
         /// The number of local players on the session.
         local_players: usize,
