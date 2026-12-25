@@ -1220,7 +1220,7 @@ pub enum FortressError {
     },
     /// The Session is not synchronized yet. Please start the session and wait a few ms to let the clients synchronize.
     NotSynchronized,
-    /// The spectator got so far behind the host that catching up is impossible.
+    /// The spectator is so far behind the host that it cannot catch up, or a seek would put it there.
     SpectatorTooFarBehind,
     /// Redundant spectator hosts reported different inputs for the same player and frame.
     SpectatorDivergence {

@@ -2643,6 +2643,19 @@ fn a_late_first_host_with_other_inputs_is_a_divergence() -> Result<(), FortressE
 /// oldest saved states are gone.
 #[test]
 fn a_seek_plays_on_or_returns_an_error_and_changes_nothing() -> Result<(), FortressError> {
+    check_every_seek(1, 15)
+}
+
+/// With no catch-up speed, playback stands still while it is more than `max_frames_behind` (10)
+/// behind a connected host, so a seek that far back cannot be played on until every host has left.
+#[test]
+fn a_seek_too_far_behind_to_catch_up_is_an_error() -> Result<(), FortressError> {
+    check_every_seek(0, 10)
+}
+
+/// Seeks from the newest playable frame to each of the 20 frames before it. The last `playable` of
+/// them must play on to the same state, and the others must fail and change nothing.
+fn check_every_seek(catchup_speed: usize, playable: i32) -> Result<(), FortressError> {
     let clock = TestClock::new();
     let (socket1, socket2, host_addr, spec_addr) = create_channel_pair();
     let mut host = SessionBuilder::<StubConfig>::new()
@@ -2656,6 +2669,7 @@ fn a_seek_plays_on_or_returns_an_error_and_changes_nothing() -> Result<(), Fortr
         .with_spectator_config(SpectatorConfig {
             buffer_size: 20,
             stream_delay: 5,
+            catchup_speed,
             enable_rewind: true,
             ..SpectatorConfig::default()
         })
@@ -2689,7 +2703,10 @@ fn a_seek_plays_on_or_returns_an_error_and_changes_nothing() -> Result<(), Fortr
         let target = Frame::new(end.as_i32() - back);
         match spectator.seek_to_frame(target) {
             Ok(requests) => {
-                assert!(back <= 15, "a seek {back} frames back cannot be played on");
+                assert!(
+                    back <= playable,
+                    "a seek {back} frames back cannot be played on"
+                );
                 game.handle_requests(requests);
                 assert_eq!(spectator.current_frame(), target);
                 for _ in 0..back {
@@ -2697,14 +2714,19 @@ fn a_seek_plays_on_or_returns_an_error_and_changes_nothing() -> Result<(), Fortr
                 }
             },
             Err(error) => {
-                assert!(back > 15, "a seek {back} frames back failed: {error:?}");
-                assert_eq!(
-                    error,
+                assert!(
+                    back > playable,
+                    "a seek {back} frames back failed: {error:?}"
+                );
+                let expected = if back <= 15 {
+                    FortressError::SpectatorTooFarBehind
+                } else {
                     FortressError::InvalidFrameStructured {
                         frame: target,
                         reason: fortress_rollback::InvalidFrameReason::MissingState,
                     }
-                );
+                };
+                assert_eq!(error, expected, "{back} frames back");
             },
         }
         assert_eq!(spectator.current_frame(), end, "{back} frames back");
@@ -2719,5 +2741,16 @@ fn a_seek_plays_on_or_returns_an_error_and_changes_nothing() -> Result<(), Fortr
     host.poll_remote_clients();
     game.handle_requests(spectator.advance_frame()?);
     assert_eq!(spectator.current_frame(), Frame::new(end.as_i32() + 1));
+
+    // Once the host has left, playback drains the buffer at any catch-up speed.
+    for _ in 0..1_000 {
+        clock.advance(POLL_INTERVAL_DETERMINISTIC);
+        spectator.poll_remote_clients();
+    }
+    assert_eq!(spectator.num_hosts(), 0);
+    let target = Frame::new(end.as_i32() - 13);
+    game.handle_requests(spectator.seek_to_frame(target)?);
+    game.handle_requests(spectator.advance_frame()?);
+    assert_eq!(spectator.current_frame(), Frame::new(target.as_i32() + 1));
     Ok(())
 }

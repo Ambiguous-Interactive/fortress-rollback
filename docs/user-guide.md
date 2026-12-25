@@ -3661,7 +3661,11 @@ are buffered too. Seeking without rewind enabled returns `NotSupported`; negativ
 targets return `MustBeNonNegative`; `target + 1` overflow returns
 `FrameArithmeticOverflow`; a state or next inputs that are missing or overwritten
 return `MissingState`; after hosts diverged every seek returns
-`SpectatorDivergence`. A failed seek changes nothing.
+`SpectatorDivergence`. With `catchup_speed == 0`, a target more than
+`max_frames_behind` behind returns `SpectatorTooFarBehind` while a host remains,
+because playback would stand still there. A failed seek changes nothing. An input
+that arrives after a seek to the oldest playable frame can still overwrite the
+next one.
 
 **Presets:**
 
