@@ -140,10 +140,8 @@ pub(crate) struct CoordinatedDropFence {
 pub(crate) struct PendingTargetCommit<A> {
     pub(crate) commit: DropCommit,
     pub(crate) addr: A,
-    /// Connection id learned from the target before its endpoint was
-    /// disconnected. Direct retransmissions carry it so the live target's
-    /// endpoint accepts them, while a hot-join replacement at the same address
-    /// (a different connection id) ignores them.
+    /// The connection id our endpoint stamped on its messages to the target.
+    /// Direct retransmissions carry it, so the live target still accepts them.
     pub(crate) conn_id: u32,
     pub(crate) deadline: web_time::Instant,
     pub(crate) acked: bool,
