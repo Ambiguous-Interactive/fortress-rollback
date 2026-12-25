@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798165808752,
+  "lastUpdate": 1798166408632,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "a88f304daafbf0bc0e9af5c1e92e7196a345c52b",
-          "message": "test(sessions): the n-player majority fixture runs on a frozen clock (#1080) (#1081)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1080.\n\n## Failure\n\n`announced_donor_defers_missing_history_until_the_operation_deadline`\nfailed once on main's `Miri (macOS - sessions)` job, run 49327737506 on\n1cd4ba94. The session was `Running` where the operation deadline should\nhave failed the attempt closed. A rerun of the job passed, so this is a\ntiming flake.\n\n## Cause\n\nThe n-player majority fixture ran on the wall clock, and CI runs Miri\nwith isolation disabled, so a slow run moves real time.\n\nWhen the attempt opened about a second before its first drive, and one\nendpoint crossed the 1 s `COORDINATED_DROP_FALLBACK_GRACE` in that\nwindow, `coordinated_drop_deadline` granted the #984 silence extension.\n`latch_deadline` latched it as an absolute instant, so the test's 3 s\nbackdate of `started_at` passed the base deadline but never the latch.\n\nThat state reproduces the CI assertion when set explicitly: `started_at`\n1 s back, one endpoint silent for 1.05 s. A uniform delay does not,\nbecause it silences every endpoint, which drops the answering count\nbelow quorum.\n\n## Fix\n\n- `n_player_majority_session_with_socket` injects a frozen protocol\nclock, so no time passes between construction, staging and the drives\nunless a test moves it.\n- Its 180 callers include\n`drive_coordinated_drop_fails_closed_when_only_unresponsive_reports_are_missing`.\nThat test was exposed to the opposite flake: a first drive more than 2 s\nafter the attempt opened would time out early.\n  - The library's deadline extension is intended and unchanged.\n- `n_player_majority_fixture_clock_never_advances` pins the frozen\nclock. It fails on the wall clock.\n- Review nits:\n- Comments that said these drives time out on the wall clock now note\nthe frozen fixture.\n- `a_deferred_fallback_prepare_keeps_the_committed_attempts_deadline`\nbackdates the committed start by 100 ms, so a deferral that reset it to\n`now` would still show.\n  - The new test's sleep is marked deliberate.\n\n## Validation\n\n- `cargo fmt --check`, and clippy over all targets with the full feature\nset and `-D warnings`.\n- `cargo tfull` and the hot-join workspace suite: 4074 and 4075 passed.\nPreflight `--full`: all checks passed.\n- After the review nits and a rebase onto 503225ed: clippy, and all 583\n`p2p_session::tests` tests.\n- `model-impact.py affected --base origin/main`: no mapped verification\nimpact.\n\n## Review\n\nA fresh-context review found nothing blocking. It worked the mechanism\nthrough `coordinated_drop_deadline` and `latch_deadline`, and confirmed\nthat every time read in these sessions goes through\n`ProtocolConfig.clock`. It also checked all 180 callers for vacuity:\nnone sleeps, polls endpoints or relies on timers, and every\ntime-dependent assertion backdates explicitly. Its three nits are fixed\nhere.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-14T17:04:05Z",
-          "tree_id": "2ba76bee423be7d507ab50d866ff636cf368c12e",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/a88f304daafbf0bc0e9af5c1e92e7196a345c52b"
-        },
-        "date": 1797268528498,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 24277,
-            "range": "± 1045",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 12998,
-            "range": "± 120",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 450,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 562,
-            "range": "± 17",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5113,
-            "range": "± 209",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3150,
             "range": "± 183",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ff6ace3af147fafdb10fc3df9fb0ba0af36c94f2",
+          "message": "docs(sessions): trim p2p_session and coordinated_drop comments (#593) (#1198)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nPart of #593. **Merge order: last of three this session, after #1197.**\nComments and docs only; no code changes.\n\nTrims `src/sessions/p2p_session.rs` and\n`src/sessions/p2p_session/coordinated_drop.rs`: history, repetition, and\nwhat the code already says. Safety arguments, invariants and the\ncontract of every public item stay. Two long arguments moved to\n`docs/specs/coordinated-removal.md`, which is not packaged.\n\n| Bytes | Before | After |\n| --- | --- | --- |\n| `.crate` | 605,130 | **591,430** (−2.3%) |\n| Unpacked | 2,575,649 | **2,532,489** (−1.7%) |\n| `coordinated_drop.rs` | 217,616 | 187,890 (−13.7%) |\n| `p2p_session.rs` | 211,665 | 198,348 (−6.3%) |\n\n`p2p_session.rs` shrank less because #1166 already trimmed it.\n\n**Wrong claims fixed.** Every kept claim was checked against the code.\nThe ones that matter to users:\n\n- `network_stats` said its checksum fields hold the last comparison.\nThey hold only reports still waiting to be compared, so they are often\n`None`, even after a mismatch. The rustdoc now says so and points to\n`sync_health`. The behavior itself is #1196.\n- `advance_frame` listed an error about a remote player's handle, which\nit cannot return, and left out the one for a missing local input.\n- `last_verified_frame` and `peer_metrics` promised slightly more than\nthe code does.\n\nAnother 19 were internal comments in `coordinated_drop.rs`, for example\non who may relay a prepare and what ends an attempt. One was in\n`src/sessions/coordinated_drop.rs`, and one in the spec.\n\n## Type of Change\n\n- [x] 📚 Documentation (changes to documentation only)\n\n## Verification Impact\n\n- [x] `none` — `model-impact.py affected --base origin/main` reports no\nmapped change\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n\n## Testing\n\n**No code changed.** With comments and doc comments removed, the token\nstreams before and after are identical: 17,700 tokens in\n`p2p_session.rs` and 21,293 in `coordinated_drop.rs`. A one-token\ncontrol change is detected in each. A fresh reviewer confirmed this with\na separate comment stripper.\n\n**Checks:** 4,204 and 4,189 tests pass, as do 165 doctests, rustdoc with\nwarnings denied, rustdoc links, clippy with no features and with the\nexact `ci-rust.yml` set, the script tests and the full preflight. The\none compiled doc example in the trimmed text stays; some short examples\nmarked `ignore` are gone.\n\n**Risk:** a removed comment someone needed; it stays in git history.\n**Rollback:** revert this PR.\n\n## Related Issues\n\nPart of #593. Found on the way: #1196.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-25T02:25:44Z",
+          "tree_id": "e6478c3a4639962d74783db4d58bedeeaf6689bc",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/ff6ace3af147fafdb10fc3df9fb0ba0af36c94f2"
+        },
+        "date": 1798166406400,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 38986,
+            "range": "± 1100",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 25104,
+            "range": "± 398",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1091,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1243,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2769,
+            "range": "± 170",
             "unit": "ns/iter"
           }
         ]
