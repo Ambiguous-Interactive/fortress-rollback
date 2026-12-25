@@ -1,35 +1,12 @@
-//! Configuration types for Fortress Rollback sessions.
+//! Configuration types for sessions.
 //!
-//! This module contains configuration structs that control various aspects of
-//! session behavior including synchronization, network protocol, spectator
-//! settings, and input queue sizing.
-//!
-//! # Overview
-//!
-//! | Config Type | Purpose | Key Presets |
-//! |-------------|---------|-------------|
-//! | `SyncConfig` | Sync handshake behavior | `lan()`, `mobile()`, `competitive()` |
-//! | `ProtocolConfig` | Network protocol settings | `debug()`, `mobile()` |
-//! | `SpectatorConfig` | Spectator session behavior | `broadcast()`, `fast_paced()` |
-//! | `InputQueueConfig` | Input queue sizing | `high_latency()`, `minimal()` |
-//! | `SaveMode` | Game state save strategy | `EveryFrame`, `Sparse` |
-//!
-//! # Example
-//!
-//! ```
-//! use fortress_rollback::{SyncConfig, ProtocolConfig, SessionBuilder, Config};
-//!
-//! # struct MyConfig;
-//! # impl Config for MyConfig {
-//! #     type Input = u32;
-//! #     type State = ();
-//! #     type Address = std::net::SocketAddr;
-//! # }
-//! // Use presets for common scenarios
-//! let builder = SessionBuilder::<MyConfig>::new()
-//!     .with_sync_config(SyncConfig::mobile())
-//!     .with_protocol_config(ProtocolConfig::mobile());
-//! ```
+//! | Type | Configures | Presets |
+//! | --- | --- | --- |
+//! | `SyncConfig` | Sync handshake, retries, keepalives | `lan()`, `mobile()`, `competitive()`, ... |
+//! | `ProtocolConfig` | Protocol buffers and warnings | `competitive()`, `mobile()`, `debug()`, ... |
+//! | `SpectatorConfig` | Spectator buffer and catch-up | `fast_paced()`, `broadcast()`, ... |
+//! | `InputQueueConfig` | Input queue length | `high_latency()`, `minimal()` |
+//! | `SaveMode` | Which frames are saved | |
 
 use std::sync::Arc;
 
@@ -62,11 +39,10 @@ pub(crate) fn validate_disconnect_timing(
     Ok(())
 }
 
-/// A clock function that returns the current [`Instant`].
+/// A function that returns the current [`Instant`].
 ///
-/// This type alias is used for clock injection in [`ProtocolConfig`], enabling
-/// deterministic time control in tests and simulations. When set, the protocol
-/// uses this function instead of [`Instant::now()`] for all timing decisions.
+/// Set as [`ProtocolConfig::clock`], it replaces [`Instant::now()`], so that tests and simulations
+/// control the time.
 ///
 /// # Example
 ///
@@ -86,17 +62,10 @@ pub(crate) fn validate_disconnect_timing(
 /// ```
 pub type ClockFn = Arc<dyn Fn() -> Instant + Send + Sync>;
 
-/// Configuration for the synchronization protocol.
+/// Configuration of the sync handshake, retries and keepalives.
 ///
-/// This struct allows fine-tuning the sync handshake behavior for different
-/// network conditions. The defaults work well for typical networks with <15%
-/// packet loss and <100ms RTT.
-///
-/// # Forward Compatibility
-///
-/// New fields may be added to this struct in future versions. To ensure your
-/// code continues to compile, always use the `..Default::default()` or
-/// `..SyncConfig::default()` pattern when constructing instances.
+/// The defaults suit networks with less than 15% packet loss and less than 100 ms RTT. New fields
+/// may be added, so build it with `..SyncConfig::default()`.
 ///
 /// # Example
 ///
@@ -121,36 +90,32 @@ pub type ClockFn = Arc<dyn Fn() -> Instant + Send + Sync>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[must_use = "SyncConfig has no effect unless passed to SessionBuilder::with_sync_config()"]
 pub struct SyncConfig {
-    /// Number of successful sync roundtrips required before considering
-    /// the connection synchronized. Higher values provide more confidence
-    /// but take longer to synchronize.
+    /// Sync round trips needed before the connection counts as synchronized. More give more
+    /// confidence but take longer.
     ///
     /// Default: 5
     pub num_sync_packets: u32,
 
-    /// Time between sync request retries during the synchronization phase.
-    /// If a sync request doesn't receive a reply within this interval,
-    /// another request is sent.
+    /// How long to wait for a sync reply before sending another request.
     ///
-    /// Default: 200ms
+    /// Default: 200 ms
     pub sync_retry_interval: Duration,
 
-    /// Maximum time to wait for synchronization to complete. If sync takes
-    /// longer than this, a `SyncTimeout` event is emitted.
+    /// After this time without synchronizing, a `SyncTimeout` event is emitted once. The endpoint
+    /// keeps trying. With `None` there is no event.
     ///
-    /// Default: `Some(Duration::from_secs(20))`
+    /// Default: `Some` of 20 s
     pub sync_timeout: Option<Duration>,
 
-    /// Time between input retries during the running phase. If we haven't
-    /// received an ack for our inputs within this interval, resend them.
+    /// Unacknowledged inputs are sent again after this time without new input from the peer.
     ///
-    /// Default: 200ms
+    /// Default: 200 ms
     pub running_retry_interval: Duration,
 
-    /// Time between keepalive packets when idle. Keepalives prevent
-    /// disconnect timeouts during periods of no input.
+    /// A keepalive is sent after this time without sending anything, so that an idle link does not
+    /// time out.
     ///
-    /// Default: 200ms
+    /// Default: 200 ms
     pub keepalive_interval: Duration,
 }
 
@@ -168,7 +133,7 @@ impl Default for SyncConfig {
 
 impl std::fmt::Display for SyncConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Destructure to ensure all fields are included when new fields are added.
+        // Destructured so that a new field cannot be forgotten.
         let Self {
             num_sync_packets,
             sync_retry_interval,
@@ -190,28 +155,20 @@ impl std::fmt::Display for SyncConfig {
 }
 
 impl SyncConfig {
-    /// Creates a new `SyncConfig` with default values.
+    /// Returns the default configuration.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Validates synchronization roundtrip and interval settings.
+    /// Checks the configuration. Network sessions call this when they start.
     ///
-    /// Session constructors call this method automatically. Calling it directly
-    /// is useful when validating configuration before allocating a transport.
-    ///
-    /// Durations larger than the platform's [`Instant`] range are valid. The
-    /// protocol compares elapsed durations instead of constructing absolute
-    /// deadlines, so such values behave as intervals that have not elapsed.
+    /// There is no upper limit. A duration beyond the range of the clock never elapses.
     ///
     /// # Errors
-    ///
-    /// Returns [`InvalidRequestKind::ConfigValueOutOfRange`] when
-    /// [`num_sync_packets`](Self::num_sync_packets) is zero.
-    ///
-    /// Returns [`InvalidRequestKind::DurationConfigOutOfRange`] when a retry,
-    /// keepalive, or configured synchronization-timeout duration is shorter
-    /// than one millisecond.
+    /// - Returns [`InvalidRequestKind::ConfigValueOutOfRange`] if
+    ///   [`num_sync_packets`](Self::num_sync_packets) is zero.
+    /// - Returns [`InvalidRequestKind::DurationConfigOutOfRange`] if an interval or the timeout is
+    ///   shorter than 1 ms.
     pub fn validate(&self) -> Result<(), FortressError> {
         if self.num_sync_packets == 0 {
             return Err(InvalidRequestKind::ConfigValueOutOfRange {
@@ -257,9 +214,8 @@ impl SyncConfig {
         Ok(())
     }
 
-    /// Configuration preset for high-latency networks (100-200ms RTT).
-    ///
-    /// Uses longer intervals to avoid flooding the network with retries.
+    /// Preset for high-latency networks (100-200 ms RTT): longer intervals, so fewer needless
+    /// retries.
     pub fn high_latency() -> Self {
         Self {
             num_sync_packets: 5,
@@ -270,20 +226,10 @@ impl SyncConfig {
         }
     }
 
-    /// Configuration preset for lossy networks (5-15% unidirectional packet loss).
+    /// Preset for lossy networks (5-15% packet loss in one direction): more sync round trips.
     ///
-    /// Uses more sync packets for higher confidence and a sync timeout.
-    ///
-    /// # Note on Packet Loss Math
-    ///
-    /// When packet loss is applied bidirectionally (both send and receive),
-    /// the effective loss rate compounds. For example:
-    /// - 10% bidirectional loss = ~19% effective (1 - 0.9 × 0.9)
-    /// - 15% bidirectional loss = ~28% effective (1 - 0.85 × 0.85)
-    /// - 20% bidirectional loss = ~36% effective (1 - 0.8 × 0.8)
-    /// - 30% bidirectional loss = ~51% effective (1 - 0.7 × 0.7)
-    ///
-    /// For bidirectional loss rates > 20%, consider using [`Self::mobile()`] instead.
+    /// Loss in both directions adds up, because a round trip needs both packets: 10% each way loses
+    /// about 19% of round trips, 20% about 36%. Above 20% each way, consider [`Self::mobile()`].
     pub fn lossy() -> Self {
         Self {
             num_sync_packets: 8,
@@ -294,9 +240,7 @@ impl SyncConfig {
         }
     }
 
-    /// Configuration preset for local network / LAN play.
-    ///
-    /// Uses shorter intervals and fewer sync packets for faster connection.
+    /// Preset for a local network: short intervals and few round trips, to connect fast.
     pub fn lan() -> Self {
         Self {
             num_sync_packets: 3,
@@ -307,70 +251,33 @@ impl SyncConfig {
         }
     }
 
-    /// Configuration preset for mobile/cellular networks.
-    ///
-    /// Mobile networks have high variability, intermittent connectivity,
-    /// and often switch between WiFi and cellular. This preset combines
-    /// aspects of high_latency and lossy with additional tolerance.
-    ///
-    /// Characteristics addressed:
-    /// - High jitter (50-150ms variation)
-    /// - Intermittent packet loss (5-20%)
-    /// - Connection handoff during WiFi/cellular switches
-    /// - Variable RTT (60-200ms)
+    /// Preset for mobile networks: jitter of 50-150 ms, RTT of 60-200 ms, 5-20% loss, and handoffs
+    /// between WiFi and cellular.
     pub fn mobile() -> Self {
         Self {
-            // More sync packets to handle intermittent loss
             num_sync_packets: 10,
-            // Longer retry interval to avoid flooding during handoffs
             sync_retry_interval: Duration::from_millis(350),
-            // Generous timeout for connection establishment
             sync_timeout: Some(Duration::from_secs(15)),
-            // Longer retry interval during gameplay
             running_retry_interval: Duration::from_millis(350),
-            // More frequent keepalives to detect connection issues
             keepalive_interval: Duration::from_millis(300),
         }
     }
 
-    /// Configuration preset for competitive/esports scenarios.
-    ///
-    /// Prioritizes quick detection of network issues over tolerance.
-    /// Assumes good network conditions and fails fast on problems.
-    ///
-    /// Characteristics:
-    /// - Fast sync handshake
-    /// - Quick failure detection
-    /// - Strict timeout for connection
+    /// Preset for competitive play on good networks: connects fast, and reports a bad network
+    /// early.
     pub fn competitive() -> Self {
         Self {
-            // Fewer sync packets for faster connection
             num_sync_packets: 4,
-            // Fast retry for quick connection
             sync_retry_interval: Duration::from_millis(100),
-            // Strict timeout - fail fast if network is bad
             sync_timeout: Some(Duration::from_secs(3)),
-            // Fast retries during gameplay
             running_retry_interval: Duration::from_millis(100),
-            // Frequent keepalives for quick disconnect detection
             keepalive_interval: Duration::from_millis(100),
         }
     }
 
-    /// Configuration preset for extreme/hostile network conditions (testing).
+    /// Preset for **testing** with heavy loss (over 15%, or bursts of 8 packets and more).
     ///
-    /// Designed for testing scenarios with very high packet loss, aggressive
-    /// burst loss, or other extreme network impairments. Uses significantly
-    /// more sync packets and longer timeouts to maximize chance of success.
-    ///
-    /// This preset is **not recommended for production use** as it has very
-    /// long timeouts that could delay error detection in real scenarios.
-    ///
-    /// Characteristics addressed:
-    /// - High burst loss (10%+ probability, 8+ packet bursts)
-    /// - Combined high packet loss (>15%)
-    /// - Extreme jitter and latency variation
-    /// - Scenarios where multiple consecutive sync attempts may fail
+    /// Not for production: it reports a failed connection only after 30 s.
     ///
     /// # Example
     ///
@@ -383,44 +290,18 @@ impl SyncConfig {
     /// ```
     pub fn extreme() -> Self {
         Self {
-            // Many more sync packets to survive multiple burst losses
-            // With 10% burst probability and 8-packet bursts, we need enough
-            // retries to statistically guarantee success
             num_sync_packets: 20,
-            // Moderate retry interval - not too fast (flooding) nor too slow
             sync_retry_interval: Duration::from_millis(250),
-            // Very generous timeout for sync (30 seconds)
             sync_timeout: Some(Duration::from_secs(30)),
-            // Moderate retry interval during gameplay
             running_retry_interval: Duration::from_millis(250),
-            // Frequent keepalives to detect issues
             keepalive_interval: Duration::from_millis(200),
         }
     }
 
-    /// Configuration preset for stress testing under the most hostile conditions.
+    /// Preset for automated **testing** under the worst simulated conditions (over 25% loss,
+    /// repeated bursts, slow CI machines).
     ///
-    /// This preset is specifically designed for automated testing scenarios where
-    /// reliability is paramount, even at the cost of very long sync times. It uses
-    /// aggressive parameters to survive the most hostile simulated network conditions.
-    ///
-    /// **ONLY USE FOR TESTING** - These settings would cause unacceptable delays
-    /// in production. The 60-second sync timeout means users would wait up to a
-    /// full minute before connection failure is reported.
-    ///
-    /// Characteristics addressed:
-    /// - Extreme burst loss (10%+ probability with 8+ packet bursts)
-    /// - Very high combined packet loss (>25%)
-    /// - Multiple consecutive burst events during handshake
-    /// - Slow CI environments with timing variability (macOS CI, coverage builds)
-    ///
-    /// # Probability Analysis
-    ///
-    /// With 10% burst probability and 8-packet bursts:
-    /// - Each burst can drop 8 consecutive packets
-    /// - With 150ms retry interval and 60s timeout: ~400 retry opportunities
-    /// - With 40 required sync roundtrips spread across this window, the
-    ///   probability of success is very high even under worst-case conditions
+    /// Not for production: it reports a failed connection only after 60 s.
     ///
     /// # Example
     ///
@@ -433,33 +314,19 @@ impl SyncConfig {
     /// ```
     pub fn stress_test() -> Self {
         Self {
-            // Double the sync packets compared to extreme - we have the timeout
-            // budget to spare and this dramatically increases success probability
             num_sync_packets: 40,
-            // Faster retry interval to get more attempts within the timeout window
-            // 150ms gives ~400 attempts in 60 seconds
             sync_retry_interval: Duration::from_millis(150),
-            // Very generous timeout for sync (60 seconds)
-            // This is acceptable for automated testing but NOT for production
             sync_timeout: Some(Duration::from_secs(60)),
-            // Match the faster retry interval for gameplay
             running_retry_interval: Duration::from_millis(150),
-            // Frequent keepalives to detect issues quickly once connected
             keepalive_interval: Duration::from_millis(150),
         }
     }
 }
 
-/// Configuration for network protocol behavior.
+/// Configuration of protocol timing, buffers and warnings.
 ///
-/// These settings control network timing, buffering, and telemetry thresholds.
-/// The defaults work well for most scenarios; adjust for specific requirements.
-///
-/// # Forward Compatibility
-///
-/// New fields may be added to this struct in future versions. To ensure your
-/// code continues to compile, always use the `..Default::default()` or
-/// `..ProtocolConfig::default()` pattern when constructing instances.
+/// The defaults suit most games. New fields may be added, so build it with
+/// `..ProtocolConfig::default()`.
 ///
 /// # Example
 ///
@@ -485,117 +352,68 @@ impl SyncConfig {
 #[derive(Clone)]
 #[must_use = "ProtocolConfig has no effect unless passed to SessionBuilder::with_protocol_config()"]
 pub struct ProtocolConfig {
-    /// Interval between network quality reports.
+    /// Interval between quality reports, the small packets that measure the RTT.
     ///
-    /// Lower values provide more responsive network stats but increase bandwidth
-    /// usage slightly. The quality report is a small packet that measures RTT.
-    ///
-    /// Default: 200ms
+    /// Default: 200 ms
     pub quality_report_interval: Duration,
 
-    /// Time to wait in Disconnected state before transitioning to Shutdown.
+    /// How long a disconnected endpoint waits before it shuts down and ignores every message.
     ///
-    /// This delay allows for graceful cleanup and final message delivery.
-    /// After this timeout, the protocol will no longer process messages.
-    ///
-    /// Default: 5000ms
+    /// Default: 5 s
     pub shutdown_delay: Duration,
 
-    /// Number of checksums to retain for desync detection history.
+    /// How many checksums to keep for desync detection: this many of our own, and this many from
+    /// each peer. More find older desyncs but use more memory.
     ///
-    /// The history is bounded by scheduled checksum frames, independent of
-    /// whether every peer has supplied or matched a checksum for those frames.
-    /// Missing local checksums can therefore leave fewer than this many entries.
-    /// The receive-side pending-report map for each peer is additionally
-    /// hard-capped at this count regardless of the order in which report frames
-    /// arrive. Higher values can detect older desyncs but use more memory. Only
-    /// relevant when desync detection is enabled.
+    /// Our own are kept by schedule, whether or not a peer compared them. A frame saved without a
+    /// checksum leaves a gap.
     ///
     /// Default: 32
     pub max_checksum_history: usize,
 
-    /// Maximum pending output messages before warning and input batch decode cap.
+    /// How many unacknowledged input frames to keep per peer. A peer that reaches the limit is
+    /// disconnected. It also limits how many frames one received packet may hold, so it must not
+    /// exceed [`ProtocolConfig::MAX_PENDING_OUTPUT_LIMIT`].
     ///
-    /// When pending outputs exceed this limit, it indicates the peer
-    /// isn't acknowledging inputs quickly enough. This may suggest
-    /// network congestion or peer disconnection. This also bounds how many
-    /// input frames a peer packet may decode into, so values above
-    /// [`ProtocolConfig::MAX_PENDING_OUTPUT_LIMIT`] are rejected.
-    ///
-    /// With hot-join, keep it above the prediction window plus the input
-    /// delay. A peer that recorded inputs past a joiner's activation frame
-    /// before its link to the joiner came up must queue that whole window in
-    /// one go. If the limit cannot hold it, the join ends instead of
-    /// committing: an N-peer survivor refuses it (the serve aborts and the
-    /// joiner may retry), a 2-peer host disconnects the joiner, and a running
-    /// N-peer joiner tears down.
-    ///
-    /// Every player peer must use the same value: the handshake compares it
-    /// and rejects a mismatch with
+    /// Every player peer must use the same value. The handshake rejects a mismatch with
     /// [`IncompatibleSessionReason::PendingOutputLimit`](crate::IncompatibleSessionReason::PendingOutputLimit)
-    /// (#1044). A peer acknowledges an input batch at once when the batch
-    /// brings several new frames or shows half of its own limit
-    /// unacknowledged. Otherwise the acknowledgement rides its next input, or
-    /// goes alone once that input is three quarters of a frame late: at most
-    /// about a frame and three quarters after the batch arrives, and at most
-    /// half the retry interval. Equal limits keep that deferral inside the
-    /// sender's own budget.
+    /// (#1044), because a receiver may delay an acknowledgement until half of its own limit is
+    /// outstanding.
     ///
-    /// A spectator link does not compare it, as with the input-queue length.
-    /// A spectator sends no inputs to carry an ack, so it acknowledges each
-    /// host batch at once and never defers (#1082). Its own limit still caps
-    /// how many frames a host batch may decode into, so give a spectator at
-    /// least its host's value: a smaller one cannot decode a backlog the host
-    /// may send, and the host drops it at its own limit.
+    /// With hot-join, keep it above the prediction window plus the input delay. A peer may have to
+    /// queue that whole window for a joiner at once, and if it does not fit, the join ends.
     ///
-    /// Default: 256, also in every preset, so that peers on different presets
-    /// can play together (#1173).
+    /// A spectator link does not compare it. Give a spectator at least its host's value: with a
+    /// smaller one it cannot decode a backlog that the host may send, and the host drops it at the
+    /// host's limit.
+    ///
+    /// Default: 256, also in every preset, so that peers on different presets can play together
+    /// (#1173).
     pub pending_output_limit: usize,
 
-    /// Threshold for emitting sync retry warnings.
-    ///
-    /// Emits a telemetry warning when sync requests exceed this number.
-    /// With 5 required roundtrips and 200ms retry interval, this threshold
-    /// represents roughly 50% sustained packet loss over multiple retries.
+    /// A warning is reported once, when more sync requests than this were sent. Successful requests
+    /// count too, so keep it above `SyncConfig::num_sync_packets`. With the default 5 round trips,
+    /// 10 means that about half failed.
     ///
     /// Default: 10
     pub sync_retry_warning_threshold: u32,
 
-    /// Threshold for emitting sync duration warnings in milliseconds.
+    /// A warning is reported once, if a sync request is still sent after this many milliseconds.
     ///
-    /// Emits a telemetry warning when synchronization takes longer than this.
-    /// Typical sync should complete in ~1 second for good connections.
-    ///
-    /// Default: 3000ms
+    /// Default: 3000
     pub sync_duration_warning_ms: u128,
 
-    /// Multiplier for input history retention.
-    ///
-    /// Determines how many frames of received input history to retain.
-    /// The protocol keeps inputs for `input_history_multiplier * max_prediction` frames
-    /// behind the most recent received frame. This allows for packet reordering
-    /// and delayed decoding without losing the ability to decode old packets.
-    ///
-    /// Higher values use more memory but are more tolerant of extreme packet reordering.
+    /// Received inputs are kept for `input_history_multiplier * max_prediction` frames behind the
+    /// newest one, to decode packets that arrive late. More tolerates heavier reordering but uses
+    /// more memory.
     ///
     /// Default: 2
     pub input_history_multiplier: usize,
 
-    /// Optional seed for protocol RNG, enabling deterministic behavior.
+    /// Seed for the protocol's random numbers: connection IDs and sync tokens.
     ///
-    /// When set to `Some(seed)`, the protocol will use a deterministic RNG seeded
-    /// with this value for generating:
-    /// - Session connection IDs (protocol packet filters)
-    /// - Sync request validation tokens
-    ///
-    /// This enables fully reproducible network sessions, which is useful for:
-    /// - Replay systems
-    /// - Deterministic testing
-    /// - Debugging network issues
-    ///
-    /// When `None` (the default), the protocol uses non-deterministic random values
-    /// for security (harder to predict session IDs) and uniqueness (different
-    /// connection IDs for each session).
+    /// With a seed they are reproducible, for tests, replays and debugging. Without one they are
+    /// unpredictable, which makes a connection harder to spoof.
     ///
     /// # Example
     ///
@@ -612,28 +430,17 @@ pub struct ProtocolConfig {
     /// let config = ProtocolConfig::deterministic(42);
     /// ```
     ///
-    /// Default: `None` (non-deterministic)
+    /// Default: `None`
     pub protocol_rng_seed: Option<u64>,
 
-    /// Optional custom clock function for time injection.
+    /// Replaces [`Instant::now()`] for every protocol timer, so that tests and simulations control
+    /// the time.
     ///
-    /// When set to `Some(clock_fn)`, the protocol will call this function instead
-    /// of [`Instant::now()`] for all timing decisions (quality reports, keepalives,
-    /// disconnect detection, etc.). This enables:
-    /// - Deterministic simulation testing (DST)
-    /// - Controlled time progression in tests
-    /// - Virtual time for replay systems
-    ///
-    /// When `None` (the default), the protocol uses [`Instant::now()`] directly.
-    ///
-    /// A session's entry points that drive its endpoints (among them
-    /// `add_local_input`, `advance_frame` and `poll_remote_clients`) read this
-    /// clock at most once per call, and every endpoint in that call shares the
-    /// reading. A clock that advances on each read therefore advances once per
-    /// such call, not once per endpoint, message or send. A session driven
-    /// from a callback inside another session's call on the same clock shares
-    /// that call's reading. A [`ChaosSocket`](crate::ChaosSocket) given the
-    /// same clock reads it separately.
+    /// A session call that drives its endpoints, such as `add_local_input`, `advance_frame` or
+    /// `poll_remote_clients`, reads the clock at most once, and all its endpoints share the
+    /// reading. So a clock that moves on each read moves once per call. A session driven from a
+    /// callback inside another session's call on the same clock shares that reading. A
+    /// [`ChaosSocket`](crate::ChaosSocket) given the same clock reads it separately.
     ///
     /// # Example
     ///
@@ -654,19 +461,14 @@ pub struct ProtocolConfig {
     /// };
     /// ```
     ///
-    /// Default: `None` (uses the platform's monotonic clock)
+    /// Default: `None`
     pub clock: Option<ClockFn>,
 }
 
-/// Compares all configuration fields, using clock presence (Some vs None) as a
-/// discriminator since [`ClockFn`] (`Arc<dyn Fn>`) does not implement `PartialEq`.
-///
-/// Two configs are equal if all settings match and both have the same clock presence
-/// (both `Some` or both `None`). Different clock function instances are considered
-/// equal as long as both are `Some` or both are `None`.
+/// Compares every field. A [`ClockFn`] cannot be compared, so only whether a clock is set counts.
 impl PartialEq for ProtocolConfig {
     fn eq(&self, other: &Self) -> bool {
-        // Destructure to ensure all fields are included when new fields are added.
+        // Destructured so that a new field cannot be forgotten.
         let Self {
             quality_report_interval,
             shutdown_delay,
@@ -694,7 +496,7 @@ impl Eq for ProtocolConfig {}
 
 impl std::hash::Hash for ProtocolConfig {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        // Destructure to ensure all fields are included when new fields are added.
+        // Destructured so that a new field cannot be forgotten.
         let Self {
             quality_report_interval,
             shutdown_delay,
@@ -745,8 +547,7 @@ impl std::fmt::Debug for ProtocolConfig {
 }
 
 /// [`ProtocolConfig::pending_output_limit`] of the default and of every preset. The handshake
-/// compares it, so a preset with its own value could not play with the others (#1173). A pending
-/// frame takes memory only while it waits for its ack.
+/// compares it, so a preset with its own value could not play with the others (#1173).
 const PRESET_PENDING_OUTPUT_LIMIT: usize = 256;
 
 impl Default for ProtocolConfig {
@@ -767,7 +568,7 @@ impl Default for ProtocolConfig {
 
 impl std::fmt::Display for ProtocolConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Destructure to ensure all fields are included when new fields are added.
+        // Destructured so that a new field cannot be forgotten.
         let Self {
             quality_report_interval,
             shutdown_delay,
@@ -797,24 +598,17 @@ impl std::fmt::Display for ProtocolConfig {
 }
 
 impl ProtocolConfig {
-    /// Maximum allowed [`ProtocolConfig::pending_output_limit`].
-    ///
-    /// The compression layer has an independent decoded-frame cap to prevent a
-    /// bounded byte stream from fanning out into too many per-frame buffers.
-    /// Keep protocol configuration aligned with that cap so a valid sender never
-    /// emits a batch that a valid receiver must reject.
+    /// The largest allowed [`ProtocolConfig::pending_output_limit`]: as many frames as the decoder
+    /// accepts in one packet, so a valid sender never sends a batch that the receiver must reject.
     pub const MAX_PENDING_OUTPUT_LIMIT: usize =
         crate::network::compression::MAX_DELTA_DECODED_FRAMES;
 
-    /// Creates a new `ProtocolConfig` with default values.
+    /// Returns the default configuration.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Configuration preset for competitive/LAN play.
-    ///
-    /// Uses faster quality reports and shorter shutdown delay for
-    /// more responsive network stats and quicker cleanup.
+    /// Preset for competitive and LAN play: more frequent quality reports and a shorter shutdown.
     pub fn competitive() -> Self {
         Self {
             quality_report_interval: Duration::from_millis(100),
@@ -829,10 +623,8 @@ impl ProtocolConfig {
         }
     }
 
-    /// Configuration preset for high-latency WAN connections.
-    ///
-    /// Uses longer intervals and more tolerant thresholds to reduce
-    /// unnecessary warnings on slower connections.
+    /// Preset for high-latency connections: rarer quality reports, and warnings only for much
+    /// slower handshakes.
     pub fn high_latency() -> Self {
         Self {
             quality_report_interval: Duration::from_millis(400),
@@ -847,10 +639,7 @@ impl ProtocolConfig {
         }
     }
 
-    /// Configuration preset for debugging.
-    ///
-    /// Uses longer timeouts and lower warning thresholds to make
-    /// it easier to observe telemetry events during development.
+    /// Preset for debugging: early warnings, a long history and a long shutdown.
     pub fn debug() -> Self {
         Self {
             quality_report_interval: Duration::from_millis(500),
@@ -865,51 +654,26 @@ impl ProtocolConfig {
         }
     }
 
-    /// Configuration preset for mobile/cellular networks.
-    ///
-    /// Mobile networks have high variability and frequent temporary
-    /// disconnections during handoffs. This preset is more tolerant
-    /// of sync delays and long synchronization.
-    ///
-    /// Characteristics addressed:
-    /// - High jitter requiring more buffering
-    /// - Connection handoffs during WiFi/cellular switches
-    /// - Higher than normal retry expectations
+    /// Preset for mobile networks: rare quality reports, more history, and warnings only for much
+    /// slower handshakes.
     pub fn mobile() -> Self {
         Self {
-            // Slower quality reports to reduce bandwidth on metered connections
             quality_report_interval: Duration::from_millis(350),
-            // Very long shutdown delay to handle reconnection attempts
             shutdown_delay: Duration::from_secs(15),
-            // Larger checksum history for delayed desync detection
             max_checksum_history: 64,
             pending_output_limit: PRESET_PENDING_OUTPUT_LIMIT,
-            // Much higher threshold before warning - mobile is expected to retry often
             sync_retry_warning_threshold: 25,
-            // Longer sync expected on mobile
             sync_duration_warning_ms: 12000,
-            // More history for packet reordering on mobile
             input_history_multiplier: 3,
             protocol_rng_seed: None,
             clock: None,
         }
     }
 
-    /// Configuration preset for deterministic/reproducible sessions.
+    /// The default configuration with a seed for the protocol's random numbers, for tests, replays
+    /// and debugging.
     ///
-    /// Uses a fixed RNG seed to ensure protocol behavior is reproducible
-    /// across runs. This is essential for:
-    /// - Replay systems
-    /// - Deterministic testing
-    /// - Debugging network issues
-    /// - Cross-platform consistency
-    ///
-    /// For full determinism including time, also set the [`clock`](Self::clock)
-    /// field to inject a controlled clock function.
-    ///
-    /// # Arguments
-    ///
-    /// * `seed` - The RNG seed for protocol randomness
+    /// To control the time too, set [`clock`](Self::clock).
     ///
     /// # Example
     ///
@@ -927,13 +691,13 @@ impl ProtocolConfig {
         }
     }
 
-    /// Validates the protocol configuration.
+    /// Checks the configuration. Network sessions call this when they start.
     ///
     /// # Errors
-    ///
-    /// Returns a [`FortressError`] if any configuration value is out of range.
+    /// Returns a [`FortressError`] if a duration is shorter than 1 ms, a count or threshold is
+    /// zero, or [`pending_output_limit`](Self::pending_output_limit) exceeds
+    /// [`Self::MAX_PENDING_OUTPUT_LIMIT`].
     pub fn validate(&self) -> Result<(), FortressError> {
-        // Validate quality_report_interval: must be non-zero.
         if self.quality_report_interval < Duration::from_millis(1) {
             return Err(InvalidRequestKind::DurationConfigOutOfRange {
                 field: "quality_report_interval",
@@ -944,7 +708,6 @@ impl ProtocolConfig {
             .into());
         }
 
-        // Validate shutdown_delay: must be non-zero.
         if self.shutdown_delay < Duration::from_millis(1) {
             return Err(InvalidRequestKind::DurationConfigOutOfRange {
                 field: "shutdown_delay",
@@ -955,7 +718,6 @@ impl ProtocolConfig {
             .into());
         }
 
-        // Validate max_checksum_history: must keep at least one checksum.
         if self.max_checksum_history < 1 {
             return Err(InvalidRequestKind::ConfigValueOutOfRange {
                 field: "max_checksum_history",
@@ -966,8 +728,6 @@ impl ProtocolConfig {
             .into());
         }
 
-        // Validate pending_output_limit: must allow at least one pending frame
-        // and must not exceed the compression output-frame cap.
         if !(1..=Self::MAX_PENDING_OUTPUT_LIMIT).contains(&self.pending_output_limit) {
             return Err(InvalidRequestKind::ConfigValueOutOfRange {
                 field: "pending_output_limit",
@@ -978,7 +738,6 @@ impl ProtocolConfig {
             .into());
         }
 
-        // Validate sync_retry_warning_threshold: must be non-zero.
         if self.sync_retry_warning_threshold < 1 {
             return Err(InvalidRequestKind::ConfigValueOutOfRange {
                 field: "sync_retry_warning_threshold",
@@ -989,7 +748,6 @@ impl ProtocolConfig {
             .into());
         }
 
-        // Validate sync_duration_warning_ms: must be non-zero.
         if self.sync_duration_warning_ms < 1 {
             return Err(InvalidRequestKind::ConfigValueOutOfRange {
                 field: "sync_duration_warning_ms",
@@ -1000,7 +758,6 @@ impl ProtocolConfig {
             .into());
         }
 
-        // Validate input_history_multiplier: must retain some input history.
         if self.input_history_multiplier < 1 {
             return Err(InvalidRequestKind::ConfigValueOutOfRange {
                 field: "input_history_multiplier",
@@ -1015,16 +772,9 @@ impl ProtocolConfig {
     }
 }
 
-/// Configuration for spectator sessions.
+/// Configuration of a spectator session: its buffer, stream delay, catch-up and rewind.
 ///
-/// These settings control spectator behavior including buffer sizes,
-/// catch-up speed, and frame lag tolerance.
-///
-/// # Forward Compatibility
-///
-/// New fields may be added to this struct in future versions. To ensure your
-/// code continues to compile, always use the `..Default::default()` or
-/// `..SpectatorConfig::default()` pattern when constructing instances.
+/// New fields may be added, so build it with `..SpectatorConfig::default()`.
 ///
 /// # Example
 ///
@@ -1057,71 +807,46 @@ impl ProtocolConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[must_use = "SpectatorConfig has no effect unless passed to SessionBuilder::with_spectator_config()"]
 pub struct SpectatorConfig {
-    /// The number of frames of input that the spectator can buffer.
-    /// This defines how many frames of inputs from the host the spectator
-    /// can store before older inputs are overwritten.
+    /// How many frames of input to buffer, at least 1. More tolerates more jitter but uses more
+    /// memory.
     ///
-    /// A larger buffer allows the spectator to tolerate more latency
-    /// or jitter, but uses more memory. A failover spectator drops a host that
-    /// runs more than this many frames past the last resolved frame, so to
-    /// keep following a promoted host after a primary link failed for a whole
-    /// disconnect timeout, make it comfortably larger than the frames played
-    /// meanwhile plus `stream_delay`.
-    /// Must be at least `1`. Startup uses fallible allocation, so very large
-    /// values return an error if the required buffers cannot be reserved.
+    /// A spectator with several hosts drops a host that runs more than this many frames past the
+    /// last resolved frame. To follow another host after the first one times out, make it larger
+    /// than the frames played during a disconnect timeout plus `stream_delay`.
+    ///
+    /// A session whose buffers cannot be allocated fails to start with an error.
     ///
     /// Default: 60 (1 second at 60 FPS)
     pub buffer_size: usize,
 
-    /// How many frames to advance per step when the spectator is behind.
-    /// When the spectator falls more than `max_frames_behind` frames behind
-    /// the currently viewable edge, it will advance this many frames per step
-    /// to catch up.
+    /// How many frames each `advance_frame` plays while playback is more than `max_frames_behind`
+    /// behind.
     ///
-    /// Higher values catch up faster but may cause visual stuttering.
-    /// A value of `0` is allowed for compatibility: while at least one host
-    /// remains and catch-up mode is triggered, the spectator advances no
-    /// frames and `advance_frame` returns `Ok(<empty>)`. Once every host has
-    /// left, the terminal drain still advances buffered frames before
-    /// reporting [`FortressError::SpectatorStreamEnded`].
+    /// More catches up faster but may stutter. With `0`, `advance_frame` returns no requests while
+    /// playback is that far behind. Once every host has left, it still plays the buffered frames,
+    /// one per call, and then returns [`FortressError::SpectatorStreamEnded`].
     ///
     /// Default: 1
     pub catchup_speed: usize,
 
-    /// The maximum number of frames the spectator can fall behind before
-    /// triggering catch-up mode. When the spectator is more than this many
-    /// frames behind the host's current frame, it will use `catchup_speed`
-    /// to advance faster.
+    /// Catch-up starts when playback is more than this many frames behind the newest frame that
+    /// `stream_delay` allows.
     ///
     /// Default: 10
     pub max_frames_behind: usize,
 
-    /// The number of frames to hold playback back from the live edge.
+    /// How many frames to hold playback back from the newest received one, for example so that
+    /// players cannot use a broadcast to spy on each other. Must be less than
+    /// [`buffer_size`](Self::buffer_size).
     ///
-    /// When non-zero, the spectator will not advance past
-    /// `last_received_frame - stream_delay`. This deliberately delays the
-    /// spectator's view of the match, which is useful for broadcast scenarios
-    /// to deter stream-sniping (a competitor watching the stream to react to
-    /// hidden information). The held-back frames are still buffered and become
-    /// viewable as the host sends newer inputs.
-    ///
-    /// Default: 0 (follow the live edge)
-    ///
-    /// Must be less than [`buffer_size`](Self::buffer_size). A delay greater
-    /// than or equal to the buffer size would make every buffered frame
-    /// unviewable.
+    /// Default: 0
     pub stream_delay: usize,
 
-    /// Whether the spectator records game state every frame to support
-    /// rewinding and seeking within the buffered window.
+    /// Whether to save the state of every frame, so that [`seek_to_frame`] can go to a frame that
+    /// is still buffered. Each advance then comes with a [`SaveGameState`] request. Without it,
+    /// [`seek_to_frame`] returns an error.
     ///
-    /// When `true`, the spectator emits a [`SaveGameState`] request before each
-    /// advance and supports [`seek_to_frame`], allowing the application to jump
-    /// to any previously simulated frame still within the buffer. When `false`
-    /// (the default), no state is saved and [`seek_to_frame`] returns a
-    /// "not supported" error.
-    ///
-    /// Default: false
+    /// Default: `false`
     ///
     /// [`SaveGameState`]: crate::FortressRequest::SaveGameState
     /// [`seek_to_frame`]: crate::SpectatorSession::seek_to_frame
@@ -1142,7 +867,7 @@ impl Default for SpectatorConfig {
 
 impl std::fmt::Display for SpectatorConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Destructure to ensure all fields are included when new fields are added.
+        // Destructured so that a new field cannot be forgotten.
         let Self {
             buffer_size,
             catchup_speed,
@@ -1160,24 +885,16 @@ impl std::fmt::Display for SpectatorConfig {
 }
 
 impl SpectatorConfig {
-    /// Creates a new `SpectatorConfig` with default values.
+    /// Returns the default configuration.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Validates this spectator configuration.
+    /// Checks the configuration. Spectator sessions call this when they start.
     ///
     /// # Errors
-    ///
-    /// Returns a [`FortressError`] if:
-    /// - [`buffer_size`](Self::buffer_size) is `0`.
-    /// - [`stream_delay`](Self::stream_delay) is greater than or equal to
-    ///   [`buffer_size`](Self::buffer_size).
-    ///
-    /// [`catchup_speed`](Self::catchup_speed) may be `0` to preserve the
-    /// historical "no catch-up advance is attempted while a host remains"
-    /// behavior; the terminal drain after the last host leaves still advances
-    /// buffered frames.
+    /// Returns a [`FortressError`] if [`buffer_size`](Self::buffer_size) is `0`, or if
+    /// [`stream_delay`](Self::stream_delay) is not less than it.
     pub fn validate(&self) -> Result<(), FortressError> {
         if self.buffer_size == 0 {
             return Err(InvalidRequestKind::ZeroBufferSize.into());
@@ -1196,10 +913,7 @@ impl SpectatorConfig {
         Ok(())
     }
 
-    /// Configuration preset for fast-paced games.
-    ///
-    /// Uses a larger buffer and faster catch-up for games where
-    /// falling behind is more noticeable.
+    /// Preset for fast-paced games: a larger buffer and faster catch-up.
     pub fn fast_paced() -> Self {
         Self {
             buffer_size: 90,
@@ -1210,9 +924,7 @@ impl SpectatorConfig {
         }
     }
 
-    /// Configuration preset for spectators on slower connections.
-    ///
-    /// Uses a larger buffer and more tolerance for falling behind.
+    /// Preset for slow connections: a larger buffer, and catch-up starts later.
     pub fn slow_connection() -> Self {
         Self {
             buffer_size: 120,
@@ -1223,9 +935,7 @@ impl SpectatorConfig {
         }
     }
 
-    /// Configuration preset for local viewing with minimal latency.
-    ///
-    /// Uses smaller buffer and stricter catch-up for responsive viewing.
+    /// Preset for local viewing: a small buffer, and catch-up starts early.
     pub fn local() -> Self {
         Self {
             buffer_size: 30,
@@ -1236,40 +946,23 @@ impl SpectatorConfig {
         }
     }
 
-    /// Configuration preset for streaming/broadcast scenarios.
-    ///
-    /// Optimized for live event streaming, tournament broadcasts, and
-    /// replay viewers. Uses a very large buffer and conservative catch-up
-    /// to avoid visual stuttering on stream.
-    ///
-    /// Characteristics:
-    /// - Large buffer (3 seconds at 60 FPS)
-    /// - Slow, smooth catch-up to avoid jarring speed changes
-    /// - High tolerance for falling behind
+    /// Preset for broadcasts and replay viewers: a buffer of 3 seconds at 60 FPS, and catch-up
+    /// starts late, so playback stays smooth.
     pub fn broadcast() -> Self {
         Self {
-            // 3 seconds of buffer at 60 FPS for smooth streaming
             buffer_size: 180,
-            // Very slow catch-up to avoid visual stuttering on stream
             catchup_speed: 1,
-            // Can fall far behind before catching up - prioritize smooth playback
             max_frames_behind: 30,
             stream_delay: 0,
             enable_rewind: false,
         }
     }
 
-    /// Configuration preset for mobile/cellular spectators.
-    ///
-    /// Uses larger buffers and tolerant catch-up for variable
-    /// mobile network conditions.
+    /// Preset for mobile networks: a buffer of 2 seconds at 60 FPS, and catch-up starts late.
     pub fn mobile() -> Self {
         Self {
-            // 2 seconds of buffer at 60 FPS
             buffer_size: 120,
-            // Moderate catch-up speed
             catchup_speed: 1,
-            // High tolerance for network variability
             max_frames_behind: 25,
             stream_delay: 0,
             enable_rewind: false,
@@ -1277,30 +970,9 @@ impl SpectatorConfig {
     }
 }
 
-/// Configuration for input queue sizing.
+/// Configuration of the input queues.
 ///
-/// These settings control the size of the input queue (circular buffer) that stores
-/// player inputs. A larger queue allows for longer input history and higher frame delays,
-/// but uses more memory.
-///
-/// # Forward Compatibility
-///
-/// New fields may be added to this struct in future versions. To ensure your
-/// code continues to compile, always use the `..Default::default()` or
-/// `..InputQueueConfig::default()` pattern when constructing instances.
-///
-/// # Memory Usage
-///
-/// Each input queue stores `queue_length` inputs per player. With 2 players and
-/// 128-frame queue (default), this is 256 input slots total.
-///
-/// # Constraints
-///
-/// - `queue_length` must be at least 2 (minimum for circular buffer operation)
-/// - Session startup uses fallible allocation, so very large queues return a
-///   structured allocation error if they cannot be reserved
-/// - `queue_length` should be a power of 2 for optimal modulo performance (not enforced)
-/// - `frame_delay` must be less than `queue_length` (enforced at session creation)
+/// New fields may be added, so build it with `..InputQueueConfig::default()`.
 ///
 /// # Example
 ///
@@ -1322,30 +994,19 @@ impl SpectatorConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[must_use = "InputQueueConfig has no effect unless passed to SessionBuilder::with_input_queue_config()"]
 pub struct InputQueueConfig {
-    /// The length of the input queue (circular buffer) per player.
+    /// How many frames of input each player's queue can span, at least 2. At 60 FPS, 128 frames are
+    /// about 2.1 seconds.
     ///
-    /// This determines:
-    /// - How many frames of input history are stored
-    /// - The maximum allowed frame delay (`queue_length - 1`)
-    /// - Memory usage per player. P2P sessions store `2 * queue_length` inputs
-    ///   per player, so a peer at any delay this length allows fits (#894).
-    ///   That holds only when every player peer uses the same `queue_length`,
-    ///   so the handshake rejects a mismatch with
-    ///   [`IncompatibleSessionReason::QueueLength`](crate::IncompatibleSessionReason::QueueLength)
-    ///   (#912). Spectators do not compare it.
+    /// The prediction window plus the input delay must be less than this. A longer queue allows
+    /// more of both but uses more memory. A session whose queues cannot be allocated fails to start
+    /// with an error.
     ///
-    /// At 60 FPS:
-    /// - 32 frames = ~0.5 seconds
-    /// - 64 frames = ~1.1 seconds
-    /// - 128 frames (default) = ~2.1 seconds
-    /// - 256 frames = ~4.3 seconds
+    /// Every player peer must use the same value. The handshake rejects a mismatch with
+    /// [`IncompatibleSessionReason::QueueLength`](crate::IncompatibleSessionReason::QueueLength)
+    /// (#912), because a P2P session stores `2 * queue_length` inputs per player, which fits a peer
+    /// at any allowed delay only if the lengths match (#894). Spectators do not compare it.
     ///
-    /// # Formal Specification Alignment
-    /// - **TLA+**: `QUEUE_LENGTH` in `specs/tla/InputQueue.tla` (uses 3 for model checking)
-    /// - **Kani**: `INPUT_QUEUE_LENGTH` in `src/input_queue.rs` (uses 7 for tractable verification)
-    /// - **Z3**: `INPUT_QUEUE_LENGTH` in `tests/test_z3_verification.rs` (uses 128)
-    /// - **formal-spec.md**: INV-4 (queue length bounds), INV-5 (index validity)
-    /// - **spec-divergences.md**: Documents why different values are used
+    /// The formal models use other values; see `docs/specs/spec-divergences.md`.
     ///
     /// Default: 128
     pub queue_length: usize,
@@ -1361,57 +1022,45 @@ impl Default for InputQueueConfig {
 
 impl std::fmt::Display for InputQueueConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Destructure to ensure all fields are included when new fields are added.
+        // Destructured so that a new field cannot be forgotten.
         let Self { queue_length } = self;
         write!(f, "InputQueueConfig {{ queue_length: {} }}", queue_length)
     }
 }
 
 impl InputQueueConfig {
-    /// Creates a new `InputQueueConfig` with default values.
+    /// Returns the default configuration.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Configuration for high-latency networks.
-    ///
-    /// Uses a larger queue (256 frames = ~4.3 seconds at 60 FPS) to allow
-    /// for higher frame delays and longer rollback windows.
-    ///
-    /// Player peers must share one queue length, so give every player peer
-    /// this configuration.
+    /// Preset with a queue of 256 frames, for longer input delays and prediction windows. Every
+    /// player peer needs the same queue length.
     pub fn high_latency() -> Self {
         Self { queue_length: 256 }
     }
 
-    /// Configuration for minimal memory usage.
-    ///
-    /// Uses a smaller queue (32 frames = ~0.5 seconds at 60 FPS).
-    /// Suitable for games with low latency requirements.
+    /// Preset with a queue of 32 frames, to save memory. Every player peer needs the same queue
+    /// length.
     pub fn minimal() -> Self {
         Self { queue_length: 32 }
     }
 
-    /// Configuration for standard networks.
-    ///
-    /// Uses the default queue size (128 frames = ~2.1 seconds at 60 FPS).
+    /// The default queue of 128 frames.
     pub fn standard() -> Self {
         Self::default()
     }
 
-    /// Returns the maximum allowed frame delay for this configuration.
-    ///
-    /// This is always `queue_length - 1` to ensure the circular buffer
-    /// doesn't overflow when advancing the queue head.
+    /// Returns the largest input delay this queue allows: `queue_length - 1`. A session also counts
+    /// the prediction window against that limit.
     #[must_use]
     pub fn max_frame_delay(&self) -> usize {
         self.queue_length.saturating_sub(1)
     }
 
-    /// Validates that the given frame delay is valid for this configuration.
+    /// Checks an input delay against [`Self::max_frame_delay`].
     ///
     /// # Errors
-    ///
     /// Returns a [`FortressError`] if `frame_delay >= queue_length`.
     pub fn validate_frame_delay(&self, frame_delay: usize) -> Result<(), FortressError> {
         if frame_delay >= self.queue_length {
@@ -1424,10 +1073,9 @@ impl InputQueueConfig {
         Ok(())
     }
 
-    /// Validates the configuration itself.
+    /// Checks the configuration. P2P and sync-test sessions call this when they start.
     ///
     /// # Errors
-    ///
     /// Returns a [`FortressError`] if `queue_length < 2`.
     pub fn validate(&self) -> Result<(), FortressError> {
         if self.queue_length < 2 {
@@ -1440,26 +1088,10 @@ impl InputQueueConfig {
     }
 }
 
-/// Controls how game states are saved for rollback.
+/// Which frames a session saves for rollback. In lockstep (a prediction window of 0) it saves none
+/// for rollback in either mode.
 ///
-/// This enum replaces the boolean `sparse_saving` parameter for improved API clarity.
-/// Using an enum makes the code self-documenting and prevents accidentally passing
-/// the wrong boolean value.
-///
-/// # Choosing a Save Mode
-///
-/// - **`SaveMode::EveryFrame`** (default): Saves state every frame. Best when:
-///   - State serialization is fast
-///   - You want minimal rollback distance
-///   - You have sufficient memory for frame history
-///
-/// - **`SaveMode::Sparse`**: Only saves the minimum confirmed frame as a rollback
-///   anchor. With [`DesyncDetection::On`](crate::DesyncDetection::On), it also
-///   requests a save at each scheduled checksum frame, used only for its
-///   checksum and never loaded, so that peers compare the same frames. Best when:
-///   - State serialization is expensive (complex game state)
-///   - You want to minimize save overhead
-///   - You can tolerate potentially longer rollbacks
+/// Use [`Self::EveryFrame`] unless saving your state is expensive compared with advancing it.
 ///
 /// # Example
 ///
@@ -1482,36 +1114,19 @@ impl InputQueueConfig {
 /// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SaveMode {
-    /// Save game state every frame.
-    ///
-    /// This is the default mode. It provides the shortest possible rollback distance
-    /// since the most recent confirmed state is always available. However, it requires
-    /// a save operation every frame, which may be expensive for complex game states.
-    ///
-    /// Use this mode when:
-    /// - Your game state is small or fast to serialize
-    /// - You want minimal rollback distance
-    /// - You have sufficient memory for the frame history
+    /// Saves every frame. A rollback goes back only to the first wrong frame, at the cost of a save
+    /// per frame. This is the default.
     #[default]
     EveryFrame,
 
-    /// Only save the minimum confirmed frame.
+    /// Saves a confirmed frame only when the last saved one is about to leave the prediction
+    /// window, or during a rollback. So there are fewer saves but longer rollbacks.
     ///
-    /// In this mode, only the frame for which all inputs from all players are confirmed
-    /// correct will be saved. This dramatically reduces the number of save operations
-    /// but may result in longer rollbacks when predictions are incorrect.
-    ///
-    /// With [`DesyncDetection::On`](crate::DesyncDetection::On), the session also
-    /// requests a save at each scheduled checksum frame, every `interval` frames,
-    /// on every pass through it. Peers need these checksums so they can compare the
-    /// same frames. Rollback never loads these saves, but handle them like any
-    /// other `SaveGameState` request, storing the full state and a checksum, and
-    /// always restore from the cell a `LoadGameState` names.
-    ///
-    /// Use this mode when:
-    /// - Saving your game state is expensive (large or complex state)
-    /// - Advancing the game state is relatively cheap
-    /// - You can tolerate longer rollbacks in exchange for fewer saves
+    /// With [`DesyncDetection::On`](crate::DesyncDetection::On), the session also asks for a save
+    /// at each scheduled checksum frame, on every pass through it, so that peers compare the same
+    /// frames. Rollback never loads these. Still handle them like any other `SaveGameState`
+    /// request, with the full state and a checksum, and always restore from the cell that
+    /// `LoadGameState` names.
     Sparse,
 }
 
@@ -1524,37 +1139,16 @@ impl std::fmt::Display for SaveMode {
     }
 }
 
-/// Controls how a [`P2PSession`] reacts when a remote peer's
-/// **automatic disconnect-timeout** fires.
+/// What a [`P2PSession`] does when a peer times out or says goodbye. A peer that reaches
+/// [`ProtocolConfig::pending_output_limit`] counts as timed out.
 ///
-/// This setting governs ONLY the automatic timeout path. Explicit calls to
-/// [`P2PSession::halt_and_disconnect`] always end the session; explicit calls to
-/// [`P2PSession::remove_player`] always perform a graceful drop regardless
-/// of this setting. See those methods for details.
+/// This session's own calls do not depend on it: [`P2PSession::remove_player`] always asks the
+/// peers to drop the player and go on, and [`P2PSession::halt_and_disconnect`] of a remote player
+/// always ends the session that calls it.
 ///
-/// Defaults to [`DisconnectBehavior::Halt`] for back-compat with the legacy
-/// GGRS-style behavior. Set [`DisconnectBehavior::ContinueWithout`] via
-/// [`crate::SessionBuilder::with_disconnect_behavior`] to enable graceful
-/// peer drop on auto-timeout, where the session continues advancing for the
-/// remaining peers after a drop.
-///
-/// # Configure the same behavior on every peer
-///
-/// All peers in a mesh should be built with the **same** `DisconnectBehavior`
-/// (and use the same disconnect entry point — [`P2PSession::remove_player`]
-/// for graceful drops, [`P2PSession::halt_and_disconnect`] to end the match). The
-/// setting is local to each session; mixing policies across peers gives an
-/// asymmetric outcome where some survivors keep advancing
-/// ([`Self::ContinueWithout`]) while others halt ([`Self::Halt`], which
-/// transitions to [`crate::SessionState::Synchronizing`] and stops producing
-/// confirmed frames). A halted peer is no longer a live participant, so this is
-/// not a desync among the peers that remain live — but it is almost never the
-/// intended configuration. (Under the `hot-join` feature this matters twice:
-/// an N-peer mesh *rejoin* requires the surviving peers to agree on the
-/// dropped slot's freeze and to acknowledge the reopen, so survivors that
-/// disagree about who is live — exactly what mixed policies produce — are
-/// also the configuration most likely to leave the slot un-rejoinable.
-/// Configure every peer identically.)
+/// **Use the same behavior on every peer.** Each session applies its own, so with a mix some peers
+/// go on while others halt. With hot-join, such a mix can also keep a dropped player from
+/// rejoining, because the survivors must agree on the slot.
 ///
 /// # Example
 ///
@@ -1578,40 +1172,25 @@ impl std::fmt::Display for SaveMode {
 /// [`P2PSession::remove_player`]: crate::P2PSession::remove_player
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DisconnectBehavior {
-    /// Halt the session: no further frames advance once any peer drops.
-    ///
-    /// This is the legacy behavior inherited from GGRS. It is the default for
-    /// back-compat: existing applications that do not opt into
-    /// [`Self::ContinueWithout`] continue to observe the same
-    /// session-stops-on-drop semantics.
+    /// End the session: no frame advances after a peer times out or says goodbye. This is the
+    /// default, as in GGRS.
     #[default]
     Halt,
-    /// Continue the session with the remaining peers.
+    /// Go on without the peer. Its input repeats the last confirmed one, and a
+    /// [`crate::FortressEvent::PeerDropped`] event tells the game, which decides what that means
+    /// (an AI takes over, the match ends, and so on).
     ///
-    /// The dropped peer's input queue is frozen (it repeats their last
-    /// confirmed input forever), and a [`crate::FortressEvent::PeerDropped`]
-    /// event is emitted. Remaining peers keep advancing frames using the
-    /// frozen input — the game layer decides how to handle the gameplay
-    /// impact (AI takeover, pause, end the match, etc.).
+    /// After a timeout, this needs another live remote peer **and** a strict majority of the
+    /// members still reachable, the lost peer counted as a member. Otherwise the session fails
+    /// closed: it goes to [`crate::SessionState::Synchronizing`] and emits no `PeerDropped`, so
+    /// that the two sides of a split cannot both go on. A goodbye and [`P2PSession::remove_player`]
+    /// skip that check, so in a two-player session the remaining player can go on alone. With three
+    /// or more members, the removal itself still needs a strict majority to agree, or the session
+    /// fails closed.
     ///
-    /// An automatic timeout requires another live remote endpoint as an
-    /// independent certificate witness **and** a strict majority of the agreed
-    /// membership to remain locally reachable. Without both, the session fails
-    /// closed in [`crate::SessionState::Synchronizing`] and emits no
-    /// `PeerDropped` event; split components must not certify complementary
-    /// successor histories and resume them after the link heals. Explicit
-    /// [`P2PSession::remove_player`] calls retain the application-directed
-    /// one-survivor path.
-    ///
-    /// **Note:** this setting governs only the **automatic** disconnect-timeout
-    /// path. [`P2PSession::halt_and_disconnect`] ends the session regardless of
-    /// this setting; for an explicit graceful drop, use
-    /// [`P2PSession::remove_player`]. A disconnect learned
-    /// only from another peer's connection-status gossip, with no committed
-    /// certificate (for example after that peer's `halt_and_disconnect`), fails
-    /// the session closed under either setting: freezing the slot from gossip
-    /// alone could confirm inputs that differ from those of a peer still
-    /// receiving them (#1003).
+    /// Under either behavior, the session also fails closed if it learns of a disconnect only from
+    /// another peer's status, without an agreed removal, as after that peer's
+    /// [`P2PSession::halt_and_disconnect`] (#1003).
     ///
     /// [`P2PSession::halt_and_disconnect`]: crate::P2PSession::halt_and_disconnect
     /// [`P2PSession::remove_player`]: crate::P2PSession::remove_player
@@ -1627,10 +1206,6 @@ impl std::fmt::Display for DisconnectBehavior {
     }
 }
 
-// =============================================================================
-// Unit Tests
-// =============================================================================
-
 #[cfg(test)]
 #[allow(
     clippy::panic,
@@ -1640,19 +1215,7 @@ impl std::fmt::Display for DisconnectBehavior {
 )]
 mod tests;
 
-// =============================================================================
-// Kani Formal Verification Proofs for InputQueueConfig
-// =============================================================================
-//
-// These proofs formally verify the validation constraints for configurable constants.
-// This completes the Phase 11 gap analysis by adding formal verification for:
-// - InputQueueConfig.validate() - queue_length >= 2
-// - InputQueueConfig.validate_frame_delay() - frame_delay < queue_length
-// - InputQueueConfig.max_frame_delay() - derivation is correct
-//
-// The proofs verify these constraints hold for ANY valid configuration within
-// Kani's symbolic execution bounds.
 #[cfg(kani)]
-// Syntax-only cargo-mutants skip marker; Kani owns this cfg-disabled proof module.
+// cargo-mutants skips this proof module, which only Kani builds.
 #[cfg_attr(any(), mutants::skip)]
 mod kani_config_proofs;
