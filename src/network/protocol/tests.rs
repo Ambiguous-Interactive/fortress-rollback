@@ -1176,6 +1176,160 @@ fn handshake_mismatch_reports_each_field_in_locked_precedence_order() {
     }
 }
 
+/// An endpoint that waits for a joiner, locked to connection ID 6 after one roundtrip.
+#[cfg(feature = "hot-join")]
+fn endpoint_locked_to_a_joiner(
+    disconnect_timeout: Duration,
+) -> (UdpProtocol<TestConfig>, Arc<Mutex<Instant>>) {
+    let (protocol_config, clock) = mutable_clock_config();
+    let mut protocol: UdpProtocol<TestConfig> = UdpProtocol::new(
+        vec![PlayerHandle::new(0)],
+        test_addr(),
+        2,
+        1,
+        8,
+        crate::input_queue::INPUT_QUEUE_LENGTH,
+        disconnect_timeout,
+        disconnect_timeout / 2,
+        60,
+        DesyncDetection::Off,
+        SyncConfig::default(),
+        protocol_config,
+        TimeSyncConfig::default(),
+    )
+    .unwrap();
+    protocol.await_joiner();
+    protocol.synchronize().unwrap();
+    answer_sync_request(&mut protocol, 6);
+    assert_eq!(protocol.remote_conn_id, 6);
+    (protocol, clock)
+}
+
+/// Delivers the reply of the joiner `conn_id` to one outstanding request.
+#[cfg(feature = "hot-join")]
+fn answer_sync_request(protocol: &mut UdpProtocol<TestConfig>, conn_id: u32) {
+    let request = *protocol.sync_random_requests.first().unwrap();
+    let reply = matching_sync_reply(protocol, request);
+    protocol.handle_message(&Message {
+        header: MessageHeader::new(conn_id),
+        body: MessageBody::SyncReply(reply),
+    });
+}
+
+/// #1219: a silent joiner is let go strictly after the disconnect timeout, and nothing of its
+/// handshake counts for the next one.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_silent_joiner_is_let_go_after_the_disconnect_timeout() {
+    let (mut protocol, clock) = endpoint_locked_to_a_joiner(Duration::from_secs(2));
+    let total = protocol.sync_config.num_sync_packets;
+    let conn_id = protocol.conn_id;
+    // The joiner's last act: it says goodbye.
+    protocol.handle_message(&Message {
+        header: MessageHeader::new(6),
+        body: MessageBody::Goodbye(Goodbye { reason: 0 }),
+    });
+    assert!(protocol.disconnect_event_sent);
+
+    advance_test_clock(&clock, Duration::from_secs(2));
+    drop(protocol.poll(&[]));
+    assert_eq!(protocol.remote_conn_id, 6);
+    assert_eq!(protocol.sync_remaining_roundtrips, total - 1);
+    let old_request = *protocol.sync_random_requests.first().unwrap();
+
+    advance_test_clock(&clock, Duration::from_millis(1));
+    drop(protocol.poll(&[]));
+    assert_eq!(protocol.remote_conn_id, 0);
+    assert_eq!(protocol.sync_remaining_roundtrips, total);
+    assert_eq!(protocol.sync_random_requests.len(), 1, "it asks at once");
+    assert_eq!(protocol.conn_id, conn_id);
+
+    // A late reply of the old joiner does not lock its ID again.
+    let late = matching_sync_reply(&protocol, old_request);
+    protocol.handle_message(&Message {
+        header: MessageHeader::new(6),
+        body: MessageBody::SyncReply(late),
+    });
+    assert_eq!(protocol.remote_conn_id, 0);
+
+    for _ in 0..total {
+        answer_sync_request(&mut protocol, 7);
+    }
+    assert!(protocol.is_running());
+    assert_eq!(protocol.remote_conn_id, 7);
+
+    // The next joiner's silence is reported, although the first one said goodbye.
+    drop(protocol.poll(&[ConnectionStatus::default(); 2]));
+    advance_test_clock(&clock, Duration::from_millis(2_001));
+    assert!(protocol
+        .poll(&[ConnectionStatus::default(); 2])
+        .any(|event| matches!(event, Event::Disconnected)));
+}
+
+/// #1219: a joiner that finished its side of the handshake sends other messages. The endpoint drops
+/// them, but they prove that the joiner is alive. Those of another connection do not.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_joiner_that_sends_anything_is_not_let_go() {
+    for (sender, expected) in [(6, 6), (7, 0)] {
+        let (mut protocol, clock) = endpoint_locked_to_a_joiner(Duration::from_secs(2));
+        for _ in 0..3 {
+            advance_test_clock(&clock, Duration::from_millis(1_500));
+            protocol.handle_message(&Message {
+                header: MessageHeader::new(sender),
+                body: MessageBody::KeepAlive,
+            });
+            drop(protocol.poll(&[]));
+        }
+        assert_eq!(protocol.remote_conn_id, expected, "packets of {sender}");
+    }
+}
+
+/// #1219: a live joiner may send only once per retry interval (200 ms), so a disconnect timeout
+/// below that does not let it go.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_short_disconnect_timeout_does_not_let_a_live_joiner_go() {
+    let (mut protocol, clock) = endpoint_locked_to_a_joiner(Duration::from_millis(50));
+    advance_test_clock(&clock, Duration::from_millis(800));
+    drop(protocol.poll(&[]));
+    assert_eq!(protocol.remote_conn_id, 6);
+
+    advance_test_clock(&clock, Duration::from_millis(1));
+    drop(protocol.poll(&[]));
+    assert_eq!(protocol.remote_conn_id, 0);
+}
+
+/// #1219: an empty slot has no joiner to let go, so it keeps asking once per retry interval.
+#[cfg(feature = "hot-join")]
+#[test]
+fn an_empty_slot_asks_only_once_per_retry_interval() {
+    let (mut protocol, clock) = endpoint_locked_to_a_joiner(Duration::from_secs(2));
+    advance_test_clock(&clock, Duration::from_secs(3));
+    drop(protocol.poll(&[]));
+    assert_eq!(protocol.remote_conn_id, 0);
+    let asked = protocol.sync_requests_sent;
+
+    drop(protocol.poll(&[]));
+    assert_eq!(protocol.sync_requests_sent, asked);
+    advance_test_clock(&clock, Duration::from_millis(201));
+    drop(protocol.poll(&[]));
+    drop(protocol.poll(&[]));
+    assert_eq!(protocol.sync_requests_sent, asked + 1);
+}
+
+/// #1219: a peer that is not a joiner keeps its handshake. The application gets a `SyncTimeout`
+/// for it.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_silent_peer_that_is_no_joiner_keeps_its_handshake() {
+    let (mut protocol, clock) = endpoint_locked_to_a_joiner(Duration::from_secs(2));
+    protocol.awaits_joiner = false;
+    advance_test_clock(&clock, Duration::from_secs(10));
+    drop(protocol.poll(&[]));
+    assert_eq!(protocol.remote_conn_id, 6);
+}
+
 /// #1195: an endpoint that waits for a joiner refuses each wrong message by itself, reports the
 /// first, and keeps asking. So a late packet of a wrong joiner cannot shut out the right one.
 #[cfg(feature = "hot-join")]

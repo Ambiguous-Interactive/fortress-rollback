@@ -1705,6 +1705,38 @@ impl<T: Config> UdpProtocol<T> {
         self.synchronize()
     }
 
+    /// Whether the joiner that this endpoint has locked onto fell silent before the handshake
+    /// finished (#1219).
+    ///
+    /// A peer in the handshake may send only once per retry interval, so a shorter disconnect
+    /// timeout must not count a live one as gone.
+    #[cfg(feature = "hot-join")]
+    fn joiner_is_silent(&self, now: Instant) -> bool {
+        let limit = self
+            .disconnect_timeout
+            .max(self.sync_config.sync_retry_interval.saturating_mul(4));
+        self.awaits_joiner
+            && self.remote_conn_id != 0
+            && now.saturating_duration_since(self.last_recv_time) > limit
+    }
+
+    /// Starts the handshake again and accepts any joiner.
+    ///
+    /// Unlike [`Self::rearm_for_rejoin`], this keeps the connection ID: a joiner that only stalled
+    /// may already be locked to it, and can then still finish.
+    #[cfg(feature = "hot-join")]
+    fn restart_handshake(&mut self) {
+        self.remote_conn_id = 0;
+        self.sync_remaining_roundtrips = self.sync_config.num_sync_packets;
+        // A late reply to the old joiner's requests must not lock its ID again.
+        self.sync_random_requests.clear();
+        // A `Goodbye` of the old joiner must not hide that the next one leaves.
+        self.disconnect_event_sent = false;
+        #[cfg(feature = "trace-validation")]
+        self.record_handshake_trace(HandshakeTraceAction::BeginSynchronization, None);
+        self.send_sync_request();
+    }
+
     pub(crate) fn average_frame_advantage(&self) -> i32 {
         self.time_sync_layer.average_frame_advantage()
     }
@@ -1736,6 +1768,13 @@ impl<T: Config> UdpProtocol<T> {
             self.messages_dropped_stale_connection =
                 self.messages_dropped_stale_connection.saturating_add(1);
             return;
+        }
+
+        // A joiner can finish its side of the handshake first and then send other messages. They
+        // are dropped below, but they prove that it is alive (see `joiner_is_silent`).
+        #[cfg(feature = "hot-join")]
+        if self.state == ProtocolState::Synchronizing && self.remote_conn_id != 0 {
+            self.last_recv_time = self.now();
         }
 
         if !self.message_allowed_in_current_state(&msg.body) {

@@ -553,6 +553,8 @@ awaits_joiner →
     handshake_failed = None     // a refused joiner does not shut out the next
     ∧ a message with first_mismatch != None completes no roundtrip
     ∧ at most one IncompatibleSession event per arming
+    ∧ locked peer silent > max(disconnect_timeout, 4 × sync_retry_interval) →
+          sync_remaining := NUM_SYNC_PACKETS, sync_requests := ∅, remote_conn_id := 0
 ```
 
 `SessionConfigBlock` contains fixed-width player count, serialized input width,

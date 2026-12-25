@@ -37,6 +37,11 @@ impl<T: Config> UdpProtocol<T> {
                         }
                     }
 
+                    #[cfg(feature = "hot-join")]
+                    if self.joiner_is_silent(now) {
+                        self.restart_handshake();
+                    }
+
                     // some time has passed, let us send another sync request
                     if now.saturating_duration_since(self.last_sync_request_time)
                         > self.sync_config.sync_retry_interval

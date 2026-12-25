@@ -37,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Pre-existing:** a timeout removal stays automatic when another removal goes first and it is queued again. It used to turn into an explicit one, so in a session shrunk to two machines one could drop the other alone, and both played on with different histories (#1221).
-- **Pre-existing:** a lost `SyncRequest` is retried after `sync_retry_interval` whatever else the endpoint sends. Frequent checksum reports used to postpone the retry forever, so nobody could join a reserved slot. Slow or lossy handshakes finish sooner (#1194).
+- **Pre-existing:** a reserved slot stays joinable after a joiner dies in the middle of its handshake (#1219), and a lost `SyncRequest` is retried after `sync_retry_interval` whatever else the endpoint sends. Either could close the slot for good (#1194).
 - **Pre-existing:** a coordinated drop during initial synchronization waits up to its 2 s deadline for a peer still synchronizing with the coordinator. It used to fail closed at once, or commit without that peer, which then failed closed and stalled the others (#1128).
 - **Pre-existing:** a failover spectator drops, with a `Disconnected` event, a host that runs more than `buffer_size` frames past the last resolved frame. Such a host overwrote frames it had acked and wedged the spectator once a silent primary timed out (#1147).
 - **Pre-existing:** with `SaveMode::EveryFrame`, a player dropped with its last input one frame behind a peer stopped at its prediction limit made that peer forget its predictions of other players. A wrong prediction was then never corrected, and the peer desynced (#1170).
