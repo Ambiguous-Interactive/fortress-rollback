@@ -1248,6 +1248,98 @@ fn hot_join_completes_when_first_snapshot_is_dropped() -> Result<(), FortressErr
 }
 
 // ============================================================================
+// #1194: checksum reports must not postpone a lost SyncRequest's retry
+// ============================================================================
+
+/// Returns `true` if `msg` is a `SyncRequest`.
+fn is_sync_request(msg: &Message) -> bool {
+    serde_json::to_value(msg)
+        .unwrap()
+        .get("body")
+        .and_then(|body| body.get("SyncRequest"))
+        .is_some()
+}
+
+/// Drops the first outgoing `SyncRequest` and counts all of them.
+struct DropFirstSyncRequestSocket {
+    inner: crate::common::ChannelSocket,
+    sync_requests: Arc<AtomicUsize>,
+}
+
+impl NonBlockingSocket<std::net::SocketAddr> for DropFirstSyncRequestSocket {
+    fn send_to(&mut self, msg: &Message, addr: &std::net::SocketAddr) {
+        if is_sync_request(msg) && self.sync_requests.fetch_add(1, Ordering::Relaxed) == 0 {
+            return;
+        }
+        self.inner.send_to(msg, addr);
+    }
+
+    fn receive_all_messages(&mut self) -> Vec<(std::net::SocketAddr, Message)> {
+        self.inner.receive_all_messages()
+    }
+}
+
+/// A host already runs, and reports checksums, while the endpoint of a reserved slot still
+/// synchronizes. With a report every frame, a lost first `SyncRequest` used to stay lost, and
+/// nobody could ever join that slot.
+#[test]
+fn a_lost_first_sync_request_is_retried_at_any_checksum_interval() -> Result<(), FortressError> {
+    for mode in [
+        DesyncDetection::Off,
+        DesyncDetection::On { interval: 60 },
+        DesyncDetection::On { interval: 1 },
+    ] {
+        let clock = TestClock::new();
+        let (host_socket, joiner_socket, host_addr, joiner_addr) =
+            crate::common::create_channel_pair();
+        let sync_requests = Arc::new(AtomicUsize::new(0));
+        let mut host = SessionBuilder::<StubConfig>::new()
+            .with_protocol_config(protocol_config(&clock))
+            .with_num_players(2)?
+            .with_hot_join(true)
+            .with_desync_detection_mode(mode)
+            .add_player(PlayerType::Local, PlayerHandle::new(0))?
+            .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
+            .start_p2p_session(DropFirstSyncRequestSocket {
+                inner: host_socket,
+                sync_requests: Arc::clone(&sync_requests),
+            })?;
+        let mut joiner = SessionBuilder::<StubConfig>::new()
+            .with_protocol_config(protocol_config(&clock))
+            .with_num_players(2)?
+            .with_desync_detection_mode(mode)
+            .add_player(PlayerType::Remote(host_addr), PlayerHandle::new(0))?
+            .add_player(PlayerType::Local, PlayerHandle::new(1))?
+            .start_hot_join_session(joiner_socket, host_addr)?;
+
+        let mut host_stub = GameStub::new();
+        let mut joined = false;
+        // About three seconds, many times the 200 ms retry interval.
+        for frame in 0..200_u32 {
+            host.poll_remote_clients();
+            joiner.poll_remote_clients();
+            clock.advance(POLL_INTERVAL_DETERMINISTIC);
+            try_advance(&mut host, &mut host_stub, PlayerHandle::new(0), frame)?;
+            if joiner.current_state() == SessionState::Running {
+                joined = true;
+                break;
+            }
+        }
+        assert!(
+            joined,
+            "{mode:?}: the joiner must get in after the host's first SyncRequest is lost; the host sent {} in all",
+            sync_requests.load(Ordering::Relaxed)
+        );
+        // Without this, a socket that recognizes no `SyncRequest`, and so drops none, would pass.
+        assert!(
+            sync_requests.load(Ordering::Relaxed) > 1,
+            "{mode:?}: the host's first SyncRequest must be lost and sent again"
+        );
+    }
+    Ok(())
+}
+
+// ============================================================================
 // Oversized snapshot: a rejected capture must not wedge the host
 // ============================================================================
 

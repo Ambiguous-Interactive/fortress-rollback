@@ -498,10 +498,8 @@ impl<T: Config> SyncTestSession<T> {
     ///         .with_check_distance(2)
     ///         .start_synctest_session()?;
     ///
-    /// // Get the first player handle (useful for single-player sync tests)
-    /// if let Some(handle) = session.local_player_handle() {
-    ///     assert_eq!(handle, PlayerHandle::new(0));
-    /// }
+    /// // The first of the two players
+    /// assert_eq!(session.local_player_handle(), Some(PlayerHandle::new(0)));
     /// # Ok(())
     /// # }
     /// ```

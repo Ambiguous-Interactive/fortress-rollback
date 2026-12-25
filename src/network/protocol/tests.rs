@@ -1083,6 +1083,83 @@ fn reply_validates_echo_before_config_and_mismatch_is_terminal() {
     assert!(!protocol.is_synchronized());
 }
 
+/// #1194: only another `SyncRequest` may postpone the retry of a lost one. Every other message
+/// leaves through the same queue and used to restart the wait.
+#[test]
+fn sync_retry_is_paced_by_sync_requests_alone() {
+    type Send = fn(&mut UdpProtocol<TestConfig>);
+    let others: [(&str, Send); 3] = [
+        ("nothing", |_| {}),
+        ("checksum report", |protocol| {
+            protocol.send_checksum_report(Frame::new(1), 2, 0);
+        }),
+        ("sync reply", |protocol| {
+            protocol.on_sync_request(matching_sync_request(protocol, 7));
+        }),
+    ];
+    for (name, send_other) in others {
+        let (protocol_config, clock) = mutable_clock_config();
+        let sync_config = SyncConfig {
+            sync_retry_interval: Duration::from_millis(100),
+            ..SyncConfig::default()
+        };
+        let mut protocol = create_protocol_with_config(
+            vec![PlayerHandle::new(0)],
+            2,
+            1,
+            8,
+            sync_config,
+            protocol_config,
+        );
+        protocol.synchronize().unwrap();
+        assert_eq!(protocol.sync_requests_sent, 1);
+
+        let mut sent_at = Vec::new();
+        for elapsed_ms in (10..=330).step_by(10) {
+            advance_test_clock(&clock, Duration::from_millis(10));
+            send_other(&mut protocol);
+            let before = protocol.sync_requests_sent;
+            drop(protocol.poll(&[]));
+            if protocol.sync_requests_sent != before {
+                sent_at.push(elapsed_ms);
+            }
+        }
+        // The interval must be exceeded, so each retry leaves on the poll after it.
+        assert_eq!(sent_at, [110, 220, 330], "with {name} sent every 10 ms");
+    }
+}
+
+/// A reply starts the next roundtrip with a fresh request, which restarts the wait.
+#[test]
+fn a_new_sync_roundtrip_restarts_the_retry_wait() {
+    let (protocol_config, clock) = mutable_clock_config();
+    let sync_config = SyncConfig {
+        sync_retry_interval: Duration::from_millis(100),
+        ..SyncConfig::default()
+    };
+    let mut protocol = create_protocol_with_config(
+        vec![PlayerHandle::new(0)],
+        2,
+        1,
+        8,
+        sync_config,
+        protocol_config,
+    );
+    protocol.synchronize().unwrap();
+    advance_test_clock(&clock, Duration::from_millis(90));
+    let request = *protocol.sync_random_requests.first().unwrap();
+    let reply = matching_sync_reply(&protocol, request);
+    protocol.on_sync_reply(MessageHeader::new(999), reply);
+    assert_eq!(protocol.sync_requests_sent, 2);
+
+    advance_test_clock(&clock, Duration::from_millis(100));
+    drop(protocol.poll(&[]));
+    assert_eq!(protocol.sync_requests_sent, 2, "not past the interval yet");
+    advance_test_clock(&clock, Duration::from_millis(1));
+    drop(protocol.poll(&[]));
+    assert_eq!(protocol.sync_requests_sent, 3);
+}
+
 #[test]
 fn failed_handshake_stops_retries_and_timeout_but_keeps_answering() {
     let (protocol_config, clock) = mutable_clock_config();

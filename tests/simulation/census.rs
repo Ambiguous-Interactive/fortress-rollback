@@ -1200,6 +1200,10 @@ fn h_pollcap_clean_cold_start_has_no_cap_deferral() {
 
 /// H-POLLCAP planted release storm: the same target backlog is drained with
 /// caps 256 and 512, isolating bounded FIFO deferral from loss or starvation.
+///
+/// The backlog is 34 messages from each of the 15 senders: 17 replies to the target's
+/// `SyncRequest`s and 17 requests of their own. Before #1194 each sender had sent only one request
+/// (18 messages), because its replies kept postponing the retry.
 #[test]
 #[ignore = "nightly N=16 planted per-destination receive storm"]
 #[allow(clippy::print_stdout, clippy::disallowed_macros)]
@@ -1238,13 +1242,13 @@ fn h_pollcap_targeted_release_defers_without_starvation() {
         low_target.max_due_before_drain,
         high_target.max_due_before_drain
     );
-    assert_eq!(low_target.max_due_before_drain, 270, "{low_target:?}");
-    assert_eq!(low_target.cap_limited_polls, 1, "{low_target:?}");
+    assert_eq!(low_target.max_due_before_drain, 510, "{low_target:?}");
+    assert_eq!(low_target.cap_limited_polls, 2, "{low_target:?}");
     assert_eq!(low_target.max_returned_batch, 256);
-    assert_eq!(low_target.max_remainder_after_drain, 14, "{low_target:?}");
+    assert_eq!(low_target.max_remainder_after_drain, 254, "{low_target:?}");
     assert!(low_target.drained_after_cap, "{low_target:?}");
     assert_eq!(high_target.cap_limited_polls, 0, "{high_target:?}");
-    assert_eq!(high_target.max_returned_batch, 270, "{high_target:?}");
+    assert_eq!(high_target.max_returned_batch, 510, "{high_target:?}");
     assert_eq!(high_target.max_remainder_after_drain, 0, "{high_target:?}");
     assert!(!high_target.drained_after_cap, "{high_target:?}");
     assert!(low.receive_stats_by_peer[1..]
