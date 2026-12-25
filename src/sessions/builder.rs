@@ -15,63 +15,33 @@ use crate::{
     PlayerHandle, PlayerType, SpectatorSession, SyncTestSession,
 };
 
-// Re-export config types for backwards compatibility with code that imports from builder
 pub use crate::sessions::config::{
     DisconnectBehavior, InputQueueConfig, ProtocolConfig, SaveMode, SpectatorConfig, SyncConfig,
 };
 
 const DEFAULT_PLAYERS: usize = 2;
-/// Default desync detection mode.
-///
-/// Defaults to `On { interval: 60 }` to catch state divergence early (once per second at 60fps).
-/// This aligns with Fortress Rollback's correctness-first philosophy. Users who want to disable
-/// desync detection for performance reasons can explicitly set `DesyncDetection::Off`.
-///
-/// # Breaking Change from GGRS
-///
-/// GGRS defaulted to `DesyncDetection::Off`. Fortress Rollback enables it by default because:
-/// - Silent desync is a correctness bug that's hard to debug
-/// - The overhead is minimal (one checksum comparison per second)
-/// - Early detection prevents subtle multiplayer issues from reaching production
+/// Checksums are compared once per second at 60 fps, so a desync shows up early. GGRS defaults to
+/// `Off`.
 const DEFAULT_DETECTION_MODE: DesyncDetection = DesyncDetection::On { interval: 60 };
 
 const DEFAULT_INPUT_DELAY: usize = 0;
-/// Default peer disconnect timeout.
-///
-/// # Formal Specification Alignment
-/// - **formal-spec.md**: `DEFAULT_DISCONNECT_TIMEOUT = 2000ms`
+/// `DEFAULT_DISCONNECT_TIMEOUT` in `docs/specs/formal-spec.md`.
 const DEFAULT_DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_DISCONNECT_NOTIFY_START: Duration = Duration::from_millis(500);
-/// Default frames per second for session timing.
-///
-/// # Formal Specification Alignment
-/// - **formal-spec.md**: `DEFAULT_FPS = 60`
+/// `DEFAULT_FPS` in `docs/specs/formal-spec.md`.
 const DEFAULT_FPS: usize = 60;
-/// Default maximum prediction window in frames.
-///
-/// # Formal Specification Alignment
-/// - **TLA+**: `MAX_PREDICTION` in `specs/tla/Rollback.tla` (set to 1-3 for model checking)
-/// - **Z3**: `MAX_PREDICTION = 8` in `tests/test_z3_verification.rs`
-/// - **formal-spec.md**: `DEFAULT_MAX_PREDICTION = 8`, INV-2 bounds rollback depth
-/// - **Kani**: Various proofs verify rollback bounds with configurable max_prediction
+/// `DEFAULT_MAX_PREDICTION` in `docs/specs/formal-spec.md` (INV-2 bounds the rollback depth) and
+/// `MAX_PREDICTION` in `tests/verification/z3.rs`. `specs/tla/Rollback.tla` checks smaller windows.
 const DEFAULT_MAX_PREDICTION_FRAMES: usize = 8;
 const DEFAULT_CHECK_DISTANCE: usize = 2;
-/// Default event queue size.
-/// At capacity, the oldest queued routine is evicted first. Otherwise an incoming
-/// routine is discarded or an incoming durable replaces the oldest durable.
+/// Default event queue size; see [`SessionBuilder::with_event_queue_size`].
 pub(crate) const DEFAULT_EVENT_QUEUE_SIZE: usize = 100;
-/// Per-endpoint semantic ceiling for the unstable handshake refinement trace.
-///
-/// A complete two-roundtrip handshake needs fewer than twenty records. Sixty-four
-/// leaves room for retries, duplicates, and the timeout transition while keeping
-/// every endpoint's fixed-size verification allocation small and predictable.
+/// Most records one endpoint's handshake trace may reserve. Leaves room for retries, duplicates and
+/// the timeout, and keeps the allocation small.
 #[cfg(feature = "trace-validation")]
 const MAX_HANDSHAKE_TRACE_EVENTS: usize = 64;
 
-/// The [`SessionBuilder`] builds all Fortress Rollback Sessions.
-///
-/// After setting all appropriate values, use `SessionBuilder::start_yxz_session(...)`
-/// to consume the builder and create a Session of desired type.
+/// Configures and starts every kind of session.
 #[must_use = "SessionBuilder must be consumed by calling a start_*_session method"]
 pub struct SessionBuilder<T>
 where
@@ -80,75 +50,44 @@ where
     num_players: usize,
     local_players: usize,
     max_prediction: usize,
-    /// FPS defines the expected update frequency of this session.
     fps: usize,
     save_mode: SaveMode,
     desync_detection: DesyncDetection,
-    /// The time until a remote player gets disconnected.
     disconnect_timeout: Duration,
-    /// The time until the client will get a notification that a remote player is about to be disconnected.
     disconnect_notify_start: Duration,
     player_reg: PlayerRegistry<T>,
     input_delay: usize,
     check_dist: usize,
-    /// Optional observer for specification violations.
     violation_observer: Option<Arc<dyn ViolationObserver>>,
-    /// Configuration for the synchronization protocol.
     sync_config: SyncConfig,
-    /// Configuration for the network protocol behavior.
     protocol_config: ProtocolConfig,
-    /// Configuration for spectator sessions.
     spectator_config: SpectatorConfig,
-    /// Configuration for time synchronization.
     time_sync_config: TimeSyncConfig,
-    /// Configuration for input queue sizing.
     input_queue_config: InputQueueConfig,
-    /// Hard event-queue bound; queued routine events are evicted first at capacity.
     event_queue_size: usize,
-    /// Whether to enable replay recording during P2P sessions.
     recording: bool,
-    /// Optional telemetry observer for session performance events.
     telemetry: Option<Arc<dyn SessionTelemetry>>,
-    /// Controls how a [`P2PSession`] reacts when a remote peer's
-    /// disconnect-timeout fires. See [`DisconnectBehavior`] for options.
-    /// Defaults to [`DisconnectBehavior::Halt`] for back-compat with legacy
-    /// GGRS-style behavior.
     disconnect_behavior: DisconnectBehavior,
-    /// Fixed record capacity for the unstable handshake refinement recorder.
     #[cfg(feature = "trace-validation")]
     handshake_trace_capacity: Option<usize>,
-    /// Fixed record capacity for the unstable coordinated-drop refinement recorder.
     #[cfg(feature = "trace-validation")]
     coordinated_drop_trace_capacity: Option<usize>,
-    /// Whether this session serves hot-joins (host role). Set via
-    /// [`with_hot_join`](Self::with_hot_join) or implied by
-    /// [`add_reserved_player`](Self::add_reserved_player).
     #[cfg(feature = "hot-join")]
     accept_hot_join: bool,
-    /// Remote handles reserved for future hot-joiners.
     #[cfg(feature = "hot-join")]
     reserved_slots: std::collections::BTreeSet<PlayerHandle>,
-    /// Host-side hot-join serve timeout, in `poll_remote_clients` calls. Defaults
-    /// to `DEFAULT_HOT_JOIN_SERVE_TIMEOUT_POLLS`; set via
-    /// [`with_hot_join_serve_timeout_polls`](Self::with_hot_join_serve_timeout_polls).
+    /// In `poll_remote_clients` calls, as is `hot_join_ack_resends`.
     #[cfg(feature = "hot-join")]
     hot_join_serve_timeout_polls: usize,
-    /// Maximum complete encoded `StateSnapshot` wire-message size the host will
-    /// serve. Defaults to `DEFAULT_HOT_JOIN_MAX_SNAPSHOT_WIRE_BYTES`; set via
-    /// [`with_hot_join_max_snapshot_wire_bytes`](Self::with_hot_join_max_snapshot_wire_bytes).
     #[cfg(feature = "hot-join")]
     hot_join_max_snapshot_wire_bytes: usize,
-    /// Joiner-side hot-join ack-resend budget, in `poll_remote_clients` calls.
-    /// Defaults to `DEFAULT_HOT_JOIN_ACK_RESENDS`; set via
-    /// [`with_hot_join_ack_resends`](Self::with_hot_join_ack_resends).
     #[cfg(feature = "hot-join")]
     hot_join_ack_resends: usize,
 }
 
 impl<T: Config> std::fmt::Debug for SessionBuilder<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Destructure to ensure all fields are included when new fields are added.
-        // The compiler will error if a new field is added but not handled here.
+        // Destructured, so a new field that is missing here fails to compile.
         let Self {
             num_players,
             local_players,
@@ -238,7 +177,7 @@ impl<T: Config> Default for SessionBuilder<T> {
 }
 
 impl<T: Config> SessionBuilder<T> {
-    /// Construct a new builder with all values set to their defaults.
+    /// Creates a builder with every setting at its default.
     pub fn new() -> Self {
         Self {
             player_reg: PlayerRegistry::new(),
@@ -281,17 +220,15 @@ impl<T: Config> SessionBuilder<T> {
         }
     }
 
-    /// Enables the unstable, fixed-capacity handshake refinement recorder.
+    /// Enables the unstable handshake trace recorder, for verification only.
     ///
-    /// This verification-only option is compiled out unless the
-    /// `trace-validation` feature is enabled. It applies to every endpoint built
-    /// for a P2P session and activates before the endpoint's first synchronization
-    /// request. Normal applications must not depend on this hidden API.
+    /// It applies to every endpoint of a P2P session, from before the endpoint's first
+    /// synchronization request. Applications must not depend on this hidden API.
     ///
     /// # Errors
     ///
-    /// Returns [`InvalidRequestKind::ConfigValueOutOfRange`] when `capacity` is
-    /// zero or exceeds the semantic per-endpoint ceiling of 64 records.
+    /// Returns [`InvalidRequestKind::ConfigValueOutOfRange`] when `capacity` is zero or above 64
+    /// records.
     #[cfg(feature = "trace-validation")]
     #[doc(hidden)]
     pub fn with_handshake_trace_capacity(mut self, capacity: usize) -> Result<Self, FortressError> {
@@ -308,18 +245,15 @@ impl<T: Config> SessionBuilder<T> {
         Ok(self)
     }
 
-    /// Sets the fixed record capacity for the unstable coordinated-drop
-    /// refinement recorder.
+    /// Enables the unstable coordinated-drop trace recorder, for verification only.
     ///
-    /// This verification-only option is compiled out unless the
-    /// `trace-validation` feature is enabled. It applies to the constructed P2P
-    /// session and activates before the first poll. Normal applications must
-    /// not depend on this hidden API.
+    /// It applies to a session started with [`start_p2p_session`](Self::start_p2p_session), from
+    /// before the first poll. Applications must not depend on this hidden API.
     ///
     /// # Errors
     ///
-    /// Returns [`InvalidRequestKind::ConfigValueOutOfRange`] when `capacity` is
-    /// zero or exceeds the semantic session ceiling of 256 records.
+    /// Returns [`InvalidRequestKind::ConfigValueOutOfRange`] when `capacity` is zero or above 256
+    /// records.
     #[cfg(feature = "trace-validation")]
     #[doc(hidden)]
     pub fn with_coordinated_drop_trace_capacity(
@@ -342,27 +276,31 @@ impl<T: Config> SessionBuilder<T> {
         Ok(self)
     }
 
-    /// Must be called for each player in the session (e.g. in a 3 player session, must be called 3 times) before starting the session.
-    /// Player handles for players should be between 0 and `num_players`, spectator handles should be higher than `num_players`.
-    /// Later, you will need the player handle to add input, change parameters or disconnect the player or spectator.
+    /// Registers a player or spectator.
+    ///
+    /// Every player slot must be registered before a P2P session starts. Player handles run from
+    /// `0` to `num_players - 1`; spectator handles start at `num_players`. Call
+    /// [`with_num_players`](Self::with_num_players) first: a handle is checked against the player
+    /// count set at the time of this call. You need the handle later to add input, or to change or
+    /// disconnect the player.
     ///
     /// # Errors
-    /// - Returns a [`FortressError`] if a player with that handle has been added before
-    /// - Returns a [`FortressError`] if the handle is invalid for the given [`PlayerType`]
-    ///
+    /// - Returns [`InvalidRequestKind::PlayerHandleInUse`] if the handle is already registered.
+    /// - Returns [`InvalidRequestKind::InvalidLocalPlayerHandle`],
+    ///   [`InvalidRequestKind::InvalidRemotePlayerHandle`] or
+    ///   [`InvalidRequestKind::InvalidSpectatorHandle`] if the handle is outside the range for its
+    ///   [`PlayerType`].
     pub fn add_player(
         mut self,
         player_type: PlayerType<T::Address>,
         player_handle: PlayerHandle,
     ) -> Result<Self, FortressError> {
-        // check if the player handle is already in use
         if self.player_reg.handles.contains_key(&player_handle) {
             return Err(InvalidRequestKind::PlayerHandleInUse {
                 handle: player_handle,
             }
             .into());
         }
-        // check if the player handle is valid for the given player type
         match player_type {
             PlayerType::Local => {
                 self.local_players = self.local_players.saturating_add(1);
@@ -397,18 +335,8 @@ impl<T: Config> SessionBuilder<T> {
         Ok(self)
     }
 
-    /// Adds a local player at the given handle.
-    ///
-    /// This is a convenience wrapper around [`Self::add_player`] with [`PlayerType::Local`].
-    ///
-    /// # Arguments
-    ///
-    /// * `handle` - The player handle (0-based)
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the handle is invalid or a player already exists at this handle.
-    ///
+    /// Adds a local player: [`add_player`](Self::add_player) with [`PlayerType::Local`], and the
+    /// same errors.
     /// # Examples
     ///
     /// ```
@@ -430,19 +358,8 @@ impl<T: Config> SessionBuilder<T> {
         self.add_player(PlayerType::Local, handle)
     }
 
-    /// Adds a remote player at the given handle.
-    ///
-    /// This is a convenience wrapper around [`Self::add_player`] with [`PlayerType::Remote`].
-    ///
-    /// # Arguments
-    ///
-    /// * `handle` - The player handle (0-based)
-    /// * `addr` - The network address of the remote player
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the handle is invalid or a player already exists at this handle.
-    ///
+    /// Adds a remote player at `addr`: [`add_player`](Self::add_player) with
+    /// [`PlayerType::Remote`], and the same errors.
     /// # Examples
     ///
     /// ```
@@ -469,69 +386,50 @@ impl<T: Config> SessionBuilder<T> {
         self.add_player(PlayerType::Remote(addr), handle)
     }
 
-    /// Enables (or disables) serving hot-joins for this session (host role).
+    /// Sets whether this session serves hot-joins (the host role). Off by default.
     ///
-    /// When enabled, a host [`P2PSession`] responds to a hot-joiner's snapshot
-    /// request for a reserved/dropped slot by capturing and serving its saved
-    /// state as an **ack-gated transaction**: it caches and re-sends the
-    /// snapshot until the joiner acks, and only then reactivates the slot. See
-    /// [`add_reserved_player`](Self::add_reserved_player) and
-    /// [`start_hot_join_session`](Self::start_hot_join_session).
+    /// A serving host answers a hot-joiner's request for a reserved or dropped slot with a snapshot
+    /// of its saved state. It re-sends the snapshot until the joiner acks it, and only then
+    /// reactivates the slot. See [`add_reserved_player`](Self::add_reserved_player) for the slots
+    /// and [`start_hot_join_session`](Self::start_hot_join_session) for the joining side.
     ///
-    /// While a join is in flight the serving host **pauses** (its
-    /// [`advance_frame`](P2PSession::advance_frame) returns an empty request set
-    /// and the simulation does not advance) for the duration of the ~1–2 RTT
-    /// handshake; it resumes automatically once the join completes or the serve
-    /// times out. In the 2-peer shape the host runs solo, so the pause is
-    /// trivially safe; in an N-peer mesh (3+ machines) the pause is what caps
-    /// every survivor's confirmed frame at the snapshot frame while the mesh
-    /// agrees on the reactivation. Keep polling/advancing during the pause.
+    /// **The host pauses while a join is in flight**, normally for 1-2 round trips:
+    /// [`advance_frame`](P2PSession::advance_frame) succeeds but does not advance the simulation.
+    /// With two machines it returns no requests; in a larger mesh it can still return the requests
+    /// of a rollback. Keep calling it and handling its requests. The pause ends when the join
+    /// completes or the serve times out.
+    ///
+    /// Hot-join needs `max_prediction >= 1`: in lockstep mode the host never saves a loadable
+    /// state, so the start methods reject it.
+    ///
+    /// Requires the `hot-join` feature.
     ///
     /// # N-peer meshes (3+ machines)
     ///
-    /// Serving hot-joins in a mesh of 3 or more machines is supported. The
-    /// session start methods enforce three build-time requirements on an
-    /// N-peer serving host (mirrors of the runtime serve gates, so an
-    /// unservable configuration fails at build instead of stalling every
-    /// join): [`SaveMode::EveryFrame`], zero
-    /// input delay, and at least one local player. See
-    /// [`start_p2p_session`](Self::start_p2p_session) for the exact errors.
+    /// The pause also holds every survivor's confirmed frame at the snapshot frame while the mesh
+    /// agrees on the reactivation. A serving host in a mesh needs [`SaveMode::EveryFrame`], zero
+    /// input delay and at least one local player; [`start_p2p_session`](Self::start_p2p_session)
+    /// checks this.
     ///
-    /// # Recovery from an abandoned join
+    /// # Abandoned joins
     ///
-    /// If a serve is abandoned mid-handshake (the joiner stops acking but its
-    /// endpoint stays alive), the host aborts it after a bounded number of polls
-    /// and **resumes advancing solo** with the slot left reserved/frozen — it
-    /// never falls back to `Synchronizing` and emits no user-facing
-    /// `Disconnected`. Because the slot stays reserved, the **same still-alive
-    /// joiner** can retry **in-session**: it keeps re-sending its `JoinRequest`
-    /// while `HotJoining`, so once the snapshot reaches it the host re-opens a
-    /// serve and the join completes with no further action from your code. A
-    /// brand-new joiner connection to that reserved address is likewise served.
+    /// If the joiner stops acking, the host aborts the serve after
+    /// [`with_hot_join_serve_timeout_polls`](Self::with_hot_join_serve_timeout_polls) polls and
+    /// advances again. The slot stays reserved, so the same joiner or a new one at that address can
+    /// try again. After each timeout in a row the host first advances a growing number of frames,
+    /// up to 256. A joiner that is still [`HotJoining`](crate::SessionState::HotJoining) retries by
+    /// itself; one that reports `Disconnected` for the host must be rebuilt.
     ///
-    /// # Re-joining a gracefully-dropped slot
+    /// # Rejoining a dropped slot
     ///
-    /// Hot-join serving is not limited to slots reserved at build time. When this
-    /// host serves hot-joins, a player slot that is **cleanly gracefully dropped**
-    /// — via [`remove_player`](P2PSession::remove_player), or automatically on the
-    /// disconnect timeout when [`DisconnectBehavior::ContinueWithout`] is
-    /// configured — is automatically returned to the reserved/frozen state, so a
-    /// returning peer can re-fill it exactly like a build-time reserved slot. The
-    /// returning peer connects with
-    /// [`start_hot_join_session`](Self::start_hot_join_session) from the **same
-    /// address** the dropped peer used (the host keys the slot's endpoint by that
-    /// address). Slots dropped via
-    /// [`halt_and_disconnect`](P2PSession::halt_and_disconnect) (which
-    /// ends the session), or dropped while hot-join serving is disabled, are **not** made
-    /// re-joinable. Neither are slots that shared one address, such as a couch
-    /// co-op peer's: a joiner fills exactly one slot, so the host turns it away.
-    ///
-    /// Hot-join requires `max_prediction >= 1`: in lockstep mode
-    /// (`max_prediction == 0`) the host never saves a loadable state and so can never serve
-    /// a snapshot, so the start methods reject that configuration.
-    ///
-    /// This is feature-gated behind the `hot-join` feature.
-    ///
+    /// While serving is enabled, a slot dropped gracefully becomes reserved again: through
+    /// [`remove_player`](P2PSession::remove_player), or on the disconnect timeout under
+    /// [`DisconnectBehavior::ContinueWithout`]. The returning peer joins with
+    /// [`start_hot_join_session`](Self::start_hot_join_session) from the **same address** as
+    /// before. A slot is not rejoinable after
+    /// [`halt_and_disconnect`](P2PSession::halt_and_disconnect), which ends the session, or if it
+    /// shared its address with another slot (a couch co-op peer): a joiner fills exactly one slot,
+    /// so the host turns it away.
     /// # Examples
     ///
     /// ```
@@ -554,48 +452,27 @@ impl<T: Config> SessionBuilder<T> {
         self
     }
 
-    /// Registers a **remote** slot reserved for a future hot-joiner (host side).
+    /// Registers a remote slot reserved for a future hot-joiner at `addr`, and enables serving as
+    /// [`with_hot_join(true)`](Self::with_hot_join) does.
     ///
-    /// This creates a remote endpoint at `addr` exactly like
-    /// [`add_remote_player`](Self::add_remote_player) (so a joiner can later
-    /// synchronize to that address), but additionally records `handle` as
-    /// *reserved*. A reserved slot:
+    /// Until a joiner fills it, the slot is frozen and counts as disconnected from frame 0. It does
+    /// not hold up synchronization or report a sync timeout, so the session runs without it.
     ///
-    /// - is frozen and marked disconnected from frame 0 (behaving like a
-    ///   gracefully-dropped Feature-5 slot), so the host reaches
-    ///   [`SessionState::Running`](crate::SessionState::Running) and advances
-    ///   solo without waiting for the absent joiner;
-    /// - does not block synchronization or trigger a sync-timeout disconnect
-    ///   while waiting for a joiner;
-    /// - is reactivated when a peer hot-joins and loads the host's snapshot.
+    /// - Each reserved slot needs its own address, because a joiner fills exactly one slot.
+    ///   [`start_p2p_session`](Self::start_p2p_session) rejects a shared one.
+    /// - Every peer should reserve the same slot; only the host that the joiner names serves it. A
+    ///   peer that registers it as an ordinary remote waits for the absent joiner while
+    ///   synchronizing, and the peers would disagree on the membership that a coordinated drop
+    ///   needs.
+    /// - A joiner can reuse the same roster, with its own slot registered as [`PlayerType::Local`].
+    ///   [`start_hot_join_session`](Self::start_hot_join_session) treats the reserved slots as
+    ///   ordinary remotes and learns from the snapshot which slots are dead.
     ///
-    /// Calling this implies hot-join serving (it sets the same flag as
-    /// [`with_hot_join(true)`](Self::with_hot_join)) so the session cannot be
-    /// misconfigured with a reserved slot but no serving.
-    ///
-    /// Each reserved slot needs an address of its own: a joiner fills exactly one
-    /// slot, so [`start_p2p_session`](Self::start_p2p_session) rejects a reserved
-    /// slot that shares its address with another remote player.
-    ///
-    /// Every peer in the session should register the same reserved slot; only
-    /// the serving host opens the snapshot handshake. Registering it as an
-    /// ordinary remote on a non-host peer makes that peer wait for the absent
-    /// joiner during synchronization, and local reserved state is part of the
-    /// agreed coordinated-drop epoch.
-    ///
-    /// A session started with
-    /// [`start_hot_join_session`](Self::start_hot_join_session) registers a
-    /// declared slot as an ordinary remote and drops the reservation and the
-    /// serving it implies: a joiner learns which slots are dead from the
-    /// snapshot it applies. A joiner can therefore reuse the shared roster,
-    /// with its own slot registered as [`PlayerType::Local`].
-    ///
-    /// This is feature-gated behind the `hot-join` feature.
+    /// Requires the `hot-join` feature.
     ///
     /// # Errors
     ///
-    /// Returns the same errors as [`add_player`](Self::add_player) (e.g. the
-    /// handle is already in use or invalid for a remote player).
+    /// The same as [`add_player`](Self::add_player).
     #[cfg(feature = "hot-join")]
     pub fn add_reserved_player(
         mut self,
@@ -608,35 +485,25 @@ impl<T: Config> SessionBuilder<T> {
         Ok(self)
     }
 
-    /// Overrides the hot-join **serve timeout**, in
-    /// [`poll_remote_clients`](P2PSession::poll_remote_clients) calls.
+    /// Sets the hot-join serve timeout, in [`poll_remote_clients`](P2PSession::poll_remote_clients)
+    /// calls. The default is 600.
     ///
-    /// On the **host side** (a session built with
-    /// [`add_reserved_player`](Self::add_reserved_player) /
-    /// [`with_hot_join`](Self::with_hot_join)), this is the maximum number of
-    /// polls a host keeps a single in-flight serve open (re-sending the
-    /// cached snapshot each poll) before aborting it and resuming solo with
-    /// the slot still reserved. Defaults to
-    /// `DEFAULT_HOT_JOIN_SERVE_TIMEOUT_POLLS` (600 polls). Larger values tolerate
-    /// slower or lossier joiners; smaller values free the paused host sooner.
+    /// On a **serving host**, this is how many polls one serve stays open before the host aborts it
+    /// and resumes. A larger value tolerates slower or lossier joiners; a smaller one frees the
+    /// paused host sooner.
     ///
-    /// On an **N-peer joiner** session (a
-    /// [`start_hot_join_session`](Self::start_hot_join_session) build with 2+
-    /// distinct remote machines), the same knob bounds the **buffered-attempt
-    /// wait**: the maximum number of its own polls a joiner holds a buffered
-    /// snapshot while waiting for the mesh-wide join commit. Past the budget
-    /// the joiner discards the buffer and tears down terminally (the app
-    /// observes the coordinator `Disconnected` event and retries with a
-    /// fresh session). It is inert on a 2-peer joiner session.
+    /// On a **joiner in a mesh** of 3 or more machines, it is how many of its own polls the joiner
+    /// holds a received snapshot while it waits for the mesh to commit the join. After that the
+    /// joiner gives up for good and reports `Disconnected` for the host; rejoin with a new session.
+    /// A 2-machine joiner ignores it.
     ///
-    /// This is feature-gated behind the `hot-join` feature.
+    /// Requires the `hot-join` feature.
     ///
     /// # Errors
     ///
-    /// Returns [`InvalidRequestKind::NotSupported`] if `polls` is less than `2`:
-    /// the host sends a snapshot once per poll and checks the timeout after that
-    /// send, so a one-poll timeout would open and abort the serve in the same
-    /// call.
+    /// Returns [`InvalidRequestKind::NotSupported`] if `polls` is less than `2`: a serve is opened,
+    /// sent and checked for its timeout in the same poll, so a one-poll timeout would abort it at
+    /// once.
     #[cfg(feature = "hot-join")]
     pub fn with_hot_join_serve_timeout_polls(
         mut self,
@@ -652,21 +519,16 @@ impl<T: Config> SessionBuilder<T> {
         Ok(self)
     }
 
-    /// Overrides the maximum complete encoded hot-join `StateSnapshot` wire
-    /// message the host will serve, in bytes.
+    /// Sets the largest encoded hot-join snapshot message the host sends, in bytes. The default is
+    /// 4096, the receive buffer of the built-in UDP sockets. Raise it only if every peer's
+    /// transport can receive larger packets.
     ///
-    /// The default is
-    /// `DEFAULT_HOT_JOIN_MAX_SNAPSHOT_WIRE_BYTES` (4 KiB), matching the built-in
-    /// UDP sockets' receive buffers. Raising this is useful only when every
-    /// peer's transport can receive larger packets. Oversized snapshots are
-    /// rejected before the host allocates `state_bytes` or opens a paused serve,
-    /// so a too-large state cannot repeatedly wedge the host's hot-join loop.
+    /// The host reports a violation instead of sending a larger snapshot, so the join never
+    /// completes. With two machines the host does not pause for it. In a mesh of 3 or more the size
+    /// is known only after the pause began, so each attempt pauses the host until the serve times
+    /// out.
     ///
-    /// Only meaningful on the host side (a session built with
-    /// [`add_reserved_player`](Self::add_reserved_player) /
-    /// [`with_hot_join`](Self::with_hot_join)); it is inert on a joiner session.
-    ///
-    /// This is feature-gated behind the `hot-join` feature.
+    /// Joiners ignore this setting. Requires the `hot-join` feature.
     ///
     /// # Errors
     ///
@@ -689,69 +551,52 @@ impl<T: Config> SessionBuilder<T> {
         Ok(self)
     }
 
-    /// Overrides the joiner-side hot-join **ack-resend budget**, in
-    /// [`poll_remote_clients`](P2PSession::poll_remote_clients) calls.
+    /// Sets how many [`poll_remote_clients`](P2PSession::poll_remote_clients) calls a 2-machine
+    /// joiner re-sends its snapshot ack for, in case the ack is lost. The default is 30.
     ///
-    /// After applying the host's snapshot the joiner re-sends its
-    /// `StateSnapshotAck` for up to this many polls to tolerate a lost ack,
-    /// stopping early once it observes the host has progressed past the
-    /// activation frame. Defaults to `DEFAULT_HOT_JOIN_ACK_RESENDS` (30 polls).
-    /// `0` is allowed and means the joiner acks exactly once with no loss
-    /// tolerance.
+    /// It stops early once the host's inputs show that the host has moved past the activation
+    /// frame, and starts over if the host sends the snapshot again. With `0` the joiner acks once;
+    /// the join can still complete if that ack is lost, because the joiner's first inputs prove the
+    /// same.
     ///
-    /// Only meaningful on the joiner side (a session built with
-    /// [`start_hot_join_session`](Self::start_hot_join_session)); it is inert on a
-    /// host session.
-    ///
-    /// This is feature-gated behind the `hot-join` feature.
+    /// Hosts and joiners in a larger mesh ignore this setting. Requires the `hot-join` feature.
     #[cfg(feature = "hot-join")]
     pub fn with_hot_join_ack_resends(mut self, resends: usize) -> Self {
         self.hot_join_ack_resends = resends;
         self
     }
 
-    /// Change the maximum prediction window. Default is 8.
+    /// Sets the maximum prediction window, in frames. The default is 8. All peers and spectators
+    /// must use the same value.
     ///
-    /// Session construction requires `max_prediction + input_delay <
-    /// queue_length`, so the rollback history and delayed-input lead fit in
-    /// the configured input ring. The setters remain order-independent; the
-    /// combined relationship is validated when a rollback or synctest session
-    /// is started.
+    /// `max_prediction + input_delay` must be less than the input queue length. The start methods
+    /// check this, so the setters can be called in any order.
     ///
-    /// ## Lockstep mode
+    /// # Lockstep mode
     ///
-    /// As a special case, if you set this to 0, Fortress Rollback will run in lockstep mode:
-    /// * Fortress Rollback will only request that you advance the gamestate if the current frame has inputs
-    ///   confirmed from all other clients.
-    /// * Fortress Rollback will never request you to roll back the gamestate. With desync detection
-    ///   on (the default), it requests a save at each scheduled checksum frame, used only for its
-    ///   checksum; with [`DesyncDetection::Off`] it never requests a save.
+    /// With `0` the session runs in lockstep:
+    /// - It advances only when the current frame's inputs are confirmed from all other peers.
+    /// - It never rolls back. With desync detection on (the default), it requests a save at each
+    ///   scheduled checksum frame, used only for its checksum; with [`DesyncDetection::Off`] it
+    ///   never requests a save.
     ///
-    /// Lockstep mode can significantly reduce the (Fortress Rollback) framerate of your game, but may be
-    /// appropriate for games where a Fortress Rollback frame does not correspond to a rendered frame, such as a
-    /// game where Fortress Rollback frames are only advanced once a second; with input delay set to zero, the
-    /// framerate impact is approximately equivalent to taking the highest latency client and adding
-    /// its latency to the current time to tick a frame.
+    /// Lockstep can lower the frame rate a lot: with no input delay, each frame waits for about the
+    /// latency of the slowest peer. It suits games whose session frames are not rendered frames,
+    /// such as one that advances once a second.
     pub fn with_max_prediction_window(mut self, window: usize) -> Self {
         self.max_prediction = window;
         self
     }
 
-    /// Change the amount of frames Fortress Rollback will delay the inputs for local players.
+    /// Sets the input delay for local players, in frames. The default is 0.
     ///
     /// # Errors
     ///
-    /// Returns a [`FortressError`] if `delay` exceeds the maximum allowed value.
-    /// The standalone maximum delay is `queue_length - 1` (default 127,
-    /// configurable via [`with_input_queue_config`](Self::with_input_queue_config)).
-    /// Session construction also requires `max_prediction + input_delay <
-    /// queue_length`; reduce the prediction window when using a large delay.
-    ///
-    /// This limit ensures the circular input buffer doesn't overflow.
-    /// At 60fps with default settings, max delay is 127 frames (~2.1 seconds),
-    /// far exceeding any practical input delay (typically 0-8 frames).
-    ///
-    /// This constraint was discovered through Kani formal verification.
+    /// Returns [`InvalidRequestKind::FrameDelayTooLarge`] if `delay` exceeds `queue_length - 1`:
+    /// 127 by default (about 2.1 seconds at 60 fps), configurable with
+    /// [`with_input_queue_config`](Self::with_input_queue_config). The start methods also require
+    /// `max_prediction + input_delay < queue_length`, so a large delay needs a smaller prediction
+    /// window.
     ///
     /// # Example
     ///
@@ -790,11 +635,13 @@ impl<T: Config> SessionBuilder<T> {
         Ok(self)
     }
 
-    /// Change number of total players. Default is 2.
+    /// Sets the number of players, without spectators. The default is 2. All peers and spectators
+    /// must use the same value. Call it before [`add_player`](Self::add_player), which checks
+    /// handles against it.
     ///
     /// # Errors
     ///
-    /// Returns a [`FortressError`] if `num_players` is 0.
+    /// Returns [`InvalidRequestKind::ZeroPlayers`] if `num_players` is 0.
     pub fn with_num_players(mut self, num_players: usize) -> Result<Self, FortressError> {
         if num_players == 0 {
             return Err(InvalidRequestKind::ZeroPlayers.into());
@@ -803,10 +650,8 @@ impl<T: Config> SessionBuilder<T> {
         Ok(self)
     }
 
-    /// Sets the save mode for game state management.
-    ///
-    /// Controls how frequently the session requests state saves for rollback.
-    /// See [`SaveMode`] for detailed documentation on each option.
+    /// Sets how often the session requests state saves for rollback. The default is
+    /// [`SaveMode::EveryFrame`].
     ///
     /// # Example
     ///
@@ -828,41 +673,44 @@ impl<T: Config> SessionBuilder<T> {
         self
     }
 
-    /// Sets the desync detection mode. With desync detection, the session will compare checksums for all peers to detect discrepancies / desyncs between peers
-    /// If a desync is found the session will send a DesyncDetected event.
+    /// Sets the desync detection mode. The default compares checksums every 60 frames. All player
+    /// peers must use the same value.
+    ///
+    /// The session compares its checksums with each peer's and emits a
+    /// [`DesyncDetected`](crate::FortressEvent::DesyncDetected) event on a mismatch. Starting a
+    /// network session fails for an interval of `0`.
     pub fn with_desync_detection_mode(mut self, desync_detection: DesyncDetection) -> Self {
         self.desync_detection = desync_detection;
         self
     }
 
-    /// Sets the disconnect timeout. The session will automatically disconnect
-    /// from a remote peer if it has not received a packet in the timeout window.
+    /// Sets how long a remote peer may stay silent before the session disconnects it. The default
+    /// is 2 seconds.
     ///
-    /// Network session startup rejects a timeout shorter than the configured
-    /// disconnect notification delay.
+    /// Starting a network session fails if this is shorter than the [notify
+    /// delay](Self::with_disconnect_notify_delay).
     pub fn with_disconnect_timeout(mut self, timeout: Duration) -> Self {
         self.disconnect_timeout = timeout;
         self
     }
 
-    /// Sets the time before the first notification will be sent in case of a
-    /// prolonged period with no received packets.
+    /// Sets how long a remote peer may stay silent before the session emits
+    /// [`NetworkInterrupted`](crate::FortressEvent::NetworkInterrupted). The default is 500 ms.
     ///
-    /// Network session startup rejects a notification delay greater than the
-    /// configured disconnect timeout.
+    /// Starting a network session fails if this is longer than the [disconnect
+    /// timeout](Self::with_disconnect_timeout).
     pub fn with_disconnect_notify_delay(mut self, notify_delay: Duration) -> Self {
         self.disconnect_notify_start = notify_delay;
         self
     }
 
-    /// Controls what happens when a peer disconnects mid-session.
+    /// Sets what happens when a peer disconnects mid-session. The default is
+    /// [`DisconnectBehavior::Halt`].
     ///
-    /// Defaults to [`DisconnectBehavior::Halt`] for back-compat with the
-    /// legacy GGRS-style behavior. Set to [`DisconnectBehavior::ContinueWithout`]
-    /// to enable graceful peer drop: the dropped peer's input queue is frozen
-    /// (it repeats their last confirmed input forever), a
-    /// [`crate::FortressEvent::PeerDropped`] event is emitted, and the
-    /// session keeps advancing for the remaining peers.
+    /// With [`DisconnectBehavior::ContinueWithout`] the remaining peers keep advancing: the dropped
+    /// peer's last confirmed input repeats forever, and the session emits
+    /// [`PeerDropped`](crate::FortressEvent::PeerDropped). See [`DisconnectBehavior`] for when a
+    /// timeout still halts the session.
     ///
     /// # Example
     ///
@@ -883,11 +731,8 @@ impl<T: Config> SessionBuilder<T> {
         self
     }
 
-    /// Sets the synchronization protocol configuration.
-    ///
-    /// This allows fine-tuning the sync handshake behavior for different network
-    /// conditions. See [`SyncConfig`] for available options, presets, and the
-    /// validation applied automatically at network session startup.
+    /// Sets the synchronization handshake configuration. See [`SyncConfig`] for the options and
+    /// presets. Starting a network session validates it.
     ///
     /// # Example
     ///
@@ -917,10 +762,8 @@ impl<T: Config> SessionBuilder<T> {
         self
     }
 
-    /// Sets the network protocol configuration.
-    ///
-    /// This allows fine-tuning network timing, buffering, and telemetry thresholds.
-    /// See [`ProtocolConfig`] for available options and presets.
+    /// Sets the network protocol configuration: timing, buffering and warning thresholds. See
+    /// [`ProtocolConfig`] for the options and presets. Starting a network session validates it.
     ///
     /// # Example
     ///
@@ -950,11 +793,8 @@ impl<T: Config> SessionBuilder<T> {
         self
     }
 
-    /// Sets the spectator session configuration.
-    ///
-    /// This allows fine-tuning spectator behavior including buffer sizes,
-    /// catch-up speed, and frame lag tolerance.
-    /// See [`SpectatorConfig`] for available options and presets.
+    /// Sets the spectator configuration: buffer size, catch-up, stream delay and rewind. See
+    /// [`SpectatorConfig`] for the options and presets. Only spectator sessions use it.
     ///
     /// # Example
     ///
@@ -985,11 +825,9 @@ impl<T: Config> SessionBuilder<T> {
         self
     }
 
-    /// Sets the time synchronization configuration.
-    ///
-    /// This allows fine-tuning the frame advantage averaging window size,
-    /// which affects how responsive vs stable the synchronization is.
-    /// See [`TimeSyncConfig`] for available options and presets.
+    /// Sets the time synchronization configuration: how many frames the frame advantage is averaged
+    /// over. A smaller window reacts faster, a larger one is steadier. See [`TimeSyncConfig`] for
+    /// the presets.
     ///
     /// # Example
     ///
@@ -1018,18 +856,11 @@ impl<T: Config> SessionBuilder<T> {
         self
     }
 
-    /// Sets the input queue configuration.
+    /// Sets the input queue configuration. A longer queue allows a larger prediction window and
+    /// input delay, but uses more memory. See [`InputQueueConfig`] for the presets.
     ///
-    /// This allows configuring the size of the input queue (circular buffer) that stores
-    /// player inputs. A larger queue allows for longer input history and higher frame delays,
-    /// but uses more memory.
-    ///
-    /// See [`InputQueueConfig`] for available options and presets.
-    ///
-    /// # Important
-    ///
-    /// If you plan to use [`with_input_delay`](Self::with_input_delay), call this method first
-    /// to ensure the delay is validated against the correct queue size.
+    /// Call this before [`with_input_delay`](Self::with_input_delay), which checks the delay
+    /// against the queue length set at that time.
     ///
     /// # Example
     ///
@@ -1063,26 +894,19 @@ impl<T: Config> SessionBuilder<T> {
         self
     }
 
-    /// Sets the maximum number of events retained by the bounded event queue.
+    /// Sets the most events the event queue holds. The default is 100.
     ///
-    /// When an event arrives at capacity, the oldest queued routine
-    /// progress/advisory event is discarded first. If the queue contains only
-    /// durable events, an incoming routine event is discarded; an incoming
-    /// durable event replaces the oldest durable event to preserve the hard
-    /// allocation bound. This does not apply backpressure to session processing; inspect
+    /// When an event arrives at a full queue, the oldest queued routine event (progress or advice)
+    /// is discarded. If only durable events are queued, an incoming routine event is discarded, and
+    /// an incoming durable event replaces the oldest one. Session processing never waits for the
+    /// queue.
     /// [`SessionMetrics::events_discarded_total`](crate::SessionMetrics::events_discarded_total)
-    /// to detect an undersized queue.
-    ///
-    /// # Arguments
-    ///
-    /// * `size` - Maximum number of events to buffer. Must be at least 10.
+    /// shows whether the queue is too small.
     ///
     /// # Errors
     ///
-    /// Returns a [`FortressError`] if `size` is less than 10.
-    /// Session construction can subsequently return an allocation error if this
-    /// many event slots cannot be reserved.
-    ///
+    /// Returns [`InvalidRequestKind::EventQueueSizeTooSmall`] if `size` is less than 10. Starting a
+    /// session can fail with an allocation error if the queue cannot be reserved.
     /// # Example
     ///
     /// ```
@@ -1107,16 +931,11 @@ impl<T: Config> SessionBuilder<T> {
         Ok(self)
     }
 
-    /// Enables or disables replay recording during a P2P session.
+    /// Sets whether a P2P session records its confirmed inputs. Off by default. Take the recording
+    /// with [`P2PSession::into_replay`], which returns a [`Replay`].
     ///
-    /// When recording is enabled, the [`P2PSession`] will capture all confirmed
-    /// inputs as they are processed. After the session ends, call
-    /// [`P2PSession::into_replay`] to extract the recorded [`Replay`].
-    ///
-    /// Recording is disabled by default. A hot-join joiner cannot record:
-    /// `start_hot_join_session` rejects recording with
-    /// [`InvalidRequestKind::NotSupported`], because the joiner has no
-    /// history from frame 0.
+    /// `start_hot_join_session` rejects recording with [`InvalidRequestKind::NotSupported`],
+    /// because a joiner has no history from frame 0.
     ///
     /// # Example
     ///
@@ -1140,9 +959,12 @@ impl<T: Config> SessionBuilder<T> {
         self
     }
 
-    /// Sets the FPS this session is used with. This influences estimations for frame synchronization between sessions.
+    /// Sets the session's frames per second, used to estimate how far ahead a remote peer is. The
+    /// default is 60. All peers and spectators must use the same value.
+    ///
     /// # Errors
-    /// - Returns a [`FortressError`] if the fps is 0
+    ///
+    /// Returns [`InvalidRequestKind::ZeroFps`] if `fps` is 0.
     pub fn with_fps(mut self, fps: usize) -> Result<Self, FortressError> {
         if fps == 0 {
             return Err(InvalidRequestKind::ZeroFps.into());
@@ -1151,24 +973,19 @@ impl<T: Config> SessionBuilder<T> {
         Ok(self)
     }
 
-    /// Change the check distance. Default is 2.
+    /// Sets how many frames a [`SyncTestSession`] rolls back and resimulates. The default is 2, the
+    /// smallest distance that compares checksums; `0` turns the rollbacks off. It must be less than
+    /// the prediction window. Other sessions ignore it.
     pub fn with_check_distance(mut self, check_distance: usize) -> Self {
         self.check_dist = check_distance;
         self
     }
 
-    /// Sets a custom observer for specification violations.
+    /// Sets an observer for specification violations, such as frame-sync problems and failed
+    /// internal checks. Without one, violations go to the `tracing` crate ([`TracingObserver`]).
     ///
-    /// **Routing:** When set, violations raised during session operation
-    /// (frame-sync issues, input anomalies, internal invariant checks) are
-    /// routed to this observer, enabling programmatic monitoring, custom
-    /// logging, or test assertions. [`P2PSession`], [`SyncTestSession`], and
-    /// [`SpectatorSession`] each install the configured observer as a
-    /// thread-local scope at their public entry points (e.g. `advance_frame`,
-    /// `poll_remote_clients`), so violations emitted beneath them — including
-    /// those raised by lower-level components (`input_queue`, `sync_layer`,
-    /// `protocol`) — are captured. With no observer set, violations fall back
-    /// to the `tracing` crate ([`TracingObserver`]).
+    /// Each session makes the observer current for its thread while one of its public methods runs,
+    /// so violations raised by lower-level components reach it too.
     ///
     /// [`TracingObserver`]: crate::telemetry::TracingObserver
     ///
@@ -1196,10 +1013,8 @@ impl<T: Config> SessionBuilder<T> {
         self
     }
 
-    /// Attaches a telemetry observer to receive session performance events.
-    ///
-    /// The telemetry observer will receive callbacks for rollbacks, prediction
-    /// misses, frame advances, and network statistics during P2P sessions.
+    /// Sets an observer that a P2P session calls for rollbacks, prediction misses, frame advances
+    /// and network statistics.
     ///
     /// # Example
     ///
@@ -1226,21 +1041,11 @@ impl<T: Config> SessionBuilder<T> {
         self
     }
 
-    // =========================================================================
-    // Session Presets
-    // =========================================================================
-
-    /// Applies LAN-optimized defaults for low-latency local network play.
+    /// Applies settings for local networks, with round trips under about 10 ms and little packet
+    /// loss: [`SyncConfig::lan()`], [`ProtocolConfig::competitive()`] and
+    /// [`TimeSyncConfig::lan()`].
     ///
-    /// This preset configures the session for minimal latency scenarios typical
-    /// of local area networks, where RTT is typically <10ms and packet loss is rare.
-    ///
-    /// # Configuration Applied
-    ///
-    /// - **Sync**: Fast handshake with fewer required roundtrips ([`SyncConfig::lan()`])
-    /// - **Protocol**: Competitive settings with quick detection ([`ProtocolConfig::competitive()`])
-    /// - **Time Sync**: Small window for responsive sync ([`TimeSyncConfig::lan()`])
-    /// - **Input Delay**: 0 frames (can be adjusted with [`with_input_delay()`])
+    /// The input delay does not change.
     ///
     /// # Example
     ///
@@ -1260,29 +1065,20 @@ impl<T: Config> SessionBuilder<T> {
     /// [`SyncConfig::lan()`]: crate::SyncConfig::lan
     /// [`ProtocolConfig::competitive()`]: crate::ProtocolConfig::competitive
     /// [`TimeSyncConfig::lan()`]: crate::TimeSyncConfig::lan
-    /// [`with_input_delay()`]: Self::with_input_delay
     pub fn with_lan_defaults(self) -> Self {
         self.with_sync_config(SyncConfig::lan())
             .with_protocol_config(ProtocolConfig::competitive())
             .with_time_sync_config(TimeSyncConfig::lan())
     }
 
-    /// Applies Internet-optimized defaults for typical online play.
-    ///
-    /// This preset configures the session for typical internet connections with
-    /// moderate latency (30-100ms RTT) and occasional packet loss (<5%).
-    ///
-    /// # Configuration Applied
-    ///
-    /// - **Sync**: Default handshake settings ([`SyncConfig::default()`])
-    /// - **Protocol**: Default network timing ([`ProtocolConfig::default()`])
-    /// - **Time Sync**: Default averaging window ([`TimeSyncConfig::default()`])
-    /// - **Input Delay**: 2 frames (recommended for hiding network jitter)
+    /// Applies settings for typical internet play, with round trips of 30-100 ms and under 5%
+    /// packet loss: the default [`SyncConfig`], [`ProtocolConfig`] and [`TimeSyncConfig`], and an
+    /// input delay of 2 frames to hide jitter.
     ///
     /// # Errors
     ///
-    /// Returns a [`FortressError`] if the input delay cannot be set
-    /// (e.g., if the input queue is too small).
+    /// Returns [`InvalidRequestKind::FrameDelayTooLarge`] if the input queue is too short for the
+    /// delay.
     ///
     /// # Example
     ///
@@ -1299,10 +1095,6 @@ impl<T: Config> SessionBuilder<T> {
     ///     .with_internet_defaults()?;
     /// # Ok::<(), FortressError>(())
     /// ```
-    ///
-    /// [`SyncConfig::default()`]: crate::SyncConfig::default
-    /// [`ProtocolConfig::default()`]: crate::ProtocolConfig::default
-    /// [`TimeSyncConfig::default()`]: crate::TimeSyncConfig::default
     pub fn with_internet_defaults(self) -> Result<Self, FortressError> {
         self.with_sync_config(SyncConfig::default())
             .with_protocol_config(ProtocolConfig::default())
@@ -1310,25 +1102,15 @@ impl<T: Config> SessionBuilder<T> {
             .with_input_delay(2)
     }
 
-    /// Applies mobile/high-latency defaults for unstable connections.
-    ///
-    /// This preset configures the session for challenging network conditions
-    /// typical of mobile/cellular networks or high-latency connections:
-    /// - High RTT (100-300ms)
-    /// - Variable latency (high jitter)
-    /// - Intermittent packet loss (5-20%)
-    /// - Connection handoffs (WiFi/cellular switches)
-    ///
-    /// # Configuration Applied
-    ///
-    /// - **Sync**: Robust handshake with more retries ([`SyncConfig::mobile()`])
-    /// - **Protocol**: Tolerant settings with slower reports ([`ProtocolConfig::mobile()`])
-    /// - **Time Sync**: Large window for stable sync ([`TimeSyncConfig::mobile()`])
-    /// - **Input Delay**: 4 frames (helps absorb jitter spikes)
+    /// Applies settings for mobile and other unstable connections, with round trips of 100-300 ms,
+    /// high jitter, 5-20% packet loss and network handoffs: [`SyncConfig::mobile()`],
+    /// [`ProtocolConfig::mobile()`], [`TimeSyncConfig::mobile()`], and an input delay of 4 frames
+    /// to absorb jitter spikes.
     ///
     /// # Errors
     ///
-    /// Returns a [`FortressError`] if the input delay cannot be set.
+    /// Returns [`InvalidRequestKind::FrameDelayTooLarge`] if the input queue is too short for the
+    /// delay.
     ///
     /// # Example
     ///
@@ -1402,10 +1184,9 @@ impl<T: Config> SessionBuilder<T> {
         self.validate_rollback_window_storage()
     }
 
-    /// The ring must simultaneously retain the complete rollback window and
-    /// the configured delayed-input lead. One additional floor entry is held
-    /// by the queue's bounded recovery side slot when a full protocol batch
-    /// arrives, but the steady-state span must fit in the ring itself.
+    /// The queue must hold the rollback window plus the delayed-input lead. The one extra floor
+    /// entry a full protocol batch can displace has its own slot
+    /// (`InputQueue::reclaimed_floor_input`).
     fn validate_rollback_window_storage(&self) -> Result<(), FortressError> {
         let actual = self.max_prediction.saturating_add(self.input_delay);
         let max = self.input_queue_config.queue_length.saturating_sub(1);
@@ -1421,17 +1202,9 @@ impl<T: Config> SessionBuilder<T> {
         Ok(())
     }
 
-    /// Counts the number of distinct *remote machines* (network addresses) the
-    /// registered players resolve to.
-    ///
-    /// This is the per-machine (peer) count, not the player-handle count:
-    /// multiple [`PlayerType::Remote`] handles sharing one address (couch
-    /// co-op on a single remote machine) count once. Spectators are excluded
-    /// (they are observers, not mesh peers). Reserved hot-join slots are
-    /// counted, because [`add_reserved_player`](Self::add_reserved_player)
-    /// registers each reserved slot as a [`PlayerType::Remote`] at the future
-    /// joiner's address — so this measure already subsumes `reserved_slots`
-    /// without double-counting an address that is both reserved and remote.
+    /// The number of distinct remote addresses. Couch co-op players that share an address count
+    /// once, and reserved slots count, since they are registered as remotes. Spectators do not
+    /// count.
     #[cfg(feature = "hot-join")]
     fn distinct_remote_machine_count(&self) -> usize {
         let mut addrs = std::collections::BTreeSet::<&T::Address>::new();
@@ -1459,55 +1232,38 @@ impl<T: Config> SessionBuilder<T> {
         })
     }
 
-    /// Consumes the builder to construct a [`P2PSession`] and starts synchronization of endpoints.
+    /// Starts a [`P2PSession`] and begins synchronizing with every remote player and spectator.
+    ///
     /// # Errors
-    /// - Returns a [`FortressError`] if insufficient players have been registered.
-    /// - Returns [`InvalidRequestKind::NotSupported`] if this host serves
-    ///   hot-joins (`with_hot_join(true)` or any reserved slot) while
-    ///   `max_prediction == 0` (lockstep): the host never saves a loadable state, so it
-    ///   could never capture a snapshot to serve a joiner. Requires the
-    ///   `hot-join` feature.
-    /// - Returns [`InvalidRequestKind::NotSupported`] if a reserved slot has the
-    ///   same address as another remote player, reserved or not. Requires the
-    ///   `hot-join` feature.
-    /// - Returns [`InvalidRequestKind::NotSupported`] if this host serves
-    ///   hot-joins (`with_hot_join(true)` or any reserved slot) in a mesh of 3
-    ///   or more machines (this local host plus two or more distinct remote
-    ///   machine addresses) and any **N-peer build requirement** is violated.
-    ///   N-peer hot-join is supported; serving it requires — mirroring the
-    ///   runtime serve gates, so a configuration that could never serve a
-    ///   join fails at build instead of at every join request:
-    ///   - `SaveMode::EveryFrame` (the snapshot frame must equal the
-    ///     last-sent frame, which only every-frame saving guarantees);
-    ///   - zero input delay (non-zero delay makes the gossiped last-input
-    ///     frames run ahead of the simulation, so no correct snapshot frame
-    ///     exists);
-    ///   - at least one local player (the serve pause caps the survivors via
-    ///     the local slots' gossiped last-input frames).
+    /// - Returns a configuration error if the input queue, input delay, prediction window, sync,
+    ///   protocol, disconnect timing or desync detection settings are out of range.
+    /// - Returns [`InvalidRequestKind::NotEnoughPlayers`] if a player slot is not registered.
+    /// - Returns a serialization or allocation error if an endpoint or the session cannot be
+    ///   created.
     ///
-    ///   These are **build-time checks only**; the mirrored runtime serve
-    ///   gates re-check every join request, so a requirement broken later at
-    ///   runtime (e.g. raising the input delay via
-    ///   [`P2PSession::set_input_delay`]) pauses join serving — each join
-    ///   request is refused with a Warning-severity violation until the
-    ///   requirement holds again. Bounded and desync-free; see
-    ///   `set_input_delay`'s hot-join section for the delay case.
+    /// With the `hot-join` feature it also returns [`InvalidRequestKind::NotSupported`] if:
+    /// - a reserved slot has the same address as another remote player;
+    /// - the session serves hot-joins (`with_hot_join(true)` or any reserved slot) and
+    ///   `max_prediction` is 0;
+    /// - the session serves hot-joins in a mesh of 3 or more machines, and one of these does not
+    ///   hold:
+    ///   - The save mode is [`SaveMode::EveryFrame`], because the snapshot must be taken at exactly
+    ///     the last-sent frame.
+    ///   - The input delay is zero. Otherwise the last-sent frame runs ahead of the simulation, and
+    ///     no correct snapshot frame exists.
+    ///   - There is at least one local player. The pause holds the other peers back through the
+    ///     local players' last-sent frames.
     ///
-    ///   Machines are counted per network address, so 2-machine couch co-op
-    ///   (multiple remote handles sharing one address) is unaffected by these
-    ///   requirements. Requires the `hot-join` feature.
+    /// Machines are counted by address, so couch co-op players on one machine count once. The host
+    /// checks the mesh requirements again on each join request. If you raise the delay later with
+    /// [`P2PSession::set_input_delay`], it refuses joins with a Warning violation.
     pub fn start_p2p_session(
         self,
         socket: impl NonBlockingSocket<T::Address> + 'static,
     ) -> Result<P2PSession<T>, FortressError> {
         self.validate_rollback_config()?;
 
-        // Hot-join requires a non-zero prediction window. In lockstep mode
-        // (`max_prediction == 0`) the host never saves a loadable state, so it can never
-        // capture a snapshot to serve a joiner — the join could never complete.
-        // Reject at build time (only when this host actually serves hot-joins)
-        // rather than hang a joiner forever. See `with_hot_join` /
-        // `start_hot_join_session`.
+        // A lockstep host never saves a loadable state, so a joiner would wait forever.
         #[cfg(feature = "hot-join")]
         if (self.accept_hot_join || !self.reserved_slots.is_empty()) && self.max_prediction == 0 {
             return Err(InvalidRequestKind::NotSupported {
@@ -1528,25 +1284,13 @@ impl<T: Config> SessionBuilder<T> {
             .into());
         }
 
-        // N-peer (3+ machine) build requirements — BUILD-TIME MIRRORS of the
-        // runtime serve gates in `try_open_npeer_serve` (S20 guard lift,
-        // chunk N5). The runtime gates stay as per-serve defense in depth;
-        // these mirrors exist for fail-at-build UX: each violated requirement
-        // would make the runtime gate refuse EVERY join request (a
-        // configuration failure that repeats its violation forever and can
-        // never complete a join), so reject it here with a clear error
-        // instead. Scoped exactly to the shapes that serve N-peer hot-joins:
-        // a host with serving enabled in a mesh of 3+ machines (`1` local
-        // machine plus the distinct remote machine count, which already
-        // includes reserved slots; see `distinct_remote_machine_count`).
-        // 2-machine shapes are completely unaffected.
+        // Build-time copies of the runtime gates in `try_open_npeer_serve`, which would refuse
+        // every join request. The gates stay, because the input delay can change at runtime.
         #[cfg(feature = "hot-join")]
         if self.accept_hot_join || !self.reserved_slots.is_empty() {
             let mesh_machines = 1_usize.saturating_add(self.distinct_remote_machine_count());
             if mesh_machines >= 3 {
-                // Mirror of runtime gate R2a: `S = L = last_saved_frame`
-                // requires saved state at exactly the last-sent frame, which
-                // only `SaveMode::EveryFrame` guarantees.
+                // Gate R2a: only `SaveMode::EveryFrame` has a saved state at the last-sent frame.
                 if self.save_mode != SaveMode::EveryFrame {
                     return Err(InvalidRequestKind::NotSupported {
                         operation:
@@ -1554,10 +1298,8 @@ impl<T: Config> SessionBuilder<T> {
                     }
                     .into());
                 }
-                // Mirror of runtime gate R2b (the `S = L` identity): with
-                // input delay `d > 0` the gossiped last-input frames run `d`
-                // ahead of the simulation, so the survivor cap would sit at a
-                // frame the coordinator has not simulated.
+                // Gate R2b: with an input delay the survivors' cap sits at a frame this host has
+                // not simulated.
                 if self.input_delay != 0 {
                     return Err(InvalidRequestKind::NotSupported {
                         operation:
@@ -1565,9 +1307,7 @@ impl<T: Config> SessionBuilder<T> {
                     }
                     .into());
                 }
-                // Mirror of runtime gate R2b (the survivor cap): a
-                // coordinator with no local players gossips no last-input cap
-                // at all, so nothing pins the survivors during the pause.
+                // Gate R2b: with no local player, nothing holds the survivors during the pause.
                 if self.local_players == 0 {
                     return Err(InvalidRequestKind::NotSupported {
                         operation:
@@ -1581,26 +1321,8 @@ impl<T: Config> SessionBuilder<T> {
         self.start_p2p_session_after_mesh_guard(socket)
     }
 
-    /// Test-only escape hatch that constructs a [`P2PSession`] **skipping every
-    /// hot-join build-time guard in [`start_p2p_session`]** — the N-peer
-    /// (N>=3 mesh) build-requirement MIRRORS of the runtime serve gates
-    /// (`SaveMode::EveryFrame`, zero input delay, at least one local player)
-    /// *and* the lockstep (`max_prediction == 0`) hot-join guard. It jumps
-    /// straight to [`start_p2p_session_after_mesh_guard`] after only the
-    /// shared [`validate_rollback_config`] step, so no hot-join rejection
-    /// fires.
-    ///
-    /// N-peer hot-join is publicly supported (the S20 guard lifted in chunk
-    /// N5); this bypass now exists for harness-staging flexibility: the
-    /// in-crate mesh tests stage shapes the mirrors would reject at build
-    /// (e.g. lockstep hosts for the serve-refusal unit tests) and shapes
-    /// whose gate behavior is exercised at RUNTIME instead (the mirrored
-    /// `try_open_npeer_serve` gates remain per-serve defense in depth, and
-    /// several tests pin exactly those runtime refusals). It is
-    /// `#[cfg(test)]` only — never part of the public surface.
-    ///
-    /// [`start_p2p_session_after_mesh_guard`]: Self::start_p2p_session_after_mesh_guard
-    /// [`validate_rollback_config`]: Self::validate_rollback_config
+    /// Starts a P2P session without the hot-join checks of
+    /// [`start_p2p_session`](Self::start_p2p_session), so tests can reach the runtime gates.
     #[cfg(all(test, feature = "hot-join"))]
     pub(crate) fn start_p2p_session_skip_hot_join_build_guards_for_test(
         self,
@@ -1610,16 +1332,12 @@ impl<T: Config> SessionBuilder<T> {
         self.start_p2p_session_after_mesh_guard(socket)
     }
 
-    /// Shared construction body for [`start_p2p_session`](Self::start_p2p_session),
-    /// run after the hot-join build-time guards. Builds one endpoint per distinct
-    /// remote / spectator address and hands the assembled registry to
-    /// [`P2PSession::new`].
+    /// The part of [`start_p2p_session`](Self::start_p2p_session) after the hot-join checks.
     fn start_p2p_session_after_mesh_guard(
         mut self,
         socket: impl NonBlockingSocket<T::Address> + 'static,
     ) -> Result<P2PSession<T>, FortressError> {
-        // check if all players are added without iterating over the configured
-        // player count, which may be intentionally huge.
+        // Counts registered handles instead of iterating over `num_players`, which may be huge.
         let registered_count = self
             .player_reg
             .handles
@@ -1634,7 +1352,6 @@ impl<T: Config> SessionBuilder<T> {
             .into());
         }
 
-        // count the number of players per address
         let mut addr_count = BTreeMap::<PlayerType<T::Address>, Vec<PlayerHandle>>::new();
         for (handle, player_type) in self.player_reg.handles.iter() {
             match player_type {
@@ -1646,14 +1363,10 @@ impl<T: Config> SessionBuilder<T> {
             }
         }
 
-        // for each unique address, create an endpoint
+        // One endpoint per unique address.
         for (player_type, handles) in addr_count.into_iter() {
             match player_type {
                 PlayerType::Remote(peer_addr) => {
-                    // Propagate the original `create_endpoint` error verbatim so
-                    // callers can distinguish IO (socket), protocol, and config
-                    // failures (and `AllocationFailed`) instead of forcing every
-                    // cause to a single opaque endpoint-creation error.
                     let endpoint = self.create_endpoint(
                         handles,
                         peer_addr.clone(),
@@ -1664,8 +1377,7 @@ impl<T: Config> SessionBuilder<T> {
                     self.player_reg.remotes.insert(peer_addr, endpoint);
                 },
                 PlayerType::Spectator(peer_addr) => {
-                    // the host of the spectator sends inputs for all players;
-                    // propagate the original error verbatim (see above).
+                    // A spectator link carries the inputs of all players.
                     let endpoint = self.create_endpoint(
                         handles,
                         peer_addr.clone(),
@@ -1718,81 +1430,46 @@ impl<T: Config> SessionBuilder<T> {
         Ok(session)
     }
 
-    /// Consumes the builder to construct a hot-joiner [`P2PSession`] that joins a
-    /// running session's reserved slot.
+    /// Starts a [`P2PSession`] that joins a running session by filling one of its reserved slots.
     ///
-    /// Register exactly one **local** player (the slot being filled) and every
-    /// surviving peer as a **remote** player before calling this; the `host` at
-    /// `host_addr` is the (already-registered) remote that serves the snapshot.
-    /// With one distinct remote machine the joiner runs the 2-peer flow (the
-    /// host is its single remote); with two or more it runs the N-peer
-    /// buffer-then-apply flow (see "N-peer meshes" below). Either way the
-    /// session starts in
-    /// [`SessionState::HotJoining`](crate::SessionState::HotJoining); it
-    /// synchronizes with the host, requests a state snapshot, loads it (emitting a
-    /// [`LoadGameState`](crate::FortressRequest::LoadGameState) on the first
-    /// [`advance_frame`](P2PSession::advance_frame)), and only then transitions to
-    /// [`Running`](crate::SessionState::Running).
+    /// First register the slot to fill as the only **local** player, and every other player slot as
+    /// a **remote** (a slot declared with [`add_reserved_player`](Self::add_reserved_player) counts
+    /// as a remote). `host_addr` is the remote that serves the snapshot; it must be one of the
+    /// registered addresses. This is not checked: with an unknown address the session never leaves
+    /// [`HotJoining`](crate::SessionState::HotJoining).
     ///
-    /// Hot-join uses **input delay 0** for the joining slot (the activation-frame
-    /// model relies on the joiner contributing inputs for frames `>= F` with no
-    /// extra delay). This method enforces that requirement and returns an error
-    /// otherwise.
+    /// The session starts in `HotJoining`, synchronizes with the host, and requests a snapshot.
+    /// Once it applies the snapshot it becomes [`Running`](crate::SessionState::Running), and the
+    /// next [`advance_frame`](P2PSession::advance_frame) returns the
+    /// [`LoadGameState`](crate::FortressRequest::LoadGameState) request that restores it.
     ///
-    /// This is feature-gated behind the `hot-join` feature.
+    /// In a mesh of 3 or more machines the joiner holds the snapshot until the whole mesh commits
+    /// the join. The first `advance_frame` then returns one `AdvanceFrame` after the load, for the
+    /// frame between the snapshot and the first frame the joiner plays.
+    ///
+    /// The joiner may have its own spectators, but its stream to them starts at the loaded snapshot
+    /// frame. A [`SpectatorSession`] needs the stream from frame 0, so attach spectators to a peer
+    /// that ran from frame 0.
+    ///
+    /// Requires the `hot-join` feature.
     ///
     /// # Errors
     ///
-    /// In the order the checks run:
+    /// In the order of the checks:
     ///
-    /// - Returns the same configuration errors as
-    ///   [`start_p2p_session`](Self::start_p2p_session) (the shared
-    ///   rollback-configuration validation runs first).
-    /// - Returns [`InvalidRequestKind::NotSupported`] if the configured input
-    ///   delay is non-zero.
-    /// - Returns [`InvalidRequestKind::NotSupported`] if `max_prediction == 0`
-    ///   (lockstep): the host never saves a loadable state, so it could never serve a
-    ///   snapshot and the joiner would hang in
-    ///   [`HotJoining`](crate::SessionState::HotJoining) forever.
-    /// - Returns an error if exactly one local player is not registered.
-    /// - Returns the same player-count errors as
-    ///   [`start_p2p_session`](Self::start_p2p_session) (every slot must be
-    ///   registered).
-    /// - Returns [`InvalidRequestKind::NotSupported`] if replay recording is
-    ///   enabled ([`with_recording`](Self::with_recording)). A [`Replay`]
-    ///   plays from frame 0, and a joiner has no history from frame 0 (its
-    ///   inputs start at the loaded snapshot), so its recording could only
-    ///   fill those frames with placeholder inputs. Record on a peer that ran
-    ///   from frame 0.
-    /// - Returns [`InvalidRequestKind::NotSupported`] if more than one distinct
-    ///   remote machine is registered (an N>=3-mesh joiner, supported) without
-    ///   `SaveMode::EveryFrame`: the N-peer joiner's rollback baseline is the
-    ///   bridged snapshot frame, so every-frame saving is required on the
-    ///   joining side too. Spectators are not counted toward the machine
-    ///   count, and several remote handles sharing one address (couch co-op)
-    ///   count as a single machine.
-    /// - Returns an error if a remote endpoint cannot be created.
-    ///
-    /// # N-peer meshes (3+ machines)
-    ///
-    /// Joining a mesh of 3 or more machines is supported: register every
-    /// surviving peer as a remote (the host you pass as `host_addr` plus each
-    /// other survivor) and the one local slot being filled. The joiner then
-    /// runs the N-peer buffer-then-apply lifecycle: it buffers the host's
-    /// snapshot, applies it only on the mesh-wide join commit, bridges one
-    /// frame from the snapshot, and contributes real inputs from the
-    /// activation frame.
-    ///
-    /// # Spectators on a joiner
-    ///
-    /// A hot-joined session may register its own spectator endpoints; its
-    /// confirmed-input stream toward them starts at the **loaded snapshot
-    /// frame** (the earliest frame the joiner can serve — frames below it
-    /// exist nowhere on a mid-game joiner). Note that a stock
-    /// [`SpectatorSession`] anchors its simulation
-    /// at frame 0 and therefore cannot consume a mid-game stream; attach
-    /// spectators that must replay from the beginning to a peer that ran
-    /// from frame 0.
+    /// - The configuration errors of [`start_p2p_session`](Self::start_p2p_session).
+    /// - [`InvalidRequestKind::NotSupported`] if the input delay is not zero: the joiner must
+    ///   supply input from its first frame on.
+    /// - [`InvalidRequestKind::NotSupported`] if `max_prediction` is 0: a lockstep host never saves
+    ///   a loadable state.
+    /// - [`InvalidRequestKind::NoLocalPlayers`] or [`InvalidRequestKind::MultipleLocalPlayers`]
+    ///   unless exactly one local player is registered.
+    /// - [`InvalidRequestKind::NotEnoughPlayers`] if a player slot is not registered.
+    /// - [`InvalidRequestKind::NotSupported`] if [recording](Self::with_recording) is enabled. A
+    ///   [`Replay`] plays from frame 0, and a joiner has no history before its snapshot.
+    /// - [`InvalidRequestKind::NotSupported`] in a mesh without [`SaveMode::EveryFrame`], which a
+    ///   mesh joiner needs too. Machines are counted by remote address, without spectators.
+    /// - A serialization or allocation error if an endpoint or the session cannot be created.
     #[cfg(feature = "hot-join")]
     pub fn start_hot_join_session(
         self,
@@ -1801,7 +1478,6 @@ impl<T: Config> SessionBuilder<T> {
     ) -> Result<P2PSession<T>, FortressError> {
         self.validate_rollback_config()?;
 
-        // Hot-join requires input delay 0 (see method docs / activation-frame model).
         if self.input_delay != 0 {
             return Err(InvalidRequestKind::NotSupported {
                 operation: "start_hot_join_session with non-zero input delay (hot-join requires input delay 0)",
@@ -1809,11 +1485,7 @@ impl<T: Config> SessionBuilder<T> {
             .into());
         }
 
-        // Hot-join requires a non-zero prediction window. In lockstep mode
-        // (`max_prediction == 0`) the host never saves a loadable state and so can never
-        // serve a snapshot; a joiner would hang in `HotJoining` forever. Reject
-        // at build time on the joiner side too, mirroring the host-side guard in
-        // `start_p2p_session`.
+        // A lockstep host never saves a loadable state, so this joiner would wait forever.
         if self.max_prediction == 0 {
             return Err(InvalidRequestKind::NotSupported {
                 operation:
@@ -1822,10 +1494,8 @@ impl<T: Config> SessionBuilder<T> {
             .into());
         }
 
-        // The joiner must have exactly one local player (the slot it fills).
         let local_handle = self.player_reg.local_player_handle_required()?;
 
-        // All slots must be registered, same as a normal P2P session.
         let registered_count = self
             .player_reg
             .handles
@@ -1840,41 +1510,12 @@ impl<T: Config> SessionBuilder<T> {
             .into());
         }
 
-        // N>=3-mesh joiners (2+ distinct remote machines) are supported (S20
-        // guard lift, chunk N5); the role is derived in the shared tail
-        // below. No further joiner-side mirrors are needed here: the
-        // zero-input-delay and lockstep requirements above already apply to
-        // ALL joiners, the joiner has exactly one local player by
-        // construction (`local_player_handle_required`), and the N-peer
-        // `SaveMode::EveryFrame` requirement lives in the shared tail
-        // (`finish_hot_join_session`) so it also covers the test bypass.
         self.finish_hot_join_session(socket, host_addr, local_handle)
     }
 
-    /// Test-only escape hatch that constructs a hot-joiner [`P2PSession`]
-    /// **skipping every joiner-side build-time guard in
-    /// [`start_hot_join_session`]** — the input-delay and lockstep guards —
-    /// after only the shared [`validate_rollback_config`] step plus the
-    /// local-handle derivation, mirroring
-    /// [`start_p2p_session_skip_hot_join_build_guards_for_test`].
-    ///
-    /// N-peer (N>=3 mesh) joiners are publicly supported (the S20 guard
-    /// lifted in chunk N5), so this bypass no longer changes which mesh
-    /// shapes are constructible; it exists for harness-staging flexibility —
-    /// the in-crate mesh tests stage joiner shapes the public guards would
-    /// reject at build (e.g. lockstep joiners for the request-refusal unit
-    /// tests) without re-implementing the endpoint-creation loop. It is
-    /// `#[cfg(test)]` only — never part of the public surface.
-    ///
-    /// NOT skipped: the N-peer save-mode gate (`SaveMode::EveryFrame`
-    /// required for the N-peer joiner role) lives in the shared tail
-    /// [`finish_hot_join_session`](Self::finish_hot_join_session) and applies
-    /// to this bypass too — it is a correctness invariant of the role, not a
-    /// build-shape guard the mesh tests need to circumvent.
-    ///
-    /// [`start_hot_join_session`]: Self::start_hot_join_session
-    /// [`start_p2p_session_skip_hot_join_build_guards_for_test`]: Self::start_p2p_session_skip_hot_join_build_guards_for_test
-    /// [`validate_rollback_config`]: Self::validate_rollback_config
+    /// Starts a hot-joiner without the input-delay and lockstep checks of
+    /// [`start_hot_join_session`](Self::start_hot_join_session), for tests. The checks in
+    /// [`finish_hot_join_session`](Self::finish_hot_join_session) still apply.
     #[cfg(all(test, feature = "hot-join"))]
     pub(crate) fn start_hot_join_session_skip_build_guards_for_test(
         self,
@@ -1886,12 +1527,8 @@ impl<T: Config> SessionBuilder<T> {
         self.finish_hot_join_session(socket, host_addr, local_handle)
     }
 
-    /// Shared construction tail for
-    /// [`start_hot_join_session`](Self::start_hot_join_session), run after the
-    /// joiner-side build-time guards: validates registration completeness,
-    /// derives the joiner role's N-peer discriminator, builds one
-    /// (input-deferred) endpoint per distinct remote address, and hands the
-    /// assembled registry to [`P2PSession::new`] in the joiner role.
+    /// The part of [`start_hot_join_session`](Self::start_hot_join_session) that the test bypass
+    /// shares, so its checks hold for both.
     #[cfg(feature = "hot-join")]
     fn finish_hot_join_session(
         mut self,
@@ -1899,7 +1536,6 @@ impl<T: Config> SessionBuilder<T> {
         host_addr: T::Address,
         local_handle: PlayerHandle,
     ) -> Result<P2PSession<T>, FortressError> {
-        // All slots must be registered, same as a normal P2P session.
         let registered_count = self
             .player_reg
             .handles
@@ -1914,11 +1550,8 @@ impl<T: Config> SessionBuilder<T> {
             .into());
         }
 
-        // A joiner's input queues start at its loaded snapshot, and a replay
-        // plays from frame 0 state the joiner never had. Recording would fill
-        // every frame below the activation frame with placeholder inputs and
-        // one violation each (#981), so refuse it for both joiner roles. Lives
-        // in this shared tail so the test bypass is covered too.
+        // Recording would fill every frame below the activation frame with placeholder inputs, and
+        // report a violation for each (#981).
         if self.recording {
             return Err(InvalidRequestKind::NotSupported {
                 operation: "start_hot_join_session with replay recording (a Replay plays from frame 0, and a joiner has no history from frame 0; record on a peer that ran from frame 0)",
@@ -1926,27 +1559,13 @@ impl<T: Config> SessionBuilder<T> {
             .into());
         }
 
-        // The joiner-role discriminator (chunk N4): more than one distinct
-        // remote machine = an N-peer mesh joiner, which buffers its snapshot
-        // and applies only on `JoinCommitted`. Reachable through the public
-        // builder since the S20 guard lift (chunk N5) — `start_hot_join_session`
-        // and the test bypass both derive the role here.
+        // A mesh joiner buffers its snapshot and applies it only on `JoinCommitted`.
         let npeer = self.distinct_remote_machine_count() > 1;
 
-        // S34 fix round 2 (MAJOR-A leg 2): the N-peer JOINER role requires
-        // `SaveMode::EveryFrame`, symmetric with the coordinator's serve-side
-        // gate (R2a in `try_open_npeer_serve`, which already refuses to SERVE
-        // under any other mode). A Sparse joiner's first misprediction reloads
-        // `last_saved = S` (its only saved state until the first post-apply
-        // sparse save) and re-simulates the bridge frame; the joiner-side
-        // reactivation floor keeps that replay presentation-correct, but
-        // Sparse remains an unvalidated configuration for the bridge-frame
-        // role — fail closed at the build boundary like the serve side. The
-        // 2-peer joiner stays Sparse-legal: it has no bridge frame and
-        // `last_saved = F` floors every reload at `F`. Lives in this shared
-        // tail (not in `start_hot_join_session`) so it holds for the public
-        // N-peer joiner path (the S20 guard lifted in chunk N5) AND for the
-        // test-only bypass.
+        // The serving side refuses other save modes too (gate R2a in `try_open_npeer_serve`). A
+        // sparse mesh joiner would replay the bridge frame on its first misprediction, which is not
+        // a validated configuration. A 2-machine joiner has no bridge frame, so it may save
+        // sparsely.
         if npeer && self.save_mode != SaveMode::EveryFrame {
             return Err(InvalidRequestKind::NotSupported {
                 operation: "start_hot_join_session as an N>=3-mesh joiner without SaveMode::EveryFrame (the N-peer joiner's rollback baseline is the bridged snapshot frame; hot-join requires SaveMode::EveryFrame on both the serving and the joining side)",
@@ -1954,8 +1573,6 @@ impl<T: Config> SessionBuilder<T> {
             .into());
         }
 
-        // Build remote endpoints exactly like start_p2p_session: one per unique
-        // remote address (the host plus any other remote slots in scope).
         let mut addr_count = BTreeMap::<PlayerType<T::Address>, Vec<PlayerHandle>>::new();
         for (handle, player_type) in self.player_reg.handles.iter() {
             match player_type {
@@ -1976,11 +1593,9 @@ impl<T: Config> SessionBuilder<T> {
                         self.desync_detection,
                         self.input_queue_config.queue_length,
                     )?;
-                    // Defer input processing until the snapshot is applied: the
-                    // joiner must not ack the host's inputs before the activation
-                    // frame is known (acking would let the host trim its
-                    // pending_output below that frame). Cleared by the session
-                    // once the snapshot is applied.
+                    // The joiner must not ack the host's inputs before it knows the activation
+                    // frame: the host would then drop its pending inputs from that frame on. The
+                    // session clears this when it applies the snapshot.
                     endpoint.set_defer_input_processing(true);
                     self.player_reg.remotes.insert(peer_addr, endpoint);
                 },
@@ -1999,12 +1614,9 @@ impl<T: Config> SessionBuilder<T> {
         }
 
         let hot_join = crate::sessions::p2p_session::HotJoinConfig {
-            // A joiner does not serve hot-joins, and an N-peer joiner reserves
-            // the slots its applied snapshot carries dead (#1049), so a
-            // reservation declared in a roster every peer shares carries no
-            // meaning here. Kept, it froze the slot's queue at construction and
-            // the snapshot apply failed its fresh-layer check, tearing the
-            // joiner down after the mesh had committed its join (#1058).
+            // The joiner learns the dead slots from its snapshot (#1049). A reservation kept here
+            // would freeze the slot's queue, and the snapshot apply would fail after the mesh had
+            // committed the join (#1058).
             reserved_slots: std::collections::BTreeSet::new(),
             accept_hot_join: false,
             joiner: Some(crate::sessions::p2p_session::JoinerStateInit {
@@ -2036,18 +1648,15 @@ impl<T: Config> SessionBuilder<T> {
         )
     }
 
-    /// Consumes the builder to create a new [`SpectatorSession`].
-    /// A [`SpectatorSession`] provides all functionality to connect to a remote host in a peer-to-peer fashion.
-    /// The host will broadcast all confirmed inputs to this session.
-    /// This session can be used to spectate a session without contributing to the game input.
+    /// Starts a [`SpectatorSession`], which receives all confirmed inputs from the host at
+    /// `host_addr` and contributes none.
     ///
-    /// For redundancy across multiple game peers, see
+    /// To follow several peers at once, see
     /// [`start_spectator_session_multi`](Self::start_spectator_session_multi).
     ///
     /// # Errors
     ///
-    /// Returns the exact protocol, spectator-configuration, serialization, or
-    /// allocation error that prevented construction.
+    /// Returns the configuration, serialization or allocation error that prevented the start.
     pub fn start_spectator_session(
         self,
         host_addr: T::Address,
@@ -2060,7 +1669,6 @@ impl<T: Config> SessionBuilder<T> {
             .try_reserve_exact(1)
             .map_err(|_error| allocation_failed("spectator.hosts", 1))?;
 
-        // create the single host endpoint and synchronize it
         hosts.push(self.build_spectator_host(host_addr)?);
 
         SpectatorSession::new(
@@ -2077,41 +1685,26 @@ impl<T: Config> SessionBuilder<T> {
         )
     }
 
-    /// Consumes the builder to create a redundant (failover) [`SpectatorSession`].
+    /// Starts a [`SpectatorSession`] that follows several peers ("hosts") of the same match, so
+    /// that it survives losing some of them. Each host must have registered this spectator.
     ///
-    /// Unlike [`start_spectator_session`](Self::start_spectator_session), this connects
-    /// to **multiple** game peers ("hosts") at once. Unresolved frames use the
-    /// highest-priority currently connected host by the order in `host_addrs` as
-    /// the canonical source. Lower-priority host snapshots remain provisional
-    /// while a higher-priority host is connected. Host addresses must be unique.
-    ///
-    /// Connected redundant hosts that disagree for the same player/frame report a
-    /// frame-sync violation, emit [`FortressEvent::SpectatorDivergence`], and
-    /// make future [`advance_frame`](SpectatorSession::advance_frame) calls return
+    /// The order of `host_addrs` is the priority: each frame comes from the first host that has not
+    /// left. A host that never connects has not left either, so while it comes first no frame
+    /// plays. If two hosts send different inputs for the same player and frame, the session reports
+    /// a violation, emits [`FortressEvent::SpectatorDivergence`], and every later
+    /// [`advance_frame`](SpectatorSession::advance_frame) returns
     /// [`FortressError::SpectatorDivergence`].
     ///
-    /// The supplied addresses should be distinct game peers that are all spectating the
-    /// same match (e.g. several players in the same P2P session who each registered this
-    /// spectator). Spectation continues while at least one host remains connected. When a
-    /// host disconnects it is removed and a [`FortressEvent::Disconnected`] event is
-    /// emitted for it; observe [`SpectatorSession::num_hosts`] to track redundancy. When
-    /// all hosts have dropped, already-buffered frames may still drain normally. Once no
-    /// buffered frame is viewable, [`advance_frame`](SpectatorSession::advance_frame)
-    /// returns [`FortressError::SpectatorStreamEnded`].
-    ///
-    /// A [`SpectatorConfig::catchup_speed`] of `0` remains accepted for compatibility:
-    /// while at least one host remains and catch-up mode is triggered, no frame is
-    /// attempted and [`advance_frame`](SpectatorSession::advance_frame) returns
-    /// `Ok(<empty>)`. The terminal drain after the last host leaves still advances
-    /// buffered frames before reporting the end of the stream.
+    /// A host that disconnects is removed and reported with [`FortressEvent::Disconnected`];
+    /// [`SpectatorSession::num_hosts`] counts the rest. After the last one leaves, frames already
+    /// buffered still play. Then [`advance_frame`](SpectatorSession::advance_frame) returns
+    /// [`FortressError::SpectatorStreamEnded`].
     ///
     /// # Errors
     ///
-    /// Host-list validation runs before configuration validation or endpoint
-    /// construction. Returns [`InvalidRequestKind::NoSpectatorHosts`] for an empty
-    /// host list, [`InvalidRequestKind::DuplicateSpectatorHost`] for a repeated
-    /// address, or the exact configuration, protocol, serialization, or allocation
-    /// error that prevented construction.
+    /// The host list is checked first: [`InvalidRequestKind::NoSpectatorHosts`] if it is empty,
+    /// [`InvalidRequestKind::DuplicateSpectatorHost`] if an address repeats. Otherwise returns the
+    /// configuration, serialization or allocation error that prevented the start.
     ///
     /// # Example
     ///
@@ -2155,7 +1748,6 @@ impl<T: Config> SessionBuilder<T> {
     ///
     /// [`FortressEvent::Disconnected`]: crate::FortressEvent::Disconnected
     /// [`FortressEvent::SpectatorDivergence`]: crate::FortressEvent::SpectatorDivergence
-    /// [`FortressError::PredictionThreshold`]: crate::FortressError::PredictionThreshold
     /// [`SpectatorSession::num_hosts`]: crate::SpectatorSession::num_hosts
     pub fn start_spectator_session_multi(
         self,
@@ -2166,7 +1758,6 @@ impl<T: Config> SessionBuilder<T> {
 
         self.validate_spectator_config()?;
 
-        // Build and synchronize one host endpoint per address.
         let mut hosts = Vec::new();
         hosts
             .try_reserve_exact(host_addrs.len())
@@ -2229,9 +1820,6 @@ impl<T: Config> SessionBuilder<T> {
         Ok(())
     }
 
-    /// Builds and synchronizes a single spectator host endpoint for `host_addr`.
-    ///
-    /// Shared by the single-host and failover spectator constructors.
     fn build_spectator_host(&self, host_addr: T::Address) -> FortressResult<UdpProtocol<T>> {
         let mut handles = Vec::new();
         handles
@@ -2247,10 +1835,9 @@ impl<T: Config> SessionBuilder<T> {
             handles,
             host_addr,
             self.num_players,
-            1, //should not matter since the spectator is never sending
+            1, // sizes a send buffer a spectator never uses: it sends no inputs
             self.max_prediction,
-            // A spectator link compares neither the input-queue length nor
-            // the pending-output limit (#1044).
+            // See `create_endpoint` for the zero queue length.
             0,
             self.disconnect_timeout,
             self.disconnect_notify_start,
@@ -2260,19 +1847,25 @@ impl<T: Config> SessionBuilder<T> {
             self.protocol_config.clone(),
             self.time_sync_config,
         )?;
-        // The spectator merges each host's connect-status gossip from the
-        // input events (#899).
+        // The session merges each host's connect-status gossip from its input events (#899).
         host.enable_input_connect_status_snapshots();
         host.synchronize()?;
         Ok(host)
     }
 
-    /// Consumes the builder to construct a new [`SyncTestSession`]. During a [`SyncTestSession`], Fortress Rollback will simulate a rollback every frame
-    /// and resimulate the last n states, where n is the given `check_distance`.
-    /// The resimulated checksums will be compared with the original checksums and report if there was a mismatch.
-    /// Due to the decentralized nature of saving and loading gamestates, checksum comparisons can only be made if `check_distance` is 2 or higher.
-    /// This is a great way to test if your system runs deterministically.
-    /// After creating the session, add a local player, set input delay for them and then start the session.
+    /// Starts a [`SyncTestSession`], which checks that your game is deterministic. Once past the
+    /// check distance, each frame it rolls back [`check_distance`](Self::with_check_distance)
+    /// frames, resimulates them, and compares the new checksums with the originals.
+    ///
+    /// All players are local, so no players need to be registered. Set the input delay on this
+    /// builder. A check distance below 2 never saves a frame twice, so it compares nothing.
+    ///
+    /// # Errors
+    /// - Returns a configuration error if the input queue, input delay or prediction window is out
+    ///   of range.
+    /// - Returns [`InvalidRequestKind::CheckDistanceTooLarge`] unless the check distance is less
+    ///   than the prediction window.
+    /// - Returns an allocation error if the session cannot be created.
     pub fn start_synctest_session(self) -> Result<SyncTestSession<T>, FortressError> {
         self.validate_synctest_config()?;
 
@@ -2294,16 +1887,11 @@ impl<T: Config> SessionBuilder<T> {
         )
     }
 
-    /// Creates a replay playback session from a recorded [`Replay`].
+    /// Starts a [`ReplaySession`], which plays the recorded inputs back frame by frame through
+    /// [`advance_frame`](crate::Session::advance_frame). It needs no network, saves, loads or local
+    /// input.
     ///
-    /// The returned [`ReplaySession`] will play back the recorded inputs
-    /// frame by frame when [`advance_frame`](crate::Session::advance_frame)
-    /// is called. No network, save/load, or local input is needed.
-    ///
-    /// The builder is consumed but most configuration is ignored since replay
-    /// playback does not require networking or synchronization. The configured
-    /// event-queue size and violation observer are retained for bounded replay
-    /// validation events.
+    /// Only the event-queue size and the violation observer of this builder are used.
     ///
     /// # Example
     ///
@@ -2340,8 +1928,7 @@ impl<T: Config> SessionBuilder<T> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the replay fails internal consistency validation
-    /// (see [`Replay::validate`]) or the configured event queue cannot be
+    /// Returns an error if the replay fails [`Replay::validate`] or the event queue cannot be
     /// reserved.
     pub fn start_replay_session(
         self,
@@ -2355,15 +1942,12 @@ impl<T: Config> SessionBuilder<T> {
         )
     }
 
-    /// Creates a replay playback session with checksum validation enabled.
+    /// Starts a [`ReplaySession`] that also checks for non-determinism.
     ///
-    /// When validation is enabled, the session emits [`FortressRequest::SaveGameState`]
-    /// requests before each [`FortressRequest::AdvanceFrame`], allowing the application
-    /// to compute checksums. These checksums are compared against the checksums stored
-    /// in the replay to detect non-determinism.
-    ///
-    /// If a mismatch is detected, a [`FortressEvent::ReplayDesync`] event is emitted
-    /// with the frame number and both checksums.
+    /// The session emits a [`FortressRequest::SaveGameState`] request before each
+    /// [`FortressRequest::AdvanceFrame`], so the application can supply a checksum. If it differs
+    /// from the one in the replay, the session emits [`FortressEvent::ReplayDesync`] with the frame
+    /// and both checksums.
     ///
     /// # Example
     ///
@@ -2403,8 +1987,7 @@ impl<T: Config> SessionBuilder<T> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the replay fails internal consistency validation
-    /// (see [`Replay::validate`]) or the configured event queue cannot be
+    /// Returns an error if the replay fails [`Replay::validate`] or the event queue cannot be
     /// reserved.
     pub fn start_replay_session_with_validation(
         self,
@@ -2418,10 +2001,8 @@ impl<T: Config> SessionBuilder<T> {
         )
     }
 
-    /// `queue_length` is the input-queue length the handshake advertises and
-    /// compares: the builder's own for a player link, `0` for a spectator link
-    /// (see `SessionConfigBlock::queue_length`). A spectator link's `0` also
-    /// leaves the pending-output limit out of the comparison (#1044).
+    /// `queue_length` is the input-queue length that the handshake compares. A spectator link
+    /// passes `0`, which also leaves the pending-output limit out of the comparison (#1044).
     fn create_endpoint(
         &self,
         handles: Vec<PlayerHandle>,
@@ -2430,7 +2011,6 @@ impl<T: Config> SessionBuilder<T> {
         desync_detection: DesyncDetection,
         queue_length: usize,
     ) -> Result<UdpProtocol<T>, FortressError> {
-        // create the endpoint, set parameters
         let mut endpoint = UdpProtocol::new(
             handles,
             peer_addr,
@@ -2450,7 +2030,6 @@ impl<T: Config> SessionBuilder<T> {
         if let Some(capacity) = self.handshake_trace_capacity {
             endpoint.activate_handshake_trace(capacity)?;
         }
-        // start the synchronization
         endpoint.synchronize()?;
         Ok(endpoint)
     }
