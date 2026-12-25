@@ -91,7 +91,12 @@ impl Peer {
                 clock: Some(clock.as_protocol_clock()),
                 ..ProtocolConfig::default()
             });
-        for (slot, &owner) in view.iter().enumerate() {
+        let mut slots: Vec<_> = view.iter().enumerate().collect();
+        if index == 1 {
+            // The order of registration must not matter to the handshake.
+            slots.reverse();
+        }
+        for (slot, &owner) in slots {
             let player = if owner == index {
                 PlayerType::Local
             } else {
