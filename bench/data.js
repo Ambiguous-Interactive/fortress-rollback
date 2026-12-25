@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798222192388,
+  "lastUpdate": 1798227452527,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "fa51116208a3327212663eaff79b6b5cd43e4881",
-          "message": "fix(hot-join): a survivor ignores a directive its sender already aborted (#1090) (#1107)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nFixes item 1 of #1090. Item 2 stays as the operator decided: the unheard\nclose is the bound. That closes the issue.\n\n## Problem\n\nA survivor that never accepted directive `(h, F)` (for example, the\nconvergence gate held it) can receive the coordinator's `JoinAborted{h,\nF}` first. Nothing for `(h, F)` is pending there, so it acks the outcome\nas concluded, and the coordinator stops awaiting it (#1084). A reordered\n`ReactivateSlot(h, F)` then arrives. The survivor recorded no closed\nattempt for it, so it takes the directive up and can reopen an attempt\nthat no outcome will ever close. Recovery then depends on its waiting\npings, as before #1084.\n\nThe issue noted that recording a closed attempt on any unmatched outcome\nwould let any mesh peer send `JoinAborted{h, huge F}`, and make the\nsurvivor reject every genuine later directive for `h`. It suggested a\nsender check first.\n\n## Fix\n\nRather than check that the sender is the coordinator, which is not\nstraightforward because coordinators can fall back to one another, the\nrecord is keyed by sender:\n- `HotJoinState::npeer_unmatched_aborts: BTreeMap<(PlayerHandle,\nT::Address), Frame>` is a high-water of aborts that matched nothing\npending, per slot and sender. It is recorded both when nothing is\npending and when another attempt is.\n- `handle_reactivate_directive` ignores, with a warning, a directive\nfrom that sender at or below the recorded frame. The check runs after\nthe pending-attempt handling, so a newer directive still concludes a\npending attempt whose own outcome was lost.\n- A peer can therefore close only its own attempts, never block another\ncoordinator's.\n- R3 monotonicity makes a coordinator's next genuine attempt strictly\nnewer, so it still gets through.\n- Only a valid slot and a known remote are recorded, so the map is\nbounded by slots × remotes.\n- An own-attempt straggler is not recorded.\n- The record only refuses directives and never changes connect status,\nso it is not orchestration state: a stray abort does not cost a plain\nsurvivor its poll-time confirmed-frame fold.\n\nThe CHANGELOG folds this into the #1084 entry (24 entries; 272\ncharacters). `PLAN.md` drops the landed #1103 and #1090 item 1. One new\nviolation site is in the baseline (329).\n\n## Test (red first)\n\n`an_abort_before_its_directive_closes_the_attempt`, on a four-player\nsurvivor with slot 2 dropped:\n\n| Step | Expectation | On main |\n| --- | --- | --- |\n| the directive alone (baseline) | taken up | taken up |\n| abort `(2, 10)` from A, then the reordered directive `(2, 10)` from A\n| **not taken up** | **taken up: fails on main** |\n| a delayed abort `(2, 8)` from A, then a directive `(2, 9)` | not taken\nup (the high-water holds) | |\n| directive `(2, 10)` from another peer D | taken up: the record is A's\nown | |\n| after A's abort at 10, A's next attempt `(2, 11)` | taken up | |\n| an abort from D while A's attempt is pending | recorded for `(2, D)` |\n|\n| A's pending attempt `(2, 10)`, A's abort `(2, 12)`, then directive\n`(2, 12)` | the stale attempt is concluded, and `(2, 12)` is not taken\nup | |\n| an abort from an unknown address, or for slot 9 | not recorded | |\n\nHand mutants, each failing the test: `<=` to `<` or `>=` in the guard,\ndropping the known-remote check or the slot-range check, overwriting\ninstead of keeping the max, and dropping either record site.\n\n## Review\n\nA fresh-context review found no Critical or Major issues; round 1\n(d5e17706) addresses:\n- Minor: the guard ran before the pending-attempt handling, so a newer\ndirective from a pending attempt's coordinator stopped concluding that\nattempt once the newer attempt's abort arrived first. The guard moved,\nand the case is in the test (fails on round 0).\n- Nit: the record no longer counts as orchestration state; the fold test\nasserts it keeps the fold (fails if added back).\n- The reviewer confirmed R3 holds: `abort_npeer_serve` raises\n`npeer_next_serve_min_frame` past the aborted frame, and directives are\nsent only while a serve is open, so an aborted `(h, F)` is never\nre-sent.\n\n## Validation\n\n- Tier on 326c1fb9 (after `cargo clean -p fortress-rollback`) and again\non d5e17706 (full suite 4116, hot-join suite 4117): fmt, clippy (with\nand without `hot-join`, all targets), full suite 4116, hot-join suite\n4117, preflight, all-targets listing, API census, model impact (none\nmapped), and the violation baseline (329).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T02:56:50Z",
-          "tree_id": "a8ac36227609d9afb077f5a033d7db59b8c5a0ce",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/fa51116208a3327212663eaff79b6b5cd43e4881"
-        },
-        "date": 1797563388639,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 40280,
-            "range": "± 296",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 24032,
-            "range": "± 434",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 18",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1244,
-            "range": "± 25",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2774,
-            "range": "± 179",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 5676,
             "range": "± 932",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "7867dc6d23c544fb919e8602cef1a61e3951e9d7",
+          "message": "fix(protocol): let go of a joiner that dies in the middle of its handshake (#1219) (#1230)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Merge order: first of three** (next: #1201, then #1214).\n\nThe first good sync reply locks a reserved slot's endpoint to the\njoiner's connection ID. If the joiner died before the handshake\nfinished, nothing released that lock: the endpoint was not running yet,\nso it never reported a disconnect. Every later joiner was refused until\nthe host session ended.\n\n**Reproduced** with two real sessions. The joiner stops after the host\nhas counted one of its replies, and a new session starts at the same\naddress:\n\n```text\nafter 1 roundtrips with a dead joiner, a fresh one must join: joined false, HotJoining\n```\n\n**Fix.** While an endpoint waits for a joiner and is locked to one that\nhas not finished the handshake, it starts the handshake again once that\njoiner has been silent for the disconnect timeout (2 s by default), or\nfor four sync retry intervals if that is longer. It forgets the old\nconnection ID, the completed roundtrips and the open requests.\n\nA joiner can also say goodbye during the handshake and still finish it.\nThe endpoint then never reported its silence later, so a host that polls\nwithout advancing kept the slot closed. It now forgets such a goodbye\nwhen the handshake completes.\n\n**A live joiner is not let go:**\n\n- Any packet from it counts, also one the endpoint drops because its own\nside is not finished.\n- The four retry intervals cover a disconnect timeout shorter than the\npace of the handshake.\n- The endpoint keeps its own connection ID, so a joiner that only\nstalled can still finish.\n\nThe same endpoints are used by a mesh joiner towards its other peers,\nand after a drop, so both are covered.\n\nFixes #1219\n\n## CAP posture\n\nUnchanged. This is the handshake before a join; membership still needs\nits certificate.\n\n## Risks and rollback\n\nA replacement joiner waits until the old one has been silent for the\ntimeout. A joiner that polls slower than the four retry intervals (every\n900 ms with a 500 ms disconnect timeout, for example) no longer finishes\nits handshake. In the review's runs such a joiner did not complete its\njoin before this change either. No wire or API change. Rollback: revert\nthis commit.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n\n## Verification Impact\n\n- [x] `none` — `model-impact.py affected --base origin/main` passes\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n\n## Testing\n\n**Tests added/modified:**\n\n- `a_joiner_that_goes_silent_mid_handshake_leaves_the_slot_joinable`:\ntwo sessions, 0 to 4 roundtrips done, then a new joiner later, a new\njoiner at once, or the same joiner after a stall.\n- Six protocol tests: a joiner that finishes after its goodbye, the\nexact timeout, what is reset, signs of life, a short disconnect timeout,\na peer that is no joiner, and an empty slot that asks only once per\nretry interval.\n- 16 hand mutants: 14 caught. One missed mutant also counts signs of\nlife in states where the new code does not read them. The other also\nforgets the goodbye for peers that are no joiners.\n\nRun locally: `cargo tfull` (with the real-UDP peer tests), the\n`hot-join` suite, doctests, Clippy with no features and with the full\nset, rustdoc, script tests, and `agent-preflight.py --full`.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-25T19:22:48Z",
+          "tree_id": "0f7b2edf8019f53f96c743ea7bf397e2755b9089",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/7867dc6d23c544fb919e8602cef1a61e3951e9d7"
+        },
+        "date": 1798227450333,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 49951,
+            "range": "± 900",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 31992,
+            "range": "± 558",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1405,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1605,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3226,
+            "range": "± 221",
             "unit": "ns/iter"
           }
         ]
