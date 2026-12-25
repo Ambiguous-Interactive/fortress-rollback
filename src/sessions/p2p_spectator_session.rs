@@ -1186,7 +1186,10 @@ impl<T: Config> SpectatorSession<T> {
         disconnected_hosts.clear();
     }
 
-    /// Returns the last frame played, or [`Frame::NULL`] before the first one.
+    /// Returns the playback position, or [`Frame::NULL`] before the first frame.
+    ///
+    /// [`advance_frame`](Self::advance_frame) and [`seek_to_frame`](Self::seek_to_frame) move it
+    /// when they return, before your game handles their requests.
     #[must_use]
     pub fn current_frame(&self) -> Frame {
         self.current_frame
