@@ -121,9 +121,9 @@ session event types, and exactly-once delivery across repeated mismatched
 requests. Digest calculation, token entropy, and hostile-source authentication
 are outside this model. `PlayerSlots` compares what the peer sent with what the endpoint
 expects, not with its own value, but both ends reach the same verdict, so the model's
-equal-or-refused abstraction still holds. The model's `Failed` state is final. It does not
-cover an endpoint that waits for a hot-joiner, which accepts a later matching request; Rust
-tests cover that.
+equal-or-refused abstraction still holds. The model does not cover
+an endpoint whose peer may be a hot-joiner: it never enters the final `Failed` state, and
+Rust tests cover it.
 
 ### InputQueue.tla
 

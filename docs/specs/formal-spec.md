@@ -546,11 +546,13 @@ handshake_failed != None →
     state = Synchronizing
     ∧ no further SyncRequest retries
     ∧ no SyncTimeout event
-    ∧ exactly one IncompatibleSession event over the endpoint's life
+    ∧ exactly one IncompatibleSession event
     ∧ every received SyncRequest still receives local_handshake
 
-awaits_joiner ∧ first_mismatch(local_handshake, request.handshake) = None →
-    handshake_failed := None    // a refused joiner does not shut out the next
+awaits_joiner →
+    handshake_failed = None     // a refused joiner does not shut out the next
+    ∧ a message with first_mismatch != None completes no roundtrip
+    ∧ at most one IncompatibleSession event
 ```
 
 `SessionConfigBlock` contains fixed-width player count, serialized input width,

@@ -36492,10 +36492,17 @@ mod npeer_mesh {
         }
     }
 
-    /// #1195: the same on three machines. B hot-joined, so its endpoint to C was not built for a
-    /// reserved slot. B refuses the wrong C too, and must also let the corrected one in.
+    /// #1195: the same on three machines. B hot-joins, so its endpoint to C is not built for a
+    /// reserved slot. B refuses the wrong C too, and must also let the corrected one in. Both Cs
+    /// come after B joined, or before the host starts, when B cannot know yet that C is a joiner.
     #[test]
     fn an_earlier_joiner_accepts_a_corrected_joiner_too() {
+        for host_starts_last in [false, true] {
+            earlier_joiner_accepts_a_corrected_joiner(host_starts_last);
+        }
+    }
+
+    fn earlier_joiner_accepts_a_corrected_joiner(host_starts_last: bool) {
         let bus = MeshBus::new();
         let clock = MeshClock::new();
         let builder = || {
@@ -36505,15 +36512,18 @@ mod npeer_mesh {
                 .with_protocol_config(clock.protocol_config())
                 .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
         };
-        let host = builder()
-            .add_player(PlayerType::Local, PlayerHandle::new(0))
-            .expect("host slot")
-            .add_reserved_player(PlayerHandle::new(1), addr_b())
-            .expect("reserved slot")
-            .add_reserved_player(PlayerHandle::new(2), addr_c())
-            .expect("reserved slot")
-            .start_p2p_session(bus.socket(addr_a()))
-            .expect("host builds");
+        let host = || {
+            let session = builder()
+                .add_player(PlayerType::Local, PlayerHandle::new(0))
+                .expect("host slot")
+                .add_reserved_player(PlayerHandle::new(1), addr_b())
+                .expect("reserved slot")
+                .add_reserved_player(PlayerHandle::new(2), addr_c())
+                .expect("reserved slot")
+                .start_p2p_session(bus.socket(addr_a()))
+                .expect("host builds");
+            Seat::new(session)
+        };
         let join = |own_addr, own_slot, other_addr, other_slot| {
             let session = builder()
                 .add_player(PlayerType::Remote(addr_a()), PlayerHandle::new(0))
@@ -36529,34 +36539,44 @@ mod npeer_mesh {
                 .expect("joiner builds");
             Seat::new(session)
         };
-        let mut seats = vec![Seat::new(host), join(addr_b(), 1, addr_c(), 2)];
-        drive(&clock, &mut seats, 200);
-        assert_eq!(seats[1].session.current_state(), SessionState::Running);
-
-        // The first C swaps its own slot with B's.
-        for (local, other, gets_in) in [(1, 2, false), (2, 1, true)] {
-            seats.push(join(addr_c(), local, addr_b(), other));
-            for _ in 0..5 {
-                drive(&clock, &mut seats, 200);
-            }
-            let joiner = seats.pop().expect("the joiner");
-            assert_eq!(
-                joiner.session.current_state() == SessionState::Running,
-                gets_in,
-                "slot {local}: joiner {:?}, A {:?}, B {:?}",
-                joiner.events,
-                seats[0].events,
-                seats[1].events
-            );
-            for seat in &seats {
-                let refusals = seat
-                    .events
-                    .iter()
-                    .filter(|event| matches!(event, FortressEvent::IncompatibleSession { .. }))
-                    .count();
-                assert_eq!(refusals, 1, "slot {local}: {:?}", seat.events);
-            }
+        // The wrong C swaps its own slot with B's.
+        let wrong = || join(addr_c(), 1, addr_b(), 2);
+        let corrected = || join(addr_c(), 2, addr_b(), 1);
+        let mut seats = vec![join(addr_b(), 1, addr_c(), 2)];
+        if !host_starts_last {
+            seats.push(host());
+            drive(&clock, &mut seats, 200);
+            assert_eq!(seats[0].session.current_state(), SessionState::Running);
         }
+
+        seats.push(wrong());
+        drive(&clock, &mut seats, 200);
+        let refused = seats.pop().expect("the wrong C");
+        assert_ne!(refused.session.current_state(), SessionState::Running);
+        seats.push(corrected());
+        drive(&clock, &mut seats, 200);
+        if host_starts_last {
+            seats.push(host());
+        }
+        for _ in 0..5 {
+            drive(&clock, &mut seats, 200);
+        }
+
+        for seat in &seats {
+            assert_eq!(
+                seat.session.current_state(),
+                SessionState::Running,
+                "host last: {host_starts_last}, slots {:?}: {:?}",
+                seat.locals,
+                seat.events
+            );
+        }
+        let refusals = seats[0]
+            .events
+            .iter()
+            .filter(|event| matches!(event, FortressEvent::IncompatibleSession { .. }))
+            .count();
+        assert_eq!(refusals, 1, "{:?}", seats[0].events);
     }
 
     /// #1175 control: only the coordinator can turn a joiner away, and only before

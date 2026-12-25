@@ -70,8 +70,8 @@ width, FPS, prediction window, checksum interval, player-link input-queue
 - A configuration mismatch is sticky and terminal for that endpoint. It emits
   one `IncompatibleSession` event and stops retry/timeout activity, while still
   replying with its own configuration so the other peer can diagnose it. An
-  endpoint that waits for a hot-joiner accepts a later request that matches, but
-  still emits at most one event.
+  endpoint whose peer may be a hot-joiner refuses each wrong message by itself
+  and continues the handshake, but still emits at most one event.
 
 The connection ID and random echo reduce accidental replay; they are not
 cryptographic authenticators. Their 32-bit filter gives a random off-path

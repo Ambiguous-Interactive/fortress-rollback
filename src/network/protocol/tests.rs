@@ -1173,61 +1173,56 @@ fn handshake_mismatch_reports_each_field_in_locked_precedence_order() {
     }
 }
 
-/// #1195: requests that mismatch and match by turns switch the refusal off and on, but only the
-/// first one is an event. An endpoint for a live player stays refused.
+/// #1195: an endpoint that waits for a joiner refuses each wrong message by itself, reports the
+/// first, and keeps asking. So a late packet of a wrong joiner cannot shut out the right one.
 #[cfg(feature = "hot-join")]
 #[test]
-fn an_endpoint_that_awaits_a_joiner_reports_one_refusal() {
-    for awaits_joiner in [false, true] {
-        let mut protocol = create_protocol(player_handles(&[0]), 2, 1, 8);
+fn a_wrong_joiner_does_not_stop_the_handshake_with_the_next() {
+    let mut protocol = create_protocol(player_handles(&[0]), 2, 1, 8);
+    #[cfg(feature = "trace-validation")]
+    protocol.activate_handshake_trace(32).unwrap();
+    protocol.await_joiner();
+    protocol.synchronize().unwrap();
+    let roundtrips = protocol.sync_remaining_roundtrips;
+    let right = protocol.local_handshake;
+    let mut wrong = right;
+    wrong.config.num_players = 3;
+
+    for turn in 1..=2 {
+        protocol.on_sync_request(wrong.request(1));
         #[cfg(feature = "trace-validation")]
-        protocol.activate_handshake_trace(16).unwrap();
-        if awaits_joiner {
-            protocol.await_joiner();
-        }
-        protocol.synchronize().unwrap();
-        protocol.event_queue.clear();
-        let matching = matching_sync_request(&protocol, 1);
-        let mut wrong = matching;
-        wrong.config.num_players = 3;
+        assert_eq!(
+            protocol
+                .handshake_trace()
+                .unwrap()
+                .unwrap()
+                .last()
+                .unwrap()
+                .action,
+            HandshakeTraceAction::HandleRequest {
+                request_id: 1,
+                disposition: HandshakeRequestDisposition::Incompatible,
+            }
+        );
+        let echo = *protocol.sync_random_requests.first().unwrap();
+        protocol.on_sync_reply(MessageHeader::new(6), wrong.reply(echo));
+        assert_eq!(protocol.sync_remaining_roundtrips, roundtrips - (turn - 1));
+        assert_ne!(protocol.remote_conn_id, 6);
 
-        for turn in 0..3 {
-            protocol.on_sync_request(wrong);
-            assert!(protocol.handshake_failed.is_some(), "turn {turn}");
-            protocol.on_sync_request(matching);
-            assert_eq!(
-                protocol.handshake_failed.is_none(),
-                awaits_joiner,
-                "turn {turn}"
-            );
-            #[cfg(feature = "trace-validation")]
-            assert_eq!(
-                protocol
-                    .handshake_trace()
-                    .unwrap()
-                    .unwrap()
-                    .last()
-                    .unwrap()
-                    .action,
-                HandshakeTraceAction::HandleRequest {
-                    request_id: 1,
-                    disposition: if awaits_joiner {
-                        HandshakeRequestDisposition::Observed
-                    } else {
-                        HandshakeRequestDisposition::AlreadyIncompatible
-                    },
-                }
-            );
-        }
-
-        assert_eq!(protocol.event_queue.len(), 1);
-        assert!(matches!(
-            protocol.event_queue.front(),
-            Some(Event::Incompatible {
-                reason: IncompatibleSessionReason::NumPlayers { ours: 2, theirs: 3 },
-            })
-        ));
+        protocol.send_sync_request();
+        let echo = *protocol.sync_random_requests.first().unwrap();
+        protocol.on_sync_reply(MessageHeader::new(7), right.reply(echo));
+        assert_eq!(protocol.sync_remaining_roundtrips, roundtrips - turn);
+        assert_eq!(protocol.remote_conn_id, 7);
     }
+
+    assert_eq!(protocol.handshake_failed, None);
+    let refusals = protocol
+        .event_queue
+        .iter()
+        .filter(|event| matches!(event, Event::Incompatible { .. }))
+        .count();
+    assert_eq!(refusals, 1);
 }
 
 #[test]

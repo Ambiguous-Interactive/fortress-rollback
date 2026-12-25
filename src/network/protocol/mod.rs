@@ -425,12 +425,12 @@ where
     /// The slot claim this endpoint accepts from its peer. Zero on a spectator link.
     expected_slots: SlotClaim,
     handshake_failed: Option<IncompatibleSessionReason>,
-    /// Whether this endpoint waits for a joiner. One joiner after another may try, so a refused
-    /// one must not shut out the next (#1195).
+    /// Whether the peer may be a joiner. One joiner after another may try, so a refused one must
+    /// not stop the handshake with the next (#1195).
     #[cfg(feature = "hot-join")]
     awaits_joiner: bool,
-    /// Whether [`Event::Incompatible`] was sent. Peers that match and mismatch by turns must not
-    /// flood the event queue.
+    /// Whether [`Event::Incompatible`] was sent. An endpoint that waits for a joiner refuses any
+    /// number of messages, which must not flood the event queue.
     incompatible_reported: bool,
 
     // protocol configuration
@@ -1623,8 +1623,8 @@ impl<T: Config> UdpProtocol<T> {
         }
     }
 
-    /// Lets this endpoint accept a matching peer after it refused another one. For an endpoint
-    /// whose slots are reserved for a joiner.
+    /// Makes this endpoint keep its handshake open while it refuses wrong peers. For an endpoint
+    /// whose peer may be a joiner.
     #[cfg(feature = "hot-join")]
     pub(crate) fn await_joiner(&mut self) {
         self.awaits_joiner = true;
@@ -1845,18 +1845,17 @@ impl<T: Config> UdpProtocol<T> {
         let reply_body = self.local_handshake.reply(body.random_request);
         self.queue_message(MessageBody::SyncReply(reply_body));
 
-        if self.state == ProtocolState::Synchronizing {
-            self.observe_handshake(HandshakeConfig::from_request(body));
-        }
+        let compatible = self.state != ProtocolState::Synchronizing
+            || self.observe_handshake(HandshakeConfig::from_request(body));
 
         #[cfg(feature = "trace-validation")]
         {
             let disposition = if self.state != ProtocolState::Synchronizing {
                 HandshakeRequestDisposition::AnsweredOnly
-            } else if self.handshake_failed.is_none() {
-                HandshakeRequestDisposition::Observed
             } else if already_incompatible {
                 HandshakeRequestDisposition::AlreadyIncompatible
+            } else if compatible {
+                HandshakeRequestDisposition::Observed
             } else {
                 HandshakeRequestDisposition::Incompatible
             };
@@ -1940,8 +1939,7 @@ impl<T: Config> UdpProtocol<T> {
         }
         // Trust a reply's configuration only once its echo matches a live request: a stale
         // or forged reply could otherwise terminally fail the handshake.
-        self.observe_handshake(HandshakeConfig::from_reply(body));
-        if self.handshake_failed.is_some() {
+        if !self.observe_handshake(HandshakeConfig::from_reply(body)) {
             #[cfg(feature = "trace-validation")]
             self.record_handshake_trace(
                 HandshakeTraceAction::HandleReply {
@@ -2005,9 +2003,9 @@ impl<T: Config> UdpProtocol<T> {
         }
     }
 
-    /// Refuses a peer whose handshake does not match. The refusal is final, except on an endpoint
-    /// that waits for a joiner: there a later matching request clears it.
-    fn observe_handshake(&mut self, theirs: HandshakeConfig) {
+    /// Returns whether the peer's handshake matches. A mismatch is reported once and is final,
+    /// except on an endpoint that waits for a joiner: that one only ignores the message.
+    fn observe_handshake(&mut self, theirs: HandshakeConfig) -> bool {
         let slots_mismatch = (self.expected_slots != theirs.slots).then_some(
             IncompatibleSessionReason::PlayerSlots {
                 ours: self.expected_slots.count,
@@ -2018,18 +2016,19 @@ impl<T: Config> UdpProtocol<T> {
             .local_handshake
             .first_mismatch(theirs)
             .or(slots_mismatch);
-        match (self.handshake_failed, mismatch) {
-            (None, Some(reason)) => {
-                self.handshake_failed = Some(reason);
-                if !self.incompatible_reported {
-                    self.incompatible_reported = true;
-                    self.event_queue.push_back(Event::Incompatible { reason });
-                }
-            },
-            #[cfg(feature = "hot-join")]
-            (Some(_), None) if self.awaits_joiner => self.handshake_failed = None,
-            _ => {},
+        let Some(reason) = mismatch else {
+            return true;
+        };
+        if !self.incompatible_reported {
+            self.incompatible_reported = true;
+            self.event_queue.push_back(Event::Incompatible { reason });
         }
+        #[cfg(feature = "hot-join")]
+        if self.awaits_joiner {
+            return false;
+        }
+        self.handshake_failed.get_or_insert(reason);
+        false
     }
 
     /// Merges a peer's gossiped connect status into our cached copy.
