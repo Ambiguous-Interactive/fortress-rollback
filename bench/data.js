@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798228069739,
+  "lastUpdate": 1798231602179,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "49699333+dependabot[bot]@users.noreply.github.com",
-            "name": "dependabot[bot]",
-            "username": "dependabot[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "6ff39976cba09e0ae900066d2de2d802c535e55a",
-          "message": "chore(deps): update pymdown-extensions requirement from ~=13.1.2 to ~=14.0.0 in the python-docs group (#1115)\n\nUpdates the requirements on\n[pymdown-extensions](https://github.com/facelessuser/pymdown-extensions)\nto permit the latest version.\nUpdates `pymdown-extensions` to 14.0\n<details>\n<summary>Release notes</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/facelessuser/pymdown-extensions/releases\">pymdown-extensions's\nreleases</a>.</em></p>\n<blockquote>\n<h2>14.0</h2>\n<ul>\n<li><strong>BREAK</strong>: BetterEm, Caret, Tilde, Mark: When\nCommonMark punctuation rules are enabled, escaped punctuation is now\ntreated as punctuation, as it is in CommonMark (e.g.\n<code>**a\\-**b</code> is no longer bold). Escaping punctuation is no\nlonger a way around the rules; disable <code>punctuation</code>\ninstead.</li>\n<li><strong>NEW</strong>: Caret, Tilde: <code>punctuation</code> now\ndefaults to <code>None</code>, which enables CommonMark punctuation\nrules only when\nsuperscript or subscript is disabled, just as before. An explicit\n<code>True</code> or <code>False</code> is now always respected.\nPreviously, <code>False</code> was ignored when superscript or subscript\nwas disabled.</li>\n<li><strong>NEW</strong>: Mark: Add a <code>punctuation</code> option to\nallow disabling CommonMark punctuation rules.</li>\n<li><strong>NEW</strong>: Snippets: Add the <code>url_max_time</code>\noption to limit the total time spent on a single URL, including retries.\nThe default is 60 seconds.</li>\n<li><strong>NEW</strong>: Require at least Python Markdown 3.11.0 for\nperformance improvements.</li>\n<li><strong>NEW</strong>: The <code>extra</code> install option now\nrequires at least Pygments 2.20.</li>\n<li><strong>NEW</strong>: Highlight: Require at least Pygments 2.20 when\nPygments is enabled. If using an older version, an error\nwill be raised.</li>\n<li><strong>FIX</strong>: Critic: Reject an invalid <code>mode</code>\ninstead of silently treating it as <code>reject</code>.</li>\n<li><strong>FIX</strong>: ProgressBar: Reject non-positive\n<code>progress_increment</code> values when <code>level_class</code> is\nenabled.</li>\n<li><strong>FIX</strong>: SuperFences, Highlight, Arithmatex: Preserve\ndouble quotes in HTML attribute values, including custom\nfences, without double-encoding existing character references.</li>\n<li><strong>FIX</strong>: Highlight: Fix character references (e.g.\n<code>&amp;quot;</code>) in <code>css_class</code> and in the IDs of\nline spans and line\nanchors being escaped twice with Pygments 2.20+.</li>\n<li><strong>FIX</strong>: Blocks: Fix a block that follows another block\nwith no blank line between them, in a list nested in a\nblock, being moved out of the list.</li>\n<li><strong>FIX</strong>: FancyLists: Numbered lists should only accept\nASCII digits.</li>\n<li><strong>FIX</strong>: PathConverter, B64: Fix Windows\n<code>file://</code> URLs that use backslashes raising a\n<code>ValueError</code> on\nPython 3.16.</li>\n<li><strong>FIX</strong>: PathConverter: Escape converted URLs so that\nquotes in a query or fragment cannot break out of the\nattribute and literal character references (e.g.\n<code>&amp;amp;copy;</code>) are preserved.</li>\n<li><strong>FIX</strong>: PathConverter: Keep an empty query or fragment\n(e.g. <code>page.html#</code>) when converting URLs.</li>\n<li><strong>FIX</strong>: PathConverter: Do not convert links that start\nwith <code>//</code> when a slash is written as a character\nreference.</li>\n<li><strong>FIX</strong>: PathConverter, B64: Fix an unescaped\n<code>&amp;</code> in a raw HTML URL being read as a character reference\nwhen it is\nfollowed by a name that only starts like one (e.g.\n<code>?a=1&amp;region=us</code> became <code>?a=1®ion=us</code>).</li>\n<li><strong>FIX</strong>: MagicLink: The <code>mention</code> label is\nnow used in the title of shortened user links.</li>\n<li><strong>FIX</strong>: StripHTML: Read attributes the way browsers\ndo, so attributes are no longer missed when they are separated\nby <code>/</code> (<code>&lt;img/onerror=...&gt;</code>) or by nothing\nafter a quoted value, or when the tag contains a name or unquoted value\nwith characters such as <code>@</code>, <code>.</code>, or\n<code>&quot;</code>. Text inside the value of another attribute is no\nlonger stripped, and\n<code>on*</code> attributes and attributes listed in\n<code>strip_attributes</code> are now also stripped when they have no\nvalue\n(<code>&lt;details open&gt;</code>).</li>\n<li><strong>FIX</strong>: StripHTML: End tags are read with their\nattributes, as browsers do, so a quoted value in an end tag no\nlonger hides the tags that follow it, and an end tag with attributes or\na slash (<code>&lt;/script x&gt;</code>) now ends the content\nof <code>script</code> and <code>style</code>.</li>\n<li><strong>FIX</strong>: StripHTML: Improve scanning time caused by\nlong runs of white space in a tag.</li>\n<li><strong>FIX</strong>: StripHTML: Fix a <code>KeyError</code> when a\ntag name only matches <code>script</code> or <code>style</code> through\nUnicode case folding\n(e.g. <code>&lt;ſcript&gt;</code>).</li>\n<li><strong>FIX</strong>: BetterEm, Caret, Tilde, Mark: Pair delimiters\nin the same order as the CommonMark reference\nimplementation. This fixes a number of cases that did not follow\nCommonMark, including the &quot;rule of 3&quot; when\nthe closer can also open, text after several spans that close at once\nending up in the wrong span, and\npairing resuming in the middle of a delimiter run that could not be\nused.</li>\n<li><strong>FIX</strong>: BetterEm, Caret, Tilde, Mark: Inline elements\n(code, HTML, links, etc.) next to a delimiter count as\npunctuation, as their source would in CommonMark, and hard line breaks\ncount as white space.</li>\n</ul>\n<!-- raw HTML omitted -->\n</blockquote>\n<p>... (truncated)</p>\n</details>\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/facelessuser/pymdown-extensions/commit/2c4865650bb91b9c75287ac4d102b1e7761614f4\"><code>2c48656</code></a>\nFormatting fixes</li>\n<li><a\nhref=\"https://github.com/facelessuser/pymdown-extensions/commit/162adf66d0fe88a735196564707836daf669e0f9\"><code>162adf6</code></a>\nMerge commit from fork</li>\n<li><a\nhref=\"https://github.com/facelessuser/pymdown-extensions/commit/0516fb7d8e9aa603ff16e4a6448e01c54d53b094\"><code>0516fb7</code></a>\nMerge commit from fork</li>\n<li><a\nhref=\"https://github.com/facelessuser/pymdown-extensions/commit/18e7b8221512371d639025c69fe99665d1c288b6\"><code>18e7b82</code></a>\nMerge commit from fork</li>\n<li><a\nhref=\"https://github.com/facelessuser/pymdown-extensions/commit/eca623256a6a9f4b8ad026934053790d35b4d1c7\"><code>eca6232</code></a>\nReject an invalid Critic mode instead of treating it as reject (<a\nhref=\"https://redirect.github.com/facelessuser/pymdown-extensions/issues/3109\">#3109</a>)</li>\n<li><a\nhref=\"https://github.com/facelessuser/pymdown-extensions/commit/22a1ffd5c6799ee06730319d1814be1e94162173\"><code>22a1ffd</code></a>\nTabbed: Fix exception when a tab follows HTML using tab group\nclasses</li>\n<li><a\nhref=\"https://github.com/facelessuser/pymdown-extensions/commit/c9d425dbad6feb4f15805d30246f6b1552fa7e1c\"><code>c9d425d</code></a>\nBlocks: Do not add duplicate classes when applying\n<code>attrs</code></li>\n<li><a\nhref=\"https://github.com/facelessuser/pymdown-extensions/commit/1725912b90144f640fd33f1d2ce99a6790f97230\"><code>1725912</code></a>\nMerge pull request <a\nhref=\"https://redirect.github.com/facelessuser/pymdown-extensions/issues/3108\">#3108</a>:\nKeep consecutive tab blocks together when the group...</li>\n<li><a\nhref=\"https://github.com/facelessuser/pymdown-extensions/commit/295ab400eaff93d0913f238172bce7483a7bb0e4\"><code>295ab40</code></a>\nFix other documented API inaccuracies</li>\n<li><a\nhref=\"https://github.com/facelessuser/pymdown-extensions/commit/5f9ab8d0f3ce7d8a5bc4edadb1969fea182324e8\"><code>5f9ab8d</code></a>\nFix the Blocks string validator examples and signatures (<a\nhref=\"https://redirect.github.com/facelessuser/pymdown-extensions/issues/3107\">#3107</a>)</li>\n<li>Additional commits viewable in <a\nhref=\"https://github.com/facelessuser/pymdown-extensions/compare/13.1.2...14.0\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\n\nDependabot will resolve any conflicts with this PR as long as you don't\nalter it yourself. You can also trigger a rebase manually by commenting\n`@dependabot rebase`.\n\n[//]: # (dependabot-automerge-start)\n[//]: # (dependabot-automerge-end)\n\n---\n\n<details>\n<summary>Dependabot commands and options</summary>\n<br />\n\nYou can trigger Dependabot actions by commenting on this PR:\n- `@dependabot rebase` will rebase this PR\n- `@dependabot recreate` will recreate this PR, overwriting any edits\nthat have been made to it\n- `@dependabot show <dependency name> ignore conditions` will show all\nof the ignore conditions of the specified dependency\n- `@dependabot ignore <dependency name> major version` will close this\ngroup update PR and stop Dependabot creating any more for the specific\ndependency's major version (unless you unignore this specific\ndependency's major version or upgrade to it yourself)\n- `@dependabot ignore <dependency name> minor version` will close this\ngroup update PR and stop Dependabot creating any more for the specific\ndependency's minor version (unless you unignore this specific\ndependency's minor version or upgrade to it yourself)\n- `@dependabot ignore <dependency name>` will close this group update PR\nand stop Dependabot creating any more for the specific dependency\n(unless you unignore this specific dependency or upgrade to it yourself)\n- `@dependabot unignore <dependency name>` will remove all of the ignore\nconditions of the specified dependency\n- `@dependabot unignore <dependency name> <ignore condition>` will\nremove the ignore condition of the specified dependency and ignore\nconditions\n\n\n</details>\n\nSigned-off-by: dependabot[bot] <support@github.com>\nCo-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-18T03:56:34Z",
-          "tree_id": "cac23e1535a5b9d59d4069a7af35a1a73a68a2dc",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/6ff39976cba09e0ae900066d2de2d802c535e55a"
-        },
-        "date": 1797567023342,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 60530,
-            "range": "± 891",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 29280,
-            "range": "± 833",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1862,
-            "range": "± 111",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1555,
-            "range": "± 90",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3138,
-            "range": "± 177",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2972,
             "range": "± 228",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "9a4155b2c9a4e91e083893e334d85ebee25bcf51",
+          "message": "fix(api): reject setups and seeks that cannot play (#1202, #1203) (#1236)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Merge order: first of two**, before the #593 slice. #1202 and #1203\nshare this pull request with the operator's approval (2026-12-25).\n\nThree calls succeeded although the session could never play afterwards.\nEach now returns an error at the call and changes nothing.\n\n| Call | Now rejected | Error |\n| --- | --- | --- |\n| `with_num_players(n)` | A player or spectator registered before does\nnot fit `n`. A spectator could end up in a player slot, and a player\nbeyond the last slot. | The same `Invalid…Handle` kinds as `add_player`\n|\n| `start_hot_join_session(socket, host_addr)` | No remote player is\nregistered at `host_addr`. A spectator's address does not count. |\n`NotSupported` |\n| `seek_to_frame(f)` | The state is saved, but the inputs of the next\nframe have left the buffer. | `InvalidFrameStructured` with\n`MissingState` |\n| `seek_to_frame(f)` | The hosts have diverged, so no frame can play any\nmore. | `SpectatorDivergence` |\n| `seek_to_frame(f)` | `catchup_speed` is 0, a host is connected and `f`\nis more than `max_frames_behind` behind, so every later advance would\nreturn no requests. | `SpectatorTooFarBehind` |\n\n- **Why `MissingState`** and not `SpectatorTooFarBehind` for inputs that\nleft the buffer: `seek_to_frame` already returns it for a frame that\nleft the buffer, and the answer is the same, a later frame. The guide's\nadvice for `SpectatorTooFarBehind` is to reconnect, which this session\ndoes not need.\n- **The first check is in `with_num_players`**, not at the start as\n#1203 suggests. The player count changes only there, so a wrong setup\ncan no longer exist.\n- **Not covered:** inputs that arrive after a seek to the oldest\nplayable frame can still overwrite the next one. The documentation says\nso.\n\nNo new public types. The changelog was at its limit of 24 entries, so\ntwo related entries are merged into one.\n\nFixes #1202\nFixes #1203\n\n## CAP posture\n\nNot affected.\n\n## Risks and rollback\n\nAn application that raised or lowered the player count after registering\nplayers, and got away with it, now gets an error. Rollback: revert this\npull request.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n\n## Verification Impact\n\n- [x] `none` — `model-impact.py affected --base origin/main` passes\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n\n## Testing\n\n- Three tests written before the fix, and each failed for the reason in\nits issue. The seek test runs full sessions with a buffer of 20 and a\ndelay of 5: seeks of 1 to 15 frames play on, 16 to 20 return the error,\nand playback then goes on as before.\n- Review found the `catchup_speed` 0 case; its test also failed first.\nSeeks of 11 to 15 frames return the error, and work again once the host\nhas left. `advance_frame` and the seek share one helper for the\ndecision.\n- One more test covers the seek after a divergence. It fails without\nthat check.\n- 8 hand mutants of the checks in the first commit, all caught.\n\nRun locally on the last commit: the `hot-join` suite (4,231 tests),\nClippy with no features and with the full CI set, the rustdoc link\ncheck, the API census and `agent-preflight.py --full`. On the first\ncommit also: `cargo tfull` (4,245 tests, with the real-UDP peers), all\ndoctests, and all script tests (3,673).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-25T20:33:03Z",
+          "tree_id": "a5fabf468b4c87106db74ec852f92a5076ebf1f6",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/9a4155b2c9a4e91e083893e334d85ebee25bcf51"
+        },
+        "date": 1798231600412,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 38871,
+            "range": "± 959",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 25075,
+            "range": "± 1119",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1090,
+            "range": "± 17",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1243,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2776,
+            "range": "± 206",
             "unit": "ns/iter"
           }
         ]
