@@ -719,6 +719,8 @@ remote-frame aging assumes symmetric one-way delay (`RTT/2`), so asymmetric path
 **Errors:**
 
 - `InvalidRequestStructured { kind: FrameDelayTooLarge { delay, max_delay } }` - `delay` exceeds `queue_length - 1`
+- `InvalidRequestStructured { kind: ConfigValueOutOfRange { .. } }` - `max_prediction + delay` exceeds `queue_length - 1`
+- `NotSupported` - `delay` is non-zero while the session is `HotJoining` (`hot-join` feature)
 - `InvalidRequestStructured { kind: InputDelayDecreaseUnsupported { current, requested } }` - `requested < current` and inputs have already been added
 - `InvalidRequestStructured { kind: InputDelayMidSessionMultiLocalUnsupported { local_players } }` - mid-session increase attempted with more than one local player on this peer
 - `InvalidRequestStructured { kind: InputDelayMidSessionPendingOutputFull { delta, capacity } }` - mid-session increase would push more gap-fill frames into a remote's pending-output buffer than the configured `pending_output_limit` allows

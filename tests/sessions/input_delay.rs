@@ -675,8 +675,7 @@ fn p2p_set_input_delay_mid_session_multi_local_returns_error() -> Result<(), For
         stub2.handle_requests(req2);
     }
 
-    // Now attempt to increase delay for a single local player on sess1 while
-    // there are still 2 local players. Must be rejected.
+    // sess1 has two local players, so a mid-session increase must be rejected.
     let err = sess1
         .set_input_delay(2)
         .expect_err("multi-local mid-session increase should be rejected");

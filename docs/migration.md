@@ -27,7 +27,7 @@ removes four `NetworkStats` fields that hid desyncs (#1196), and gives all local
 | `FortressError::SocketError { context }` | `SocketErrorStructured { kind }` |
 | `NetworkStats::checksums_match`, `local_checksum`, `remote_checksum` | `P2PSession::sync_health(handle)`, or the `DesyncDetected` event |
 | `NetworkStats::last_compared_frame` | `P2PSession::peer_metrics(handle)?.last_verified_frame`, which counts only matching frames |
-| `P2PSession::set_input_delay(handle, delay)` | `set_input_delay(delay)`, which sets every local player of the session |
+| `P2PSession::set_input_delay(handle, delay)` | `set_input_delay(delay)`, which sets every local player of the session. A session without remote players can no longer give its players different delays |
 | `P2PSession::input_delay(handle)?` | `input_delay()`, which returns the `usize` itself |
 | `P2PSession::disconnect_player` | `halt_and_disconnect` to end the session, or `remove_player` to drop one player and keep playing |
 | `try_to_json`, `try_to_json_pretty` | `to_json`, `to_json_pretty`, which now return `Result` |
