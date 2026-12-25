@@ -313,10 +313,9 @@ impl<T: Config> SpectatorSession<T> {
             let Some(next_frame) = self.last_recv_frame.checked_add(1) else {
                 return;
             };
-            let canonical_host_index = (0..self.hosts.len())
-                .find(|&index| !self.host_is_disconnect_pending(index))
-                .or(pending_host_to_include);
-            let Some(canonical_host_index) = canonical_host_index else {
+            let Some(canonical_host_index) =
+                self.first_surviving_host().or(pending_host_to_include)
+            else {
                 return;
             };
             if !self.snapshot_is_complete(canonical_host_index, next_frame) {

@@ -216,7 +216,9 @@ threshold-less recommend).
 
 Companion to `SpectatorSession.tla` (which models a single host). The production
 spectator receives input broadcasts from a **vector of redundant hosts** and
-**fails over** when the canonical host disconnects; this spec models the
+**fails over** when the canonical host disconnects. Any live host may commit at
+each step, which covers the production choice (the first synchronized host)
+whenever a host synchronizes; this spec models the
 connect-status merge (`merge_connection_status` + `converged_drop_status` +
 `converge_latched_drop_status` + `reactivation_provenance`,
 `src/sessions/p2p_spectator_session.rs`) that builds one convergent,
@@ -963,7 +965,7 @@ Each spec has a `.cfg` file with TLC-compatible settings:
 | `NPeerServeFreezeConvergence_GateBlind.cfg` (demo, expected FAIL — safety) | same constants, FIX_MODE="GateBlind" | `NoServeDivergence` violated (premature serve bakes the over-frozen view) |
 | `NPeerServeFreezeConvergence_Witness.cfg` (demo, expected FAIL — non-vacuity) | same constants, FIX_MODE="Gate" | `WitnessGateDefers` violated — a reachable gate-deferral state, so the Gate PASS is non-vacuous |
 | `FrameAdvantageAggregation.cfg` | NUM_ENDPOINTS=3, MAX_ADVANTAGE=4, MULTI_HANDLE_COUNT=2, MIN_RECOMMENDATION=3 (no symmetry) | ~26,200 distinct states (~901,000 generated) |
-| `SpectatorFailover.cfg` | HOSTS={1,2,3}, MAX_FRAME=3, NULL_FRAME=999 (no symmetry — canonical=min(live), liveness) | ~96,800 distinct states (~446,000 generated), ~6s single worker |
+| `SpectatorFailover.cfg` | HOSTS={1,2,3}, MAX_FRAME=3, NULL_FRAME=999 (no symmetry — liveness) | 142,197 distinct states (770,655 generated), ~17s single worker |
 | `SpectatorReactivationEpoch.cfg` | HOSTS={1,2}, MAX_FRAME=2, NULL_FRAME=999, MAXGEN=3, FIX_MODE="Epoch" (no symmetry — canonical=min(HOSTS)) | ~10,900 distinct states (~92,700 generated), ~3s single worker |
 | `CoordinatedReadyDigest.cfg` | PARTICIPANTS={0,1,2}, AUTHORITY=0, FIX_MODE="AuthorityLocked" | ~120,500 distinct states (~890,000 generated), ~1s workers-auto |
 | `CoordinatedReadyDigest_ProvisionalCounts.cfg` (demo, expected FAIL — safety) | same constants, FIX_MODE="ProvisionalCounts" (pre-#530 first-Ready-wins) | `LockedDigestAuthorized` violated: the authority locks a non-authority's divergent digest |

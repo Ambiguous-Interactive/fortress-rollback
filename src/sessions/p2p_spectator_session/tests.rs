@@ -2918,6 +2918,8 @@ fn spectator_lower_priority_snapshot_is_provisional_until_primary_arrives() {
         .unwrap()
         .start_spectator_session_multi(&[test_addr(7320), test_addr(7321)], DummySocket)
         .unwrap();
+    // The primary is synchronized, but sends nothing yet.
+    session.hosts[0].force_running_for_tests();
     let frame = Frame::new(0);
     let lower_status = vec![
         ConnectionStatus {
@@ -2971,6 +2973,48 @@ fn spectator_lower_priority_snapshot_is_provisional_until_primary_arrives() {
     assert_eq!(session.inputs[buffer_index][1].input, 22_u8);
 }
 
+/// #1201: host 0 never synchronizes. The synchronized host plays, also what it sends together with
+/// its goodbye.
+#[test]
+fn a_host_that_never_synchronizes_does_not_hold_back_the_others() {
+    let mut session = three_hosts_and_the_first_never_answers();
+    let status = vec![ConnectionStatus::default(); 2];
+    queue_host_input(&mut session, 1, Frame::new(0), [11, 22], status.clone());
+    queue_host_input(&mut session, 2, Frame::new(0), [11, 22], status.clone());
+    session.poll_remote_clients();
+    assert_eq!(session.last_recv_frame, Frame::new(0));
+
+    // Each input is sent as the XOR with the one before.
+    queue_host_disconnect_input(&mut session, 1, Frame::new(1), [1, 1], status.clone());
+    queue_host_disconnect_input(&mut session, 2, Frame::new(1), [1, 1], status);
+    session.poll_remote_clients();
+    assert_eq!(session.last_recv_frame, Frame::new(1));
+    assert_eq!(session.inputs[1][0].input, 10_u8);
+    assert_eq!(session.inputs[1][1].input, 23_u8);
+    assert_eq!(session.num_hosts(), 1);
+    assert!(session.spectator_divergence.is_none());
+}
+
+/// #1201: two hosts that leave in one poll are compared when no other host is synchronized.
+#[test]
+fn leaving_hosts_are_compared_when_the_remaining_one_never_synchronized() {
+    let mut session = three_hosts_and_the_first_never_answers();
+    let status = vec![ConnectionStatus::default(); 2];
+    queue_host_disconnect_input(&mut session, 1, Frame::new(0), [11, 22], status.clone());
+    queue_host_disconnect_input(&mut session, 2, Frame::new(0), [11, 99], status);
+    session.poll_remote_clients();
+    assert!(session.spectator_divergence.is_some());
+}
+
+fn three_hosts_and_the_first_never_answers() -> SpectatorSession<TestConfig> {
+    let hosts = [test_addr(7325), test_addr(7326), test_addr(7327)];
+    deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .start_spectator_session_multi(&hosts, DummySocket)
+        .unwrap()
+}
+
 #[test]
 fn spectator_disconnected_primary_promotes_next_host_for_unresolved_frame() {
     let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
@@ -2978,6 +3022,8 @@ fn spectator_disconnected_primary_promotes_next_host_for_unresolved_frame() {
         .unwrap()
         .start_spectator_session_multi(&[test_addr(7330), test_addr(7331)], DummySocket)
         .unwrap();
+    // The primary is synchronized, but sends nothing yet.
+    session.hosts[0].force_running_for_tests();
     let frame = Frame::new(0);
     let promoted_status = vec![
         ConnectionStatus {
@@ -3041,6 +3087,8 @@ fn secondary_forwarding_past_a_silent_primary(
         })
         .start_spectator_session_multi(&[test_addr(7335), test_addr(7336)], DummySocket)
         .unwrap();
+    // The primary is synchronized, but sends nothing yet.
+    session.hosts[0].force_running_for_tests();
     for frame in 0..frames {
         let input = u8::try_from(frame).unwrap();
         let status = vec![
