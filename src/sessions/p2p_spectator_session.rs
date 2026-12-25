@@ -732,6 +732,21 @@ impl<T: Config> SpectatorSession<T> {
         }
     }
 
+    /// How many frames one [`advance_frame`](Self::advance_frame) call tries to play when `frame` is
+    /// the last one played.
+    fn frames_to_advance_from(&self, frame: Frame) -> usize {
+        // Measured from the viewable edge, so a stream delay does not cause constant catch-up.
+        let behind = Self::positive_frame_distance(self.viewable_frame(), frame).unwrap_or(0);
+        if behind <= self.max_frames_behind {
+            NORMAL_SPEED
+        } else if self.hosts.is_empty() {
+            // With no host left, drain the buffered frames even if catch-up is disabled.
+            self.catchup_speed.max(1)
+        } else {
+            self.catchup_speed
+        }
+    }
+
     /// Advances playback and returns the requests to fulfill, in order. Skipping or reordering them
     /// corrupts the game state.
     ///
@@ -781,20 +796,7 @@ impl<T: Config> SpectatorSession<T> {
 
         let viewable = self.viewable_frame();
 
-        // Measured from the viewable edge, so a stream delay does not cause constant catch-up.
-        let effective_behind =
-            Self::positive_frame_distance(viewable, self.current_frame).unwrap_or(0);
-
-        let frames_to_advance = if effective_behind > self.max_frames_behind {
-            // With no host left, drain the buffered frames even if catch-up is disabled.
-            if self.hosts.is_empty() {
-                self.catchup_speed.max(1)
-            } else {
-                self.catchup_speed
-            }
-        } else {
-            NORMAL_SPEED
-        };
+        let frames_to_advance = self.frames_to_advance_from(self.current_frame);
 
         // Reserve fallibly: a very large `catchup_speed` must not abort the process.
         let capacity =
@@ -867,17 +869,27 @@ impl<T: Config> SpectatorSession<T> {
     /// frame is saved only when the next one is played. It must also still be in the buffer of
     /// [`SpectatorConfig::buffer_size`](crate::SpectatorConfig::buffer_size) states.
     ///
-    /// Inputs are buffered separately, counted from the newest received frame. If playback lags
-    /// behind that frame, a seek near the oldest saved state can succeed and the next
-    /// `advance_frame` still return [`FortressError::SpectatorTooFarBehind`]. Seek to a later saved
-    /// frame whose next input is still buffered. If there is none, playback cannot recover.
+    /// The inputs of the next frame must still be buffered too. They are counted from the newest
+    /// received frame, so with a [`SpectatorConfig::stream_delay`](crate::SpectatorConfig::stream_delay)
+    /// or a playback that lags, the oldest saved states cannot be played on. Each input that arrives
+    /// can overwrite an old one, so after a seek to the oldest playable frame the next
+    /// `advance_frame` can still return [`FortressError::SpectatorTooFarBehind`]; seek to a later one.
+    ///
+    /// A seek that returns an error changes nothing.
     ///
     /// # Errors
     ///
     /// - Returns [`InvalidRequestKind::NotSupported`] if [`SpectatorConfig::enable_rewind`] is off.
+    /// - Returns [`FortressError::SpectatorDivergence`] once hosts sent different inputs, because
+    ///   no frame can play then.
     /// - Returns [`FortressError::InvalidFrameStructured`] with
     ///   [`InvalidFrameReason::MustBeNonNegative`] if `target_frame` is negative, or with
-    ///   [`InvalidFrameReason::MissingState`] if its state was never saved or has left the buffer.
+    ///   [`InvalidFrameReason::MissingState`] if its state was never saved, or if its state or the
+    ///   inputs of the next frame have left the buffer.
+    /// - Returns [`FortressError::SpectatorTooFarBehind`] if
+    ///   [`SpectatorConfig::catchup_speed`](crate::SpectatorConfig::catchup_speed) is `0` and
+    ///   playback would stand still at `target_frame`: it is more than `max_frames_behind` behind
+    ///   the newest frame that `stream_delay` allows, and a host is still connected.
     /// - Returns [`FortressError::FrameArithmeticOverflow`] if `target_frame` is the largest frame.
     ///
     /// # Example
@@ -921,6 +933,10 @@ impl<T: Config> SpectatorSession<T> {
             .into());
         }
 
+        if let Some(err) = self.spectator_divergence_error() {
+            return Err(err);
+        }
+
         if !target_frame.is_valid() {
             return Err(FortressError::InvalidFrameStructured {
                 frame: target_frame,
@@ -947,12 +963,24 @@ impl<T: Config> SpectatorSession<T> {
             })?
             .clone();
 
+        // The inputs that `advance_frame` plays next. They leave their ring earlier than the state
+        // when playback is behind the newest input (#1202).
+        let next_is_buffered = self
+            .inputs
+            .get(idx)
+            .is_some_and(|slots| slots.iter().all(|input| input.frame == label));
+
         // Overwritten by a newer frame, or never saved.
-        if cell.frame() != label {
+        if cell.frame() != label || !next_is_buffered {
             return Err(FortressError::InvalidFrameStructured {
                 frame: target_frame,
                 reason: InvalidFrameReason::MissingState,
             });
+        }
+
+        // With `catchup_speed == 0`, playback would stand still there.
+        if self.frames_to_advance_from(target_frame) == 0 {
+            return Err(FortressError::SpectatorTooFarBehind);
         }
 
         let mut requests = RequestVec::<T>::with_capacity(1);

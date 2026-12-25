@@ -939,6 +939,89 @@ fn test_add_remote_player_propagates_invalid_handle_error() {
     assert!(result.is_err());
 }
 
+/// #1203: every registered handle must still fit the new player count, whichever way it moves.
+#[test]
+fn with_num_players_rejects_a_count_that_a_registered_handle_does_not_fit() {
+    let kind = |count, player, handle, then| {
+        let result = SessionBuilder::<TestConfig>::new()
+            .with_num_players(count)
+            .unwrap()
+            .add_player(player, PlayerHandle::new(handle))
+            .unwrap()
+            .with_num_players(then);
+        match result {
+            Err(FortressError::InvalidRequestStructured { kind }) => Some(kind),
+            Err(other) => panic!("unexpected error: {other:?}"),
+            Ok(builder) => {
+                assert_eq!(builder.num_players, then);
+                None
+            },
+        }
+    };
+    let remote = PlayerType::Remote(test_addr(7_000));
+    let spectator = PlayerType::Spectator(test_addr(7_001));
+
+    assert_eq!(
+        kind(2, spectator, 2, 3),
+        Some(InvalidRequestKind::InvalidSpectatorHandle {
+            handle: PlayerHandle::new(2),
+            num_players: 3,
+        })
+    );
+    assert_eq!(
+        kind(4, remote, 2, 2),
+        Some(InvalidRequestKind::InvalidRemotePlayerHandle {
+            handle: PlayerHandle::new(2),
+            num_players: 2,
+        })
+    );
+    assert_eq!(
+        kind(4, PlayerType::Local, 3, 2),
+        Some(InvalidRequestKind::InvalidLocalPlayerHandle {
+            handle: PlayerHandle::new(3),
+            num_players: 2,
+        })
+    );
+
+    assert_eq!(kind(2, spectator, 3, 3), None);
+    assert_eq!(kind(4, spectator, 4, 2), None);
+    assert_eq!(kind(4, remote, 1, 2), None);
+    assert_eq!(kind(2, PlayerType::Local, 1, 4), None);
+}
+
+/// #1203: no session could ever serve this joiner.
+#[cfg(feature = "hot-join")]
+#[test]
+fn start_hot_join_session_rejects_a_host_that_is_not_a_remote_player() {
+    let start = |host_port| {
+        SessionBuilder::<TestConfig>::new()
+            .add_local_player(PlayerHandle::new(0))
+            .unwrap()
+            .add_remote_player(PlayerHandle::new(1), test_addr(7_001))
+            .unwrap()
+            .add_player(
+                PlayerType::Spectator(test_addr(7_002)),
+                PlayerHandle::new(2),
+            )
+            .unwrap()
+            .start_hot_join_session(DummySocket, test_addr(host_port))
+    };
+    // A spectator's address is no more use than an unknown one.
+    for port in [7_002, 7_003] {
+        let error = start(port).expect_err("this address serves no snapshot");
+        assert!(
+            matches!(
+                error,
+                FortressError::InvalidRequestStructured {
+                    kind: InvalidRequestKind::NotSupported { operation }
+                } if operation.contains("host_addr")
+            ),
+            "port {port}: {error:?}"
+        );
+    }
+    assert!(start(7_001).is_ok());
+}
+
 #[test]
 fn test_add_local_player_and_add_remote_player_can_be_combined() {
     // Arrange & Act - add local player then remote player

@@ -6028,6 +6028,41 @@ fn spectator_session_seek_unsaved_frame_returns_missing_state() {
     ));
 }
 
+/// #1202: after a divergence no frame plays, so a seek to a saved one must not succeed either.
+#[test]
+fn spectator_session_seek_after_divergence_returns_the_divergence() {
+    let mut session: SpectatorSession<TestConfig> = deterministic_spectator_builder()
+        .with_num_players(2)
+        .unwrap()
+        .with_spectator_config(crate::SpectatorConfig {
+            enable_rewind: true,
+            ..crate::SpectatorConfig::default()
+        })
+        .start_spectator_session_multi(&[test_addr(7311), test_addr(7312)], DummySocket)
+        .unwrap();
+    session.state = SessionState::Running;
+    let status = vec![ConnectionStatus::default(); 2];
+    for frame in 0..3 {
+        queue_host_input(&mut session, 0, Frame::new(frame), [1, 2], status.clone());
+        for request in session.advance_frame().unwrap() {
+            if let FortressRequest::SaveGameState { cell, frame } = request {
+                cell.save(frame, Some(0), None);
+            }
+        }
+    }
+    assert!(session.seek_to_frame(Frame::new(1)).is_ok());
+
+    queue_host_input(&mut session, 1, Frame::new(2), [9, 2], status);
+    session.poll_remote_clients();
+    let divergence = session.advance_frame().err();
+    assert!(matches!(
+        divergence,
+        Some(FortressError::SpectatorDivergence { .. })
+    ));
+    assert_eq!(session.seek_to_frame(Frame::new(0)).err(), divergence);
+    assert_eq!(session.current_frame(), Frame::new(1));
+}
+
 #[test]
 fn spectator_session_seek_max_frame_returns_arithmetic_overflow() {
     let mut session = create_spectator_with_stream_and_rewind(0, true);

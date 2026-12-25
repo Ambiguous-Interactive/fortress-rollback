@@ -17,7 +17,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Breaking:** `SessionBuilder::start_spectator_session` and `start_spectator_session_multi` return `Result` with the exact startup error instead of `Option`, replacing `try_start_spectator_session` and `try_start_spectator_session_multi`. Add `.ok()` to keep an `Option` (#1163).
-- **Breaking:** `SessionBuilder`'s `Debug` output shows `max_frames_behind` and `catchup_speed` only inside `spectator_config` (#1163).
 - **Breaking:** every network preset uses one `pending_output_limit`, 256 (default was 128, `debug()` 64), and `with_high_latency_defaults` leaves the input queue alone. Players on different presets, such as LAN and high latency, used to refuse each other (#1173).
 - **Breaking:** `P2PSession::disconnect_player` is renamed to `halt_and_disconnect`, because it ends the session. To drop one player and keep playing, use `remove_player` (#1173).
 - **Breaking:** `to_json` and `to_json_pretty` on the metrics and violation types return `Result` instead of `Option`, replacing `try_to_json` and `try_to_json_pretty`. Add `.ok()` to keep an `Option` (#1173).
@@ -28,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - **Breaking:** the string-based `FortressError::{InvalidRequest, InvalidFrame, SerializationError, InternalError, SocketError}`, which 0.16 no longer returned. Use the `Structured` variants (#1163).
-- **Breaking:** `SessionBuilder::with_max_frames_behind` and `with_catchup_speed`: use `with_spectator_config`. `with_sparse_saving_mode`: use `with_save_mode` (#1163).
+- **Breaking:** `SessionBuilder::with_max_frames_behind` and `with_catchup_speed`: use `with_spectator_config`. `with_sparse_saving_mode`: use `with_save_mode`. `Debug` output shows the first two only inside `spectator_config` (#1163).
 - **Breaking:** `NetworkStats` fields `last_compared_frame`, `local_checksum`, `remote_checksum` and `checksums_match`: they were empty after most comparisons, so a check missed real desyncs. Use `sync_health` and the new `PeerMetrics::last_verified_frame` (#1196).
 - **Breaking:** the hidden public modules `error`, `frame_info`, `input_queue`, `network`, `sessions`, `sync_layer` and `time_sync`. Import from the crate root; `network::codec` is now `fortress_rollback::codec`, and internal items stay only in the unstable `__internal` (#1173).
 - **Breaking:** `FortressEvent::InputDelayRecommendation` and `EventKind::InputDelayRecommendation`: nothing ever sent the event. Delete the match arm. `EventKind::COUNT` drops by one, and the JSON of event counts loses the `input_delay_recommendation` key (#1223).
@@ -46,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Pre-existing:** a halted host no longer opens or commits a hot-join; it turns the joiner away at once. A joiner with `ContinueWithout` or in a mesh of 3+ machines now reports `Disconnected` if its host says goodbye before the join completes; it used to wait forever (#1175).
 - **Pre-existing:** in a mesh of 5 or more machines, a survivor whose hot-joiner died or was turned away just before the join committed kept trusting other peers' confirmed-frame floors from before that. It now waits for new ones (#1167).
 - **Pre-existing:** a hot-join for a slot that shares its address with another slot is refused, and `start_p2p_session` rejects such a reserved slot. It disconnected a live player there, or froze a mesh of 3+ machines; a completed join desynced (#1186).
+- **Pre-existing:** `with_num_players` rejects a count that a registered handle does not fit, `start_hot_join_session` a `host_addr` without a remote player (#1203), and `seek_to_frame` a frame that cannot be played on (#1202). They used to succeed, and the session could not play.
 
 ## [0.16.0] - 2026-12-20
 
