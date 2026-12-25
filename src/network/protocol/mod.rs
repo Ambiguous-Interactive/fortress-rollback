@@ -1848,6 +1848,8 @@ impl<T: Config> UdpProtocol<T> {
         let compatible = self.state != ProtocolState::Synchronizing
             || self.observe_handshake(HandshakeConfig::from_request(body));
 
+        #[cfg(not(feature = "trace-validation"))]
+        let _ = compatible;
         #[cfg(feature = "trace-validation")]
         {
             let disposition = if self.state != ProtocolState::Synchronizing {
