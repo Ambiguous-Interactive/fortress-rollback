@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798175394704,
+  "lastUpdate": 1798176830492,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "b04886fcfd145d481f5f1510ee29d93d32c0f76b",
-          "message": "fix(hot-join): re-send a join's outcome until each survivor acks it (#1084) (#1091)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1084.\n\n## Problem\n\nAfter an N-peer join attempt concludes, the coordinator sends\n`JoinCommitted`/`JoinAborted` as a 10-poll burst. After that, it\nre-sends only when a reopened survivor's `ReactivateSlotAck` ping\nreaches it. A survivor that loses the burst therefore hears the outcome\nonly once one of its pings and the resend it triggers both get through:\nabout 1/(q_AB × q_BA) polls under loss, where q is a direction's\ndelivery rate. A survivor that is pending but has not reopened sends no\npings, so it never hears.\n\nThe harm is worse than #1084 described. A deaf survivor does not\noverflow its stream to the joiner; it **freezes the mesh**. Its reopened\nslot holds its confirmed frame below the activation frame `F` until the\njoiner's inputs arrive, so it stalls within its prediction window. The\ncoordinator then cannot advance the frame-based retry backoff it owes.\nThe new red test shows this on main:\n- after the fifth abort, no serve ever opens again;\n- the survivor sits reopened at F=26 for 3,000+ polls (A at frame 36, B\nat 31);\n- the joiner stays stranded in `HotJoining`.\n\n## Change\n\nThe coordinator now re-sends the outcome to each survivor until that\nsurvivor acknowledges it. The survivor never guesses the outcome: the\ncoordinator stays the only authority, and the ack only ends the\nre-sending. This was the operator's suggestion; the exploration is on\n#1084.\n\n- **Wire (v5, unreleased):** `ReactivateSlotAck` gains a one-byte\n`concluded` flag. `false` is today's \"reopened, waiting\" ping. `true`\nmeans nothing for `(h, F)` is pending at the survivor. The struct is\ncrate-private, so there is no public API change. A new message kind\nwould have touched the public `MessageKind`.\n- **Survivor** (`acknowledge_concluded_lifecycle`): after handling each\n`JoinCommitted`/`JoinAborted`, it sends a concluded ack to the sender\nunless that same attempt is still pending. Duplicates are acknowledged\ntoo, so a lost ack is answered by the next resend. A joiner does not ack\ncopies of its own attempt, because the coordinator awaits survivors\nonly.\n- **Coordinator memo** (`NPeerPostServe`): it gains `awaiting_ack` (the\nsurvivors, cloned once per concluded serve) and `ack_wait_polls_left`,\nwhich starts at the serve timeout.\n- Past the burst, the outcome goes to each awaiting survivor every poll\nuntil it acks, its endpoint is gone, or the budget runs out. The budget\ncounts only polls past the burst, so even a serve timeout shorter than\nthe burst leaves a phase after it.\n  - A waiting ping still re-arms one burst, as before.\n  - The per-poll target `Vec` the announcer allocated is gone.\n- **Serve-time drain:** a concluded ack never counts as a reopen ack.\nOne still in flight from an earlier attempt is counted in\n`hot_join_lifecycle_messages_ignored`, with docs updated. One that names\nthe open serve's own `(h, F)` can only be forged; it raises a\n`NetworkProtocol` Warning, a new site registered in the violation-site\nbaseline.\n\nResiduals are filed as #1090:\n- The until-acked phase still ends when the next serve supersedes the\nmemo.\n- A directive reordered after a concluded ack can still be accepted.\n\n## Tests\n\n- `npeer_survivor_hears_an_abort_whose_burst_was_lost` (red on main):\nB→A pings blocked as in #1074's staging, and every A→B `JoinAborted`\ndropped from each serve's open until its burst is over.\n  - On main: 5 aborts, then the mesh freezes.\n  - With the fix: 9 aborts, then the retry joins.\n- In both: the survivor's peak pending output stays under a quarter of\nthe limit.\n- `npeer_only_a_concluded_ack_ends_the_outcome_resends`: past the burst,\nA keeps re-sending to B; a waiting ping keeps B awaited, and a concluded\nack ends the wait and the re-sends.\n-\n`npeer_outcome_resends_to_a_silent_survivor_stop_at_the_serve_timeout`:\na survivor that never acks gets exactly the burst plus one resend per\npoll of the serve timeout, and then nothing.\n- `npeer_pre_ack_abort_leaves_survivor_reserved_and_guards_next_serve`\ngains two checks:\n  - a concluded ack for the serve's own `(h, F)` is not a reopen ack;\n  - B's ack of the abort empties A's awaiting set.\n- Codec:\n`decode_message_rejects_a_non_boolean_reactivate_slot_ack_concluded`;\nthe proptest draws the flag. The v5 golden gains the byte.\n`wire_codec_hot_join_digest_is_pinned` and the replay fixture's\n`EXPECTED_WIRE_CODEC_DIGEST_HOT_JOIN` are re-pinned, since their sample\n`ReactivateSlotAck` gained the byte.\n- Fleet `hot_join_trace_matches_checked_in_cross_architecture_digest` is\nre-pinned. A per-step JSON diff of all 900 trace steps plus the summary\nagainst main shows only `net.sent` and `net.delivered` moving: +10\ndatagrams, the survivors' concluded acks to the commit burst. Confirmed\nframes, game states, session states and events are identical.\n- Hand mutants, each caught:\n  - a coordinator that ignores concluded acks;\n  - no until-acked phase;\n  - a survivor that never acks;\n  - a serve that counts concluded acks;\n  - any matching ack ending the wait;\n  - a frozen countdown;\n  - a budget that overlaps the burst.\n\nOne property is not pinned: re-sending past the burst only to awaiting\nsurvivors, not to ones that already acked. It needs two survivors, and\nthe fixtures here have one. Getting it wrong would add only bounded\nextra traffic.\n- Fresh-context review: no Critical or Major findings. Its Minors and\nNits are fixed above, except the reordered-directive path, filed as\n#1090.\n\n## CHANGELOG\n\nThe `[Unreleased]` budget is full (24 entries), so the two 2-peer\nre-simulation entries (#1037, #1046) are merged into one, which frees\nthe slot for #1084.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-17T16:51:15Z",
-          "tree_id": "199d7af4abe4d4e3ebb4ca59f4a76a7ea960cc54",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/b04886fcfd145d481f5f1510ee29d93d32c0f76b"
-        },
-        "date": 1797527013390,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 25962,
-            "range": "± 2447",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 14358,
-            "range": "± 828",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 476,
-            "range": "± 23",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 596,
-            "range": "± 19",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5371,
-            "range": "± 467",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2777,
             "range": "± 164",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "355ecfee5601a7f66af0b9a21e5fb1337ad7fc76",
+          "message": "docs(sessions): trim builder and spectator session comments (#593) (#1216)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Merge order: last of three.** One more slice of #593: trims the\ncomments and docs in `src/sessions/builder.rs` and\n`src/sessions/p2p_spectator_session.rs`, with the method of #1198.\n\nIt removes history, repetition and what the code already says. Safety\narguments, invariants and the contract of every public item stay. Every\nclaim that stayed was checked against the code, and wrong ones are\ncorrected. Examples:\n\n- The LAN preset does not change the input delay.\n- Spectators need handles from `num_players` up.\n- A failover spectator's `network_stats` describes its first remaining\nhost.\n\nRelates to #593\n\n## Evidence\n\n- **No code changed.** The token streams without comments are identical\n(6,233 and 7,835 tokens; also in the two other Rust files touched). The\ncheck does flag a changed token.\n- **Size:**\n\n| | Before | After |\n| --- | --- | --- |\n| `.crate` | 590,633 bytes | 575,240 bytes (-2.6%) |\n| Unpacked | 2,528,647 bytes | 2,480,111 bytes (-1.9%) |\n\n- **Doc examples:** all 163 doctests pass, 42 ignored as before. No\nexample changed.\n- **Full suites:** 4,207 and 4,192 tests, script tests, clippy (no\nfeatures, and the exact CI set), rustdoc links, doc claims.\n- **Review:** a fresh-context reviewer compared the old text, the new\ntext and the code. It found three imprecise claims, one lost sentence\nand two stale references. The review bots found three more unclear\nsentences. All are fixed.\n\n**Risk:** a reader may miss a removed note; it stays in git history.\n**Rollback:** revert.\n\n## Type of Change\n\n- [x] 📚 Documentation (changes to documentation only)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n\n## Checklist\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have run `cargo nextest run` and all tests pass\n- [x] I have updated the documentation accordingly\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-25T05:18:04Z",
+          "tree_id": "22c332dfdfdbf083bef9d8fa9b6549acb77a7c27",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/355ecfee5601a7f66af0b9a21e5fb1337ad7fc76"
+        },
+        "date": 1798176828148,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 46373,
+            "range": "± 1578",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 26649,
+            "range": "± 499",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 818,
+            "range": "± 69",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1011,
+            "range": "± 9",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 7933,
+            "range": "± 103",
             "unit": "ns/iter"
           }
         ]
