@@ -146,6 +146,9 @@ pub enum InvalidFrameReason {
     /// should only be issued for frames that were previously saved via
     /// [`SaveGameState`].
     ///
+    /// [`SpectatorSession::seek_to_frame`](crate::SpectatorSession::seek_to_frame) also returns it
+    /// for a saved frame that cannot be played on, because the next inputs have left the buffer.
+    ///
     /// [`LoadGameState`]: crate::FortressRequest::LoadGameState
     /// [`SaveGameState`]: crate::FortressRequest::SaveGameState
     MissingState,

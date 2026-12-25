@@ -2637,3 +2637,87 @@ fn a_late_first_host_with_other_inputs_is_a_divergence() -> Result<(), FortressE
     }
     Ok(())
 }
+
+/// #1202: every seek that succeeds plays on, and one that cannot is an error that leaves playback
+/// where it is. The delay keeps playback 5 frames behind the newest input, so the inputs after the 5
+/// oldest saved states are gone.
+#[test]
+fn a_seek_plays_on_or_returns_an_error_and_changes_nothing() -> Result<(), FortressError> {
+    let clock = TestClock::new();
+    let (socket1, socket2, host_addr, spec_addr) = create_channel_pair();
+    let mut host = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .add_player(PlayerType::Local, PlayerHandle::new(0))?
+        .add_player(PlayerType::Local, PlayerHandle::new(1))?
+        .add_player(PlayerType::Spectator(spec_addr), PlayerHandle::new(2))?
+        .start_p2p_session(socket1)?;
+    let mut spectator = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_spectator_config(SpectatorConfig {
+            buffer_size: 20,
+            stream_delay: 5,
+            enable_rewind: true,
+            ..SpectatorConfig::default()
+        })
+        .start_spectator_session(host_addr, socket2)?;
+    let result = synchronize_spectator_deterministic(&mut spectator, &mut host, &clock);
+    assert_spectator_synchronized(&spectator, &host, &result);
+
+    let (mut host_game, mut game) = (GameStub::new(), GameStub::new());
+    for inp in 0..60 {
+        host.add_local_input(PlayerHandle::new(0), StubInput { inp })?;
+        host.add_local_input(PlayerHandle::new(1), StubInput { inp })?;
+        host_game.handle_requests(host.advance_frame()?);
+        clock.advance(POLL_INTERVAL_DETERMINISTIC);
+        host.poll_remote_clients();
+        if let Some(requests) =
+            advance_frame_allowing_prediction_threshold(spectator.advance_frame())
+        {
+            game.handle_requests(requests);
+        }
+    }
+    // Take in what is still under way, so the live edge does not move below.
+    while let Some(requests) =
+        advance_frame_allowing_prediction_threshold(spectator.advance_frame())
+    {
+        game.handle_requests(requests);
+    }
+
+    let end = spectator.current_frame();
+    let end_state = game.gs;
+    for back in 1..=20 {
+        let target = Frame::new(end.as_i32() - back);
+        match spectator.seek_to_frame(target) {
+            Ok(requests) => {
+                assert!(back <= 15, "a seek {back} frames back cannot be played on");
+                game.handle_requests(requests);
+                assert_eq!(spectator.current_frame(), target);
+                for _ in 0..back {
+                    game.handle_requests(spectator.advance_frame()?);
+                }
+            },
+            Err(error) => {
+                assert!(back > 15, "a seek {back} frames back failed: {error:?}");
+                assert_eq!(
+                    error,
+                    FortressError::InvalidFrameStructured {
+                        frame: target,
+                        reason: fortress_rollback::InvalidFrameReason::MissingState,
+                    }
+                );
+            },
+        }
+        assert_eq!(spectator.current_frame(), end, "{back} frames back");
+        assert_eq!(game.gs, end_state, "{back} frames back");
+    }
+
+    // Playback goes on after the failed seeks.
+    host.add_local_input(PlayerHandle::new(0), StubInput { inp: 60 })?;
+    host.add_local_input(PlayerHandle::new(1), StubInput { inp: 60 })?;
+    host_game.handle_requests(host.advance_frame()?);
+    clock.advance(POLL_INTERVAL_DETERMINISTIC);
+    host.poll_remote_clients();
+    game.handle_requests(spectator.advance_frame()?);
+    assert_eq!(spectator.current_frame(), Frame::new(end.as_i32() + 1));
+    Ok(())
+}

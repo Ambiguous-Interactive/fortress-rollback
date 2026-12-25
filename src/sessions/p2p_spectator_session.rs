@@ -867,17 +867,23 @@ impl<T: Config> SpectatorSession<T> {
     /// frame is saved only when the next one is played. It must also still be in the buffer of
     /// [`SpectatorConfig::buffer_size`](crate::SpectatorConfig::buffer_size) states.
     ///
-    /// Inputs are buffered separately, counted from the newest received frame. If playback lags
-    /// behind that frame, a seek near the oldest saved state can succeed and the next
-    /// `advance_frame` still return [`FortressError::SpectatorTooFarBehind`]. Seek to a later saved
-    /// frame whose next input is still buffered. If there is none, playback cannot recover.
+    /// The inputs of the next frame must still be buffered too. They are counted from the newest
+    /// received frame, so with a [`SpectatorConfig::stream_delay`](crate::SpectatorConfig::stream_delay)
+    /// or a playback that lags, the oldest saved states cannot be played on. Each input that arrives
+    /// can overwrite an old one, so after a seek to the oldest playable frame the next
+    /// `advance_frame` can still return [`FortressError::SpectatorTooFarBehind`]; seek to a later one.
+    ///
+    /// A seek that returns an error changes nothing.
     ///
     /// # Errors
     ///
     /// - Returns [`InvalidRequestKind::NotSupported`] if [`SpectatorConfig::enable_rewind`] is off.
+    /// - Returns [`FortressError::SpectatorDivergence`] once hosts sent different inputs, because
+    ///   no frame can play then.
     /// - Returns [`FortressError::InvalidFrameStructured`] with
     ///   [`InvalidFrameReason::MustBeNonNegative`] if `target_frame` is negative, or with
-    ///   [`InvalidFrameReason::MissingState`] if its state was never saved or has left the buffer.
+    ///   [`InvalidFrameReason::MissingState`] if its state was never saved, or if its state or the
+    ///   inputs of the next frame have left the buffer.
     /// - Returns [`FortressError::FrameArithmeticOverflow`] if `target_frame` is the largest frame.
     ///
     /// # Example
@@ -921,6 +927,10 @@ impl<T: Config> SpectatorSession<T> {
             .into());
         }
 
+        if let Some(err) = self.spectator_divergence_error() {
+            return Err(err);
+        }
+
         if !target_frame.is_valid() {
             return Err(FortressError::InvalidFrameStructured {
                 frame: target_frame,
@@ -947,8 +957,15 @@ impl<T: Config> SpectatorSession<T> {
             })?
             .clone();
 
+        // The inputs that `advance_frame` plays next. They leave their ring earlier than the state
+        // when playback is behind the newest input (#1202).
+        let next_is_buffered = self
+            .inputs
+            .get(idx)
+            .is_some_and(|slots| slots.iter().all(|input| input.frame == label));
+
         // Overwritten by a newer frame, or never saved.
-        if cell.frame() != label {
+        if cell.frame() != label || !next_is_buffered {
             return Err(FortressError::InvalidFrameStructured {
                 frame: target_frame,
                 reason: InvalidFrameReason::MissingState,

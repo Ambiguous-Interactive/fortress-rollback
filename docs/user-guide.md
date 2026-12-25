@@ -3656,10 +3656,12 @@ drain advances buffered frames even with zero catch-up speed, then reports
 
 When `enable_rewind` is true, each spectator advance emits a `SaveGameState`
 immediately before the matching `AdvanceFrame`, and `seek_to_frame(frame)` can
-load any saved state still in the ring. Seeking without rewind enabled returns
-`NotSupported`; negative targets return `MustBeNonNegative`; `target + 1`
-overflow returns `FrameArithmeticOverflow`; missing or overwritten states return
-`MissingState`.
+load any saved state still in the ring, as long as the inputs of the next frame
+are buffered too. Seeking without rewind enabled returns `NotSupported`; negative
+targets return `MustBeNonNegative`; `target + 1` overflow returns
+`FrameArithmeticOverflow`; a state or next inputs that are missing or overwritten
+return `MissingState`; after hosts diverged every seek returns
+`SpectatorDivergence`. A failed seek changes nothing.
 
 **Presets:**
 

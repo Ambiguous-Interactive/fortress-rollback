@@ -121,13 +121,17 @@ items and aliases that rendered rustdoc omits; this table remains the behavioral
 /// Set the number of active players (not spectators).
 ```
 
-**Pre:** `n > 0`
+**Pre:**
+
+- `n > 0`
+- Every handle registered before is in its range for `n` players (see `add_player`)
 
 **Post:** `self.num_players = n`
 
 **Errors:**
 
 - `InvalidRequestStructured { kind: ZeroPlayers }` - if `n = 0`
+- `InvalidRequestStructured { kind: InvalidLocalPlayerHandle | InvalidRemotePlayerHandle | InvalidSpectatorHandle }` - if a registered handle does not fit `n`
 
 **Panics:** Never
 

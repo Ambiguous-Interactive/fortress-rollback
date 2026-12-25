@@ -301,38 +301,48 @@ impl<T: Config> SessionBuilder<T> {
             }
             .into());
         }
-        match player_type {
-            PlayerType::Local => {
-                self.local_players = self.local_players.saturating_add(1);
-                if !player_handle.is_valid_player_for(self.num_players) {
-                    return Err(InvalidRequestKind::InvalidLocalPlayerHandle {
-                        handle: player_handle,
-                        num_players: self.num_players,
-                    }
-                    .into());
-                }
-            },
-            PlayerType::Remote(_) => {
-                if !player_handle.is_valid_player_for(self.num_players) {
-                    return Err(InvalidRequestKind::InvalidRemotePlayerHandle {
-                        handle: player_handle,
-                        num_players: self.num_players,
-                    }
-                    .into());
-                }
-            },
-            PlayerType::Spectator(_) => {
-                if !player_handle.is_spectator_for(self.num_players) {
-                    return Err(InvalidRequestKind::InvalidSpectatorHandle {
-                        handle: player_handle,
-                        num_players: self.num_players,
-                    }
-                    .into());
-                }
-            },
+        Self::check_handle_range(player_handle, &player_type, self.num_players)?;
+        if player_type == PlayerType::Local {
+            self.local_players = self.local_players.saturating_add(1);
         }
         self.player_reg.handles.insert(player_handle, player_type);
         Ok(self)
+    }
+
+    /// Whether `handle` is in the range for its [`PlayerType`] in a match of `num_players`.
+    fn check_handle_range(
+        handle: PlayerHandle,
+        player_type: &PlayerType<T::Address>,
+        num_players: usize,
+    ) -> Result<(), InvalidRequestKind> {
+        let (fits, error) = match player_type {
+            PlayerType::Local => (
+                handle.is_valid_player_for(num_players),
+                InvalidRequestKind::InvalidLocalPlayerHandle {
+                    handle,
+                    num_players,
+                },
+            ),
+            PlayerType::Remote(_) => (
+                handle.is_valid_player_for(num_players),
+                InvalidRequestKind::InvalidRemotePlayerHandle {
+                    handle,
+                    num_players,
+                },
+            ),
+            PlayerType::Spectator(_) => (
+                handle.is_spectator_for(num_players),
+                InvalidRequestKind::InvalidSpectatorHandle {
+                    handle,
+                    num_players,
+                },
+            ),
+        };
+        if fits {
+            Ok(())
+        } else {
+            Err(error)
+        }
     }
 
     /// Adds a local player: [`add_player`](Self::add_player) with [`PlayerType::Local`], and the
@@ -645,10 +655,15 @@ impl<T: Config> SessionBuilder<T> {
     ///
     /// # Errors
     ///
-    /// Returns [`InvalidRequestKind::ZeroPlayers`] if `num_players` is 0.
+    /// - Returns [`InvalidRequestKind::ZeroPlayers`] if `num_players` is 0.
+    /// - Returns the error of [`add_player`](Self::add_player) for a handle outside its range if a
+    ///   player or spectator registered before does not fit the new number.
     pub fn with_num_players(mut self, num_players: usize) -> Result<Self, FortressError> {
         if num_players == 0 {
             return Err(InvalidRequestKind::ZeroPlayers.into());
+        }
+        for (&handle, player_type) in &self.player_reg.handles {
+            Self::check_handle_range(handle, player_type, num_players)?;
         }
         self.num_players = num_players;
         Ok(self)
@@ -1448,9 +1463,7 @@ impl<T: Config> SessionBuilder<T> {
     ///
     /// First register the slot to fill as the only **local** player, and every other player slot as
     /// a **remote** (a slot declared with [`add_reserved_player`](Self::add_reserved_player) counts
-    /// as a remote). `host_addr` is the remote that serves the snapshot; it must be one of the
-    /// registered addresses. This is not checked: with an unknown address the session never leaves
-    /// [`HotJoining`](crate::SessionState::HotJoining).
+    /// as a remote). `host_addr` is the remote that serves the snapshot.
     ///
     /// The session starts in `HotJoining`, synchronizes with the host, and requests a snapshot.
     /// Once it applies the snapshot it becomes [`Running`](crate::SessionState::Running), and the
@@ -1479,6 +1492,7 @@ impl<T: Config> SessionBuilder<T> {
     /// - [`InvalidRequestKind::NoLocalPlayers`] or [`InvalidRequestKind::MultipleLocalPlayers`]
     ///   unless exactly one local player is registered.
     /// - [`InvalidRequestKind::NotEnoughPlayers`] if a player slot is not registered.
+    /// - [`InvalidRequestKind::NotSupported`] if no remote player is registered at `host_addr`.
     /// - [`InvalidRequestKind::NotSupported`] if [recording](Self::with_recording) is enabled. A
     ///   [`Replay`] plays from frame 0, and a joiner has no history before its snapshot.
     /// - [`InvalidRequestKind::NotSupported`] in a mesh without [`SaveMode::EveryFrame`], which a
@@ -1560,6 +1574,19 @@ impl<T: Config> SessionBuilder<T> {
             return Err(InvalidRequestKind::NotEnoughPlayers {
                 expected: self.num_players,
                 actual: registered_count,
+            }
+            .into());
+        }
+
+        // Nobody else would ever send the snapshot this session waits for (#1203).
+        let host_is_a_player = self
+            .player_reg
+            .handles
+            .values()
+            .any(|player| matches!(player, PlayerType::Remote(addr) if *addr == host_addr));
+        if !host_is_a_player {
+            return Err(InvalidRequestKind::NotSupported {
+                operation: "start_hot_join_session with a host_addr that is not the address of a registered remote player",
             }
             .into());
         }
