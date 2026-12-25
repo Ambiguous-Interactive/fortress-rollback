@@ -733,11 +733,7 @@ fn spectator_event_queue_overflow_records_discard_telemetry() {
     for _ in 0..session.max_event_queue_size {
         session
             .event_queue
-            .push_back(FortressEvent::InputDelayRecommendation {
-                player_handle: PlayerHandle::new(0),
-                current_delay: 0,
-                suggested_delay: 1,
-            });
+            .push_back(FortressEvent::WaitRecommendation { skip_frames: 1 });
     }
     session.trim_event_queue();
 
@@ -767,7 +763,7 @@ fn spectator_event_queue_overflow_records_discard_telemetry() {
     assert_eq!(
         metrics
             .events_discarded_by_kind
-            .get(EventKind::InputDelayRecommendation),
+            .get(EventKind::WaitRecommendation),
         1,
         "the oldest routine recommendation must be attributed to its kind"
     );
@@ -824,11 +820,7 @@ fn spectator_event_queue_overflow_warning_is_rate_limited_per_drain_gap() {
         for _ in 0..(session.max_event_queue_size + 1) {
             session
                 .event_queue
-                .push_back(FortressEvent::InputDelayRecommendation {
-                    player_handle: PlayerHandle::new(0),
-                    current_delay: 0,
-                    suggested_delay: 1,
-                });
+                .push_back(FortressEvent::WaitRecommendation { skip_frames: 1 });
         }
         session.trim_event_queue();
     }
@@ -848,11 +840,7 @@ fn spectator_event_queue_overflow_warning_is_rate_limited_per_drain_gap() {
     for _ in 0..(session.max_event_queue_size + 1) {
         session
             .event_queue
-            .push_back(FortressEvent::InputDelayRecommendation {
-                player_handle: PlayerHandle::new(0),
-                current_delay: 0,
-                suggested_delay: 1,
-            });
+            .push_back(FortressEvent::WaitRecommendation { skip_frames: 1 });
     }
     session.trim_event_queue();
     assert_eq!(

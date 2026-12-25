@@ -17,9 +17,7 @@ enum EventRetention {
 /// that applications commonly need to act on.
 const fn event_retention(kind: EventKind) -> EventRetention {
     match kind {
-        EventKind::Synchronizing
-        | EventKind::WaitRecommendation
-        | EventKind::InputDelayRecommendation => EventRetention::Routine,
+        EventKind::Synchronizing | EventKind::WaitRecommendation => EventRetention::Routine,
         EventKind::Synchronized
         | EventKind::Disconnected
         | EventKind::NetworkInterrupted

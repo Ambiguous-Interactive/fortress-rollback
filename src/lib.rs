@@ -1613,20 +1613,6 @@ where
         /// The lower-priority host address that supplied conflicting input.
         conflicting_addr: T::Address,
     },
-    /// Recommends another input delay for the local players.
-    ///
-    /// **Nothing in this crate emits this event.** An application can construct it, and can call
-    /// [`P2PSession::set_input_delay`] in response.
-    ///
-    /// [`P2PSession::set_input_delay`]: crate::P2PSession::set_input_delay
-    InputDelayRecommendation {
-        /// The local player whose inputs prompted the recommendation.
-        player_handle: PlayerHandle,
-        /// The current input delay (in frames) at the time of emission.
-        current_delay: usize,
-        /// The suggested input delay (in frames).
-        suggested_delay: usize,
-    },
     /// A peer left, and the session goes on without it (graceful drop). Either
     ///
     /// 1. it closed the connection or its disconnect timeout fired, under
@@ -1692,7 +1678,6 @@ impl<T: Config> FortressEvent<T> {
             Self::IncompatibleSession { .. } => EventKind::IncompatibleSession,
             Self::ReplayDesync { .. } => EventKind::ReplayDesync,
             Self::SpectatorDivergence { .. } => EventKind::SpectatorDivergence,
-            Self::InputDelayRecommendation { .. } => EventKind::InputDelayRecommendation,
             Self::PeerDropped { .. } => EventKind::PeerDropped,
             #[cfg(feature = "hot-join")]
             Self::JoinRequested { .. } => EventKind::JoinRequested,
@@ -1775,15 +1760,6 @@ where
                 player,
                 primary_addr,
                 conflicting_addr
-            ),
-            Self::InputDelayRecommendation {
-                player_handle,
-                current_delay,
-                suggested_delay,
-            } => write!(
-                f,
-                "InputDelayRecommendation(player={}, current={}, suggested={})",
-                player_handle, current_delay, suggested_delay
             ),
             Self::PeerDropped { handle, addr } => {
                 write!(f, "PeerDropped(handle={}, addr={})", handle, addr)

@@ -368,16 +368,6 @@ fn check_event_display(event: &FortressEvent<TestConfig>) {
             format!("primary_addr={primary_addr}"),
             format!("conflicting_addr={conflicting_addr}"),
         ],
-        FortressEvent::InputDelayRecommendation {
-            player_handle,
-            current_delay,
-            suggested_delay,
-        } => vec![
-            "InputDelayRecommendation(".to_string(),
-            format!("player={player_handle}"),
-            format!("current={current_delay}"),
-            format!("suggested={suggested_delay}"),
-        ],
         FortressEvent::PeerDropped { handle, addr } => vec![
             "PeerDropped(".to_string(),
             format!("handle={handle}"),
@@ -458,11 +448,6 @@ fn fortress_event_display_renders_every_variant() {
             player: PlayerHandle::new(1),
             primary_addr: test_addr(7000),
             conflicting_addr: test_addr(7001),
-        },
-        FortressEvent::InputDelayRecommendation {
-            player_handle: PlayerHandle::new(2),
-            current_delay: 3,
-            suggested_delay: 5,
         },
         FortressEvent::PeerDropped {
             handle: PlayerHandle::new(4),

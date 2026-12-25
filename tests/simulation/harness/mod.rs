@@ -3025,8 +3025,7 @@ fn peer_event_key<I: SimInput>(event: &FortressEvent<I::SessionConfig>) -> Optio
         },
         FortressEvent::WaitRecommendation { .. }
         | FortressEvent::ReplayDesync { .. }
-        | FortressEvent::SpectatorDivergence { .. }
-        | FortressEvent::InputDelayRecommendation { .. } => return None,
+        | FortressEvent::SpectatorDivergence { .. } => return None,
     };
     Some(PeerEventKey { kind, payload })
 }

@@ -779,17 +779,6 @@ fn handle_event(event: FortressEvent<GameConfig>, policy: &mut EventPolicy) {
             println!("Peer {} at {} was dropped gracefully", handle, addr);
         }
 
-        FortressEvent::InputDelayRecommendation {
-            player_handle,
-            current_delay,
-            suggested_delay,
-        } => {
-            println!(
-                "Input delay recommendation for {}: {} -> {}",
-                player_handle, current_delay, suggested_delay
-            );
-        }
-
         FortressEvent::SpectatorDivergence {
             frame,
             player,
@@ -813,8 +802,7 @@ capacity, Fortress Rollback evicts the oldest queued routine progress or advisor
 event first. If the queue contains only durable events, an incoming routine event
 is discarded; an incoming durable event replaces the oldest durable event.
 Routine events are `Synchronizing`,
-`WaitRecommendation`, `InputDelayRecommendation`, and (with hot join)
-`JoinRequested`. All other event kinds are durable.
+`WaitRecommendation`, and (with hot join) `JoinRequested`. All other event kinds are durable.
 
 The bound always wins, and relative order among retained events does not change. Read
 `SessionMetrics::events_discarded_total` and `events_discarded_by_kind` to detect
@@ -2034,10 +2022,6 @@ fn try_lower_delay<C: Config>(
     }
 }
 ```
-
-#### `FortressEvent::InputDelayRecommendation`
-
-The library reserves a `FortressEvent::InputDelayRecommendation { player_handle, current_delay, suggested_delay }` variant for application-level heuristics or future automatic emitters. **No built-in emitter currently produces this event.** Application code may construct and dispatch its own recommendations through the standard event channel and react to them via [`set_input_delay`](#adjusting-input-delay-at-runtime), or simply call `set_input_delay` directly from its own scheduling logic. Exhaustive matches on `FortressEvent` must still handle the variant — see the [Migration Guide](migration.md#010-runtime-input-delay-disconnect-behavior-graceful-peer-removal-and-spectator-divergence).
 
 ---
 

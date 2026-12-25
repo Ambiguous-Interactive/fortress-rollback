@@ -33,10 +33,9 @@ fn event_retention_classifies_every_kind() {
         (EventKind::IncompatibleSession, EventRetention::Durable),
         (EventKind::ReplayDesync, EventRetention::Durable),
         (EventKind::SpectatorDivergence, EventRetention::Durable),
-        (EventKind::InputDelayRecommendation, EventRetention::Routine),
         (EventKind::PeerDropped, EventRetention::Durable),
     ];
-    assert_eq!(cases.len(), 13);
+    assert_eq!(cases.len(), 12);
     for (kind, expected) in cases {
         assert_eq!(
             event_retention(kind),
@@ -47,7 +46,7 @@ fn event_retention_classifies_every_kind() {
 
     #[cfg(feature = "hot-join")]
     {
-        assert_eq!(EventKind::COUNT, 15);
+        assert_eq!(EventKind::COUNT, 14);
         assert_eq!(
             event_retention(EventKind::JoinRequested),
             EventRetention::Routine

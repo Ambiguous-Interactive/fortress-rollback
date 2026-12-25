@@ -70,8 +70,6 @@ pub enum EventKind {
     ReplayDesync,
     /// [`FortressEvent::SpectatorDivergence`](crate::FortressEvent::SpectatorDivergence).
     SpectatorDivergence,
-    /// [`FortressEvent::InputDelayRecommendation`](crate::FortressEvent::InputDelayRecommendation).
-    InputDelayRecommendation,
     /// [`FortressEvent::PeerDropped`](crate::FortressEvent::PeerDropped).
     PeerDropped,
     /// [`FortressEvent::JoinRequested`](crate::FortressEvent::JoinRequested).
@@ -88,13 +86,13 @@ impl EventKind {
     /// Varies with enabled features: two additional categories exist when the
     /// `hot-join` feature is on.
     #[cfg(not(feature = "hot-join"))]
-    pub const COUNT: usize = 13;
+    pub const COUNT: usize = 12;
     /// The number of event categories.
     ///
     /// Varies with enabled features: two additional categories exist when the
     /// `hot-join` feature is on.
     #[cfg(feature = "hot-join")]
-    pub const COUNT: usize = 15;
+    pub const COUNT: usize = 14;
 
     /// Every category, in declaration order. Its length is [`Self::COUNT`].
     #[cfg(not(feature = "hot-join"))]
@@ -110,7 +108,6 @@ impl EventKind {
         Self::IncompatibleSession,
         Self::ReplayDesync,
         Self::SpectatorDivergence,
-        Self::InputDelayRecommendation,
         Self::PeerDropped,
     ];
     /// Every category, in declaration order. Its length is [`Self::COUNT`].
@@ -127,7 +124,6 @@ impl EventKind {
         Self::IncompatibleSession,
         Self::ReplayDesync,
         Self::SpectatorDivergence,
-        Self::InputDelayRecommendation,
         Self::PeerDropped,
         Self::JoinRequested,
         Self::PeerJoined,
@@ -149,7 +145,6 @@ impl EventKind {
             Self::IncompatibleSession => "incompatible_session",
             Self::ReplayDesync => "replay_desync",
             Self::SpectatorDivergence => "spectator_divergence",
-            Self::InputDelayRecommendation => "input_delay_recommendation",
             Self::PeerDropped => "peer_dropped",
             #[cfg(feature = "hot-join")]
             Self::JoinRequested => "join_requested",
@@ -173,12 +168,11 @@ impl EventKind {
             Self::IncompatibleSession => 8,
             Self::ReplayDesync => 9,
             Self::SpectatorDivergence => 10,
-            Self::InputDelayRecommendation => 11,
-            Self::PeerDropped => 12,
+            Self::PeerDropped => 11,
             #[cfg(feature = "hot-join")]
-            Self::JoinRequested => 13,
+            Self::JoinRequested => 12,
             #[cfg(feature = "hot-join")]
-            Self::PeerJoined => 14,
+            Self::PeerJoined => 13,
         }
     }
 }

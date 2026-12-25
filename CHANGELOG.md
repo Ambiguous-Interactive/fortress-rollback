@@ -23,7 +23,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `to_json` and `to_json_pretty` on the metrics and violation types return `Result` instead of `Option`, replacing `try_to_json` and `try_to_json_pretty`. Add `.ok()` to keep an `Option` (#1173).
 - **Breaking:** `add_local_player`, `add_remote_player` and `add_reserved_player` all take a `PlayerHandle`, and take it first. The first two took a `usize`; the last took the address first (#1173).
 - **Breaking:** `P2PSession::set_input_delay` and `input_delay` take no player handle, and `input_delay` returns `usize`: all local players of a session share one delay. Different delays on one machine desynced the peers from the first frames (#1200).
-
 - **Breaking:** protocol v6: the handshake compares who plays which slot, and both peers report the new `IncompatibleSessionReason::PlayerSlots` if they disagree. They used to play wrong inputs, often without a report. v5 peers are rejected (#1195).
 
 ### Removed
@@ -31,8 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** the string-based `FortressError::{InvalidRequest, InvalidFrame, SerializationError, InternalError, SocketError}`, which 0.16 no longer returned. Use the `Structured` variants (#1163).
 - **Breaking:** `SessionBuilder::with_max_frames_behind` and `with_catchup_speed`: use `with_spectator_config`. `with_sparse_saving_mode`: use `with_save_mode` (#1163).
 - **Breaking:** `NetworkStats` fields `last_compared_frame`, `local_checksum`, `remote_checksum` and `checksums_match`: they were empty after most comparisons, so a check missed real desyncs. Use `sync_health` and the new `PeerMetrics::last_verified_frame` (#1196).
-- **Breaking:** the hidden public modules `error`, `frame_info`, `input_queue`, `sync_layer` and `time_sync`. Import public types from the crate root, such as `fortress_rollback::FortressError`; the internal ones stay only in the unstable `__internal` (#1173).
-- **Breaking:** the hidden public modules `sessions` and `network`. Import from the crate root, such as `fortress_rollback::ReplaySession`; `network::codec` is now `fortress_rollback::codec`, and internal items stay only in `__internal` (#1173).
+- **Breaking:** the hidden public modules `error`, `frame_info`, `input_queue`, `network`, `sessions`, `sync_layer` and `time_sync`. Import from the crate root; `network::codec` is now `fortress_rollback::codec`, and internal items stay only in the unstable `__internal` (#1173).
+- **Breaking:** `FortressEvent::InputDelayRecommendation` and `EventKind::InputDelayRecommendation`: nothing ever sent the event. Delete the match arm. `EventKind::COUNT` drops by one, and the JSON of event counts loses the `input_delay_recommendation` key (#1223).
 - **Breaking:** the `_iter` form of each handle getter on `P2PSession`, `SyncTestSession` and `PlayerRegistry`, such as `local_player_handles_iter`. Use the name without `_iter`, which returns a `HandleVec` (#1173).
 
 ### Fixed

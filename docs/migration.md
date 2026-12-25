@@ -11,7 +11,8 @@ Fortress Rollback is the correctness-first, verified fork of the original `ggrs`
 
 The next release removes API and import paths that duplicated another form (#1163, #1173), renames one method,
 removes four `NetworkStats` fields that hid desyncs (#1196), and gives all local players of a session one input delay
-(#1200). Each removed item has a replacement:
+(#1200). It also removes an event that was never sent (#1223). This is what to use instead of each
+removed item:
 
 | Removed | Use instead |
 | --- | --- |
@@ -29,6 +30,7 @@ removes four `NetworkStats` fields that hid desyncs (#1196), and gives all local
 | `NetworkStats::last_compared_frame` | `P2PSession::peer_metrics(handle)?.last_verified_frame`, which counts only matching frames |
 | `P2PSession::set_input_delay(handle, delay)` | `set_input_delay(delay)`, which sets every local player of the session. A session without remote players can no longer give its players different delays |
 | `P2PSession::input_delay(handle)?` | `input_delay()`, which returns the `usize` itself |
+| `FortressEvent::InputDelayRecommendation`, `EventKind::InputDelayRecommendation` | Nothing: delete the match arm. The library never sent this event. The JSON of event counts loses its `input_delay_recommendation` key |
 | `P2PSession::disconnect_player` | `halt_and_disconnect` to end the session, or `remove_player` to drop one player and keep playing |
 | `try_to_json`, `try_to_json_pretty` | `to_json`, `to_json_pretty`, which now return `Result` |
 | `local_player_handles_iter`, `remote_player_handles_iter`, `spectator_handles_iter`, `all_player_handles_iter`, `handles_by_address_iter` | The same name without `_iter`, which returns a `HandleVec` |
@@ -813,18 +815,6 @@ match event {
     FortressEvent::PeerDropped { handle, addr } => {
         // Mark the peer as AI-controlled, show "left the game" UI, etc.
         let _ = (handle, addr);
-    },
-    // NEW: reserved for application-level heuristics. No built-in emitter
-    // currently produces this event; you may bind-and-ignore
-    // (`InputDelayRecommendation { .. } => {}`) if you do not consume it.
-    // Using `_ => {}` would defeat the exhaustive-match check that prompted
-    // this migration step.
-    FortressEvent::InputDelayRecommendation {
-        player_handle,
-        current_delay,
-        suggested_delay,
-    } => {
-        let _ = (player_handle, current_delay, suggested_delay);
     },
     // NEW: emitted by failover spectators when connected redundant hosts
     // disagree on the input for the same player/frame. Treat this as a

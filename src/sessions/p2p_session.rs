@@ -2967,8 +2967,8 @@ impl<T: Config> P2PSession<T> {
     /// All local players share one delay, because they share one packet per frame. Remote players
     /// keep their own.
     ///
-    /// A small fixed delay (1-3 frames) reduces how often inputs are mispredicted. Call this in
-    /// response to [`FortressEvent::InputDelayRecommendation`] events or your own heuristics.
+    /// A small fixed delay (1-3 frames) reduces how often inputs are mispredicted. Choose the
+    /// delay with your own heuristics, for example from the ping.
     ///
     /// # Mid-session behavior
     ///
@@ -3020,7 +3020,6 @@ impl<T: Config> P2PSession<T> {
     /// }
     /// ```
     ///
-    /// [`FortressEvent::InputDelayRecommendation`]: crate::FortressEvent::InputDelayRecommendation
     /// [`SessionBuilder::with_input_delay`]: crate::SessionBuilder::with_input_delay
     pub fn set_input_delay(&mut self, delay: usize) -> Result<(), FortressError> {
         let _violation_scope = self.scoped_violation_observer();
