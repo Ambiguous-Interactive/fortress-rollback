@@ -10352,3 +10352,76 @@ fn p2p_n4_uncertified_relay_adoption_does_not_diverge_survivors() -> Result<(), 
     }
     Ok(())
 }
+
+/// Loses the sync replies it sends while `lossy` is set.
+struct LostSyncReplies<S> {
+    inner: S,
+    lossy: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl<S: NonBlockingSocket<SocketAddr>> NonBlockingSocket<SocketAddr> for LostSyncReplies<S> {
+    fn send_to(&mut self, msg: &Message, addr: &SocketAddr) {
+        let lost = self.lossy.load(std::sync::atomic::Ordering::Relaxed)
+            && format!("{msg:?}").contains("SyncReply");
+        if !lost {
+            self.inner.send_to(msg, addr);
+        }
+    }
+
+    fn receive_all_messages(&mut self) -> Vec<(SocketAddr, Message)> {
+        self.inner.receive_all_messages()
+    }
+}
+
+/// #1231: a player removed before it heard a single sync reply learns of it from the replies that
+/// the closed link still sends. Without them it cannot accept the goodbye, and waits for
+/// `SyncTimeout`, which may be off.
+#[test]
+fn a_player_removed_before_it_synchronized_reports_disconnected() -> Result<(), FortressError> {
+    let clock = TestClock::new();
+    let (sockets, addrs, _filters) = create_filtered_channel_mesh(2);
+    let lossy = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mut sessions = Vec::new();
+    for (local, inner) in sockets.into_iter().enumerate() {
+        let mut builder = SessionBuilder::<StubConfig>::new()
+            .with_protocol_config(protocol_config(&clock))
+            .with_num_players(2)?;
+        for (handle, addr) in addrs.iter().enumerate() {
+            let player = if handle == local {
+                PlayerType::Local
+            } else {
+                PlayerType::Remote(*addr)
+            };
+            builder = builder.add_player(player, PlayerHandle::new(handle))?;
+        }
+        let lossy = if local == 0 {
+            Arc::clone(&lossy)
+        } else {
+            Arc::default()
+        };
+        sessions.push(builder.start_p2p_session(LostSyncReplies { inner, lossy })?);
+    }
+
+    let mut heard: Vec<&str> = Vec::new();
+    for step in 0..400 {
+        if step == 60 {
+            assert!(heard.is_empty(), "player 1 synchronized before the removal");
+            sessions[0].halt_and_disconnect(PlayerHandle::new(1))?;
+        }
+        if step == 100 {
+            lossy.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+        for session in &mut sessions {
+            session.poll_remote_clients();
+        }
+        let _ = sessions[0].events().count();
+        heard.extend(sessions[1].events().filter_map(|event| match event {
+            FortressEvent::Synchronized { .. } => Some("synchronized"),
+            FortressEvent::Disconnected { .. } => Some("disconnected"),
+            _ => None,
+        }));
+        clock.advance(Duration::from_millis(16));
+    }
+    assert_eq!(heard, ["synchronized", "disconnected"]);
+    Ok(())
+}
