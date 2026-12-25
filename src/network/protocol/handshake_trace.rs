@@ -32,6 +32,10 @@ pub struct HandshakeTraceConfig {
     pub pending_output_limit: u32,
     /// Canonical digest over the complete compatibility block.
     pub config_digest: u64,
+    /// How many slots the sender plays, or zero on a spectator link.
+    pub slot_count: u16,
+    /// Digest of the slots on each side of the link, or zero on a spectator link.
+    pub slot_digest: u64,
 }
 
 impl From<HandshakeConfig> for HandshakeTraceConfig {
@@ -47,6 +51,8 @@ impl From<HandshakeConfig> for HandshakeTraceConfig {
             queue_length: value.config.queue_length,
             pending_output_limit: value.config.pending_output_limit,
             config_digest: value.config_digest,
+            slot_count: value.slots.count,
+            slot_digest: value.slots.digest,
         }
     }
 }

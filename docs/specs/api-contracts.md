@@ -316,7 +316,7 @@ the notification delay is greater than the disconnect timeout.
 - `InvalidRequestStructured { kind: ConfigValueOutOfRange { .. } }` - a
   player count, serialized input width, FPS, prediction window, desync
   interval, input-queue length, or pending-output limit cannot be represented
-  by the fixed protocol-v5 handshake
+  by the fixed protocol-v6 handshake
 
 **Panics:** Never
 
@@ -999,6 +999,11 @@ retries, and continues answering remote sync requests with its local block.
 Applications should treat the event as terminal, destroy the session, and
 rebuild it after correcting the reported configuration. `DisconnectBehavior`
 is local policy and is not compared.
+
+An endpoint that waits for a hot-joiner refuses only that joiner. The host's
+session plays on and must not be destroyed, and a later sync request that
+matches is accepted, so a corrected joiner at the same address can get in. The
+event is then emitted once per refused joiner.
 
 ### Selected `FortressEvent` Variants — Disconnect, Graceful Drop, and Input Delay
 

@@ -109,6 +109,18 @@ pub(crate) struct SessionConfigBlock {
     pub pending_output_limit: u32,
 }
 
+/// Who plays which slot, as the sender of a sync message sees its link (#1195).
+///
+/// The two sides hold different slots, so this is not part of [`SessionConfigBlock`], which must be
+/// equal on both. A spectator link sends zeros and compares nothing.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub(crate) struct SlotClaim {
+    /// How many slots the sender plays itself.
+    pub count: u16,
+    /// Digest of the slots the sender plays, then the slots it registered for the receiver.
+    pub digest: u64,
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub(crate) struct SyncRequest {
     pub random_request: u32, // please reply back with this random data
@@ -116,6 +128,7 @@ pub(crate) struct SyncRequest {
     pub features: u32,
     pub config: SessionConfigBlock,
     pub config_digest: u64,
+    pub slots: SlotClaim,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -125,6 +138,7 @@ pub(crate) struct SyncReply {
     pub features: u32,
     pub config: SessionConfigBlock,
     pub config_digest: u64,
+    pub slots: SlotClaim,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -812,6 +826,7 @@ impl MessageBody {
                     + 4 // features: u32
                     + 22 // SessionConfigBlock
                     + 8 // config_digest: u64
+                    + 10 // SlotClaim
             },
             Self::Input(input) => {
                 LEN_PREFIX

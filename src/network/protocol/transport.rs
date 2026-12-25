@@ -12,7 +12,8 @@ impl<T: Config> UdpProtocol<T> {
         let now = self.now();
         match self.state {
             ProtocolState::Synchronizing => {
-                // An incompatible handshake is terminal. Keep the protocol in
+                // An incompatible handshake is terminal, unless this endpoint waits
+                // for a joiner and a matching one asks. Keep the protocol in
                 // Synchronizing so it never counts as connected, but stop all
                 // retries and timeout notifications. Incoming requests remain
                 // answerable through `handle_message` so both peers diagnose

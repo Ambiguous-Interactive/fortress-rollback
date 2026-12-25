@@ -54,7 +54,7 @@ pub const EXPECTED_DIGEST: u128 = 0x56cc_01bd_3e28_a54e_0956_a2fc_e302_6d0b;
 /// this value together with the `wire_codec_digest_is_pinned` unit pin in
 /// `src/network/codec.rs`; each test compares the computed digest against its
 /// own pin, so changing only one of them turns the other test red.
-pub const EXPECTED_WIRE_CODEC_DIGEST: u64 = 6_374_921_901_307_018_766;
+pub const EXPECTED_WIRE_CODEC_DIGEST: u64 = 1_250_388_251_802_685_806;
 
 /// Returns whether this target's wire codec matches the pinned digest.
 #[must_use]
@@ -69,7 +69,7 @@ pub fn check_wire_codec_digest() -> bool {
 /// wasip1 probes assert this when they exercise hot-join support, and the
 /// native fixture test pins it in the `hot-join` feature lane.
 #[cfg(feature = "hot-join")]
-pub const EXPECTED_WIRE_CODEC_DIGEST_HOT_JOIN: u64 = 7_883_598_283_640_275_553;
+pub const EXPECTED_WIRE_CODEC_DIGEST_HOT_JOIN: u64 = 11_966_538_659_274_249_824;
 
 /// Returns whether this target's hot-join wire codec matches the pinned digest.
 #[cfg(feature = "hot-join")]

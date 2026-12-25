@@ -674,6 +674,133 @@ fn config_digest_uses_exact_canonical_bytes() {
     assert_ne!(config_digest(config, 1), config_digest(smaller_limit, 1));
 }
 
+fn player_handles(slots: &[usize]) -> Vec<PlayerHandle> {
+    slots.iter().copied().map(PlayerHandle::new).collect()
+}
+
+/// #1195: the claim is part of protocol v6, so its bytes must never change.
+#[test]
+fn slot_claim_uses_exact_canonical_bytes() {
+    let claim = slot_claim(&player_handles(&[1, 2]), &player_handles(&[0]));
+    // FNV-1a of "FRv6-slt" and the `u64` values 2, 1, 2, 1, 0 in little-endian order.
+    let mut expected = 0xCBF2_9CE4_8422_2325_u64;
+    let mut hash = |bytes: &[u8]| {
+        for byte in bytes {
+            expected = (expected ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01B3);
+        }
+    };
+    hash(b"FRv6-slt");
+    for value in [2_u64, 1, 2, 1, 0] {
+        hash(&value.to_le_bytes());
+    }
+    assert_eq!(
+        claim,
+        SlotClaim {
+            count: 2,
+            digest: expected
+        }
+    );
+}
+
+/// #1195: no two ways to split up to 8 slots over a link give the same claim. That covers each
+/// mismatch: a slot too many, too few, another slot, and the two lists swapped.
+#[test]
+fn slot_claims_differ_for_every_split_of_eight_slots() {
+    let slots = |mask: u32| {
+        player_handles(
+            &(0..8)
+                .filter(|slot| mask & (1 << slot) != 0)
+                .collect::<Vec<usize>>(),
+        )
+    };
+    let mut claims = BTreeSet::new();
+    let mut splits = 0;
+    for sender in 0..256_u32 {
+        for receiver in (0..256_u32).filter(|receiver| receiver & sender == 0) {
+            let claim = slot_claim(&slots(sender), &slots(receiver));
+            assert_eq!(u32::from(claim.count), sender.count_ones());
+            assert_ne!(claim, SlotClaim::default(), "zero is for spectator links");
+            claims.insert(claim.digest);
+            splits += 1;
+        }
+    }
+    assert_eq!(claims.len(), splits);
+}
+
+/// Lets two endpoints exchange one `SyncRequest` each way, and returns what each reports.
+fn exchange_slot_claims(
+    a: (&[usize], &[usize]),
+    b: (&[usize], &[usize]),
+) -> [Option<IncompatibleSessionReason>; 2] {
+    // `(the slots this side plays, the slots it registered for the other)`.
+    let endpoint = |(local, remote): (&[usize], &[usize])| {
+        let mut protocol = create_protocol(player_handles(remote), 4, local.len(), 8);
+        protocol.compare_slots(&player_handles(local));
+        protocol.synchronize().unwrap();
+        protocol
+    };
+    let (mut a, mut b) = (endpoint(a), endpoint(b));
+    let (to_a, to_b) = (matching_sync_request(&b, 1), matching_sync_request(&a, 1));
+    a.on_sync_request(to_a);
+    b.on_sync_request(to_b);
+    [a.handshake_failed, b.handshake_failed]
+}
+
+/// #1195: both ends of a link refuse it, even when only one of them holds the wrong view.
+#[test]
+fn both_ends_refuse_a_link_when_either_holds_the_wrong_slots() {
+    let reason = |ours, theirs| Some(IncompatibleSessionReason::PlayerSlots { ours, theirs });
+    for (name, a, b, expected) in [
+        (
+            "peers that agree",
+            (&[0_usize][..], &[1_usize, 2][..]),
+            (&[1_usize, 2][..], &[0_usize][..]),
+            [None, None],
+        ),
+        (
+            "A expects a slot that B does not play",
+            (&[0], &[1, 2]),
+            (&[1], &[0]),
+            [reason(2, 1), reason(1, 1)],
+        ),
+        (
+            "A misses a slot that B plays",
+            (&[0], &[1]),
+            (&[1, 2], &[0]),
+            [reason(1, 2), reason(1, 1)],
+        ),
+        (
+            "A expects B at another slot, as when it swaps B and C",
+            (&[0], &[2]),
+            (&[1], &[0]),
+            [reason(1, 1), reason(1, 1)],
+        ),
+        (
+            "both play slot 0 and expect the other at slot 1",
+            (&[0], &[1]),
+            (&[0], &[1]),
+            [reason(1, 1), reason(1, 1)],
+        ),
+    ] {
+        assert_eq!(exchange_slot_claims(a, b), expected, "{name}");
+    }
+}
+
+/// #1195: a player endpoint that never stated its slots is refused, so a missing
+/// `compare_slots` call cannot hide a mismatch.
+#[test]
+fn a_peer_that_states_no_slots_is_refused() {
+    let mut protocol = create_protocol(player_handles(&[1]), 2, 1, 8);
+    protocol.compare_slots(&player_handles(&[0]));
+    protocol.synchronize().unwrap();
+    let silent = create_protocol(player_handles(&[0]), 2, 1, 8);
+    protocol.on_sync_request(matching_sync_request(&silent, 1));
+    assert_eq!(
+        protocol.handshake_failed,
+        Some(IncompatibleSessionReason::PlayerSlots { ours: 1, theirs: 0 })
+    );
+}
+
 /// Pins each field of the trace projection to a distinct source value. The
 /// recorder tests compare against `.into()` of the same config, so they cannot
 /// see a projection that drops or swaps a field.
@@ -693,6 +820,10 @@ fn handshake_trace_config_copies_every_field() {
             pending_output_limit: 29,
         },
         config_digest: 0x0102_0304_0506_0708,
+        slots: SlotClaim {
+            count: 31,
+            digest: 0x1112_1314_1516_1718,
+        },
     };
 
     assert_eq!(
@@ -708,6 +839,8 @@ fn handshake_trace_config_copies_every_field() {
             queue_length: 23,
             pending_output_limit: 29,
             config_digest: 0x0102_0304_0506_0708,
+            slot_count: 31,
+            slot_digest: 0x1112_1314_1516_1718,
         }
     );
 }
@@ -1011,6 +1144,33 @@ fn handshake_mismatch_reports_each_field_in_locked_precedence_order() {
         })
     );
     assert_eq!(ours.first_mismatch(ours), None);
+
+    // The slots differ by side, so the endpoint compares them, after every field above (#1195).
+    let mut peer = create_protocol(player_handles(&[0]), 2, 1, 8);
+    peer.compare_slots(&player_handles(&[2]));
+    let mut request = matching_sync_request(&peer, 1);
+    for (digest_change, expected) in [
+        (
+            1,
+            IncompatibleSessionReason::ConfigDigest {
+                ours: request.config_digest,
+                theirs: request.config_digest ^ 1,
+            },
+        ),
+        (
+            0,
+            IncompatibleSessionReason::PlayerSlots { ours: 1, theirs: 1 },
+        ),
+    ] {
+        let mut protocol = create_protocol(player_handles(&[1]), 2, 1, 8);
+        protocol.compare_slots(&player_handles(&[0]));
+        protocol.synchronize().unwrap();
+        let digest = request.config_digest;
+        request.config_digest ^= digest_change;
+        protocol.on_sync_request(request);
+        request.config_digest = digest;
+        assert_eq!(protocol.handshake_failed, Some(expected));
+    }
 }
 
 #[test]
@@ -2158,7 +2318,8 @@ fn remote_disconnect_verdict_never_sends_goodbye() {
 
 /// #912: a rejoin rebuilds the endpoint, and the rebuilt handshake must keep
 /// advertising the endpoint's own queue length, not the default: a rejoin
-/// between two `InputQueueConfig::minimal()` peers would otherwise fail.
+/// between two `InputQueueConfig::minimal()` peers would otherwise fail. The
+/// same holds for the slots (#1195).
 #[test]
 #[cfg(feature = "hot-join")]
 fn rearm_keeps_the_advertised_queue_length() {
@@ -2184,7 +2345,9 @@ fn rearm_keeps_the_advertised_queue_length() {
             TimeSyncConfig::default(),
         )
         .expect("a representable configuration constructs");
+        protocol.compare_slots(&player_handles(&[1]));
         let advertised = protocol.local_handshake;
+        let expected_slots = protocol.expected_slots;
         // A spectator link (queue length 0) advertises no limit (#1044).
         let expected_limit = if queue_length == 0 { 0 } else { 48 };
         assert_eq!(advertised.config.pending_output_limit, expected_limit);
@@ -2200,6 +2363,7 @@ fn rearm_keeps_the_advertised_queue_length() {
             Some(queue_length)
         );
         assert_eq!(protocol.local_handshake, advertised);
+        assert_eq!(protocol.expected_slots, expected_slots);
     }
 }
 

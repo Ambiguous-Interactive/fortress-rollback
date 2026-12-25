@@ -536,9 +536,12 @@ pub mod __internal {
 /// handshake instead of overflowing mid-session (#912); it shipped in v0.15.0.
 /// Protocol v5 adds the player link's pending-output limit to the same block,
 /// so peers that would spend each other's acknowledgement budget differently
-/// fail the handshake (#1044). It is the only unreleased protocol version;
-/// released v4 peers cannot decode it and fail closed at the header check.
-pub const PROTOCOL_VERSION: u8 = 5;
+/// fail the handshake (#1044); it shipped in v0.16.0. Protocol v6 adds the
+/// player slots to both sync messages, so peers that disagree about who plays
+/// which slot fail the handshake instead of playing wrong inputs (#1195). It is
+/// the only unreleased protocol version; released v5 peers cannot decode it and
+/// fail closed at the header check.
+pub const PROTOCOL_VERSION: u8 = 6;
 
 /// Internally, -1 represents no frame / invalid frame.
 ///
@@ -1784,6 +1787,21 @@ pub enum IncompatibleSessionReason {
         /// The remote pending-output limit.
         theirs: u32,
     },
+    /// The player peers disagree about who plays which slot (#1195).
+    ///
+    /// Each peer sends the slots it plays and the slots it registered for the other. Both ends of
+    /// the link refuse it if either list is wrong, because a receiver would file inputs under the
+    /// wrong players.
+    ///
+    /// If the counts below are equal, the slots themselves differ, or the other peer registered the
+    /// wrong slots for this one. Compare the players both sides added to their
+    /// [`SessionBuilder`].
+    PlayerSlots {
+        /// How many slots this peer registered for the other one.
+        ours: u16,
+        /// How many slots the other peer plays.
+        theirs: u16,
+    },
     /// The peers support different protocol feature sets.
     Features {
         /// The local protocol feature bitset.
@@ -1824,6 +1842,12 @@ impl std::fmt::Display for IncompatibleSessionReason {
             },
             Self::PendingOutputLimit { ours, theirs } => {
                 write!(f, "pending output limit (ours={ours}, theirs={theirs})")
+            },
+            Self::PlayerSlots { ours, theirs } => {
+                write!(
+                    f,
+                    "player slots (registered for the peer={ours}, played by the peer={theirs})"
+                )
             },
             Self::Features { ours, theirs } => {
                 write!(f, "features (ours=0x{ours:08x}, theirs=0x{theirs:08x})")
@@ -2010,6 +2034,9 @@ where
     /// participate in this deterministic session. The endpoint stops
     /// synchronization permanently but continues answering sync requests so
     /// both peers can diagnose the mismatch.
+    ///
+    /// On a slot that is reserved for a hot-joiner, only that joiner is
+    /// refused: the session plays on, and a corrected joiner can still get in.
     IncompatibleSession {
         /// The address of the incompatible endpoint.
         addr: T::Address,

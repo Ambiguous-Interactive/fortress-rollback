@@ -1372,13 +1372,22 @@ impl<T: Config> SessionBuilder<T> {
         for (player_type, handles) in addr_count.into_iter() {
             match player_type {
                 PlayerType::Remote(peer_addr) => {
-                    let endpoint = self.create_endpoint(
+                    #[cfg(feature = "hot-join")]
+                    let reserved = handles
+                        .iter()
+                        .all(|handle| self.reserved_slots.contains(handle));
+                    #[cfg_attr(not(feature = "hot-join"), allow(unused_mut))]
+                    let mut endpoint = self.create_endpoint(
                         handles,
                         peer_addr.clone(),
                         self.local_players,
                         self.desync_detection,
                         self.input_queue_config.queue_length,
                     )?;
+                    #[cfg(feature = "hot-join")]
+                    if reserved {
+                        endpoint.await_joiner();
+                    }
                     self.player_reg.remotes.insert(peer_addr, endpoint);
                 },
                 PlayerType::Spectator(peer_addr) => {
@@ -2007,7 +2016,8 @@ impl<T: Config> SessionBuilder<T> {
     }
 
     /// `queue_length` is the input-queue length that the handshake compares. A spectator link
-    /// passes `0`, which also leaves the pending-output limit out of the comparison (#1044).
+    /// passes `0`, which also leaves the pending-output limit (#1044) and the slots (#1195) out of
+    /// the comparison.
     fn create_endpoint(
         &self,
         handles: Vec<PlayerHandle>,
@@ -2031,6 +2041,9 @@ impl<T: Config> SessionBuilder<T> {
             self.protocol_config.clone(),
             self.time_sync_config,
         )?;
+        if queue_length != 0 {
+            endpoint.compare_slots(&self.player_reg.local_player_handles());
+        }
         #[cfg(feature = "trace-validation")]
         if let Some(capacity) = self.handshake_trace_capacity {
             endpoint.activate_handshake_trace(capacity)?;

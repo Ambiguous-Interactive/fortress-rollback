@@ -31,7 +31,8 @@ use crate::network::compression::{decode_with_max_len_from, try_encode_with_scra
 use crate::network::messages::{
     ChecksumReport, ConnectionStatus, DropAbort, DropBackfill, DropCommit, DropPrepare, DropReport,
     DropReportStage, FloorReply, FloorRequest, Goodbye, Input, InputAck, Message, MessageBody,
-    MessageHeader, QualityReply, QualityReport, SessionConfigBlock, SyncReply, SyncRequest,
+    MessageHeader, QualityReply, QualityReport, SessionConfigBlock, SlotClaim, SyncReply,
+    SyncRequest,
 };
 #[cfg(feature = "hot-join")]
 use crate::network::messages::{
@@ -122,6 +123,7 @@ const PORTABLE_DATAGRAM_PAYLOAD_THRESHOLD: usize = 1200;
 /// Common IPv4/UDP payload ceiling under a 1500-byte path MTU.
 const IPV4_UDP_PAYLOAD_FRAGMENTATION_THRESHOLD: usize = 1472;
 const CONFIG_DIGEST_DOMAIN: &[u8; 8] = b"FRv1-cfg";
+const SLOT_DIGEST_DOMAIN: &[u8; 8] = b"FRv6-slt";
 const HOT_JOIN_FEATURE: u32 = 1 << 0;
 /// Per-endpoint D14 carrier mailbox bound, aligned with the raw receive-poll cap.
 const MAX_RECEIVED_DROP_MESSAGES: usize = crate::network::MAX_RECEIVE_MESSAGES_PER_POLL;
@@ -164,6 +166,9 @@ struct HandshakeConfig {
     features: u32,
     config: SessionConfigBlock,
     config_digest: u64,
+    /// The sender's own slots, which [`Self::first_mismatch`] cannot compare: each side holds
+    /// different ones. See [`UdpProtocol::compare_slots`].
+    slots: SlotClaim,
 }
 
 impl HandshakeConfig {
@@ -179,6 +184,7 @@ impl HandshakeConfig {
             features,
             config,
             config_digest,
+            slots: SlotClaim::default(),
         }
     }
 
@@ -188,6 +194,7 @@ impl HandshakeConfig {
             features: request.features,
             config: request.config,
             config_digest: request.config_digest,
+            slots: request.slots,
         }
     }
 
@@ -197,6 +204,7 @@ impl HandshakeConfig {
             features: reply.features,
             config: reply.config,
             config_digest: reply.config_digest,
+            slots: reply.slots,
         }
     }
 
@@ -207,6 +215,7 @@ impl HandshakeConfig {
             features: self.features,
             config: self.config,
             config_digest: self.config_digest,
+            slots: self.slots,
         }
     }
 
@@ -217,6 +226,7 @@ impl HandshakeConfig {
             features: self.features,
             config: self.config,
             config_digest: self.config_digest,
+            slots: self.slots,
         }
     }
 
@@ -297,6 +307,28 @@ fn config_digest(config: SessionConfigBlock, features: u32) -> u64 {
     hasher.write(&config.pending_output_limit.to_le_bytes());
     hasher.write(&features.to_le_bytes());
     hasher.finish()
+}
+
+/// What a peer that plays `sender` and registered `receiver` for the other side sends. Both lists
+/// are in ascending order.
+///
+/// The digest covers both lists, so the two ends of a link always reach the same verdict: a peer
+/// also learns that the other one registered the wrong slots for it.
+fn slot_claim(sender: &[PlayerHandle], receiver: &[PlayerHandle]) -> SlotClaim {
+    let mut hasher = DeterministicHasher::new();
+    hasher.write(SLOT_DIGEST_DOMAIN);
+    for slots in [sender, receiver] {
+        // The length keeps a slot from moving between the lists unnoticed.
+        hasher.write(&(slots.len() as u64).to_le_bytes());
+        for slot in slots {
+            hasher.write(&(slot.as_usize() as u64).to_le_bytes());
+        }
+    }
+    SlotClaim {
+        // The session's player count fits in a `u16`, so this never saturates.
+        count: u16::try_from(sender.len()).unwrap_or(u16::MAX),
+        digest: hasher.finish(),
+    }
 }
 
 fn narrow_u16(field: &'static str, value: usize) -> Result<u16, FortressError> {
@@ -390,7 +422,13 @@ where
     // sync configuration
     sync_config: SyncConfig,
     local_handshake: HandshakeConfig,
+    /// The slot claim this endpoint accepts from its peer. Zero on a spectator link.
+    expected_slots: SlotClaim,
     handshake_failed: Option<IncompatibleSessionReason>,
+    /// Whether this endpoint waits for a joiner. One joiner after another may try, so a refused
+    /// one must not shut out the next (#1195).
+    #[cfg(feature = "hot-join")]
+    awaits_joiner: bool,
 
     // protocol configuration
     protocol_config: ProtocolConfig,
@@ -996,7 +1034,10 @@ impl<T: Config> UdpProtocol<T> {
 
             sync_config,
             local_handshake,
+            expected_slots: SlotClaim::default(),
             handshake_failed: None,
+            #[cfg(feature = "hot-join")]
+            awaits_joiner: false,
 
             protocol_config,
 
@@ -1549,6 +1590,36 @@ impl<T: Config> UdpProtocol<T> {
         }
     }
 
+    /// Makes the handshake check who plays which slot (#1195). `local_slots` are the slots this
+    /// session plays, in ascending order.
+    ///
+    /// A receiver splits each `Input` packet over the slots it registered for the sender, so peers
+    /// that disagree would play wrong inputs. Every player link needs this call before it
+    /// synchronizes; without it, a peer that did call it refuses the link. A spectator link carries
+    /// all slots and does not call it.
+    pub(crate) fn compare_slots(&mut self, local_slots: &[PlayerHandle]) {
+        self.local_handshake.slots = slot_claim(local_slots, &self.handles);
+        self.expected_slots = slot_claim(&self.handles, local_slots);
+    }
+
+    /// States slots this session did not register, as a faulty peer would.
+    #[cfg(all(test, feature = "hot-join"))]
+    pub(crate) fn forge_slots_for_tests(
+        &mut self,
+        local_slots: &[PlayerHandle],
+        remote_slots: &[PlayerHandle],
+    ) {
+        self.local_handshake.slots = slot_claim(local_slots, remote_slots);
+        self.expected_slots = slot_claim(remote_slots, local_slots);
+    }
+
+    /// Lets this endpoint accept a matching peer after it refused another one. For an endpoint
+    /// whose slots are reserved for a joiner.
+    #[cfg(feature = "hot-join")]
+    pub(crate) fn await_joiner(&mut self) {
+        self.awaits_joiner = true;
+    }
+
     /// Moves from `Initializing` to `Synchronizing`, or returns
     /// [`InvalidRequestKind::WrongProtocolState`] from any other state.
     pub(crate) fn synchronize(&mut self) -> Result<(), FortressError> {
@@ -1615,6 +1686,10 @@ impl<T: Config> UdpProtocol<T> {
         rebuilt.floor_round_was_folded = self.floor_round_was_folded;
         // The snapshot opt-in is set after construction, so carry it too (#899).
         rebuilt.input_connect_status_snapshots = self.input_connect_status_snapshots;
+        // The slots are set after construction too (#1195).
+        rebuilt.local_handshake.slots = self.local_handshake.slots;
+        rebuilt.expected_slots = self.expected_slots;
+        rebuilt.awaits_joiner = true;
 
         *self = rebuilt;
         self.synchronize()
@@ -1920,13 +1995,27 @@ impl<T: Config> UdpProtocol<T> {
         }
     }
 
+    /// Refuses a peer whose handshake does not match. The refusal is final, except on an endpoint
+    /// that waits for a joiner: there a later matching request clears it.
     fn observe_handshake(&mut self, theirs: HandshakeConfig) {
-        if self.handshake_failed.is_some() {
-            return;
-        }
-        if let Some(reason) = self.local_handshake.first_mismatch(theirs) {
-            self.handshake_failed = Some(reason);
-            self.event_queue.push_back(Event::Incompatible { reason });
+        let slots_mismatch = (self.expected_slots != theirs.slots).then_some(
+            IncompatibleSessionReason::PlayerSlots {
+                ours: self.expected_slots.count,
+                theirs: theirs.slots.count,
+            },
+        );
+        let mismatch = self
+            .local_handshake
+            .first_mismatch(theirs)
+            .or(slots_mismatch);
+        match (self.handshake_failed, mismatch) {
+            (None, Some(reason)) => {
+                self.handshake_failed = Some(reason);
+                self.event_queue.push_back(Event::Incompatible { reason });
+            },
+            #[cfg(feature = "hot-join")]
+            (Some(_), None) if self.awaits_joiner => self.handshake_failed = None,
+            _ => {},
         }
     }
 

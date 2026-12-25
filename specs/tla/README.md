@@ -116,10 +116,12 @@ runtime refinement mapping and its explicit abstraction gaps.
 The field-reason model covers `NumPlayers` before `InputWidth`, which is enough
 to verify ordering and `ours`/`theirs` orientation. Rust tests for M5 §8.3 must
 still cover every omitted reason (`ProtocolVersion`, `Fps`, `MaxPrediction`,
-`DesyncInterval`, `QueueLength`, `PendingOutputLimit`, `Features`, and `ConfigDigest`), translation into both public
+`DesyncInterval`, `QueueLength`, `PendingOutputLimit`, `Features`, `ConfigDigest`, and `PlayerSlots`), translation into both public
 session event types, and exactly-once delivery across repeated mismatched
 requests. Digest calculation, token entropy, and hostile-source authentication
-are outside this model.
+are outside this model. `PlayerSlots` compares what the peer sent with what the endpoint
+expects, not with its own value, but both ends reach the same verdict, so the model's
+equal-or-refused abstraction still holds.
 
 ### InputQueue.tla
 

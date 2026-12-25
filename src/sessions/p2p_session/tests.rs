@@ -28675,6 +28675,10 @@ mod npeer_mesh {
                 TimeSyncConfig::default(),
             )
             .expect("manual joiner protocol should construct");
+            // The joiner fills slot 2. A spectator link compares no slots (#1195).
+            if queue_length != 0 {
+                proto.compare_slots(&[PlayerHandle::new(2)]);
+            }
             proto.synchronize().expect("fresh protocol synchronizes");
             self.protos.insert(peer, proto);
         }
@@ -36310,11 +36314,13 @@ mod npeer_mesh {
     }
 
     /// #1186: a couch co-op peer left, so both slots of its address are empty. A joiner
-    /// sends input for one player, and the host would split it over two slots, so the host
-    /// turns it away at once and plays on.
+    /// sends input for one player, and the host would split it over two slots. The handshake
+    /// refuses it at both ends (#1195). The host also turns away a joiner that states both
+    /// slots. Either way it plays on.
     #[test]
     fn a_joiner_for_a_slot_that_shares_its_address_is_turned_away() {
-        for npeer in [false, true] {
+        for (npeer, forged) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("npeer: {npeer}, forged: {forged}");
             let bus = MeshBus::new();
             let clock = MeshClock::new();
             let seat = |local| shared_address_seat(&bus, &clock, npeer, local, None);
@@ -36333,7 +36339,7 @@ mod npeer_mesh {
             for handle in [1, 2].map(PlayerHandle::new) {
                 assert!(
                     seats[0].session.hot_join.reserved_slots.contains(&handle),
-                    "npeer: {npeer}: slot {handle} is open again"
+                    "{case}: slot {handle} is open again"
                 );
             }
             let before = seats[0].session.current_frame();
@@ -36353,20 +36359,49 @@ mod npeer_mesh {
                     .add_player(PlayerType::Remote(addr_c()), PlayerHandle::new(3))
                     .expect("survivor");
             }
-            let joiner = builder
+            let mut joiner = builder
                 .start_hot_join_session(bus.socket(addr_b()), addr_a())
                 .expect("joiner builds");
+            if forged {
+                let slots = [1, 2].map(PlayerHandle::new);
+                for (addr, owned) in [(addr_a(), 0), (addr_c(), 3)] {
+                    if let Some(endpoint) = joiner.player_reg.remotes.get_mut(&addr) {
+                        endpoint.forge_slots_for_tests(&slots, &[PlayerHandle::new(owned)]);
+                    }
+                }
+            }
             seats.push(Seat::new(joiner));
 
             drive(&clock, &mut seats, 30);
 
             let joiner = seats.pop().expect("the joiner");
-            assert!(
+            let refused = |seat: &Seat, from: SocketAddr| {
+                seat.saw(|event| {
+                    matches!(event, FortressEvent::IncompatibleSession {
+                        addr,
+                        reason: crate::IncompatibleSessionReason::PlayerSlots { .. },
+                    } if *addr == from)
+                })
+            };
+            assert_eq!(
                 joiner.saw(
                     |event| matches!(event, FortressEvent::Disconnected { addr } if *addr == addr_a())
                 ),
-                "npeer: {npeer}: {:?}",
+                forged,
+                "{case}: {:?}",
                 joiner.events
+            );
+            assert_eq!(
+                refused(&joiner, addr_a()),
+                !forged,
+                "{case}: {:?}",
+                joiner.events
+            );
+            // A forged joiner's first request left before the forgery, so the host may refuse that.
+            assert!(
+                forged || refused(&seats[0], addr_b()),
+                "{case}: {:?}",
+                seats[0].events
             );
             assert_ne!(joiner.session.current_state(), SessionState::Running);
             for seat in &seats {
@@ -36375,13 +36410,70 @@ mod npeer_mesh {
                         event,
                         FortressEvent::JoinRequested { .. } | FortressEvent::PeerJoined { .. }
                     )),
-                    "npeer: {npeer}: {:?}",
+                    "{case}: {:?}",
                     seat.events
                 );
             }
             let host = &seats[0].session;
-            assert!(host.current_frame() > before + 25, "npeer: {npeer}");
+            assert!(host.current_frame() > before + 25, "{case}");
             assert!(host.hot_join.reserved_slots.contains(&PlayerHandle::new(1)));
+        }
+    }
+
+    /// #1195: a joiner that claims the wrong slot is turned away, and a corrected joiner at the
+    /// same address then gets in.
+    #[test]
+    fn a_corrected_joiner_gets_in_after_one_with_the_wrong_slot() {
+        let bus = MeshBus::new();
+        let clock = MeshClock::new();
+        let builder = || {
+            SessionBuilder::<TestConfig>::new()
+                .with_num_players(3)
+                .expect("num players")
+                .with_protocol_config(clock.protocol_config())
+                .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
+        };
+        let mut host = builder();
+        for slot in [0, 2] {
+            host = host
+                .add_player(PlayerType::Local, PlayerHandle::new(slot))
+                .expect("host slot");
+        }
+        let host = host
+            .add_reserved_player(PlayerHandle::new(1), addr_b())
+            .expect("reserved slot")
+            .start_p2p_session(bus.socket(addr_a()))
+            .expect("host builds");
+        let mut seats = vec![Seat::new(host)];
+        drive(&clock, &mut seats, 20);
+
+        for (local, gets_in) in [(2, false), (1, true)] {
+            let mut joiner = builder();
+            for slot in 0..3 {
+                let player = if slot == local {
+                    PlayerType::Local
+                } else {
+                    PlayerType::Remote(addr_a())
+                };
+                joiner = joiner
+                    .add_player(player, PlayerHandle::new(slot))
+                    .expect("joiner slot");
+            }
+            let joiner = joiner
+                .start_hot_join_session(bus.socket(addr_b()), addr_a())
+                .expect("joiner builds");
+            seats.push(Seat::new(joiner));
+            for _ in 0..5 {
+                drive(&clock, &mut seats, 200);
+            }
+            let joiner = seats.pop().expect("the joiner");
+            assert_eq!(
+                joiner.session.current_state() == SessionState::Running,
+                gets_in,
+                "slot {local}: joiner {:?}, host {:?}",
+                joiner.events,
+                seats[0].events
+            );
         }
     }
 
