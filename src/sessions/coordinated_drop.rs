@@ -294,9 +294,11 @@ pub(crate) struct CoordinatedDropState<A> {
     /// own disconnect verdict on the endpoint (a silence timeout, a send-queue
     /// overflow or a goodbye), or a queued intent it started. A superseded or
     /// rebased attempt is re-queued here only for one of these, or for a
-    /// target this peer has its own evidence against (#1125). Bounded by
-    /// `num_players`; a reopened or reactivated slot leaves.
-    pub(crate) local_requests: std::collections::BTreeSet<PlayerHandle>,
+    /// target this peer has its own evidence against (#1125). The value says
+    /// whether the request is automatic, so that a re-queued one keeps its
+    /// survivor-majority check (#1221). Bounded by `num_players`; a reopened
+    /// or reactivated slot leaves.
+    pub(crate) local_requests: BTreeMap<PlayerHandle, bool>,
     pub(crate) deferred_prepares: VecDeque<DeferredDropPrepare>,
     /// At most one non-coordinator prepare waiting for the failover grace.
     pub(crate) fallback_prepare: Option<FallbackDropPrepare>,
@@ -373,7 +375,7 @@ impl<A> Default for CoordinatedDropState<A> {
             active: None,
             queued: std::collections::BTreeSet::new(),
             queued_automatic: std::collections::BTreeSet::new(),
-            local_requests: std::collections::BTreeSet::new(),
+            local_requests: BTreeMap::new(),
             deferred_prepares: VecDeque::new(),
             fallback_prepare: None,
             coordinator_heard_operations: VecDeque::new(),

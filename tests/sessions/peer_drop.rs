@@ -9934,6 +9934,97 @@ fn p2p_removed_target_learns_its_removal_when_one_survivor_remains() -> Result<(
     Ok(())
 }
 
+/// #1221: a timeout removal stays automatic when another removal supersedes it.
+///
+/// 1. A's link from B fails, so A starts an automatic removal of B with C as its witness.
+/// 2. B's own request to remove C reaches A while that attempt is still in inventory. It sorts
+///    first, so A supersedes its attempt and queues B's removal again.
+/// 3. The link recovers, and A and B certify C's removal. The membership is now A and B.
+/// 4. A drains the queued removal of B. One of two members is not a strict majority, so A must fail
+///    closed. Before the fix the removal had become explicit, and A certified it alone while B was
+///    alive and connected.
+#[test]
+fn rebased_timeout_does_not_become_lone_explicit_drop_after_epoch_shrink(
+) -> Result<(), FortressError> {
+    let timeout = Duration::from_secs(1);
+    let long = Duration::from_secs(20);
+    // The removal of handle 2 sorts before the removal of handle 1. The first `PeerDropped` below
+    // checks that order.
+    let (mut sess_a, mut sess_b, mut sess_c, blocked, a_addr, b_addr, _c_addr, clock) =
+        build_filtered_three_player_sessions_with_timeouts([timeout, long, long])?;
+    let (h_a, h_b, h_c) = (
+        PlayerHandle::new(0),
+        PlayerHandle::new(1),
+        PlayerHandle::new(2),
+    );
+    let mut stubs: Vec<GameStub> = (0..3).map(|_| GameStub::new()).collect();
+    for i in 0..6_u32 {
+        poll_three(&mut sess_a, &mut sess_b, &mut sess_c, &clock, 3);
+        advance_session(&mut sess_a, &mut stubs[0], h_a, i)?;
+        advance_session(&mut sess_b, &mut stubs[1], h_b, i + 1000)?;
+        advance_session(&mut sess_c, &mut stubs[2], h_c, i + 2000)?;
+    }
+    poll_three(&mut sess_a, &mut sess_b, &mut sess_c, &clock, 3);
+
+    // Phase 1: B goes silent for A only. B asks to remove C before A's timeout, and resends that
+    // request on every poll.
+    blocked.block(b_addr, a_addr);
+    let mut silent = Duration::ZERO;
+    let mut b_requested = false;
+    loop {
+        clock.advance(POLL_INTERVAL_DETERMINISTIC);
+        silent += POLL_INTERVAL_DETERMINISTIC;
+        sess_c.poll_remote_clients();
+        if !b_requested && silent >= timeout / 2 {
+            sess_b.remove_player(h_c)?;
+            b_requested = true;
+        }
+        sess_b.poll_remote_clients();
+        sess_a.poll_remote_clients();
+        if silent > timeout + POLL_INTERVAL_DETERMINISTIC {
+            break;
+        }
+        assert_eq!(
+            sess_a.current_state(),
+            SessionState::Running,
+            "A must reach its timeout with a witness"
+        );
+    }
+    assert!(b_requested);
+
+    // Phase 2: the link recovers before C answers A's prepare, so A is still in inventory.
+    blocked.unblock(b_addr, a_addr);
+    sess_b.poll_remote_clients();
+    sess_a.poll_remote_clients();
+
+    // Phases 3 and 4.
+    let mut dropped = Vec::new();
+    for _ in 0..200 {
+        poll_three(&mut sess_a, &mut sess_b, &mut sess_c, &clock, 1);
+        for event in sess_a.events() {
+            if let FortressEvent::PeerDropped { handle, .. } = event {
+                dropped.push(handle);
+            }
+        }
+    }
+    assert_eq!(
+        dropped.first(),
+        Some(&h_c),
+        "B's request must win, so that A queues its own again"
+    );
+    assert_eq!(
+        dropped,
+        [h_c],
+        "A must not certify B's removal alone after its own timeout"
+    );
+    assert_ne!(
+        sess_a.current_state(),
+        SessionState::Running,
+        "the queued timeout must fail closed, as an unqueued one does in a two-member session"
+    );
+    Ok(())
+}
+
 // #1003: a `ContinueWithout` survivor used to adopt a peer's gossiped
 // `{disconnected, F}` status through `update_player_disconnects`' propagated
 // path when no coordinated-drop state covered the slot, freezing the slot
