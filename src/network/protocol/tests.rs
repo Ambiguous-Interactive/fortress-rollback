@@ -458,15 +458,18 @@ fn handshake_trace_records_incompatible_request_with_full_config() {
         Some(IncompatibleSessionReason::NumPlayers { ours: 2, theirs: 3 })
     );
 
-    protocol.on_sync_request(matching_sync_request(&protocol, 42));
-    let trace = protocol.handshake_trace().unwrap().unwrap();
-    assert_eq!(
-        trace.last().unwrap().action,
-        HandshakeTraceAction::HandleRequest {
-            request_id: 42,
-            disposition: HandshakeRequestDisposition::AlreadyIncompatible,
-        }
-    );
+    request.random_request = 42;
+    for later in [request, matching_sync_request(&protocol, 42)] {
+        protocol.on_sync_request(later);
+        let trace = protocol.handshake_trace().unwrap().unwrap();
+        assert_eq!(
+            trace.last().unwrap().action,
+            HandshakeTraceAction::HandleRequest {
+                request_id: 42,
+                disposition: HandshakeRequestDisposition::AlreadyIncompatible,
+            }
+        );
+    }
 }
 
 #[cfg(feature = "trace-validation")]
@@ -1408,6 +1411,26 @@ fn failed_handshake_stops_retries_and_timeout_but_keeps_answering() {
         protocol.send_queue.back().map(|message| &message.body),
         Some(&MessageBody::SyncReply(protocol.local_handshake.reply(2)))
     );
+}
+
+/// A late request must not end a connection that already runs.
+#[test]
+fn running_endpoint_answers_a_mismatched_request_and_plays_on() {
+    let mut protocol = create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
+    protocol.synchronize().unwrap();
+    protocol.state = ProtocolState::Running;
+    protocol.event_queue.clear();
+    let mut theirs = protocol.local_handshake;
+    theirs.config.num_players = 3;
+
+    protocol.on_sync_request(theirs.request(9));
+
+    assert_eq!(
+        protocol.send_queue.back().map(|message| &message.body),
+        Some(&MessageBody::SyncReply(protocol.local_handshake.reply(9)))
+    );
+    assert_eq!(protocol.handshake_failed, None);
+    assert!(protocol.event_queue.is_empty());
 }
 
 #[test]

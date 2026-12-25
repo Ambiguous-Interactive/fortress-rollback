@@ -535,6 +535,14 @@ fn fortress_event_replay_desync_fields() {
 // ==========================================
 
 #[test]
+fn player_slots_reason_display_names_both_sides() {
+    assert_eq!(
+        IncompatibleSessionReason::PlayerSlots { ours: 1, theirs: 2 }.to_string(),
+        "player slots (registered for the peer=1, played by the peer=2)"
+    );
+}
+
+#[test]
 fn session_state_display_synchronizing() {
     assert_eq!(SessionState::Synchronizing.to_string(), "Synchronizing");
 }

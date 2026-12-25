@@ -36435,8 +36435,8 @@ mod npeer_mesh {
         }
     }
 
-    /// #1195: a joiner that claims the wrong slot is turned away, and a corrected joiner at the
-    /// same address then gets in.
+    /// #1195: a joiner that claims the wrong slot is turned away for good, and a corrected joiner
+    /// at the same address then gets in. The same holds after that one left.
     #[test]
     fn a_corrected_joiner_gets_in_after_one_with_the_wrong_slot() {
         let bus = MeshBus::new();
@@ -36462,7 +36462,7 @@ mod npeer_mesh {
         let mut seats = vec![Seat::new(host)];
         drive(&clock, &mut seats, 20);
 
-        for (local, gets_in) in [(2, false), (1, true)] {
+        for (local, gets_in) in [(2, false), (1, true), (2, false), (1, true)] {
             let mut joiner = builder();
             for slot in 0..3 {
                 let player = if slot == local {
@@ -36478,10 +36478,19 @@ mod npeer_mesh {
                 .start_hot_join_session(bus.socket(addr_b()), addr_a())
                 .expect("joiner builds");
             seats.push(Seat::new(joiner));
-            for _ in 0..5 {
+            // Longer than the sync timeout.
+            for _ in 0..8 {
                 drive(&clock, &mut seats, 200);
             }
             let joiner = seats.pop().expect("the joiner");
+            assert!(
+                !joiner
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, FortressEvent::SyncTimeout { .. })),
+                "slot {local}: a refused joiner stops trying: {:?}",
+                joiner.events
+            );
             assert_eq!(
                 joiner.session.current_state() == SessionState::Running,
                 gets_in,
@@ -36489,6 +36498,17 @@ mod npeer_mesh {
                 joiner.events,
                 seats[0].events
             );
+            if gets_in {
+                // Without a third machine to witness it, a timeout would halt the host.
+                let host = &mut seats[0].session;
+                host.remove_player(PlayerHandle::new(1)).expect("removal");
+                drive(&clock, &mut seats, 200);
+                assert!(seats[0]
+                    .session
+                    .hot_join
+                    .reserved_slots
+                    .contains(&PlayerHandle::new(1)));
+            }
         }
     }
 
