@@ -17270,6 +17270,86 @@ fn fallback_announcement_after_a_staged_commit_is_accepted() {
     );
 }
 
+/// The rule `RemovalCertificateAgreement.tla` relies on (#573): a participant
+/// that sent its Ready leaves the operation only by committing or by halting
+/// for good, so it never votes for a second certificate.
+#[test]
+fn a_participant_that_voted_never_votes_again() {
+    let target = PlayerHandle::new(4);
+    for reason in [
+        DropAbortReason::Superseded,
+        DropAbortReason::Timeout,
+        DropAbortReason::ParticipantLost,
+    ] {
+        let mut session = five_player_majority_session(PlayerHandle::new(2));
+        let history: Vec<_> = (0..=10)
+            .map(|frame| PlayerInput::new(Frame::new(frame), 7))
+            .collect();
+        session
+            .sync_layer
+            .install_missing_backfill(target, &history)
+            .expect("target history");
+        session.begin_coordinated_drop(target).expect("begin drop");
+        let active = session.coordinated_drop.active.as_ref().expect("active");
+        let (operation, targets) = (active.operation, active.targets.clone());
+        let participants = active.participants.clone();
+        session
+            .coordinated_drop_accept_report_from(inventory_cut_report(operation, 0, 10), Some(0))
+            .expect("the coordinator's cut");
+        session.drive_coordinated_drop();
+        let phase = session
+            .coordinated_drop
+            .active
+            .as_ref()
+            .map(|active| active.phase);
+        assert_eq!(phase, Some(CoordinatedDropPhase::Ready), "{reason:?}");
+
+        session.coordinated_drop_accept_abort(
+            DropAbort {
+                operation,
+                reason,
+                terminal_epoch: operation.terminal_epoch + 1,
+                targets: targets.clone(),
+            },
+            Some(0),
+        );
+        assert!(session.halt_confirmed_ceiling.is_some(), "{reason:?}");
+
+        // Neither the coordinator's retry nor a local request opens an attempt.
+        let retry = DropOperationId {
+            sequence: operation.sequence + 1,
+            terminal_epoch: operation.terminal_epoch + 1,
+            ..operation
+        };
+        let sent = sent_message_count(&session, crate::metrics::MessageKind::DropReport);
+        let coordinator = session
+            .player_reg
+            .remotes
+            .values_mut()
+            .find(|endpoint| endpoint.handles().contains(&PlayerHandle::new(0)))
+            .expect("the coordinator's endpoint");
+        coordinator.force_running_for_tests();
+        coordinator.handle_message(&Message {
+            header: MessageHeader::new(1),
+            body: MessageBody::DropPrepare(DropPrepare {
+                operation: retry,
+                targets,
+                participants,
+            }),
+        });
+        assert_eq!(coordinator.received_drop_message_count(), 1, "{reason:?}");
+        assert!(session.remove_player(target).is_err(), "{reason:?}");
+        session.poll_coordinated_drop();
+        session.poll_coordinated_drop();
+        assert!(session.coordinated_drop.active.is_none(), "{reason:?}");
+        assert_eq!(
+            sent_message_count(&session, crate::metrics::MessageKind::DropReport),
+            sent,
+            "{reason:?}"
+        );
+    }
+}
+
 #[test]
 fn coordinator_conflicting_cut_after_a_fallback_lock_fails_closed() {
     let mut session = five_player_majority_session(PlayerHandle::new(2));
@@ -29313,6 +29393,10 @@ mod npeer_mesh {
                 "lied to {lied_to:?}"
             );
             assert_eq!(outcome.halted, [false; 4], "lied to {lied_to:?}");
+            assert!(
+                outcome.states.iter().all(Option::is_some),
+                "a survivor did not play past the cut, lied to {lied_to:?}"
+            );
             let split = !lied_to.is_empty();
             assert_eq!(outcome.desynced, [split; 4], "lied to {lied_to:?}");
             for (survivor, state) in outcome.states.iter().enumerate() {

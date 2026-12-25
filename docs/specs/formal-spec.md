@@ -1136,13 +1136,15 @@ attempts are retried, and when the removed player sent different inputs to
 different peers. Three rules carry it: a Ready counts only if its digest equals
 the local lock, two certificate quorums share a voter, and a voter never votes
 again, because it leaves the operation only by committing or by halting for
-good.
+good. The model assumes the last rule for the shipped configuration;
+`a_participant_that_voted_never_votes_again` checks it in the code.
 
 **Limit.** The digest covers the target's input *at the cut frame only*. If the
 target equivocated below the cut, survivors can commit one certificate over
 different histories. That is ordinary equivocation (B1 in the
 [threat model](../threat-model.md)): the checksum exchange between the
-survivors can report it, and nothing prevents it. With an honest target the full
+survivors can report it, if `DesyncDetection` is on and the application saves
+checksums, and nothing prevents it. With an honest target the full
 histories agree.
 
 **Verification:** `specs/tla/RemovalCertificateAgreement.tla` checks four

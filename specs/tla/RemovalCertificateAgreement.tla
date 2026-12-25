@@ -129,7 +129,10 @@ Commit(p) ==
     /\ committed' = [committed EXCEPT ![p] = Certificate(p)]
     /\ UNCHANGED <<below, at, attempt, cut, lock, announced, votes>>
 
-(* A superseded attempt is retried only before it has a cut.               *)
+(* A superseded attempt is retried only before it has a cut. Later, any     *)
+(* abort halts the participant for good; the Rust test                     *)
+(* `a_participant_that_voted_never_votes_again` pins that. Its old vote     *)
+(* stays in `votes` while the others may go on in attempt 2.               *)
 Retry(p) ==
     /\ Open(p) /\ attempt[p] = 1
     /\ (cut[p] = NONE \/ RULE = "VoteAgain")
