@@ -491,6 +491,14 @@ fn p2p_set_input_delay_mid_session_survives_seeded_chaos() -> Result<(), Fortres
 
 #[test]
 fn p2p_set_input_delay_pending_output_full_preserves_delay() -> Result<(), FortressError> {
+    // From delay 1, the reported delta must be the difference and not the new delay.
+    for delay in [0, 1] {
+        assert_full_pending_output_refuses_an_increase(delay)?;
+    }
+    Ok(())
+}
+
+fn assert_full_pending_output_refuses_an_increase(delay: usize) -> Result<(), FortressError> {
     let clock = TestClock::new();
     let (s1, s2, a1, a2) = create_channel_pair();
     let protocol_config = ProtocolConfig {
@@ -503,14 +511,14 @@ fn p2p_set_input_delay_pending_output_full_preserves_delay() -> Result<(), Fortr
         .with_protocol_config(protocol_config.clone())
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
         .add_player(PlayerType::Remote(a2), PlayerHandle::new(1))?
-        .with_input_delay(0)?
+        .with_input_delay(delay)?
         .start_p2p_session(s1)?;
 
     let mut sess2 = SessionBuilder::<StubConfig>::new()
         .with_protocol_config(protocol_config)
         .add_player(PlayerType::Remote(a1), PlayerHandle::new(0))?
         .add_player(PlayerType::Local, PlayerHandle::new(1))?
-        .with_input_delay(0)?
+        .with_input_delay(delay)?
         .start_p2p_session(s2)?;
 
     synchronize_sessions_deterministic(&mut sess1, &mut sess2, &clock, &SyncConfig::default())
@@ -532,7 +540,7 @@ fn p2p_set_input_delay_pending_output_full_preserves_delay() -> Result<(), Fortr
     let frame_before = sess1.current_frame();
     let confirmed_before = sess1.confirmed_frame();
     let err = sess1
-        .set_input_delay(1)
+        .set_input_delay(delay + 1)
         .expect_err("pending-output capacity should reject the delay increase");
     assert!(
         matches!(
@@ -547,7 +555,7 @@ fn p2p_set_input_delay_pending_output_full_preserves_delay() -> Result<(), Fortr
         "expected InputDelayMidSessionPendingOutputFull, got {err:?}"
     );
 
-    assert_eq!(sess1.input_delay(), 0);
+    assert_eq!(sess1.input_delay(), delay);
     assert_eq!(
         sess1.current_frame(),
         frame_before,
