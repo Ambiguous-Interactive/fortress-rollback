@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking:** the string-based `FortressError::{InvalidRequest, InvalidFrame, SerializationError, InternalError, SocketError}`, which 0.16 no longer returned. Use the `Structured` variants (#1163).
 - **Breaking:** `SessionBuilder::with_max_frames_behind` and `with_catchup_speed`: use `with_spectator_config`. `with_sparse_saving_mode`: use `with_save_mode` (#1163).
+- **Breaking:** `NetworkStats` fields `last_compared_frame`, `local_checksum`, `remote_checksum` and `checksums_match`: they were empty after most comparisons, so a check missed real desyncs. Use `sync_health` and the new `PeerMetrics::last_verified_frame` (#1196).
 - **Breaking:** the hidden public modules `error`, `frame_info`, `input_queue`, `sync_layer` and `time_sync`. Import public types from the crate root, such as `fortress_rollback::FortressError`; the internal ones stay only in the unstable `__internal` (#1173).
 - **Breaking:** the hidden public modules `sessions` and `network`. Import from the crate root, such as `fortress_rollback::ReplaySession`; `network::codec` is now `fortress_rollback::codec`, and internal items stay only in `__internal` (#1173).
 - **Breaking:** the `_iter` form of each handle getter on `P2PSession`, `SyncTestSession` and `PlayerRegistry`, such as `local_player_handles_iter`. Use the name without `_iter`, which returns a `HandleVec` (#1173).

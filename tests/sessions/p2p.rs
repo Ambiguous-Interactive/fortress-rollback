@@ -26,6 +26,7 @@ use fortress_rollback::telemetry::CollectingObserver;
 use fortress_rollback::{
     DesyncDetection, FortressError, FortressEvent, FortressRequest, Frame, MessageKind, P2PSession,
     PlayerHandle, PlayerType, ProtocolConfig, RequestVec, SaveMode, SessionBuilder, SessionState,
+    SyncHealth,
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -532,6 +533,68 @@ fn test_desyncs_detected() -> Result<(), FortressError> {
     assert_eq!(desync_remote_checksum1, desync_local_checksum2);
     assert_eq!(desync_remote_checksum2, desync_local_checksum1);
 
+    Ok(())
+}
+
+/// The user guide's desync check, read once per frame right after `advance_frame`, reports a real
+/// desync from the first `DesyncDetected` event on. The `NetworkStats` checksum fields it replaced
+/// were empty on every such check (#1196).
+#[test]
+fn sync_health_reports_a_real_desync_on_every_check() -> Result<(), FortressError> {
+    for interval in [1_u32, 10, 60] {
+        let clock = TestClock::new();
+        let (s1, s2, a1, a2) = create_channel_pair();
+        let desync_mode = DesyncDetection::On { interval };
+        let mut sess1 = SessionBuilder::<StubConfig>::new()
+            .with_protocol_config(protocol_config(&clock))
+            .add_player(PlayerType::Local, PlayerHandle::new(0))?
+            .add_player(PlayerType::Remote(a2), PlayerHandle::new(1))?
+            .with_desync_detection_mode(desync_mode)
+            .start_p2p_session(s1)?;
+        let mut sess2 = SessionBuilder::<StubConfig>::new()
+            .with_protocol_config(protocol_config(&clock))
+            .add_player(PlayerType::Remote(a1), PlayerHandle::new(0))?
+            .add_player(PlayerType::Local, PlayerHandle::new(1))?
+            .with_desync_detection_mode(desync_mode)
+            .start_p2p_session(s2)?;
+        synchronize_sessions_deterministic(&mut sess1, &mut sess2, &clock, &SyncConfig::default())
+            .expect("Sessions should synchronize");
+        drain_sync_events(&mut sess1, &mut sess2);
+
+        let mut stub1 = CorruptibleGameStub::with_corruption_from(100);
+        let mut stub2 = GameStub::new();
+        let (mut checks, mut desynced) = (0, false);
+        for frame in 0..200 {
+            poll_with_advance(&mut sess1, &mut sess2, &clock, 3);
+            sess1.add_local_input(PlayerHandle::new(0), StubInput { inp: frame })?;
+            sess2.add_local_input(PlayerHandle::new(1), StubInput { inp: frame })?;
+            stub1.handle_requests(sess1.advance_frame()?);
+            stub2.handle_requests(sess2.advance_frame()?);
+
+            desynced |= sess1
+                .events()
+                .any(|event| matches!(event, FortressEvent::DesyncDetected { .. }));
+            let health = sess1.sync_health(PlayerHandle::new(1));
+            assert_eq!(
+                matches!(health, Some(SyncHealth::DesyncDetected { .. })),
+                desynced,
+                "interval {interval}, frame {frame}: {health:?}"
+            );
+            checks += usize::from(desynced);
+        }
+        assert!(checks > 50, "interval {interval}: only {checks} checks");
+
+        // The last scheduled frame before the corruption, for this peer and for the session.
+        let interval = i32::try_from(interval).expect("small interval");
+        let verified = Some(Frame::new((100 - 1) / interval * interval));
+        assert_eq!(
+            sess1
+                .peer_metrics(PlayerHandle::new(1))?
+                .last_verified_frame,
+            verified
+        );
+        assert_eq!(sess1.last_verified_frame(), verified);
+    }
     Ok(())
 }
 

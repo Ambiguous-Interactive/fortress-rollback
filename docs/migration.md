@@ -9,8 +9,8 @@ Fortress Rollback is the correctness-first, verified fork of the original `ggrs`
 
 ## Upgrading from 0.16
 
-The next release removes API and import paths that duplicated another form, and renames one method (#1163, #1173). Each
-removed item has a direct replacement:
+The next release removes API and import paths that duplicated another form (#1163, #1173), renames one method, and
+removes four `NetworkStats` fields that hid desyncs (#1196). Each removed item has a replacement:
 
 | Removed | Use instead |
 | --- | --- |
@@ -24,6 +24,8 @@ removed item has a direct replacement:
 | `FortressError::SerializationError { context }` | `SerializationErrorStructured { kind }` |
 | `FortressError::InternalError { context }` | `InternalErrorStructured { kind }` |
 | `FortressError::SocketError { context }` | `SocketErrorStructured { kind }` |
+| `NetworkStats::checksums_match`, `local_checksum`, `remote_checksum` | `P2PSession::sync_health(handle)`, or the `DesyncDetected` event |
+| `NetworkStats::last_compared_frame` | `P2PSession::peer_metrics(handle)?.last_verified_frame`, which counts only matching frames |
 | `P2PSession::disconnect_player` | `halt_and_disconnect` to end the session, or `remove_player` to drop one player and keep playing |
 | `try_to_json`, `try_to_json_pretty` | `to_json`, `to_json_pretty`, which now return `Result` |
 | `local_player_handles_iter`, `remote_player_handles_iter`, `spectator_handles_iter`, `all_player_handles_iter`, `handles_by_address_iter` | The same name without `_iter`, which returns a `HandleVec` |
@@ -37,6 +39,17 @@ Release 0.16 no longer returned the removed error variants, so a match only need
 If you built one yourself, use the matching kind's `Custom(&'static str)` variant. It takes a static
 string, so log any run-time detail separately. To keep the old `Option` from a spectator start or from
 `to_json`, add `.ok()`.
+
+The four `NetworkStats` checksum fields were empty right after a comparison, so a check of `checksums_match` missed
+real desyncs. `sync_health` keeps reporting a desync once it is found:
+
+```rust
+// Before: this almost never saw a desync.
+if session.network_stats(handle)?.checksums_match == Some(false) { /* ... */ }
+
+// After
+if let Some(SyncHealth::DesyncDetected { frame, .. }) = session.sync_health(handle) { /* ... */ }
+```
 
 `halt_and_disconnect` behaves as `disconnect_player` did. The old name hid that it ends the session,
 so check each call: most code that kicks a player wants `remove_player`.
@@ -559,20 +572,10 @@ if session.is_synchronized() {
     println!("All peers in sync");
 }
 
-// Get the highest verified frame
+// Get the frame up to which every connected peer is verified
 if let Some(frame) = session.last_verified_frame() {
     println!("Verified sync up to frame {}", frame);
 }
-```
-
-### NetworkStats Checksum Fields
-
-`NetworkStats` now includes desync detection fields:
-
-```rust
-let stats = session.network_stats(peer_handle)?;
-println!("Last compared: {:?}", stats.last_compared_frame);
-println!("Checksums match: {:?}", stats.checksums_match);
 ```
 
 ## Important Behavioral Differences
