@@ -2227,6 +2227,8 @@ fortress-rollback = { version = "0.16", features = ["paranoid"] }
 Enables reserved-slot joins and rejoins in a running session. The player count and input wire
 width remain fixed; the host transfers a bounded state snapshot into a reserved or gracefully
 dropped slot. This feature adds `Serialize + DeserializeOwned` bounds to `Config::State`.
+A joiner fills exactly one slot, so a slot that shares its address with another player cannot be
+joined.
 
 ```toml
 [dependencies]

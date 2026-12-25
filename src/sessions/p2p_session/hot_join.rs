@@ -165,6 +165,38 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
+    /// Refuses a join for a slot that shares its address with another slot (#1186), and returns
+    /// `true` if it did.
+    ///
+    /// A joiner sends input for exactly one player, but this endpoint splits every packet over all
+    /// the slots it owns, so the host would read wrong inputs. If another slot is live, a serve
+    /// would also disturb the match: with two machines it ends by disconnecting that player, with
+    /// more it pauses everyone. So a live player's request is only ignored; a joiner is told at
+    /// once.
+    ///
+    /// The builder rejects a reserved slot that shares its address, but every slot of a dropped
+    /// couch co-op peer becomes reserved.
+    #[cfg(feature = "hot-join")]
+    fn refuse_shared_address_join(&mut self, handle: PlayerHandle, addr: &T::Address) -> bool {
+        let Some(endpoint) = self.player_reg.remotes.get(addr) else {
+            return false;
+        };
+        if endpoint.handles().len() <= 1 {
+            return false;
+        }
+        report_violation!(
+            ViolationSeverity::Warning,
+            ViolationKind::NetworkProtocol,
+            "Refusing hot-join request for slot {} from {:?}: the slot shares its address with another slot",
+            handle,
+            addr
+        );
+        if self.hot_join.endpoint_is_reserved(endpoint) {
+            self.dismiss_joiner(addr);
+        }
+        true
+    }
+
     /// Host side of 2-peer hot-join: an **ack-gated, pause-based** transaction. While a serve is
     /// open, [`advance_frame`](Self::advance_frame) pauses the host, which keeps the cached serve
     /// frame in the prediction window.
@@ -218,6 +250,9 @@ impl<T: Config> P2PSession<T> {
             let handle = PlayerHandle::new(requested);
             if !self.hot_join.reserved_slots.contains(&handle) {
                 // A duplicate after the slot was filled, or a bogus request.
+                continue;
+            }
+            if self.refuse_shared_address_join(handle, &addr) {
                 continue;
             }
             // Never re-capture: the cached snapshot frame must stay stable while paused.
@@ -3632,8 +3667,8 @@ impl<T: Config> P2PSession<T> {
 }
 
 /// Whether an endpoint carrying `handles` streams to an N-peer joiner from its activation frame
-/// (#1045). One live slot is enough, even beside a dead one (#1051): that dead slot can only be
-/// rejoined after the live peer leaves, which rebuilds the endpoint and clears the floor. An
+/// (#1045). One live slot is enough, even beside a dead one (#1051): nobody can join a slot that
+/// shares its address (#1186), so that dead slot never needs a later floor. An
 /// endpoint with only dead slots gets no floor, because a later joiner streams from its own, later
 /// activation frame.
 #[cfg(feature = "hot-join")]

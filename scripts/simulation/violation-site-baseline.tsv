@@ -28,6 +28,7 @@ site_id	kind	message_json
 187ea4d6002d1987	NetworkProtocol	"\"Failed to reserve {} player inputs for deserialization\""
 18ba573825c5ce2f	ArithmeticOverflow	"\"Frame overflow in {}: {} + {} would overflow\""
 195e069a47302683	InputQueue	"\"Attempted to get input while prediction error exists (first_incorrect_frame={})\""
+199bac099f81e032	NetworkProtocol	"\"Refusing hot-join request for slot {} from {:?}: the slot shares its address with another slot\""
 1adf742462380097	NetworkProtocol	"\"Invalid byte range for player {}: {}..{} (total length: {})\""
 1c6c8ec1a201a2ea	InternalError	"\"Failed to capture N-peer hot-join snapshot at frame {}: {}\""
 1d33bbd9be28fada	FrameSync	"\"N-peer hot-join joiner cannot comply with the mesh's disconnect fold for slot {}: the converged freeze frame {} sits strictly below the joiner's snapshot baseline {} (no history below the baseline exists to re-roll or re-simulate); failing closed and tearing down \u2014 rejoin with a fresh session\""

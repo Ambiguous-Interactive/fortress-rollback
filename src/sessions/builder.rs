@@ -519,7 +519,8 @@ impl<T: Config> SessionBuilder<T> {
     /// address). Slots dropped via the legacy
     /// [`disconnect_player`](P2PSession::disconnect_player) (a `Halt`-style
     /// disconnect), or dropped while hot-join serving is disabled, are **not** made
-    /// re-joinable.
+    /// re-joinable. Neither are slots that shared one address, such as a couch
+    /// co-op peer's: a joiner fills exactly one slot, so the host turns it away.
     ///
     /// Hot-join requires `max_prediction >= 1`: in lockstep mode
     /// (`max_prediction == 0`) the host never saves a loadable state and so can never serve
@@ -567,6 +568,10 @@ impl<T: Config> SessionBuilder<T> {
     /// Calling this implies hot-join serving (it sets the same flag as
     /// [`with_hot_join(true)`](Self::with_hot_join)) so the session cannot be
     /// misconfigured with a reserved slot but no serving.
+    ///
+    /// Each reserved slot needs an address of its own: a joiner fills exactly one
+    /// slot, so [`start_p2p_session`](Self::start_p2p_session) rejects a reserved
+    /// slot that shares its address with another remote player.
     ///
     /// Every peer in the session should register the same reserved slot; only
     /// the serving host opens the snapshot handshake. Registering it as an
@@ -1437,6 +1442,19 @@ impl<T: Config> SessionBuilder<T> {
         addrs.len()
     }
 
+    /// Whether a reserved slot has the same address as another remote player.
+    #[cfg(feature = "hot-join")]
+    fn reserved_slot_shares_its_address(&self) -> bool {
+        self.reserved_slots.iter().any(|reserved| {
+            let Some(PlayerType::Remote(addr)) = self.player_reg.handles.get(reserved) else {
+                return false;
+            };
+            self.player_reg.handles.iter().any(|(handle, player)| {
+                handle != reserved && matches!(player, PlayerType::Remote(other) if other == addr)
+            })
+        })
+    }
+
     /// Consumes the builder to construct a [`P2PSession`] and starts synchronization of endpoints.
     /// # Errors
     /// - Returns a [`FortressError`] if insufficient players have been registered.
@@ -1444,6 +1462,9 @@ impl<T: Config> SessionBuilder<T> {
     ///   hot-joins (`with_hot_join(true)` or any reserved slot) while
     ///   `max_prediction == 0` (lockstep): the host never saves a loadable state, so it
     ///   could never capture a snapshot to serve a joiner. Requires the
+    ///   `hot-join` feature.
+    /// - Returns [`InvalidRequestKind::NotSupported`] if a reserved slot has the
+    ///   same address as another remote player, reserved or not. Requires the
     ///   `hot-join` feature.
     /// - Returns [`InvalidRequestKind::NotSupported`] if this host serves
     ///   hot-joins (`with_hot_join(true)` or any reserved slot) in a mesh of 3
@@ -1488,6 +1509,17 @@ impl<T: Config> SessionBuilder<T> {
             return Err(InvalidRequestKind::NotSupported {
                 operation:
                     "hot-join host with max_prediction == 0 (lockstep); hot-join requires max_prediction >= 1",
+            }
+            .into());
+        }
+
+        // A joiner sends input for exactly one player, but an endpoint splits
+        // each packet over all the slots it owns (#1186).
+        #[cfg(feature = "hot-join")]
+        if self.reserved_slot_shares_its_address() {
+            return Err(InvalidRequestKind::NotSupported {
+                operation:
+                    "a reserved slot at the address of another remote player; a hot-joiner fills exactly one slot, so each reserved slot needs its own address",
             }
             .into());
         }

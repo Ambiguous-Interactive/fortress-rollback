@@ -2003,7 +2003,9 @@ impl<T: Config> P2PSession<T> {
     ///
     /// - On a session that serves hot-joins (`SessionBuilder::with_hot_join`), a removed slot
     ///   becomes reserved again, so a peer can refill it from the same address with
-    ///   `SessionBuilder::start_hot_join_session`. Otherwise the slot stays dropped.
+    ///   `SessionBuilder::start_hot_join_session`. Otherwise the slot stays dropped. If the address
+    ///   held several players, none of their slots can be refilled: a joiner fills exactly one slot,
+    ///   so the host turns it away.
     /// - If the slot is in the middle of a hot-join reactivation, the call first closes that
     ///   attempt. Without evidence that the join committed, the slot's frozen state is restored and
     ///   the call typically reports the slot as already removed. With it, the removal applies to
