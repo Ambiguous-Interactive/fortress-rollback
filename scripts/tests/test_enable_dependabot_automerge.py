@@ -310,7 +310,7 @@ def test_workflow_enables_auto_merge_with_the_automation_app_token() -> None:
     assert run.index("AUTO_COMMIT_APP_ID") < run.index("RELEASE_APP_ID")
 
     assert str(token["uses"]).startswith(
-        "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc"
+        "actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e"
     )
     assert token["if"] == "${{ steps.app-credentials.outputs.available == 'true' }}"
     permissions = {
