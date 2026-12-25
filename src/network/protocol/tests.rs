@@ -1274,6 +1274,7 @@ fn reply_validates_echo_before_config_and_mismatch_is_terminal() {
         create_protocol(vec![PlayerHandle::new(0)], 2, 1, 8);
     protocol.synchronize().unwrap();
     let valid_random = *protocol.sync_random_requests.iter().next().unwrap();
+    protocol.send_sync_request();
     let initial_remaining = protocol.sync_remaining_roundtrips;
     let mut theirs = protocol.local_handshake;
     theirs.config.fps = 120;
@@ -1292,6 +1293,12 @@ fn reply_validates_echo_before_config_and_mismatch_is_terminal() {
             ours: 60,
             theirs: 120,
         })
+    );
+    // A matching reply to a request that is still outstanding does not revive the handshake.
+    let outstanding = *protocol.sync_random_requests.iter().next().unwrap();
+    protocol.on_sync_reply(
+        MessageHeader::new(999),
+        protocol.local_handshake.reply(outstanding),
     );
     assert_eq!(protocol.remote_conn_id, 0);
     assert_eq!(protocol.sync_remaining_roundtrips, initial_remaining);

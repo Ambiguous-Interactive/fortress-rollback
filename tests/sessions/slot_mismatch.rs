@@ -65,6 +65,12 @@ const FAULTS: [Fault; 9] = [
     Fault::Isolate(12),
 ];
 
+fn fault_cases() -> impl Iterator<Item = (Fault, Start)> {
+    FAULTS
+        .into_iter()
+        .flat_map(|fault| [(fault, Start::BeforeSync), (fault, Start::AfterSync)])
+}
+
 /// Enough frames for the default [`DesyncDetection`] to compare frame 60.
 const ROUNDS: u32 = 120;
 
@@ -225,8 +231,17 @@ struct Outcome {
     running: Vec<bool>,
 }
 
+/// When the fault of a run begins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Start {
+    /// With the first packet of the handshake.
+    BeforeSync,
+    /// After every peer had time to synchronize on a clean network.
+    AfterSync,
+}
+
 /// Runs one peer per entry of `views`, which names the peer that plays each slot.
-fn run(views: &[&[usize]], fault: Fault, rounds: u32) -> Outcome {
+fn run(views: &[&[usize]], fault: Fault, start: Start, rounds: u32) -> Outcome {
     let clock = TestClock::new();
     let net = SimNet::new(1195, clock.as_protocol_clock());
     let addrs: Vec<SocketAddr> = (0..views.len())
@@ -235,7 +250,8 @@ fn run(views: &[&[usize]], fault: Fault, rounds: u32) -> Outcome {
     let mut peers: Vec<Peer> = (0..views.len())
         .map(|i| Peer::new(i, &net, &clock, &addrs, views[i]))
         .collect();
-    for _ in 0..200 {
+    let clean_rounds = if start == Start::AfterSync { 200 } else { 0 };
+    for _ in 0..clean_rounds {
         for peer in &mut peers {
             peer.poll();
         }
@@ -278,6 +294,10 @@ fn run(views: &[&[usize]], fault: Fault, rounds: u32) -> Outcome {
     for round in 0..rounds {
         // The packets of the last faulty round are the first to arrive.
         if round + 1 == faulty_rounds {
+            if start == Start::BeforeSync {
+                // Peer A is behind every fault.
+                assert!(peers[0].reports.is_empty(), "the handshake meets the fault");
+            }
             set_fault(false);
         }
         for (i, peer) in peers.iter_mut().enumerate() {
@@ -298,9 +318,12 @@ fn run(views: &[&[usize]], fault: Fault, rounds: u32) -> Outcome {
 
 /// Asserts that every peer refuses the session as a slot mismatch, and that no game plays a frame.
 fn assert_every_peer_refuses(views: &[&[usize]]) {
-    for fault in FAULTS {
-        let outcome = run(views, fault, ROUNDS);
-        let case = format!("views {views:?}, {fault:?}: {:?}", outcome.reports);
+    for (fault, start) in fault_cases() {
+        let outcome = run(views, fault, start, ROUNDS);
+        let case = format!(
+            "views {views:?}, {fault:?} {start:?}: {:?}",
+            outcome.reports
+        );
         assert!(outcome.frames.iter().all(|&frame| frame == 0), "{case}");
         assert!(outcome.wrong.iter().all(Vec::is_empty), "{case}");
         for (peer, reports) in outcome.reports.iter().enumerate() {
@@ -322,9 +345,9 @@ fn peers_that_agree_report_nothing_and_play_true_inputs() {
         &[&[0, 1, 2], &[0, 1, 2], &[0, 1, 2]],
     ];
     for views in layouts {
-        for fault in FAULTS {
-            let outcome = run(views, fault, ROUNDS);
-            let case = format!("views {views:?}, {fault:?}");
+        for (fault, start) in fault_cases() {
+            let outcome = run(views, fault, start, ROUNDS);
+            let case = format!("views {views:?}, {fault:?} {start:?}");
             assert!(
                 outcome.reports.iter().all(Vec::is_empty),
                 "{case}: {:?}",
@@ -344,7 +367,12 @@ fn peers_that_agree_report_nothing_and_play_true_inputs() {
 /// Control: the handshake compares the total player count, so this mismatch never plays.
 #[test]
 fn a_different_total_player_count_is_refused_at_the_handshake() {
-    let outcome = run(&[&[0, 1, 1], &[0, 1]], Fault::Clean, ROUNDS);
+    let outcome = run(
+        &[&[0, 1, 1], &[0, 1]],
+        Fault::Clean,
+        Start::BeforeSync,
+        ROUNDS,
+    );
     assert_eq!(outcome.frames, [0, 0]);
     for reports in &outcome.reports {
         assert!(

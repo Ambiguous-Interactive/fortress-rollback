@@ -533,11 +533,11 @@ SEND: SyncRequest { random: rand(), handshake: local_handshake }
 
 -- Responder (on SyncRequest)
 SEND: SyncReply { random: request.random, handshake: local_handshake }
-first_mismatch(local_handshake, request.handshake) != None →
+first_mismatch(local_handshake, request.handshake) != None ∧ ¬awaits_joiner →
     handshake_failed := first_mismatch(local_handshake, request.handshake)
 
 -- Initiator (on SyncReply where reply.random ∈ sync_requests)
-first_mismatch(local_handshake, reply.handshake) != None →
+first_mismatch(local_handshake, reply.handshake) != None ∧ ¬awaits_joiner →
     handshake_failed := first_mismatch(local_handshake, reply.handshake)
 first_mismatch(local_handshake, reply.handshake) = None → sync_remaining := sync_remaining - 1
 sync_remaining = 0 → state := Running
