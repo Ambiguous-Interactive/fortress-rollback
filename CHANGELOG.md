@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Pre-existing:** a session that learns it must correct a frame older than it can still roll back to now fails closed at that frame. It used to correct only the later frames, log a warning, and run on with a wrong state it reported as confirmed (#1176).
 - **Pre-existing:** a halted host no longer opens or commits a hot-join; it turns the joiner away at once. A joiner with `ContinueWithout` or in a mesh of 3+ machines now reports `Disconnected` if its host says goodbye before the join completes; it used to wait forever (#1175).
 - **Pre-existing:** in a mesh of 5 or more machines, a survivor whose hot-joiner died or was turned away just before the join committed kept trusting other peers' confirmed-frame floors from before that. It now waits for new ones (#1167).
+- **Pre-existing:** a hot-join for a slot that shares its address with another slot is refused, and `start_p2p_session` rejects such a reserved slot. It disconnected a live player there, or froze a mesh of 3+ machines; a completed join desynced (#1186).
 
 ## [0.16.0] - 2026-12-20
 

@@ -5010,6 +5010,51 @@ fn two_machine_hot_join_host_with_input_delay_still_constructs() -> Result<(), F
     Ok(())
 }
 
+/// #1186: a joiner sends input for exactly one player, so a reserved slot cannot share its
+/// address with another player. A spectator at that address has its own endpoint and is fine.
+#[test]
+fn a_reserved_slot_that_shares_its_address_is_rejected() -> Result<(), FortressError> {
+    type Setup = fn(
+        SessionBuilder<StubConfig>,
+        std::net::SocketAddr,
+    ) -> Result<SessionBuilder<StubConfig>, FortressError>;
+    let cases: [(&str, bool, Setup); 3] = [
+        ("a live player", false, |builder, addr| {
+            builder.add_player(PlayerType::Remote(addr), PlayerHandle::new(2))
+        }),
+        ("another reserved slot", false, |builder, addr| {
+            builder.add_reserved_player(addr, PlayerHandle::new(2))
+        }),
+        ("a spectator", true, |builder, addr| {
+            builder
+                .add_player(PlayerType::Local, PlayerHandle::new(2))?
+                .add_player(PlayerType::Spectator(addr), PlayerHandle::new(3))
+        }),
+    ];
+    for (name, accepted, setup) in cases {
+        let clock = TestClock::new();
+        let (host_socket, _remote_socket, _host_addr, remote_addr) =
+            crate::common::create_channel_pair();
+        let builder = SessionBuilder::<StubConfig>::new()
+            .with_protocol_config(protocol_config(&clock))
+            .with_num_players(3)?
+            .add_player(PlayerType::Local, PlayerHandle::new(0))?
+            .add_reserved_player(remote_addr, PlayerHandle::new(1))?;
+        let result = setup(builder, remote_addr)?.start_p2p_session(host_socket);
+        match result {
+            Ok(_) => assert!(accepted, "{name}: must be rejected"),
+            Err(FortressError::InvalidRequestStructured {
+                kind: fortress_rollback::InvalidRequestKind::NotSupported { operation },
+            }) => {
+                assert!(!accepted, "{name}: {operation}");
+                assert!(operation.contains("own address"), "{name}: {operation}");
+            },
+            Err(error) => panic!("{name}: unexpected error {error}"),
+        }
+    }
+    Ok(())
+}
+
 /// Mirror scoping measures MACHINES, not handles: two remote handles sharing
 /// one machine address plus a local player is a 2-machine mesh, so even under
 /// `SaveMode::Sparse` (which an N>=3 mesh would reject) it still constructs.
