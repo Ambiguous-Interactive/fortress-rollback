@@ -1,5 +1,3 @@
-use crate::Frame;
-
 /// The `NetworkStats` struct contains statistics about the current session.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 #[must_use = "NetworkStats should be inspected or used after being queried"]
@@ -27,38 +25,6 @@ pub struct NetworkStats {
     pub local_frames_behind: i32,
     /// The same as [`local_frames_behind`](Self::local_frames_behind), but calculated from the perspective of the remote player.
     pub remote_frames_behind: i32,
-
-    // === Checksum/Desync Detection Fields ===
-    /// The most recent frame for which checksums were compared between peers.
-    ///
-    /// This is `None` if no checksum comparison has occurred yet (e.g., early
-    /// in the session or if desync detection is disabled).
-    pub last_compared_frame: Option<Frame>,
-
-    /// The local checksum at [`last_compared_frame`](Self::last_compared_frame).
-    ///
-    /// This is the checksum computed locally from the saved game state at that frame.
-    /// Compare with [`remote_checksum`](Self::remote_checksum) to check for desync.
-    pub local_checksum: Option<u128>,
-
-    /// The remote checksum at [`last_compared_frame`](Self::last_compared_frame).
-    ///
-    /// This is the checksum received from the remote peer for that frame.
-    /// Compare with [`local_checksum`](Self::local_checksum) to check for desync.
-    pub remote_checksum: Option<u128>,
-
-    /// Whether checksums matched at the most recently compared frame.
-    ///
-    /// This is a convenience field derived from comparing
-    /// [`local_checksum`](Self::local_checksum) and
-    /// [`remote_checksum`](Self::remote_checksum). It is `None` if no
-    /// comparison has occurred.
-    ///
-    /// * `Some(true)` - Checksums match, peers are synchronized
-    /// * `Some(false)` - **DESYNC DETECTED** - game state has diverged
-    /// * `None` - No comparison available yet
-    ///
-    pub checksums_match: Option<bool>,
 }
 
 impl NetworkStats {
@@ -77,51 +43,13 @@ impl std::fmt::Display for NetworkStats {
             kbps_sent,
             local_frames_behind,
             remote_frames_behind,
-            last_compared_frame,
-            local_checksum,
-            remote_checksum,
-            checksums_match,
         } = self;
 
         write!(
             f,
-            "NetworkStats {{ ping: {}ms, queue: {}, kbps: {}, local_behind: {}, remote_behind: {}",
+            "NetworkStats {{ ping: {}ms, queue: {}, kbps: {}, local_behind: {}, remote_behind: {} }}",
             ping, send_queue_len, kbps_sent, local_frames_behind, remote_frames_behind
-        )?;
-
-        // Include checksum fields if any checksum data is available
-        if last_compared_frame.is_some()
-            || local_checksum.is_some()
-            || remote_checksum.is_some()
-            || checksums_match.is_some()
-        {
-            write!(f, ", last_compared_frame: ")?;
-            match last_compared_frame {
-                Some(frame) => write!(f, "{}", frame.as_i32())?,
-                None => write!(f, "None")?,
-            }
-
-            write!(f, ", local_checksum: ")?;
-            match local_checksum {
-                Some(cs) => write!(f, "0x{:016x}", cs)?,
-                None => write!(f, "None")?,
-            }
-
-            write!(f, ", remote_checksum: ")?;
-            match remote_checksum {
-                Some(cs) => write!(f, "0x{:016x}", cs)?,
-                None => write!(f, "None")?,
-            }
-
-            write!(f, ", checksums_match: ")?;
-            match checksums_match {
-                Some(true) => write!(f, "true")?,
-                Some(false) => write!(f, "false")?,
-                None => write!(f, "None")?,
-            }
-        }
-
-        write!(f, " }}")
+        )
     }
 }
 

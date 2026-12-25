@@ -419,6 +419,7 @@ fn peer_metrics_default_is_zero() {
     assert_eq!(m.fragmentation_risk_messages_sent, 0);
     assert_eq!(m.pending_output_len, 0);
     assert_eq!(m.pending_checksums_len, 0);
+    assert_eq!(m.last_verified_frame, None);
     assert_eq!(m.ping_ms, 0);
     assert_eq!(m.remote_frame_advantage, 0);
     assert_eq!(m.average_frame_advantage, 0);

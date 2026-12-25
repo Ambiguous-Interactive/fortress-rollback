@@ -25,6 +25,7 @@
 //! [`FortressEvent::Disconnected`]: crate::FortressEvent::Disconnected
 //! [`FortressEvent::DesyncDetected`]: crate::FortressEvent::DesyncDetected
 
+use crate::Frame;
 use serde::Serialize;
 
 #[cfg(feature = "json")]
@@ -1058,13 +1059,14 @@ impl Serialize for MessageKindCounts {
 ///
 /// # Counters vs gauges
 ///
-/// Every field except the five below is a **cumulative counter**, monotonic
+/// Every field except the six below is a **cumulative counter**, monotonic
 /// for the life of the endpoint: the byte, packet, message-kind,
 /// input-compression, held-input and dropped-message counts. A hot-join that
 /// rebuilds the endpoint for a new occupant starts a new life, so every counter
-/// returns to zero then. Five fields —
+/// returns to zero then. Six fields —
 /// [`pending_output_len`](Self::pending_output_len),
 /// [`pending_checksums_len`](Self::pending_checksums_len),
+/// [`last_verified_frame`](Self::last_verified_frame),
 /// [`ping_ms`](Self::ping_ms),
 /// [`remote_frame_advantage`](Self::remote_frame_advantage), and
 /// [`average_frame_advantage`](Self::average_frame_advantage) — are
@@ -1167,6 +1169,18 @@ pub struct PeerMetrics {
     /// **Gauge.** The number of this peer's confirmed-frame checksums buffered
     /// awaiting comparison against the local history.
     pub pending_checksums_len: u64,
+
+    /// **Gauge.** The newest frame at which this peer's checksum matched ours,
+    /// or `None` if none has, for example because desync detection is off or
+    /// the endpoint is a spectator.
+    ///
+    /// It does not show a desync: another frame may have mismatched. It also
+    /// never goes down, so after a later drop rewrites confirmed history it can
+    /// name a frame that was only compared before the rewrite. Use
+    /// [`P2PSession::sync_health`](crate::P2PSession::sync_health) for that, and
+    /// [`P2PSession::last_verified_frame`](crate::P2PSession::last_verified_frame)
+    /// for the lowest value over all connected peers.
+    pub last_verified_frame: Option<Frame>,
 
     /// **Gauge.** The round-trip time to this peer in milliseconds, as most
     /// recently measured by a quality-report exchange (the same value as

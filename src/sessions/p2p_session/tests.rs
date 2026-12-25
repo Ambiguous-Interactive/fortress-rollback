@@ -20519,6 +20519,44 @@ fn network_stats_spectator_uses_spectator_endpoint() {
     );
 }
 
+#[test]
+fn network_stats_reach_the_caller_for_players_and_spectators() {
+    let started = web_time::Instant::now();
+    let elapsed_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let clock_ms = Arc::clone(&elapsed_ms);
+    let session = SessionBuilder::<TestConfig>::new()
+        .with_protocol_config(ProtocolConfig {
+            clock: Some(Arc::new(move || {
+                let ms = clock_ms.load(std::sync::atomic::Ordering::Relaxed);
+                started + std::time::Duration::from_millis(ms)
+            })),
+            ..ProtocolConfig::default()
+        })
+        .add_player(PlayerType::Local, PlayerHandle::new(0))
+        .expect("Failed to add local player")
+        .add_player(PlayerType::Remote(test_addr(8080)), PlayerHandle::new(1))
+        .expect("Failed to add remote player")
+        .add_player(
+            PlayerType::Spectator(test_addr(9090)),
+            PlayerHandle::new(10),
+        )
+        .expect("Failed to add spectator")
+        .start_p2p_session(DummySocket)
+        .expect("Failed to create session");
+
+    for (ms, available) in [(999, false), (1_000, true)] {
+        elapsed_ms.store(ms, std::sync::atomic::Ordering::Relaxed);
+        for handle in [1, 10] {
+            let stats = session.network_stats(PlayerHandle::new(handle));
+            assert_eq!(
+                stats.is_ok(),
+                available,
+                "handle {handle}, {ms} ms: {stats:?}"
+            );
+        }
+    }
+}
+
 // ==========================================
 // confirmed_inputs_for_frame Tests
 // ==========================================
@@ -22228,49 +22266,43 @@ fn invalidate_checksum_mismatch_from_retains_only_frames_below_the_floor() {
     );
 }
 
-/// Network stats must report the latest *comparable* checksum pair, not a
-/// newer frame whose basis token differs.
+/// With three or more players, `last_verified_frame` is the lowest over all peers and says nothing
+/// about one of them. The per-peer gauge does (#1196).
 #[test]
-fn checksum_stats_ignore_incomparable_basis_tokens() {
+fn peer_metrics_report_how_far_each_peer_is_verified() {
     let mut session = create_three_player_desync_session();
-    let addr_b = test_addr(8080);
-    let handle_b = PlayerHandle::new(1);
-    let comparable = Frame::new(1);
-    let incomparable = Frame::new(2);
-
-    session.local_checksum_history.insert(comparable, 0x11);
-    session.local_checksum_history.insert(incomparable, 0x22);
-    session
-        .checksum_basis
-        .history_tokens
-        .insert(comparable, Some(7));
-    session
-        .checksum_basis
-        .history_tokens
-        .insert(incomparable, Some(8));
-    {
-        let remote = session
+    let (handle_b, handle_c) = (PlayerHandle::new(1), PlayerHandle::new(2));
+    for raw in 1..=3_i32 {
+        let frame = Frame::new(raw);
+        let checksum = u128::try_from(raw).expect("fits");
+        session.local_checksum_history.insert(frame, checksum);
+        // Frame 3 mismatches at B, so B stays verified up to frame 2.
+        let reported = if raw == 3 { 0xBAD } else { checksum };
+        session
             .player_reg
             .remotes
-            .get_mut(&addr_b)
-            .expect("B endpoint exists");
-        remote.pending_checksums.insert(comparable, 0x11);
-        remote.pending_checksums.insert(incomparable, 0x99);
-        remote.pending_checksum_basis_tokens.insert(comparable, 7);
-        remote.pending_checksum_basis_tokens.insert(incomparable, 9);
+            .get_mut(&test_addr(8080))
+            .expect("B endpoint exists")
+            .pending_checksums
+            .insert(frame, reported);
     }
+    for _ in 0..4 {
+        session.sync_layer.advance_frame();
+    }
+    session
+        .sync_layer
+        .set_last_confirmed_frame(Frame::new(4), session.save_mode);
+    session.compare_local_checksums_against_peers();
 
-    let mut stats = NetworkStats::default();
-    session.populate_checksum_stats(&mut stats, handle_b);
-
-    assert_eq!(
-        stats.last_compared_frame,
-        Some(comparable),
-        "the newer incomparable frame must not be reported"
-    );
-    assert_eq!(stats.local_checksum, Some(0x11));
-    assert_eq!(stats.remote_checksum, Some(0x11));
-    assert_eq!(stats.checksums_match, Some(true));
+    let verified = |handle| {
+        session
+            .peer_metrics(handle)
+            .expect("remote player")
+            .last_verified_frame
+    };
+    assert_eq!(verified(handle_b), Some(Frame::new(2)));
+    assert_eq!(verified(handle_c), None, "C reported nothing");
+    assert_eq!(session.last_verified_frame(), None);
 }
 
 /// #533: a pre-rewrite checksum report can still arrive after the local

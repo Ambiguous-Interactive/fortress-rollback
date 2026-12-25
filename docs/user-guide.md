@@ -53,7 +53,7 @@ This guide walks you through integrating Fortress Rollback into your game. By th
 17. [Common Pitfalls](#common-pitfalls)
     - [Session Termination Anti-Pattern](#session-termination-the-last_confirmed_frame-anti-pattern)
     - [Desync Detection Defaults](#understanding-desync-detection-defaults)
-    - [NetworkStats Checksum Fields](#networkstats-checksum-fields-for-desync-detection)
+    - [Monitoring the Desync Status of Each Peer](#monitoring-the-desync-status-of-each-peer)
 18. [Desync Detection and SyncHealth API](#desync-detection-and-synchealth-api)
 19. [Troubleshooting](#troubleshooting)
 
@@ -1462,10 +1462,6 @@ for handle in session.remote_player_handles() {
 | `kbps_sent`            | `usize`         | UDP-equivalent offered demand in kilobits per second            |
 | `local_frames_behind`  | `i32`           | How many frames behind the local client is compared to remote   |
 | `remote_frames_behind` | `i32`           | How many frames behind the remote client is compared to local   |
-| `last_compared_frame`  | `Option<Frame>` | Most recent frame where checksums were compared                 |
-| `local_checksum`       | `Option<u128>`  | Local checksum at `last_compared_frame`                         |
-| `remote_checksum`      | `Option<u128>`  | Remote checksum at `last_compared_frame`                        |
-| `checksums_match`      | `Option<bool>`  | `true` if synchronized, `false` if desync detected              |
 
 #### Example: Debug Overlay
 
@@ -1479,13 +1475,14 @@ fn display_network_debug(session: &P2PSession<MyConfig>) {
             println!("  Send queue: {} packets", stats.send_queue_len);
             println!("  Frame diff: local {} behind, remote {} behind",
                      stats.local_frames_behind, stats.remote_frames_behind);
+        }
 
-            // Desync status
-            match stats.checksums_match {
-                Some(true) => println!("  Sync: ✓ OK"),
-                Some(false) => println!("  Sync: ✗ DESYNC!"),
-                None => println!("  Sync: pending"),
-            }
+        match session.sync_health(handle) {
+            Some(SyncHealth::InSync) => println!("  Sync: ✓ OK"),
+            Some(SyncHealth::DesyncDetected { frame, .. }) => {
+                println!("  Sync: ✗ DESYNC at frame {}!", frame)
+            },
+            Some(SyncHealth::Pending) | None => println!("  Sync: pending"),
         }
     }
 }
@@ -3190,34 +3187,28 @@ let session = SessionBuilder::<GameConfig>::new()
 
 The `interval` parameter determines how many frames between checksum exchanges. Lower values detect desyncs faster but increase network overhead.
 
-### NetworkStats Checksum Fields for Desync Detection
+### Monitoring the Desync Status of Each Peer
 
-`NetworkStats` now includes fields for monitoring desync status:
+`sync_health` tells whether a peer desynced, and at which frame. `PeerMetrics::last_verified_frame` tells how far
+that peer is verified:
 
 ```rust
-let stats = session.network_stats(peer_handle)?;
-
-// Check the most recent checksum comparison
-if let Some(last_frame) = stats.last_compared_frame {
-    println!("Last compared frame: {}", last_frame);
-    println!("Local checksum: {:?}", stats.local_checksum);
-    println!("Remote checksum: {:?}", stats.remote_checksum);
-
-    // Quick check using the convenience field
-    match stats.checksums_match {
-        Some(true) => println!("✓ Synchronized"),
-        Some(false) => println!("✗ DESYNC DETECTED"),
-        None => println!("? No comparison yet"),
+for handle in session.remote_player_handles() {
+    match session.sync_health(handle) {
+        Some(SyncHealth::DesyncDetected { frame, local_checksum, remote_checksum }) => {
+            println!("✗ {handle} desynced at frame {frame}: {local_checksum:#x} != {remote_checksum:#x}");
+        },
+        Some(SyncHealth::InSync) => {
+            let verified = session.peer_metrics(handle)?.last_verified_frame;
+            println!("✓ {handle} in sync, verified up to {verified:?}");
+        },
+        Some(SyncHealth::Pending) | None => println!("? {handle}: nothing compared yet"),
     }
 }
 ```
 
-| Field                 | Type            | Description                                                   |
-| --------------------- | --------------- | ------------------------------------------------------------- |
-| `last_compared_frame` | `Option<Frame>` | Most recent frame where checksums were compared               |
-| `local_checksum`      | `Option<u128>`  | Local checksum at that frame                                  |
-| `remote_checksum`     | `Option<u128>`  | Remote checksum at that frame                                 |
-| `checksums_match`     | `Option<bool>`  | `true` if in sync, `false` if desync, `None` if no comparison |
+`session.last_verified_frame()` returns the lowest value over all connected peers, or `None` while one of them has no
+match yet.
 
 ---
 
@@ -3299,15 +3290,15 @@ if session.is_synchronized() {
 }
 ```
 
-#### `last_verified_frame()` — Highest Verified Frame
+#### `last_verified_frame()` — Frame Verified With Every Peer
 
-Returns the highest frame where checksums were verified to match:
+Takes the newest matching frame of each connected peer and returns the lowest of them:
 
 ```rust
 if let Some(frame) = session.last_verified_frame() {
     println!("Verified sync up to frame {}", frame);
 } else {
-    // No checksum verification has occurred yet
+    // At least one connected peer has no matching checksum yet
 }
 ```
 

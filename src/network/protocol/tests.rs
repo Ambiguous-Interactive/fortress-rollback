@@ -4141,6 +4141,45 @@ fn network_stats_returns_error_when_no_time_elapsed() {
     assert!(result.is_ok() || matches!(result, Err(FortressError::NotSynchronized)));
 }
 
+/// Every field comes from its own source.
+#[test]
+fn network_stats_reports_the_endpoint_values() {
+    let (config, clock) = mutable_clock_config();
+    let mut protocol = create_protocol_with_config(
+        vec![PlayerHandle::new(0)],
+        2,
+        1,
+        8,
+        SyncConfig::default(),
+        config,
+    );
+    protocol.state = ProtocolState::Running;
+    advance_test_clock(&clock, Duration::from_secs(2));
+    protocol.round_trip_time = 42;
+    protocol.local_frame_advantage = 3;
+    protocol.remote_frame_advantage = -5;
+    protocol.bytes_sent = 10_000;
+    protocol.packets_sent = 0;
+    for frame in 0..4 {
+        protocol.pending_output.push_back(InputBytes {
+            frame: Frame::new(frame),
+            bytes: vec![0; 4],
+        });
+    }
+
+    assert_eq!(
+        protocol.network_stats(),
+        Ok(NetworkStats {
+            send_queue_len: 4,
+            ping: 42,
+            // 10,000 bytes over 2 seconds.
+            kbps_sent: 40,
+            local_frames_behind: 3,
+            remote_frames_behind: -5,
+        })
+    );
+}
+
 // ==========================================
 // Peer Metrics Tests (M2 §5.2)
 // ==========================================
@@ -4407,8 +4446,10 @@ fn peer_metrics_snapshot_reports_connection_gauges() {
     protocol.remote_frame_advantage = -3;
     protocol.pending_checksums.insert(Frame::new(1), 0xABCD);
     protocol.pending_checksums.insert(Frame::new(2), 0x1234);
+    protocol.last_verified_frame = Some(Frame::new(7));
 
     let m = protocol.peer_metrics();
+    assert_eq!(m.last_verified_frame, Some(Frame::new(7)));
     assert_eq!(m.ping_ms, 42);
     assert_eq!(m.remote_frame_advantage, -3);
     assert_eq!(m.pending_checksums_len, 2);

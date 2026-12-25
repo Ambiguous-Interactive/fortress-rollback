@@ -1179,11 +1179,6 @@ impl<T: Config> UdpProtocol<T> {
             kbps_sent,
             local_frames_behind: self.local_frame_advantage,
             remote_frames_behind: self.remote_frame_advantage,
-            // `P2PSession::network_stats` fills in the checksum fields.
-            last_compared_frame: None,
-            local_checksum: None,
-            remote_checksum: None,
-            checksums_match: None,
         })
     }
 
@@ -1209,6 +1204,7 @@ impl<T: Config> UdpProtocol<T> {
             floor_messages_rejected: self.floor_messages_rejected,
             pending_output_len: u64::try_from(self.pending_output.len()).unwrap_or(u64::MAX),
             pending_checksums_len: u64::try_from(self.pending_checksums.len()).unwrap_or(u64::MAX),
+            last_verified_frame: self.last_verified_frame,
             ping_ms: self.round_trip_time,
             remote_frame_advantage: self.remote_frame_advantage,
             average_frame_advantage: self.average_frame_advantage(),

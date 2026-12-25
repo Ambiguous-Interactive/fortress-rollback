@@ -2160,10 +2160,7 @@ impl<T: Config> P2PSession<T> {
     /// Returns [`NetworkStats`] for a remote player or spectator: ping, send queue length, offered
     /// bandwidth and frame advantage.
     ///
-    /// With desync detection on, the checksum fields describe the newest frame for which a remote
-    /// player's report and our own checksum are both held. [`advance_frame`](Self::advance_frame)
-    /// compares and then discards each report, so these fields are often `None`, also after a
-    /// mismatch. Use [`sync_health`](Self::sync_health) to detect a desync.
+    /// To detect a desync, use [`sync_health`](Self::sync_health).
     ///
     /// # Errors
     /// - Returns a [`FortressError`] if the handle does not refer to a remote player or spectator.
@@ -2173,34 +2170,24 @@ impl<T: Config> P2PSession<T> {
         &self,
         player_handle: PlayerHandle,
     ) -> Result<NetworkStats, FortressError> {
-        let mut stats = match self.player_reg.handles.get(&player_handle) {
+        match self.player_reg.handles.get(&player_handle) {
             Some(PlayerType::Remote(addr)) => match self.player_reg.remotes.get(addr) {
-                Some(endpoint) => endpoint.network_stats()?,
-                None => {
-                    return Err(FortressError::InternalErrorStructured {
-                        kind: InternalErrorKind::EndpointNotFoundForRemote { player_handle },
-                    });
-                },
+                Some(endpoint) => endpoint.network_stats(),
+                None => Err(FortressError::InternalErrorStructured {
+                    kind: InternalErrorKind::EndpointNotFoundForRemote { player_handle },
+                }),
             },
             Some(PlayerType::Spectator(addr)) => match self.player_reg.spectators.get(addr) {
-                Some(endpoint) => endpoint.network_stats()?,
-                None => {
-                    return Err(FortressError::InternalErrorStructured {
-                        kind: InternalErrorKind::EndpointNotFoundForSpectator { player_handle },
-                    });
-                },
+                Some(endpoint) => endpoint.network_stats(),
+                None => Err(FortressError::InternalErrorStructured {
+                    kind: InternalErrorKind::EndpointNotFoundForSpectator { player_handle },
+                }),
             },
-            _ => {
-                return Err(InvalidRequestKind::NotRemotePlayerOrSpectator {
-                    handle: player_handle,
-                }
-                .into());
-            },
-        };
-
-        self.populate_checksum_stats(&mut stats, player_handle);
-
-        Ok(stats)
+            _ => Err(InvalidRequestKind::NotRemotePlayerOrSpectator {
+                handle: player_handle,
+            }
+            .into()),
+        }
     }
 
     /// Returns [`PeerMetrics`] for a remote player or spectator: total encoded bytes and messages
@@ -2412,48 +2399,6 @@ impl<T: Config> P2PSession<T> {
             polls_to_running: self.hot_join_timing.polls_while_joining,
             millis_to_running,
         })
-    }
-
-    /// Fills the checksum fields from the newest frame both sides have a comparable checksum for.
-    fn populate_checksum_stats(&self, stats: &mut NetworkStats, player_handle: PlayerHandle) {
-        let Some(player_type) = self.player_reg.handles.get(&player_handle) else {
-            return;
-        };
-        let addr = match player_type {
-            PlayerType::Remote(addr) => addr,
-            _ => return,
-        };
-        let Some(remote) = self.player_reg.remotes.get(addr) else {
-            return;
-        };
-
-        let mut latest_compared_frame: Option<Frame> = None;
-        let mut latest_local: Option<u128> = None;
-        let mut latest_remote: Option<u128> = None;
-
-        for (&frame, &local_cs) in &self.local_checksum_history {
-            if let Some(&remote_cs) = remote.pending_checksums.get(&frame) {
-                let Some(local_token) = self.checksum_basis.history_token_for(frame) else {
-                    continue;
-                };
-                if local_token != remote.pending_checksum_basis_token(frame) {
-                    continue;
-                }
-                if latest_compared_frame.is_none_or(|f| frame > f) {
-                    latest_compared_frame = Some(frame);
-                    latest_local = Some(local_cs);
-                    latest_remote = Some(remote_cs);
-                }
-            }
-        }
-
-        stats.last_compared_frame = latest_compared_frame;
-        stats.local_checksum = latest_local;
-        stats.remote_checksum = latest_remote;
-        stats.checksums_match = match (latest_local, latest_remote) {
-            (Some(local), Some(remote)) => Some(local == remote),
-            _ => None,
-        };
     }
 
     /// Returns the confirmed frame: this session has every player's final input up to it, and will

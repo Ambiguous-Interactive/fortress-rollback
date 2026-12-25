@@ -2,8 +2,8 @@
 # rustdoc-toolchain=nightly-2026-08-26
 # all-features-excludes=z3-verification,z3-verification-bundled (test/build-only)
 # generated-by=scripts/api/public_api_census.py
-# symbols=1948
-# textual-paths=1942
+# symbols=1942
+# textual-paths=1936
 path	kind	availability	documented	owner	usage-evidence	risk	disposition	alias-of	source
 fortress_rollback	module	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/lib.rs
 fortress_rollback::BlankPrediction	struct	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/input_queue/prediction.rs
@@ -488,14 +488,10 @@ fortress_rollback::MessageKindCounts::get	function	no-default+all-features	yes	o
 fortress_rollback::MessageKindCounts::total	function	no-default+all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/metrics.rs
 fortress_rollback::NULL_FRAME	constant	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/lib.rs
 fortress_rollback::NetworkStats	struct	no-default+all-features	yes	transport	rustdoc-contract	supported-public-contract	keep-supported	-	src/network/network_stats.rs
-fortress_rollback::NetworkStats::checksums_match	struct_field	no-default+all-features	yes	transport	public-data-shape	exhaustive-data-shape	keep-supported	-	src/network/network_stats.rs
 fortress_rollback::NetworkStats::kbps_sent	struct_field	no-default+all-features	yes	transport	public-data-shape	exhaustive-data-shape	keep-supported	-	src/network/network_stats.rs
-fortress_rollback::NetworkStats::last_compared_frame	struct_field	no-default+all-features	yes	transport	public-data-shape	exhaustive-data-shape	keep-supported	-	src/network/network_stats.rs
-fortress_rollback::NetworkStats::local_checksum	struct_field	no-default+all-features	yes	transport	public-data-shape	exhaustive-data-shape	keep-supported	-	src/network/network_stats.rs
 fortress_rollback::NetworkStats::local_frames_behind	struct_field	no-default+all-features	yes	transport	public-data-shape	exhaustive-data-shape	keep-supported	-	src/network/network_stats.rs
 fortress_rollback::NetworkStats::new	function	no-default+all-features	yes	transport	rustdoc-contract	supported-public-contract	keep-supported	-	src/network/network_stats.rs
 fortress_rollback::NetworkStats::ping	struct_field	no-default+all-features	yes	transport	public-data-shape	exhaustive-data-shape	keep-supported	-	src/network/network_stats.rs
-fortress_rollback::NetworkStats::remote_checksum	struct_field	no-default+all-features	yes	transport	public-data-shape	exhaustive-data-shape	keep-supported	-	src/network/network_stats.rs
 fortress_rollback::NetworkStats::remote_frames_behind	struct_field	no-default+all-features	yes	transport	public-data-shape	exhaustive-data-shape	keep-supported	-	src/network/network_stats.rs
 fortress_rollback::NetworkStats::send_queue_len	struct_field	no-default+all-features	yes	transport	public-data-shape	exhaustive-data-shape	keep-supported	-	src/network/network_stats.rs
 fortress_rollback::NonBlockingSocket	trait	no-default+all-features	yes	core	implementor-contract	downstream-implementation-contract	keep-supported	-	src/lib.rs
@@ -580,6 +576,7 @@ fortress_rollback::PeerMetrics::fragmentation_risk_messages_sent	struct_field	no
 fortress_rollback::PeerMetrics::input_bytes_post_compression	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::input_bytes_pre_compression	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::inputs_held_past_activation	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
+fortress_rollback::PeerMetrics::last_verified_frame	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::messages_dropped_after_shutdown	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::messages_dropped_out_of_state	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::messages_dropped_stale_connection	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
@@ -1263,6 +1260,7 @@ fortress_rollback::metrics::PeerMetrics::fragmentation_risk_messages_sent	struct
 fortress_rollback::metrics::PeerMetrics::input_bytes_post_compression	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::input_bytes_post_compression	src/metrics.rs
 fortress_rollback::metrics::PeerMetrics::input_bytes_pre_compression	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::input_bytes_pre_compression	src/metrics.rs
 fortress_rollback::metrics::PeerMetrics::inputs_held_past_activation	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::inputs_held_past_activation	src/metrics.rs
+fortress_rollback::metrics::PeerMetrics::last_verified_frame	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::last_verified_frame	src/metrics.rs
 fortress_rollback::metrics::PeerMetrics::messages_dropped_after_shutdown	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::messages_dropped_after_shutdown	src/metrics.rs
 fortress_rollback::metrics::PeerMetrics::messages_dropped_out_of_state	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::messages_dropped_out_of_state	src/metrics.rs
 fortress_rollback::metrics::PeerMetrics::messages_dropped_stale_connection	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::messages_dropped_stale_connection	src/metrics.rs
@@ -1518,14 +1516,10 @@ fortress_rollback::prelude::InputStatus::Predicted	variant	no-default+all-featur
 fortress_rollback::prelude::InputVec	alias	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::InputVec	src/prelude.rs
 fortress_rollback::prelude::NULL_FRAME	alias	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::NULL_FRAME	src/prelude.rs
 fortress_rollback::prelude::NetworkStats	alias	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::NetworkStats	src/prelude.rs
-fortress_rollback::prelude::NetworkStats::checksums_match	struct_field	no-default+all-features	yes	transport	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::NetworkStats::checksums_match	src/network/network_stats.rs
 fortress_rollback::prelude::NetworkStats::kbps_sent	struct_field	no-default+all-features	yes	transport	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::NetworkStats::kbps_sent	src/network/network_stats.rs
-fortress_rollback::prelude::NetworkStats::last_compared_frame	struct_field	no-default+all-features	yes	transport	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::NetworkStats::last_compared_frame	src/network/network_stats.rs
-fortress_rollback::prelude::NetworkStats::local_checksum	struct_field	no-default+all-features	yes	transport	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::NetworkStats::local_checksum	src/network/network_stats.rs
 fortress_rollback::prelude::NetworkStats::local_frames_behind	struct_field	no-default+all-features	yes	transport	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::NetworkStats::local_frames_behind	src/network/network_stats.rs
 fortress_rollback::prelude::NetworkStats::new	function	no-default+all-features	yes	transport	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::NetworkStats::new	src/network/network_stats.rs
 fortress_rollback::prelude::NetworkStats::ping	struct_field	no-default+all-features	yes	transport	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::NetworkStats::ping	src/network/network_stats.rs
-fortress_rollback::prelude::NetworkStats::remote_checksum	struct_field	no-default+all-features	yes	transport	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::NetworkStats::remote_checksum	src/network/network_stats.rs
 fortress_rollback::prelude::NetworkStats::remote_frames_behind	struct_field	no-default+all-features	yes	transport	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::NetworkStats::remote_frames_behind	src/network/network_stats.rs
 fortress_rollback::prelude::NetworkStats::send_queue_len	struct_field	no-default+all-features	yes	transport	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::NetworkStats::send_queue_len	src/network/network_stats.rs
 fortress_rollback::prelude::NonBlockingSocket	alias	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::NonBlockingSocket	src/prelude.rs
