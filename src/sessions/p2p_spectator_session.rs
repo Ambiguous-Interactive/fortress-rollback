@@ -624,7 +624,7 @@ impl<T: Config> SpectatorSession<T> {
     ///
     /// # Errors
     /// Returns [`NotSynchronized`](FortressError::NotSynchronized) if no host remains, or if the
-    /// first one is not connected or has collected statistics for less than one second.
+    /// session started connecting to the first one less than one second ago.
     #[must_use = "network stats should be inspected or logged"]
     pub fn network_stats(&self) -> Result<NetworkStats, FortressError> {
         self.hosts
@@ -737,9 +737,10 @@ impl<T: Config> SpectatorSession<T> {
     ///
     /// It advances one frame, or
     /// [`SpectatorConfig::catchup_speed`](crate::SpectatorConfig::catchup_speed) frames when
-    /// playback is more than `max_frames_behind` behind. The result is empty if that speed is `0`;
-    /// after the last host leaves, at least one buffered frame is still played per call. With
-    /// rewind enabled, a `SaveGameState` precedes each `AdvanceFrame`.
+    /// playback is more than `max_frames_behind` behind the newest frame that `stream_delay` allows.
+    /// The result is empty if that speed is `0`; after the last host leaves, at least one buffered
+    /// frame is still played per call. With rewind enabled, a `SaveGameState` precedes each
+    /// `AdvanceFrame`.
     ///
     /// # Errors
     /// - Returns [`NotSynchronized`](FortressError::NotSynchronized) until a host has synchronized.
@@ -750,7 +751,8 @@ impl<T: Config> SpectatorSession<T> {
     /// - Returns [`SpectatorDivergence`](FortressError::SpectatorDivergence), on every later call
     ///   too, once hosts sent different inputs for the same player and frame.
     /// - Returns [`SpectatorStreamEnded`](FortressError::SpectatorStreamEnded) once every host has
-    ///   left and the buffered frames are played. Hosts do not reconnect, so this is final.
+    ///   left and the buffered frames are played. Hosts do not reconnect, so no new frame can
+    ///   arrive; [`seek_to_frame`](Self::seek_to_frame) can still replay buffered ones.
     #[must_use = "FortressRequests must be processed to advance the game state"]
     pub fn advance_frame(&mut self) -> FortressResult<RequestVec<T>> {
         let _violation_scope = self.scoped_violation_observer();

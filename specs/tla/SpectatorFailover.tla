@@ -27,7 +27,7 @@
 (* (gossip rides every input packet). Under asymmetric packet loss the hosts *)
 (* disagree on WHEN/WHETHER a peer dropped and on the freeze frame -- the     *)
 (* whole reason redundant hosts exist. The merge                            *)
-(* (`merge_connection_status`, p2p_spectator_session.rs:2091) must produce a *)
+(* (`merge_connection_status`, p2p_spectator_session.rs) must produce a      *)
 (* CONVERGENT, REACTIVATION-SAFE latch from these disagreeing streams:       *)
 (*                                                                         *)
 (*  1. CONVERGE-DOWN (audit F4 / completeness-critic #2). A dropped slot's   *)

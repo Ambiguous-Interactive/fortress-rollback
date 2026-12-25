@@ -419,7 +419,7 @@ impl SimConfig {
     /// `src/network/protocol/mod.rs` `poll()` Running arm (:1237-1258, the
     /// disconnect and keepalive cadence) and `SyncConfig::default` (:6431-6435);
     /// `DEFAULT_DISCONNECT_TIMEOUT` and `DEFAULT_DISCONNECT_NOTIFY_START`
-    /// (`src/sessions/builder.rs:43-44`). This is the same ~250-step budget the
+    /// (`src/sessions/builder.rs`). This is the same ~250-step budget the
     /// schedule generator already reserves as its post-heal drain window.
     pub const RECOVERY_WINDOW_MS: u64 = 4000;
 

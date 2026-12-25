@@ -337,6 +337,7 @@ impl<T: Config> SessionBuilder<T> {
 
     /// Adds a local player: [`add_player`](Self::add_player) with [`PlayerType::Local`], and the
     /// same errors.
+    ///
     /// # Examples
     ///
     /// ```
@@ -360,6 +361,7 @@ impl<T: Config> SessionBuilder<T> {
 
     /// Adds a remote player at `addr`: [`add_player`](Self::add_player) with
     /// [`PlayerType::Remote`], and the same errors.
+    ///
     /// # Examples
     ///
     /// ```
@@ -415,7 +417,8 @@ impl<T: Config> SessionBuilder<T> {
     ///
     /// If the joiner stops acking, the host aborts the serve after
     /// [`with_hot_join_serve_timeout_polls`](Self::with_hot_join_serve_timeout_polls) polls and
-    /// advances again. The slot stays reserved, so the same joiner or a new one at that address can
+    /// advances again. It stays [`Running`](crate::SessionState::Running) and emits no event for
+    /// this. The slot stays reserved, so the same joiner or a new one at that address can
     /// try again. After each timeout in a row the host first advances a growing number of frames,
     /// up to 256. A joiner that is still [`HotJoining`](crate::SessionState::HotJoining) retries by
     /// itself; one that reports `Disconnected` for the host must be rebuilt.
@@ -430,6 +433,7 @@ impl<T: Config> SessionBuilder<T> {
     /// [`halt_and_disconnect`](P2PSession::halt_and_disconnect), which ends the session, or if it
     /// shared its address with another slot (a couch co-op peer): a joiner fills exactly one slot,
     /// so the host turns it away.
+    ///
     /// # Examples
     ///
     /// ```
@@ -569,8 +573,8 @@ impl<T: Config> SessionBuilder<T> {
     /// Sets the maximum prediction window, in frames. The default is 8. All peers and spectators
     /// must use the same value.
     ///
-    /// `max_prediction + input_delay` must be less than the input queue length. The start methods
-    /// check this, so the setters can be called in any order.
+    /// `max_prediction + input_delay` must be less than the input queue length. The P2P, hot-join
+    /// and synctest start methods check this, so the setters can be called in any order.
     ///
     /// # Lockstep mode
     ///
@@ -594,9 +598,9 @@ impl<T: Config> SessionBuilder<T> {
     ///
     /// Returns [`InvalidRequestKind::FrameDelayTooLarge`] if `delay` exceeds `queue_length - 1`:
     /// 127 by default (about 2.1 seconds at 60 fps), configurable with
-    /// [`with_input_queue_config`](Self::with_input_queue_config). The start methods also require
-    /// `max_prediction + input_delay < queue_length`, so a large delay needs a smaller prediction
-    /// window.
+    /// [`with_input_queue_config`](Self::with_input_queue_config). The P2P, hot-join and
+    /// synctest start methods also require `max_prediction + input_delay < queue_length`, so a
+    /// large delay needs a smaller prediction window.
     ///
     /// # Example
     ///
@@ -907,6 +911,7 @@ impl<T: Config> SessionBuilder<T> {
     ///
     /// Returns [`InvalidRequestKind::EventQueueSizeTooSmall`] if `size` is less than 10. Starting a
     /// session can fail with an allocation error if the queue cannot be reserved.
+    ///
     /// # Example
     ///
     /// ```
