@@ -84,19 +84,19 @@ If the deterministic coordinator is partitioned away from a reachable
 strict majority, the fixed fallback candidate (the deterministic
 second-lowest participant, which is the lowest participant after the
 coordinator) takes over as acting coordinator after a one-second grace
-(half the two-second operation deadline). It admits the retained prepare
-and drives the same quorum, cut, ready, backfill, and commit path. The
-grace is a silence window: any message from the real coordinator about
-the operation restarts it, while a coordinator that speaks once and then
-disappears releases the fallback after a full silent second. The real
-coordinator never yields, a later conflicting cut still fails closed,
-and the takeover never lowers the quorum or commits without a
-strict-majority ready transcript. Candidate selection does not consider
-reachability: if the fallback candidate is also unreachable, no takeover
-occurs and the operation fails closed at the two-second deadline. A
-takeover can complete only from five players up: at four, the quorum is
-every survivor (#980), so a removal whose coordinator is unreachable
-fails closed at the deadline.
+(half the two-second operation deadline). It admits the retained
+prepare and drives the same quorum, cut, ready, backfill, and commit
+path. The grace is a silence window: a prepare, report or staged commit
+from the real coordinator for the operation restarts it, while a
+coordinator that speaks once and then disappears releases the fallback
+after a full silent second. The real coordinator never yields, a later
+conflicting cut still fails closed, and the takeover never lowers the
+quorum or commits without a strict-majority ready transcript. Candidate
+selection does not consider reachability: if the fallback candidate is
+also unreachable, no takeover occurs and the operation fails closed at
+the two-second deadline. A takeover can complete only from five players
+up: at four, the quorum is every survivor (#980), so a removal whose
+coordinator is unreachable fails closed at the deadline.
 
 Operations that share a coordinator are serialized there; operations
 with different coordinators are ordered by operation identity at each
@@ -171,3 +171,40 @@ the imported snapshot already certifies the target dropped, the intent
 is satisfied by the snapshot's authority without a new operation or
 `PeerDropped`; the target's disconnected status is visible in the
 joiner's connection status.
+
+## Membership epochs during a reactivation
+
+Source: `P2PSession::coordinated_drop_membership_epoch` in
+`src/sessions/p2p_session/coordinated_drop.rs`.
+
+Peers derive the same epoch from shared facts, except during an N-peer reactivation (#1006), where
+each peer changes its epoch when it applies a step itself. The coordinator counts a rejoined slot
+once it commits; a survivor counts it once it receives that commit or closes an unheard reopened
+attempt as committed. A survivor lifts a build-time reservation at its own reopen, and an abort
+re-adds it. Two peers can therefore derive different epochs, normally for a few round trips. A
+survivor that finds no commit evidence keeps the smaller epoch even if the coordinator committed.
+
+When both views have at least three members, that window cannot split the membership. A prepare's
+participant set must equal the receiver's own derivation
+(`coordinated_drop_prepare_matches_current_membership`), so a peer on the other side discards it. A
+certificate also needs a strict majority of its pre-removal epoch (`removal_certificate_quorum`),
+and strict majorities of two epochs that differ by one slot always share a member.
+
+A two-member epoch is different: its one-survivor certificate is not a majority, and no receiver
+checks it. So a peer that may be in the window does not certify alone until the attempt closes
+(`coordinated_drop_rejoin_may_widen_epoch`, #1022).
+
+Two thresholds that a prepare does not carry can also differ in the window:
+`coordinated_drop_unseen_commit_corroborated` and `automatic_drop_survivor_quorum_met`.
+
+## Waiting for a silent participant
+
+Source: `P2PSession::coordinated_drop_deadline` in
+`src/sessions/p2p_session/coordinated_drop.rs`.
+
+A silent participant can extend the two-second deadline (see Protocol). The extension is computed
+from the last receive time, so it is the same before and after the verdict fires. It is capped at
+`disconnect_timeout` plus the grace after the attempt started, so a participant that goes silent
+later still fails the attempt in bounded time. One that is heard again stops extending, but
+`CoordinatedDropState::latch_deadline` keeps the largest deadline, so a wait never collapses below
+the elapsed time.

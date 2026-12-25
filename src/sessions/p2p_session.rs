@@ -61,8 +61,7 @@ use std::hash::Hasher;
 use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 use std::sync::Arc;
 
-/// Minimum frames between [`FortressEvent::WaitRecommendation`] events, so they do not flood the
-/// event queue: one second at 60 fps.
+/// Minimum frames between [`FortressEvent::WaitRecommendation`] events: one second at 60 fps.
 const RECOMMENDATION_INTERVAL: Frame = Frame::new(60);
 
 /// Smallest wait worth recommending; shorter waits only cause micro-stutter.
@@ -76,14 +75,12 @@ const DEFAULT_MAX_EVENT_QUEUE_SIZE: usize = 100;
 /// endpoints walks the endpoint map per slot instead, so the fold never allocates.
 const FOLD_ENDPOINTS_INLINE: usize = 16;
 
-/// Mismatching confirmed-frame checksums from one peer at which the library logs a one-time
-/// trust-downgrade warning (B3 Byzantine hardening).
+/// Mismatching confirmed-frame checksums from one peer at which the library logs its one-time
+/// trust-downgrade warning.
 ///
-/// Honest peers have identical inputs on confirmed frames, so a mismatch is a permanent divergence.
-/// In an untrusted deployment a single one may instead be a malicious or buggy peer's bad checksum;
-/// a count this high shows the divergence persists. One divergence counts once per compared frame.
-/// The library never ejects the peer: with two endpoints it cannot tell which side is wrong.
-/// Applications read the count through [`P2PSession::peer_checksum_mismatch_count`].
+/// A single mismatch may be a malicious or buggy peer's bad checksum; a count this high shows that
+/// the divergence persists. The library never ejects the peer: with two endpoints it cannot tell
+/// which side is wrong. Applications read [`P2PSession::peer_checksum_mismatch_count`].
 pub(crate) const CHECKSUM_MISMATCH_TRUST_DOWNGRADE_THRESHOLD: u32 = 10;
 
 /// The checksum cadence as a [`Frame`] delta. A cadence beyond the frame range means "at the
@@ -144,14 +141,12 @@ fn checksum_history_oldest_frame(frame_to_send: Frame, max_history: usize, inter
     Frame::new(oldest)
 }
 
-/// Default number of polls a host keeps one hot-join serve open before aborting it (about 10 s at
-/// 60 fps). Override with
+/// Default polls a host keeps a hot-join serve open before aborting it (about 10 s at 60 fps).
+/// Override with
 /// [`SessionBuilder::with_hot_join_serve_timeout_polls`](crate::SessionBuilder::with_hot_join_serve_timeout_polls).
 ///
 /// The host is paused while a serve is open, so this bounds how long an abandoned join can stall
-/// it. The slot stays reserved after a timeout, so a joiner can retry in-session. The same budget
-/// bounds an N-peer joiner's wait on a buffered attempt
-/// ([`BufferedNPeerSnapshot::polls_buffered`]).
+/// it. It also bounds an N-peer joiner's wait ([`BufferedNPeerSnapshot::polls_buffered`]).
 #[cfg(feature = "hot-join")]
 pub(crate) const DEFAULT_HOT_JOIN_SERVE_TIMEOUT_POLLS: usize = 600;
 
@@ -160,8 +155,8 @@ pub(crate) const DEFAULT_HOT_JOIN_SERVE_TIMEOUT_POLLS: usize = 600;
 pub(crate) const DEFAULT_HOT_JOIN_MAX_SNAPSHOT_WIRE_BYTES: usize =
     crate::sessions::hot_join::DEFAULT_HOT_JOIN_MAX_SNAPSHOT_WIRE_BYTES;
 
-/// Default number of polls a joiner re-sends its `StateSnapshotAck` after applying the snapshot, to
-/// tolerate ack loss. It stops early once host inputs for frames `>= F` arrive. Override with
+/// Default polls a joiner re-sends its `StateSnapshotAck` after applying the snapshot, to tolerate
+/// loss. It stops early once host inputs for frames `>= F` arrive. Override with
 /// [`SessionBuilder::with_hot_join_ack_resends`](crate::SessionBuilder::with_hot_join_ack_resends).
 #[cfg(feature = "hot-join")]
 pub(crate) const DEFAULT_HOT_JOIN_ACK_RESENDS: usize = 30;
@@ -169,9 +164,8 @@ pub(crate) const DEFAULT_HOT_JOIN_ACK_RESENDS: usize = 30;
 /// Polls over which an N-peer coordinator re-sends a concluded serve's outcome to the joiner and
 /// every survivor.
 ///
-/// This only paces the proactive burst. Afterwards the coordinator keeps re-sending to each
-/// survivor that has not acknowledged it, up to the serve timeout (#1084), and answers each
-/// straggler's re-ack. See "Delivering a join's outcome" in `docs/specs/hot-join-lifecycle.md`.
+/// Afterwards it keeps re-sending to each survivor that has not acknowledged, up to the serve
+/// timeout (#1084). See "Delivering a join's outcome" in `docs/specs/hot-join-lifecycle.md`.
 #[cfg(feature = "hot-join")]
 pub(crate) const NPEER_JOIN_LIFECYCLE_RESENDS: usize = 10;
 
@@ -209,11 +203,8 @@ const fn completed_rollback_at_prediction_limit(depth: usize, max_prediction: us
 }
 
 /// Number of journal messages the unbounded relay would queue for one poll: the branch boundary for
-/// [`COORDINATED_DROP_RELAY_BUDGET`].
-///
-/// The phase terms are the local artifacts that path also queues: the coordinator's cut
-/// announcement, the local `Ready`, and the commit pair. A separate function so each term is
-/// testable without a 16-player fixture.
+/// [`COORDINATED_DROP_RELAY_BUDGET`]. The phase terms are the local messages that path also queues.
+/// Separate, so each term is testable without a 16-player fixture.
 #[must_use]
 fn coordinated_drop_full_journal_count(
     phase: CoordinatedDropPhase,
@@ -264,12 +255,10 @@ pub struct HostileGossipDiagnostic {
     pub target_confirmed_bound: Option<Frame>,
 }
 
-/// A [`P2PSession`] provides all functionality to connect to remote clients in a peer-to-peer fashion, exchange inputs and handle the gamestate by saving, loading and advancing.
+/// A peer-to-peer rollback session: it connects to the other players, exchanges inputs, and tells
+/// the game when to save, load and advance its state.
 ///
-/// This type implements the [`Session`] trait, enabling it to be used in generic
-/// code that works with any session type.
-///
-/// [`Session`]: crate::Session
+/// Implements [`Session`], for code that works with any session type.
 pub struct P2PSession<T>
 where
     T: Config,
@@ -348,8 +337,7 @@ where
     /// Our own checksums by frame, compared against each peer's reports.
     local_checksum_history: BTreeMap<Frame, u128>,
     /// Scratch: the pending reports one endpoint's checksum comparison has finished with.
-    /// Session-owned to reuse its capacity (#1095). `ProtocolConfig::max_checksum_history` bounds
-    /// it.
+    /// `ProtocolConfig::max_checksum_history` bounds it.
     checksum_removal_scratch: Vec<Frame>,
     /// Checksum-only save cells, present when desync detection runs with `SaveMode::Sparse` (#892)
     /// or in lockstep (#905), where a scheduled checksum frame would otherwise go unsaved.
@@ -372,14 +360,12 @@ where
     last_recorded_frame: Frame,
     /// The highest confirmed frame an advance has offered the replay recorder.
     ///
-    /// An advance records only frames it has already simulated (#895), so frames up to this bound
-    /// may still be pending; the replay exports record those, and never anything past it.
+    /// An advance records only frames it has already simulated (#895); the replay exports record
+    /// the rest, and never anything past this bound.
     replay_confirmed_bound: Frame,
-    /// Lowest frame whose recorded replay checksum may predate a rollback correction.
-    ///
-    /// An advance records confirmed inputs before the application executes that call's correction,
-    /// so their saved-state cells still hold speculative checksums. The next call, or a replay
-    /// export, re-reads the range.
+    /// Lowest frame whose recorded replay checksum may predate a rollback correction: an advance
+    /// records before the application executes that call's requests. The next advance or a replay
+    /// export re-reads the range.
     pending_replay_checksum_refresh: Option<Frame>,
     disconnect_behavior: DisconnectBehavior,
     /// Permanent confirmation ceiling, latched when the session fails closed. Dropped slots leave
@@ -394,14 +380,12 @@ where
     /// Greatest bound [`confirmed_frame_fold`](Self::confirmed_frame_fold) has ever returned,
     /// before the 2-peer hot-join cap (#1046), so never below what the application has seen.
     ///
-    /// The graceful-drop barrier (D14) reports this value because the fold itself may dip.
-    /// Recording internal calls too can only raise the cut. Atomic so the public accessor stays
-    /// `&self` and the session keeps its `Send`/`Sync` auto-traits.
+    /// The graceful-drop barrier reports this because the fold itself may dip. Atomic, so the
+    /// public accessor stays `&self` and the session keeps its `Send`/`Sync` auto-traits.
     exposed_confirmed_high_water: AtomicI32,
-    /// Observation-only bits for the stable v1 sometimes-state registry. Monotonic, so the final
-    /// value does not depend on the order of the relaxed ORs.
+    /// Observation-only bits for the stable v1 sometimes-state registry.
     sometimes_state_seen: AtomicU8,
-    /// The graceful-drop barrier (D14).
+    /// The graceful-drop barrier.
     coordinated_drop: CoordinatedDropState<T::Address>,
     /// Opt-in coordinated-drop trace recorder. Boxed so the feature does not grow every session.
     #[cfg(feature = "trace-validation")]
@@ -415,14 +399,12 @@ where
     coordinated_drop_backfill_chunks: u64,
 
     metrics: SessionMetrics,
-    /// Whether the event queue has already warned about an overflow since the last
-    /// [`events`](P2PSession::events) drain. `metrics` counts every discard.
+    /// Whether an overflow was already warned about since the last [`events`](P2PSession::events)
+    /// drain.
     event_discard_warned: bool,
-    /// Whether this session has already warned about a scheduled checksum frame saved without a
-    /// checksum. `metrics` counts every such frame.
+    /// Whether a scheduled checksum frame saved without a checksum was already warned about.
     checksumless_save_warned: bool,
-    /// Whether this session has already warned about an unknown source address. `metrics` counts
-    /// every such packet.
+    /// Whether an unknown source address was already warned about.
     unknown_source_warned: bool,
 
     #[cfg(feature = "hot-join")]
@@ -445,8 +427,7 @@ struct HotJoinTiming {
     polls_while_joining: u64,
 }
 
-/// The current instant on the injected protocol clock, or on the platform's monotonic clock when
-/// none is configured: the same rule the protocol endpoints use.
+/// The current instant, by the same rule the protocol endpoints use.
 #[cfg(feature = "hot-join")]
 fn clock_now(clock: Option<&ClockFn>) -> web_time::Instant {
     crate::clock_lease::now(clock)
@@ -551,10 +532,8 @@ impl<T: Config> Default for HotJoinState<T> {
     }
 }
 
-/// One open 2-peer serve.
-///
-/// The snapshot is captured once and re-sent every poll until the joiner acks. The host is paused
-/// meanwhile, so `frame` stays in the prediction window.
+/// One open 2-peer serve. The host is paused until the joiner acks, so `frame` stays in the
+/// prediction window.
 #[cfg(feature = "hot-join")]
 struct JoinServe<T>
 where
@@ -598,11 +577,10 @@ impl<T: Config> HotJoinState<T> {
     /// (#1057): this session does not serve hot-joins, and it has not started an input stream to
     /// the endpoint.
     ///
-    /// The slot's occupant may bind long before the slot reopens, but it does not ack inputs until
-    /// then, and the reopen backfills it from its own activation frame. Inputs sent earlier would
-    /// only fill `pending_output`, whose overflow re-arms the endpoint and strands the occupant. A
-    /// started stream must keep flowing without a gap. See "Withholding inputs from a reserved
-    /// endpoint" in `docs/specs/hot-join-lifecycle.md`.
+    /// The slot's occupant does not ack inputs until the slot reopens, so earlier ones would fill
+    /// `pending_output`, whose overflow re-arms the endpoint and strands the occupant. The reopen
+    /// backfills it. A started stream must keep flowing without a gap. See "Withholding inputs from
+    /// a reserved endpoint" in `docs/specs/hot-join-lifecycle.md`.
     fn withholds_inputs_from_reserved(&self, endpoint: &UdpProtocol<T>) -> bool {
         !self.accept_hot_join
             && self.endpoint_is_reserved(endpoint)
@@ -619,7 +597,7 @@ impl<T: Config> HotJoinState<T> {
     /// Records a timed-out serve and schedules the next eligible frame.
     ///
     /// The delay doubles per consecutive timeout, from 1 up to 256 frames. It counts frames, not
-    /// polls, because the host advances only while unpaused: each aborted pause is repaid with solo
+    /// polls, because the host advances only while unpaused, so each aborted pause is repaid with
     /// progress.
     fn record_serve_timeout(&mut self, handle: PlayerHandle, served_frame: Frame) {
         let retry = self.serve_retry.entry(handle).or_insert(ServeRetry {
@@ -641,9 +619,8 @@ impl<T: Config> HotJoinState<T> {
     /// Whether a serve or reactivation is in flight. A joiner counts for its session's whole
     /// lifetime.
     ///
-    /// These paths can lower, restore or reseed a slot's freeze without a coordinated-drop
-    /// certificate, and neither relay-disengage model covers them, so the relay gate stays engaged
-    /// meanwhile (#995).
+    /// These paths can change a slot's freeze without a coordinated-drop certificate, and neither
+    /// relay-disengage model covers them, so the relay gate stays engaged meanwhile (#995).
     pub(super) fn reactivation_in_flight(&self) -> bool {
         self.joiner.is_some()
             || !self.joining.is_empty()
@@ -945,9 +922,9 @@ impl<T: Config> Default for HotJoinConfig<T> {
 
 /// Decodes one fixed-width input from peer-controlled coordinated-drop backfill bytes.
 ///
-/// The caller already sliced the chunk to the input width, but the bounded codec is still needed: a
-/// custom `Config::Input` deserializer can ask Serde for a length-prefixed temporary container, or
-/// recurse, even though its result is `Copy`.
+/// The chunk already has the input width, but the bounded codec is still needed: a custom
+/// `Config::Input` deserializer can ask Serde for a length-prefixed temporary container, or
+/// recurse.
 fn decode_coordinated_drop_backfill_input<I: serde::de::DeserializeOwned>(
     encoded: &[u8],
     expected_width: usize,
@@ -1295,8 +1272,8 @@ impl<T: Config> P2PSession<T> {
     /// Advances the session by one frame. Call it when your game is ready to simulate the next
     /// frame.
     ///
-    /// Returns an order-sensitive [`RequestVec`]. Fulfill every request in the exact order given;
-    /// otherwise the game state is wrong, peers desync, or later calls return errors.
+    /// Fulfill every request in the returned [`RequestVec`] in the exact order given; otherwise the
+    /// game state is wrong, peers desync, or later calls return errors.
     ///
     /// # Hot-join host pause
     ///
@@ -1308,59 +1285,48 @@ impl<T: Config> P2PSession<T> {
     /// handshake. A host with an unfilled reserved slot and no join in flight advances as usual.
     ///
     /// # Errors
-    /// - Returns a [`FortressError`] if the provided player handle refers to a remote player.
-    /// - Returns a [`FortressError`] if the session is not yet ready to accept input. In this case, you either need to start the session or wait for synchronization between clients.
-    /// - Returns [`FortressError::NotSynchronized`] if the session has failed closed, for example because a correction starts before the earliest frame it can still roll back to. Rebuild the session then.
+    /// - [`InvalidRequestKind::MissingLocalInput`] if a local player has no input for this frame;
+    ///   see [`add_local_input`](Self::add_local_input).
+    /// - [`FortressError::NotSynchronized`] if the session is not running: it is still
+    ///   synchronizing, or it failed closed, for example because a correction starts before the
+    ///   earliest frame it can still roll back to. Rebuild a session that failed closed.
+    /// - Any other error means the session could not run a rollback, stream inputs to a spectator
+    ///   or read its own inputs, and is not expected in normal use. If the call had already
+    ///   completed a rollback, the session has also failed closed; check
+    ///   [`current_state`](Self::current_state). Otherwise the next call retries.
     ///
     /// [`RequestVec`]: crate::RequestVec
+    /// [`InvalidRequestKind::MissingLocalInput`]: crate::InvalidRequestKind::MissingLocalInput
     #[must_use = "FortressRequests must be processed to advance the game state"]
     pub fn advance_frame(&mut self) -> FortressResult<RequestVec<T>> {
         self.drive_frame(FrameDriveMode::Advance)
     }
 
-    /// Services already-received remote inputs at the current boundary and records
-    /// the finalized confirmed prefix without adding local input or advancing.
+    /// Repairs and records the confirmed frames without local input and without advancing.
     ///
-    /// Use this when the application has stopped accepting local samples while
-    /// the last remote inputs are still in flight. Once those inputs arrive,
-    /// [`poll_remote_clients`](Self::poll_remote_clients) (or this call) observes
-    /// them, but [`advance_frame`](Self::advance_frame) would refuse with
-    /// [`InvalidRequestKind::MissingLocalInput`] because no sample exists for the
-    /// next frame. This method instead derives the newly confirmed frames,
-    /// returns the same ordered rollback-correction requests that an advance
-    /// would produce, and records the confirmed rows in the replay recorder.
+    /// Use it when the application has stopped producing input while the last remote inputs are
+    /// still in flight: [`advance_frame`](Self::advance_frame) would refuse with
+    /// [`InvalidRequestKind::MissingLocalInput`]. This method returns the rollback-correction
+    /// requests an advance would, and adds the confirmed frames to the replay. The current frame
+    /// does not change, and local input already added stays pending.
     ///
-    /// The session frame does not move: a correction re-simulates through the
-    /// already-reached boundary and ends there. Process the returned requests in
-    /// order, then export the recording with [`take_replay`](Self::take_replay)
-    /// or [`into_replay`](Self::into_replay). Calling this method again without
-    /// new confirmed input is safe and does not re-apply a correction.
+    /// Process the returned requests in order, then export the recording with
+    /// [`take_replay`](Self::take_replay) or [`into_replay`](Self::into_replay). Calling it again
+    /// without new confirmed input is safe.
     ///
-    /// A hot-join joiner may still receive its existing snapshot-apply batch
-    /// (`LoadGameState` plus the one-frame bridge `AdvanceFrame`); that bridge
-    /// applies the snapshot at the frame the joiner already reached, so the
-    /// session boundary is unchanged.
-    ///
-    /// Local input added with [`add_local_input`](Self::add_local_input) is left
-    /// pending; resume normal play with [`advance_frame`](Self::advance_frame).
+    /// A hot-join joiner may still receive its snapshot-apply batch here: `LoadGameState`, and in a
+    /// mesh one `AdvanceFrame`. The session's frame does not change.
     ///
     /// # Errors
-    ///
-    /// - Returns [`FortressError::NotSynchronized`] if the session is not running, or if it fails
-    ///   closed because it can no longer correct a past frame.
-    /// - Returns the same structured frame-sync, spectator-stream, save-state, or
-    ///   internal errors that [`advance_frame`](Self::advance_frame) can return
-    ///   while repairing a misprediction.
+    /// The same as [`advance_frame`](Self::advance_frame), except for the missing local input.
     ///
     /// [`InvalidRequestKind::MissingLocalInput`]: crate::InvalidRequestKind::MissingLocalInput
     ///
     /// # Example
     ///
     /// ```ignore
-    /// // The game stopped producing local input while a remote row was in flight.
     /// for request in session.recover_confirmed_inputs()? {
-    ///     // Handle SaveGameState, LoadGameState, and re-simulation AdvanceFrame
-    ///     // requests exactly as in the normal game loop.
+    ///     // Handle SaveGameState, LoadGameState and AdvanceFrame as in the normal game loop.
     /// }
     /// let replay = session.take_replay()?;
     /// ```
@@ -1369,9 +1335,9 @@ impl<T: Config> P2PSession<T> {
         self.drive_frame(FrameDriveMode::Recover)
     }
 
-    /// Shared frame driver for [`Self::advance_frame`] and [`Self::recover_confirmed_inputs`]. The
-    /// mode only switches the local-input check and send, the frame-0 save, the advance, and the
-    /// stall accounting, so recovery cannot drift from the normal path.
+    /// Shared driver of [`Self::advance_frame`] and [`Self::recover_confirmed_inputs`]. The mode
+    /// only switches the local-input check and send, the frame-0 save, the advance, and the stall
+    /// accounting, so recovery cannot drift from the normal path.
     fn drive_frame(&mut self, mode: FrameDriveMode) -> FortressResult<RequestVec<T>> {
         let advancing = mode == FrameDriveMode::Advance;
         let _violation_scope = self.scoped_violation_observer();
@@ -1449,9 +1415,6 @@ impl<T: Config> P2PSession<T> {
             }
         }
 
-        /*
-         *  DESYNC DETECTION
-         */
         // Before the sync layer marks frames confirmed: it confirms a frame as soon as it requests
         // the frame's re-simulation, when the new checksum is not stored yet.
         if self.desync_detection != DesyncDetection::Off {
@@ -1465,10 +1428,6 @@ impl<T: Config> P2PSession<T> {
         // pushes again.
         let last_saved_at_entry = self.sync_layer.last_saved_frame();
         let mut requests = RequestVec::<T>::new();
-
-        /*
-         * ROLLBACKS AND GAME STATE MANAGEMENT
-         */
 
         // Lockstep advances only on confirmed inputs, so it never rolls back or saves for rollback.
         let lockstep = self.in_lockstep_mode();
@@ -1545,27 +1504,13 @@ impl<T: Config> P2PSession<T> {
             self.disconnect_frame = Frame::NULL;
         }
 
-        /*
-         *  SEND OFF AND THROW AWAY INPUTS BEFORE THE CONFIRMED FRAME
-         */
-
-        // (The spectator flush already ran, before the rollback section.)
-
         // Record before `set_last_confirmed_frame` discards the inputs.
         self.record_confirmed_inputs(confirmed_frame);
 
         self.sync_layer
             .set_last_confirmed_frame(confirmed_frame, self.save_mode);
 
-        /*
-         *  WAIT RECOMMENDATION
-         */
-
         self.check_wait_recommendation();
-
-        /*
-         *  INPUTS
-         */
 
         if advancing {
             let mut local_input_error = None;
@@ -1659,10 +1604,6 @@ impl<T: Config> P2PSession<T> {
                 endpoint.send_all_messages(&mut self.socket);
             }
         }
-
-        /*
-         * ADVANCE THE STATE
-         */
 
         let can_advance = advancing
             && if lockstep {
@@ -2216,23 +2157,18 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Returns a [`NetworkStats`] struct that gives information about the quality of the network connection.
+    /// Returns [`NetworkStats`] for a remote player or spectator: ping, send queue length, offered
+    /// bandwidth and frame advantage.
     ///
-    /// The returned struct includes:
-    /// - Network quality metrics (ping, send queue length, and UDP-equivalent
-    ///   offered demand)
-    /// - Frame advantage/disadvantage relative to the peer
-    /// - **Checksum comparison data** for desync detection
-    ///
-    /// # Checksum Fields
-    ///
-    /// The checksum fields (`last_compared_frame`, `local_checksum`, `remote_checksum`,
-    /// `checksums_match`) are populated when desync detection is enabled and at least
-    /// one checksum comparison has occurred. Use these to detect game state divergence.
+    /// With desync detection on, the checksum fields describe the newest frame for which a remote
+    /// player's report and our own checksum are both held. [`advance_frame`](Self::advance_frame)
+    /// compares and then discards each report, so these fields are often `None`, also after a
+    /// mismatch. Use [`sync_health`](Self::sync_health) to detect a desync.
     ///
     /// # Errors
     /// - Returns a [`FortressError`] if the handle does not refer to a remote player or spectator.
-    /// - Returns a [`FortressError`] if the session is not connected to other clients yet.
+    /// - Returns [`FortressError::NotSynchronized`] if the endpoint is disconnected, or has
+    ///   gathered statistics for less than a second.
     pub fn network_stats(
         &self,
         player_handle: PlayerHandle,
@@ -2267,22 +2203,16 @@ impl<T: Config> P2PSession<T> {
         Ok(stats)
     }
 
-    /// Returns a [`PeerMetrics`] snapshot of protocol-level traffic and
-    /// connection metrics for one remote peer or spectator.
+    /// Returns [`PeerMetrics`] for a remote player or spectator: total encoded bytes and messages
+    /// sent and received, message counts per [`MessageKind`](crate::metrics::MessageKind), input
+    /// sizes before and after compression, and a few gauges.
     ///
-    /// This complements [`network_stats`](Self::network_stats) with always-on
-    /// per-peer counters: exact encoded bytes and protocol messages enqueued for
-    /// socket submission or delivered from the endpoint, a
-    /// per-[`MessageKind`](crate::metrics::MessageKind) breakdown in each
-    /// direction, input pre/post-compression totals, plus a few instantaneous
-    /// connection gauges. Sent counters are offered demand, not downstream
-    /// adapter or network acceptance. Unlike `network_stats`, this method does
-    /// not require the peer to be synchronized — the counters are valid from
-    /// endpoint construction.
+    /// Sent counters are offered demand, not what the adapter or network accepted. Unlike
+    /// [`network_stats`](Self::network_stats), this needs no minimum measuring time and also works
+    /// for a disconnected endpoint.
     ///
     /// # Errors
-    /// - Returns a [`FortressError`] if the handle does not refer to a remote
-    ///   player or spectator.
+    /// - Returns a [`FortressError`] if the handle does not refer to a remote player or spectator.
     pub fn peer_metrics(&self, player_handle: PlayerHandle) -> Result<PeerMetrics, FortressError> {
         match self.player_reg.handles.get(&player_handle) {
             Some(PlayerType::Remote(addr)) => match self.player_reg.remotes.get(addr) {
@@ -2462,13 +2392,9 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Returns hot-join handshake timing for a session that joined an
-    /// in-progress game, or `None` for any session that did not hot-join (a
-    /// host, or a peer that synchronized normally).
+    /// Returns hot-join handshake timing, or `None` for a session that did not hot-join.
     ///
-    /// The timings are measured on the injectable protocol clock (the
-    /// `clock` field of [`ProtocolConfig`]), so they are deterministic under the
-    /// simulation harness. Available only with the `hot-join` feature.
+    /// The timings use the injectable protocol clock (the `clock` field of [`ProtocolConfig`]).
     #[cfg(feature = "hot-join")]
     #[must_use]
     pub fn hot_join_metrics(&self) -> Option<HotJoinMetrics> {
@@ -2530,51 +2456,24 @@ impl<T: Config> P2PSession<T> {
         };
     }
 
-    /// Returns the highest confirmed frame where all inputs have been received.
+    /// Returns the confirmed frame: this session has every player's final input up to it, and will
+    /// not roll it back.
     ///
-    /// A "confirmed frame" means all players' inputs for that frame have been received
-    /// and will not be rolled back. The game state at this frame is **locally correct**
-    /// based on the inputs received.
+    /// # Not enough to end a session
     ///
-    /// # Important: This Does NOT Guarantee Synchronization
-    ///
-    /// **Do NOT use this method alone to determine when to terminate a session.**
-    ///
-    /// This method tells you "inputs are confirmed locally" but does **not** mean:
-    /// - Both peers have simulated to the same frame
-    /// - Game state matches between peers
-    /// - The session is safe to terminate
-    ///
-    /// Peers run asynchronously. When peer A's `confirmed_frame()` returns 100, peer B
-    /// might still be at frame 80. If peer A terminates, peer B will continue processing
-    /// more frames, leading to different final states.
-    ///
-    /// # Correct Termination Pattern
-    ///
-    /// Use [`sync_health`](Self::sync_health) in addition to `confirmed_frame()`:
+    /// This says nothing about the other peers. They run asynchronously, may still be simulating
+    /// earlier frames, and their game state may differ. Before you end a session, also check
+    /// [`sync_health`](Self::sync_health):
     ///
     /// ```ignore
-    /// // WRONG: Terminating based on confirmed_frame alone
-    /// if session.confirmed_frame() >= target_frames {
-    ///     break; // Dangerous! Peers may be at different frames!
-    /// }
-    ///
-    /// // CORRECT: Use sync_health to verify peer synchronization
     /// if session.confirmed_frame() >= target_frames {
     ///     match session.sync_health(peer_handle) {
     ///         Some(SyncHealth::InSync) => break, // Safe to exit
     ///         Some(SyncHealth::DesyncDetected { .. }) => panic!("Desync!"),
-    ///         _ => continue, // Keep polling until sync status is known
+    ///         _ => continue, // Keep polling until the sync status is known
     ///     }
     /// }
     /// ```
-    ///
-    /// # Valid Uses
-    ///
-    /// - Knowing which frames are safe to discard from rollback history
-    /// - Computing checksums over confirmed game state
-    /// - Delta compression (older confirmed state won't change)
-    /// - Progress reporting to users
     ///
     /// # With three or more players
     ///
@@ -2591,43 +2490,32 @@ impl<T: Config> P2PSession<T> {
     ///
     /// [confirmed-frame fold notes]: https://ambiguous-interactive.github.io/fortress-rollback/specs/confirmed-frame-fold/
     ///
-    /// # Non-monotonicity
+    /// # It can decrease
     ///
-    /// The reported value is no longer guaranteed monotonic across calls: a
-    /// gossiped adopt/min can lower a folded term, and fold membership changes
-    /// (an endpoint starting, stopping, or a slot re-entering the minimum on
-    /// hot-join reactivation) can transiently lower the result relative to an
-    /// earlier call. Callers must not assume `confirmed_frame()` never
-    /// decreases. After any fail-closed transition, the value is permanently
-    /// capped at the pre-transition bound, and at the first frame a rollback
-    /// still pending at the transition would have re-simulated: the session
-    /// never runs that rollback, so the states after that frame stay
-    /// speculative. Rebuilding the session is the recovery boundary.
-    /// Fail-closed transitions include a removed peer observing its own
-    /// removal, an explicit [`DisconnectBehavior::Halt`] drop, an error while
-    /// applying disconnect knowledge, a hot-join disconnect fold below the
-    /// snapshot baseline, a correction that starts before the earliest frame
-    /// this session can still roll back to, and an error after an advance already completed a
-    /// rollback. In that last case, for a hot-join disconnect fold below the
-    /// baseline, and for a removal the other peers applied at a frame this
-    /// session had already confirmed past, the application never receives the
-    /// correction. The value then stops at the last frame whose state and inputs
-    /// match the other peers. A disconnect the session learns of after the
-    /// transition can lower the cap further.
+    /// A peer's report can lower the value, and so can a change in which peers and slots count.
+    ///
+    /// After the session fails closed, the value is capped for good at what it was, and at the last
+    /// frame whose state and inputs match the other peers if a correction can no longer reach the
+    /// application. A disconnect the session learns of later can lower the cap further. Rebuild the
+    /// session to recover. A session fails closed, for example, when:
+    ///
+    /// - a player is dropped under [`DisconnectBehavior::Halt`] or with
+    ///   [`halt_and_disconnect`](Self::halt_and_disconnect), or this session learns that it was
+    ///   removed itself;
+    /// - a coordinated removal cannot complete;
+    /// - it cannot apply a disconnect, or a disconnect reaches below a hot-joiner's snapshot;
+    /// - a correction starts before the earliest frame it can still roll back to;
+    /// - an advance fails after it completed a rollback.
     ///
     /// # 2-peer hot-join hosts
     ///
-    /// While a 2-peer session holds a reserved slot it can serve, the value
-    /// stays below the earliest frame a serve could activate the slot at: the
-    /// last saved frame, or just past the departed player's last frame after
-    /// a graceful drop. A join re-simulates from that frame with the joiner's
-    /// inputs, so frames past it are not final yet even though every input the
-    /// session waits for has arrived. The value therefore trails the current
-    /// frame, typically by two frames and by up to `max_prediction + 1` under
-    /// [`SaveMode::Sparse`]. It advances only as the session saves, so
-    /// an application that stops calling [`advance_frame`](Self::advance_frame)
-    /// does not see its last simulated frames confirm until it resumes or the
-    /// slot is filled. N-peer sessions are unaffected (#1046).
+    /// While a 2-peer session holds a reserved slot, the value stays below the earliest frame at
+    /// which a joiner could activate the slot, because a join re-simulates from there. That is the
+    /// last saved frame, or just past the departed player's last frame after a graceful drop. The
+    /// value then trails the current frame, typically by two frames, and with [`SaveMode::Sparse`]
+    /// by up to `max_prediction + 1`. It moves only as the session saves, so an application that
+    /// stops calling [`advance_frame`](Self::advance_frame) does not see its last frames confirm
+    /// until it resumes or the slot is filled. N-peer sessions are unaffected (#1046).
     #[must_use]
     pub fn confirmed_frame(&self) -> Frame {
         let fold = self.confirmed_frame_fold();
@@ -2637,10 +2525,10 @@ impl<T: Config> P2PSession<T> {
         )
     }
 
-    /// The fold behind [`confirmed_frame`](Self::confirmed_frame), without its caps: the 2-peer
-    /// hot-join one and [`Self::halted_final_frame`]. The session's own machinery runs on
-    /// this value. The hot-join cap applies to what is reported as final to the application, the
-    /// spectators or the replay (#1037, #1046); the other applies to the application only (#1138).
+    /// The fold behind [`confirmed_frame`](Self::confirmed_frame), without its caps. The session
+    /// itself runs on this value. The 2-peer hot-join cap applies to what the application, the
+    /// spectators or the replay see as final (#1037, #1046); [`Self::halted_final_frame`] applies
+    /// to the application only (#1138).
     fn confirmed_frame_fold(&self) -> Frame {
         // The public accessor reaches this directly, and the all-disconnected fallback below can
         // report a violation. A nested scope joins the open clock lease (#1036).
@@ -2648,12 +2536,11 @@ impl<T: Config> P2PSession<T> {
         #[cfg(test)]
         self.confirmed_frame_folds
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        // The relay gate and the fold endpoints do not depend on the slot, so one walk finds both
-        // (#896). Past the inline capacity the slots walk the endpoint map instead, so the list
-        // never allocates.
+        // One walk finds both the relay gate and the fold endpoints, because neither depends on the
+        // slot (#896).
         //
-        // `slot_round_incomplete` needs an unfresh endpoint, so when every floor round is fresh no
-        // slot can be held and the per-slot walk is skipped (#986).
+        // `slot_round_incomplete` needs an unfresh endpoint, so when every floor round is fresh the
+        // per-slot walk is skipped (#986).
         let mut collected: SmallVec<[&UdpProtocol<T>; FOLD_ENDPOINTS_INLINE]> = SmallVec::new();
         let mut collected_all = true;
         let mut any_round_unfresh = false;
@@ -2754,31 +2641,30 @@ impl<T: Config> P2PSession<T> {
         self.sync_layer.current_frame()
     }
 
-    /// Returns the maximum prediction window of a session.
+    /// Returns the maximum prediction window, in frames.
     #[must_use]
     pub fn max_prediction(&self) -> usize {
         self.max_prediction
     }
 
-    /// Returns true if the session is running in lockstep mode.
-    ///
-    /// In lockstep mode, a session will only advance if the current frame has inputs confirmed from
-    /// all other players.
+    /// Returns `true` in lockstep mode, where the session advances only once every player's input
+    /// for the current frame is confirmed.
     #[must_use]
     pub fn in_lockstep_mode(&mut self) -> bool {
         self.max_prediction == 0
     }
 
-    /// Returns the current [`SessionState`] of a session.
+    /// Returns the current [`SessionState`].
     #[must_use]
     pub fn current_state(&self) -> SessionState {
         self.state
     }
 
-    /// Returns all events that happened since last queried for events. When an
-    /// event arrives at capacity, the oldest queued routine progress/advisory
-    /// event is discarded first. If only durable events are queued, an incoming
-    /// routine is discarded; an incoming durable replaces the oldest durable.
+    /// Drains the events queued since the last call.
+    ///
+    /// A full queue discards the oldest routine (progress or advisory) event first. If only durable
+    /// events are queued, an incoming routine event is discarded, and an incoming durable one
+    /// replaces the oldest.
     #[must_use = "events should be handled to react to session state changes"]
     pub fn events(&mut self) -> EventDrain<'_, T> {
         // Draining starts a new overflow episode: re-arm its warning.
@@ -2786,29 +2672,10 @@ impl<T: Config> P2PSession<T> {
         EventDrain::from_drain(self.event_queue.drain(..))
     }
 
-    /// Returns a snapshot of this session's cumulative [`SessionMetrics`].
+    /// Returns a snapshot of this session's always-on [`SessionMetrics`].
     ///
-    /// Cumulative counters and high-water marks are always-on and monotonic for
-    /// the life of the session; current-value gauges may move in either
-    /// direction. The returned snapshot is cheap to read (`Copy`). The first surface is event-queue
-    /// overflow accounting: a non-zero
-    /// [`events_discarded_total`](SessionMetrics::events_discarded_total) means
-    /// the application is draining [`events`](Self::events) slower than they
-    /// arrive and has lost notifications — see
-    /// [`events_discarded_by_kind`](SessionMetrics::events_discarded_by_kind)
-    /// for the per-category breakdown.
-    /// [`unknown_source_packets`](SessionMetrics::unknown_source_packets)
-    /// counts decoded messages ignored because their source address is not a
-    /// configured remote or spectator endpoint.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let metrics = session.metrics();
-    /// if metrics.events_discarded_total > 0 {
-    ///     // The app is not draining events fast enough; some were lost.
-    /// }
-    /// ```
+    /// A non-zero [`events_discarded_total`](SessionMetrics::events_discarded_total) means the
+    /// application drains [`events`](Self::events) too slowly and has lost some.
     pub fn metrics(&self) -> SessionMetrics {
         let mut metrics = self.metrics;
         metrics.socket = self.socket.socket_metrics();
@@ -2824,31 +2691,14 @@ impl<T: Config> P2PSession<T> {
         )
     }
 
-    /// Returns the confirmed inputs for all players at a specific frame.
+    /// Returns every player's confirmed input at `frame`, in handle order.
     ///
-    /// This is useful for computing deterministic checksums over confirmed game state.
-    /// The returned inputs are guaranteed to be the same across all peers for the same frame,
-    /// making them suitable for desync detection and verification.
+    /// The inputs are the same on every peer, so they suit deterministic checksums over confirmed
+    /// game state.
     ///
-    /// # Arguments
-    ///
-    /// * `frame` - The frame to get confirmed inputs for. Must be <= `confirmed_frame()`.
-    ///
-    /// # Returns
-    ///
-    /// A vector of inputs for each player, in player handle order (0, 1, 2, ...).
-    /// Returns an error if the frame is not confirmed yet or has been discarded.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let confirmed = session.confirmed_frame();
-    /// if confirmed.as_i32() >= 100 {
-    ///     let inputs = session.confirmed_inputs_for_frame(Frame::new(100))?;
-    ///     // These inputs are deterministic across all peers
-    ///     let checksum = compute_checksum(&inputs);
-    /// }
-    /// ```
+    /// # Errors
+    /// Returns a [`FortressError`] if `frame` is past [`confirmed_frame`](Self::confirmed_frame) or
+    /// already discarded.
     #[must_use = "confirmed inputs should be used for game state computation"]
     pub fn confirmed_inputs_for_frame(&self, frame: Frame) -> Result<Vec<T::Input>, FortressError> {
         let confirmed_frame = self.confirmed_frame();
@@ -2863,56 +2713,38 @@ impl<T: Config> P2PSession<T> {
             .map(|inputs| inputs.into_iter().map(|pi| pi.input).collect())
     }
 
-    /// Returns the number of players added to this session
+    /// Returns the number of players in this session, without spectators.
     #[must_use]
     pub fn num_players(&self) -> usize {
         self.player_reg.num_players()
     }
 
-    /// Return the number of spectators currently registered
+    /// Returns the number of registered spectators.
     #[must_use]
     pub fn num_spectators(&self) -> usize {
         self.player_reg.num_spectators()
     }
 
-    /// Returns `true` if replay recording is enabled for this session.
-    ///
-    /// Recording is enabled via [`SessionBuilder::with_recording`].
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// if session.is_recording() {
-    ///     println!("Recording inputs for replay");
-    /// }
-    /// ```
-    ///
-    /// [`SessionBuilder::with_recording`]: crate::SessionBuilder::with_recording
+    /// Returns `true` while this session records a replay; see
+    /// [`SessionBuilder::with_recording`](crate::SessionBuilder::with_recording).
     #[must_use]
     pub fn is_recording(&self) -> bool {
         self.recording.is_some()
     }
 
-    /// Consumes this session and returns the recorded [`Replay`], if recording
-    /// was enabled.
-    ///
-    /// Returns `Ok(Replay)` if recording was enabled via
-    /// [`SessionBuilder::with_recording`], or an error if recording was not
-    /// enabled.
+    /// Consumes this session and returns the recorded [`Replay`].
     ///
     /// # Errors
-    ///
-    /// Returns [`InvalidRequestKind::NotSupported`] if recording was not enabled.
+    /// Returns [`InvalidRequestKind::NotSupported`] if recording was not enabled with
+    /// [`SessionBuilder::with_recording`](crate::SessionBuilder::with_recording), or was already
+    /// taken.
     ///
     /// # Example
     ///
     /// ```ignore
-    /// let replay = session.into_replay()?;
-    /// let bytes = replay.to_bytes()?;
+    /// let bytes = session.into_replay()?.to_bytes()?;
     /// std::fs::write("match.replay", bytes)?;
     /// ```
-    ///
-    /// [`SessionBuilder::with_recording`]: crate::SessionBuilder::with_recording
     pub fn into_replay(mut self) -> FortressResult<Replay<T::Input>> {
         let _violation_scope = self.scoped_violation_observer();
         // The session ends here, so no later serve can re-simulate a frame.
@@ -2929,38 +2761,21 @@ impl<T: Config> P2PSession<T> {
             })
     }
 
-    /// Extracts the recorded [`Replay`] without consuming the session.
+    /// Returns the recorded [`Replay`] and stops recording; the session continues.
     ///
-    /// After calling this, the session continues but recording is disabled
-    /// (the recorder has been taken).
+    /// On a 2-peer host with a reserved slot (`hot-join` feature), the replay ends before the frame
+    /// a joiner could still activate at, as [`confirmed_frame`](Self::confirmed_frame) does,
+    /// because a join re-simulates from there. Only frames already recorded by a frame drive that
+    /// failed can lie past it. [`into_replay`](Self::into_replay) ends the session, so its replay
+    /// can reach past `confirmed_frame()`.
     ///
-    /// With the `hot-join` feature, on a 2-peer host with a reserved slot, the
-    /// replay ends before the frame a join could still activate at: a join
-    /// would re-simulate the frames after it. That cap is the one
-    /// [`confirmed_frame`](Self::confirmed_frame) applies, but a frame drive that fails
-    /// after recording keeps what it recorded, and a later serve activates
-    /// past it. [`into_replay`](Self::into_replay)
-    /// ends the session, so it records everything the confirmation fold
-    /// holds, which can reach past `confirmed_frame()`.
-    ///
-    /// After a fail-closed transition the replay can reach past
-    /// `confirmed_frame()`. Rows from the last frame the session
-    /// can vouch for onward carry no checksum. Frames recorded before the
-    /// transition keep the inputs they were recorded with, even if a
-    /// disconnect learned of later would have changed them.
+    /// After the session fails closed, the replay can reach past `confirmed_frame()`. Rows from the
+    /// last frame the session can vouch for onward carry no checksum. Frames recorded before that
+    /// keep their inputs, even if a disconnect learned of later would have changed them.
     ///
     /// # Errors
-    ///
-    /// Returns [`InvalidRequestKind::NotSupported`] if recording was not enabled
-    /// or has already been taken.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let replay = session.take_replay()?;
-    /// let bytes = replay.to_bytes()?;
-    /// // Session continues without recording
-    /// ```
+    /// Returns [`InvalidRequestKind::NotSupported`] if recording was not enabled or has already
+    /// been taken.
     pub fn take_replay(&mut self) -> FortressResult<Replay<T::Input>> {
         let _violation_scope = self.scoped_violation_observer();
         self.record_deferred_replay_frames(true);
@@ -2990,11 +2805,9 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Clears the recorded checksums a halted session cannot vouch for: those from
-    /// [`Self::halted_final_frame`] on (#933, #1138).
-    ///
-    /// Those cells hold states that do not match the final inputs. Playback does not validate a
-    /// frame without a checksum. The final frame's own cell was genuine; dropping it too is conservative.
-    /// Runs on export, after every row and refresh is in.
+    /// [`Self::halted_final_frame`] on (#933, #1138). Playback does not validate a frame without a
+    /// checksum. The final frame's own cell was right; dropping it too is conservative. Runs on
+    /// export, after every row and refresh is in.
     fn void_halted_replay_checksums(&mut self) {
         let (Some(mut frame), Some(recorder)) =
             (self.halted_final_frame(), self.recording.as_mut())
@@ -3185,19 +2998,16 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Returns the estimated local frame advantage used for pacing.
+    /// Returns the estimated local frame advantage, for pacing: the maximum across the connected
+    /// remote endpoints.
     ///
-    /// A positive value means the local session is ahead and should slow or skip
-    /// bounded simulation opportunities. A negative value means the local
-    /// session is behind. Zero means no nonzero signed aggregate is currently
-    /// visible at integer-frame precision; zero does not prove peer alignment.
-    /// In a mesh this is the maximum across connected remote endpoints, not an
-    /// authoritative peer-frame difference.
+    /// A positive value means the local session is ahead and should slow down. A negative value
+    /// means the local session is behind. Zero means no advantage is visible at integer-frame
+    /// precision; zero does not prove peer alignment.
     ///
-    /// Each endpoint ages its last received remote frame using `RTT/2`, which
-    /// assumes symmetric one-way delay. Asymmetric paths can therefore bias this
-    /// advisory estimate; measure and bound pacing behavior rather than treating
-    /// a negative value as an instruction for unbounded catch-up.
+    /// Each endpoint ages its last received remote frame by `RTT/2`, which assumes symmetric delay,
+    /// so asymmetric paths bias the estimate. Bound your pacing, and do not treat a negative value
+    /// as a reason for unlimited catch-up.
     #[must_use]
     pub fn frames_ahead(&self) -> i32 {
         self.frames_ahead
@@ -3399,15 +3209,12 @@ impl<T: Config> P2PSession<T> {
         Ok(())
     }
 
-    /// Returns the current input delay (in frames) for a local player.
+    /// Returns the current input delay, in frames, of a local player.
     ///
     /// # Errors
     /// - Returns [`FortressError`] if `player_handle` is not a registered local player.
     ///
     /// # Example
-    ///
-    /// Inspect the current delay before applying a recommendation, so that
-    /// only strict increases are forwarded to [`set_input_delay`]:
     ///
     /// ```no_run
     /// use fortress_rollback::{Config, FortressError, P2PSession, PlayerHandle};
@@ -3424,8 +3231,6 @@ impl<T: Config> P2PSession<T> {
     ///     Ok(())
     /// }
     /// ```
-    ///
-    /// [`set_input_delay`]: Self::set_input_delay
     pub fn input_delay(&self, player_handle: PlayerHandle) -> Result<usize, FortressError> {
         if !self.player_reg.is_local_player(player_handle) {
             return Err(InvalidRequestKind::NotLocalPlayer {
@@ -3436,21 +3241,16 @@ impl<T: Config> P2PSession<T> {
         self.sync_layer.frame_delay(player_handle)
     }
 
-    /// Returns the [`DesyncDetection`] mode set for this session at creation time.
+    /// Returns the session's [`DesyncDetection`] mode.
     #[must_use]
     pub fn desync_detection(&self) -> DesyncDetection {
         self.desync_detection
     }
 
-    /// Returns a reference to the violation observer, if one was configured.
+    /// Returns the configured violation observer, if any.
     ///
-    /// While a public method that drives this session runs, every violation raised beneath it,
-    /// including from low-level components, goes to this observer instead of the default
-    /// `tracing`-backed one (see [`push_violation_observer`]). A [`CollectingObserver`] attached
-    /// here therefore captures the violations of session operations.
-    ///
-    /// [`CollectingObserver`]: crate::telemetry::CollectingObserver
-    /// [`push_violation_observer`]: crate::telemetry::push_violation_observer
+    /// While a public method that drives this session runs, every violation raised beneath it goes
+    /// to this observer instead of the default `tracing`-backed one.
     #[must_use]
     pub fn violation_observer(&self) -> Option<&Arc<dyn ViolationObserver>> {
         self.violation_observer.as_ref()
@@ -3471,65 +3271,22 @@ impl<T: Config> P2PSession<T> {
         )
     }
 
-    /// Returns a reference to the telemetry observer, if one is attached.
-    ///
-    /// In tests, the typical pattern is to keep a separate
-    /// <code>Arc<[CollectingTelemetry]></code> clone and call methods on it directly,
-    /// rather than going through this accessor. This method is primarily useful
-    /// when you need to confirm that a telemetry observer is attached or to pass
-    /// the trait object to other code.
-    ///
-    /// [CollectingTelemetry]: crate::telemetry::CollectingTelemetry
+    /// Returns the configured telemetry observer, if any.
     #[must_use]
     pub fn telemetry(&self) -> Option<&Arc<dyn SessionTelemetry>> {
         self.telemetry.as_ref()
     }
 
-    /// Returns the synchronization health status for a specific remote peer.
+    /// Returns whether the game state matches one remote player's, or `None` if `player_handle` is
+    /// not a remote player.
     ///
-    /// This is the **primary API for checking if a session is synchronized** before
-    /// termination or for ongoing desync detection. Unlike [`confirmed_frame`], which
-    /// only indicates input confirmation, this method verifies that game state checksums
-    /// match between peers.
+    /// This is the API to use before you end a session, together with
+    /// [`confirmed_frame`](Self::confirmed_frame), which has an example.
     ///
-    /// # Arguments
-    ///
-    /// * `player_handle` - The handle of the remote player to check.
-    ///
-    /// # Returns
-    ///
-    /// * `Some(SyncHealth::InSync)` - Every checksum compared so far has matched.
-    /// * `Some(SyncHealth::Pending)` - No checksum comparison available yet.
-    /// * `Some(SyncHealth::DesyncDetected { .. })` - Checksums differ, indicating desync.
-    ///   A confirmed-frame mismatch is latched: it keeps being reported even
-    ///   after the report is consumed from the pending set.
-    /// * `None` - The handle doesn't refer to a remote player.
-    ///
-    /// # Important Anti-Pattern Warning
-    ///
-    /// **Do NOT use [`confirmed_frame`](Self::confirmed_frame) alone to determine
-    /// when to terminate a session.** That method only indicates when rollbacks won't affect
-    /// a frame - it does NOT mean both peers have simulated to the same frame.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // WRONG: Using confirmed_frame for termination
-    /// if session.confirmed_frame() >= target_frames {
-    ///     break; // Dangerous! Peers may be at different frames!
-    /// }
-    ///
-    /// // CORRECT: Use sync_health for safe termination
-    /// if session.confirmed_frame() >= target_frames {
-    ///     match session.sync_health(peer_handle) {
-    ///         Some(SyncHealth::InSync) => break, // Safe to exit
-    ///         Some(SyncHealth::DesyncDetected { .. }) => panic!("Desync!"),
-    ///         _ => continue, // Keep polling
-    ///     }
-    /// }
-    /// ```
-    ///
-    /// [`confirmed_frame`]: Self::confirmed_frame
+    /// - [`SyncHealth::InSync`]: every checksum compared so far matched.
+    /// - [`SyncHealth::Pending`]: nothing compared yet, or desync detection is off.
+    /// - [`SyncHealth::DesyncDetected`]: a confirmed frame's checksum differs. This stays reported,
+    ///   unless a later drop rewrites that frame's history.
     #[must_use]
     pub fn sync_health(&self, player_handle: PlayerHandle) -> Option<SyncHealth> {
         let player_type = self.player_reg.handles.get(&player_handle)?;
@@ -3585,36 +3342,22 @@ impl<T: Config> P2PSession<T> {
         Some(SyncHealth::Pending)
     }
 
-    /// Returns how many confirmed-frame checksums received from `player_handle` have **failed** to
-    /// match our local checksum history.
+    /// Returns how many confirmed-frame checksums from `player_handle` did not match ours, or
+    /// `None` if it is not a remote player.
     ///
-    /// Returns `None` for a local player, a spectator, an invalid handle, or a remote whose
-    /// endpoint is gone, and `Some(0)` for a connected remote that has never mismatched. The count
-    /// is per peer and counts each mismatching frame, so one divergence spanning many frames counts
-    /// many times. It resets only when the peer's slot is re-armed for a hot-join.
+    /// One divergence that spans many frames counts many times. The count resets only when the
+    /// peer's slot is re-armed for a hot-join.
     ///
     /// # When to use it
     ///
-    /// Handle a [`SyncHealth::DesyncDetected`] without crashing the process. On a *confirmed* frame
-    /// it is a permanent state divergence if you trust the peers: end the session cleanly and
-    /// surface diagnostics.
+    /// If you trust the peers, a [`SyncHealth::DesyncDetected`] on a confirmed frame is a permanent
+    /// divergence: end the session cleanly and surface diagnostics.
     ///
-    /// If you do not trust the peers, a *single* mismatch may be a malicious or buggy peer sending
-    /// one bad checksum. A count that **climbs** marks a peer that persistently disagrees. The
-    /// library logs one advisory warning when the count crosses an internal threshold but **never
-    /// ejects** the peer: with two endpoints it cannot tell which side is wrong. Use the count for
-    /// your own trust policy, and quarantine a peer only if you can corroborate who is wrong.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // Persistent mismatches from one peer: downgrade trust, do not crash.
-    /// if let Some(n) = session.peer_checksum_mismatch_count(handle) {
-    ///     if n >= 10 {
-    ///         log::warn!("peer {handle:?} has {n} checksum mismatches");
-    ///     }
-    /// }
-    /// ```
+    /// If you do not, a *single* mismatch may be a malicious or buggy peer sending one bad
+    /// checksum, while a count that **climbs** marks a peer that persistently disagrees. The
+    /// library logs one warning when the count crosses an internal threshold but **never ejects**
+    /// the peer: with two endpoints it cannot tell which side is wrong. Quarantine a peer only if
+    /// you can corroborate who is wrong.
     #[must_use]
     pub fn peer_checksum_mismatch_count(&self, player_handle: PlayerHandle) -> Option<u32> {
         let PlayerType::Remote(addr) = self.player_reg.handles.get(&player_handle)? else {
@@ -3624,28 +3367,10 @@ impl<T: Config> P2PSession<T> {
         Some(remote.checksum_mismatch_count)
     }
 
-    /// Returns `true` if every currently-**connected** remote peer shows
-    /// [`SyncHealth::InSync`].
+    /// Returns `true` if every **connected** remote peer shows [`SyncHealth::InSync`], or if none
+    /// is connected.
     ///
-    /// This is a convenience method that checks all connected remote peers at
-    /// once. Returns `false` if any connected peer is pending or has detected a
-    /// desync. Returns `true` if there are no remote peers, or if every remote
-    /// peer is disconnected.
-    ///
-    /// A gracefully dropped remote and a reserved hot-join slot without a joiner do **not** count,
-    /// as in [`last_verified_frame`]. A peer that is connected but not yet verified keeps this
-    /// `false`.
-    ///
-    /// [`last_verified_frame`]: Self::last_verified_frame
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // Wait until all peers are synchronized before exiting
-    /// if session.confirmed_frame() >= target_frames && session.is_synchronized() {
-    ///     break;
-    /// }
-    /// ```
+    /// A dropped remote and a reserved hot-join slot without a joiner do not count.
     #[must_use]
     pub fn is_synchronized(&self) -> bool {
         self.player_reg
@@ -3663,34 +3388,12 @@ impl<T: Config> P2PSession<T> {
             .all(|handle| matches!(self.sync_health(handle), Some(SyncHealth::InSync)))
     }
 
-    /// Returns the highest frame for which checksums have been verified to match.
+    /// Returns the lowest, over the **connected** remote peers, of the highest frame at which that
+    /// peer's checksum matched ours. An earlier frame may still have mismatched; see
+    /// [`sync_health`](Self::sync_health).
     ///
-    /// This is useful for ensuring synchronization has been verified up to a
-    /// specific point before terminating a session.
-    ///
-    /// # Returns
-    ///
-    /// * `Some(frame)` - The highest frame where checksums matched with **every**
-    ///   currently-connected remote peer (the `min` of each connected peer's
-    ///   individually-verified frame).
-    /// * `None` - No checksum comparison has successfully completed with every
-    ///   connected peer yet, or there are no connected remote peers.
-    ///
-    /// Disconnected slots and reserved-but-unjoined hot-join endpoints are
-    /// excluded from the aggregation: a frozen slot that will never send a
-    /// matching checksum must not force this to `None`.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // Ensure we've verified sync up to the target before exiting
-    /// let target = Frame::new(100);
-    /// if let Some(verified) = session.last_verified_frame() {
-    ///     if verified >= target {
-    ///         // Safe to terminate - verified sync at target frame
-    ///     }
-    /// }
-    /// ```
+    /// `None` if a connected peer has no match yet, or no remote peer is connected. A dropped
+    /// remote and a reserved hot-join slot without a joiner do not count.
     #[must_use]
     pub fn last_verified_frame(&self) -> Option<Frame> {
         let mut min_verified: Option<Frame> = None;
@@ -4075,7 +3778,6 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Handles one protocol event; see [`handle_event_inner`](Self::handle_event_inner).
     fn handle_event(
         &mut self,
         event: Event<T>,
@@ -4127,11 +3829,8 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Drops every peer's checksum comparison state at or above `first_invalid`, after a rewrite of
-    /// confirmed history: it describes the old trajectory.
-    ///
-    /// `ChecksumBasisTracker::record_freeze` records the lasting basis change separately, so
-    /// survivors that converge to the same frozen history derive one token. Evicting old checksums
-    /// is not a rewrite and must not call this.
+    /// confirmed history: it describes the old trajectory. Evicting old checksums is not a rewrite
+    /// and must not call this.
     fn invalidate_checksum_mismatch_from(&mut self, first_invalid: Frame) {
         self.checksum_basis.invalidate_from(first_invalid);
         for remote in self.player_reg.remotes.values_mut() {
@@ -4340,8 +4039,8 @@ impl<T: Config> P2PSession<T> {
 
                     // Prune by schedule, not by the peers' `last_verified_frame`: that advances
                     // only on a match, so a mismatching or silent peer could keep history without
-                    // bound. Prune before the checksum check below too, because the schedule
-                    // advances either way.
+                    // bound. Prune before the checksum check below, because the schedule advances
+                    // either way.
                     let max_history = self.protocol_config.max_checksum_history;
                     if self.local_checksum_history.len() >= max_history {
                         let oldest_frame_to_keep =

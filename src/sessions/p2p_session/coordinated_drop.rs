@@ -1,22 +1,14 @@
-//! Coordinated graceful-drop state machine for [`P2PSession`].
+//! The coordinated graceful-drop state machine of [`P2PSession`]: membership epochs, the prepare,
+//! report, and commit handling, abort fencing, and the per-poll drive.
 //!
-//! Extracted from `p2p_session.rs` as a behavior-preserving module split
-//! (#593). This module owns the coordinated-drop responsibility: membership
-//! epochs, prepare/report/backfill/commit handling, abort fencing, and the
-//! drive/poll path. It is an inherent-method module, so the public API does
-//! not change.
+//! `docs/specs/coordinated-removal.md` describes the protocol.
 
 use super::*;
 
 /// First journal index a bounded relay poll sends from.
 ///
-/// The persisted cursor can outlive a shorter journal because inventory,
-/// `Ready`, and backfill entries are rebuilt every poll and can be evicted in
-/// between. Clamping the cursor into the current journal keeps the slice start
-/// a valid index and states the `journal_cursor < journal_len` invariant
-/// directly; re-normalizing a stale cursor with `%` made an out-of-range cursor
-/// indistinguishable from a valid one and left an equivalent mutation survivor
-/// (#815).
+/// The journal is rebuilt every poll, so the saved cursor can outlive a longer one. Clamp it rather
+/// than reduce it with `%`, which would hide a stale cursor (#815).
 #[must_use]
 pub(super) fn coordinated_drop_relay_start(journal_cursor: usize, journal_len: usize) -> usize {
     if journal_cursor < journal_len {
@@ -27,8 +19,8 @@ pub(super) fn coordinated_drop_relay_start(journal_cursor: usize, journal_len: u
 }
 
 impl<T: Config> P2PSession<T> {
-    /// The current instant on the session's protocol clock: inside a session
-    /// call, the call's one shared reading (#1036).
+    /// The current instant on the session's protocol clock: inside a session call, the call's one
+    /// shared reading (#1036).
     pub(super) fn coordinated_drop_now(&self) -> web_time::Instant {
         crate::clock_lease::now(self.protocol_config.clock.as_ref())
     }
@@ -50,8 +42,7 @@ impl<T: Config> P2PSession<T> {
         hasher.finish()
     }
 
-    /// Certified-dropped handles in the wire form carried by a hot-join
-    /// snapshot. Bounded by `num_players`.
+    /// Certified-dropped handles in the wire form a hot-join snapshot carries.
     #[cfg(feature = "hot-join")]
     pub(super) fn certified_dropped_wire(&self) -> Vec<u16> {
         // alloc-bound: the exclusion set is bounded by `num_players`.
@@ -62,8 +53,7 @@ impl<T: Config> P2PSession<T> {
             .collect()
     }
 
-    /// Whether a wire certified-dropped handle list is bounded, sorted, and
-    /// range-valid.
+    /// Whether a wire certified-dropped list is bounded, strictly ascending, and in range.
     #[cfg(feature = "hot-join")]
     pub(super) fn certified_dropped_list_is_valid(list: &[u16], num_players: usize) -> bool {
         list.len() <= num_players
@@ -73,18 +63,13 @@ impl<T: Config> P2PSession<T> {
                 .all(|pair| matches!(pair, [left, right] if left < right))
     }
 
-    /// Whether this session's coordinated-drop epoch reflects the initial
-    /// hot-join snapshot's certified membership exclusions.
+    /// Whether this session's membership epoch already reflects the certified exclusions of its
+    /// initial hot-join snapshot. Always true for a session that is not a joiner.
     ///
-    /// A hot-join joiner starts with an empty `certified_dropped` set; the
-    /// snapshot's list is imported only when the snapshot is applied. Until
-    /// then the derived epoch can contain a slot the survivors already
-    /// certified as dropped, so an operation started here sends a participant
-    /// set every survivor discards and the requester fails closed at the
-    /// operation deadline (issue #749). The joiner's `applied_frame` is set
-    /// during the snapshot apply after the snapshot's exclusions are installed,
-    /// so it is the exact gate: when it is `Some`, the epoch is canonical.
-    /// Every non-joiner has no pending import.
+    /// Until the snapshot is applied, a joiner's epoch can contain a slot the survivors already
+    /// certified as dropped. An operation started then names a participant set every survivor
+    /// discards, and fails closed at its deadline (#749). The apply sets the joiner's
+    /// `applied_frame` after it installs the exclusions, so that field is the exact gate.
     #[cfg_attr(not(feature = "hot-join"), allow(clippy::unused_self))]
     pub(super) fn coordinated_drop_epoch_is_imported(&self) -> bool {
         #[cfg(feature = "hot-join")]
@@ -100,10 +85,9 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Whether `handle` is the hot-join joiner's coordinator endpoint (the
-    /// peer that serves its initial snapshot). Such a target's automatic
-    /// timeout keeps the fail-closed teardown path even when an explicit
-    /// request duplicates the intent.
+    /// Whether `handle` belongs to the peer that serves this joiner's initial snapshot. An
+    /// automatic timeout of that peer keeps its fail-closed path even when an explicit request
+    /// duplicates the intent.
     #[cfg_attr(not(feature = "hot-join"), allow(clippy::unused_self))]
     pub(super) fn coordinated_drop_handle_is_join_coordinator(&self, handle: PlayerHandle) -> bool {
         #[cfg(feature = "hot-join")]
@@ -123,32 +107,24 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Appends one removal intent to the bounded queue that
-    /// [`Self::drive_coordinated_drop`] drains once no operation is open.
+    /// Appends one removal intent to the queue that [`Self::drive_coordinated_drop`] drains once no
+    /// operation is open. The queue holds at most `num_players` handles; a duplicate is idempotent.
     ///
-    /// The queue is bounded by `num_players`; a duplicate handle is idempotent.
-    /// Once the hot-join epoch is canonical, an explicit intent supersedes an
-    /// earlier automatic one for the same handle and an automatic
-    /// retransmission never overrides it. Before the import the automatic
-    /// classification is retained, an automatic timeout upgrades an
-    /// already-queued explicit intent, and an explicit duplicate supersedes an
-    /// automatic intent unless the target is the join coordinator (whose
-    /// fail-closed path must survive until the snapshot arrives).
+    /// Once the hot-join epoch is canonical, an explicit duplicate makes an automatic intent
+    /// explicit, and an automatic duplicate changes nothing. Before the import, an automatic
+    /// duplicate makes an explicit intent automatic, and an explicit duplicate makes an automatic
+    /// one explicit unless the target is the join coordinator.
     pub(super) fn queue_coordinated_drop_intent(
         &mut self,
         player_handle: PlayerHandle,
         automatic: bool,
     ) -> Result<(), FortressError> {
         if self.coordinated_drop.queued.contains(&player_handle) {
-            // An automatic timeout upgrades an already-queued explicit intent
-            // before the snapshot import: the target is already timing out,
-            // and its fail-closed path must not wait for a snapshot that may
-            // never arrive. An explicit request supersedes an automatic one
-            // after the import, and also before it unless the target is the
-            // join coordinator: a queued coordinator-loss intent must keep its
-            // automatic fail-closed path, while a non-coordinator explicit
-            // request waits for the canonical epoch instead of draining a
-            // stale participant set.
+            // Before the import, an explicit intent waits for a snapshot that may never arrive, so
+            // a target already timing out must be automatic to keep its fail-closed path. For the
+            // same reason the join coordinator's intent stays automatic. An explicit request for
+            // any other target waits for the canonical epoch rather than start with a stale
+            // participant set.
             if automatic && !self.coordinated_drop_epoch_is_imported() {
                 self.coordinated_drop.queued_automatic.insert(player_handle);
             } else if !automatic
@@ -175,45 +151,36 @@ impl<T: Config> P2PSession<T> {
         Ok(())
     }
 
-    /// Whether `handle`'s queued intent must wait for the hot-join snapshot
-    /// import before it may start.
+    /// Whether `handle`'s queued intent must wait for the hot-join snapshot import.
     ///
-    /// Only an explicit intent waits: its participant set depends on the
-    /// survivors' certified exclusions, which the snapshot carries. An
-    /// automatic timeout intent keeps the pre-existing drain behavior so a
-    /// coordinator loss during a buffered join is never delayed behind the
-    /// snapshot gate.
+    /// Only an explicit intent waits: its participant set needs the certified exclusions the
+    /// snapshot carries. An automatic one never waits, so the snapshot gate cannot delay the
+    /// teardown after a coordinator loss.
     pub(super) fn queued_intent_must_wait_for_snapshot(&self, handle: PlayerHandle) -> bool {
         !self.coordinated_drop.queued_automatic.contains(&handle)
             && !self.coordinated_drop_epoch_is_imported()
     }
 
-    /// Whether an N-peer reactivation this peer takes part in can still
-    /// widen its membership epoch: a survivor that reopened the slot but has
-    /// not applied the commit, or a coordinator whose serve has not committed.
+    /// Whether an N-peer reactivation this peer takes part in can still widen its membership epoch:
+    /// a survivor that reopened the slot but has not applied the commit, or a coordinator whose
+    /// serve has not committed.
     ///
-    /// Either peer may derive a smaller epoch than the other side for the
-    /// window ([`Self::coordinated_drop_membership_epoch`]). A one-member
-    /// participant set derived during it must not certify alone: the other
-    /// side may count three members. Each wait is bounded. A survivor's
-    /// reopened attempt closes on `JoinCommitted`, `JoinAborted`, a newer
-    /// directive, the joiner endpoint's death, or, once the coordinator's
-    /// endpoint is gone, the evidence read in
-    /// [`Self::close_reopened_pending_after_coordinator_loss`]. A serve
-    /// commits, or reaches `serve_timeout_polls` and aborts.
+    /// Until then the other side may count three members where this peer counts two
+    /// ([`Self::coordinated_drop_membership_epoch`]), so a one-member participant set must not
+    /// certify alone. Each wait is bounded. A survivor's reopened attempt closes on
+    /// `JoinCommitted`, `JoinAborted`, a newer directive, the joiner endpoint's death, or the
+    /// coordinator's loss ([`Self::close_reopened_pending_after_coordinator_loss`]). A serve
+    /// commits, or aborts at `serve_timeout_polls`.
     ///
-    /// The gate matters for an explicit removal, a peer's goodbye, and the
-    /// re-queue after a deferred prepare whose participant set did not match.
-    /// An automatic timeout on a two-member view already fails closed before
-    /// it starts: [`Self::automatic_drop_survivor_quorum_met`] needs a strict
-    /// majority, which one reachable member of two never is.
+    /// The gate matters for an explicit removal, a peer's goodbye, and a re-queued removal. An
+    /// automatic timeout on a two-member view already fails closed before it starts, because one
+    /// reachable member of two is not the strict majority
+    /// [`Self::automatic_drop_survivor_quorum_met`] needs.
     ///
-    /// A pre-reopen pending is excluded. The coordinator commits only after
-    /// every survivor it still counts as live reopened and acked, so before
-    /// this survivor reopens the coordinator can commit only after pruning it
-    /// as dead. That is the ordinary two-member partition, and no stream to
-    /// the joiner is open here yet. Waiting would also wedge: nothing closes
-    /// a pre-reopen pending whose coordinator is gone.
+    /// A pending that has not reopened is excluded. The coordinator commits only after every
+    /// survivor it still counts as live has reopened and acked, so it can commit without this one
+    /// only after pruning it as dead: an ordinary two-member partition. Waiting could also wedge,
+    /// because such a pending may never close once its coordinator is gone.
     #[cfg(feature = "hot-join")]
     pub(super) fn coordinated_drop_rejoin_may_widen_epoch(&self) -> bool {
         self.hot_join.npeer.is_some()
@@ -224,28 +191,20 @@ impl<T: Config> P2PSession<T> {
                 .is_some_and(|pending| pending.reopened)
     }
 
-    /// Closes a reopened pending attempt whose coordinator endpoint has
-    /// stopped running or reported a disconnect, by the same evidence read as
-    /// the joiner-endpoint-death close
-    /// ([`Self::npeer_attempt_commit_evidence`]).
+    /// Closes a reopened pending attempt whose coordinator endpoint has stopped running or reported
+    /// a disconnect, as committed or aborted by [`Self::npeer_attempt_commit_evidence`].
     ///
-    /// A survivor's lone removal of the coordinator waits for the attempt's
-    /// outcome ([`Self::coordinated_drop_rejoin_may_widen_epoch`]). With the
-    /// coordinator gone, `JoinCommitted` can no longer arrive, and a joiner
-    /// that committed stays alive, so without this close the removal would
-    /// wait forever while the gone coordinator's slot stalls the session. A
-    /// commit counts the joiner, so the removal then needs its vote; an abort
-    /// restores the pre-reopen epoch and the joiner's frozen slot, so the
-    /// joiner is outside this peer's world when it certifies alone.
+    /// This survivor's lone removal of the coordinator waits for the attempt's outcome
+    /// ([`Self::coordinated_drop_rejoin_may_widen_epoch`]). `JoinCommitted` can no longer arrive,
+    /// and a joiner that committed stays alive, so without this close the removal would wait
+    /// forever. A commit counts the joiner, so the removal then needs its vote. An abort restores
+    /// the pre-reopen epoch and the joiner's frozen slot, so this peer certifies alone.
     ///
-    /// No evidence does not prove an abort here, unlike after the joiner's
-    /// death. The coordinator may have committed and then left before this
-    /// survivor confirmed frame `F`. The joiner then counts three members,
-    /// ignores this lone certificate (it needs two sources), and fails closed
-    /// when its own removal of the coordinator finds no matching participant
-    /// set. That sacrifices the joiner rather than splitting membership; it is
-    /// the documented abort-arm residual of
-    /// [`Self::npeer_attempt_commit_evidence`].
+    /// Missing evidence does not prove an abort: the coordinator may have committed and left before
+    /// this survivor confirmed frame `F`. The joiner then counts three members, ignores this lone
+    /// certificate (it needs two sources), and fails closed when its own removal of the coordinator
+    /// finds no matching participant set. That sacrifices the joiner instead of splitting the
+    /// membership.
     #[cfg(feature = "hot-join")]
     pub(super) fn close_reopened_pending_after_coordinator_loss(&mut self) {
         let Some(pending) = &self.hot_join.pending_reactivation else {
@@ -275,10 +234,9 @@ impl<T: Config> P2PSession<T> {
         self.close_unheard_reopened_attempt(committed);
     }
 
-    /// Holds a one-member participant set while a rejoin can still widen this
-    /// peer's epoch (issue #1022), after first closing a reopened attempt
-    /// whose coordinator is gone. Returns the participant set to certify
-    /// with, or `None` when the removal must wait in the intent queue.
+    /// Holds a one-member participant set while a rejoin can still widen this peer's epoch (#1022),
+    /// after closing a reopened attempt whose coordinator is gone. Returns the participants to
+    /// certify with, or `None` when the removal must wait in the intent queue.
     #[cfg(feature = "hot-join")]
     fn coordinated_drop_hold_lone_certificate(
         &mut self,
@@ -295,53 +253,27 @@ impl<T: Config> P2PSession<T> {
         Some(self.coordinated_drop_participants(targets))
     }
 
-    /// The agreed membership epoch for coordinated drops.
+    /// The agreed membership epoch for coordinated drops: one voter per endpoint (its lowest
+    /// handle), without reserved and certified-dropped slots.
     ///
-    /// The epoch is the configured roster reduced to one canonical voter per
-    /// endpoint (the lowest local handle and the lowest handle of each remote
-    /// endpoint), minus certified-dropped slots. Connectivity is deliberately
-    /// **not** consulted: a merely unreachable slot keeps the denominator
-    /// fixed, so two views cannot derive different quorums after a partition
-    /// (issue #504). Reachability only decides whether the operation can reach
-    /// quorum in time; it never changes the participant set. The certified
-    /// exclusion is a shared fact: it travels in the hot-join snapshot and is
-    /// cleared by the lifecycle commit on every peer. The roster and the
-    /// build-time reserved flags are part of the agreed configuration on every
-    /// peer. A reserved slot is omitted until the join or reactivation commit
-    /// activates it, and serve progress is never consulted, so one peer
-    /// observing a serve cannot derive a different quorum from another.
+    /// Connectivity is deliberately **not** consulted. An unreachable slot stays in the
+    /// denominator, so two sides of a partition cannot derive different quorums (#504);
+    /// reachability only decides whether an operation reaches its quorum in time. The other inputs
+    /// are shared: the roster and the build-time reservations are agreed configuration, and the
+    /// certified exclusions travel in the hot-join snapshot and clear when a reactivation commits.
+    /// A reserved slot is left out until its join commits. Serve progress is never consulted,
+    /// because only some peers observe it.
     ///
-    /// N-peer reactivation is the exception (#1006): each peer changes its
-    /// epoch when it applies a step itself. The coordinator counts a rejoined
-    /// slot once it commits; a survivor counts it once it receives that commit
-    /// or closes an unheard reopened attempt as committed. A survivor lifts a
-    /// build-time reservation at its own reopen, and an abort re-adds it. Two
-    /// peers can therefore derive different epochs, normally for a few round
-    /// trips. In the ambiguous corner of `close_unheard_reopened_attempt`, a
-    /// survivor that finds no commit evidence keeps the smaller epoch even if
-    /// the coordinator committed.
-    ///
-    /// When both views have at least three members, the window cannot split
-    /// membership. A prepare's participant set must equal the receiver's own
-    /// derivation ([`Self::coordinated_drop_prepare_matches_current_membership`]),
-    /// so a peer on the other side discards it. A certificate also needs a
-    /// strict majority of its pre-removal epoch
-    /// ([`removal_certificate_quorum`]), and strict majorities of two epochs
-    /// that differ by one slot always share a member. A two-member epoch is
-    /// different: its one-survivor certificate is not a majority and no
-    /// receiver checks it. So a peer that may be in the window, a survivor
-    /// that reopened the slot or a coordinator whose serve is open, does not
-    /// certify alone until the attempt closes
-    /// (`coordinated_drop_rejoin_may_widen_epoch`, #1022). The
-    /// thresholds a prepare does not carry,
-    /// [`Self::coordinated_drop_unseen_commit_corroborated`] and
-    /// [`Self::automatic_drop_survivor_quorum_met`], can differ for the
-    /// window too.
+    /// N-peer reactivation is the exception (#1006): each peer changes its epoch when it applies a
+    /// step itself, so two peers can derive different epochs, normally for a few round trips. That
+    /// cannot split the membership while both views have at least three members. A two-member epoch
+    /// certifies alone, so a peer that may be in the window waits instead
+    /// (`coordinated_drop_rejoin_may_widen_epoch`, #1022). "Membership epochs during a
+    /// reactivation" in `docs/specs/coordinated-removal.md` has the argument.
     pub(super) fn coordinated_drop_membership_epoch(&self) -> Vec<u16> {
         // alloc-bound: at most one entry per configured player slot.
         let mut epoch = Vec::new();
-        // One canonical local participant, matching the report identity used by
-        // every drop message. A multi-handle local endpoint reports once.
+        // One local voter, matching the identity every drop report uses.
         if let Some(local_participant) = self
             .player_reg
             .local_player_handles_iter()
@@ -350,24 +282,17 @@ impl<T: Config> P2PSession<T> {
         {
             epoch.push(local_participant);
         }
-        // One representative (the lowest handle) per remote endpoint. Report
-        // identities are endpoint-scoped, so counting every handle would create
-        // voters that can never report and make quorum unreachable (PR #508
-        // review).
+        // Reports are endpoint-scoped, so counting every handle would add voters that can never
+        // report and make the quorum unreachable.
         for endpoint in self.player_reg.remotes.values() {
-            // A reserved slot is not a voter until the join/reactivation
-            // commit activates it on this peer. Serve progress is never
-            // consulted: including a slot merely because one peer already
-            // observed a serve would let peers derive different quorums for
-            // the same operation. An N-peer reactivation still changes the
-            // epoch at a different moment on each peer; see the doc above.
+            // Do not consult serve progress here: peers observe a serve at different times and
+            // would derive different quorums for one operation.
             #[cfg(feature = "hot-join")]
             {
                 if self.hot_join.endpoint_is_reserved(endpoint) {
                     continue;
                 }
             }
-            // A certified-dropped slot is not part of the era.
             if endpoint
                 .handles()
                 .iter()
@@ -388,8 +313,7 @@ impl<T: Config> P2PSession<T> {
         epoch
     }
 
-    /// Whether a report participant is a coordinator authority: the
-    /// deterministic coordinator or the acting fallback.
+    /// Whether a report comes from the deterministic coordinator or the acting fallback.
     pub(super) fn report_has_authority(
         participant: u16,
         participants: &[u16],
@@ -407,9 +331,8 @@ impl<T: Config> P2PSession<T> {
         source == Some(coordinator) || source == effective
     }
 
-    /// Whether an endpoint-timeout removal is an automatic intent. A peer
-    /// Goodbye carries an explicit admission exemption and stays explicit when
-    /// queued.
+    /// Whether an endpoint's disconnect starts an automatic intent. A peer's goodbye is exempt from
+    /// the automatic admission checks, so its intent is explicit.
     pub(super) fn timeout_drop_is_automatic(peer_sent_goodbye: bool) -> bool {
         !peer_sent_goodbye
     }
@@ -459,22 +382,14 @@ impl<T: Config> P2PSession<T> {
         joining || served == Some(handle) || reactivating == Some(handle)
     }
 
-    /// Canonical participant set for dropping `targets`.
+    /// Canonical participant set for dropping `targets`: the agreed membership epoch minus every
+    /// target handle, in every session state.
     ///
-    /// This is always the agreed membership epoch minus every target handle:
-    /// every endpoint computes the same set for the same epoch, independent of
-    /// its local endpoint reachability and session state. The epoch is also
-    /// required before the first `Running` transition, because a peer that has
-    /// already reached `Running` validates a prepare against the same epoch and
-    /// discards a participant set derived from the requester's reachable view.
-    /// Deriving one set in every state keeps a `remove_player` request issued
-    /// during ordinary initial synchronization from wedging its requester,
-    /// while an operation that cannot reach the epoch's strict majority still
-    /// fails closed as documented. A hot-join joiner is the exception: until
-    /// its initial snapshot imports the survivors' certified exclusions the
-    /// epoch is not yet canonical, so [`Self::begin_coordinated_drop_with_origin`]
-    /// queues the intent instead of deriving from the incomplete epoch (issue
-    /// #749).
+    /// It must not depend on local reachability, even before the first `Running`: a peer that is
+    /// already running validates a prepare against the epoch, so it would discard a set derived
+    /// from the requester's reachable view and leave the requester waiting. A hot-join joiner's
+    /// epoch is not canonical until its snapshot is imported, so
+    /// [`Self::begin_coordinated_drop_with_origin`] queues an explicit intent until then (#749).
     pub(super) fn coordinated_drop_participants(&self, targets: &[DropTarget]) -> Vec<u16> {
         let mut participants = self.coordinated_drop_membership_epoch();
         participants.retain(|participant| {
@@ -488,15 +403,11 @@ impl<T: Config> P2PSession<T> {
         participants
     }
 
-    /// Returns the generation used by D14's drop certificate for one slot.
+    /// The generation a drop certificate uses for one slot.
     ///
-    /// A successful rejoin can include survivor-local reopen/abort retries,
-    /// and those transitions legitimately advance the spectator-facing
-    /// [`ConnectionStatus::epoch`] by different amounts. The prior committed
-    /// drop fence is shared by every survivor, so its connected generation
-    /// plus the committed drop and reactivation transitions is the canonical
-    /// next membership generation. Initial slots and fresh joiners without a
-    /// retained fence use the carried status epoch directly.
+    /// `canonical` is preferred because every survivor advances it equally, once per committed drop
+    /// and once per committed reactivation. [`ConnectionStatus::epoch`] also counts a survivor's
+    /// own reopen and abort retries, so it can differ between survivors.
     pub(super) fn coordinated_drop_generation(
         status: ConnectionStatus,
         canonical: Option<u16>,
@@ -504,12 +415,10 @@ impl<T: Config> P2PSession<T> {
         canonical.unwrap_or(status.epoch)
     }
 
-    /// Whether a prepare/commit target generation is acceptable for this
-    /// session's view. A connected target may be one generation behind the
-    /// coordinator's just-disconnected view: only the coordinator lost the
-    /// peer, so its status epoch advanced first. The commit's disconnect
-    /// application bumps this session's epoch to the target generation, while
-    /// an already-disconnected or reconnected-era view must match exactly.
+    /// Whether a prepare or commit target generation is acceptable here.
+    ///
+    /// A connected target may be one generation behind the sender's view, because the sender may
+    /// have seen the disconnect first. A target already disconnected here must match exactly.
     pub(super) fn coordinated_drop_target_generation_acceptable(
         &self,
         handle: PlayerHandle,
@@ -537,12 +446,9 @@ impl<T: Config> P2PSession<T> {
             .as_ref()
             .is_some_and(|pending| pending.handle == handle && pending.reopened)
         {
-            // A reopened survivor that missed JoinCommitted is provisionally
-            // in the next connected era already. A coordinated drop of that
-            // live endpoint is itself valid commit evidence, so its prepare
-            // must compare against the candidate reactivation generation.
-            // This preserves the pre-D17 fail-closed path without consulting
-            // retry-skewed spectator epochs.
+            // A reopened survivor that missed `JoinCommitted` is provisionally in the next
+            // connected era. A coordinated drop of that live endpoint is itself commit evidence, so
+            // compare its prepare against the generation the reactivation would commit.
             if let Some(generation) = self.coordinated_drop.membership_generations.get(&handle) {
                 return Some(generation.wrapping_add(2));
             }
@@ -562,12 +468,10 @@ impl<T: Config> P2PSession<T> {
         handle: PlayerHandle,
         activation_frame: Frame,
     ) {
-        // A reactivated slot is live again: its real inputs from the activation
-        // frame onward are a new history generation, so it no longer
-        // contributes a converged freeze term to the checksum basis.
+        // The slot's real inputs from the activation frame on are a new history generation, so it
+        // no longer adds a freeze term to the checksum basis.
         self.checksum_basis.release(handle, activation_frame);
-        // A reactivated slot is live again: discard any stale automatic-timeout
-        // intent queued for its previous generation.
+        // Drop any intent queued against the slot's previous generation.
         self.coordinated_drop.queued.remove(&handle);
         self.coordinated_drop.queued_automatic.remove(&handle);
         self.coordinated_drop.local_requests.remove(&handle);
@@ -591,15 +495,9 @@ impl<T: Config> P2PSession<T> {
 
     #[cfg(feature = "hot-join")]
     pub(super) fn close_reactivation_for_drop_targets(&mut self, targets: &[DropTarget]) {
-        // A committed drop for the slot supersedes ANY in-flight reactivation
-        // for it. Closing only a REOPENED attempt left a not-yet-reopened
-        // pending alive: its shield permanently exempts the slot from the
-        // disconnect-convergence fold and reopened attempts are never
-        // superseded, so the next removal's `ReactivateSlot` was rejected
-        // forever and the periodic-hot-join soak wedged after ~35 cycles.
-        // The drop is authoritative, so close the attempt as ABORTED (restore
-        // the pre-reopen freeze); the drop's own freeze/disconnect follows in
-        // this same apply.
+        // A committed drop supersedes ANY in-flight reactivation of its slot. One that has not
+        // reopened must close too: left pending, it would keep the slot on the reserved-slot freeze
+        // path and block another coordinator's directive.
         let closes_pending = self
             .hot_join
             .pending_reactivation
@@ -611,11 +509,9 @@ impl<T: Config> P2PSession<T> {
                     .then_some(pending.reopened)
             });
         if let Some(reopened) = closes_pending {
-            // A reopen the drop can prove was heard is closed as the committed
-            // reactivation it is (the pre-existing D17 behavior); an attempt
-            // that never reopened carries no commit evidence and never changed
-            // the slot's frozen state, so clearing it must not restore (and
-            // re-freeze) the queue the drop is about to freeze at its own cut.
+            // The drop proves that a reopened attempt committed. An attempt that never reopened did
+            // not change the slot's frozen state, so clear it without a restore, which would
+            // re-freeze the queue the drop is about to freeze at its own cut.
             if reopened {
                 self.close_unheard_reopened_attempt(true);
             } else if let Some(pending) = self.hot_join.pending_reactivation.take() {
@@ -642,9 +538,8 @@ impl<T: Config> P2PSession<T> {
         statuses
     }
 
-    /// Whether every participant missing from `have` is either the
-    /// deterministic coordinator replaced by an acting coordinator or a
-    /// participant whose endpoint is already unresponsive.
+    /// Whether every participant that is `missing` is either the deterministic coordinator an
+    /// acting one replaced, or locally unresponsive.
     pub(super) fn coordinated_drop_missing_witnesses_excused<A>(
         &self,
         attempt: &CoordinatedDropAttempt<A>,
@@ -658,11 +553,9 @@ impl<T: Config> P2PSession<T> {
         })
     }
 
-    /// Records that the deterministic coordinator was heard for `operation`.
-    /// A report can arrive before its prepare; the timestamp then suppresses a
-    /// fallback takeover only until the coordinator has been silent for the
-    /// full grace. A retransmission refreshes the timestamp, so an alive
-    /// coordinator always keeps priority.
+    /// Records that the deterministic coordinator was heard for `operation`, which restarts the
+    /// failover grace. A report can arrive before its prepare, so this does not need an active
+    /// attempt.
     pub(super) fn coordinated_drop_record_coordinator_heard(&mut self, operation: DropOperationId) {
         let now = self.coordinated_drop_now();
         if let Some(heard) = self
@@ -701,10 +594,9 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Most recent coordinator message for `operation`, if the bounded journal
-    /// still retains it. Live attempts and candidates also carry their own
-    /// timestamp so eviction from this journal can never be mistaken for
-    /// silence.
+    /// When the coordinator was last heard for `operation`, if the bounded journal still holds it.
+    /// Attempts and fallback candidates carry their own timestamp, so an eviction here never looks
+    /// like silence.
     pub(super) fn coordinated_drop_last_coordinator_heard(
         &self,
         operation: DropOperationId,
@@ -726,9 +618,8 @@ impl<T: Config> P2PSession<T> {
         })
     }
 
-    /// Retains a non-coordinator prepare for the failover silence window. Only
-    /// the lowest-sorting operation is kept, and the first-seen time is never
-    /// reset, so a retransmission cannot indefinitely postpone the fallback.
+    /// Retains a non-coordinator prepare for the failover silence window. Only the lowest-sorting
+    /// operation is kept.
     pub(super) fn coordinated_drop_note_fallback_prepare(&mut self, prepare: DropPrepare) {
         if self.coordinated_drop.active.is_some() {
             return;
@@ -736,8 +627,7 @@ impl<T: Config> P2PSession<T> {
         let now = self.coordinated_drop_now();
         let coordinator_heard_at = self.coordinated_drop_last_coordinator_heard(prepare.operation);
         if let Some(existing) = self.coordinated_drop.fallback_prepare.as_mut() {
-            // Equal operations also return here: a retransmission must keep the
-            // original first-seen deadline.
+            // An equal operation also returns: a retransmission must not postpone the fallback.
             if Self::coordinated_drop_operation_cmp(prepare.operation, existing.prepare.operation)
                 != std::cmp::Ordering::Less
             {
@@ -751,8 +641,8 @@ impl<T: Config> P2PSession<T> {
         });
     }
 
-    /// Identity shared by every artifact of one operation, independent of its
-    /// sequence. Used by the terminal-history and closed-cut watermarks.
+    /// Identity shared by every attempt at one removal, whatever its sequence or terminal epoch.
+    /// Keys the closed-cut watermarks.
     pub(super) fn coordinated_drop_operation_identity(
         operation: DropOperationId,
     ) -> (u16, u16, u64, u64) {
@@ -784,11 +674,9 @@ impl<T: Config> P2PSession<T> {
             ))
     }
 
-    /// Whether this endpoint has ever seen `operation` (active, deferred,
-    /// rejected, or closed). An unseen committed operation identifying this
-    /// endpoint is either its own removal certificate or an omission verdict;
-    /// a seen one is a concurrent participant role governed by the ordering
-    /// rules.
+    /// Whether this endpoint has seen `operation` (active, deferred, rejected, or closed). A
+    /// corroborated commit for an unseen operation removed or omitted this session; a seen one
+    /// follows the ordering rules.
     pub(super) fn coordinated_drop_knows_operation(&self, operation: DropOperationId) -> bool {
         self.coordinated_drop
             .active
@@ -811,13 +699,10 @@ impl<T: Config> P2PSession<T> {
                 .any(|deferred| deferred.prepare.operation == operation)
     }
 
-    /// Whether `operation` exactly matches a retained terminal identity on any
-    /// of its targets.
+    /// Whether `operation` exactly matches a retained terminal identity of any of its targets.
     ///
-    /// Exact matching (including sequence and coordinator generation) is
-    /// required: a lower sequence can still be a live higher-priority attempt,
-    /// and a rejoined coordinator starts a new generation that must not be
-    /// suppressed by its predecessor's history.
+    /// The match must be exact: a lower sequence can still be a live higher-priority attempt, and a
+    /// rejoined coordinator's new generation must not be suppressed by its predecessor's history.
     pub(super) fn coordinated_drop_operation_is_terminal(
         &self,
         operation: DropOperationId,
@@ -840,11 +725,8 @@ impl<T: Config> P2PSession<T> {
         })
     }
 
-    /// Records a terminal operation's exact identity for every target handle.
-    ///
-    /// Each handle retains the most recent `2 * num_players` exact identities,
-    /// so the total is bounded by the roster squared. Exact matching keeps a
-    /// lower live sequence and a new coordinator generation admissible.
+    /// Records a terminal operation's exact identity for every target handle. Each handle keeps the
+    /// most recent `2 * num_players`.
     pub(super) fn coordinated_drop_record_terminal_targets(
         &mut self,
         operation: DropOperationId,
@@ -873,9 +755,8 @@ impl<T: Config> P2PSession<T> {
                 }
                 continue;
             }
-            // alloc-bound: every valid handle keeps at most
-            // `2 * num_players` identities, and there are at most
-            // `num_players` handles.
+            // alloc-bound: at most `num_players` valid handles, each trimmed to `2 * num_players`
+            // identities below.
             history.push_back(TerminalTargetWatermark {
                 target_set_digest: operation.target_set_digest,
                 participant_set_digest: operation.participant_set_digest,
@@ -884,9 +765,7 @@ impl<T: Config> P2PSession<T> {
                 sequence: operation.sequence,
                 terminal_epoch: operation.terminal_epoch,
             });
-            // Bounded by policy: a replay older than this window needs a
-            // protocol-level terminal epoch (#516). Exact matching above keeps
-            // a different live sequence admissible.
+            // A replay older than this window is stopped by the terminal epoch (#516).
             let bound = self.num_players.saturating_mul(2).max(1);
             while history.len() > bound {
                 history.pop_front();
@@ -894,13 +773,9 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Whether a stored epoch entry still names the current canonical handle set
-    /// of one remote endpoint.
-    ///
-    /// A removed endpoint, a partial-roster era, or a stale handle subset can
-    /// never pass the current prepare validation again, so its epoch entry is
-    /// safe to reclaim. The comparison is handle-only because target-generation
-    /// changes carry the epoch forward for the same handle set.
+    /// Whether a stored epoch entry still names exactly the current handles of one remote endpoint.
+    /// Any other entry can never pass prepare validation again, so it is safe to reclaim.
+    /// Generations are not compared, because the epoch carries across them.
     pub(super) fn coordinated_drop_target_set_is_current(
         player_reg: &PlayerRegistry<T>,
         targets: &[DropTarget],
@@ -927,13 +802,9 @@ impl<T: Config> P2PSession<T> {
         stored.next().is_none()
     }
 
-    /// The next acceptable terminal epoch for one authority generation and
-    /// target set.
-    ///
-    /// Returns zero when this endpoint has no epoch state for the exact
-    /// authority generation: a fresh coordinator generation, a new coordinator
-    /// after a removal, or a first operation in the era. A different
-    /// generation is a different epoch space, not a lower value for this one.
+    /// The next acceptable terminal epoch for one authority generation and target set, or zero when
+    /// this endpoint has no state for that exact space. Another generation is another epoch space,
+    /// not a lower value in this one.
     pub(super) fn coordinated_drop_epoch_next(
         &self,
         coordinator: u16,
@@ -945,8 +816,7 @@ impl<T: Config> P2PSession<T> {
             .next(coordinator, coordinator_generation, targets)
     }
 
-    /// Whether this endpoint has ever recorded an epoch in the exact authority
-    /// generation's space.
+    /// Whether this endpoint has recorded an epoch in that exact space.
     pub(super) fn coordinated_drop_epoch_has_state(
         &self,
         coordinator: u16,
@@ -960,34 +830,28 @@ impl<T: Config> P2PSession<T> {
         )
     }
 
-    /// Records that an authority epoch was consumed by an admitted operation.
+    /// Records that an admitted operation consumed an authority epoch, so the space accepts `next`
+    /// from now on.
     ///
-    /// Epoch spaces are keyed by the exact `(target handles, coordinator,
-    /// coordinator generation)`, so a current-era entry and the next-era entry
-    /// observed during a rejoin window cannot swallow each other. The same
-    /// space only advances `next`, and the target generations are refreshed so
-    /// a reactivated slot carries the epoch forward. Fails with
-    /// [`DropAbortReason::ResourceLimit`] on epoch exhaustion or when the
-    /// bounded entry set cannot grow: refusing the operation is safer than
-    /// reusing an epoch.
+    /// Spaces are keyed by target handles, coordinator, and coordinator generation, so the current
+    /// and the next era cannot swallow each other during a rejoin. Fails with
+    /// [`DropAbortReason::ResourceLimit`] when the bounded table is full: refusing the operation is
+    /// safer than reusing an epoch.
     pub(super) fn coordinated_drop_record_epoch(
         &mut self,
         operation: DropOperationId,
         targets: &[DropTarget],
         next: u32,
     ) -> Result<(), DropAbortReason> {
-        // alloc-bound: the copied target list is bounded by `num_players`, and
-        // the entry table holds at most two generations per canonical target
-        // handle set, which is itself bounded by the roster.
+        // alloc-bound: the copied target list is bounded by `num_players`, and the table by
+        // `capacity`.
         let mut copied = Vec::new();
         copied
             .try_reserve_exact(targets.len())
             .map_err(|_err| DropAbortReason::ResourceLimit)?;
         copied.extend_from_slice(targets);
-        // A delayed artifact from a generation this endpoint has moved past
-        // must not create a new epoch space. The coordinator may be one
-        // generation ahead (it observed its own rejoin first), so both the
-        // local and local+1 generations remain acceptable.
+        // A delayed artifact from a generation this endpoint has moved past must not create an
+        // epoch space.
         let coordinator_handle = PlayerHandle::new(usize::from(operation.coordinator));
         let Some(local_generation) = self.local_coordinated_drop_generation(coordinator_handle)
         else {
@@ -1019,20 +883,16 @@ impl<T: Config> P2PSession<T> {
             .map_err(|_err| DropAbortReason::ResourceLimit)
     }
 
-    /// Whether a validated prepare may proceed past the terminal-epoch gate.
+    /// Whether a validated prepare may pass the terminal-epoch gate.
     ///
-    /// The authority requires its exact next epoch and answers a stale or
-    /// future proposal with a `Superseded` abort carrying that next epoch. A
-    /// participant accepts any authority epoch at or above its next and
-    /// silently discards an older one as a terminal replay.
+    /// The authority requires its exact next epoch and answers any other with a `Superseded` abort
+    /// that carries it. A participant accepts any epoch at or above its next and discards an older
+    /// one as a replay.
     ///
-    /// A fresh acting fallback has one exception: it may have hot-joined after
-    /// the coordinator's earlier operations, so it has no local state for that
-    /// generation. The retained candidate is the only epoch evidence it has.
-    /// Adopt a bounded first epoch rather than rejecting a legitimate retry
-    /// forever; a value above
-    /// [`crate::sessions::terminal_epoch::MAX_ADOPTED_EPOCH`] is still a
-    /// hostile future proposal.
+    /// One exception: an acting fallback that hot-joined after the coordinator's earlier operations
+    /// has no state for that generation. It adopts the candidate's epoch, up to
+    /// [`crate::sessions::terminal_epoch::MAX_ADOPTED_EPOCH`], rather than reject a legitimate
+    /// retry forever.
     pub(super) fn coordinated_drop_admit_epoch(
         &mut self,
         prepare: &DropPrepare,
@@ -1084,10 +944,8 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Records a terminal coordinated-drop operation so replayed control
-    /// messages for it are ignored. The history is bounded to one entry per
-    /// player: the supersede/abort paths are peer-driven and may run every
-    /// poll, so an untrimmed deque would grow without bound.
+    /// Records a terminal operation so its replayed control messages are ignored. Trimmed to one
+    /// entry per player, because peers can drive the supersede and abort paths every poll.
     pub(super) fn coordinated_drop_close_operation(&mut self, operation: DropOperationId) {
         self.coordinated_drop.closed.push_back(operation);
         while self.coordinated_drop.closed.len() > self.num_players {
@@ -1095,9 +953,8 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Records a prepare that lost against the active operation so later
-    /// retransmissions (reports or repeated prepares) keep receiving a
-    /// `Superseded` abort. Bounded to one entry per player.
+    /// Records a prepare that lost, so later retransmissions of it keep receiving a `Superseded`
+    /// abort. Bounded to one entry per player.
     pub(super) fn coordinated_drop_note_rejected(
         &mut self,
         operation: DropOperationId,
@@ -1118,9 +975,7 @@ impl<T: Config> P2PSession<T> {
                 u16::try_from(targets.len()).unwrap_or(u16::MAX),
             );
         }
-        // Build the replacement payload first, then trim immediately before
-        // insertion. A failed allocation must not evict a journal entry whose
-        // replacement cannot be recorded.
+        // Allocate before trimming: a failed allocation must not evict an entry it cannot replace.
         let mut copied = Vec::new();
         if copied.try_reserve_exact(targets.len()).is_err() {
             report_violation!(
@@ -1167,15 +1022,11 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Broadcasts a prepare to the operation's participants. The coordinator
-    /// admits it; every other participant instead forwards it to the
-    /// coordinator without admitting it locally. Broadcasting preserves
-    /// reachability through a relay when the requester's direct link to the
-    /// coordinator is down, while admission stays restricted to the
-    /// deterministic coordinator so a participant's retransmissions cannot open
-    /// a conflicting attempt. Non-participants are never sent a prepare: their
-    /// exact-membership validation would otherwise fail closed on a legitimate
-    /// asymmetric-timeout view.
+    /// Sends a prepare to the operation's participants.
+    ///
+    /// The coordinator admits it. Any other participant admits only the coordinator's own copy and
+    /// relays the rest to the coordinator, so a removal survives a lost link between requester and
+    /// coordinator, and a requester's retransmissions cannot open a conflicting attempt.
     pub(super) fn coordinated_drop_send_prepare(
         &mut self,
         prepare: DropPrepare,
@@ -1196,11 +1047,7 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Forwards one prepare to a designated participant without admitting it
-    /// locally. A participant that cannot admit an operation may still relay a
-    /// peer's request to the deterministic coordinator or the failover
-    /// candidate, so a lost direct link does not stall the removal while a
-    /// relay path exists.
+    /// Relays one prepare to a participant without admitting it here.
     pub(super) fn coordinated_drop_send_prepare_direct(
         &mut self,
         prepare: DropPrepare,
@@ -1209,9 +1056,8 @@ impl<T: Config> P2PSession<T> {
         self.coordinated_drop_send_control_to(participant, DropControlMessage::Prepare(prepare));
     }
 
-    /// Sends one drop-control message directly to a designated participant.
-    /// Used only for relay paths; admission and validation stay at the
-    /// coordinator.
+    /// Sends one drop-control message to a single participant: a relayed prepare, or a closed
+    /// certificate a participant asks for again.
     pub(super) fn coordinated_drop_send_control_to(
         &mut self,
         participant: u16,
@@ -1232,9 +1078,8 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Answers a retransmission for a rejected operation with another
-    /// `Superseded` abort, using the target set captured at rejection time.
-    /// Returns `true` when the message was for a rejected operation.
+    /// Answers a message for a rejected operation with another `Superseded` abort. Returns whether
+    /// the operation was a rejected one.
     pub(super) fn coordinated_drop_reject_retransmission(
         &mut self,
         operation: DropOperationId,
@@ -1266,11 +1111,10 @@ impl<T: Config> P2PSession<T> {
         true
     }
 
-    /// Commit-only fan-out that ALSO reaches the target endpoint. A target
-    /// process that is still alive (concurrent removals, a healed partition, or
-    /// a removal initiated by its peers) must learn that the majority froze its
-    /// inputs; otherwise it keeps Running on a history the survivors dropped.
-    /// A target without a matching active attempt fails closed on receipt.
+    /// Broadcasts a commit to every running endpoint, the target included. A target that is still
+    /// alive must learn that the majority froze its inputs, or it keeps running on a history the
+    /// survivors dropped. It halts once enough members' copies agree
+    /// ([`Self::coordinated_drop_unseen_commit_corroborated`]).
     pub(super) fn coordinated_drop_broadcast_commit(&mut self, message: DropControlMessage) {
         for endpoint in self.player_reg.remotes.values_mut() {
             if endpoint.is_running() {
@@ -1279,23 +1123,15 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Retransmits a committed certificate to target endpoints that have not
-    /// acknowledged it yet.
+    /// Retransmits a committed certificate to target endpoints that have not acknowledged it yet,
+    /// until the retry deadline.
     ///
-    /// Runs every poll while at least one retirement is pending. The retry
-    /// window bounds the work; an acknowledgement only ends the retransmission,
-    /// it never extends any survivor's confirmed frontier or keeps the target
-    /// in the participant set (both already happened at commit time).
+    /// It sends directly through the socket, because a disconnected endpoint drops control
+    /// messages, and stamps the connection ID that endpoint used, which the target still accepts.
     ///
-    /// Retransmissions go DIRECTLY through the socket with the connection id
-    /// learned before the endpoint was disconnected, and only while the endpoint
-    /// remains in that departed generation's `Disconnected` shutdown window.
-    /// A hot-join rearm replaces the endpoint with a fresh generation whose
-    /// handshake has not learned a connection id yet, so the retry stops as soon
-    /// as the endpoint leaves `Disconnected`; otherwise the replacement could
-    /// accept the departed generation's certificate and fail the new session
-    /// closed. The window is bounded by the target's acknowledgement, the retry
-    /// deadline, and the endpoint's shutdown transition.
+    /// It must stop as soon as the endpoint leaves its `Disconnected` window. A hot-join re-arm
+    /// then expects a new peer at the address, which accepts any connection ID until its handshake
+    /// locks one. The departed generation's certificate could fail that new session closed.
     pub(super) fn drive_target_commit_retries(&mut self) {
         if self.coordinated_drop.retiring.is_empty() {
             return;
@@ -1310,14 +1146,7 @@ impl<T: Config> P2PSession<T> {
                 finished.push(*handle);
                 continue;
             }
-            // Retransmit only while the endpoint is in the departed
-            // generation's `Disconnected` shutdown window. A hot-join rearm
-            // rebuilds the endpoint immediately, and a replacement generation
-            // accepts the old connection id while its handshake is unlearned;
-            // sending the departed certificate to it would fail the new session
-            // closed. A shut-down or missing endpoint has nothing to deliver to.
-            // One delivery per addressed endpoint is enough for a multi-handle
-            // target.
+            // Re-armed, shut down, or gone: see above.
             if self
                 .player_reg
                 .remotes
@@ -1341,11 +1170,8 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Records a target's acknowledgement of its own committed certificate.
-    ///
-    /// Acknowledgements are advisory: they only stop retransmission. A
-    /// misattributed or stale ack can shorten delivery of the certificate but
-    /// cannot change any membership, cut, or confirmed-frontier state.
+    /// Records a target's acknowledgement of its own certificate. It only stops the retransmission:
+    /// a stale or misattributed one can change no membership, cut, or confirmed frame.
     pub(super) fn coordinated_drop_accept_target_ack(
         &mut self,
         report: &DropReport,
@@ -1354,20 +1180,15 @@ impl<T: Config> P2PSession<T> {
         if report.stage != DropReportStage::TargetAck {
             return false;
         }
-        // Only the removed endpoint's own endpoint may clear its fence. An
-        // unattributed (test-internal) copy or a different endpoint claiming the
-        // handle is advisory only and changes no retry state.
+        // Only the removed endpoint may clear its own retry entries.
         let Some(source) = source else {
             return false;
         };
         if source != report.participant {
             return false;
         }
-        // A multi-handle endpoint acknowledges with its SMALLEST local handle,
-        // which need not be the removed handle the fence is keyed by. Attribute
-        // the ack by the sender's endpoint address instead: every fence at that
-        // address with the acknowledged commit belongs to the same departing
-        // process, so one ack clears them all.
+        // A multi-handle endpoint acknowledges with its smallest handle, which need not be the one
+        // an entry is keyed by. Match by address instead, so one ack clears every entry for it.
         let Some(PlayerType::Remote(source_addr)) = self
             .player_reg
             .handles
@@ -1383,8 +1204,6 @@ impl<T: Config> P2PSession<T> {
                 && entry.commit.cut_digest == report.cut_digest
         };
         if !self.coordinated_drop.retiring.values().any(matches) {
-            // No fence for this endpoint and commit exists: a stale or
-            // misattributed ack is consumed without changing retry state.
             return false;
         }
         for entry in self.coordinated_drop.retiring.values_mut() {
@@ -1395,13 +1214,9 @@ impl<T: Config> P2PSession<T> {
         true
     }
 
-    /// Acknowledges a committed certificate for an operation this endpoint never
-    /// opened, which is how a live removed target learns it left the match.
-    ///
-    /// The report is sent from the endpoint's own smallest local handle. The
-    /// survivor only needs one handle of the removed endpoint to attribute the
-    /// ack; every handle in that target set belongs to the same departing
-    /// process.
+    /// Acknowledges a certificate for an operation this endpoint never saw, which is how a live
+    /// removed target learns it left the match. Any one local handle identifies the endpoint, so it
+    /// uses the smallest.
     pub(super) fn coordinated_drop_ack_unknown_commit(&mut self, commit: DropCommit) {
         let Some(participant) = self
             .player_reg
@@ -1436,8 +1251,8 @@ impl<T: Config> P2PSession<T> {
         receipts
             .try_reserve_exact(targets.len())
             .map_err(|_error| allocation_failed("p2p.coordinated_drop.receipts", targets.len()))?;
-        // `exposed_confirmed` clamps "nothing confirmed" to frame 0, so read
-        // the unclamped high-water to tell it from a confirmed frame 0.
+        // `exposed_confirmed` clamps "nothing confirmed" to frame 0, so read the unclamped
+        // high-water to tell it from a confirmed frame 0.
         let nothing_confirmed = std::cmp::max(
             self.confirmed_frame_fold(),
             Frame::new(self.exposed_confirmed_high_water.load(Ordering::Relaxed)),
@@ -1453,35 +1268,25 @@ impl<T: Config> P2PSession<T> {
                         "coordinated drop could not inspect retained target history",
                     ),
                 })?;
-            // With nothing confirmed, no retained target history reports an
-            // empty receipt (`Frame::NULL` on both ends): the backfill installs
-            // the target's real history from frame 0, and only an attempt in
-            // which nobody holds the target writes a default frame 0 after the
+            // With nothing confirmed, missing target history reports an empty receipt
+            // (`Frame::NULL` on both ends), and the backfill installs the real history from frame
+            // 0. Only when nobody holds the target does everyone write a default frame 0 after the
             // cut (`coordinated_drop_install_pristine_stand_ins`, #947).
             //
-            // A frame 0 confirmed without target history keeps the checked
-            // stand-in: write the default now, and under a cut above 0
-            // `coordinated_drop_required_start` re-sends frame 0 so the
-            // backfill overlap check fails the attempt closed if the two
-            // differ (#945).
-            // The reopen blanked a reactivated slot's ring below `F` but
-            // seeded frame `F - 1` with the frozen value, which every
-            // participant that reopened the slot holds identically. When the
-            // ring retains nothing at or above `F`, report that entry as held:
-            // otherwise a slot that died before its input at `F` spread
-            // leaves only empty receipts above frame 0, which the inventory
-            // rejects, and the drop fails closed (#964). Every participant
-            // then reports through at least `F - 1`, so the cut never falls
-            // below it and backfill only asks for frames a retained `[F, ..]`
-            // holds; a donor serves exactly what it advertises.
+            // If frame 0 was confirmed without target history, write that default now. Under a cut
+            // above 0, `coordinated_drop_required_start` re-sends frame 0, so the overlap check
+            // fails the attempt closed if the two differ (#945).
             //
-            // Only when the floor serves `F - 1`: a cut there re-simulates
-            // that frame, which the floor then presents as it was first
-            // simulated, and the freeze reads the floor (see
-            // `SyncLayer::freeze_players_at_cuts`). Inside a non-empty window
-            // `(f0, F)` that is the frozen value as `Disconnected` (#964). At
-            // `f0 == F - 1` it is the slot's last live frame, which the floor
-            // recorded when it was armed (#968).
+            // A reactivated slot whose ring holds nothing reports the floor's `F - 1` as held.
+            // Otherwise a slot that died before its input at `F` spread leaves only empty receipts
+            // above frame 0, which the inventory rejects, and the drop fails closed (#964). Every
+            // participant that reopened the slot armed the same floor, so the cut never falls below
+            // `F - 1`, and backfill only asks for frames a retained `[F, ..]` holds.
+            //
+            // This is safe only when the floor serves `F - 1`: a cut there re-simulates that frame
+            // and freezes at the floor's value (see `SyncLayer::freeze_players_at_cuts`). Inside a
+            // non-empty window that is the frozen value (#964); in an empty one it is the slot's
+            // last live frame, recorded when the floor was armed (#968).
             #[cfg(feature = "hot-join")]
             let floor_last = self.sync_layer.reactivation_floor_last_served(handle);
             #[cfg(not(feature = "hot-join"))]
@@ -1532,16 +1337,9 @@ impl<T: Config> P2PSession<T> {
         })
     }
 
-    /// Whether another live endpoint can independently witness an automatic
-    /// graceful-drop certificate for `target_addr`.
-    ///
-    /// Explicit application removal admits the operation with the agreed
-    /// membership epoch's participant set (targets excluded), so a two-player
-    /// session still has a one-member survivor certificate while a larger
-    /// session's isolated minority fails closed instead of certifying a
-    /// split-view cut. An automatic timeout additionally requires another live
-    /// witness: without one, isolated endpoints could each certify a different
-    /// successor history.
+    /// Whether another live endpoint can witness an automatic drop of `target_addr`. Without one,
+    /// isolated endpoints could each certify a different successor history. An explicit removal
+    /// does not need this, so a two-player session can still remove its peer.
     pub(super) fn coordinated_drop_has_independent_witness(
         &self,
         target_addr: &T::Address,
@@ -1552,40 +1350,28 @@ impl<T: Config> P2PSession<T> {
             .any(|(addr, endpoint)| addr != target_addr && endpoint.is_running())
     }
 
-    /// Whether the locally reachable player handles form a strict majority of
-    /// the current membership epoch.
+    /// Whether the locally reachable members form a strict majority of the current membership
+    /// epoch, which an automatic timeout needs before it may start a drop.
     ///
-    /// An automatic timeout may only start a graceful-drop certificate when
-    /// this holds. A witness alone is not sufficient: in a symmetric partition
-    /// both components have a witness, and each one could certify the other as
-    /// dropped, then continue on its own divergent confirmed history after the
-    /// link heals. Requiring a strict majority of the agreed epoch means at
-    /// most one component can produce a certificate.
+    /// A witness alone is not enough: in a symmetric partition both sides have one, and each could
+    /// certify the other as dropped and continue on its own history. At most one side can hold a
+    /// strict majority.
     ///
-    /// The epoch is every player slot that has not been certified dropped and
-    /// was not born disconnected (a reserved hot-join slot). A slot stays in
-    /// the epoch while its status is connected even if its endpoint currently
-    /// looks silent, so a partitioned peer keeps the denominator fixed for
-    /// both sides. Reachable survivors are the local handles plus remote
-    /// handles whose endpoint is currently `Running` and has not already
-    /// emitted its silence-timeout verdict. A timed-out endpoint may later
-    /// deliver `NetworkResumed`, but it could not have answered the
-    /// certificate that is being judged now, so it must not count as a
-    /// witness.
+    /// A silent peer stays in the epoch, so the denominator is the same on both sides. A remote
+    /// member counts as reachable while its endpoint is `Running` and has not reported a
+    /// disconnect. A timed-out endpoint may still deliver `NetworkResumed`, but it could not have
+    /// answered the certificate being judged now.
     pub(super) fn automatic_drop_survivor_quorum_met(&self, target: PlayerHandle) -> bool {
         if u16::try_from(target.as_usize()).is_err() {
             return false;
         }
-        // A remote endpoint can own several handles. The target endpoint's
-        // canonical voter may be a different handle than the target itself, so
-        // exclude the whole target address, not just the timed-out handle.
+        // The target endpoint's voter may be another of its handles, so exclude the whole address.
         let target_addr = match self.player_reg.handles.get(&target) {
             Some(PlayerType::Remote(addr)) => Some(addr),
             Some(PlayerType::Local) | Some(PlayerType::Spectator(_)) | None => None,
         };
-        // The target stays in the denominator: a symmetric 2/2 split must not
-        // become "2 of 3" and certify itself. Only a component holding a strict
-        // majority of the whole agreed membership may start an automatic drop.
+        // The target stays in the denominator: a symmetric 2/2 split must not become "2 of 3" and
+        // certify itself.
         let epoch = self.coordinated_drop_membership_epoch();
         let survivors = epoch
             .iter()
@@ -1608,39 +1394,30 @@ impl<T: Config> P2PSession<T> {
         survivors.saturating_mul(2) > epoch.len()
     }
 
-    /// Witness threshold for a removal certificate: a strict majority of the
-    /// PRE-removal epoch, the removed voter included
-    /// ([`removal_certificate_quorum`], #980). A majority of only the survivor
-    /// participants let both halves of an even split certify the other half
-    /// dropped (2 of 3 survivors is 2 of 4 voters), because the fallback and
-    /// unresponsive-participant excuses then waived the missing third.
-    /// Counting the target keeps every pair of certificates over one epoch of
-    /// three or more members intersecting, so at most one side of any split
-    /// can remove the other. A two-member epoch's quorum is its one survivor.
+    /// Witness threshold for a removal certificate: a strict majority of the PRE-removal epoch, the
+    /// removed voter included ([`removal_certificate_quorum`], #980).
+    ///
+    /// A majority of the survivors alone (2 of 3, but 2 of 4 voters) would let both halves of an
+    /// even split remove each other. Counting the target makes any two certificates over one epoch
+    /// of three or more members share a voter. A two-member epoch's quorum is its one survivor.
     pub(super) fn coordinated_drop_quorum(participants_len: usize) -> usize {
         removal_certificate_quorum(participants_len)
     }
 
-    /// The deterministic cut authority: the lowest participant handle. The
-    /// exact shared participant set is reconstructed identically by every
-    /// preparer, so every participant agrees on this handle without extra wire
-    /// state. If the coordinator is unreachable the operation fails closed.
+    /// The deterministic cut authority: the lowest participant handle, which every participant
+    /// derives from the shared set without extra wire state.
     pub(super) fn coordinated_drop_coordinator(participants: &[u16]) -> Option<u16> {
         participants.first().copied()
     }
 
-    /// Whether this session has locally concluded that `participant` cannot
-    /// witness the certificate: its endpoint is pruned or has stopped, or it has
-    /// latched a disconnect verdict (a silence timeout or a goodbye). The
-    /// coordinator may omit only such participants from a bare-quorum decision;
-    /// a reachable-but-slow peer is still awaited on the ordinary path.
+    /// Whether this session has concluded that `participant` cannot witness the certificate: its
+    /// endpoint is missing, has stopped, or has reported a disconnect (a silence timeout or a
+    /// goodbye). Only such a participant may be left out of a bare-quorum decision.
     ///
-    /// An endpoint still initializing or synchronizing is slow, not gone, so it
-    /// is awaited (#1128). Its peer stays a member whose inputs every survivor
-    /// waits for. Left out, it held no certificate for the drop, failed closed
-    /// on the gossiped disconnect once its link synchronized, and left the
-    /// survivors waiting on a peer that never advances. A stopped, timed-out,
-    /// or departing peer is different: it is leaving the mesh as well.
+    /// An endpoint still initializing or synchronizing is slow, not gone, so it is awaited (#1128).
+    /// Left out, its peer would hold no certificate for the drop, fail closed on the gossiped
+    /// disconnect once its link synchronized, and leave the survivors waiting for the inputs of a
+    /// member that never advances.
     pub(super) fn coordinated_drop_participant_unresponsive(
         player_reg: &PlayerRegistry<T>,
         participant: u16,
@@ -1650,12 +1427,9 @@ impl<T: Config> P2PSession<T> {
         })
     }
 
-    /// Whether `donor` cannot send backfill chunks to this session now: its
-    /// endpoint is pruned, not running, or past a disconnect verdict. Such a
-    /// donor is passed over in favor of this session's own donation or the
-    /// lowest reachable announced donor, so this is stricter than
-    /// [`Self::coordinated_drop_participant_unresponsive`], which excuses only
-    /// a peer that is gone.
+    /// Whether `donor` cannot send backfill chunks to this session now. Stricter than
+    /// [`Self::coordinated_drop_participant_unresponsive`]: a donor that is still synchronizing is
+    /// passed over for another one, while a participant is excused only when it is gone.
     pub(super) fn coordinated_drop_donor_unreachable(
         player_reg: &PlayerRegistry<T>,
         donor: u16,
@@ -1665,9 +1439,8 @@ impl<T: Config> P2PSession<T> {
         })
     }
 
-    /// Whether `participant` is a remote player whose endpoint is missing or
-    /// matches `condition`. The local participant never counts; a handle that
-    /// is not a remote player always does.
+    /// Whether `participant` is a remote player whose endpoint is missing or matches `condition`.
+    /// The local participant never counts; a handle that is not a player always does.
     fn coordinated_drop_remote_endpoint_is(
         player_reg: &PlayerRegistry<T>,
         participant: u16,
@@ -1683,41 +1456,28 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// How long the active attempt may stay uncommitted before it fails closed.
+    /// How long the active attempt may stay uncommitted before it fails closed: normally
+    /// [`COORDINATED_DROP_OPERATION_DEADLINE`].
     ///
-    /// Normally [`COORDINATED_DROP_OPERATION_DEADLINE`]. A missing report or
-    /// Ready is excused only once its participant is locally unresponsive
-    /// ([`Self::coordinated_drop_participant_unresponsive`]), which for a
-    /// silent peer means its `disconnect_timeout` verdict. A participant that
-    /// went silent shortly before the attempt started would otherwise reach
-    /// that verdict only after the deadline, and the whole reachable majority
-    /// would fail closed instead of removing the first target (#984).
+    /// A missing report or Ready is excused only once its participant is locally unresponsive
+    /// ([`Self::coordinated_drop_participant_unresponsive`]). One that went silent shortly before
+    /// the attempt could reach its `disconnect_timeout` verdict only after that deadline, and the
+    /// whole reachable majority would fail closed (#984). So each running participant that has been
+    /// silent for [`COORDINATED_DROP_FALLBACK_GRACE`] extends the deadline to its verdict plus that
+    /// grace, which leaves the majority time to finish.
     ///
-    /// The deadline extends only when waiting can still produce a certificate:
-    /// the participants that can still answer (this session, those whose Ready
-    /// already counts, and those heard within
-    /// [`COORDINATED_DROP_FALLBACK_GRACE`]) must reach the quorum on their own
-    /// and include the coordinator or its fallback, which picks the cut. An
-    /// attempt without both, such as either half of an even split or one whose
-    /// coordinator and fallback are both silent, keeps the two-second deadline
-    /// and fails closed as before.
+    /// The extension applies only when waiting can still produce a certificate: the participants
+    /// that can answer (this session, those whose Ready counts, and those heard within the grace)
+    /// must reach the quorum and include the coordinator or its fallback, which picks the cut.
+    /// Otherwise, as in either half of an even split, the base deadline stands.
     ///
-    /// With that majority, each remote participant that is still running but
-    /// has been silent for the grace extends the deadline to its verdict plus
-    /// the same grace, leaving the majority a grace to finish after the verdict
-    /// excuses it. The extension is computed from the participant's last
-    /// receive time, so it is the same before and after the verdict fires. It
-    /// is capped at the endpoint's `disconnect_timeout` plus the grace after the
-    /// attempt started: a participant that goes silent later is a failure
-    /// during the attempt, and the attempt still fails closed in bounded time.
-    /// A participant that is heard again stops extending, but
-    /// `drive_coordinated_drop` latches the largest deadline computed for the
-    /// operation ([`CoordinatedDropState::latch_deadline`]), so a wait never
-    /// collapses below the elapsed time. While the attempt waits, the
-    /// confirmed frontier stays held, so a long `disconnect_timeout` means a
-    /// correspondingly long stall before the removal commits or fails closed.
-    /// Safety does not depend on the deadline: it never creates a certificate
-    /// or lowers the quorum.
+    /// The extension is capped at `disconnect_timeout` plus the grace after the attempt started,
+    /// and [`CoordinatedDropState::latch_deadline`] keeps the largest one granted. "Waiting for a
+    /// silent participant" in `docs/specs/coordinated-removal.md` explains both.
+    ///
+    /// The confirmed frontier is held while the attempt waits, so a long `disconnect_timeout` can
+    /// mean an equally long stall. Safety does not depend on the deadline: it never creates a
+    /// certificate or lowers the quorum.
     pub(super) fn coordinated_drop_deadline(
         &self,
         active: &CoordinatedDropAttempt<T::Address>,
@@ -1751,8 +1511,7 @@ impl<T: Config> P2PSession<T> {
             .iter()
             .filter(|participant| can_answer(**participant))
             .count();
-        // Someone must still be able to pick the cut: the deterministic
-        // coordinator, or the fallback that takes over from a silent one.
+        // Someone must still be able to pick the cut: the coordinator, or its fallback.
         let driver_answers = Self::coordinated_drop_coordinator(&active.participants)
             .into_iter()
             .chain(fallback_coordinator(&active.participants))
@@ -1783,8 +1542,8 @@ impl<T: Config> P2PSession<T> {
         deadline
     }
 
-    /// Whether every participant missing from `have` is locally unresponsive,
-    /// so the coordinator may pick a cut / a node may commit on a bare quorum.
+    /// Whether every participant missing from `have` is locally unresponsive, so the coordinator
+    /// may pick a cut on a bare quorum.
     pub(super) fn coordinated_drop_missing_reports_are_unresponsive(
         &self,
         participants: &[u16],
@@ -1814,14 +1573,11 @@ impl<T: Config> P2PSession<T> {
         self.begin_coordinated_drop_with_origin(player_handle, false)
     }
 
-    /// Starts a coordinated drop and records whether it came from the
-    /// automatic timeout path.
+    /// Starts a coordinated drop, `automatic` if it came from the timeout path.
     ///
-    /// Every caller is this peer asking for the removal itself: the
-    /// application's `remove_player`, its own disconnect verdict on the
-    /// endpoint, or a queued intent. The request is recorded so that it is
-    /// re-queued if another operation supersedes its attempt (#1125), and
-    /// forgotten again if it cannot start.
+    /// Every caller is this peer asking for the removal itself: `remove_player`, its own disconnect
+    /// verdict, or a queued intent. The request is recorded so it is re-queued if another operation
+    /// supersedes its attempt (#1125), and forgotten if it cannot start.
     pub(super) fn begin_coordinated_drop_with_origin(
         &mut self,
         player_handle: PlayerHandle,
@@ -1901,13 +1657,9 @@ impl<T: Config> P2PSession<T> {
             });
         }
 
-        // A hot-join joiner's epoch is not canonical until its initial snapshot
-        // imports the survivors' certified-dropped slots. Queue an explicit
-        // intent after validating the target; the import releases it and the
-        // next drive derives the survivors' exact participant set from the
-        // imported epoch (issue #749). An automatic timeout keeps its existing
-        // fail-closed path: a buffered coordinator-loss teardown must not be
-        // delayed by a queued removal.
+        // A joiner's epoch is not canonical until its snapshot is imported, so an explicit intent
+        // waits (#749). An automatic one does not: a coordinator loss must not wait for the
+        // snapshot.
         if !automatic && !self.coordinated_drop_epoch_is_imported() {
             return self.queue_coordinated_drop_intent(player_handle, automatic);
         }
@@ -1923,10 +1675,8 @@ impl<T: Config> P2PSession<T> {
                 ),
             })?;
         let participants = self.coordinated_drop_participants(&targets);
-        // A one-member participant set is a certificate no other peer checks.
-        // While a rejoin this peer takes part in can still widen its epoch,
-        // another peer may already count the rejoining slot (issue #1022), so
-        // the removal waits in the intent queue until the attempt closes.
+        // A one-member participant set is a certificate no other peer checks, and a rejoin may mean
+        // another peer already counts one more member (#1022). Wait until that attempt closes.
         #[cfg(feature = "hot-join")]
         let Some(participants) =
             self.coordinated_drop_hold_lone_certificate(participants, &targets)
@@ -1941,13 +1691,9 @@ impl<T: Config> P2PSession<T> {
                 .ok_or(FortressError::InternalErrorStructured {
                     kind: InternalErrorKind::Custom("coordinated drop participant set is empty"),
                 })?;
-        // Every survivor independently derives the same logical sequencer and
-        // generation-local sequence for a FIRST attempt. Therefore simultaneous
-        // user requests for the same endpoint coalesce into one operation
-        // instead of racing two certificates; a sole non-sequencer caller may
-        // still submit it. A retry deliberately advances past this session's
-        // closed history below, so a retry racing a concurrent first attempt is
-        // ordered by the operation comparator.
+        // Every survivor derives the same coordinator and first sequence, so simultaneous requests
+        // for one endpoint coalesce into one operation. A retry moves past closed identities below,
+        // and the operation comparator orders it against a concurrent first attempt.
         let mut sequence = targets
             .iter()
             .map(|target| u32::from(target.generation))
@@ -1961,15 +1707,10 @@ impl<T: Config> P2PSession<T> {
         let participant_set_digest = Self::coordinated_drop_participant_digest(&participants);
         let terminal_epoch =
             self.coordinated_drop_epoch_next(coordinator, coordinator_generation, &targets);
-        // A retry of the same target after an abort/supersede re-derives the
-        // generation-local sequence, i.e. the identity of the CLOSED attempt.
-        // Peers ignore a closed identity's `Prepare`, and a stale artifact from
-        // the old attempt (a `Superseded` abort, an old inventory report) would
-        // otherwise be indistinguishable from the retry's. Advance the
-        // coordinator-local sequence past every recently closed identity so the
-        // retry opens a genuinely fresh attempt. The per-target terminal
-        // watermark also covers identities that have already left the bounded
-        // `closed` journal (issue #512).
+        // A retry re-derives the identity of its CLOSED attempt, which peers ignore and whose stale
+        // aborts and reports would look like the retry's own. Advance the sequence past every
+        // recently closed identity. The per-target history also covers identities that have already
+        // left the bounded `closed` journal (#512).
         let operation = loop {
             let candidate = DropOperationId {
                 coordinator,
@@ -1997,10 +1738,9 @@ impl<T: Config> P2PSession<T> {
                 })?;
         };
         if coordinator == local_participant {
-            // The local endpoint is the authority: proposing is admitting, so
-            // the epoch is consumed here. A non-authority requester consumes
-            // its epoch only when it admits the authority's prepare, which
-            // also keeps a delayed duplicate of that prepare acceptable.
+            // The local endpoint is the authority, so proposing is admitting and consumes the epoch
+            // here. Any other requester consumes it only on evidence from the authority, which
+            // keeps the authority's own prepare acceptable.
             self.coordinated_drop_record_epoch(
                 operation,
                 &targets,
@@ -2039,10 +1779,8 @@ impl<T: Config> P2PSession<T> {
             participants: participants.clone(),
         };
         let now = self.coordinated_drop_now();
-        // A repeated local request for the same operation must not restart its
-        // failover grace: the prepare may have been seen before this session
-        // opened its own attempt, and a valid takeover cut may already be in
-        // flight.
+        // This session may have seen the prepare before it opened its own attempt. Do not restart
+        // the failover grace: a valid takeover cut may already be in flight.
         let started_at = self
             .coordinated_drop
             .fallback_prepare
@@ -2081,9 +1819,7 @@ impl<T: Config> P2PSession<T> {
         });
         self.coordinated_drop_send_prepare(prepare, &targets);
         self.coordinated_drop_broadcast(DropControlMessage::Report(report), &targets);
-        // A two-endpoint session has a one-member survivor certificate and no
-        // network round-trip to wait for. Drive that fast path immediately;
-        // larger meshes remain asynchronous until their reports arrive.
+        // A sole participant has no reports to wait for.
         if self
             .coordinated_drop
             .active
@@ -2099,14 +1835,9 @@ impl<T: Config> P2PSession<T> {
 
     /// Drops one peer-controlled coordinated-drop artifact.
     ///
-    /// A syntactically valid but stale or conflicting artifact is a peer-scoped
-    /// problem. Safety never depends on accepting it: the strict-majority ready
-    /// quorum and the shared participant set decide the certificate, so a bad
-    /// message can only decline to contribute. Failing the whole session closed
-    /// on it would let one faulty or hostile peer halt a live match (issue
-    /// #505); only local invariant or allocation failures, or a cut/digest
-    /// conflict from the deterministic coordinator or acting fallback, take
-    /// that path.
+    /// Ignoring a stale or conflicting artifact is always safe, because it can only fail to
+    /// contribute to a certificate. Failing closed on it would let one faulty or hostile peer halt
+    /// a live match (#505).
     pub(super) fn coordinated_drop_discard_artifact(artifact: &str, reason: DropAbortReason) {
         report_violation!(
             ViolationSeverity::Warning,
@@ -2168,31 +1899,22 @@ impl<T: Config> P2PSession<T> {
         );
     }
 
-    /// Whether a removal of `target` that lost its attempt, superseded by
-    /// another operation or rebased after a commit changed the membership,
-    /// still has a reason to run here (#1125). Re-queueing it makes it this
-    /// peer's own removal, which no later check questions, so it stands only
-    /// while the target is connected here and either
+    /// Whether a removal of `target` that lost its attempt, superseded by another operation or
+    /// rebased after a membership change, still has a reason to run here (#1125). Re-queueing makes
+    /// it this peer's own removal, which no later check questions, so it stands only while the
+    /// target is connected here and either
     ///
-    /// - this peer itself asked to remove any handle of the target's endpoint,
-    ///   through [`remove_player`] or its own disconnect verdict (recorded by
+    /// - this peer itself asked to remove any handle of the target's endpoint (recorded by
     ///   [`Self::begin_coordinated_drop_with_origin`]); or
-    /// - this peer has its own evidence against the target: the target's
-    ///   endpoint here has stopped (`Disconnected` or `Shutdown`; one still
-    ///   initializing or synchronizing is no evidence), or reported its
-    ///   silence timeout or
-    ///   goodbye.
+    /// - this peer has its own evidence: the target's endpoint here is missing, has stopped, or has
+    ///   reported a silence timeout or goodbye. One still initializing or synchronizing is no
+    ///   evidence.
     ///
-    /// An attempt can come from another peer's prepare, possibly relayed, and
-    /// that peer may be the one the superseding commit removed. Without this
-    /// check, one link failing in both directions removed both of its peers:
-    /// each asked to drop the other, and a survivor that could still hear both
-    /// re-queued the losing request and removed its target too. A genuinely
-    /// dead target is still removed, because every survivor times out on it and
-    /// queues its own automatic intent; a requester that is still a member keeps
-    /// its own attempt and resends it.
-    ///
-    /// [`remove_player`]: crate::P2PSession::remove_player
+    /// An attempt can come from another peer's prepare, and that peer may be the one the
+    /// superseding commit removed. Without this check, one link failing in both directions would
+    /// remove both of its peers: each asks to drop the other, and a survivor that still hears both
+    /// re-queues the losing request. A dead target is still removed, because every survivor times
+    /// out on it and queues its own intent.
     pub(super) fn coordinated_drop_requeue_stands(&self, target: PlayerHandle) -> bool {
         if self
             .local_connect_status
@@ -2204,8 +1926,8 @@ impl<T: Config> P2PSession<T> {
         let Some(PlayerType::Remote(addr)) = self.player_reg.handles.get(&target) else {
             return false;
         };
-        // An attempt names the endpoint's handles canonically, from its first
-        // one, so a request recorded for any of them counts.
+        // An attempt names the endpoint by its first handle, so a request recorded for any of them
+        // counts.
         if self
             .player_reg
             .handles_by_address_iter(addr)
@@ -2219,12 +1941,10 @@ impl<T: Config> P2PSession<T> {
             .is_none_or(|endpoint| endpoint.has_stopped() || endpoint.has_reported_disconnect())
     }
 
-    /// Whether a deferred prepare still names exactly the current survivor set.
+    /// Whether a prepare names exactly one endpoint's handles and the current survivor set.
     ///
-    /// A serialized earlier commit can remove one of the peers named by a
-    /// prepare that was received while that commit was still closing. Such a
-    /// prepare belongs to the old membership era and must be re-derived rather
-    /// than allowed to time out waiting for a participant that is now fenced.
+    /// An earlier commit can remove a peer that a deferred prepare names. Such a prepare must be
+    /// re-derived, or it would wait for a participant that is gone.
     pub(super) fn coordinated_drop_prepare_matches_current_membership(
         &self,
         prepare: &DropPrepare,
@@ -2247,9 +1967,8 @@ impl<T: Config> P2PSession<T> {
         }) {
             return false;
         }
-        // The target set is canonical: every remote handle of the target
-        // endpoint. A subset would create a second sequence space for one
-        // handle, and `begin_coordinated_drop` never produces one.
+        // A subset of the endpoint's remote handles would open a second sequence space for one
+        // handle.
         let canonical_targets = self
             .player_reg
             .handles_by_address_iter(target_addr)
@@ -2263,9 +1982,6 @@ impl<T: Config> P2PSession<T> {
         if prepare.targets.len() != canonical_targets {
             return false;
         }
-        // The participant set is the agreed membership epoch minus the target
-        // handles. It deliberately ignores which endpoints look reachable right
-        // now: a split view must not shrink the quorum denominator (issue #504).
         self.coordinated_drop_participants(&prepare.targets) == prepare.participants
     }
 
@@ -2292,25 +2008,18 @@ impl<T: Config> P2PSession<T> {
         {
             return false;
         }
-        // The operation's coordinator identity is the canonical first
-        // participant. A forged handle must not open a second authority for the
-        // same participant set.
+        // A forged coordinator must not open a second authority for the same participant set.
         if prepare.participants.first().copied() != Some(prepare.operation.coordinator) {
             return false;
         }
-        // A prepare is a survivor-quorum certificate. Accepting a participant
-        // list that omits (or invents) a currently running survivor would let a
-        // single peer mint a certificate for an uninvolved third slot, and
-        // would also accept stale-era prepares after membership changed.
+        // A participant list that differs from the epoch would let one peer choose who certifies a
+        // removal, and would admit prepares from an older membership era.
         if !self.coordinated_drop_prepare_matches_current_membership(prepare) {
             return false;
         }
-        // The coordinator generation is part of the authority identity. A
-        // prepare from a coordinator generation this endpoint has moved past is
-        // a stale replay (for example, an operation from before the
-        // coordinator's rejoin) and must not reopen an attempt. A generation one
-        // ahead is still acceptable: the coordinator may have observed its own
-        // rejoin first.
+        // The coordinator generation is part of the authority identity. An older one is a stale
+        // replay, such as an operation from before the coordinator's rejoin. One ahead is
+        // acceptable: the coordinator may have observed its own rejoin first.
         let coordinator_handle = PlayerHandle::new(usize::from(prepare.operation.coordinator));
         if !self.coordinated_drop_target_generation_acceptable(
             coordinator_handle,
@@ -2337,21 +2046,18 @@ impl<T: Config> P2PSession<T> {
 
     /// Admission with an optional acting coordinator.
     ///
-    /// `acting` is set only by [`Self::drive_coordinator_fallback`] after the
-    /// deterministic coordinator has been silent for the failover grace. It
-    /// must name the deterministic lowest remaining participant and the sender
-    /// must be that participant's forwarded prepare.
+    /// `acting` is set only by [`Self::drive_coordinator_fallback`], after the deterministic
+    /// coordinator has been silent for the failover grace. It must be the operation's fallback
+    /// coordinator, and `source` must name it too.
     pub(super) fn coordinated_drop_accept_prepare_with_act(
         &mut self,
         prepare: DropPrepare,
         source: Option<u16>,
         acting: Option<u16>,
     ) -> Result<(), DropAbortReason> {
-        // The rejection journal must be consulted before the terminal-history
-        // check: an operation that was superseded during Inventory lives in
-        // BOTH collections, and only the journal can answer a retransmitted
-        // prepare with another abort after the first one is lost. Closed
-        // operations without a journal entry still fall through as no-ops.
+        // Consult the rejection journal before the terminal history: a superseded operation is in
+        // both, and only the journal answers a retransmitted prepare with another abort when the
+        // first one is lost.
         if self.coordinated_drop_reject_retransmission(prepare.operation) {
             return Ok(());
         }
@@ -2363,10 +2069,9 @@ impl<T: Config> P2PSession<T> {
         {
             return Ok(());
         }
-        // The per-operation journal is bounded; the per-target history
-        // outlives it so an exact replay of an evicted aborted or superseded
-        // operation cannot reopen an Inventory attempt (issue #512). A
-        // different (including lower) sequence is left to the comparator.
+        // The per-target history outlives the `closed` journal, so a replay of an evicted operation
+        // cannot reopen an attempt (#512). A different sequence, even a lower one, is left to the
+        // comparator.
         if self.coordinated_drop_operation_is_terminal(prepare.operation, &prepare.targets) {
             return Ok(());
         }
@@ -2384,9 +2089,8 @@ impl<T: Config> P2PSession<T> {
                 .active
                 .as_ref()
                 .map_or_else(Vec::new, |active| active.targets.clone());
-            // The identity match is not a target-set match: a peer can copy the
-            // active operation and name a subset. Reject the mismatch so it
-            // cannot fence a different handle set.
+            // A peer can copy the active operation's identity and name another target set. Reject
+            // it, so it cannot fence other handles.
             if prepare.targets != retained_targets {
                 Self::coordinated_drop_discard_artifact(
                     "prepare",
@@ -2420,11 +2124,9 @@ impl<T: Config> P2PSession<T> {
             if coordinator_heard {
                 self.coordinated_drop.fallback_prepare = None;
             }
-            // Consume the epoch only with authority evidence. A matching echo
-            // from another participant must not advance a speculative
-            // requester's epoch before the authority admits it. The authority's
-            // own attempt already consumed it at admission/promotion, so only a
-            // coordinator-sourced retransmission adds evidence here.
+            // Consume the epoch only on evidence from the coordinator: an echo from another
+            // participant must not advance a requester's epoch before the authority admits the
+            // operation.
             if source == Some(prepare.operation.coordinator) {
                 if let Some(next) = prepare.operation.terminal_epoch.checked_add(1) {
                     if let Err(reason) = self.coordinated_drop_record_epoch(
@@ -2445,11 +2147,9 @@ impl<T: Config> P2PSession<T> {
             return Ok(());
         }
         if !self.coordinated_drop_validate_prepare(&prepare) {
-            // A peer-scoped artifact: a stale membership view, target
-            // generation, or participant digest. Ignoring it can only stop
-            // this endpoint from participating; it cannot fork history, and a
-            // single faulty peer must not be able to halt the session (issue
-            // #505).
+            // A stale membership view, generation, or digest. Ignoring it only stops this endpoint
+            // from taking part, while failing closed would let one faulty peer halt the session
+            // (#505).
             Self::coordinated_drop_discard_artifact("prepare", DropAbortReason::GenerationChanged);
             return Ok(());
         }
@@ -2474,21 +2174,16 @@ impl<T: Config> P2PSession<T> {
             Self::coordinated_drop_discard_artifact("prepare", DropAbortReason::GenerationChanged);
             return Ok(());
         }
-        // Only the deterministic coordinator admits an operation. Non-target
-        // participants ignore a prepare that did not come from that coordinator
-        // so a requester's retransmissions cannot open a second, conflicting
-        // attempt before the coordinator has ordered it. Without this, lossy
-        // delivery lets disjoint removals win on different subsets and a
-        // superseded attempt can reach `Ready` before its abort arrives.
+        // A participant admits a prepare only from the coordinator. Otherwise, under loss, disjoint
+        // removals could win on different subsets, and a superseded attempt could reach `Ready`
+        // before its abort arrives.
         let Some(coordinator) = Self::coordinated_drop_coordinator(&prepare.participants) else {
             Self::coordinated_drop_discard_artifact("prepare", DropAbortReason::GenerationChanged);
             return Ok(());
         };
         if let Some(acting) = acting {
-            // The fallback is deterministic and may only replace the
-            // deterministic coordinator; it never grants a participant
-            // authority above the coordinator it replaces, and the real
-            // coordinator never yields to it.
+            // The fallback may only replace the deterministic coordinator, which never yields to
+            // it.
             if local_participant == coordinator {
                 return Ok(());
             }
@@ -2503,23 +2198,14 @@ impl<T: Config> P2PSession<T> {
                 return Ok(());
             }
         } else if local_participant != coordinator && source != Some(coordinator) {
-            // Retain the prepare for the failover silence window. The requester
-            // or a relay may have sent it; the acting authority is the
-            // deterministic fallback, not the sender. A later coordinator
-            // message restarts the window; retransmissions keep the same
-            // first-seen deadline.
+            // Retain the prepare for the failover silence window. The acting authority is the
+            // fallback, not whoever sent this copy.
             if source.is_some_and(|source| prepare.participants.contains(&source)) {
                 self.coordinated_drop_note_fallback_prepare(prepare.clone());
             }
-            // This participant cannot admit the operation, but it can relay it
-            // to the coordinator. Forwarding preserves reachability through a
-            // relay when the requester's direct link to the coordinator is
-            // down. Also forward to the deterministic fallback candidate so its
-            // silence timer starts with the first copy rather than at the
-            // takeover deadline: a broken requester-to-fallback link must not
-            // shorten the already-bounded failover window. Admission stays
-            // restricted to the authority that owns the cut, so a relay cannot
-            // open a conflicting attempt.
+            // Relay the prepare to the coordinator, which may have no direct link to the requester.
+            // Relay it to the fallback too, so its silence window starts with the first copy even
+            // if its own link to the requester is broken. Neither relay admits anything here.
             let fallback = fallback_coordinator(&prepare.participants);
             if let Some(fallback) = fallback {
                 if fallback != coordinator
@@ -2532,19 +2218,14 @@ impl<T: Config> P2PSession<T> {
             self.coordinated_drop_send_prepare_direct(prepare, coordinator);
             return Ok(());
         } else {
-            // The preceding arm is the negation of this one: the prepare is
-            // either coordinator-sourced or this endpoint is the coordinator.
+            // Coordinator-sourced, or this endpoint is the coordinator.
             self.coordinated_drop.fallback_prepare = None;
         }
 
-        // The authority admits only its current terminal epoch for this target
-        // set. A proposal from a peer that missed a terminal close is rejected
-        // with the authority's next epoch, so the requester can advance and
-        // retry; a requester's stale operation can never reopen an attempt.
-        // A participant follows the authority: a prepare below its next epoch
-        // is a terminal replay and is discarded even after the bounded exact
-        // history evicted it (issue #516). Retransmissions of the active
-        // identity returned above, before the gate.
+        // The authority admits only its next terminal epoch and answers any other with that epoch,
+        // so a requester that missed a terminal close can retry. A participant discards a prepare
+        // below its next epoch as a replay, even after the bounded exact history evicted it (#516).
+        // Retransmissions of the active identity returned above, before this gate.
         if !self.coordinated_drop_admit_epoch(&prepare, local_participant, coordinator, acting) {
             return Ok(());
         }
@@ -2557,14 +2238,10 @@ impl<T: Config> P2PSession<T> {
                     .any(|pending| pending.prepare.operation == prepare.operation)
                 {
                     if self.coordinated_drop.deferred_prepares.len() >= self.num_players {
-                        // Failing the Committed attempt closed here would let
-                        // a flooding peer halt the coordinator, and honest
-                        // traffic can reach the bound too: each requester
-                        // resends one live identity, and stale entries stay
-                        // queued until the drain (#1034). A deferred copy is
-                        // not state, so dropping one is equivalent to losing
-                        // it in transit. Discard it as a peer-controlled
-                        // artifact (#505); its requester resends every poll.
+                        // Failing the Committed attempt closed here would let a flooding peer halt
+                        // the coordinator. Honest traffic can reach the bound too, because stale
+                        // entries stay queued until the drain (#1034). Dropping a deferred copy
+                        // equals losing it in transit: its requester resends every poll.
                         Self::coordinated_drop_discard_artifact(
                             "prepare",
                             DropAbortReason::ResourceLimit,
@@ -2577,22 +2254,15 @@ impl<T: Config> P2PSession<T> {
                 }
                 return Ok(());
             }
-            // A newer authority epoch proves the active operation is terminal:
-            // the authority consumes an epoch only when it admits an operation,
-            // and it serializes one active operation at a time. The prepare
-            // already passed the epoch gate, so a higher epoch is authoritative
-            // even when the identity ordering would prefer the local attempt.
-            // Only a prepare from the authority qualifies; a peer proposal at
-            // the authority names the next epoch speculatively and must not
-            // replace a non-inventory attempt.
+            // A newer epoch from the authority proves the active operation is terminal, because the
+            // authority admits one operation at a time and consumes an epoch for each. It therefore
+            // wins even when the identity order prefers the local attempt. A peer's proposal names
+            // the next epoch only speculatively, so it does not qualify.
             let authority_source = source == Some(prepare.operation.coordinator)
                 || acting.is_some_and(|acting| source == Some(acting));
-            // Epochs are scoped to the authority and target handle set. A
-            // prepare for a different target set (or a different coordinator
-            // era) cannot use its epoch to win this conflict; leave that to the
-            // identity comparator. Compare handles, not the digest: the digest
-            // also covers the target generation, while the epoch carries across
-            // a reactivation era.
+            // An epoch says nothing about another target set or coordinator era; the identity order
+            // decides those. Compare handles, not the digest, which also covers the target
+            // generation that epochs carry across.
             let same_target_handles = prepare.targets.len() == active.targets.len()
                 && prepare
                     .targets
@@ -2610,10 +2280,8 @@ impl<T: Config> P2PSession<T> {
                 || Self::coordinated_drop_operation_cmp(prepare.operation, active.operation)
                     == std::cmp::Ordering::Less;
             if !incoming_wins {
-                // The proposal was never admitted, so the abort carries the
-                // authority's CURRENT next epoch for its target set, not the
-                // proposal's epoch plus one. Advancing past a proposal that
-                // never consumed an epoch would fence the authority's own
+                // The proposal was never admitted, so it consumed no epoch. Send the authority's
+                // CURRENT next epoch: one past the proposal's would fence the authority's own
                 // queued retry for that target (#519).
                 let next = self.coordinated_drop_epoch_next(
                     prepare.operation.coordinator,
@@ -2636,11 +2304,9 @@ impl<T: Config> P2PSession<T> {
                 if authority_source {
                     return Err(DropAbortReason::ParticipantLost);
                 }
-                // A peer proposal cannot replace an attempt that already left
-                // inventory; it is a peer artifact and the requester can retry
-                // after the active attempt resolves. Failing the session closed
-                // here would let one peer halt a mid-backfill removal (issue
-                // #505).
+                // A peer proposal cannot replace an attempt that already left inventory. Failing
+                // closed here would let one peer halt a removal mid-backfill (#505); the requester
+                // can retry.
                 self.coordinated_drop_note_rejected(prepare.operation, &prepare.targets);
                 Self::coordinated_drop_discard_artifact(
                     "prepare",
@@ -2703,9 +2369,8 @@ impl<T: Config> P2PSession<T> {
             return Ok(());
         }
 
-        // Consume the authority epoch before any attempt state is installed, so
-        // a failed allocation leaves no half-open operation with an unconsumed
-        // epoch.
+        // Consume the epoch before installing any attempt, so a failure leaves no open operation
+        // with an unconsumed epoch.
         self.coordinated_drop_record_epoch(
             prepare.operation,
             &prepare.targets,
@@ -2782,14 +2447,9 @@ impl<T: Config> P2PSession<T> {
         report: DropReport,
         source: Option<u16>,
     ) -> Result<(), DropAbortReason> {
-        // EVERY target acknowledgement is advisory and consumed before any
-        // operation journal. An ack for a committed removal must always clear
-        // its retry fence, even when the operation also lingers in the
-        // rejected-operation journal; an omitted peer that synchronized after
-        // the attempt opened receives the commit, fails closed, and
-        // acknowledges, so it is neither a participant nor a target of this
-        // operation and must never reach participant validation or change
-        // survivor state.
+        // Handle every target acknowledgement before any journal or participant check. The
+        // operation may also be in the rejected journal, and the sender can be a peer the
+        // certificate omitted, which is neither a participant nor a target.
         if report.stage == DropReportStage::TargetAck {
             let _ = self.coordinated_drop_accept_target_ack(&report, source);
             return Ok(());
@@ -2799,9 +2459,8 @@ impl<T: Config> P2PSession<T> {
         }
         if source == Some(report.operation.coordinator) {
             self.coordinated_drop_record_coordinator_heard(report.operation);
-            // A report for a different operation proves the coordinator is
-            // alive but says nothing about this operation's failover grace.
-            // Only clear/suppress the matching candidate.
+            // A report for another operation proves the coordinator is alive but says nothing about
+            // this operation's failover grace.
             let candidate_matches = self
                 .coordinated_drop
                 .fallback_prepare
@@ -2812,16 +2471,10 @@ impl<T: Config> P2PSession<T> {
             }
         }
         let relay_message = report.clone();
-        // A participant that missed the initial commit burst keeps
-        // retransmitting its Ready report. Every survivor may already have
-        // closed the operation once quorum acknowledged, so answer that retry
-        // with the retained certificate even while a later operation is active,
-        // without disturbing that later operation. A Ready report names the
-        // exact certified cut/digest, so only the matching certificate is
-        // replayed. Delivery is direct to the retrying endpoint: broadcasting
-        // an old certificate could reach a replacement generation that never
-        // observed the operation. A report for the currently active operation
-        // keeps the ordinary in-attempt handling below.
+        // A participant that missed the commit keeps retransmitting its Ready after the others
+        // closed the operation. Answer with the retained certificate for that exact cut and digest,
+        // even while a later operation is active. Reply only to that endpoint: a broadcast could
+        // reach a replacement generation that never saw the operation.
         let replays_closed_certificate = report.stage == DropReportStage::Ready
             && self
                 .coordinated_drop
@@ -2868,20 +2521,18 @@ impl<T: Config> P2PSession<T> {
         let mut relay = false;
         match report.stage {
             DropReportStage::Inventory => {
-                // Coordinator cut announcement: an Inventory-shaped report
-                // with a valid cut and no receipts/digest. It is sent BEFORE
-                // the coordinator can emit Ready, because it may first need a
-                // donor backfill; without this announcement non-coordinators
-                // would not know which cut to backfill toward (deadlock).
+                // The coordinator's cut announcement: an Inventory report with a valid cut and no
+                // receipts or digest. The coordinator may need a backfill before it can emit Ready,
+                // and without the announcement the others would not know which cut to backfill
+                // toward (deadlock).
                 let coordinator_cut_announcement = report.cut.is_valid()
                     && report.cut_digest == 0
                     && report.receipts.is_empty()
                     && report.exposed_confirmed.is_null();
                 if coordinator_cut_announcement {
                     let effective = active.effective_coordinator();
-                    // A conflicting cut from either coordinator authority is a
-                    // genuine conflict, even when the other authority currently
-                    // owns the locked cut. Check it before any discard branch.
+                    // A conflicting cut from either authority is a genuine conflict, even while the
+                    // other one owns the locked cut. Check it before any discard branch.
                     if active.cut.is_some_and(|cut| cut != report.cut)
                         && Self::report_has_authority(
                             report.participant,
@@ -2894,11 +2545,9 @@ impl<T: Config> P2PSession<T> {
                     let mut coordinator = effective;
                     if Some(report.participant) != coordinator {
                         let fallback = fallback_coordinator(&active.participants);
-                        // A commit can overtake the cut announcement and stage
-                        // the certified cut before the fallback announces it.
-                        // Matching that already-staged cut is not a competing
-                        // cut; adopt the fallback role so the late announcement
-                        // is accepted instead of failing the session closed.
+                        // A commit can overtake the cut announcement and stage the certified cut
+                        // first. An announcement that matches it does not compete, so adopt the
+                        // fallback role instead of discarding the report.
                         let matching_staged_cut = active.cut == Some(report.cut);
                         let may_adopt = active.acting_coordinator.is_none()
                             && Some(report.participant) == fallback
@@ -2921,10 +2570,8 @@ impl<T: Config> P2PSession<T> {
                         }
                     }
                     if active.cut.is_some_and(|cut| cut != report.cut) {
-                        // A real coordinator that comes back with a different
-                        // cut still fails closed: the two cuts can never both
-                        // be canonical. Any other participant is a peer
-                        // artifact and is discarded.
+                        // Guard: the authority check above already returned for a different cut,
+                        // and only an authority reaches this point.
                         if active.participants.first().copied() == Some(report.participant) {
                             return Err(DropAbortReason::ConflictingHistory);
                         }
@@ -2939,15 +2586,10 @@ impl<T: Config> P2PSession<T> {
                         active.cut = Some(report.cut);
                         active.phase = CoordinatedDropPhase::Backfill;
                     }
-                    // Relay the cut announcement so a participant without a
-                    // direct link from the coordinator can still learn the cut
-                    // and supply backfill. The original coordinator identity is
-                    // preserved. Only the first transition re-broadcasts a
-                    // relayed announcement; a direct coordinator retransmission
-                    // is forwarded again so fresh retries can still reach nodes
-                    // that missed earlier relays. Nodes that already hold the
-                    // cut never re-relay a relay, which bounds propagation to
-                    // one extra hop per announcement.
+                    // Relay the announcement for participants without a direct link from the
+                    // coordinator. A node relays its first copy and every direct retransmission, so
+                    // retries still reach nodes that missed earlier relays. It never relays a
+                    // repeat that itself arrived through a relay, which bounds propagation.
                     relay = first_cut || source == coordinator;
                 } else {
                     if !report.exposed_confirmed.is_valid()
@@ -2959,8 +2601,7 @@ impl<T: Config> P2PSession<T> {
                             .iter()
                             .zip(&active.targets)
                             .any(|(receipt, target)| {
-                                // An empty receipt holds no target history; it
-                                // is valid only while nothing is exposed (#947).
+                                // Valid only while nothing is exposed (#947).
                                 let empty = receipt.available_from.is_null()
                                     && receipt.contiguous_through.is_null()
                                     && report.exposed_confirmed == Frame::new(0);
@@ -2981,15 +2622,11 @@ impl<T: Config> P2PSession<T> {
                         return Ok(());
                     }
                     if let Some(cut) = active.cut {
-                        // A participant that admitted the prepare after the
-                        // coordinator locked the cut can expose a confirmed
-                        // high-water above it. Admitting that inventory would
-                        // certify a cut that rewinds the participant's own
-                        // confirmed history; the report is peer-scoped, so
-                        // discard it instead of halting a healthy session
-                        // (issue #542). The participant itself refuses the
-                        // matching Ready/Commit in `mark_ready`/`apply_commit`
-                        // and stays fail-closed.
+                        // A participant that admitted the prepare after the cut was locked can have
+                        // confirmed past it. Counting its inventory would certify a cut that
+                        // rewinds its own confirmed history, so discard the report rather than halt
+                        // a healthy session (#542). That participant refuses the matching Ready and
+                        // commit itself.
                         if report.exposed_confirmed > cut {
                             Self::coordinated_drop_discard_artifact(
                                 "report",
@@ -3021,9 +2658,8 @@ impl<T: Config> P2PSession<T> {
                     return Ok(());
                 }
                 let coordinator = active.effective_coordinator();
-                // Only the effective coordinator may originate the cut. Other
-                // participants wait for that Ready and then verify it, so two
-                // nodes can never lock different cuts for one operation.
+                // Only the effective coordinator may originate the cut, so two nodes can never lock
+                // different cuts for one operation.
                 if active.cut.is_none() {
                     if Some(report.participant) != coordinator {
                         let fallback = fallback_coordinator(&active.participants);
@@ -3041,15 +2677,13 @@ impl<T: Config> P2PSession<T> {
                         }
                     }
                     active.cut = Some(report.cut);
-                    // The effective coordinator originated this Ready, so its
-                    // digest is authoritative. It also promotes any matching
-                    // provisional participant transcript.
+                    // The effective coordinator's digest is authoritative, and it promotes matching
+                    // provisional transcripts.
                     active
                         .ready
                         .admit(report.participant, report.cut, report.cut_digest, true)
                         .map_err(|_error| DropAbortReason::ConflictingHistory)?;
-                    // Re-enter Backfill so this node verifies/backfills its own
-                    // history and emits Ready at the coordinator's cut.
+                    // Verify or backfill the local history before emitting Ready at this cut.
                     active.phase = CoordinatedDropPhase::Backfill;
                     relay = true;
                 } else {
@@ -3059,10 +2693,8 @@ impl<T: Config> P2PSession<T> {
                         active.acting_coordinator,
                     );
                     if active.cut != Some(report.cut) {
-                        // The deterministic coordinator or the acting
-                        // fallback disagreeing with the locked certificate is
-                        // a genuine cut conflict; a stray participant's claim
-                        // is a peer artifact.
+                        // An authority that disagrees with the locked cut is a genuine conflict;
+                        // any other participant's claim is a peer artifact.
                         if !conflicting_authority {
                             Self::coordinated_drop_discard_artifact(
                                 "report",
@@ -3072,10 +2704,9 @@ impl<T: Config> P2PSession<T> {
                         }
                         return Err(DropAbortReason::ConflictingHistory);
                     }
-                    // Agreement on the selected frame alone does not establish
-                    // agreement on the history at that frame. The transcript
-                    // typestate keeps a non-authority report provisional until
-                    // an authority or local verification locks the digest.
+                    // Agreement on the cut frame is not agreement on the history there. A
+                    // non-authority report stays provisional until an authority or local
+                    // verification locks the digest.
                     match active.ready.admit(
                         report.participant,
                         report.cut,
@@ -3128,17 +2759,13 @@ impl<T: Config> P2PSession<T> {
                 relay |= active.committed_acks.insert(report.participant);
             },
             DropReportStage::TargetAck => {
-                // Advisory removed-target acknowledgement. The retry fence (if
-                // any) was already handled above; a late or duplicate ack never
-                // changes survivor state.
+                // Handled at the top of this function.
                 return Ok(());
             },
             DropReportStage::Donor => {
-                // Current-history donor announcement. `cut` is the earliest
-                // frame the donor can serve; the operation's agreed cut is the
-                // range end. The announcement is only attributable once the cut
-                // is known; the donor retransmits every poll, so an early copy
-                // is dropped rather than failed.
+                // A donor announcement: `cut` is the earliest frame the donor can serve, and the
+                // agreed cut ends the range. A copy that arrives before the cut is known is
+                // dropped, because the donor retransmits every poll.
                 let Some(cut) = active.cut else {
                     return Ok(());
                 };
@@ -3191,8 +2818,7 @@ impl<T: Config> P2PSession<T> {
                 };
                 match active.donor_announcements.get(&report.participant) {
                     Some(existing) => {
-                        // One participant can only change the start of its
-                        // announced range; a changed digest is real
+                        // A donor may only change the start of its range; a changed digest is
                         // equivocation.
                         if report.cut_digest != existing.cut_digest {
                             Self::coordinated_drop_discard_artifact(
@@ -3202,28 +2828,22 @@ impl<T: Config> P2PSession<T> {
                             return Ok(());
                         }
                         if report.cut < existing.start_frame {
-                            // A delayed inventory report lowered the required
-                            // start. The earliest range wins regardless of
-                            // delivery order: replace it and reset the
-                            // not-yet-installed grid. A newly accepted
-                            // extension is forwarded exactly once per node,
-                            // regardless of how it arrived: a receiver that
-                            // learned start 8 through a relay must be able to
-                            // propagate start 5 further.
+                            // The earliest range wins in any delivery order, so replace the
+                            // announcement and reset the uninstalled grid. Relay it however it
+                            // arrived: a node that learned start 8 through a relay must be able to
+                            // pass on start 5.
                             active
                                 .donor_announcements
                                 .insert(report.participant, announcement);
                             reset_backfill_grid(active);
                             relay = true;
                         } else if report.cut == existing.start_frame {
-                            // Same start: keep the first copy. A DIRECT donor
-                            // retransmission is forwarded again so a lost
-                            // relayed copy can be repaired; a duplicate that
-                            // itself arrived through a relay is not re-relayed,
-                            // which bounds propagation.
+                            // Relay only a DIRECT retransmission again. It repairs a lost relayed
+                            // copy, while a duplicate that came through a relay would propagate
+                            // without bound.
                             relay = source == Some(report.participant);
                         }
-                        // A delayed narrower (later-start) copy is ignored.
+                        // A delayed copy with a later start is ignored.
                     },
                     None => {
                         if active.donor_announcements.len() >= self.num_players {
@@ -3235,10 +2855,8 @@ impl<T: Config> P2PSession<T> {
                             .insert(report.participant, announcement);
                         self.coordinated_drop_donor_announcements =
                             self.coordinated_drop_donor_announcements.saturating_add(1);
-                        // BTreeMap iterates in ascending handle order, so the
-                        // first key is the deterministic donor choice. Reset
-                        // the not-yet-installed grid whenever a newly accepted
-                        // announcement becomes that choice.
+                        // The lowest announcer is the preferred announced donor, so a new one
+                        // resets the uninstalled grid.
                         if active.donor_announcements.keys().next().copied()
                             == Some(report.participant)
                         {
@@ -3255,12 +2873,11 @@ impl<T: Config> P2PSession<T> {
         Ok(())
     }
 
-    /// Whether an abort's optional target list is safe to use as an epoch key.
+    /// Whether an abort's target list is safe to use as an epoch key.
     ///
-    /// An empty list is accepted for local internal aborts and older peers; the
-    /// receiver then falls back to the active attempt's targets. A non-empty
-    /// list must be bounded, canonically sorted, digest-matching, and name
-    /// remote slots.
+    /// An empty list is accepted, and the receiver uses the active attempt's targets. Any other
+    /// list must be sorted, match the operation's digest, name remote slots, and derive the
+    /// operation's coordinator.
     pub(super) fn coordinated_drop_abort_targets_are_valid(&self, abort: &DropAbort) -> bool {
         if abort.targets.is_empty() {
             return true;
@@ -3299,20 +2916,16 @@ impl<T: Config> P2PSession<T> {
             .as_ref()
             .is_some_and(|active| active.operation == abort.operation);
         let now = self.coordinated_drop_now();
-        // The named coordinator is authoritative for its own operations even
-        // when this endpoint missed the prepare. The deterministic fallback is
-        // authoritative for an operation without a local attempt only while the
-        // coordinator is silent; the abort's target list derives the participant
-        // set (and therefore the fallback handle).
+        // The named coordinator is authoritative for its own operations even when this endpoint
+        // missed the prepare. Without a local attempt, the fallback is authoritative only while the
+        // coordinator is silent; the target list derives the participants, and so the fallback.
         let fallback_authority = if abort.targets.is_empty() {
             false
         } else {
             let participants = self.coordinated_drop_participants(&abort.targets);
-            // Without a local attempt we cannot compare `started_at`; require a
-            // recorded coordinator-heard time that is already past the full
-            // grace. An unknown last-heard time is not evidence of silence, and
-            // accepting a premature fallback abort would let a large epoch
-            // fence later valid coordinator prepares.
+            // There is no `started_at` to compare, so require a recorded time that is past the
+            // grace. Never having heard the coordinator is not evidence of silence, and a premature
+            // fallback abort could carry an epoch that fences later valid prepares.
             self.coordinated_drop_last_coordinator_heard(abort.operation)
                 .is_some_and(|heard_at| {
                     now.saturating_duration_since(heard_at) >= COORDINATED_DROP_FALLBACK_GRACE
@@ -3324,18 +2937,13 @@ impl<T: Config> P2PSession<T> {
             || (active_matches && self.coordinated_drop_abort_source_is_authority(source))
             || (!active_matches && fallback_authority);
         if !fence_authority {
-            // Only the operation's authority can end an admitted attempt. A
-            // non-authority participant that gives up stops reporting and the
-            // authority notices; letting any peer abort every attempt would
-            // hand a single faulty endpoint a session-kill primitive (and an
-            // epoch-poisoning primitive once aborts carry an epoch).
+            // Letting any peer abort an attempt would let one faulty endpoint halt the session, or
+            // poison an epoch through the abort's epoch field.
             Self::coordinated_drop_discard_artifact("abort", abort.reason);
             return;
         }
-        // Retain the abort's epoch fence even when no matching attempt is
-        // active (the authority abort overtook its prepare). The authority's
-        // target list lets the late prepare find the fence instead of reopening
-        // the terminal operation.
+        // Keep the abort's epoch fence even without a matching attempt: the abort may have
+        // overtaken its prepare, which must not reopen the operation when it arrives.
         let targets = if !abort.targets.is_empty() {
             abort.targets.clone()
         } else if active_matches {
@@ -3344,15 +2952,14 @@ impl<T: Config> P2PSession<T> {
                 .as_ref()
                 .map_or_else(Vec::new, |active| active.targets.clone())
         } else {
-            // An empty-target abort can only describe a different operation; it
-            // must not change the active attempt's epoch scope.
+            // This abort is for another operation, so it must not touch the active attempt's epoch
+            // scope.
             Vec::new()
         };
         if !targets.is_empty() {
-            // The abort's field is the sender's next acceptable epoch. Trust it
-            // verbatim: a rejected proposal's own epoch is not a consumed
-            // epoch, and maxing with `epoch + 1` would walk a requester's epoch
-            // past the authority's queue on every rejected retry.
+            // The sender's next acceptable epoch, taken verbatim. A rejected proposal consumed no
+            // epoch, so raising this to the proposal's epoch plus one would walk the requester past
+            // the authority on every rejected retry.
             let next = abort.terminal_epoch;
             if let Err(reason) = self.coordinated_drop_record_epoch(abort.operation, &targets, next)
             {
@@ -3373,9 +2980,8 @@ impl<T: Config> P2PSession<T> {
             .active
             .as_ref()
             .map(|active| active.phase);
-        // A committed certificate is terminal. A delayed timeout or
-        // participant-lost abort from a peer that missed the commit cannot undo
-        // a removal this session already applied.
+        // A committed certificate is terminal. A delayed abort cannot undo a removal already
+        // applied.
         if active_phase == Some(CoordinatedDropPhase::Committed) {
             return;
         }
@@ -3398,22 +3004,14 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Whether `source` is the acting authority allowed to terminate the active
-    /// attempt.
+    /// Whether `source` is an acting authority that may end the active attempt. The caller already
+    /// accepts the operation's exact coordinator. The fallback qualifies only after this endpoint
+    /// promoted it or saw the full failover silence window, as for prepares.
     ///
-    /// The caller already accepts the operation's exact coordinator. The
-    /// deterministic fallback becomes authoritative only after this endpoint has
-    /// promoted it or observed the full failover silence window, matching the
-    /// prepare admission rules.
-    ///
-    /// Never at the deterministic coordinator itself (#1004): it never records
-    /// hearing itself, so its `coordinator_heard_at` reads as silent, but it
-    /// knows it is not. Its attempt may be waiting on an extended deadline
-    /// (#984) that the fallback's own view does not share, so no fallback
-    /// abort ends it, whatever its reason. Its own deadline, its own
-    /// supersede decision on a competing prepare, its own fail-closed checks
-    /// (such as a lost participant), or a certificate do. Like the adoption
-    /// rule, a coordinator never yields its attempt to the fallback.
+    /// Never at the deterministic coordinator itself (#1004). It never records hearing itself, so
+    /// its `coordinator_heard_at` reads as silent. Its attempt may also be waiting on an extended
+    /// deadline (#984) that the fallback's view does not share. Like the adoption rule, a
+    /// coordinator never yields its attempt to the fallback.
     pub(super) fn coordinated_drop_abort_source_is_authority(&self, source: Option<u16>) -> bool {
         let Some(source) = source else {
             return false;
@@ -3436,13 +3034,11 @@ impl<T: Config> P2PSession<T> {
             && now.saturating_duration_since(active.started_at) >= COORDINATED_DROP_FALLBACK_GRACE
     }
 
-    /// Whether the locally locked cut is below this participant's admitted hold.
+    /// Whether the locked cut is below this participant's admitted hold.
     ///
-    /// This is the one refusal that must stay participant-local: the
-    /// certificate is unsafe for this endpoint, but the surviving strict
-    /// majority may still apply it safely. A hold-gate refusal therefore fails
-    /// closed without relaying an authoritative abort that would fence the
-    /// healthy majority (issue #542).
+    /// This refusal must stay local: the certificate is unsafe for this endpoint, but the others
+    /// may still apply it. So the session fails closed without relaying an abort, which could fence
+    /// the healthy majority (#542).
     pub(super) fn coordinated_drop_local_hold_violation(&self) -> bool {
         self.coordinated_drop
             .active
@@ -3450,12 +3046,9 @@ impl<T: Config> P2PSession<T> {
             .is_some_and(|active| active.cut.is_some_and(|cut| cut < active.held_at))
     }
 
-    /// Whether the commit being applied names a cut below the admitted hold.
-    ///
-    /// This classifies the commit path from the rejected certificate itself,
-    /// not from `active.cut`: a commit can be rejected before the local cut is
-    /// locked, and a below-hold certificate must still stay participant-local
-    /// instead of broadcasting an authoritative abort (issue #542).
+    /// Whether `commit` names a cut below the admitted hold, a refusal that stays local like
+    /// [`Self::coordinated_drop_local_hold_violation`]. It tests the commit's own cut, because
+    /// `active.cut` may not be locked yet.
     pub(super) fn coordinated_drop_commit_below_held_at(&self, commit: &DropCommit) -> bool {
         self.coordinated_drop
             .active
@@ -3478,11 +3071,9 @@ impl<T: Config> P2PSession<T> {
                 active.held_at,
             )
         };
-        // The cut may have been chosen before this participant admitted the
-        // prepare (a delayed prepare or a healed link). Rewinding below the
-        // confirmed high-water captured at admission would rewrite history this
-        // endpoint already reported as final, so refuse to become a Ready
-        // witness for that certificate (issue #542).
+        // The cut may have been chosen before this participant admitted the prepare. Rewinding
+        // below the confirmed high-water it held at admission would rewrite history it already
+        // reported as final, so it must not become a Ready witness (#542).
         if cut < held_at {
             return Err(DropAbortReason::ConflictingHistory);
         }
@@ -3501,9 +3092,8 @@ impl<T: Config> P2PSession<T> {
             .active
             .as_mut()
             .ok_or(DropAbortReason::ParticipantLost)?;
-        // A donor announced the digest it computed for this cut; if it disagrees
-        // with the value this endpoint derived from the installed history, the
-        // announced range was not the certified one.
+        // A donor announced its own digest for this cut. If that disagrees with the installed
+        // history, the announced range was not the certified one.
         if active
             .donor_announcements
             .values()
@@ -3511,8 +3101,8 @@ impl<T: Config> P2PSession<T> {
         {
             return Err(DropAbortReason::ConflictingHistory);
         }
-        // Independently verified local history is an authoritative digest
-        // source: lock it before counting any provisional participant report.
+        // Verified local history is an authoritative digest source: lock it before counting any
+        // provisional report.
         active
             .ready
             .admit(participant, cut, digest, true)
@@ -3544,11 +3134,8 @@ impl<T: Config> P2PSession<T> {
             {
                 return Err(DropAbortReason::ConflictingHistory);
             }
-            // The commit is for this exact attempt and cut. Applying it would
-            // rewind confirmed history this endpoint already exposed before
-            // admitting the prepare. A participant that cannot apply the cut
-            // safely stays fail-closed instead of rewriting its confirmed
-            // stream (issue #542).
+            // Applying this cut would rewind confirmed history this endpoint already exposed
+            // (#542).
             if commit.cut < active.held_at {
                 return Err(DropAbortReason::ConflictingHistory);
             }
@@ -3560,12 +3147,8 @@ impl<T: Config> P2PSession<T> {
         };
         for target in &targets {
             let handle = PlayerHandle::new(usize::from(target.handle));
-            // A disconnected target at the exact committed generation is a
-            // valid certificate destination: it may have timed out while the
-            // removal was in flight, and the fence still has to be installed so
-            // the slot cannot be reactivated under the old generation. The
-            // generation check alone distinguishes that case from a stale or
-            // reconnected-era view.
+            // A target already disconnected here at the committed generation is valid: it may have
+            // timed out while the removal was in flight, and the slot still needs its fence.
             if !self.coordinated_drop_target_generation_acceptable(handle, target.generation) {
                 return Err(DropAbortReason::GenerationChanged);
             }
@@ -3573,17 +3156,13 @@ impl<T: Config> P2PSession<T> {
 
         #[cfg(feature = "hot-join")]
         {
-            // An exact D14 commit for the provisional connected generation is
-            // authoritative proof that the unheard reactivation committed.
-            // Close that older lifecycle before installing the new drop fence:
-            // otherwise a delayed JoinCommitted could mistake the new fence
-            // for the old era and advance/remove it.
+            // Close the older lifecycle before installing the new fence, or a delayed
+            // `JoinCommitted` could take that fence for the old era's and remove it.
             self.close_reactivation_for_drop_targets(&targets);
         }
 
-        // Retain the terminal epoch before touching membership state, so a
-        // late replay of this certificate can never reopen an attempt on a
-        // reactivated slot.
+        // Record the epoch before installing the drop, so a late replay of this certificate can
+        // never reopen an attempt on a reactivated slot.
         self.coordinated_drop_record_epoch(
             commit.operation,
             &targets,
@@ -3606,15 +3185,11 @@ impl<T: Config> P2PSession<T> {
         self.sync_layer
             .freeze_players_at_cuts(&cuts)
             .map_err(|_error| DropAbortReason::MissingHistory)?;
-        // Fan the commit out BEFORE the target endpoints are marked
-        // non-running below (a non-Running endpoint drops outgoing control
-        // messages). A still-alive target must receive the certificate and
-        // fail closed instead of continuing on the survivors' dropped history.
+        // Send the commit BEFORE the target endpoint is disconnected below, because only a running
+        // endpoint sends control messages. A target that is still alive must receive it.
         self.coordinated_drop_broadcast_commit(DropControlMessage::Commit(commit));
-        // Flush the target's queue immediately. A hot-join serving host rearms
-        // the slot in this same call (replacing the endpoint's send queue)
-        // before `poll_remote_clients` would flush it, so a queue-only delivery
-        // could be lost even on a lossless link.
+        // Flush the target's queue now. A hot-join serving host re-arms the slot in this same call,
+        // which replaces the queue before the next flush.
         if let Some(endpoint) = self.player_reg.remotes.get_mut(&target_addr) {
             endpoint.send_all_messages(&mut self.socket);
         }
@@ -3627,14 +3202,10 @@ impl<T: Config> P2PSession<T> {
             .first()
             .map(|(handle, _cut)| *handle)
             .ok_or(DropAbortReason::GenerationChanged)?;
-        // The endpoint is disconnected locally right away (the survivors' local
-        // bookkeeping must not wait for the network), but the certificate is
-        // retransmitted directly on the learned connection id until the target
-        // process acknowledges it. Without this a live removed target whose
-        // copy of the commit was lost keeps running on a dropped history until
-        // its own peer timeout. A newer committed certificate for the same
-        // handle replaces any stale fence, so a rejoin followed by another
-        // removal can never be blocked by the previous generation's retry.
+        // Local bookkeeping must not wait for the network, so the endpoint is disconnected now and
+        // the certificate is retransmitted directly until the target acknowledges it. Without the
+        // retries, a live target that lost its copy keeps running on a dropped history until its
+        // own peer timeout. A newer certificate for the same handle replaces the old entry.
         let retry_deadline = self
             .coordinated_drop_now()
             .checked_add(COORDINATED_DROP_COMMIT_RETRY_WINDOW)
@@ -3654,11 +3225,8 @@ impl<T: Config> P2PSession<T> {
         }
         self.disconnect_player_at_frames(representative, commit.cut, Some(&overrides));
 
-        // The certificate is authoritative for the target's frozen era. The
-        // disconnect fold mines a disconnected slot down to its earlier
-        // disconnect high-water, which would freeze its value below the
-        // certified cut while the fence records the cut. Re-apply the certified
-        // cut so the status and frozen value always describe the certificate.
+        // For a slot already disconnected, the call above keeps the lower of its old last frame and
+        // the cut. Re-apply the cut, so status and frozen value both describe the certificate.
         for target in &targets {
             let handle = PlayerHandle::new(usize::from(target.handle));
             if let Some(status) = self.local_connect_status.get_mut(handle.as_usize()) {
@@ -3667,15 +3235,10 @@ impl<T: Config> P2PSession<T> {
             self.sync_layer.set_frozen_value_at(handle, commit.cut);
         }
 
-        // The certified cut is the MAXIMUM target receipt across survivors, so a
-        // survivor whose own receipt trailed the cut had to backfill it. Any
-        // simulation that ran before that install used a predicted value for
-        // frame `cut`, and the saved state at `cut + 1` embeds it. A rollback
-        // armed only at `cut + 1` would keep that contaminated boundary on the
-        // speculative side, splitting the survivors on the first post-cut state
-        // (issue #473). Re-simulate frame `cut` itself with the now-certified
-        // value; the extra frame is one cheap step and makes the boundary exact
-        // whether or not the local receipt already covered the cut.
+        // The cut is the MAXIMUM target receipt across survivors, so this one may have simulated
+        // frame `cut` from a prediction, and its saved state at `cut + 1` embeds that. Rolling back
+        // only to `cut + 1` would keep the wrong state and split the survivors (#473). Re-simulate
+        // `cut` itself, whether or not the local receipt covered it.
         self.arm_certified_cut_resimulation(self.sync_layer.current_frame(), commit.cut);
 
         for target in &targets {
@@ -3726,29 +3289,19 @@ impl<T: Config> P2PSession<T> {
             active.committed_acks.insert(local_participant);
         }
 
-        // Only retain the certificate after every fallible application step has
-        // succeeded. A failed application must never answer a later Ready retry
-        // with a certificate this session did not actually install.
+        // Retain the certificate only after every fallible step: a failed application must never
+        // answer a Ready retry with a certificate this session did not install.
         self.coordinated_drop_record_closed_commit(commit);
 
         Ok(())
     }
 
-    /// Arms the next advance to re-simulate `cut` after a certified drop.
+    /// Arms the next advance to re-simulate `cut` after a certified drop, because its certified
+    /// value may replace a prediction. Checksums from `cut` on describe the old trajectory and are
+    /// discarded. `disconnect_frame` only moves EARLIER.
     ///
-    /// The cut frame's certified value may replace a prediction the survivor
-    /// already executed, so the frame is the rollback target. Every locally
-    /// stored checksum at or above that frame describes the speculative
-    /// trajectory and is discarded. Checksum collection resumes on the existing
-    /// schedule after the rollback; an entry that was already reported before
-    /// the cut is not restored to the comparison history, while frames that
-    /// have not yet been sent can still be collected when they become eligible.
-    /// `disconnect_frame` only moves EARLIER here, matching the existing
-    /// multi-drop fold.
-    ///
-    /// Returns `false` without touching state when `current <= cut`: the
-    /// session has not simulated the cut frame yet, so it consumes the
-    /// certified value on its first simulation instead of rolling back.
+    /// Returns `false` without touching state when `current <= cut`: the session has not simulated
+    /// the cut frame yet, so its first simulation uses the certified value.
     pub(super) fn arm_certified_cut_resimulation(&mut self, current: Frame, cut: Frame) -> bool {
         if current <= cut {
             return false;
@@ -3763,16 +3316,13 @@ impl<T: Config> P2PSession<T> {
         true
     }
 
-    /// Admits a fallback prepare and promotes the local fallback coordinator
-    /// once the deterministic coordinator has been silent for the grace.
+    /// Admits the retained fallback prepare, or promotes this session in its active attempt, once
+    /// the deterministic coordinator has been silent for the grace.
     ///
-    /// The deterministic coordinator keeps priority: any drop-control message
-    /// from it clears the pending candidate or marks the active attempt as
-    /// coordinator-heard. The fallback is restricted to the deterministic
-    /// second-lowest participant, so all reachable participants compute the
-    /// same acting coordinator. Quorum, cut, transcript, and commit checks are
-    /// unchanged; the acting role only relaxes the coordinator-origin test and
-    /// excuses the replaced coordinator from the missing-witness rules.
+    /// The coordinator keeps priority: its prepares, reports, and staged commits for the operation
+    /// restart the window. Every participant derives the same fallback. The acting role moves
+    /// the authority to choose the cut and excuses the replaced coordinator from the
+    /// missing-witness rules; quorum, cut, transcript, and commit checks do not change.
     pub(super) fn drive_coordinator_fallback(&mut self) {
         let now = self.coordinated_drop_now();
         if let Some(candidate) = self.coordinated_drop.fallback_prepare.clone() {
@@ -3795,18 +3345,13 @@ impl<T: Config> P2PSession<T> {
                     .active
                     .as_ref()
                     .is_some_and(acting_locally);
-                // The prepare may have arrived from the requester or a relay;
-                // the acting authority is the deterministic fallback, so admit
-                // it under that identity. A rejected candidate must not fail
-                // the session closed; the deterministic coordinator path (or
-                // the operation deadline) still owns the ordinary outcome.
+                // Whoever sent the prepare, the acting authority is the fallback, so admit it under
+                // that identity. A rejected candidate must not fail the session closed.
                 if self
                     .coordinated_drop_accept_prepare_with_act(candidate.prepare, acting, acting)
                     .is_ok()
                 {
-                    // Admitted under this peer's own fallback authority: it
-                    // took the drop over from the silent coordinator. Count
-                    // only a change, not an attempt it already acted for.
+                    // Count a takeover by this peer only when it is new.
                     if !already_acting
                         && self
                             .coordinated_drop
@@ -3816,15 +3361,9 @@ impl<T: Config> P2PSession<T> {
                     {
                         self.metrics.record_coordinated_drop_takeover();
                     }
-                    // The fallback admission must not restart the operation
-                    // deadline: the prepare has been in flight since the first
-                    // copy arrived, so the bounded attempt still ends at the
-                    // original deadline. Today a candidate never coexists with
-                    // another active attempt (it is noted only while idle, and
-                    // every install clears it), but `Ok` also covers a prepare
-                    // deferred behind or discarded by an active attempt. Scope
-                    // the rewind to the candidate's own operation so another
-                    // attempt's deadline never depends on that (#1054).
+                    // Admission must not restart the operation deadline, which runs from the first
+                    // copy of the prepare. `Ok` also covers a prepare deferred behind or discarded
+                    // by an active attempt, so rewind only the candidate's own operation (#1054).
                     if let Some(active) = self
                         .coordinated_drop
                         .active
@@ -3851,13 +3390,10 @@ impl<T: Config> P2PSession<T> {
                 .as_ref()
                 .map(|active| (active.operation, active.targets.clone()));
             if let Some((operation, targets)) = candidate {
-                // Promotion makes this endpoint the acting authority. Consume
-                // the operation's epoch BEFORE setting the role: a locally
-                // initiated fallback operation never passed through the
-                // authority admission that consumes it, and a retry after an
-                // abort would otherwise reuse the old epoch and be rejected as
-                // stale. If the epoch cannot be retained, leave the role unset
-                // so the deadline/resource-limit handling applies.
+                // Consume the epoch BEFORE taking the role. A fallback's own request never passed
+                // the authority admission that consumes it, so a retry after an abort would reuse
+                // the old epoch and be rejected as stale. If the epoch cannot be retained, leave
+                // the role unset and let the deadline decide.
                 let recorded = operation.terminal_epoch.checked_add(1).is_some_and(|next| {
                     self.coordinated_drop_record_epoch(operation, &targets, next)
                         .is_ok()
@@ -3880,16 +3416,13 @@ impl<T: Config> P2PSession<T> {
     }
 
     pub(super) fn drive_coordinated_drop(&mut self) {
-        // Independent of any active attempt: a committed certificate outlives
-        // the attempt object until its target acknowledges or the retry window
-        // closes.
+        // A committed certificate outlives its attempt until the target acknowledges it or the
+        // retry window closes.
         self.drive_target_commit_retries();
-        // A failed-closed session can no longer produce authoritative witness
-        // evidence: its confirmed frontier is frozen, so a Ready report it emits
-        // after this point could let a healthy coordinator apply a certificate
-        // this session can never apply or acknowledge. Close an uncertified
-        // local attempt without broadcasting an abort (another survivor may
-        // already have applied the certificate) and stop producing reports.
+        // A halted session's confirmed frontier is frozen, so a Ready from it could let a healthy
+        // coordinator apply a certificate this session can never apply. Close an uncertified
+        // attempt and stop reporting. Do not broadcast an abort: another survivor may already have
+        // applied the certificate.
         if self.halt_confirmed_ceiling.is_some() {
             if self
                 .coordinated_drop
@@ -3932,10 +3465,9 @@ impl<T: Config> P2PSession<T> {
             }
         }
         if self.coordinated_drop.active.is_none() {
-            // Pre-import, drain an automatic timeout intent even when an
-            // explicit intent sorts before it: a buffered coordinator-loss
-            // teardown must not be delayed behind the snapshot gate (PR #783
-            // review). Explicit intents wait for the canonical epoch.
+            // Before the snapshot import, an automatic intent goes first even if an explicit one
+            // sorts before it, so the teardown after a coordinator loss does not wait for the
+            // snapshot.
             let next = if self.coordinated_drop_epoch_is_imported() {
                 self.coordinated_drop.queued.pop_first()
             } else {
@@ -3949,13 +3481,9 @@ impl<T: Config> P2PSession<T> {
             };
             if let Some(handle) = next {
                 let automatic = self.coordinated_drop.queued_automatic.remove(&handle);
-                // The certificate may already have committed while this intent
-                // was queued (another survivor's request won). The removal is
-                // satisfied; do not mint a redundant operation. For a deferred
-                // hot-join request the snapshot's exclusion is the committed
-                // outcome, so no new `PeerDropped` is produced; the target's
-                // disconnected status is already visible in the joiner's
-                // connection status.
+                // Another survivor's request may have committed while this intent was queued, or
+                // the imported snapshot may already exclude the target. The removal is satisfied
+                // either way, without a new `PeerDropped`.
                 if self.coordinated_drop.certified_dropped.contains(&handle) {
                     return;
                 }
@@ -3967,19 +3495,15 @@ impl<T: Config> P2PSession<T> {
                     {
                         return;
                     }
-                    // A slot whose hot-join reactivation is in flight is not
-                    // currently a removals target: a stale timeout intent must
-                    // not fail the session closed while the join barrier runs.
+                    // A stale timeout intent must not fail the session closed while the slot is
+                    // reserved or rejoining.
                     #[cfg(feature = "hot-join")]
                     if self.coordinated_drop_slot_join_in_flight(handle)
                         || self.hot_join.reserved_slots.contains(&handle)
                     {
                         return;
                     }
-                    // The mesh may have lost reachability while the previous
-                    // certificate was in flight, so re-check the survivor
-                    // quorum at start time rather than trusting the check made
-                    // when the intent was queued.
+                    // Reachability may have changed since the intent was queued.
                     if !self.automatic_drop_survivor_quorum_met(handle) {
                         self.enter_fail_closed_disconnect_state_at(self.confirmed_frame_fold());
                         return;
@@ -4005,8 +3529,8 @@ impl<T: Config> P2PSession<T> {
         let started_at = active.started_at;
         let committed = active.phase == CoordinatedDropPhase::Committed;
         let elapsed = now.saturating_duration_since(started_at);
-        // A committed attempt only keeps the extension it already latched; it
-        // has nobody left to wait for.
+        // A committed attempt has nobody left to wait for. It keeps only an extension already
+        // latched.
         let computed = if committed {
             COORDINATED_DROP_OPERATION_DEADLINE
         } else {
@@ -4032,15 +3556,11 @@ impl<T: Config> P2PSession<T> {
             .iter()
             .copied()
             .filter(|participant| {
-                // A participant whose report or Ready for this attempt reached
-                // us, directly or through the journal relay, is still taking
-                // part even if our own link to it has timed out. At four
-                // players the quorum is every participant (#980), so a single
-                // direct-link timeout must not fail a removal the relay can
-                // still complete. This only delays the early abort; the
-                // certificate still needs `quorum` Ready transcripts. A link
-                // still synchronizing has not stopped either: its participant
-                // can answer through the relay before the deadline (#1128).
+                // A participant whose report or Ready reached us, even through a relay, still takes
+                // part when our own link to it has timed out. At four players the quorum is every
+                // participant (#980), so one lost link must not fail a removal the relay can
+                // complete. A link still synchronizing has not stopped either (#1128). This only
+                // delays the early abort; the certificate still needs `quorum` Ready transcripts.
                 *participant == active.local_participant
                     || active.reports.contains_key(participant)
                     || active.ready.is_counted(*participant)
@@ -4065,15 +3585,11 @@ impl<T: Config> P2PSession<T> {
             return;
         }
 
-        // A graceful-drop hold consumes the prediction window, so lifecycle
-        // retransmission is deliberately poll-driven while the bounded
-        // operation is active. Local phase artifacts are queued on every poll:
-        // the carrier and operation journal retain independent hard bounds.
-        // Journal entries learned from other participants are relayed in
-        // bounded slices instead of re-broadcasting the whole journal to every
-        // endpoint each poll (issue #543). The rotating cursor means every
-        // relayable entry still reaches every endpoint over a few polls, which
-        // preserves the partition-healing relay without the quadratic burst.
+        // The hold can consume the whole prediction window, so retransmission is driven by polls,
+        // not frames. Local artifacts go out on every poll. Entries learned from others are relayed
+        // in bounded slices, because sending the whole journal to every endpoint each poll grows
+        // quadratically (#543). The rotating cursor still brings every entry to every endpoint
+        // within a few polls.
         {
             let operation = active.operation;
             let targets = active.targets.clone();
@@ -4164,9 +3680,7 @@ impl<T: Config> P2PSession<T> {
                 &targets,
             );
             if full_journal_count <= relay_budget {
-                // Small rosters with a short journal keep the original
-                // artifact order exactly: the bound only removes amplification
-                // once the full journal would exceed it.
+                // A journal within the budget goes out whole.
                 for report in inventory_reports {
                     self.coordinated_drop_broadcast(DropControlMessage::Report(report), &targets);
                 }
@@ -4372,9 +3886,7 @@ impl<T: Config> P2PSession<T> {
 
         let deferred_ready_error = self.coordinated_drop.active.as_mut().and_then(|active| {
             let cut = active.cut?;
-            // Only transcripts matching the established digest count toward the
-            // quorum. A disparate claim is a peer artifact, not a conflict with
-            // an authority-established expectation.
+            // Only transcripts that match the established digest count toward the quorum.
             active
                 .ready
                 .resync_counted(cut)
@@ -4428,27 +3940,20 @@ impl<T: Config> P2PSession<T> {
             }
         }
         if let (Some(_), None) = (required_start, donor) {
-            // Inventory completeness reports what peers retained when they
-            // snapshotted, not what they can retain later. A participant can
-            // still receive the last missing target inputs and announce before
-            // the attempt deadline, so keep waiting; the operation timeout
-            // (see `coordinated_drop_deadline`) is the only terminal no-donor
-            // verdict. If the local
-            // history already became complete through received chunks, fall
-            // through to the Ready check.
+            // The reports show what peers retained when they took inventory. One can still receive
+            // the missing inputs and announce itself, so a missing donor alone never fails the
+            // attempt before its deadline (`coordinated_drop_deadline`).
             if self.coordinated_drop_local_history_complete(&targets, cut) {
-                // A complete local history falls through to the Ready check.
+                // Received chunks already completed the local history: go on to the Ready check.
             } else {
                 return;
             }
         }
         if let (Some(start), Some(donor)) = (required_start, donor) {
-            // Announce first so receivers can attribute this donor's chunks,
-            // then (re)send the chunks. Both are retransmitted each poll while
-            // the attempt stays active, which is the only reliability available
-            // to drop-control traffic. An inventory-selected donor needs no
-            // announcement: every receiver already qualifies its chunks from
-            // the start-of-attempt reports.
+            // Announce first, so receivers can attribute the chunks. Both are resent every poll,
+            // the only reliability drop-control traffic has. A donor selected from the inventory
+            // reports needs no announcement, because receivers qualify its chunks from those
+            // reports.
             if donor == local_participant {
                 if inventory_donor.is_none() {
                     let cut_digest = match self.coordinated_drop_cut_digest(&targets, cut) {
@@ -4471,8 +3976,6 @@ impl<T: Config> P2PSession<T> {
                         &targets,
                     );
                 }
-                // Retransmission is deliberately poll-driven: every poll
-                // sends the current chunks while the attempt stays active.
                 if let Err(reason) = self.coordinated_drop_send_backfill(start, cut) {
                     self.coordinated_drop_fail_closed(reason, true);
                     return;
@@ -4497,9 +4000,8 @@ impl<T: Config> P2PSession<T> {
         let commit = if commit_ready {
             self.coordinated_drop.active.as_ref().and_then(|active| {
                 if let Some(pending) = active.pending_commit {
-                    // A commit received from the coordinator is applied once
-                    // this node has verified its own Ready at the same cut and
-                    // has observed the Ready quorum.
+                    // Applied only now that this node has its own Ready at the same cut and has
+                    // seen the Ready quorum.
                     return Some(pending);
                 }
                 let is_coordinator =
@@ -4529,13 +4031,9 @@ impl<T: Config> P2PSession<T> {
             None
         };
         if let Some(commit) = commit {
-            // A session that has failed closed owns no authoritative membership
-            // view: its confirmed frontier is frozen and its participant set may
-            // describe a mesh nobody else shares. Certifying a removal from that
-            // state would inject a fiction that healthy survivors must not
-            // accept as a target certificate (a poisoned hot-join joiner can
-            // otherwise remove a live peer solo). The attempt stays pending and
-            // its bounded deadline closes it.
+            // A halted session owns no authoritative membership view, so it must not certify a
+            // removal: a poisoned hot-join joiner could otherwise remove a live peer alone. The
+            // halt check at the top of the next drive closes the attempt.
             if self.halt_confirmed_ceiling.is_some() {
                 return;
             }
@@ -4565,8 +4063,7 @@ impl<T: Config> P2PSession<T> {
             return;
         }
         for (addr, endpoint) in &mut self.player_reg.remotes {
-            // Steady state has empty drop mailboxes. Check the O(1) length
-            // before cloning the endpoint's handle set for `source`.
+            // Usually empty: skip the handle walk.
             if endpoint.received_drop_message_count() == 0 {
                 continue;
             }
@@ -4582,12 +4079,9 @@ impl<T: Config> P2PSession<T> {
             }
         }
 
-        // A failed-closed session produces no witness evidence and must not
-        // admit new work. The mailbox was drained above so it cannot rot.
-        // It still hears certificates, for the cut they name and for the
-        // advisory ack that lets survivors stop retrying. The drive below keeps
-        // committed-certificate retries and local attempt cleanup running; its
-        // guard disables witness processing.
+        // A halted session admits no new work. It still hears certificates, for the cut they name
+        // and for the acknowledgement that stops the survivors' retries. The drive below still runs
+        // its commit retries and cleanup.
         for (_addr, source, message) in received {
             let commit = match &message {
                 DropControlMessage::Commit(commit) => Some(*commit),
