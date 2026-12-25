@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798154402869,
+  "lastUpdate": 1798158204002,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "1cd4ba940c04d2455006216fd29633b876849845",
-          "message": "perf(network): an owed InputAck waits for the peer's own Input cadence; the gap path applies its ack (#1042) (#1076)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1042, a follow-up to #1035 (coalesced `InputAck`).\n\n## 1. An owed ack waits for the peer's own Input cadence\n\n`poll` sent an owed ack alone once a poll had seen it owed for\n`input_ack_delay()`, which is 3/4 of a frame. A game loop that polls\nseveral times per frame sees an `Input` that lands early in the frame at\nits first poll. By the poll before its next advance, the ack has waited\nlong enough and goes out alone, every frame, although that advance's\n`Input` was about to carry it. In a steady 2-peer mesh polling eight\ntimes a frame, one peer sent 100 standalone acks in 100 frames. The\nfull-frame bench polls only twice a frame, so it never saw this.\n\nThe ack now also waits until this endpoint's own next `Input` is overdue\n(`own_input_overdue`): either none has been queued yet, or the last was\nqueued at least a frame plus `input_ack_delay()` ago.\n\n- A peer that advances every frame sends no ack alone however often it\npolls, as long as its clock moves between polls.\n`INPUT_ACK_STOPPED_CLOCK_POLLS` still bounds a stopped one.\n- A peer that sends no `Input`, at the prediction limit, in lockstep, or\nas a spectator, acks after the same sub-frame delay as before.\n- The wait is still capped at `input_ack_max_wait()`, half the retry\ninterval, so the sender's retry does not fire first. An ack goes out at\nmost about a frame and three quarters after it is owed. The\n`pending_output_limit` rustdoc and the two #1035 CHANGELOG lines now say\nso.\n- `last_input_queued` reuses the time `queue_message` already reads for\n`last_send_time`, so there is no extra clock read. `rearm_for_rejoin`\nresets it by rebuilding the endpoint.\n\n## 2. The gap path applies its ack\n\nAn `Input` that starts past the next expected frame cannot be decoded.\nIts piggybacked `ack_frame` acknowledges this endpoint's own inputs and\ndoes not depend on them, so the gap-too-large return now applies the\nalready-classified ack, as the stale-reference branch does. The same\nclassification ignores null, already-acknowledged and future acks. The\nhot-join deferral and held-past-activation returns still drop it on\npurpose.\n\n## Tests\n\n| Test | On main | Here |\n| --- | --- | --- |\n| `sessions::p2p::frequent_polls_send_no_standalone_input_acks` (8 polls\na frame, 100 frames) | standalone acks `[100, 0]` | `[0, 0]` |\n|\n`network::protocol::tests::owed_input_ack_waits_for_the_endpoints_own_input_cadence`\n| ack sent before the next Input is due | sent once overdue by the delay\n|\n|\n`network::protocol::tests::an_undecodable_gap_still_applies_its_piggybacked_ack`\n| acked frame stays at -1 | 1 |\n|\n`network::protocol::tests::owed_input_ack_waits_at_most_half_the_retry_interval`\n| passes (guards the cap) | passes |\n\nHand mutants, each killed: the cadence `&&` turned to `||`, the cap\nremoved, `is_none_or` turned to `is_some_and`, and the anchor never set.\n\n## Validation\n\n- `cargo fmt --check`, and clippy over all targets with\n`hot-join,tokio,json,sync-send,paranoid,trace-validation,violation-census`\nand `-D warnings`.\n- `cargo tfull`: 4070 passed. The hot-join workspace suite: 4071 passed.\nAll 83 simulation fleet tests passed, so no pinned schedule moved.\n- `scripts/ci/agent-preflight.py --full`: 34 checks passed, run again\nafter the review's doc fixes.\n- `scripts/verification/model-impact.py affected --base origin/main`: no\nmapped verification impact.\n\n## Review\n\nA fresh-context review found no correctness or performance issue, and it\nreproduced the red results on main. Fixed here: the\n`pending_output_limit` rustdoc's bound was stated from the previous\n`Input` instead of from when the ack is owed (Minor), \"however often it\npolls\" is now qualified for coarse clocks, and \"more than\" is now \"at\nleast\" (Nits). Not changed: above 750 fps, the 1 ms floor on the delay\nmakes \"3/4 frame\" longer than 3/4 of a frame. That predates this change.\n\nPLAN.md drops #1042 and notes that #1074 waits on #1044's wire decision.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-14T15:49:25Z",
-          "tree_id": "10f7085b3bc07b72877e5cbea8b46fe580154c98",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/1cd4ba940c04d2455006216fd29633b876849845"
-        },
-        "date": 1797264218272,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 46712,
-            "range": "± 1508",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 27199,
-            "range": "± 833",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 806,
-            "range": "± 79",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1036,
-            "range": "± 17",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 8003,
-            "range": "± 129",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2774,
             "range": "± 165",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "be3b12839b9f7312a13baa6fe540d13989a12023",
+          "message": "refactor(api): hide the sessions and network module paths (#1173) (#1192)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** Rest of part C of the API review #1173 (operator-approved):\nhide the duplicate paths under `sessions` and `network`, so that every\npublic item keeps one path outside the unstable `__internal`.\n\n**Change.** Both modules were `pub` but `#[doc(hidden)]`. They are now\n`pub(crate)`.\n\n- The wire codec had no other path and is used by custom transports, so\nit moves from `network::codec` to `fortress_rollback::codec`, now\ndocumented.\n- The few test-only items without another path move to `__internal`:\n`CompressionError`, `MAX_DELTA_DECODED_FRAMES`, `try_encode`,\n`try_delta_encode`, `HostileGossipDiagnostic` and\n`MAX_COORDINATED_DROP_TRACE_EVENTS`.\n- `tokio_socket::TokioUdpSocket` and everything else already had a\nsupported path.\n\nNo behavior changes.\n\n**Effect.**\n\n| | Before | After |\n| --- | --- | --- |\n| Public symbols (API census) | 2,627 | 1,986 |\n| Crate download (`.crate`) | 605,689 bytes | 605,680 bytes |\n| Unpacked | 2,588,056 bytes | 2,586,750 bytes |\n\n**CAP:** no distributed behavior touched. **Risk.** Code that imports\nthrough the hidden modules stops compiling; `docs/migration.md` lists\nthe replacements. **Rollback.** Revert.\n\n**Order.** #1190 and #1191 are merged; this is the last of the three.\n\n## Type of Change\n\n- [x] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [ ] I have added tests that prove my fix is effective or my feature\nworks (no behavior change; the API census gate covers the paths)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (run with no features and with\nCI's all-feature set)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [x] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:** imports only. The checked-in API census\nrecords every removed and added path.\n\n**Manual testing performed:** `cargo nextest run` with\n`tokio,json,hot-join` (4,202 passed) and `cargo tfull` (4,201 passed),\ndoctests (169 passed), rustdoc and its link check, clippy with no\nfeatures and with CI's all-feature set, the script tests, and `cargo\ncheck` on the six crates outside the workspace. An independent reviewer\nfound that `trace-validation` did not compile, two doctests used the old\npath, and `try_encode` had lost its only path. All are fixed here.\n\n## Related Issues\n\nRelates to #1173 (A2 and B remain open).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-25T00:09:34Z",
+          "tree_id": "246e438ed58c01cb51424c74c1e423f7ce0fc894",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/be3b12839b9f7312a13baa6fe540d13989a12023"
+        },
+        "date": 1798158201680,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 62179,
+            "range": "± 2864",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 32687,
+            "range": "± 86",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1762,
+            "range": "± 94",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1578,
+            "range": "± 83",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2877,
+            "range": "± 212",
             "unit": "ns/iter"
           }
         ]
