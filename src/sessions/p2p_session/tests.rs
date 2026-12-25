@@ -29301,10 +29301,11 @@ mod npeer_mesh {
                 session
                     .add_local_input(PlayerHandle::new(handle), input)
                     .expect("local input");
-                // A survivor at its prediction limit, or a halted one, only polls.
                 match session.advance_frame() {
                     Ok(requests) => apply_requests(&requests, shadow),
-                    Err(_error) => {},
+                    // At the prediction limit, or halted.
+                    Err(FortressError::PredictionThreshold | FortressError::NotSynchronized) => {},
+                    Err(error) => panic!("player {handle} cannot advance: {error}"),
                 }
             };
         for frame in 0..=LAST {
