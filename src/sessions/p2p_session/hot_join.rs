@@ -170,8 +170,9 @@ impl<T: Config> P2PSession<T> {
     ///
     /// A joiner sends input for exactly one player, but this endpoint splits every packet over all
     /// the slots it owns, so the host would read wrong inputs. If another slot is live, a serve
-    /// would also defer that player's input, then take it for an abandoned joiner's and disconnect
-    /// the player. So a live player's request is only ignored; a joiner is told at once.
+    /// would also disturb the match: with two machines it ends by disconnecting that player, with
+    /// more it pauses everyone. So a live player's request is only ignored; a joiner is told at
+    /// once.
     ///
     /// The builder rejects a reserved slot that shares its address, but every slot of a dropped
     /// couch co-op peer becomes reserved.
@@ -3666,8 +3667,8 @@ impl<T: Config> P2PSession<T> {
 }
 
 /// Whether an endpoint carrying `handles` streams to an N-peer joiner from its activation frame
-/// (#1045). One live slot is enough, even beside a dead one (#1051): that dead slot can only be
-/// rejoined after the live peer leaves, which rebuilds the endpoint and clears the floor. An
+/// (#1045). One live slot is enough, even beside a dead one (#1051): nobody can join a slot that
+/// shares its address (#1186), so that dead slot never needs a later floor. An
 /// endpoint with only dead slots gets no floor, because a later joiner streams from its own, later
 /// activation frame.
 #[cfg(feature = "hot-join")]

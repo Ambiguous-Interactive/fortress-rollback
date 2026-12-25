@@ -36046,16 +36046,16 @@ mod npeer_mesh {
     /// One session in the #1186 meshes, with its events.
     struct Seat {
         session: P2PSession<TestConfig>,
-        local: PlayerHandle,
+        locals: Vec<PlayerHandle>,
         shadow: Shadow,
         events: Vec<FortressEvent<TestConfig>>,
     }
 
     impl Seat {
-        fn new(session: P2PSession<TestConfig>, local: usize) -> Self {
+        fn new(session: P2PSession<TestConfig>) -> Self {
             Self {
+                locals: session.local_player_handles().to_vec(),
                 session,
-                local: PlayerHandle::new(local),
                 shadow: Shadow::default(),
                 events: Vec::new(),
             }
@@ -36070,9 +36070,11 @@ mod npeer_mesh {
             if self.session.current_state() != SessionState::Running {
                 return;
             }
-            self.session
-                .add_local_input(self.local, input)
-                .expect("local input");
+            for &local in &self.locals {
+                self.session
+                    .add_local_input(local, input)
+                    .expect("local input");
+            }
             match self.session.advance_frame() {
                 Ok(requests) => apply_requests(&requests, &mut self.shadow),
                 Err(FortressError::PredictionThreshold | FortressError::NotSynchronized) => {},
@@ -36100,34 +36102,35 @@ mod npeer_mesh {
     }
 
     /// A session of the #1186 meshes: A holds slot 0, B slot 1, and in the N-peer shape C
-    /// slot 3. Slot 2 is reserved at `slot_2_addr`.
+    /// slot 3. Slot 2 is reserved at the given address, or is B's second couch co-op player.
     fn shared_address_seat(
         bus: &MeshBus,
         clock: &MeshClock,
         npeer: bool,
         local: usize,
-        slot_1_reserved: bool,
-        slot_2_addr: SocketAddr,
+        slot_2_reserved_at: Option<SocketAddr>,
     ) -> Seat {
         let mut builder = SessionBuilder::<TestConfig>::new()
             .with_num_players(if npeer { 4 } else { 3 })
             .expect("num players")
             .with_protocol_config(clock.protocol_config())
-            .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
-            .add_reserved_player(slot_2_addr, PlayerHandle::new(2))
-            .expect("reserved slot 2");
+            .with_disconnect_behavior(DisconnectBehavior::ContinueWithout);
         let mut seats = vec![(0, addr_a()), (1, addr_b())];
+        if let Some(addr) = slot_2_reserved_at {
+            builder = builder
+                .add_reserved_player(addr, PlayerHandle::new(2))
+                .expect("reserved slot 2");
+        } else {
+            seats.push((2, addr_b()));
+        }
         if npeer {
             seats.push((3, addr_c()));
         }
-        let mut own_addr = None;
+        let own_addr = [addr_a(), addr_b(), addr_b(), addr_c()][local];
         for (handle, addr) in seats {
             let player = PlayerHandle::new(handle);
-            builder = if handle == local {
-                own_addr = Some(addr);
+            builder = if addr == own_addr {
                 builder.add_player(PlayerType::Local, player)
-            } else if handle == 1 && slot_1_reserved {
-                builder.add_reserved_player(addr, player)
             } else {
                 builder.add_player(PlayerType::Remote(addr), player)
             }
@@ -36136,11 +36139,9 @@ mod npeer_mesh {
         // Only A serves joins.
         let session = builder
             .with_hot_join(local == 0)
-            .start_p2p_session_skip_hot_join_build_guards_for_test(
-                bus.socket(own_addr.expect("a known local slot")),
-            )
+            .start_p2p_session_skip_hot_join_build_guards_for_test(bus.socket(own_addr))
             .expect("session builds");
-        Seat::new(session, local)
+        Seat::new(session)
     }
 
     /// #1186: a live player whose endpoint also owns a reserved slot asks for that slot.
@@ -36154,7 +36155,7 @@ mod npeer_mesh {
                 let bus = MeshBus::new();
                 let clock = MeshClock::new();
                 let seat = |local, slot_2_addr| {
-                    shared_address_seat(&bus, &clock, npeer, local, false, slot_2_addr)
+                    shared_address_seat(&bus, &clock, npeer, local, Some(slot_2_addr))
                 };
                 let mut seats = vec![seat(0, addr_b()), seat(1, addr_d())];
                 if npeer {
@@ -36184,8 +36185,8 @@ mod npeer_mesh {
                                 | FortressEvent::PeerDropped { .. }
                                 | FortressEvent::JoinRequested { .. }
                         )),
-                        "{case}, slot {}: {:?}",
-                        seat.local,
+                        "{case}, slots {:?}: {:?}",
+                        seat.locals,
                         seat.events
                     );
                 }
@@ -36199,19 +36200,33 @@ mod npeer_mesh {
         }
     }
 
-    /// #1186: both slots of one address are empty, as after a couch co-op peer left. A
-    /// joiner sends input for one player, and the host would split it over two slots, so
-    /// the host turns it away at once and plays on.
+    /// #1186: a couch co-op peer left, so both slots of its address are empty. A joiner
+    /// sends input for one player, and the host would split it over two slots, so the host
+    /// turns it away at once and plays on.
     #[test]
     fn a_joiner_for_a_slot_that_shares_its_address_is_turned_away() {
         for npeer in [false, true] {
             let bus = MeshBus::new();
             let clock = MeshClock::new();
-            let mut seats = vec![shared_address_seat(&bus, &clock, npeer, 0, true, addr_b())];
+            let seat = |local| shared_address_seat(&bus, &clock, npeer, local, None);
+            let mut seats = vec![seat(0)];
             if npeer {
-                seats.push(shared_address_seat(&bus, &clock, npeer, 3, true, addr_b()));
+                seats.push(seat(3));
             }
-            drive(&clock, &mut seats, 10);
+            seats.push(seat(1));
+            drive(&clock, &mut seats, 20);
+            drop(seats.pop());
+            seats[0]
+                .session
+                .remove_player(PlayerHandle::new(1))
+                .expect("the couch co-op peer leaves");
+            drive(&clock, &mut seats, 40);
+            for handle in [1, 2].map(PlayerHandle::new) {
+                assert!(
+                    seats[0].session.hot_join.reserved_slots.contains(&handle),
+                    "npeer: {npeer}: slot {handle} is open again"
+                );
+            }
             let before = seats[0].session.current_frame();
             let mut builder = SessionBuilder::<TestConfig>::new()
                 .with_num_players(if npeer { 4 } else { 3 })
@@ -36232,7 +36247,7 @@ mod npeer_mesh {
             let joiner = builder
                 .start_hot_join_session(bus.socket(addr_b()), addr_a())
                 .expect("joiner builds");
-            seats.push(Seat::new(joiner, 1));
+            seats.push(Seat::new(joiner));
 
             drive(&clock, &mut seats, 30);
 
