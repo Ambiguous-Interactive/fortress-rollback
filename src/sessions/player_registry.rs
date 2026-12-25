@@ -192,156 +192,36 @@ impl<T: Config> PlayerRegistry<T> {
     }
 
     /// Returns `true` if the given handle refers to a local player.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use fortress_rollback::PlayerRegistry;
-    /// # use fortress_rollback::{PlayerHandle, PlayerType};
-    /// # use std::net::SocketAddr;
-    /// # struct TestConfig;
-    /// # impl fortress_rollback::Config for TestConfig {
-    /// #     type Input = u8;
-    /// #     type State = u8;
-    /// #     type Address = SocketAddr;
-    /// # }
-    /// let mut registry = PlayerRegistry::<TestConfig>::new();
-    /// let handle = PlayerHandle::new(0);
-    /// registry.handles.insert(handle, PlayerType::Local);
-    ///
-    /// assert!(registry.is_local_player(handle));
-    /// assert!(!registry.is_local_player(PlayerHandle::new(1)));
-    /// ```
     #[must_use]
     pub fn is_local_player(&self, handle: PlayerHandle) -> bool {
         matches!(self.handles.get(&handle), Some(PlayerType::Local))
     }
 
     /// Returns `true` if the given handle refers to a remote player.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use fortress_rollback::PlayerRegistry;
-    /// # use fortress_rollback::{PlayerHandle, PlayerType};
-    /// # use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-    /// # struct TestConfig;
-    /// # impl fortress_rollback::Config for TestConfig {
-    /// #     type Input = u8;
-    /// #     type State = u8;
-    /// #     type Address = SocketAddr;
-    /// # }
-    /// let mut registry = PlayerRegistry::<TestConfig>::new();
-    /// let handle = PlayerHandle::new(0);
-    /// let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
-    /// registry.handles.insert(handle, PlayerType::Remote(addr));
-    ///
-    /// assert!(registry.is_remote_player(handle));
-    /// assert!(!registry.is_remote_player(PlayerHandle::new(1)));
-    /// ```
     #[must_use]
     pub fn is_remote_player(&self, handle: PlayerHandle) -> bool {
         matches!(self.handles.get(&handle), Some(PlayerType::Remote(_)))
     }
 
     /// Returns `true` if the given handle refers to a spectator.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use fortress_rollback::PlayerRegistry;
-    /// # use fortress_rollback::{PlayerHandle, PlayerType};
-    /// # use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-    /// # struct TestConfig;
-    /// # impl fortress_rollback::Config for TestConfig {
-    /// #     type Input = u8;
-    /// #     type State = u8;
-    /// #     type Address = SocketAddr;
-    /// # }
-    /// let mut registry = PlayerRegistry::<TestConfig>::new();
-    /// let handle = PlayerHandle::new(10);
-    /// let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9090);
-    /// registry.handles.insert(handle, PlayerType::Spectator(addr));
-    ///
-    /// assert!(registry.is_spectator_handle(handle));
-    /// assert!(!registry.is_spectator_handle(PlayerHandle::new(0)));
-    /// ```
     #[must_use]
     pub fn is_spectator_handle(&self, handle: PlayerHandle) -> bool {
         matches!(self.handles.get(&handle), Some(PlayerType::Spectator(_)))
     }
 
     /// Returns the player type for the given handle, if registered.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use fortress_rollback::PlayerRegistry;
-    /// # use fortress_rollback::{PlayerHandle, PlayerType};
-    /// # use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-    /// # struct TestConfig;
-    /// # impl fortress_rollback::Config for TestConfig {
-    /// #     type Input = u8;
-    /// #     type State = u8;
-    /// #     type Address = SocketAddr;
-    /// # }
-    /// let mut registry = PlayerRegistry::<TestConfig>::new();
-    /// let handle = PlayerHandle::new(0);
-    /// registry.handles.insert(handle, PlayerType::Local);
-    ///
-    /// assert_eq!(registry.player_type(handle), Some(PlayerType::Local));
-    /// assert_eq!(registry.player_type(PlayerHandle::new(99)), None);
-    /// ```
     #[must_use]
     pub fn player_type(&self, handle: PlayerHandle) -> Option<PlayerType<T::Address>> {
         self.handles.get(&handle).cloned()
     }
 
     /// Returns the number of local players.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use fortress_rollback::PlayerRegistry;
-    /// # use fortress_rollback::{PlayerHandle, PlayerType};
-    /// # use std::net::SocketAddr;
-    /// # struct TestConfig;
-    /// # impl fortress_rollback::Config for TestConfig {
-    /// #     type Input = u8;
-    /// #     type State = u8;
-    /// #     type Address = SocketAddr;
-    /// # }
-    /// let mut registry = PlayerRegistry::<TestConfig>::new();
-    /// assert_eq!(registry.num_local_players(), 0);
-    ///
-    /// registry.handles.insert(PlayerHandle::new(0), PlayerType::Local);
-    /// assert_eq!(registry.num_local_players(), 1);
-    /// ```
     #[must_use]
     pub fn num_local_players(&self) -> usize {
         self.local_player_handles_iter().count()
     }
 
     /// Returns the number of remote players (excluding spectators).
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use fortress_rollback::PlayerRegistry;
-    /// # use fortress_rollback::{PlayerHandle, PlayerType};
-    /// # use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-    /// # struct TestConfig;
-    /// # impl fortress_rollback::Config for TestConfig {
-    /// #     type Input = u8;
-    /// #     type State = u8;
-    /// #     type Address = SocketAddr;
-    /// # }
-    /// let mut registry = PlayerRegistry::<TestConfig>::new();
-    /// let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
-    /// registry.handles.insert(PlayerHandle::new(1), PlayerType::Remote(addr));
-    ///
-    /// assert_eq!(registry.num_remote_players(), 1);
-    /// ```
     #[must_use]
     pub fn num_remote_players(&self) -> usize {
         self.remote_player_handles_iter().count()
@@ -355,27 +235,6 @@ impl<T: Config> PlayerRegistry<T> {
     /// Returns all registered player handles in sorted order.
     ///
     /// This includes local players, remote players, and spectators.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use fortress_rollback::PlayerRegistry;
-    /// # use fortress_rollback::{PlayerHandle, PlayerType};
-    /// # use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-    /// # struct TestConfig;
-    /// # impl fortress_rollback::Config for TestConfig {
-    /// #     type Input = u8;
-    /// #     type State = u8;
-    /// #     type Address = SocketAddr;
-    /// # }
-    /// let mut registry = PlayerRegistry::<TestConfig>::new();
-    /// registry.handles.insert(PlayerHandle::new(0), PlayerType::Local);
-    /// let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
-    /// registry.handles.insert(PlayerHandle::new(1), PlayerType::Remote(addr));
-    ///
-    /// let handles = registry.all_player_handles();
-    /// assert_eq!(handles.len(), 2);
-    /// ```
     #[must_use]
     pub fn all_player_handles(&self) -> HandleVec {
         self.all_player_handles_iter().collect()

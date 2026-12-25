@@ -1942,7 +1942,7 @@ impl<T: Config> SessionBuilder<T> {
     ///
     /// ```
     /// # use fortress_rollback::prelude::*;
-    /// # use fortress_rollback::replay::{Replay, ReplayMetadata};
+    /// # use fortress_rollback::{Replay, ReplayMetadata};
     /// # use std::net::SocketAddr;
     /// # #[derive(Debug)]
     /// # struct TestConfig;
@@ -1998,7 +1998,7 @@ impl<T: Config> SessionBuilder<T> {
     ///
     /// ```
     /// # use fortress_rollback::prelude::*;
-    /// # use fortress_rollback::replay::{Replay, ReplayMetadata};
+    /// # use fortress_rollback::{Replay, ReplayMetadata};
     /// # use std::net::SocketAddr;
     /// # #[derive(Debug)]
     /// # struct TestConfig;

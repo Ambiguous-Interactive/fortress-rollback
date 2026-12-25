@@ -18,9 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking:** `SessionBuilder::start_spectator_session` and `start_spectator_session_multi` return `Result` with the exact startup error instead of `Option`, replacing `try_start_spectator_session` and `try_start_spectator_session_multi`. Add `.ok()` to keep an `Option` (#1163).
 - **Breaking:** every network preset uses one `pending_output_limit`, 256 (default was 128, `debug()` 64), and `with_high_latency_defaults` leaves the input queue alone. Players on different presets, such as LAN and high latency, used to refuse each other (#1173).
-- **Breaking:** `P2PSession::disconnect_player` is renamed to `halt_and_disconnect`, because it ends the session. To drop one player and keep playing, use `remove_player` (#1173).
+- **Breaking:** `P2PSession::disconnect_player` is renamed to `halt_and_disconnect`, because it ends the session; `remove_player` drops one player. `add_local_player`, `add_remote_player` and `add_reserved_player` take a `PlayerHandle` first, not a `usize` or the address (#1173).
 - **Breaking:** `to_json` and `to_json_pretty` on the metrics and violation types return `Result` instead of `Option`, replacing `try_to_json` and `try_to_json_pretty`. Add `.ok()` to keep an `Option` (#1173).
-- **Breaking:** `add_local_player`, `add_remote_player` and `add_reserved_player` all take a `PlayerHandle`, and take it first. The first two took a `usize`; the last took the address first (#1173).
 - **Breaking:** `P2PSession::set_input_delay` and `input_delay` take no player handle, and `input_delay` returns `usize`: all local players of a session share one delay. Different delays on one machine desynced the peers from the first frames (#1200).
 - **Breaking:** protocol v6: the handshake compares who plays which slot, and both peers report the new `IncompatibleSessionReason::PlayerSlots` if they disagree. They used to play wrong inputs, often without a report. v5 peers are rejected (#1195).
 
@@ -31,7 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `NetworkStats` fields `last_compared_frame`, `local_checksum`, `remote_checksum` and `checksums_match`: they were empty after most comparisons, so a check missed real desyncs. Use `sync_health` and the new `PeerMetrics::last_verified_frame` (#1196).
 - **Breaking:** the hidden public modules `error`, `frame_info`, `input_queue`, `network`, `sessions`, `sync_layer` and `time_sync`. Import from the crate root; `network::codec` is now `fortress_rollback::codec`, and internal items stay only in the unstable `__internal` (#1173).
 - **Breaking:** `FortressEvent::InputDelayRecommendation` and `EventKind::InputDelayRecommendation`: nothing ever sent the event. Delete the match arm. `EventKind::COUNT` drops by one, and the JSON of event counts loses the `input_delay_recommendation` key (#1223).
-- **Breaking:** the `_iter` form of each handle getter on `P2PSession`, `SyncTestSession` and `PlayerRegistry`, such as `local_player_handles_iter`. Use the name without `_iter`, which returns a `HandleVec` (#1173).
+- **Breaking:** the `_iter` form of each handle getter on `P2PSession` and `SyncTestSession`, such as `local_player_handles_iter`. Use the name without `_iter`, which returns a `HandleVec` (#1173).
+- **Breaking:** the modules `metrics` and `replay` (import from the crate root), `PlayerRegistry`, `DeltaDecodeReason`, three `InternalErrorKind::Delta…` variants, and five error variants that nothing returned. The migration guide lists them (#1240).
 
 ### Fixed
 

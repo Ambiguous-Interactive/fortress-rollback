@@ -60,7 +60,7 @@ fn drive_lockstep(
 
 /// Plays a recorded replay through a fresh session with checksum validation and
 /// returns every frame that reported a replay desync.
-fn replay_desync_frames(replay: fortress_rollback::replay::Replay<StubInput>) -> Vec<Frame> {
+fn replay_desync_frames(replay: fortress_rollback::Replay<StubInput>) -> Vec<Frame> {
     let mut session = ReplaySession::<StubConfig>::new_with_validation(replay)
         .expect("recorded replay validates");
     let mut stub = GameStub::new();
@@ -430,7 +430,7 @@ fn recover_finalizes_withheld_confirmed_frame(save_mode: SaveMode) -> Result<(),
     );
     let bytes = replay.to_bytes().expect("replay serializes");
     let decoded =
-        fortress_rollback::replay::Replay::<StubInput>::from_bytes(&bytes).expect("replay decodes");
+        fortress_rollback::Replay::<StubInput>::from_bytes(&bytes).expect("replay decodes");
     assert_eq!(
         decoded.frames[256],
         vec![
@@ -648,7 +648,7 @@ fn recover_confirmed_inputs_does_not_invent_the_withheld_row() -> Result<(), For
     );
     let bytes = replay.to_bytes().expect("replay serializes");
     let decoded =
-        fortress_rollback::replay::Replay::<StubInput>::from_bytes(&bytes).expect("replay decodes");
+        fortress_rollback::Replay::<StubInput>::from_bytes(&bytes).expect("replay decodes");
     assert_eq!(decoded.frames.len(), 256);
     assert_eq!(
         decoded.frames[255],

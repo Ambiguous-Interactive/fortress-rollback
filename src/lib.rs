@@ -46,8 +46,8 @@ mod json;
 pub use json::JsonSerializationError;
 
 pub use error::{
-    DeltaDecodeReason, FortressError, IndexOutOfBounds, InternalErrorKind, InvalidFrameReason,
-    InvalidRequestKind, RleDecodeReason, SerializationErrorKind, SocketErrorKind,
+    FortressError, IndexOutOfBounds, InternalErrorKind, InvalidFrameReason, InvalidRequestKind,
+    RleDecodeReason, SerializationErrorKind, SocketErrorKind,
 };
 
 /// `Result` with [`FortressError`] as the default error type.
@@ -101,7 +101,7 @@ pub use network::codec;
 pub use network::messages::Message;
 pub use network::network_stats::NetworkStats;
 pub use network::udp_socket::UdpNonBlockingSocket;
-pub use replay::{Replay, ReplayDecodeConfig, ReplayMetadata};
+pub use replay::{Replay, ReplayDecodeConfig, ReplayMetadata, MAX_ZERO_SIZED_INPUTS};
 use serde::{de::DeserializeOwned, Serialize};
 pub use sessions::builder::SessionBuilder;
 pub use sessions::config::{
@@ -111,7 +111,6 @@ pub use sessions::config::{
 pub use sessions::event_drain::EventDrain;
 pub use sessions::p2p_session::P2PSession;
 pub use sessions::p2p_spectator_session::SpectatorSession;
-pub use sessions::player_registry::PlayerRegistry;
 pub use sessions::replay_session::ReplaySession;
 pub use sessions::session_trait::Session;
 pub use sessions::sync_health::SyncHealth;
@@ -198,11 +197,11 @@ pub(crate) mod frame_info;
 pub mod hash;
 pub(crate) mod input_queue;
 /// Always-on, pull-based session metrics ([`SessionMetrics`]).
-pub mod metrics;
+pub(crate) mod metrics;
 /// A `Vec` that Kani builds replace with an inline buffer, to keep CBMC tractable.
 pub(crate) mod proof_vec;
 /// Replay recording and playback for deterministic match replays.
-pub mod replay;
+pub(crate) mod replay;
 /// Run-length encoding for network compression.
 pub mod rle;
 /// A small PCG32 random number generator.
@@ -323,7 +322,6 @@ pub mod __internal {
 
     // Session internals
     pub use crate::sessions::p2p_session::HostileGossipDiagnostic;
-    pub use crate::sessions::player_registry::PlayerRegistry;
 
     /// Decodes `bytes` exactly as a hot-join joiner decodes a peer's
     /// [`Config::State`](crate::Config::State) snapshot, with bounded allocation and depth. For

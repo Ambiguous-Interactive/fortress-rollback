@@ -427,18 +427,6 @@ fn test_rle_decode_reason_unknown() {
 }
 
 #[test]
-fn test_delta_decode_reason_decoded_frame_count_exceeds_maximum() {
-    let reason = DeltaDecodeReason::DecodedFrameCountExceedsMaximum {
-        frame_count: 4097,
-        max: 4096,
-    };
-    let display = format!("{}", reason);
-    assert!(display.contains("decoded frame count"));
-    assert!(display.contains("4097"));
-    assert!(display.contains("4096"));
-}
-
-#[test]
 fn test_internal_error_kind_rle_decode_error() {
     let kind = InternalErrorKind::RleDecodeError {
         reason: RleDecodeReason::BitfieldIndexOutOfBounds,
@@ -446,26 +434,6 @@ fn test_internal_error_kind_rle_decode_error() {
     let display = format!("{}", kind);
     assert!(display.contains("RLE decode failed"));
     assert!(display.contains("bitfield index out of bounds"));
-}
-
-#[test]
-fn test_internal_error_kind_delta_encode_empty_reference() {
-    let kind = InternalErrorKind::DeltaEncodeEmptyReference;
-    let display = format!("{}", kind);
-    assert!(display.contains("delta encode failed"));
-    assert!(display.contains("reference bytes is empty"));
-}
-
-#[test]
-fn test_internal_error_kind_delta_encode_input_length_mismatch() {
-    let kind = InternalErrorKind::DeltaEncodeInputLengthMismatch {
-        input_len: 7,
-        reference_len: 4,
-    };
-    let display = format!("{}", kind);
-    assert!(display.contains("delta encode failed"));
-    assert!(display.contains("input length 7"));
-    assert!(display.contains("reference length 4"));
 }
 
 #[test]
@@ -666,30 +634,6 @@ fn test_invalid_request_kind_check_distance_too_large() {
 }
 
 #[test]
-fn test_invalid_request_kind_max_frames_behind_invalid() {
-    let kind = InvalidRequestKind::MaxFramesBehindInvalid {
-        value: 100,
-        buffer_size: 50,
-    };
-    let display = format!("{}", kind);
-    assert!(display.contains("max frames behind"));
-    assert!(display.contains("100"));
-    assert!(display.contains("50"));
-}
-
-#[test]
-fn test_invalid_request_kind_catchup_speed_invalid() {
-    let kind = InvalidRequestKind::CatchupSpeedInvalid {
-        speed: 5,
-        max_frames_behind: 2,
-    };
-    let display = format!("{}", kind);
-    assert!(display.contains("catchup speed"));
-    assert!(display.contains('5'));
-    assert!(display.contains('2'));
-}
-
-#[test]
 fn test_invalid_request_kind_disconnect_invalid_handle() {
     let kind = InvalidRequestKind::DisconnectInvalidHandle {
         handle: PlayerHandle(99),
@@ -795,15 +739,6 @@ fn test_serialization_error_kind_endpoint_creation_failed() {
     assert!(display.contains("failed to create"));
     assert!(display.contains("endpoint"));
     assert!(display.contains("remote players"));
-}
-
-#[test]
-fn test_serialization_error_kind_spectator_endpoint_creation_failed() {
-    let kind = SerializationErrorKind::SpectatorEndpointCreationFailed;
-    let display = format!("{}", kind);
-    assert!(display.contains("failed to create"));
-    assert!(display.contains("endpoint"));
-    assert!(display.contains("spectators"));
 }
 
 #[test]
@@ -1011,37 +946,6 @@ fn test_invalid_request_kind_invalid_spectator_handle() {
 }
 
 #[test]
-fn test_invalid_request_kind_input_delay_too_large() {
-    let kind = InvalidRequestKind::InputDelayTooLarge {
-        delay_frames: 660,
-        fps: 60,
-        max_seconds_limit: 10,
-    };
-    let display = format!("{}", kind);
-    assert!(display.contains("input delay"));
-    assert!(display.contains("660"));
-    assert!(display.contains("11.00s")); // 660 / 60 = 11.00
-    assert!(display.contains("10s")); // max_seconds_limit
-}
-
-#[test]
-fn test_invalid_request_kind_input_delay_too_large_with_zero_fps() {
-    // Test the defensive branch that handles fps=0 without panicking
-    let kind = InvalidRequestKind::InputDelayTooLarge {
-        delay_frames: 100,
-        fps: 0,
-        max_seconds_limit: 10,
-    };
-    let display = format!("{}", kind);
-    assert!(display.contains("input delay"));
-    assert!(display.contains("100"));
-    assert!(
-        display.contains("inf"),
-        "Should display infinity for zero fps: {display}"
-    );
-}
-
-#[test]
 fn test_new_variants_are_copy() {
     // Verify new variants remain Copy (important for hot path)
     let kind1 = InvalidRequestKind::DurationConfigOutOfRange {
@@ -1059,14 +963,6 @@ fn test_new_variants_are_copy() {
     };
     let kind2_copy = kind2; // Copy
     assert_eq!(kind2, kind2_copy);
-
-    let kind3 = InvalidRequestKind::InputDelayTooLarge {
-        delay_frames: 10,
-        fps: 60,
-        max_seconds_limit: 1,
-    };
-    let kind3_copy = kind3; // Copy
-    assert_eq!(kind3, kind3_copy);
 }
 
 // ==========================================

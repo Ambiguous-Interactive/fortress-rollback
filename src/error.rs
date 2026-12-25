@@ -111,8 +111,6 @@ impl Display for IndexOutOfBounds {
 pub enum InvalidFrameReason {
     /// Frame is NULL_FRAME (-1).
     NullFrame,
-    /// Frame is negative (other than NULL_FRAME).
-    Negative,
     /// Frame must be non-negative.
     MustBeNonNegative,
     /// Frame is not in the past (must load a frame before current).
@@ -172,7 +170,6 @@ impl Display for InvalidFrameReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NullFrame => write!(f, "cannot load NULL_FRAME"),
-            Self::Negative => write!(f, "frame is negative"),
             Self::MustBeNonNegative => write!(f, "frame must be non-negative"),
             Self::NotInPast { current_frame } => {
                 write!(
@@ -300,104 +297,6 @@ impl Display for RleDecodeReason {
     }
 }
 
-/// Represents why a delta decode operation failed.
-///
-/// Using an enum instead of String allows for zero-allocation error construction
-/// and programmatic error inspection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DeltaDecodeReason {
-    /// The reference bytes were empty.
-    EmptyReference,
-    /// The data length is not a multiple of the reference length.
-    DataLengthMismatch {
-        /// The length of the data buffer.
-        data_len: usize,
-        /// The length of the reference buffer.
-        reference_len: usize,
-    },
-    /// The reference bytes index was out of bounds.
-    ReferenceIndexOutOfBounds {
-        /// The index that was out of bounds.
-        index: usize,
-        /// The length of the reference buffer.
-        length: usize,
-    },
-    /// The data index was out of bounds.
-    DataIndexOutOfBounds {
-        /// The index that was out of bounds.
-        index: usize,
-        /// The length of the data buffer.
-        length: usize,
-    },
-    /// The delta-decoded byte stream would produce too many per-frame buffers.
-    DecodedFrameCountExceedsMaximum {
-        /// Number of decoded frame buffers declared by the byte stream.
-        frame_count: usize,
-        /// Maximum allowed number of decoded frame buffers.
-        max: usize,
-    },
-    /// The decoder could not reserve memory for decoded delta output.
-    AllocationFailed {
-        /// Static context for the allocation site.
-        context: &'static str,
-        /// Number of elements requested at the allocation site.
-        requested_elements: usize,
-    },
-    /// An unknown or unexpected error occurred during delta decoding.
-    ///
-    /// This variant exists for forward compatibility and as a fallback
-    /// if future error-mapping code encounters an unexpected error kind.
-    Unknown,
-}
-
-impl Display for DeltaDecodeReason {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyReference => write!(f, "reference bytes is empty"),
-            Self::DataLengthMismatch {
-                data_len,
-                reference_len,
-            } => {
-                write!(
-                    f,
-                    "data length {} is not a multiple of reference length {}",
-                    data_len, reference_len
-                )
-            },
-            Self::ReferenceIndexOutOfBounds { index, length } => {
-                write!(
-                    f,
-                    "reference bytes index {} out of bounds (length: {})",
-                    index, length
-                )
-            },
-            Self::DataIndexOutOfBounds { index, length } => {
-                write!(f, "data index {} out of bounds (length: {})", index, length)
-            },
-            Self::DecodedFrameCountExceedsMaximum { frame_count, max } => {
-                write!(
-                    f,
-                    "decoded frame count {} exceeds maximum {}",
-                    frame_count, max
-                )
-            },
-            Self::AllocationFailed {
-                context,
-                requested_elements,
-            } => {
-                write!(
-                    f,
-                    "failed to reserve {} elements for {}",
-                    requested_elements, context
-                )
-            },
-            Self::Unknown => {
-                write!(f, "unknown delta decode error")
-            },
-        }
-    }
-}
-
 /// Specific internal error kinds with structured data.
 ///
 /// Using an enum instead of String allows for zero-allocation error construction
@@ -439,21 +338,6 @@ pub enum InternalErrorKind {
     RleDecodeError {
         /// The specific reason for the RLE decode failure.
         reason: RleDecodeReason,
-    },
-    /// Delta decode operation failed.
-    DeltaDecodeError {
-        /// The specific reason for the delta decode failure.
-        reason: DeltaDecodeReason,
-    },
-    /// Delta encode operation failed because the reference frame was empty.
-    DeltaEncodeEmptyReference,
-    /// Delta encode operation failed because an input frame did not match the
-    /// reference frame's serialized byte length.
-    DeltaEncodeInputLengthMismatch {
-        /// Serialized length of the input frame being encoded.
-        input_len: usize,
-        /// Serialized length of the reference frame.
-        reference_len: usize,
     },
     /// Input serialization produced a per-player byte width different from
     /// `Config::Input::default()`.
@@ -515,22 +399,6 @@ impl Display for InternalErrorKind {
             },
             Self::RleDecodeError { reason } => {
                 write!(f, "RLE decode failed: {}", reason)
-            },
-            Self::DeltaDecodeError { reason } => {
-                write!(f, "delta decode failed: {}", reason)
-            },
-            Self::DeltaEncodeEmptyReference => {
-                write!(f, "delta encode failed: reference bytes is empty")
-            },
-            Self::DeltaEncodeInputLengthMismatch {
-                input_len,
-                reference_len,
-            } => {
-                write!(
-                    f,
-                    "delta encode failed: input length {} does not match reference length {}",
-                    input_len, reference_len
-                )
             },
             Self::InputEncodeLengthMismatch {
                 player,
@@ -713,15 +581,6 @@ pub enum InvalidRequestKind {
         /// Available capacity in the pending-output buffer.
         capacity: usize,
     },
-    /// Input delay exceeds the maximum allowed for the given FPS.
-    InputDelayTooLarge {
-        /// The requested input delay in frames.
-        delay_frames: usize,
-        /// The frames per second (for computing actual delay in seconds).
-        fps: usize,
-        /// The maximum allowed seconds (e.g., 10 for "10 seconds").
-        max_seconds_limit: usize,
-    },
     /// Input queue length is too small (minimum is 2).
     QueueLengthTooSmall {
         /// The requested length.
@@ -768,20 +627,6 @@ pub enum InvalidRequestKind {
         check_dist: usize,
         /// The maximum prediction window.
         max_prediction: usize,
-    },
-    /// Max frames behind is invalid.
-    MaxFramesBehindInvalid {
-        /// The requested value.
-        value: usize,
-        /// The buffer size.
-        buffer_size: usize,
-    },
-    /// Catchup speed is invalid.
-    CatchupSpeedInvalid {
-        /// The requested catchup speed.
-        speed: usize,
-        /// The maximum frames behind value.
-        max_frames_behind: usize,
     },
 
     // Disconnect errors
@@ -980,23 +825,6 @@ impl Display for InvalidRequestKind {
                     delta, capacity
                 )
             },
-            Self::InputDelayTooLarge {
-                delay_frames,
-                fps,
-                max_seconds_limit,
-            } => {
-                // Defensive: if fps is zero, report infinite delay rather than panic
-                let actual_seconds = if *fps > 0 {
-                    *delay_frames as f64 / *fps as f64
-                } else {
-                    f64::INFINITY
-                };
-                write!(
-                    f,
-                    "input delay {} frames ({:.2}s) exceeds maximum allowed {}s",
-                    delay_frames, actual_seconds, max_seconds_limit
-                )
-            },
             Self::QueueLengthTooSmall { length } => {
                 write!(
                     f,
@@ -1033,23 +861,6 @@ impl Display for InvalidRequestKind {
                     f,
                     "check distance {} is too large for prediction window {}",
                     check_dist, max_prediction
-                )
-            },
-            Self::MaxFramesBehindInvalid { value, buffer_size } => {
-                write!(
-                    f,
-                    "max frames behind {} is invalid for buffer size {}",
-                    value, buffer_size
-                )
-            },
-            Self::CatchupSpeedInvalid {
-                speed,
-                max_frames_behind,
-            } => {
-                write!(
-                    f,
-                    "catchup speed {} is invalid for max frames behind {}",
-                    speed, max_frames_behind
                 )
             },
             Self::DisconnectInvalidHandle { handle } => {
@@ -1102,8 +913,6 @@ impl Display for InvalidRequestKind {
 pub enum SerializationErrorKind {
     /// Failed to create a protocol endpoint for remote players.
     EndpointCreationFailed,
-    /// Failed to create a protocol endpoint for spectators.
-    SpectatorEndpointCreationFailed,
     /// The configured input type serializes to zero bytes, which the network
     /// delta codec cannot encode as a frame stream.
     InputSerializedSizeZero,
@@ -1124,9 +933,6 @@ impl Display for SerializationErrorKind {
         match self {
             Self::EndpointCreationFailed => {
                 write!(f, "failed to create protocol endpoint for remote players")
-            },
-            Self::SpectatorEndpointCreationFailed => {
-                write!(f, "failed to create protocol endpoint for spectators")
             },
             Self::InputSerializedSizeZero => {
                 write!(

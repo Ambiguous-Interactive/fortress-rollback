@@ -27,7 +27,7 @@
 // Test-support crate: capture regeneration prints its evidence to the test log.
 #![allow(clippy::disallowed_macros)]
 
-use fortress_rollback::replay::Replay;
+use fortress_rollback::Replay;
 use fortress_rollback::ReplaySession;
 use fortress_rollback::{Config, FortressEvent, FortressRequest, InputStatus};
 use serde::{Deserialize, Serialize};
@@ -534,7 +534,7 @@ mod capture {
     use super::{
         input_for, state_checksum, FixtureConfig, FixtureInput, FixtureState, EXPECTED_FRAMES,
     };
-    use fortress_rollback::replay::Replay;
+    use fortress_rollback::Replay;
     use fortress_rollback::{
         ClockFn, FortressRequest, Message, NonBlockingSocket, PlayerHandle, PlayerType,
         ProtocolConfig, SessionBuilder,

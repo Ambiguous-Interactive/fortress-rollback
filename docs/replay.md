@@ -86,7 +86,7 @@ std::fs::write("match.replay", &bytes)?;
 ## Quick Start -- Playback
 
 ```rust
-use fortress_rollback::replay::Replay;
+use fortress_rollback::Replay;
 use fortress_rollback::ReplaySession;
 use fortress_rollback::{Config, Session, FortressRequest};
 
@@ -150,7 +150,7 @@ sequenceDiagram
 ### Validation Playback Loop
 
 ```rust
-use fortress_rollback::replay::Replay;
+use fortress_rollback::Replay;
 use fortress_rollback::ReplaySession;
 use fortress_rollback::{Config, Session, FortressRequest, FortressEvent};
 
@@ -305,7 +305,7 @@ replay rather than being replaced by a placeholder.
 ### Replay Browser with Metadata
 
 ```rust
-use fortress_rollback::replay::{Replay, ReplayMetadata};
+use fortress_rollback::{Replay, ReplayMetadata};
 
 // Store replays with searchable metadata
 struct ReplayEntry {

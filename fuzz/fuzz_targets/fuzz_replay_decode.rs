@@ -20,7 +20,7 @@ use libfuzzer_sys::fuzz_target;
 
 // `u32` is a multi-byte input type, so this also exercises the inner per-frame
 // input parsing path rather than only the length-prefix bounds.
-use fortress_rollback::replay::Replay;
+use fortress_rollback::Replay;
 
 fuzz_target!(|data: &[u8]| {
     // Decoding arbitrary bytes must never panic/abort/over-allocate; it must

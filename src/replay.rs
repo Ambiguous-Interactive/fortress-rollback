@@ -23,7 +23,7 @@
 //! # Example
 //!
 //! ```
-//! use fortress_rollback::replay::{Replay, ReplayMetadata};
+//! use fortress_rollback::{Replay, ReplayMetadata};
 //! use serde::{Deserialize, Serialize};
 //!
 //! // Replays are parameterized on your Config's Input type
@@ -78,7 +78,7 @@ use crate::FortressResult;
 /// # Example
 ///
 /// ```
-/// use fortress_rollback::replay::{Replay, ReplayMetadata};
+/// use fortress_rollback::{Replay, ReplayMetadata};
 /// use serde::{Deserialize, Serialize};
 ///
 /// #[derive(Copy, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -199,7 +199,7 @@ where
     /// # Example
     ///
     /// ```
-    /// use fortress_rollback::replay::{Replay, ReplayMetadata};
+    /// use fortress_rollback::{Replay, ReplayMetadata};
     ///
     /// let replay = Replay::<u8> {
     ///     num_players: 2,
@@ -236,7 +236,7 @@ where
     /// # Example
     ///
     /// ```
-    /// use fortress_rollback::replay::{Replay, ReplayMetadata};
+    /// use fortress_rollback::{Replay, ReplayMetadata};
     ///
     /// let replay = Replay::<u8> {
     ///     num_players: 2,
@@ -598,7 +598,7 @@ impl<I> Replay<I> {
     /// # Example
     ///
     /// ```
-    /// use fortress_rollback::replay::{Replay, ReplayMetadata};
+    /// use fortress_rollback::{Replay, ReplayMetadata};
     ///
     /// let replay = Replay::<u8> {
     ///     num_players: 1,
@@ -633,7 +633,7 @@ impl<I> Replay<I> {
     /// # Example
     ///
     /// ```
-    /// use fortress_rollback::replay::{Replay, ReplayMetadata};
+    /// use fortress_rollback::{Replay, ReplayMetadata};
     ///
     /// let replay = Replay::<u8> {
     ///     num_players: 2,
@@ -718,7 +718,7 @@ impl fmt::Display for ReplayMetadata {
 /// # Example
 ///
 /// ```
-/// use fortress_rollback::replay::ReplayMetadata;
+/// use fortress_rollback::ReplayMetadata;
 ///
 /// let meta = ReplayMetadata {
 ///     library_version: env!("CARGO_PKG_VERSION").to_string(),
