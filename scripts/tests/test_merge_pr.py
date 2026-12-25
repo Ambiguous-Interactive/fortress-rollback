@@ -101,7 +101,9 @@ def _run(
     enqueue_error: str | None = None,
     repo: str = "example/fortress-rollback",
     cli: tuple[str, ...] = (),
-    timeout: str = "2",
+    # A test that is not about the timeout ends on a PR state, so a long one costs nothing. A short
+    # one failed on a busy machine, and these tests gate every pull request (#1214).
+    timeout: str = "60",
     poll: str = "1",
 ) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
     gh_stub = tmp_path / "gh"
@@ -267,7 +269,6 @@ def test_queue_entry_disappearing_before_merge_is_tolerated(tmp_path: Path) -> N
     result, calls = _run(
         tmp_path,
         pr_states=[_pr(), _pr(queue_state="AWAITING_CHECKS"), _pr(), _merged()],
-        timeout="5",
     )
 
     assert result.returncode == 0, result.stderr
@@ -280,10 +281,11 @@ def test_transition_grace_survives_the_timeout_boundary(tmp_path: Path) -> None:
     result, calls = _run(
         tmp_path,
         pr_states=[_pr(), _pr(queue_state="AWAITING_CHECKS"), _pr(), _merged()],
-        timeout="2",
-        # poll=2 puts the missing-entry grace at remaining == 0, which is the
-        # boundary the old `remaining > 0` gate broke (#765).
-        poll="2",
+        # An equal poll puts the missing-entry grace at remaining == 0, which is
+        # the boundary the old `remaining > 0` gate broke (#765). The first read
+        # must finish before the timeout, so leave a busy machine some seconds.
+        timeout="5",
+        poll="5",
     )
 
     assert result.returncode == 0, result.stderr
@@ -303,7 +305,6 @@ def test_queue_reentry_gets_another_transition_grace(tmp_path: Path) -> None:
             _pr(),
             _merged(),
         ],
-        timeout="10",
     )
 
     assert result.returncode == 0, result.stderr

@@ -1,0 +1,40 @@
+name: Script Tests
+
+# Runs the tests of the repository's scripts, workflows and tooling contracts.
+# `ci-pr.yml` calls this from the required `CI Gate` for every pull request and
+# merge group: a pull request that broke these tests used to merge anyway, and
+# turned `main` and every open pull request red (#1214). It has no path filter,
+# because the tests read files from all over the repository. `ci-docs.yml` calls
+# it for main and for dispatch.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    name: Run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: pip install pytest==9.2.0 pyyaml pytest-xdist==3.8.0
+
+      # Serially this suite took ~200s, mostly subprocess spawns; xdist spreads
+      # it across every runner core (issue #889). Test durations range from
+      # milliseconds to ~19s, so worksteal rebalances the tail that the default
+      # `load` schedule leaves on one worker (4 workers: 66s vs 72s).
+      - name: Run script tests
+        run: python -m pytest scripts/tests/ -n auto --dist worksteal -v
+
+      - name: Validate AI backend launchers
+        run: bash scripts/tests/test-ai-backends.sh
