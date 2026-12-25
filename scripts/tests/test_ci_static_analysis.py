@@ -26,6 +26,7 @@ CODEQL_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci-codeql.yml"
 CODEQL_LANGUAGE_SELECTOR = REPO_ROOT / "scripts" / "ci" / "codeql-languages.sh"
 VERIFICATION_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci-verification.yml"
 DOCS_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci-docs.yml"
+SCRIPT_TESTS_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci-script-tests.yml"
 DEVCONTAINER_DOCKERFILE = REPO_ROOT / ".devcontainer" / "Dockerfile"
 DEPENDABOT_CONFIG = REPO_ROOT / ".github" / "dependabot.yml"
 RUFF_CONFIG = REPO_ROOT / "ruff.toml"
@@ -295,16 +296,15 @@ def test_shellcheck_is_warning_denied_and_blocking() -> None:
     assert check.get("continue-on-error") is not True
 
 
-def test_docs_workflow_runs_ai_backend_regression_suite() -> None:
-    workflow = _load_workflow(DOCS_WORKFLOW)
-    triggers = _triggers(workflow)
+def test_script_tests_workflow_runs_ai_backend_regression_suite() -> None:
+    triggers = _triggers(_load_workflow(DOCS_WORKFLOW))
     for event in ("push", "pull_request"):
         assert {
             ".devcontainer/Dockerfile",
             ".devcontainer/ai-backends.sh",
         }.issubset(triggers[event]["paths"])
 
-    job = workflow["jobs"]["script-tests"]
+    job = _load_workflow(SCRIPT_TESTS_WORKFLOW)["jobs"]["run"]
     assert job.get("continue-on-error") is not True
     step = _step_by_name(job["steps"], "Validate AI backend launchers")
     assert step["run"] == "bash scripts/tests/test-ai-backends.sh"
@@ -322,7 +322,7 @@ def test_script_tests_run_in_parallel_with_pinned_xdist() -> None:
     (199s). pytest and pytest-xdist must stay installed at one pinned version
     in both CI and the devcontainer, so a local run measures what CI runs.
     """
-    job = _load_workflow(DOCS_WORKFLOW)["jobs"]["script-tests"]
+    job = _load_workflow(SCRIPT_TESTS_WORKFLOW)["jobs"]["run"]
     install = _step_by_name(job["steps"], "Install test dependencies")["run"]
     xdist_pins = _PYTEST_XDIST_PIN.findall(install)
     pytest_pins = _PYTEST_PIN.findall(install)
@@ -330,6 +330,8 @@ def test_script_tests_run_in_parallel_with_pinned_xdist() -> None:
     assert len(pytest_pins) == 1, f"script-tests must pin pytest once: {install!r}"
 
     step = _step_by_name(job["steps"], "Run script tests")
+    assert job.get("continue-on-error") is not True
+    assert step.get("continue-on-error") is not True
     # The exact argument list: `-n 0`, `-p no:xdist`, or a later `--dist`
     # would silently restore the serial run. Uneven durations (milliseconds
     # to ~19s) leave a tail on one worker under `load`; worksteal rebalances.

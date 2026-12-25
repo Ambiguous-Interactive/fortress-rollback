@@ -54,6 +54,7 @@ on:
       - ".github/actions/install-pinned-nightly/**"
       - ".github/actions/install-pinned-release/**"
       - ".github/workflows/ci-docs.yml"
+      - ".github/workflows/ci-script-tests.yml"
       - ".github/workflows/sync-issue-template.yml"
       - ".github/ISSUE_TEMPLATE/bug_report.yml"
       - ".github/workflows/ci-rust.yml"
@@ -279,33 +280,15 @@ jobs:
         run: python scripts/docs/check-tla-config-consistency.py
 
   # ============================================================================
-  # SCRIPT TESTS - Run all repository script tests
+  # SCRIPT TESTS - Run all repository script tests on main
   # ============================================================================
+  # Pull requests and merge groups run them in the required `CI Gate` (#1214).
   script-tests:
     name: Script Tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Set up Python
-        uses: actions/setup-python@v7.1.0
-        with:
-          python-version: "3.12"
-
-      - name: Install test dependencies
-        run: pip install pytest==9.2.0 pyyaml pytest-xdist==3.8.0
-
-      # Serially this suite took ~200s, mostly subprocess spawns; xdist spreads
-      # it across every runner core (issue #889). Test durations range from
-      # milliseconds to ~19s, so worksteal rebalances the tail that the default
-      # `load` schedule leaves on one worker (4 workers: 66s vs 72s).
-      - name: Run script tests
-        run: python -m pytest scripts/tests/ -n auto --dist worksteal -v
-
-      - name: Validate AI backend launchers
-        run: bash scripts/tests/test-ai-backends.sh
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    uses: ./.github/workflows/ci-script-tests.yml
+    permissions:
+      contents: read
 
   markdown-lint:
     name: Markdown Lint

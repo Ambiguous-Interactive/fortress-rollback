@@ -115,6 +115,14 @@ jobs:
       - name: Response-time budget note
         run: 'echo "Fast gate target: under 10 minutes wall time."'
 
+  # Always runs: the tests read files from all over the repository, so no path
+  # filter could tell which pull requests may break them (#1214).
+  script-tests:
+    name: Script Tests
+    uses: ./.github/workflows/ci-script-tests.yml
+    permissions:
+      contents: read
+
   # `cargo kani --only-codegen` type-checks the real cfg(kani) tree (the
   # stack-backed ProofVec shim and every `#[cfg(kani)]` module) without running
   # any proof. PR #427 merged a by-reference `ProofVec` iteration that clippy,
@@ -241,7 +249,7 @@ jobs:
 
   gate:
     name: CI Gate
-    needs: [changes, fast, api-census, wasm-check, wasm-runtime, tla-tools-pin, kani-compile]
+    needs: [changes, fast, script-tests, api-census, wasm-check, wasm-runtime, tla-tools-pin, kani-compile]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

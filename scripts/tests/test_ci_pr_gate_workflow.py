@@ -21,6 +21,7 @@ WASM_RUNTIME_CHANGE_SCRIPT = (
     REPO_ROOT / "scripts" / "ci" / "detect-wasm-runtime-changes.sh"
 )
 WASM_RUNTIME_WORKFLOW = "./.github/workflows/ci-wasm-runtime.yml"
+SCRIPT_TESTS_WORKFLOW = "./.github/workflows/ci-script-tests.yml"
 TLA_PIN_CHANGE_SCRIPT = REPO_ROOT / "scripts" / "ci" / "detect-tla-pin-changes.sh"
 BROWSER_TARGET = "wasm32-unknown-unknown"
 WASIP1_TARGET = "wasm32-wasip1"
@@ -224,6 +225,7 @@ def test_pr_gate_has_one_aggregate_required_job() -> None:
     assert set(gate["needs"]) == {
         "changes",
         "fast",
+        "script-tests",
         "api-census",
         "wasm-check",
         "wasm-runtime",
@@ -237,6 +239,40 @@ def test_pr_gate_has_one_aggregate_required_job() -> None:
     assert '.result == "success"' in step["run"]
     assert '.result == "skipped"' in step["run"]
     assert '.result == "neutral"' in step["run"]
+
+
+def test_script_tests_gate_every_pull_request_and_merge_group() -> None:
+    """A pull request that breaks the script tests must not merge (#1214).
+
+    #1212 merged although two of them failed: they ran only in a workflow that
+    no rule requires.
+    """
+    jobs = _load(PR_GATE)["jobs"]
+    job = jobs["script-tests"]
+
+    assert job["uses"] == SCRIPT_TESTS_WORKFLOW
+    # The gate accepts a skipped job, so nothing may skip this one.
+    assert "if" not in job
+    assert "needs" not in job
+    assert "script-tests" in jobs["gate"]["needs"]
+
+    called = _load(WORKFLOWS / Path(SCRIPT_TESTS_WORKFLOW).name)
+    assert set(_triggers(called)) == {"workflow_call"}
+    assert list(called["jobs"]) == ["run"]
+    assert "if" not in called["jobs"]["run"]
+    for step in called["jobs"]["run"]["steps"]:
+        assert "if" not in step, step
+        assert "||" not in step.get("run", ""), step
+        assert step.get("continue-on-error") is not True, step
+
+
+def test_docs_workflow_does_not_repeat_the_gated_script_tests() -> None:
+    job = _load(WORKFLOWS / "ci-docs.yml")["jobs"]["script-tests"]
+
+    assert job["uses"] == SCRIPT_TESTS_WORKFLOW
+    assert job["if"] == (
+        "github.event_name != 'pull_request' && github.event_name != 'merge_group'"
+    )
 
 
 def test_pr_gate_does_not_enforce_the_rolling_session_budget() -> None:
