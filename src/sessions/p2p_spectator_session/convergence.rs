@@ -802,9 +802,9 @@ impl<T: Config> SpectatorSession<T> {
     }
 
     /// Lowers the freeze of the closed era that holds `frame` to a late
-    /// host's lower `host_freeze_frame`, even for an empty era, but never to
-    /// or below the follow before it (kept or pruned): frames from there up
-    /// to the era's freeze were live in that cycle.
+    /// host's lower `host_freeze_frame`, even for an empty era, but never
+    /// below the follow before it (kept or pruned): frames from there up to
+    /// the era's freeze were live in that cycle.
     ///
     /// A report counts whether its own frame lies above or at or below the
     /// freeze it carries. A host that froze lower forwarded its frozen value
