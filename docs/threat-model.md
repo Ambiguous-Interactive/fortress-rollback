@@ -71,7 +71,8 @@ width, FPS, prediction window, checksum interval, player-link input-queue
   one `IncompatibleSession` event and stops retry/timeout activity, while still
   replying with its own configuration so the other peer can diagnose it. An
   endpoint whose peer may be a hot-joiner refuses each wrong message by itself
-  and continues the handshake, but still emits at most one event.
+  and continues the handshake, but still emits at most one event until
+  it is re-armed.
 
 The connection ID and random echo reduce accidental replay; they are not
 cryptographic authenticators. Their 32-bit filter gives a random off-path

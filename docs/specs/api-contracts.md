@@ -1005,7 +1005,8 @@ slot, that of a peer that left, and those of a joiner to every peer but its
 host. It refuses each wrong message by itself and continues the handshake, so a
 corrected joiner at the same address can get in. A session that runs plays on
 and must not be destroyed. Such an endpoint still emits the event once, for the
-first joiner it refuses.
+first joiner it refuses, and again only after a joiner played or gave up and the
+endpoint was re-armed. A joiner may also see `SyncTimeout` for such a peer.
 
 ### Selected `FortressEvent` Variants — Disconnect, Graceful Drop, and Input Delay
 

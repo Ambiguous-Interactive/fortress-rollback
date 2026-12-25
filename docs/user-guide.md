@@ -3576,9 +3576,11 @@ If they do not, each endpoint emits one
 `FortressEvent::IncompatibleSession { addr, reason }`, stops its sync retries,
 and remains in `SessionState::Synchronizing`. Treat this event as terminal for
 that session and rebuild it after correcting the reported field. A mismatch
-does not later produce `SyncTimeout`. The exception is a session with a slot
-that waits for a hot-joiner: it refuses only that joiner, keeps playing, and
-accepts a corrected one.
+does not later produce `SyncTimeout`. The exception is a link whose peer may be
+a hot-joiner: a slot that waits for one, or a joiner's link to any peer but its
+host. Such a link refuses only that peer and keeps retrying, so it accepts a
+corrected one. A session that already runs plays on. A joiner that sees the
+event for its own mistake must still be rebuilt.
 
 Network-session values must fit the fixed handshake fields: player count,
 serialized input width, and maximum prediction fit `u16`; FPS, the desync

@@ -552,7 +552,7 @@ handshake_failed != None →
 awaits_joiner →
     handshake_failed = None     // a refused joiner does not shut out the next
     ∧ a message with first_mismatch != None completes no roundtrip
-    ∧ at most one IncompatibleSession event
+    ∧ at most one IncompatibleSession event per arming
 ```
 
 `SessionConfigBlock` contains fixed-width player count, serialized input width,
