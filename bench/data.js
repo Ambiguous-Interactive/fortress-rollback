@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798227452527,
+  "lastUpdate": 1798228069739,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "f6e0d99a5114c3ac67a4c69653948700230c1ba7",
-          "message": "fix(hot-join): a coordinator's later abort concludes its stale pending attempt (#1108) (#1109)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nFixes #1108, the optional follow-up from the review of #1107.\n\n## Problem\n\nA survivor holds a pending attempt `(h, F1)` from coordinator A, and A's\noutcome for it was lost. A then opens `(h', F2)` with `F2 > F1` and\naborts it. The survivor gets `JoinAborted{h', F2}` from A but no copy of\nthe `F2` directive. That abort only drew a warning.\n\nA serves one attempt at a time, and R3 (`abort_npeer_serve` raises\n`npeer_next_serve_min_frame` past every frame it served) makes its\nframes strictly increase. A later attempt's abort therefore proves `F1`\nconcluded.\n\nA reopened survivor kept sending waiting pings for `(h, F1)`. A's\nannouncer answers only the attempt it holds, so nothing answered them\nuntil A's next directive or the unheard close.\n\n## Fix\n\nThe mismatched arm of `handle_join_aborted_directive` now concludes the\npending attempt the way a strictly newer directive from the same\ncoordinator already does in `handle_reactivate_directive`. It applies\nonly when the sender is the pending attempt's coordinator and the frame\nis strictly higher:\n- **Reopened attempt:** closed by `close_unheard_reopened_attempt`. That\nuses the same commit-evidence check, restores the frozen slot or keeps\nit live accordingly, and records the closed attempt.\n- **Pre-reopen attempt:** dropped and recorded as a closed attempt, as a\nmatched abort would be. This survivor never acked it, so it aborted. The\nabort may name another slot, so its own #1090 record would not cover the\ndropped attempt's stale directive.\n- **Stream to the joiner:** without commit evidence,\n`close_unheard_reopened_attempt` now discards this survivor's unacked\nstream to the joiner, as the lifecycle abort does (#1074); both use\n`discard_unacked_joiner_stream`. This also covers the existing\ndirective-implied and unheard closes, which kept the stream growing\nacross the coordinator's retry backoff.\n\nA higher `JoinCommitted` needs no such arm. The coordinator commits only\nafter this survivor acked the later attempt, and that ack would have\nreplaced the pending one.\n\nThere is no new trust: the coordinator could already end its own attempt\nwith a matching `JoinAborted`.\n\n`npeer_survivor_ignores_mismatched_lifecycle_messages` staged a higher\nabort from the coordinator while its serve was still open, which the\nwire cannot produce (one serve at a time). Its stale-abort case now\nnames an earlier attempt, and a comment points to the new tests.\n\nThe CHANGELOG folds this into the #1084 / #1090 entry: 276 characters,\n24 entries. Two new violation sites take the baseline to 331.\n\n## Tests (red first)\n\n| Test | Case | On main |\n| --- | --- | --- |\n| `npeer_coordinators_higher_abort_closes_a_stale_reopened_attempt` | B\nreopened for attempt 1 (the joiner's inputs and acks to B blocked), its\nabort blocked; A Phase-4 aborts; B advances; A's abort at `F1 + 4`\nreaches B; no commit evidence. B closes, re-freezes, records the close,\nand its stream to the joiner is empty | **fails**: B keeps the stale\nattempt |\n|\n`npeer_coordinators_higher_abort_with_commit_evidence_keeps_the_slot_live`\n| same, with commit evidence, and the abort names another slot |\n**fails** |\n| `a_coordinators_higher_abort_drops_its_pre_reopen_pending_attempt` |\npre-reopen pending at 10; aborts from another peer, at 10 for another\nslot, and at 9 leave it; A's abort at 12 drops it with no restore\n(status, `disconnect_frame`, reserved slots unchanged) and no stale\nwarning; A's directive at 10 is then refused. A's abort at 12 for\nanother slot drops it too and records the closed attempt | **fails** |\n| `npeer_only_the_coordinators_higher_abort_closes_a_reopened_attempt` |\na lower abort from A, or a higher one from another peer, leaves a\nreopened attempt pending | passes (pins the conditions) |\n\nThe reopened tests share a new helper, `reopen_b_for_a_first_attempt`,\nwhich follows the setup of the existing implied-close tests.\n\nHand mutants, each caught:\n- `>` to `>=`, no frame check, no sender check, and a same-slot-only\ncheck;\n- always \"aborted\", always \"committed\", and `pending_reopened || true`;\n- not dropping a pre-reopen attempt, dropping it through the full\nrestore, not recording it, and no `return` after the close;\n- no stream discard on the implied abort.\n\n## Review\n\nA fresh-context review found no Critical or Major issues. It confirmed\nthe inference: the announcer is the only `JoinAborted` sender, opening a\nserve clears it, and R3 is one floor across slots. The bot's Major is\nthe reviewer's Minor 2. Round 1 addresses:\n- **Minor 2 / bot Major:** a cross-slot higher abort dropped a\npre-reopen attempt without covering its stale directive. It is now\nrecorded as closed.\n- **Minor 1:** the implied abort kept the unacked stream to the joiner.\nIt is now discarded, as on the lifecycle abort.\n- **Minor 3 and the nits:** the surviving mutants (a same-slot-only\ncheck, `pending_reopened || true`, a full restore on a pre-reopen drop,\na missing `return`) are now caught. The doc comment of the changed test\nmatches what it tests.\n\n## Validation\n\n- Tier on 59027743 (after `cargo clean -p fortress-rollback`):\n  - fmt and clippy;\n  - full suite 4120, hot-join suite 4121;\n- all-targets listing, API census (2983 symbols), model impact (none\nmapped), and the violation baseline (331).\n- Tier again on f8c55151 (round 1): fmt, clippy, full suite 4120,\nhot-join suite 4121, preflight, all-targets listing, model impact (none\nmapped).\n- Preflight `--full` on faf5cf75 passes after the CHANGELOG entry was\nshortened to the 280-character budget (the only change in the amend).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T03:37:28Z",
-          "tree_id": "9e604425bae7aa53c3fd8885ac6cd0c57e11eead",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/f6e0d99a5114c3ac67a4c69653948700230c1ba7"
-        },
-        "date": 1797565999715,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39766,
-            "range": "± 1457",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 23209,
-            "range": "± 1515",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 12",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1243,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2772,
-            "range": "± 281",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3226,
             "range": "± 221",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "cdc18b94574e1aa5f03d7cf883e9084e77aedfc9",
+          "message": "fix(spectator): play from the first synchronized host (#1201) (#1235)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Merge order: second of three** (after #1230, before #1234).\n\nA failover spectator followed the first host that it did not know to be\ngone. A first host that never answered was not known to be gone either.\nSo nothing played, and the healthy hosts were dropped once they ran a\nbuffer ahead.\n\n**Fix** (option 1 of the issue): the spectator follows the first\n*synchronized* host.\n\n- A host that is not synchronized supplies no frames and does not count\nas a survivor when others leave.\n- If it synchronizes later, playback moves back to it. Its inputs are\ncompared with the frames already played, and a difference is reported as\na divergence.\n- If no host in the list is synchronized, the old rule applies, so hosts\nthat leave together are still compared.\n\nTwo sessions play, a third spectates both, and the first host's sync\nreplies are lost until a given step (1,000 steps in total):\n\n| First replies arrive at step | Frames played before | Frames played\nnow |\n| --- | --- | --- |\n| 100 | 0 | 992 |\n| 200 | 0 | 992 |\n| 600 (that host has given up by then) | 0 | 993 |\n\nFixes #1201\n\n## CAP posture\n\nUnchanged for the players. The spectator plays earlier, so it can now\nplay frames from a later host before it can compare them with the first\none. That is the trade-off approved on the issue.\n\n## Risks and rollback\n\n- **Not covered, #1231:** a first host that has already closed the\nspectator's link still answers for 5 seconds. If it is heard only then,\nthe stream still ends early.\n- **Not covered, #1232:** if a player drops and comes back just before\nthe first host synchronizes, that player can stay frozen.\n- If the first host starts its match late, playback follows it again as\nsoon as it synchronizes.\n\nIn all three cases the old rule played nothing until then. No API or\nwire change. Rollback: revert this pull request.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] 📝 Documentation update\n\n## Verification Impact\n\n- [x] `none` — `model-impact.py affected --base origin/main` passes.\n`SpectatorFailover.tla` is still widened: any live host may supply a\nframe. TLC finds no error in 142,197 distinct states, and without the\nwitness rule it still finds the false reactivation.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n\n## Testing\n\n- Two tests with full sessions: a first host that is heard late or\nnever, and a late first host with other inputs.\n- Two unit tests: the healthy host plays on, and hosts that leave\ntogether are still compared.\n- Four existing tests now mark their silent first host as synchronized,\nwhich is the case they describe.\n- All four new tests fail with the old rule. Five hand mutants of the\nnew code are all caught.\n\nRun locally: `cargo tfull` (with the real-UDP peer tests), the\n`hot-join` suite, doctests, Clippy with no features and with the full\nset, rustdoc, script tests, and `agent-preflight.py --full`.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-25T19:33:50Z",
+          "tree_id": "4ae2febe08c0b34132d949c9f1ccd535d9f305aa",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/cdc18b94574e1aa5f03d7cf883e9084e77aedfc9"
+        },
+        "date": 1798228068006,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 43602,
+            "range": "± 1101",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 26274,
+            "range": "± 774",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1169,
+            "range": "± 20",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1322,
+            "range": "± 22",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2972,
+            "range": "± 228",
             "unit": "ns/iter"
           }
         ]
