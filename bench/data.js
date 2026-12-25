@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798190438692,
+  "lastUpdate": 1798191087474,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": false,
-          "id": "48bc9d4bb809309a91d2cc61afb137637feb92d5",
-          "message": "test(spectator): pin the relabel guards #1098's mutation run missed; converge an era on any lower report (#1100)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Summary\n\nFollow-up to #1098 (#1039). Its merge-group mutation run\n([50121982251](https://github.com/Ambiguous-Interactive/fortress-rollback/actions/runs/50121982251))\nmissed 8 mutants in `src/sessions/p2p_spectator_session/convergence.rs`.\n\nMost of them could not change a played frame. A relabel is idempotent,\nso the guards that skip one save work rather than change output. And the\nring floor only bounds how many frames a relabel visits: frames that\nhave left the ring fail their frame-tag check either way. What those\nmutants would break is cost. Without the guards, a dropped slot rewrites\nthe ring on every commit. Without the floor, a relabel walks every frame\nsince frame 0.\n\nSo this PR adds `relabel_stats`, which counts relabel passes per path\nand the widest span any one pass visited. The new tests assert on it.\n\nIn test builds it is a real counter. Otherwise it is a zero-sized type\nwith inlined no-op methods, so production code and size are unchanged.\nIt does not use field-level `#[cfg(test)]`, because `violation_sites.py`\ntreats such an attribute as gating the next `{…}` block. On a struct\nfield, that block is the whole following `impl`, and the scan then\nreports its production sites as removed.\n\nOne mutant site was a real gap. `converge_frozen_era` lowered a closed\nera only on a report whose own frame lay above the freeze it carried\n(`host_freeze_frame < frame`). A host that reopened before forwarding\nits frozen frames sends them under a connected status (#1097). Its\nframes at or below its freeze can then be the only reports of that\nfreeze, so the era never converged. The check is removed. That matches\nthe current-cycle convergence (`converge_latched_drop_status`), which\nnever had it. The bound that keeps an era above the previous follow is\nunchanged.\n\n**Review round 1** (fresh-context reviewer and CodeRabbit, the same\nMajor). A late report that lowers a closed era's freeze relabelled only\nthe frames that era still owns: `relabel_frozen_era` stops at a later\ndrop's freeze. That later drop had relabelled only frames above the\nera's *old* freeze. So the frames between the two freezes kept\n`Confirmed` when the drop arrived first, and took the drop's frozen\nlabel when the report arrived first.\n\nThe class predates this PR (reports above their freeze), and removing\nthe frame check widened it. `hand_over_unfrozen_frames` now gives those\nframes to the later drop, so both orders agree:\n`a_lowered_era_hands_frames_above_a_later_drop_to_it_in_either_order`\nruns both orders and was red before the fix. The reviewer's Minor about\nepochs is pre-existing on main and is filed as #1101.\n\n| Missed mutant | Pinned by |\n| --- | --- |\n| `latch_froze_more` `&&`→`\\|\\|`, delete `!`, `<`→`<=` |\n`a_steady_drop_relabels_only_when_its_latch_changes`: only the adopting\ncommit and one lowering relabel, never a steady commit. |\n| `converge_frozen_era` `host_freeze_frame < era.freeze` → `<=` |\n`a_report_at_a_closed_eras_freeze_does_not_relabel_it`: a report at the\nera's own freeze makes no era pass. A lower one makes one pass and\nrelabels. |\n| `converge_frozen_era` `host_freeze_frame < frame` → `<=` | Condition\nremoved. `a_report_at_or_below_its_own_freeze_lowers_the_closed_era`\nreports on frame 2, below its freeze of 3. It fails on main and with a\n`<= frame` check: frame 4 stays `(44, Confirmed)`, where it should play\n`(43, Disconnected)`. |\n| `oldest_ring_frame` → `0`, `-1` |\n`a_late_lowering_relabels_the_oldest_frame_in_the_ring` now also asserts\nthat no pass visits more than the ring. |\n| `oldest_ring_frame` → `1` |\n`a_drop_frozen_before_any_input_relabels_frame_zero`: a drop with freeze\n`Frame::NULL` relabels frame 0. |\n\nThe CHANGELOG #1039 entry now also covers the era fix. `[Unreleased]`\nstays at 24 entries, none over 280 characters.\n\n## Validation\n\n- Each of the 7 mutants that still apply, applied by hand, fails the\ntest named above. The eighth's condition no longer exists.\n- Tier: fmt, clippy (test and non-test builds), full suite 4097,\nhot-join suite 4098, preflight, all-targets listing, API census and\nmodel impact all pass.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-17T23:20:32Z",
-          "tree_id": "3a3cbcc375c3c3d2c3482ce0232c2db15a368245",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/48bc9d4bb809309a91d2cc61afb137637feb92d5"
-        },
-        "date": 1797550429542,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 26284,
-            "range": "± 1908",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 14351,
-            "range": "± 1258",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 477,
-            "range": "± 9",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 607,
-            "range": "± 11",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5332,
-            "range": "± 277",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2793,
             "range": "± 218",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "93f82d12e25e074fefd749526b498a2ccafdc937",
+          "message": "docs(api): trim the comments of the crate root (#593) (#1220)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Merge order: last of three.** One more slice of #593: trims the\ncomments and docs in `src/lib.rs`, with the method of #1216.\n\nIt removes history, repetition and what the code already says. Errors,\nlimits, ordering rules and warnings of public items stay. Every changed\nsentence was checked against the code, and wrong ones are corrected.\nExamples:\n\n- `AdvanceFrame`: a player who left has `InputStatus::Disconnected`. The\ndocs named a `NULL_FRAME` marker that does not exist there.\n- `SessionState::Synchronizing`: a halted session also reports it, and\ndoes not advance again.\n- `PeerDropped`: a peer that closes the connection also causes it, not\nonly a timeout or a removal.\n- `InputDelayRecommendation`: the docs now say plainly that nothing in\nthis crate emits it.\n\nIt also corrects the `converge_frozen_era` comment in `convergence.rs`:\na freeze is never lowered below the follow before it, but it can be\nequal.\n\nRelates to #593\n\n## Evidence\n\n- **No code changed.** The token streams without comments are identical\n(6,890 and 4,443 tokens).\n- **Size:**\n\n| | Before | After |\n| --- | --- | --- |\n| `.crate` | 576,987 bytes | 569,506 bytes (-1.3%) |\n| Unpacked | 2,486,382 bytes | 2,460,232 bytes (-1.1%) |\n| Comment lines in `src/lib.rs` | 1,611 | 1,094 |\n\n- **Full suites:** workspace and `hot-join` tests, doctests, script\ntests, clippy (no features, and the exact CI set), rustdoc links, public\nAPI census: all pass. No doc example changed.\n- **Review:** a fresh-context reviewer compared the text with the code\nand found eight inexact sentences. All are fixed.\n\n**Risk:** a reader may miss a removed note; it stays in git history.\n**Rollback:** revert.\n\n## Type of Change\n\n- [x] 📚 Documentation (changes to documentation only)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n\n## Checklist\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have run `cargo nextest run` and all tests pass\n- [x] I have updated the documentation accordingly\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-25T09:16:57Z",
+          "tree_id": "04b8820352c11cb6e7ded641f38ba5fd9291949f",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/93f82d12e25e074fefd749526b498a2ccafdc937"
+        },
+        "date": 1798191085450,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 61932,
+            "range": "± 2873",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 32995,
+            "range": "± 553",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1860,
+            "range": "± 93",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1555,
+            "range": "± 67",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2843,
+            "range": "± 193",
             "unit": "ns/iter"
           }
         ]
