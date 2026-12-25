@@ -520,9 +520,9 @@ impl<T: Config> SessionBuilder<T> {
     /// returning peer connects with
     /// [`start_hot_join_session`](Self::start_hot_join_session) from the **same
     /// address** the dropped peer used (the host keys the slot's endpoint by that
-    /// address). Slots dropped via the legacy
-    /// [`halt_and_disconnect`](P2PSession::halt_and_disconnect) (a `Halt`-style
-    /// disconnect), or dropped while hot-join serving is disabled, are **not** made
+    /// address). Slots dropped via
+    /// [`halt_and_disconnect`](P2PSession::halt_and_disconnect) (which
+    /// ends the session), or dropped while hot-join serving is disabled, are **not** made
     /// re-joinable. Neither are slots that shared one address, such as a couch
     /// co-op peer's: a joiner fills exactly one slot, so the host turns it away.
     ///

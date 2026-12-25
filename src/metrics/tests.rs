@@ -461,7 +461,7 @@ fn peer_metrics_serializes_kind_breakdown_as_labeled_map() {
 
 #[cfg(all(feature = "hot-join", feature = "json"))]
 #[test]
-fn hot_join_metrics_fallible_and_compatibility_json_match() {
+fn hot_join_metrics_json_matches_serde() {
     let metrics = HotJoinMetrics {
         completed: true,
         polls_to_running: 3,

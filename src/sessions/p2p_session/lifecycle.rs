@@ -1955,7 +1955,7 @@ impl<T: Config> P2PSession<T> {
             changed = true;
             // #1003: a first adoption of gossiped disconnect knowledge is a
             // membership change no certificate covers (certified drops are skipped
-            // above), and the gossip may come from a peer that halted on the legacy
+            // above), and the gossip may come from a peer that halted with
             // `halt_and_disconnect`. Freezing the slot and continuing let two running
             // peers confirm different inputs, so fail closed. Lowering a freeze this
             // session already holds keeps the configured behavior.

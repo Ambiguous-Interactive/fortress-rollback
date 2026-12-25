@@ -2168,7 +2168,7 @@ fn hot_join_after_runtime_remove_schedule() -> Schedule {
 }
 
 /// Builds a legacy-disconnect schedule: a clean 4-mesh in which peer `by`
-/// calls the older `halt_and_disconnect(target)` API at step 100. On success the
+/// calls `halt_and_disconnect(target)` at step 100. On success the
 /// target leaves the harness; on error it stays live and the oracle records the
 /// failed API call. This is intentionally not a graceful-convergence contract:
 /// `halt_and_disconnect` is Halt-oriented and terminal, so the useful property

@@ -175,7 +175,7 @@ fn test_synchronize_p2p_sessions() -> Result<(), FortressError> {
 }
 
 #[test]
-fn disconnect_player_notifies_remote_without_timeout() -> Result<(), FortressError> {
+fn halt_and_disconnect_notifies_remote_without_timeout() -> Result<(), FortressError> {
     let clock = TestClock::new();
     let (s1, s2, a1, a2) = create_channel_pair();
     let mut sess1 = SessionBuilder::<StubConfig>::new()

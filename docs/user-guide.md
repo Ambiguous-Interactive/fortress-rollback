@@ -3040,7 +3040,7 @@ Co-locating a `Remote` and a `Spectator` at the same address is unusual; this no
 
 ### Choosing Between `halt_and_disconnect` and `remove_player`
 
-`halt_and_disconnect(handle)` ends this session. `remove_player(handle)` drops one player and the others keep playing:
+For a remote player, `halt_and_disconnect(handle)` ends this session, and `remove_player(handle)` drops that player while the others keep playing. A spectator handle differs (see the table):
 
 | Aspect | `halt_and_disconnect` | `remove_player` |
 | --- | --- | --- |

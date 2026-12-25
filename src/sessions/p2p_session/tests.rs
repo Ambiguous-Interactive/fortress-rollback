@@ -20175,7 +20175,7 @@ fn repeated_local_only_polls_keep_running_without_events() {
 // ==========================================
 
 #[test]
-fn disconnect_player_local_fails() {
+fn halt_and_disconnect_local_fails() {
     let mut session = create_local_only_session();
     let result = session.halt_and_disconnect(PlayerHandle::new(0));
     assert!(result.is_err());
@@ -20188,7 +20188,7 @@ fn disconnect_player_local_fails() {
 }
 
 #[test]
-fn disconnect_player_invalid_handle_fails() {
+fn halt_and_disconnect_invalid_handle_fails() {
     let mut session = create_local_only_session();
     let result = session.halt_and_disconnect(PlayerHandle::new(99));
     assert!(result.is_err());
@@ -20201,14 +20201,14 @@ fn disconnect_player_invalid_handle_fails() {
 }
 
 #[test]
-fn disconnect_player_remote_succeeds() {
+fn halt_and_disconnect_remote_succeeds() {
     let mut session = create_two_player_session();
     // Disconnect remote player (handle 1)
     session.halt_and_disconnect(PlayerHandle::new(1)).unwrap();
 }
 
 #[test]
-fn disconnect_player_already_disconnected_fails() {
+fn halt_and_disconnect_already_disconnected_fails() {
     let mut session = create_two_player_session();
     session
         .halt_and_disconnect(PlayerHandle::new(1))
@@ -20224,7 +20224,7 @@ fn disconnect_player_already_disconnected_fails() {
 }
 
 #[test]
-fn disconnect_player_multi_handle_uses_earliest_last_frame_for_rollback() {
+fn halt_and_disconnect_multi_handle_uses_earliest_last_frame_for_rollback() {
     let mut session = create_multi_handle_remote_session();
     session.state = SessionState::Running;
     session.local_connect_status[1].last_frame = Frame::new(5);
@@ -24563,30 +24563,30 @@ fn remove_player_on_non_serving_host_does_not_rearm_dropped_slot() {
     );
 }
 
-/// The legacy `halt_and_disconnect` (which takes the `Halt`/`Suppress` path) must
+/// `halt_and_disconnect` (which takes the `Halt`/`Suppress` path) must
 /// NOT re-reserve the slot, even on a hot-join-serving host: the rearm is
 /// strictly scoped to the clean `ContinueWithout` + `Emit` graceful drop.
 #[test]
 #[cfg(feature = "hot-join")]
-fn legacy_disconnect_player_on_serving_host_does_not_rearm_dropped_slot() {
+fn halt_and_disconnect_on_serving_host_does_not_rearm_dropped_slot() {
     // Arrange: a hot-join-serving host with a normal connected remote slot.
     let addr = test_addr(9203);
     let mut host = build_hot_join_serving_host(addr);
 
     // Act: legacy disconnect (Halt behavior, suppressed events).
     host.halt_and_disconnect(PlayerHandle::new(1))
-        .expect("legacy halt_and_disconnect should succeed");
+        .expect("halt_and_disconnect should succeed");
 
     // Assert: the handle is NOT re-reserved (legacy path never re-arms).
     assert!(
         !host.hot_join.reserved_slots.contains(&PlayerHandle::new(1)),
-        "legacy halt_and_disconnect (Halt) must not re-reserve the dropped slot"
+        "halt_and_disconnect (Halt) must not re-reserve the dropped slot"
     );
     // The Halt path also moves the session out of Running into Synchronizing.
     assert_eq!(
         host.current_state(),
         SessionState::Synchronizing,
-        "legacy halt_and_disconnect (Halt) must put the session in Synchronizing"
+        "halt_and_disconnect (Halt) must put the session in Synchronizing"
     );
 }
 
@@ -24746,7 +24746,7 @@ fn build_serving_host_with_behavior(
 /// - B: auto-timeout under Halt — the SAME `Event::Disconnected` /
 ///   auto-timeout funnel (behavior + `Emit`), but with Halt behavior (no
 ///   rearm, fail-closed). Using the Emit funnel rather than the Suppress
-///   legacy `halt_and_disconnect` keeps the rearm gate's
+///   `halt_and_disconnect` keeps the rearm gate's
 ///   `behavior == ContinueWithout` clause load-bearing for B.
 ///
 /// The finding asserts these "leave a dropped slot rejoinable on some
@@ -31303,7 +31303,7 @@ mod npeer_mesh {
     /// exist — which another survivor's close would read as commit
     /// evidence (the mistaken-commit residual class).
     #[test]
-    fn npeer_disconnect_player_on_reopened_pending_slot_closes_attempt_first() {
+    fn npeer_halt_and_disconnect_on_reopened_pending_slot_closes_attempt_first() {
         let mut duo = mesh_with_dropped_slot(600, 6);
         let slot = PlayerHandle::new(2);
         let pre_status = duo.b.local_connect_status[2];
