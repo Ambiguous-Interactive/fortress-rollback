@@ -190,7 +190,7 @@ pub enum ScenarioMix {
 /// - `5`: adds [`ScheduleEvent::GracefulRemove`], the explicit
 ///   user-driven graceful-drop entry point (`P2PSession::remove_player`).
 /// - `6`: adds [`ScheduleEvent::LegacyDisconnect`], the older
-///   user-driven disconnect entry point (`P2PSession::disconnect_player`).
+///   user-driven disconnect entry point (`P2PSession::halt_and_disconnect`).
 /// - `7`: adds [`ScheduleEvent::SpectatorHostKill`], a spectator-focused host
 ///   crash/failover probe.
 /// - `8`: adds [`ScheduleEvent::HotJoin`], a returning-peer reactivation probe
@@ -485,7 +485,7 @@ pub enum ScheduleEvent {
     /// Covered by both planted and generated lifecycle schedules.
     GracefulRemove { by: usize, target: usize },
     /// A live peer `by` explicitly disconnects remote player `target` via
-    /// `P2PSession::disconnect_player`. If the API call succeeds, the target
+    /// `P2PSession::halt_and_disconnect`. If the API call succeeds, the target
     /// then leaves the harness; if it errors, the runner records a
     /// `SessionError` and keeps the target live. This is the legacy GGRS-style
     /// user path: unlike

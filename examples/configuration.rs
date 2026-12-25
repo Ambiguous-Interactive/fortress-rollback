@@ -92,8 +92,8 @@ fn basic_configuration() -> ExampleResult {
 /// SessionBuilder::<GameConfig>::new()
 ///     .with_num_players(2)?
 ///     .with_lan_defaults()
-///     .add_local_player(0)?
-///     .add_remote_player(1, addr)?
+///     .add_local_player(PlayerHandle::new(0))?
+///     .add_remote_player(PlayerHandle::new(1), addr)?
 ///     .start_p2p_session(socket)?;
 /// # Ok::<(), FortressError>(())
 /// ```
@@ -432,9 +432,9 @@ fn choose_config_for_network(rtt_ms: u32, packet_loss_percent: f32) -> (usize, S
 /// legacy `FortressEvent::Disconnected { addr }`), and the remaining peers
 /// keep advancing using the frozen input.
 ///
-/// `DisconnectBehavior` only governs the automatic-timeout path. The legacy
-/// `P2PSession::disconnect_player` retains its non-graceful semantics under
-/// either setting; the explicit `P2PSession::remove_player` always performs
+/// `DisconnectBehavior` only governs the automatic-timeout path.
+/// `P2PSession::halt_and_disconnect` ends the session under either setting;
+/// the explicit `P2PSession::remove_player` always performs
 /// a graceful drop regardless of this setting.
 fn disconnect_behavior_setup() -> ExampleResult {
     println!("--- Disconnect Behavior Selection ---\n");

@@ -2168,10 +2168,10 @@ fn hot_join_after_runtime_remove_schedule() -> Schedule {
 }
 
 /// Builds a legacy-disconnect schedule: a clean 4-mesh in which peer `by`
-/// calls the older `disconnect_player(target)` API at step 100. On success the
+/// calls `halt_and_disconnect(target)` at step 100. On success the
 /// target leaves the harness; on error it stays live and the oracle records the
 /// failed API call. This is intentionally not a graceful-convergence contract:
-/// `disconnect_player` is Halt-oriented and terminal, so the useful property
+/// `halt_and_disconnect` is Halt-oriented and terminal, so the useful property
 /// is that the op is executable, deterministic, and reported as
 /// the expected post-heal non-recovery. `None` yields the identical schedule
 /// without the disconnect, the control the premise compares to.
@@ -2891,7 +2891,7 @@ fn oracle_catches_seeded_divergence_under_graceful_remove() {
 
 /// M3 §6.1 lifecycle vocabulary — the legacy user disconnect
 /// (`ScheduleEvent::LegacyDisconnect`). Unlike `GracefulRemove`,
-/// `disconnect_player` takes the Halt-oriented path, so this test does NOT
+/// `halt_and_disconnect` takes the Halt-oriented path, so this test does NOT
 /// assert survivor convergence. It pins the executable harness vocabulary and
 /// the fail-closed observation: after a clean network heal, the live peers do
 /// not recover within B and the oracle reports that non-recovery.
@@ -2996,11 +2996,11 @@ fn legacy_disconnect_reports_halt_non_recovery() {
         !report.verdict.failures.iter().any(|f| matches!(
             f,
             OracleFailure::SessionError {
-                operation: "disconnect_player",
+                operation: "halt_and_disconnect",
                 ..
             }
         )),
-        "the harness must call disconnect_player successfully; failures are the \
+        "the harness must call halt_and_disconnect successfully; failures are the \
          protocol outcome, not an API error: {:?}",
         report.verdict.failures
     );

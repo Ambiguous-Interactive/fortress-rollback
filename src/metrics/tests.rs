@@ -312,8 +312,7 @@ fn rollback_histogram_serializes_as_labeled_depth_map() {
     let mut m = SessionMetrics::new();
     m.record_rollback(1);
     m.record_rollback(17);
-    let json = m.try_to_json().expect("json serialization succeeds");
-    assert_eq!(m.to_json().as_deref(), Some(json.as_str()));
+    let json = m.to_json().expect("json serialization succeeds");
     assert!(json.contains(r#""1":1"#), "{json}");
     assert!(json.contains(r#""17_plus":1"#), "{json}");
     assert!(json.contains(r#""frames_advanced":18"#), "{json}");
@@ -342,8 +341,7 @@ fn session_metrics_serializes_kind_breakdown_as_labeled_map() {
     let mut metrics = SessionMetrics::new();
     metrics.record_event_discard(EventKind::Disconnected);
     metrics.record_unknown_source_packet();
-    let json = metrics.try_to_json().expect("json serialization succeeds");
-    assert_eq!(metrics.to_json().as_deref(), Some(json.as_str()));
+    let json = metrics.to_json().expect("json serialization succeeds");
     assert!(json.contains(r#""events_discarded_total":1"#), "{json}");
     assert!(json.contains(r#""unknown_source_packets":1"#), "{json}");
     // The per-kind breakdown is a self-describing, snake_case-keyed map.
@@ -354,13 +352,9 @@ fn session_metrics_serializes_kind_breakdown_as_labeled_map() {
         serde_json::to_string_pretty(&metrics).expect("reference serialization succeeds");
     assert_eq!(
         metrics
-            .try_to_json_pretty()
+            .to_json_pretty()
             .expect("pretty json serialization succeeds"),
         expected_pretty
-    );
-    assert_eq!(
-        metrics.to_json_pretty().as_deref(),
-        Some(expected_pretty.as_str())
     );
 }
 
@@ -441,8 +435,7 @@ fn peer_metrics_serializes_kind_breakdown_as_labeled_map() {
         ..Default::default()
     };
     m.messages_sent_by_kind.record(MessageKind::Input);
-    let json = m.try_to_json().expect("json serialization succeeds");
-    assert_eq!(m.to_json().as_deref(), Some(json.as_str()));
+    let json = m.to_json().expect("json serialization succeeds");
     assert!(json.contains(r#""packets_sent":1"#), "{json}");
     assert!(
         json.contains(r#""portability_risk_messages_sent":3"#),
@@ -460,19 +453,15 @@ fn peer_metrics_serializes_kind_breakdown_as_labeled_map() {
     let expected_pretty =
         serde_json::to_string_pretty(&m).expect("reference serialization succeeds");
     assert_eq!(
-        m.try_to_json_pretty()
+        m.to_json_pretty()
             .expect("pretty json serialization succeeds"),
         expected_pretty
-    );
-    assert_eq!(
-        m.to_json_pretty().as_deref(),
-        Some(expected_pretty.as_str())
     );
 }
 
 #[cfg(all(feature = "hot-join", feature = "json"))]
 #[test]
-fn hot_join_metrics_fallible_and_compatibility_json_match() {
+fn hot_join_metrics_json_matches_serde() {
     let metrics = HotJoinMetrics {
         completed: true,
         polls_to_running: 3,
@@ -483,21 +472,13 @@ fn hot_join_metrics_fallible_and_compatibility_json_match() {
     let expected_pretty =
         serde_json::to_string_pretty(&metrics).expect("reference serialization succeeds");
     assert_eq!(
-        metrics.try_to_json().expect("hot-join metrics serialize"),
+        metrics.to_json().expect("hot-join metrics serialize"),
         expected_compact
     );
     assert_eq!(
-        metrics.to_json().as_deref(),
-        Some(expected_compact.as_str())
-    );
-    assert_eq!(
         metrics
-            .try_to_json_pretty()
+            .to_json_pretty()
             .expect("hot-join metrics serialize prettily"),
         expected_pretty
-    );
-    assert_eq!(
-        metrics.to_json_pretty().as_deref(),
-        Some(expected_pretty.as_str())
     );
 }

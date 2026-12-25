@@ -49,7 +49,7 @@ This guide walks you through integrating Fortress Rollback into your game. By th
     - [Configuring Graceful Drop](#configuring-graceful-drop)
     - [Reacting to PeerDropped Events](#reacting-to-peerdropped-events)
     - [Explicit Peer Removal with remove_player](#explicit-peer-removal-with-remove_player)
-    - [Choosing Between disconnect_player and remove_player](#choosing-between-disconnect_player-and-remove_player)
+    - [Choosing Between halt_and_disconnect and remove_player](#choosing-between-halt_and_disconnect-and-remove_player)
 17. [Common Pitfalls](#common-pitfalls)
     - [Session Termination Anti-Pattern](#session-termination-the-last_confirmed_frame-anti-pattern)
     - [Desync Detection Defaults](#understanding-desync-detection-defaults)
@@ -2170,7 +2170,7 @@ readiness in an application's game loop.
 
 #### `json`
 
-Enables fallible JSON serialization methods (`try_to_json()` and `try_to_json_pretty()`) on
+Enables fallible JSON serialization methods (`to_json()` and `to_json_pretty()`) on
 `SessionMetrics`, `PeerMetrics`, `HotJoinMetrics`, `SpecViolation`, and `InvariantViolation`. This
 is useful for structured logging, monitoring systems, or exporting telemetry without losing
 serializer or allocation failures.
@@ -2193,15 +2193,13 @@ let violation = SpecViolation::new(
 );
 
 // With the `json` feature enabled:
-let json = violation.try_to_json()?;
+let json = violation.to_json()?;
 println!("Violation: {}", json);
 // Output: {"severity":"warning","kind":"frame_sync","message":"frame mismatch detected",...}
 
 # Ok::<(), fortress_rollback::JsonSerializationError>(())
 ```
 
-`to_json()` and `to_json_pretty()` remain available as compatibility wrappers. They return `None`
-for every `JsonSerializationError`; prefer the `try_` methods whenever the failure cause matters.
 Without the `json` feature, these types still implement `serde::Serialize` and can be serialized
 with any serde-compatible serializer (like bincode).
 
@@ -2845,7 +2843,7 @@ pub enum DisconnectBehavior {
 
 `ContinueWithout` makes the **automatic** disconnect-timeout start the same coordinated certificate as an explicit [`remove_player`](#explicit-peer-removal-with-remove_player) call. Survivors hold confirmation and reconcile the target's retained input suffix; only a certified commit freezes the queue at the agreed cut, queues [`FortressEvent::PeerDropped`](#reacting-to-peerdropped-events), and lets the remaining peers continue. A certificate failure returns the session to `Synchronizing` without emitting the drop. Automatic timeout requires another live remote endpoint as an independent witness **and** a strict majority of the agreed membership to remain reachable. A symmetric partition that outlives the timeout therefore leaves only a majority component running; components without a majority fail closed on both sides. Explicit `remove_player` also derives its participant set from the agreed membership epoch minus the operation's targets in every session state, including initial `Synchronizing`: a two-player session keeps its one-survivor certificate, while an isolated minority in a larger session fails closed instead of certifying a split-view cut. A removal requested during initial synchronization therefore needs the same strict majority; if it cannot reach that quorum the operation fails closed and latches the session's terminal halt state, so the caller must report or rebuild the session. A hot-join joiner is the exception: until its initial snapshot imports the survivors' certified-dropped slots, its epoch is still the configured roster, so a removal requested in that window is accepted and queued instead of starting against an epoch the survivors would discard. It starts after the snapshot apply, and no `PeerDropped` is emitted before then. If the join terminates before the snapshot, the intent is dropped with the session; bound the wait with the join's own timeout and rebuild. If the snapshot already certifies the target dropped, the snapshot satisfies the request and no new `PeerDropped` is emitted; the target's disconnected status is visible in the joiner's connection status.
 
-> **Note:** `DisconnectBehavior` governs only the **automatic** disconnect-timeout path. The legacy [`P2PSession::disconnect_player`](#choosing-between-disconnect_player-and-remove_player) retains its non-graceful semantics regardless of this setting; use `remove_player` for an explicit graceful drop.
+> **Note:** `DisconnectBehavior` governs only the **automatic** disconnect-timeout path. [`P2PSession::halt_and_disconnect`](#choosing-between-halt_and_disconnect-and-remove_player) ends the session regardless of this setting; use `remove_player` for an explicit graceful drop.
 
 ### Configuring Graceful Drop
 
@@ -3029,31 +3027,32 @@ fn handle_concede<C: Config>(
 | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `InvalidRequestKind::DisconnectInvalidHandle { handle }` | `handle` is not registered, or refers to a spectator (use spectator-specific cleanup instead).                                                                                    |
 | `InvalidRequestKind::DisconnectLocalPlayer { handle }`   | `handle` refers to a local player. Local players cannot be removed; tear down the session instead.                                                                                |
-| `InvalidRequestKind::PlayerAlreadyRemoved { handle }`    | `handle` is already marked disconnected — either by a previous `remove_player` call, by auto-removal under `ContinueWithout`, or by a previous explicit `disconnect_player` call. |
+| `InvalidRequestKind::PlayerAlreadyRemoved { handle }`    | `handle` is already marked disconnected — either by a previous `remove_player` call, by auto-removal under `ContinueWithout`, or by a previous explicit `halt_and_disconnect` call. |
 | `InvalidRequestKind::WrongProtocolState { .. }`          | The session has already failed closed with a latched confirmed ceiling. A terminal session rejects a new local removal before mutating membership or creating an attempt.            |
 
 #### Spectator endpoints at the same address
 
 `remove_player` accepts only **Remote** handles (it rejects Spectator handles with `DisconnectInvalidHandle`); it operates on the Remote endpoint at the targeted address. A `Spectator` endpoint registered at the same `T::Address` is an independent endpoint and is **not** affected by `remove_player` — it remains running and continues receiving forwarded inputs until it disconnects on its own.
 
-`disconnect_player` accepts both Remote and Spectator handles. When the targeted handle is **Remote**, `disconnect_player` operates on the Remote endpoint only; a co-located `Spectator` at the same address is left running. When the targeted handle is **Spectator**, only that specific spectator endpoint is disconnected; any Remote endpoint at the same address is left running.
+`halt_and_disconnect` accepts both Remote and Spectator handles. When the targeted handle is **Remote**, `halt_and_disconnect` operates on the Remote endpoint only; a co-located `Spectator` at the same address is left running. When the targeted handle is **Spectator**, only that specific spectator endpoint is disconnected; any Remote endpoint at the same address is left running.
 
 Co-locating a `Remote` and a `Spectator` at the same address is unusual; this note documents the behavior for that edge case.
 
-### Choosing Between `disconnect_player` and `remove_player`
+### Choosing Between `halt_and_disconnect` and `remove_player`
 
-The session also exposes a legacy `disconnect_player(handle)` method preserved from GGRS. It is **not** the same as `remove_player`:
+For a remote player, `halt_and_disconnect(handle)` ends this session, and `remove_player(handle)` drops that player while the others keep playing. A spectator handle differs (see the table):
 
-| Aspect                             | `disconnect_player` (legacy)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `remove_player` (graceful)                                                     |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| Marks player disconnected          | Yes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Yes                                                                            |
-| Disconnects network endpoint       | Yes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Yes                                                                            |
-| Freezes input queue                | **No** — remaining peers no longer produce confirmed inputs from the dropped peer's endpoint, so `advance_frame` cannot make progress past the dropped peer's last confirmed frame under default `Halt`                                                                                                                                                                                                                                                                                                                                              | **At certified commit** — the input at the agreed cut repeats forever          |
-| Emits `FortressEvent::PeerDropped` | **No**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | **Yes at certified commit**, followed by `Disconnected`                        |
-| Honors `DisconnectBehavior`        | **No** — `disconnect_player` always performs the legacy non-graceful drop regardless of `DisconnectBehavior`. Under default `Halt` the session halts (remaining peers can no longer produce inputs from the dropped peer's endpoint, so `advance_frame` cannot progress). Under `ContinueWithout` it does **not** auto-promote to the graceful flow; the queue is not frozen, no `PeerDropped` is emitted, and `advance_frame` halts just as it does under `Halt`. To get the graceful sequence with explicit removal, call `remove_player` instead. | **No** — always performs the graceful sequence, regardless of policy           |
-| Use case                           | Back-compat with code written against GGRS's `disconnect_player`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Application-driven graceful drop (kick, surrender, leave match)                |
+| Aspect | `halt_and_disconnect` | `remove_player` |
+| --- | --- | --- |
+| This session afterwards | **Halted** — it never advances again | Keeps running once the removal commits |
+| Other peers | Those that learn of it only from this session fail closed too | They agree on one cut and keep playing |
+| Dropped player's input | Not frozen | Repeats the input at the agreed cut |
+| Emits `FortressEvent::PeerDropped` | **No** | **Yes, when the removal commits**, followed by `Disconnected` |
+| Depends on `DisconnectBehavior` | No | No |
+| Spectator handles | Disconnects only that spectator; the session keeps running | Rejected with `DisconnectInvalidHandle` |
+| Use it to | End the match | Kick a player, or let one surrender or leave |
 
-If you are writing new code, prefer `remove_player`. Reach for `disconnect_player` only when porting GGRS code that depends on its specific halt-on-drop semantics under `DisconnectBehavior::Halt`.
+`halt_and_disconnect` was named `disconnect_player` up to 0.16.
 
 ---
 
@@ -3528,8 +3527,8 @@ This section documents all configuration options available when building a sessi
 | `with_check_distance(frames)`            | 2                             | Frames to resimulate in SyncTestSession                                                            |
 | `with_violation_observer(observer)`      | None                          | Custom observer for spec violations                                                                |
 | `add_player(type, handle)`               | —                             | Register a player (local, remote, or spectator)                                                    |
-| `add_local_player(handle)`               | —                             | Convenience: add a local player by handle index                                                    |
-| `add_remote_player(handle, addr)`        | —                             | Convenience: add a remote player by handle index and address                                       |
+| `add_local_player(handle)`               | —                             | Convenience: add a local player at a `PlayerHandle`                                                |
+| `add_remote_player(handle, addr)`        | —                             | Convenience: add a remote player at a `PlayerHandle`                                               |
 | `with_sync_config(config)`               | `SyncConfig::default()`       | Synchronization protocol settings                                                                  |
 | `with_protocol_config(config)`           | `ProtocolConfig::default()`   | Network protocol behavior                                                                          |
 | `with_spectator_config(config)`          | `SpectatorConfig::default()`  | Spectator session behavior                                                                         |
@@ -4066,9 +4065,9 @@ let violation = SpecViolation::new(
 // Direct JSON serialization
 let json = serde_json::to_string(&violation)?;
 
-// Or use the fallible convenience methods (preserve JsonSerializationError)
-let json = violation.try_to_json()?;
-let json_pretty = violation.try_to_json_pretty()?;
+// Or use the convenience methods (preserve JsonSerializationError)
+let json = violation.to_json()?;
+let json_pretty = violation.to_json_pretty()?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 

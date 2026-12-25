@@ -252,7 +252,7 @@ individually sound:
    produce. Soundness (induction over every freeze source in an
    uncommitted world): an abort restore freezes at the pre-attempt
    `f0 <= S = F - 1`; a peer that never reopened keeps `f0`; a
-   user-initiated `disconnect_player`/`remove_player` against the
+   user-initiated `halt_and_disconnect`/`remove_player` against the
    in-flight joiner cannot freeze a reopened slot mid-attempt (the
    public entry points close the attempt first — see
    `close_reopened_pending_before_user_disconnect`,
@@ -391,7 +391,7 @@ Source: `P2PSession::close_reopened_pending_before_user_disconnect` in
 
 Closes a REOPENED pending reactivation before a user-initiated
 disconnect/removal touches the attempt's joiner (session-33 round-3
-review Finding 2) — the public `disconnect_player`
+review Finding 2) — the public `halt_and_disconnect`
 and `remove_player` entry points call this
 first whenever the kicked handle's address is the pending attempt's
 joiner address.

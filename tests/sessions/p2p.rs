@@ -123,7 +123,7 @@ fn default_sync_timeout_emits_one_public_event_after_twenty_seconds() -> Result<
 }
 
 #[test]
-fn test_disconnect_player() -> Result<(), FortressError> {
+fn test_halt_and_disconnect() -> Result<(), FortressError> {
     let clock = TestClock::new();
     let (socket, _addr0) = create_unconnected_socket(10000);
     let remote_addr: SocketAddr = ([127, 0, 0, 1], 10001).into();
@@ -136,11 +136,11 @@ fn test_disconnect_player() -> Result<(), FortressError> {
         .add_player(PlayerType::Spectator(spec_addr), PlayerHandle::new(2))?
         .start_p2p_session(socket)?;
 
-    assert!(sess.disconnect_player(PlayerHandle::new(5)).is_err()); // invalid handle
-    assert!(sess.disconnect_player(PlayerHandle::new(0)).is_err()); // for now, local players cannot be disconnected
-    assert!(sess.disconnect_player(PlayerHandle::new(1)).is_ok());
-    assert!(sess.disconnect_player(PlayerHandle::new(1)).is_err()); // already disconnected
-    assert!(sess.disconnect_player(PlayerHandle::new(2)).is_ok());
+    assert!(sess.halt_and_disconnect(PlayerHandle::new(5)).is_err()); // invalid handle
+    assert!(sess.halt_and_disconnect(PlayerHandle::new(0)).is_err()); // for now, local players cannot be disconnected
+    assert!(sess.halt_and_disconnect(PlayerHandle::new(1)).is_ok());
+    assert!(sess.halt_and_disconnect(PlayerHandle::new(1)).is_err()); // already disconnected
+    assert!(sess.halt_and_disconnect(PlayerHandle::new(2)).is_ok());
 
     Ok(())
 }
@@ -175,7 +175,7 @@ fn test_synchronize_p2p_sessions() -> Result<(), FortressError> {
 }
 
 #[test]
-fn disconnect_player_notifies_remote_without_timeout() -> Result<(), FortressError> {
+fn halt_and_disconnect_notifies_remote_without_timeout() -> Result<(), FortressError> {
     let clock = TestClock::new();
     let (s1, s2, a1, a2) = create_channel_pair();
     let mut sess1 = SessionBuilder::<StubConfig>::new()
@@ -193,7 +193,7 @@ fn disconnect_player_notifies_remote_without_timeout() -> Result<(), FortressErr
     drain_sync_events(&mut sess1, &mut sess2);
     let disconnect_started = clock.now();
 
-    sess1.disconnect_player(PlayerHandle::new(1))?;
+    sess1.halt_and_disconnect(PlayerHandle::new(1))?;
     poll_with_advance(&mut sess1, &mut sess2, &clock, 3);
 
     let disconnects = sess2

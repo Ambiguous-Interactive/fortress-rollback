@@ -543,17 +543,15 @@ fn p2p_explicit_remove_uses_coordinated_continue_without_under_halt_config(
 #[test]
 fn p2p_halt_default_stops_advancing_on_peer_drop() -> Result<(), FortressError> {
     // For the Halt path we verify two things:
-    // 1. Calling `disconnect_player` on a session built with the default
-    //    `DisconnectBehavior::Halt` does NOT emit `FortressEvent::PeerDropped`
-    //    (that is exclusive to the `ContinueWithout` flow).
+    // 1. Calling `halt_and_disconnect` on a session built with the default
+    //    `DisconnectBehavior::Halt` emits no event.
     // 2. The session stops advancing after the drop instead of substituting
     //    default input for the disconnected peer.
     //
     // We deliberately exercise this path on a 2-player session, not 3-player.
-    // On 3-player Halt sessions, calling `disconnect_player` mid-session
+    // On 3-player Halt sessions, calling `halt_and_disconnect` mid-session
     // triggers a rollback that interacts with multi-peer sync state in ways
-    // unrelated to Feature 5; the legacy halt semantics are extensively
-    // covered elsewhere.
+    // unrelated to this test.
 
     let clock = TestClock::new();
     let (s1, s2, a1, a2) = create_channel_pair();
@@ -583,7 +581,7 @@ fn p2p_halt_default_stops_advancing_on_peer_drop() -> Result<(), FortressError> 
     // Disconnect the remote peer.
     let current_before_disconnect = sess1.current_frame();
     let confirmed_before_disconnect = sess1.confirmed_frame();
-    sess1.disconnect_player(PlayerHandle::new(1)).unwrap();
+    sess1.halt_and_disconnect(PlayerHandle::new(1)).unwrap();
     assert_eq!(sess1.current_state(), SessionState::Synchronizing);
 
     sess1.add_local_input(PlayerHandle::new(0), StubInput { inp: 99 })?;
@@ -603,18 +601,9 @@ fn p2p_halt_default_stops_advancing_on_peer_drop() -> Result<(), FortressError> 
         "Halt behavior must not advance confirmed_frame after disconnect"
     );
 
-    // Drain events: we expect no PeerDropped to ever be emitted on the
-    // Halt path. (Disconnected may or may not be present depending on
-    // legacy code paths — the Halt path here uses the legacy explicit
-    // disconnect API which doesn't emit Disconnected either.)
+    // The application asked for this disconnect, so no event reports it back.
     let events: Vec<_> = sess1.events().collect();
-    assert!(
-        !events
-            .iter()
-            .any(|e| matches!(e, FortressEvent::PeerDropped { .. })),
-        "Halt behavior must not emit PeerDropped events; got {:?}",
-        events
-    );
+    assert!(events.is_empty(), "got {events:?}");
 
     Ok(())
 }
@@ -1008,7 +997,7 @@ fn p2p_continue_without_goodbye_commits_receiver_without_timeout() -> Result<(),
     drain_sync_events(&mut sess1, &mut sess2);
     let disconnect_started = clock.now();
 
-    sess1.disconnect_player(PlayerHandle::new(1))?;
+    sess1.halt_and_disconnect(PlayerHandle::new(1))?;
     poll_with_advance(&mut sess1, &mut sess2, &clock, 3);
 
     let events: Vec<_> = sess2.events().collect();
@@ -9948,7 +9937,7 @@ fn p2p_removed_target_learns_its_removal_when_one_survivor_remains() -> Result<(
 // #1003: a `ContinueWithout` survivor used to adopt a peer's gossiped
 // `{disconnected, F}` status through `update_player_disconnects`' propagated
 // path when no coordinated-drop state covered the slot, freezing the slot
-// without a certificate and continuing. A halted legacy `disconnect_player`
+// without a certificate and continuing. A halted `halt_and_disconnect`
 // caller keeps gossiping that status, so two running peers could confirm
 // different inputs for the same frame. An uncertified first-time adoption now
 // fails closed instead.
@@ -9998,7 +9987,7 @@ fn drain_peer_dropped(session: &mut P2PSession<StubConfig>, into: &mut Vec<Playe
 }
 
 /// N=3, all `ContinueWithout`. X's receipt of Y lags, then X kicks Y with the
-/// legacy `disconnect_player` and its Goodbyes to Y are lost. X halts but keeps
+/// `halt_and_disconnect` and its Goodbyes to Y are lost. X halts but keeps
 /// gossiping `{Y: disconnected, L}`. Before #1003, Z adopted that claim with no
 /// certificate, emitted `PeerDropped(Y)`, kept running and confirmed Y frozen
 /// at `L` while Y confirmed its own real inputs for the same frames.
@@ -10093,7 +10082,7 @@ fn run_uncertified_gossip_adoption_n3(
     if suppress_goodbye {
         blocked.block(x_addr, y_addr);
     }
-    sess_x.disconnect_player(h_y)?;
+    sess_x.halt_and_disconnect(h_y)?;
     assert_ne!(
         sess_x.current_state(),
         SessionState::Running,
@@ -10236,17 +10225,17 @@ fn p2p_n4_uncertified_relay_adoption_does_not_diverge_survivors() -> Result<(), 
     blocked.block(a_addr, c_addr);
     blocked.block(a_addr, d_addr);
     blocked.block(d_addr, b_addr);
-    sess_a.disconnect_player(h[3])?;
+    sess_a.halt_and_disconnect(h[3])?;
     for i in 0..10_u32 {
         step!(2, [false, true, true, true], 200 + i);
     }
 
-    sess_d.disconnect_player(h[0])?;
+    sess_d.halt_and_disconnect(h[0])?;
     for i in 0..20_u32 {
         step!(2, [false, true, true, false], 300 + i);
     }
 
-    sess_d.disconnect_player(h[1])?;
+    sess_d.halt_and_disconnect(h[1])?;
     for i in 0..20_u32 {
         step!(2, [false, true, true, false], 400 + i);
     }

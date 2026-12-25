@@ -9,8 +9,8 @@ Fortress Rollback is the correctness-first, verified fork of the original `ggrs`
 
 ## Upgrading from 0.16
 
-The next release removes API and import paths that duplicated another form (#1163, #1173). Each removed item has a direct
-replacement:
+The next release removes API and import paths that duplicated another form, and renames one method (#1163, #1173). Each
+removed item has a direct replacement:
 
 | Removed | Use instead |
 | --- | --- |
@@ -24,14 +24,38 @@ replacement:
 | `FortressError::SerializationError { context }` | `SerializationErrorStructured { kind }` |
 | `FortressError::InternalError { context }` | `InternalErrorStructured { kind }` |
 | `FortressError::SocketError { context }` | `SocketErrorStructured { kind }` |
+| `P2PSession::disconnect_player` | `halt_and_disconnect` to end the session, or `remove_player` to drop one player and keep playing |
+| `try_to_json`, `try_to_json_pretty` | `to_json`, `to_json_pretty`, which now return `Result` |
+| `local_player_handles_iter`, `remote_player_handles_iter`, `spectator_handles_iter`, `all_player_handles_iter`, `handles_by_address_iter` | The same name without `_iter`, which returns a `HandleVec` |
+| `add_local_player(0)`, `add_remote_player(1, addr)` | `add_local_player(PlayerHandle::new(0))`, `add_remote_player(PlayerHandle::new(1), addr)` |
+| `add_reserved_player(addr, handle)` | `add_reserved_player(handle, addr)` |
 | `fortress_rollback::network::codec` | `fortress_rollback::codec` |
 | `fortress_rollback::network::tokio_socket` | `fortress_rollback::tokio_socket` |
 | Other paths through `sessions`, `network`, `error`, `frame_info`, `input_queue`, `sync_layer` or `time_sync` | The same name at the crate root, such as `fortress_rollback::ReplaySession`. Internal items are only in the unstable `__internal` (#1173) |
 
 Release 0.16 no longer returned the removed error variants, so a match only needs those arms deleted.
 If you built one yourself, use the matching kind's `Custom(&'static str)` variant. It takes a static
-string, so log any run-time detail separately. To keep the old `Option` from a spectator start, add
-`.ok()`.
+string, so log any run-time detail separately. To keep the old `Option` from a spectator start or from
+`to_json`, add `.ok()`.
+
+`halt_and_disconnect` behaves as `disconnect_player` did. The old name hid that it ends the session,
+so check each call: most code that kicks a player wants `remove_player`.
+
+A `HandleVec` holds up to eight handles without allocating. It does not borrow the session, so the loop
+body can call `add_local_input`:
+
+```rust
+// Before
+let handles: Vec<_> = session.local_player_handles_iter().collect();
+for handle in handles {
+    session.add_local_input(handle, input)?;
+}
+
+// After
+for handle in session.local_player_handles() {
+    session.add_local_input(handle, input)?;
+}
+```
 
 `with_spectator_config` replaces the whole config, so set both spectator values in one call:
 
@@ -430,10 +454,8 @@ The `sync-send` feature flag remains compatible. Fortress Rollback adds several 
 | `hot-join`           | Peers can join/rejoin a running session via a state snapshot (requires `Config::State: Serialize + DeserializeOwned`) | ✅               |
 | `z3-verification-bundled` | `z3-verification` with a bundled Z3 build (no system Z3 needed) | ✅               |
 
-> **Note:** The `json` feature enables Result-returning `try_to_json()` and
-> `try_to_json_pretty()` methods on telemetry and metrics types. The legacy `to_json()` and
-> `to_json_pretty()` methods remain `Option<String>` compatibility wrappers that erase the
-> `JsonSerializationError`; migrate to the `try_` forms when failure details matter. Without this
+> **Note:** The `json` feature enables Result-returning `to_json()` and
+> `to_json_pretty()` methods on telemetry and metrics types. Without this
 > feature, the `serde_json` dependency is not included, reducing the default dependency count.
 
 For detailed feature documentation, see the [User Guide](user-guide.md#feature-flags).
@@ -1076,11 +1098,11 @@ match session.remove_player(conceding_remote) {
 }
 ```
 
-The legacy `disconnect_player` is preserved for back-compat. New code should prefer `remove_player` for graceful drops, but must account for its asynchronous certificate: keep calling `poll_remote_clients`, treat `PeerDropped` as commit evidence, and treat a return to `Synchronizing` without that event as fail-closed. See [User Guide — Choosing Between `disconnect_player` and `remove_player`](user-guide.md#choosing-between-disconnect_player-and-remove_player) for the full distinction.
+`disconnect_player` was later renamed to `halt_and_disconnect` (see [Upgrading from 0.16](#upgrading-from-016)). New code should prefer `remove_player` for graceful drops, but must account for its asynchronous certificate: keep calling `poll_remote_clients`, treat `PeerDropped` as commit evidence, and treat a return to `Synchronizing` without that event as fail-closed. See [User Guide — Choosing Between `halt_and_disconnect` and `remove_player`](user-guide.md#choosing-between-halt_and_disconnect-and-remove_player) for the full distinction.
 
 ### Before / After: `handles_by_address` now takes `&T::Address`
 
-`PlayerRegistry::handles_by_address`, `PlayerRegistry::handles_by_address_iter`, and the `P2PSession` forwarders now borrow the address rather than taking ownership. Pass `&addr` instead of `addr` at every call site.
+`PlayerRegistry::handles_by_address`, `PlayerRegistry::handles_by_address_iter`, and the `P2PSession` forwarders now borrow the address rather than taking ownership. Pass `&addr` instead of `addr` at every call site. (The `_iter` form was later removed.)
 
 ```rust
 // Before: address taken by value (cloned at call site for owned variables).

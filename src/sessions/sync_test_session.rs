@@ -422,43 +422,7 @@ impl<T: Config> SyncTestSession<T> {
     /// ```
     #[must_use]
     pub fn local_player_handles(&self) -> HandleVec {
-        self.local_player_handles_iter().collect()
-    }
-
-    /// Returns an iterator over all player handles in the session.
-    ///
-    /// This is a zero-allocation alternative to [`local_player_handles`].
-    /// In a sync test session, all players are local (simulated locally for
-    /// determinism testing), so this iterates over all player handles.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use fortress_rollback::{SyncTestSession, PlayerHandle, FortressError};
-    /// # use std::net::SocketAddr;
-    /// # struct TestConfig;
-    /// # impl fortress_rollback::Config for TestConfig {
-    /// #     type Input = u32;
-    /// #     type State = Vec<u8>;
-    /// #     type Address = SocketAddr;
-    /// # }
-    /// # fn main() -> Result<(), FortressError> {
-    /// let session: SyncTestSession<TestConfig> =
-    ///     fortress_rollback::SessionBuilder::new()
-    ///         .with_num_players(2)?
-    ///         .with_check_distance(2)
-    ///         .start_synctest_session()?;
-    ///
-    /// let count = session.local_player_handles_iter().count();
-    /// assert_eq!(count, 2);
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// [`local_player_handles`]: Self::local_player_handles
-    #[must_use = "iterators are lazy and do nothing unless consumed"]
-    pub fn local_player_handles_iter(&self) -> impl Iterator<Item = PlayerHandle> {
-        (0..self.num_players).map(PlayerHandle::new)
+        (0..self.num_players).map(PlayerHandle::new).collect()
     }
 
     /// Returns the single player's handle if there is exactly one player.
@@ -543,7 +507,7 @@ impl<T: Config> SyncTestSession<T> {
     /// ```
     #[must_use]
     pub fn local_player_handle(&self) -> Option<PlayerHandle> {
-        self.local_player_handles_iter().next()
+        (self.num_players > 0).then_some(PlayerHandle::new(0))
     }
 
     /// Returns an iterator that drains all pending events from the session.

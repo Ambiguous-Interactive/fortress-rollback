@@ -4526,8 +4526,8 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                     // terminal, so the expected observation is non-recovery.
                     if !dead[*by] && !dead[*target] {
                         let handle = PlayerHandle::new(*target);
-                        if let Err(error) = peers[*by].session.disconnect_player(handle) {
-                            oracle.observe_session_error("disconnect_player", *by, step, &error);
+                        if let Err(error) = peers[*by].session.halt_and_disconnect(handle) {
+                            oracle.observe_session_error("halt_and_disconnect", *by, step, &error);
                         } else {
                             retire_peer_for_lifecycle(
                                 *target,

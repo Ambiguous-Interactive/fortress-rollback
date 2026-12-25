@@ -2,8 +2,8 @@
 # rustdoc-toolchain=nightly-2026-08-26
 # all-features-excludes=z3-verification,z3-verification-bundled (test/build-only)
 # generated-by=scripts/api/public_api_census.py
-# symbols=1986
-# textual-paths=1980
+# symbols=1948
+# textual-paths=1942
 path	kind	availability	documented	owner	usage-evidence	risk	disposition	alias-of	source
 fortress_rollback	module	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/lib.rs
 fortress_rollback::BlankPrediction	struct	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/input_queue/prediction.rs
@@ -254,8 +254,6 @@ fortress_rollback::HotJoinMetrics::millis_to_running	struct_field	all-features	y
 fortress_rollback::HotJoinMetrics::polls_to_running	struct_field	all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::HotJoinMetrics::to_json	function	all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/metrics.rs
 fortress_rollback::HotJoinMetrics::to_json_pretty	function	all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/metrics.rs
-fortress_rollback::HotJoinMetrics::try_to_json	function	all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/metrics.rs
-fortress_rollback::HotJoinMetrics::try_to_json_pretty	function	all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/metrics.rs
 fortress_rollback::IncompatibleSessionReason	enum	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/lib.rs
 fortress_rollback::IncompatibleSessionReason::ConfigDigest	variant	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
 fortress_rollback::IncompatibleSessionReason::ConfigDigest::ours	struct_field	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
@@ -508,7 +506,6 @@ fortress_rollback::P2PSession	struct	no-default+all-features	yes	sessions	rustdo
 fortress_rollback::P2PSession::add_local_input	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
 fortress_rollback::P2PSession::advance_frame	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
 fortress_rollback::P2PSession::all_player_handles	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session/handles.rs
-fortress_rollback::P2PSession::all_player_handles_iter	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session/handles.rs
 fortress_rollback::P2PSession::all_sync_health	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session/lifecycle.rs
 fortress_rollback::P2PSession::confirmed_frame	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
 fortress_rollback::P2PSession::confirmed_inputs_for_frame	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
@@ -532,11 +529,10 @@ fortress_rollback::P2PSession::diagnostic_replay_drop_control_bytes	function	all
 fortress_rollback::P2PSession::diagnostic_sometimes_state_vector	function	no-default+all-features	no	sessions	rustdoc-contract	hidden-semver-surface	keep-compatibility	-	src/sessions/p2p_session/diagnostics.rs
 fortress_rollback::P2PSession::diagnostic_terminal_replay_prepare_bytes	function	no-default+all-features	no	sessions	rustdoc-contract	hidden-semver-surface	keep-compatibility	-	src/sessions/p2p_session/diagnostics.rs
 fortress_rollback::P2PSession::disconnect_behavior	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
-fortress_rollback::P2PSession::disconnect_player	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
 fortress_rollback::P2PSession::events	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
 fortress_rollback::P2PSession::frames_ahead	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
+fortress_rollback::P2PSession::halt_and_disconnect	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
 fortress_rollback::P2PSession::handles_by_address	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session/handles.rs
-fortress_rollback::P2PSession::handles_by_address_iter	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session/handles.rs
 fortress_rollback::P2PSession::handshake_trace	function	all-features	no	sessions	rustdoc-contract	hidden-semver-surface	keep-compatibility	-	src/sessions/p2p_session.rs
 fortress_rollback::P2PSession::hot_join_metrics	function	all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
 fortress_rollback::P2PSession::in_lockstep_mode	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
@@ -551,7 +547,6 @@ fortress_rollback::P2PSession::last_verified_frame	function	no-default+all-featu
 fortress_rollback::P2PSession::local_player_handle	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session/handles.rs
 fortress_rollback::P2PSession::local_player_handle_required	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session/handles.rs
 fortress_rollback::P2PSession::local_player_handles	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session/handles.rs
-fortress_rollback::P2PSession::local_player_handles_iter	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session/handles.rs
 fortress_rollback::P2PSession::max_prediction	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
 fortress_rollback::P2PSession::metrics	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
 fortress_rollback::P2PSession::network_stats	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
@@ -567,11 +562,9 @@ fortress_rollback::P2PSession::recover_confirmed_inputs	function	no-default+all-
 fortress_rollback::P2PSession::remote_player_handle	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session/handles.rs
 fortress_rollback::P2PSession::remote_player_handle_required	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session/handles.rs
 fortress_rollback::P2PSession::remote_player_handles	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session/handles.rs
-fortress_rollback::P2PSession::remote_player_handles_iter	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session/handles.rs
 fortress_rollback::P2PSession::remove_player	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
 fortress_rollback::P2PSession::set_input_delay	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
 fortress_rollback::P2PSession::spectator_handles	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session/handles.rs
-fortress_rollback::P2PSession::spectator_handles_iter	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session/handles.rs
 fortress_rollback::P2PSession::sync_health	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
 fortress_rollback::P2PSession::take_replay	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
 fortress_rollback::P2PSession::telemetry	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/p2p_session.rs
@@ -601,8 +594,6 @@ fortress_rollback::PeerMetrics::portability_risk_messages_sent	struct_field	no-d
 fortress_rollback::PeerMetrics::remote_frame_advantage	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::to_json	function	all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::to_json_pretty	function	all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/metrics.rs
-fortress_rollback::PeerMetrics::try_to_json	function	all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/metrics.rs
-fortress_rollback::PeerMetrics::try_to_json_pretty	function	all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/metrics.rs
 fortress_rollback::PlayerHandle	struct	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/lib.rs
 fortress_rollback::PlayerHandle::as_usize	function	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/lib.rs
 fortress_rollback::PlayerHandle::is_spectator_for	function	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/lib.rs
@@ -610,16 +601,13 @@ fortress_rollback::PlayerHandle::is_valid_player_for	function	no-default+all-fea
 fortress_rollback::PlayerHandle::new	function	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/lib.rs
 fortress_rollback::PlayerRegistry	struct	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/player_registry.rs
 fortress_rollback::PlayerRegistry::all_player_handles	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/player_registry.rs
-fortress_rollback::PlayerRegistry::all_player_handles_iter	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/player_registry.rs
 fortress_rollback::PlayerRegistry::handles	struct_field	no-default+all-features	yes	sessions	public-data-shape	exhaustive-data-shape	keep-supported	-	src/sessions/player_registry.rs
 fortress_rollback::PlayerRegistry::handles_by_address	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/player_registry.rs
-fortress_rollback::PlayerRegistry::handles_by_address_iter	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/player_registry.rs
 fortress_rollback::PlayerRegistry::is_local_player	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/player_registry.rs
 fortress_rollback::PlayerRegistry::is_remote_player	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/player_registry.rs
 fortress_rollback::PlayerRegistry::is_spectator_handle	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/player_registry.rs
 fortress_rollback::PlayerRegistry::local_player_handle_required	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/player_registry.rs
 fortress_rollback::PlayerRegistry::local_player_handles	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/player_registry.rs
-fortress_rollback::PlayerRegistry::local_player_handles_iter	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/player_registry.rs
 fortress_rollback::PlayerRegistry::new	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/player_registry.rs
 fortress_rollback::PlayerRegistry::num_local_players	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/player_registry.rs
 fortress_rollback::PlayerRegistry::num_players	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/player_registry.rs
@@ -628,10 +616,8 @@ fortress_rollback::PlayerRegistry::num_spectators	function	no-default+all-featur
 fortress_rollback::PlayerRegistry::player_type	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/player_registry.rs
 fortress_rollback::PlayerRegistry::remote_player_handle_required	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/player_registry.rs
 fortress_rollback::PlayerRegistry::remote_player_handles	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/player_registry.rs
-fortress_rollback::PlayerRegistry::remote_player_handles_iter	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/player_registry.rs
 fortress_rollback::PlayerRegistry::remotes	struct_field	no-default+all-features	yes	sessions	public-data-shape	exhaustive-data-shape	keep-supported	-	src/sessions/player_registry.rs
 fortress_rollback::PlayerRegistry::spectator_handles	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/player_registry.rs
-fortress_rollback::PlayerRegistry::spectator_handles_iter	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/player_registry.rs
 fortress_rollback::PlayerRegistry::spectators	struct_field	no-default+all-features	yes	sessions	public-data-shape	exhaustive-data-shape	keep-supported	-	src/sessions/player_registry.rs
 fortress_rollback::PlayerType	enum	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/lib.rs
 fortress_rollback::PlayerType::Local	variant	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
@@ -803,8 +789,6 @@ fortress_rollback::SessionMetrics::socket	struct_field	no-default+all-features	y
 fortress_rollback::SessionMetrics::stall_count	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::SessionMetrics::to_json	function	all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/metrics.rs
 fortress_rollback::SessionMetrics::to_json_pretty	function	all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/metrics.rs
-fortress_rollback::SessionMetrics::try_to_json	function	all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/metrics.rs
-fortress_rollback::SessionMetrics::try_to_json_pretty	function	all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/metrics.rs
 fortress_rollback::SessionMetrics::unknown_source_packets	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::SessionMetrics::visual_frames	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::SessionMetrics::wait_recommendations	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
@@ -895,7 +879,6 @@ fortress_rollback::SyncTestSession::events	function	no-default+all-features	yes	
 fortress_rollback::SyncTestSession::local_player_handle	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/sync_test_session.rs
 fortress_rollback::SyncTestSession::local_player_handle_required	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/sync_test_session.rs
 fortress_rollback::SyncTestSession::local_player_handles	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/sync_test_session.rs
-fortress_rollback::SyncTestSession::local_player_handles_iter	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/sync_test_session.rs
 fortress_rollback::SyncTestSession::max_prediction	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/sync_test_session.rs
 fortress_rollback::SyncTestSession::num_players	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/sync_test_session.rs
 fortress_rollback::SyncTestSession::violation_observer	function	no-default+all-features	yes	sessions	rustdoc-contract	supported-public-contract	keep-supported	-	src/sessions/sync_test_session.rs
@@ -1121,16 +1104,13 @@ fortress_rollback::__internal::PlayerInput::input	struct_field	no-default+all-fe
 fortress_rollback::__internal::PlayerInput::new	function	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/frame_info.rs
 fortress_rollback::__internal::PlayerRegistry	alias	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry	src/lib.rs
 fortress_rollback::__internal::PlayerRegistry::all_player_handles	function	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::all_player_handles	src/sessions/player_registry.rs
-fortress_rollback::__internal::PlayerRegistry::all_player_handles_iter	function	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::all_player_handles_iter	src/sessions/player_registry.rs
 fortress_rollback::__internal::PlayerRegistry::handles	struct_field	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::handles	src/sessions/player_registry.rs
 fortress_rollback::__internal::PlayerRegistry::handles_by_address	function	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::handles_by_address	src/sessions/player_registry.rs
-fortress_rollback::__internal::PlayerRegistry::handles_by_address_iter	function	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::handles_by_address_iter	src/sessions/player_registry.rs
 fortress_rollback::__internal::PlayerRegistry::is_local_player	function	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::is_local_player	src/sessions/player_registry.rs
 fortress_rollback::__internal::PlayerRegistry::is_remote_player	function	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::is_remote_player	src/sessions/player_registry.rs
 fortress_rollback::__internal::PlayerRegistry::is_spectator_handle	function	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::is_spectator_handle	src/sessions/player_registry.rs
 fortress_rollback::__internal::PlayerRegistry::local_player_handle_required	function	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::local_player_handle_required	src/sessions/player_registry.rs
 fortress_rollback::__internal::PlayerRegistry::local_player_handles	function	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::local_player_handles	src/sessions/player_registry.rs
-fortress_rollback::__internal::PlayerRegistry::local_player_handles_iter	function	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::local_player_handles_iter	src/sessions/player_registry.rs
 fortress_rollback::__internal::PlayerRegistry::new	function	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::new	src/sessions/player_registry.rs
 fortress_rollback::__internal::PlayerRegistry::num_local_players	function	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::num_local_players	src/sessions/player_registry.rs
 fortress_rollback::__internal::PlayerRegistry::num_players	function	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::num_players	src/sessions/player_registry.rs
@@ -1139,10 +1119,8 @@ fortress_rollback::__internal::PlayerRegistry::num_spectators	function	no-defaul
 fortress_rollback::__internal::PlayerRegistry::player_type	function	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::player_type	src/sessions/player_registry.rs
 fortress_rollback::__internal::PlayerRegistry::remote_player_handle_required	function	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::remote_player_handle_required	src/sessions/player_registry.rs
 fortress_rollback::__internal::PlayerRegistry::remote_player_handles	function	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::remote_player_handles	src/sessions/player_registry.rs
-fortress_rollback::__internal::PlayerRegistry::remote_player_handles_iter	function	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::remote_player_handles_iter	src/sessions/player_registry.rs
 fortress_rollback::__internal::PlayerRegistry::remotes	struct_field	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::remotes	src/sessions/player_registry.rs
 fortress_rollback::__internal::PlayerRegistry::spectator_handles	function	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::spectator_handles	src/sessions/player_registry.rs
-fortress_rollback::__internal::PlayerRegistry::spectator_handles_iter	function	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::spectator_handles_iter	src/sessions/player_registry.rs
 fortress_rollback::__internal::PlayerRegistry::spectators	struct_field	no-default+all-features	no	verification	workspace-verification-export	duplicate-callable-path	keep-verification-compatibility	fortress_rollback::PlayerRegistry::spectators	src/sessions/player_registry.rs
 fortress_rollback::__internal::ProtocolState	enum	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/network/protocol/state.rs
 fortress_rollback::__internal::ProtocolState::Disconnected	variant	no-default+all-features	no	verification	public-data-shape	hidden-semver-surface	keep-verification-compatibility	-	src/network/protocol/state.rs
@@ -1245,8 +1223,6 @@ fortress_rollback::metrics::HotJoinMetrics::millis_to_running	struct_field	all-f
 fortress_rollback::metrics::HotJoinMetrics::polls_to_running	struct_field	all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::HotJoinMetrics::polls_to_running	src/metrics.rs
 fortress_rollback::metrics::HotJoinMetrics::to_json	function	all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::HotJoinMetrics::to_json	src/metrics.rs
 fortress_rollback::metrics::HotJoinMetrics::to_json_pretty	function	all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::HotJoinMetrics::to_json_pretty	src/metrics.rs
-fortress_rollback::metrics::HotJoinMetrics::try_to_json	function	all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::HotJoinMetrics::try_to_json	src/metrics.rs
-fortress_rollback::metrics::HotJoinMetrics::try_to_json_pretty	function	all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::HotJoinMetrics::try_to_json_pretty	src/metrics.rs
 fortress_rollback::metrics::MessageKind	alias	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::MessageKind	src/metrics.rs
 fortress_rollback::metrics::MessageKind::ALL	assoc_const	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::MessageKind::ALL	src/metrics.rs
 fortress_rollback::metrics::MessageKind::COUNT	assoc_const	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::MessageKind::COUNT	src/metrics.rs
@@ -1301,8 +1277,6 @@ fortress_rollback::metrics::PeerMetrics::portability_risk_messages_sent	struct_f
 fortress_rollback::metrics::PeerMetrics::remote_frame_advantage	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::remote_frame_advantage	src/metrics.rs
 fortress_rollback::metrics::PeerMetrics::to_json	function	all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::to_json	src/metrics.rs
 fortress_rollback::metrics::PeerMetrics::to_json_pretty	function	all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::to_json_pretty	src/metrics.rs
-fortress_rollback::metrics::PeerMetrics::try_to_json	function	all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::try_to_json	src/metrics.rs
-fortress_rollback::metrics::PeerMetrics::try_to_json_pretty	function	all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::PeerMetrics::try_to_json_pretty	src/metrics.rs
 fortress_rollback::metrics::RollbackDepthHistogram	alias	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::RollbackDepthHistogram	src/metrics.rs
 fortress_rollback::metrics::RollbackDepthHistogram::BUCKETS	assoc_const	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::RollbackDepthHistogram::BUCKETS	src/metrics.rs
 fortress_rollback::metrics::RollbackDepthHistogram::bucket	function	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::RollbackDepthHistogram::bucket	src/metrics.rs
@@ -1334,8 +1308,6 @@ fortress_rollback::metrics::SessionMetrics::socket	struct_field	no-default+all-f
 fortress_rollback::metrics::SessionMetrics::stall_count	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::SessionMetrics::stall_count	src/metrics.rs
 fortress_rollback::metrics::SessionMetrics::to_json	function	all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::SessionMetrics::to_json	src/metrics.rs
 fortress_rollback::metrics::SessionMetrics::to_json_pretty	function	all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::SessionMetrics::to_json_pretty	src/metrics.rs
-fortress_rollback::metrics::SessionMetrics::try_to_json	function	all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::SessionMetrics::try_to_json	src/metrics.rs
-fortress_rollback::metrics::SessionMetrics::try_to_json_pretty	function	all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::SessionMetrics::try_to_json_pretty	src/metrics.rs
 fortress_rollback::metrics::SessionMetrics::unknown_source_packets	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::SessionMetrics::unknown_source_packets	src/metrics.rs
 fortress_rollback::metrics::SessionMetrics::visual_frames	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::SessionMetrics::visual_frames	src/metrics.rs
 fortress_rollback::metrics::SessionMetrics::wait_recommendations	struct_field	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::SessionMetrics::wait_recommendations	src/metrics.rs
@@ -1564,7 +1536,6 @@ fortress_rollback::prelude::P2PSession	alias	no-default+all-features	yes	core	pr
 fortress_rollback::prelude::P2PSession::add_local_input	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::add_local_input	src/sessions/p2p_session.rs
 fortress_rollback::prelude::P2PSession::advance_frame	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::advance_frame	src/sessions/p2p_session.rs
 fortress_rollback::prelude::P2PSession::all_player_handles	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::all_player_handles	src/sessions/p2p_session/handles.rs
-fortress_rollback::prelude::P2PSession::all_player_handles_iter	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::all_player_handles_iter	src/sessions/p2p_session/handles.rs
 fortress_rollback::prelude::P2PSession::all_sync_health	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::all_sync_health	src/sessions/p2p_session/lifecycle.rs
 fortress_rollback::prelude::P2PSession::confirmed_frame	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::confirmed_frame	src/sessions/p2p_session.rs
 fortress_rollback::prelude::P2PSession::confirmed_inputs_for_frame	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::confirmed_inputs_for_frame	src/sessions/p2p_session.rs
@@ -1588,11 +1559,10 @@ fortress_rollback::prelude::P2PSession::diagnostic_replay_drop_control_bytes	fun
 fortress_rollback::prelude::P2PSession::diagnostic_sometimes_state_vector	function	no-default+all-features	no	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::diagnostic_sometimes_state_vector	src/sessions/p2p_session/diagnostics.rs
 fortress_rollback::prelude::P2PSession::diagnostic_terminal_replay_prepare_bytes	function	no-default+all-features	no	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::diagnostic_terminal_replay_prepare_bytes	src/sessions/p2p_session/diagnostics.rs
 fortress_rollback::prelude::P2PSession::disconnect_behavior	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::disconnect_behavior	src/sessions/p2p_session.rs
-fortress_rollback::prelude::P2PSession::disconnect_player	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::disconnect_player	src/sessions/p2p_session.rs
 fortress_rollback::prelude::P2PSession::events	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::events	src/sessions/p2p_session.rs
 fortress_rollback::prelude::P2PSession::frames_ahead	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::frames_ahead	src/sessions/p2p_session.rs
+fortress_rollback::prelude::P2PSession::halt_and_disconnect	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::halt_and_disconnect	src/sessions/p2p_session.rs
 fortress_rollback::prelude::P2PSession::handles_by_address	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::handles_by_address	src/sessions/p2p_session/handles.rs
-fortress_rollback::prelude::P2PSession::handles_by_address_iter	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::handles_by_address_iter	src/sessions/p2p_session/handles.rs
 fortress_rollback::prelude::P2PSession::handshake_trace	function	all-features	no	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::handshake_trace	src/sessions/p2p_session.rs
 fortress_rollback::prelude::P2PSession::hot_join_metrics	function	all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::hot_join_metrics	src/sessions/p2p_session.rs
 fortress_rollback::prelude::P2PSession::in_lockstep_mode	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::in_lockstep_mode	src/sessions/p2p_session.rs
@@ -1607,7 +1577,6 @@ fortress_rollback::prelude::P2PSession::last_verified_frame	function	no-default+
 fortress_rollback::prelude::P2PSession::local_player_handle	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::local_player_handle	src/sessions/p2p_session/handles.rs
 fortress_rollback::prelude::P2PSession::local_player_handle_required	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::local_player_handle_required	src/sessions/p2p_session/handles.rs
 fortress_rollback::prelude::P2PSession::local_player_handles	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::local_player_handles	src/sessions/p2p_session/handles.rs
-fortress_rollback::prelude::P2PSession::local_player_handles_iter	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::local_player_handles_iter	src/sessions/p2p_session/handles.rs
 fortress_rollback::prelude::P2PSession::max_prediction	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::max_prediction	src/sessions/p2p_session.rs
 fortress_rollback::prelude::P2PSession::metrics	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::metrics	src/sessions/p2p_session.rs
 fortress_rollback::prelude::P2PSession::network_stats	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::network_stats	src/sessions/p2p_session.rs
@@ -1623,11 +1592,9 @@ fortress_rollback::prelude::P2PSession::recover_confirmed_inputs	function	no-def
 fortress_rollback::prelude::P2PSession::remote_player_handle	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::remote_player_handle	src/sessions/p2p_session/handles.rs
 fortress_rollback::prelude::P2PSession::remote_player_handle_required	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::remote_player_handle_required	src/sessions/p2p_session/handles.rs
 fortress_rollback::prelude::P2PSession::remote_player_handles	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::remote_player_handles	src/sessions/p2p_session/handles.rs
-fortress_rollback::prelude::P2PSession::remote_player_handles_iter	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::remote_player_handles_iter	src/sessions/p2p_session/handles.rs
 fortress_rollback::prelude::P2PSession::remove_player	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::remove_player	src/sessions/p2p_session.rs
 fortress_rollback::prelude::P2PSession::set_input_delay	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::set_input_delay	src/sessions/p2p_session.rs
 fortress_rollback::prelude::P2PSession::spectator_handles	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::spectator_handles	src/sessions/p2p_session/handles.rs
-fortress_rollback::prelude::P2PSession::spectator_handles_iter	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::spectator_handles_iter	src/sessions/p2p_session/handles.rs
 fortress_rollback::prelude::P2PSession::sync_health	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::sync_health	src/sessions/p2p_session.rs
 fortress_rollback::prelude::P2PSession::take_replay	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::take_replay	src/sessions/p2p_session.rs
 fortress_rollback::prelude::P2PSession::telemetry	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::P2PSession::telemetry	src/sessions/p2p_session.rs
@@ -1797,7 +1764,6 @@ fortress_rollback::prelude::SyncTestSession::events	function	no-default+all-feat
 fortress_rollback::prelude::SyncTestSession::local_player_handle	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::SyncTestSession::local_player_handle	src/sessions/sync_test_session.rs
 fortress_rollback::prelude::SyncTestSession::local_player_handle_required	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::SyncTestSession::local_player_handle_required	src/sessions/sync_test_session.rs
 fortress_rollback::prelude::SyncTestSession::local_player_handles	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::SyncTestSession::local_player_handles	src/sessions/sync_test_session.rs
-fortress_rollback::prelude::SyncTestSession::local_player_handles_iter	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::SyncTestSession::local_player_handles_iter	src/sessions/sync_test_session.rs
 fortress_rollback::prelude::SyncTestSession::max_prediction	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::SyncTestSession::max_prediction	src/sessions/sync_test_session.rs
 fortress_rollback::prelude::SyncTestSession::num_players	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::SyncTestSession::num_players	src/sessions/sync_test_session.rs
 fortress_rollback::prelude::SyncTestSession::violation_observer	function	no-default+all-features	yes	sessions	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::SyncTestSession::violation_observer	src/sessions/sync_test_session.rs
@@ -1913,8 +1879,6 @@ fortress_rollback::telemetry::InvariantViolation::invariant	struct_field	no-defa
 fortress_rollback::telemetry::InvariantViolation::new	function	no-default+all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/telemetry.rs
 fortress_rollback::telemetry::InvariantViolation::to_json	function	all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/telemetry.rs
 fortress_rollback::telemetry::InvariantViolation::to_json_pretty	function	all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/telemetry.rs
-fortress_rollback::telemetry::InvariantViolation::try_to_json	function	all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/telemetry.rs
-fortress_rollback::telemetry::InvariantViolation::try_to_json_pretty	function	all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/telemetry.rs
 fortress_rollback::telemetry::InvariantViolation::type_name	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/telemetry.rs
 fortress_rollback::telemetry::InvariantViolation::with_bounds_violation	function	no-default+all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/telemetry.rs
 fortress_rollback::telemetry::InvariantViolation::with_checksum_mismatch	function	no-default+all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/telemetry.rs
@@ -1937,8 +1901,6 @@ fortress_rollback::telemetry::SpecViolation::new	function	no-default+all-feature
 fortress_rollback::telemetry::SpecViolation::severity	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/telemetry.rs
 fortress_rollback::telemetry::SpecViolation::to_json	function	all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/telemetry.rs
 fortress_rollback::telemetry::SpecViolation::to_json_pretty	function	all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/telemetry.rs
-fortress_rollback::telemetry::SpecViolation::try_to_json	function	all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/telemetry.rs
-fortress_rollback::telemetry::SpecViolation::try_to_json_pretty	function	all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/telemetry.rs
 fortress_rollback::telemetry::SpecViolation::with_context	function	no-default+all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/telemetry.rs
 fortress_rollback::telemetry::SpecViolation::with_frame	function	no-default+all-features	yes	observability	rustdoc-contract	supported-public-contract	keep-supported	-	src/telemetry.rs
 fortress_rollback::telemetry::TelemetryEvent	alias	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::prelude::TelemetryEvent	src/telemetry.rs

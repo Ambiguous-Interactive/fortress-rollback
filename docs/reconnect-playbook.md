@@ -24,8 +24,8 @@ stops. Use it for matches where any disconnect ends the round.
 `DisconnectBehavior::ContinueWithout` makes automatic timeout use the coordinated graceful-drop
 flow. Survivors hold confirmation while they agree on the retained prefix, then freeze the
 dropped slot and continue. Use `remove_player(handle)` for an application-initiated graceful
-leave, kick, or surrender. The legacy `disconnect_player(handle)` always uses halt semantics;
-choosing `ContinueWithout` does not make that call graceful.
+leave, kick, or surrender. `halt_and_disconnect(handle)` always ends the session; choosing
+`ContinueWithout` does not make that call graceful.
 
 Every peer should use the same policy and lifecycle entry point. A partition that cannot produce
 the required certificate fails closed instead of inventing a new confirmed history. Automatic

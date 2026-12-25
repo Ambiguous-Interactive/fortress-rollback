@@ -1859,7 +1859,7 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Closes a reopened pending reactivation before a user-initiated disconnect or removal of its
-    /// joiner. [`disconnect_player`](Self::disconnect_player) and
+    /// joiner. [`halt_and_disconnect`](Self::halt_and_disconnect) and
     /// [`remove_player`](Self::remove_player) call this first.
     ///
     /// Otherwise the kick would freeze the slot at its local receipt, which a leaked joiner input

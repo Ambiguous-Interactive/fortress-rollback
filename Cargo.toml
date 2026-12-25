@@ -306,7 +306,7 @@ z3-verification-bundled = ["z3-verification", "z3?/vendored"]
 # Provides TokioUdpSocket for use with async networking code
 tokio = ["dep:tokio"]
 # Enable fallible JSON serialization for telemetry and metrics (adds serde_json dependency).
-# Provides try_to_json()/try_to_json_pretty() plus compatibility Option wrappers.
+# Provides to_json()/to_json_pretty(), which return Result.
 json = ["dep:serde_json"]
 
 [dependencies]

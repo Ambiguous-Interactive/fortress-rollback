@@ -1980,7 +1980,7 @@ mod p2p_checksum_tests {
         assert!(!sess1.is_synchronized());
 
         // Disconnect the remote player
-        sess1.disconnect_player(PlayerHandle::new(1))?;
+        sess1.halt_and_disconnect(PlayerHandle::new(1))?;
 
         // With no connected remote peers, should be synchronized
         // (Note: disconnected players may not count as "remote" anymore for sync purposes)

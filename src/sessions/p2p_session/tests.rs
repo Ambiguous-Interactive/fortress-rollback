@@ -2279,7 +2279,7 @@ fn converge_reserved_slot_freeze_reports_invalid_and_connected_slots() {
         .expect("num_players")
         .add_player(PlayerType::Local, PlayerHandle::new(0))
         .expect("local player")
-        .add_reserved_player(test_addr(9111), PlayerHandle::new(1))
+        .add_reserved_player(PlayerHandle::new(1), test_addr(9111))
         .expect("reserved player")
         .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
         .expect("session");
@@ -2322,7 +2322,7 @@ fn npeer_serve_runtime_gates_reject_sparse_no_local_and_delayed_coordinators() {
         .expect("local player")
         .add_player(PlayerType::Remote(test_addr(9102)), PlayerHandle::new(1))
         .expect("survivor")
-        .add_reserved_player(test_addr(9103), PlayerHandle::new(2))
+        .add_reserved_player(PlayerHandle::new(2), test_addr(9103))
         .expect("reserved slot")
         .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
         .expect("staged sparse coordinator");
@@ -2339,7 +2339,7 @@ fn npeer_serve_runtime_gates_reject_sparse_no_local_and_delayed_coordinators() {
         .expect("survivor")
         .add_player(PlayerType::Remote(test_addr(9104)), PlayerHandle::new(1))
         .expect("second survivor")
-        .add_reserved_player(test_addr(9103), PlayerHandle::new(2))
+        .add_reserved_player(PlayerHandle::new(2), test_addr(9103))
         .expect("reserved slot")
         .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
         .expect("staged coordinator without a local player");
@@ -2360,7 +2360,7 @@ fn npeer_serve_runtime_gates_reject_sparse_no_local_and_delayed_coordinators() {
         .expect("local player")
         .add_player(PlayerType::Remote(test_addr(9102)), PlayerHandle::new(1))
         .expect("survivor")
-        .add_reserved_player(test_addr(9103), PlayerHandle::new(2))
+        .add_reserved_player(PlayerHandle::new(2), test_addr(9103))
         .expect("reserved slot")
         .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
         .expect("staged delayed coordinator");
@@ -2405,9 +2405,9 @@ fn npeer_snapshot_validation_rejects_wrong_count_negative_frame_and_bad_bridge()
         .expect("num_players")
         .add_player(PlayerType::Local, PlayerHandle::new(0))
         .expect("local player")
-        .add_reserved_player(test_addr(9105), PlayerHandle::new(1))
+        .add_reserved_player(PlayerHandle::new(1), test_addr(9105))
         .expect("reserved one")
-        .add_reserved_player(test_addr(9106), PlayerHandle::new(2))
+        .add_reserved_player(PlayerHandle::new(2), test_addr(9106))
         .expect("reserved two")
         .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
         .expect("staged joiner-shaped session");
@@ -2493,7 +2493,7 @@ fn hot_join_serve_skips_activation_outside_rollback_window() {
         .expect("num_players")
         .add_player(PlayerType::Local, PlayerHandle::new(0))
         .expect("local player")
-        .add_reserved_player(addr, PlayerHandle::new(1))
+        .add_reserved_player(PlayerHandle::new(1), addr)
         .expect("reserved slot")
         .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
         .expect("staged serving host");
@@ -2548,7 +2548,7 @@ fn a_two_peer_serve_never_activates_at_or_below_a_recorded_frame() {
             .with_recording(true)
             .add_player(PlayerType::Local, local)
             .expect("local player")
-            .add_reserved_player(addr, reserved)
+            .add_reserved_player(reserved, addr)
             .expect("reserved slot")
             .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
             .expect("staged serving host");
@@ -2647,7 +2647,7 @@ fn hot_join_timed_out_serves_are_bounded_by_exponential_backoff() {
         .expect("num_players")
         .add_player(PlayerType::Local, PlayerHandle::new(0))
         .expect("local player")
-        .add_reserved_player(addr, handle)
+        .add_reserved_player(handle, addr)
         .expect("reserved slot")
         .with_hot_join_serve_timeout_polls(2)
         .expect("serve timeout")
@@ -2754,7 +2754,7 @@ fn staged_legacy_serve_reports_stale_ack_invalid_handle_and_missing_status() {
         .expect("num_players")
         .add_player(PlayerType::Local, PlayerHandle::new(0))
         .expect("local player")
-        .add_reserved_player(addr, PlayerHandle::new(1))
+        .add_reserved_player(PlayerHandle::new(1), addr)
         .expect("reserved slot")
         .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
         .expect("staged serving host");
@@ -2858,9 +2858,9 @@ fn staged_npeer_serve_reports_stale_ack_invalid_handle_and_missing_status() {
         .expect("num_players")
         .add_player(PlayerType::Local, PlayerHandle::new(0))
         .expect("local player")
-        .add_reserved_player(first, PlayerHandle::new(1))
+        .add_reserved_player(PlayerHandle::new(1), first)
         .expect("reserved one")
-        .add_reserved_player(second, PlayerHandle::new(2))
+        .add_reserved_player(PlayerHandle::new(2), second)
         .expect("reserved two")
         .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
         .expect("staged serving host");
@@ -2993,9 +2993,9 @@ fn a_recorded_outcome_leaves_the_acks_of_an_open_serve_alone() {
             .expect("num_players")
             .add_player(PlayerType::Local, PlayerHandle::new(0))
             .expect("local player")
-            .add_reserved_player(first, PlayerHandle::new(1))
+            .add_reserved_player(PlayerHandle::new(1), first)
             .expect("reserved one")
-            .add_reserved_player(second, PlayerHandle::new(2))
+            .add_reserved_player(PlayerHandle::new(2), second)
             .expect("reserved two")
             .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
             .expect("staged serving host");
@@ -3074,9 +3074,9 @@ fn npeer_serve_aborts_before_capture_when_saved_frame_moved() {
         .expect("num_players")
         .add_player(PlayerType::Local, PlayerHandle::new(0))
         .expect("local player")
-        .add_reserved_player(first, PlayerHandle::new(1))
+        .add_reserved_player(PlayerHandle::new(1), first)
         .expect("reserved one")
-        .add_reserved_player(second, PlayerHandle::new(2))
+        .add_reserved_player(PlayerHandle::new(2), second)
         .expect("reserved two")
         .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
         .expect("staged serving host");
@@ -3127,7 +3127,7 @@ fn joiner_backfill_reports_guard_failures() {
         .expect("num_players")
         .add_player(PlayerType::Local, PlayerHandle::new(0))
         .expect("local player")
-        .add_reserved_player(addr, PlayerHandle::new(1))
+        .add_reserved_player(PlayerHandle::new(1), addr)
         .expect("reserved slot")
         .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
         .expect("staged serving host");
@@ -3252,7 +3252,7 @@ fn joiner_backfill_replaces_organic_output_that_starts_after_f() {
         .expect("num_players")
         .add_player(PlayerType::Local, PlayerHandle::new(0))
         .expect("local player")
-        .add_reserved_player(addr, PlayerHandle::new(1))
+        .add_reserved_player(PlayerHandle::new(1), addr)
         .expect("reserved slot")
         .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
         .expect("staged serving host");
@@ -5309,7 +5309,7 @@ fn membership_epoch_excludes_never_joined_reserved_slots() {
         .expect("local player")
         .add_player(PlayerType::Remote(test_addr(9401)), PlayerHandle::new(1))
         .expect("remote player")
-        .add_reserved_player(test_addr(9402), PlayerHandle::new(2))
+        .add_reserved_player(PlayerHandle::new(2), test_addr(9402))
         .expect("reserved slot")
         .start_p2p_session(DummySocket)
         .expect("three-player host");
@@ -11194,7 +11194,7 @@ fn unseen_commit_ignores_a_reserved_joiner_source() {
         .expect("remote member")
         .add_player(PlayerType::Local, PlayerHandle::new(1))
         .expect("local member")
-        .add_reserved_player(test_addr(9402), PlayerHandle::new(2))
+        .add_reserved_player(PlayerHandle::new(2), test_addr(9402))
         .expect("reserved slot")
         .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
         .expect("session");
@@ -18456,11 +18456,9 @@ fn p2p_session_modules_keep_mapped_entry_points_test_visible() {
     let _ = P2PSession::<TestConfig>::confirmed_frame_fold;
     let _ = P2PSession::<TestConfig>::handle_event;
     let _ = P2PSession::<TestConfig>::handle_event_inner;
-    let _ = P2PSession::<TestConfig>::local_player_handles_iter;
     let _ = P2PSession::<TestConfig>::local_player_handles;
     let _ = P2PSession::<TestConfig>::local_player_handle;
     let _ = P2PSession::<TestConfig>::local_player_handle_required;
-    let _ = P2PSession::<TestConfig>::remote_player_handles_iter;
     let _ = P2PSession::<TestConfig>::remote_player_handle;
     let _ = P2PSession::<TestConfig>::remote_player_handle_required;
     let _ = P2PSession::<TestConfig>::is_local_player;
@@ -18469,12 +18467,9 @@ fn p2p_session_modules_keep_mapped_entry_points_test_visible() {
     let _ = P2PSession::<TestConfig>::player_type;
     let _ = P2PSession::<TestConfig>::num_local_players;
     let _ = P2PSession::<TestConfig>::num_remote_players;
-    let _ = P2PSession::<TestConfig>::all_player_handles_iter;
     let _ = P2PSession::<TestConfig>::all_player_handles;
     let _ = P2PSession::<TestConfig>::remote_player_handles;
-    let _ = P2PSession::<TestConfig>::spectator_handles_iter;
     let _ = P2PSession::<TestConfig>::spectator_handles;
-    let _ = P2PSession::<TestConfig>::handles_by_address_iter;
     let _ = P2PSession::<TestConfig>::handles_by_address;
     let _ = P2PSession::<TestConfig>::diagnostic_connect_status;
     let _ = P2PSession::<TestConfig>::diagnostic_player_connected;
@@ -19779,34 +19774,27 @@ fn p2p_session_handle_accessors_report_exact_mixed_participant_sets() {
         .start_p2p_session(DummySocket)
         .expect("mixed session");
 
-    let local_handles: Vec<PlayerHandle> = session.local_player_handles_iter().collect();
     assert_eq!(
-        local_handles,
+        session.local_player_handles().as_slice(),
         vec![PlayerHandle::new(0), PlayerHandle::new(1)]
     );
-    assert_eq!(session.local_player_handles().as_slice(), local_handles);
     assert_eq!(session.local_player_handle(), Some(PlayerHandle::new(0)));
     assert_eq!(session.num_local_players(), 2);
 
-    let remote_handles: Vec<PlayerHandle> = session.remote_player_handles_iter().collect();
     assert_eq!(
-        remote_handles,
+        session.remote_player_handles().as_slice(),
         vec![PlayerHandle::new(2), PlayerHandle::new(3)]
     );
-    assert_eq!(session.remote_player_handles().as_slice(), remote_handles);
     assert_eq!(session.remote_player_handle(), Some(PlayerHandle::new(2)));
     assert_eq!(session.num_remote_players(), 2);
 
-    let spectator_handles: Vec<PlayerHandle> = session.spectator_handles_iter().collect();
     assert_eq!(
-        spectator_handles,
+        session.spectator_handles().as_slice(),
         vec![PlayerHandle::new(4), PlayerHandle::new(5)]
     );
-    assert_eq!(session.spectator_handles().as_slice(), spectator_handles);
 
-    let all_handles: Vec<PlayerHandle> = session.all_player_handles_iter().collect();
     assert_eq!(
-        all_handles,
+        session.all_player_handles().as_slice(),
         vec![
             PlayerHandle::new(0),
             PlayerHandle::new(1),
@@ -19816,7 +19804,6 @@ fn p2p_session_handle_accessors_report_exact_mixed_participant_sets() {
             PlayerHandle::new(5),
         ]
     );
-    assert_eq!(session.all_player_handles().as_slice(), all_handles);
 }
 
 #[test]
@@ -19824,20 +19811,15 @@ fn p2p_session_handle_accessors_report_empty_remote_and_spectator_sets() {
     let session = create_local_only_session();
 
     assert_eq!(
-        session.remote_player_handles_iter().count(),
+        session.remote_player_handles().len(),
         0,
         "local-only session has no remote handles"
     );
     assert_eq!(session.remote_player_handle(), None);
     assert_eq!(session.num_remote_players(), 0);
-    assert_eq!(session.spectator_handles_iter().count(), 0);
     assert!(session.spectator_handles().is_empty());
-    assert_eq!(session.local_player_handles_iter().count(), 1);
+    assert_eq!(session.local_player_handles().len(), 1);
     assert_eq!(session.num_local_players(), 1);
-    assert_eq!(
-        session.all_player_handles_iter().collect::<Vec<_>>(),
-        vec![PlayerHandle::new(0)]
-    );
     assert_eq!(
         session.all_player_handles().as_slice(),
         [PlayerHandle::new(0)]
@@ -19939,11 +19921,11 @@ fn add_local_input_uses_sparse_player_handle_slot() {
     let mut session = SessionBuilder::<TestConfig>::new()
         .with_num_players(3)
         .unwrap()
-        .add_remote_player(0, test_addr(8080))
+        .add_remote_player(PlayerHandle::new(0), test_addr(8080))
         .unwrap()
-        .add_remote_player(1, test_addr(8080))
+        .add_remote_player(PlayerHandle::new(1), test_addr(8080))
         .unwrap()
-        .add_local_player(2)
+        .add_local_player(PlayerHandle::new(2))
         .unwrap()
         .start_p2p_session(DummySocket)
         .unwrap();
@@ -20053,9 +20035,9 @@ fn advance_frame_dropped_local_input_suppresses_input_message() {
         .with_protocol_config(protocol_config)
         .with_num_players(2)
         .unwrap()
-        .add_local_player(0)
+        .add_local_player(PlayerHandle::new(0))
         .unwrap()
-        .add_remote_player(1, test_addr(8080))
+        .add_remote_player(PlayerHandle::new(1), test_addr(8080))
         .unwrap()
         .start_p2p_session(socket)
         .unwrap();
@@ -20189,13 +20171,13 @@ fn repeated_local_only_polls_keep_running_without_events() {
 }
 
 // ==========================================
-// disconnect_player Tests
+// halt_and_disconnect Tests
 // ==========================================
 
 #[test]
-fn disconnect_player_local_fails() {
+fn halt_and_disconnect_local_fails() {
     let mut session = create_local_only_session();
-    let result = session.disconnect_player(PlayerHandle::new(0));
+    let result = session.halt_and_disconnect(PlayerHandle::new(0));
     assert!(result.is_err());
     assert!(matches!(
         result,
@@ -20206,9 +20188,9 @@ fn disconnect_player_local_fails() {
 }
 
 #[test]
-fn disconnect_player_invalid_handle_fails() {
+fn halt_and_disconnect_invalid_handle_fails() {
     let mut session = create_local_only_session();
-    let result = session.disconnect_player(PlayerHandle::new(99));
+    let result = session.halt_and_disconnect(PlayerHandle::new(99));
     assert!(result.is_err());
     assert!(matches!(
         result,
@@ -20219,19 +20201,19 @@ fn disconnect_player_invalid_handle_fails() {
 }
 
 #[test]
-fn disconnect_player_remote_succeeds() {
+fn halt_and_disconnect_remote_succeeds() {
     let mut session = create_two_player_session();
     // Disconnect remote player (handle 1)
-    session.disconnect_player(PlayerHandle::new(1)).unwrap();
+    session.halt_and_disconnect(PlayerHandle::new(1)).unwrap();
 }
 
 #[test]
-fn disconnect_player_already_disconnected_fails() {
+fn halt_and_disconnect_already_disconnected_fails() {
     let mut session = create_two_player_session();
     session
-        .disconnect_player(PlayerHandle::new(1))
+        .halt_and_disconnect(PlayerHandle::new(1))
         .expect("First disconnect failed");
-    let result = session.disconnect_player(PlayerHandle::new(1));
+    let result = session.halt_and_disconnect(PlayerHandle::new(1));
     assert!(result.is_err());
     assert!(matches!(
         result,
@@ -20242,7 +20224,7 @@ fn disconnect_player_already_disconnected_fails() {
 }
 
 #[test]
-fn disconnect_player_multi_handle_uses_earliest_last_frame_for_rollback() {
+fn halt_and_disconnect_multi_handle_uses_earliest_last_frame_for_rollback() {
     let mut session = create_multi_handle_remote_session();
     session.state = SessionState::Running;
     session.local_connect_status[1].last_frame = Frame::new(5);
@@ -20252,7 +20234,7 @@ fn disconnect_player_multi_handle_uses_earliest_last_frame_for_rollback() {
     }
 
     session
-        .disconnect_player(PlayerHandle::new(1))
+        .halt_and_disconnect(PlayerHandle::new(1))
         .expect("multi-handle remote disconnect should succeed");
 
     assert_eq!(
@@ -24387,9 +24369,9 @@ fn poll_hot_join_host_rejects_join_request_from_non_owning_endpoint() {
         .unwrap()
         .add_player(PlayerType::Local, PlayerHandle::new(0))
         .unwrap()
-        .add_reserved_player(addr_a, PlayerHandle::new(1))
+        .add_reserved_player(PlayerHandle::new(1), addr_a)
         .unwrap()
-        .add_reserved_player(addr_b, PlayerHandle::new(2))
+        .add_reserved_player(PlayerHandle::new(2), addr_b)
         .unwrap()
         .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
         .unwrap();
@@ -24581,30 +24563,30 @@ fn remove_player_on_non_serving_host_does_not_rearm_dropped_slot() {
     );
 }
 
-/// The legacy `disconnect_player` (which takes the `Halt`/`Suppress` path) must
+/// `halt_and_disconnect` (which takes the `Halt`/`Suppress` path) must
 /// NOT re-reserve the slot, even on a hot-join-serving host: the rearm is
 /// strictly scoped to the clean `ContinueWithout` + `Emit` graceful drop.
 #[test]
 #[cfg(feature = "hot-join")]
-fn legacy_disconnect_player_on_serving_host_does_not_rearm_dropped_slot() {
+fn halt_and_disconnect_on_serving_host_does_not_rearm_dropped_slot() {
     // Arrange: a hot-join-serving host with a normal connected remote slot.
     let addr = test_addr(9203);
     let mut host = build_hot_join_serving_host(addr);
 
     // Act: legacy disconnect (Halt behavior, suppressed events).
-    host.disconnect_player(PlayerHandle::new(1))
-        .expect("legacy disconnect_player should succeed");
+    host.halt_and_disconnect(PlayerHandle::new(1))
+        .expect("halt_and_disconnect should succeed");
 
     // Assert: the handle is NOT re-reserved (legacy path never re-arms).
     assert!(
         !host.hot_join.reserved_slots.contains(&PlayerHandle::new(1)),
-        "legacy disconnect_player (Halt) must not re-reserve the dropped slot"
+        "halt_and_disconnect (Halt) must not re-reserve the dropped slot"
     );
     // The Halt path also moves the session out of Running into Synchronizing.
     assert_eq!(
         host.current_state(),
         SessionState::Synchronizing,
-        "legacy disconnect_player (Halt) must put the session in Synchronizing"
+        "halt_and_disconnect (Halt) must put the session in Synchronizing"
     );
 }
 
@@ -24764,7 +24746,7 @@ fn build_serving_host_with_behavior(
 /// - B: auto-timeout under Halt — the SAME `Event::Disconnected` /
 ///   auto-timeout funnel (behavior + `Emit`), but with Halt behavior (no
 ///   rearm, fail-closed). Using the Emit funnel rather than the Suppress
-///   legacy `disconnect_player` keeps the rearm gate's
+///   `halt_and_disconnect` keeps the rearm gate's
 ///   `behavior == ContinueWithout` clause load-bearing for B.
 ///
 /// The finding asserts these "leave a dropped slot rejoinable on some
@@ -24879,9 +24861,9 @@ fn heterogeneous_survivor_drop_policies_live_survivors_agree_halted_steps_out() 
     // `Event::Disconnected` handler at the auto-timeout call site passes
     // `self.disconnect_behavior` + `Emit`), but with B's configured Halt
     // behavior. Going through the Emit path (rather than the Suppress legacy
-    // `disconnect_player`) is what makes the rearm gate's
+    // `halt_and_disconnect`) is what makes the rearm gate's
     // `behavior == ContinueWithout` clause load-bearing: under Halt + Emit
-    // the gate must still NOT rearm. (`disconnect_player` would short-circuit
+    // the gate must still NOT rearm. (`halt_and_disconnect` would short-circuit
     // the rearm via `Suppress` regardless of behavior, hiding that clause.)
     let b_behavior = survivor_b.disconnect_behavior;
     assert_eq!(
@@ -31308,7 +31290,7 @@ mod npeer_mesh {
     }
 
     /// User-initiated freeze guard (session-33 round-3 review Finding 2):
-    /// `disconnect_player` on a slot held by a REOPENED pending
+    /// `halt_and_disconnect` on a slot held by a REOPENED pending
     /// reactivation must close the attempt first through the same
     /// evidence-discriminated close the joiner-death path uses, then
     /// apply the user's request to the post-close state. Mid-attempt
@@ -31321,7 +31303,7 @@ mod npeer_mesh {
     /// exist — which another survivor's close would read as commit
     /// evidence (the mistaken-commit residual class).
     #[test]
-    fn npeer_disconnect_player_on_reopened_pending_slot_closes_attempt_first() {
+    fn npeer_halt_and_disconnect_on_reopened_pending_slot_closes_attempt_first() {
         let mut duo = mesh_with_dropped_slot(600, 6);
         let slot = PlayerHandle::new(2);
         let pre_status = duo.b.local_connect_status[2];
@@ -31331,12 +31313,12 @@ mod npeer_mesh {
         // existing already-disconnected guards).
         assert!(
             matches!(
-                duo.b.disconnect_player(slot),
+                duo.b.halt_and_disconnect(slot),
                 Err(FortressError::InvalidRequestStructured {
                     kind: InvalidRequestKind::AlreadyDisconnected { .. }
                 })
             ),
-            "control: disconnect_player on the dropped non-pending slot is already-disconnected"
+            "control: halt_and_disconnect on the dropped non-pending slot is already-disconnected"
         );
 
         let (mut c2, serve_f) = reach_reopened_pending_with_leaked_input(&mut duo);
@@ -31344,7 +31326,7 @@ mod npeer_mesh {
         // --- The mid-attempt kick: the attempt must close FIRST (abort
         // arm — no commit evidence exists), then the kick applies to the
         // post-close state.
-        let result = duo.b.disconnect_player(slot);
+        let result = duo.b.halt_and_disconnect(slot);
         assert!(
                 matches!(
                     result,
@@ -31352,7 +31334,7 @@ mod npeer_mesh {
                         kind: InvalidRequestKind::AlreadyDisconnected { .. }
                     })
                 ),
-                "a mid-attempt disconnect_player closes the attempt first (abort arm restores the drop), then reports already-disconnected (got {result:?})"
+                "a mid-attempt halt_and_disconnect closes the attempt first (abort arm restores the drop), then reports already-disconnected (got {result:?})"
             );
         assert!(
             duo.b.hot_join.pending_reactivation.is_none(),
@@ -32444,9 +32426,9 @@ mod npeer_mesh {
             .expect("A local")
             .add_player(PlayerType::Remote(addr_b()), PlayerHandle::new(1))
             .expect("A remote B")
-            .add_reserved_player(addr_c(), PlayerHandle::new(2))
+            .add_reserved_player(PlayerHandle::new(2), addr_c())
             .expect("A reserved C")
-            .add_reserved_player(addr_d(), PlayerHandle::new(3))
+            .add_reserved_player(PlayerHandle::new(3), addr_d())
             .expect("A reserved D")
             .start_p2p_session_skip_hot_join_build_guards_for_test(bus.socket(addr_a()))
             .expect("A builds");
@@ -35650,7 +35632,7 @@ mod npeer_mesh {
             .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
             .add_player(PlayerType::Local, local)
             .expect("host local")
-            .add_reserved_player(addr_c(), PlayerHandle::new(1))
+            .add_reserved_player(PlayerHandle::new(1), addr_c())
             .expect("reserved slot")
             .start_p2p_session(bus.socket(addr_a()))
             .expect("host builds");
@@ -35936,7 +35918,7 @@ mod npeer_mesh {
                     .retain(|(_, message)| body_kind(&message.body) != "JoinCommitted");
             }
             for handle in [PlayerHandle::new(1), slot] {
-                duo.a.disconnect_player(handle).expect("A leaves");
+                duo.a.halt_and_disconnect(handle).expect("A leaves");
             }
 
             for round in 0..200_u32 {
@@ -36024,7 +36006,7 @@ mod npeer_mesh {
                 addr_c()
             };
             builder = builder
-                .add_reserved_player(slot_addr, slot)
+                .add_reserved_player(slot, slot_addr)
                 .expect("reserved slot");
             let mut host = builder
                 .start_p2p_session_skip_hot_join_build_guards_for_test(bus.socket(addr_a()))
@@ -36118,7 +36100,7 @@ mod npeer_mesh {
         let mut seats = vec![(0, addr_a()), (1, addr_b())];
         if let Some(addr) = slot_2_reserved_at {
             builder = builder
-                .add_reserved_player(addr, PlayerHandle::new(2))
+                .add_reserved_player(PlayerHandle::new(2), addr)
                 .expect("reserved slot 2");
         } else {
             seats.push((2, addr_b()));
@@ -37074,7 +37056,7 @@ mod npeer_mesh {
             .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
             .add_player(PlayerType::Local, PlayerHandle::new(0))
             .expect("host local")
-            .add_reserved_player(addr_c(), PlayerHandle::new(1))
+            .add_reserved_player(PlayerHandle::new(1), addr_c())
             .expect("host reserved slot")
             .start_p2p_session(bus.socket(addr_a()))
             .expect("the 2-peer hot-join host builds");
@@ -41292,7 +41274,7 @@ mod npeer_mesh {
             builder = if raw == 2 {
                 builder.add_player(PlayerType::Local, handle)
             } else if raw == declared {
-                builder.add_reserved_player(addr, handle)
+                builder.add_reserved_player(handle, addr)
             } else {
                 builder.add_player(PlayerType::Remote(addr), handle)
             }
@@ -45009,7 +44991,7 @@ fn npeer_activation_frame_must_sit_above_the_confirmed_fold() {
         .expect("input delay")
         .add_player(PlayerType::Local, local)
         .expect("local player")
-        .add_reserved_player(test_addr(9531), PlayerHandle::new(1))
+        .add_reserved_player(PlayerHandle::new(1), test_addr(9531))
         .expect("reserved slot")
         .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
         .expect("staged host");
@@ -45071,7 +45053,7 @@ fn npeer_serve_defers_while_a_survivor_claim_is_connected_or_below_the_local_fre
             .expect("local player")
             .add_player(PlayerType::Remote(survivor), PlayerHandle::new(1))
             .expect("survivor")
-            .add_reserved_player(joiner, SLOT)
+            .add_reserved_player(SLOT, joiner)
             .expect("reserved slot")
             .start_p2p_session_skip_hot_join_build_guards_for_test(DummySocket)
             .expect("staged coordinator");

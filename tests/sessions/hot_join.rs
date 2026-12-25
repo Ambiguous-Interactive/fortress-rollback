@@ -281,7 +281,7 @@ fn hot_join_metrics_records_joiner_latency() -> Result<(), FortressError> {
         .with_protocol_config(protocol_config(&clock))
         .with_num_players(2)?
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
 
     // A host never hot-joins, so it has no hot-join metrics.
@@ -375,7 +375,7 @@ fn add_reserved_player_without_join_keeps_running() -> Result<(), FortressError>
         .with_protocol_config(protocol_config(&clock))
         .with_num_players(2)?
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
 
     // The host reaches Running immediately: the reserved endpoint does not gate
@@ -450,7 +450,7 @@ fn hot_join_joiner_advance_before_snapshot_errs() -> Result<(), FortressError> {
         .with_protocol_config(protocol_config(&clock))
         .with_num_players(2)?
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
 
     let mut joiner = SessionBuilder::<StubConfig>::new()
@@ -516,7 +516,7 @@ fn hot_join_joiner_rejects_a_raised_input_delay_until_it_runs() -> Result<(), Fo
         .with_num_players(2)?
         .with_hot_join(true)
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
     let mut joiner = SessionBuilder::<StubConfig>::new()
         .with_protocol_config(protocol_config(&clock))
@@ -589,7 +589,7 @@ fn lockstep_hot_join_is_rejected_at_build_time() {
         .with_hot_join(true)
         .add_player(PlayerType::Local, PlayerHandle::new(0))
         .unwrap()
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)
         .unwrap()
         .start_p2p_session(host_socket);
     assert!(
@@ -659,7 +659,7 @@ fn hot_join_non_reserved_handle_is_ignored() -> Result<(), FortressError> {
         .with_protocol_config(protocol_config(&clock))
         .with_num_players(2)?
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
 
     // Joiner declares its local handle as 0 (the host's local slot, NOT reserved).
@@ -720,7 +720,7 @@ fn host_with_reserved_slot_runs_solo_then_accepts_join_without_desync() -> Resul
         .with_hot_join(true)
         .with_desync_detection_mode(DesyncDetection::On { interval: 2 })
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
 
     host.poll_remote_clients();
@@ -1076,7 +1076,7 @@ fn hot_join_completes_when_first_snapshot_is_dropped() -> Result<(), FortressErr
         .with_hot_join(true)
         .with_desync_detection_mode(DesyncDetection::On { interval: 2 })
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
 
     host.poll_remote_clients();
@@ -1281,7 +1281,7 @@ fn hot_join_oversized_snapshot_capture_failure_keeps_host_running() -> Result<()
         .with_hot_join_max_snapshot_wire_bytes(1)?
         .with_violation_observer(observer.clone())
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
 
     host.poll_remote_clients();
@@ -1407,7 +1407,7 @@ fn hot_join_abandoned_join_does_not_kill_host() -> Result<(), FortressError> {
         .with_num_players(2)?
         .with_hot_join(true)
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
 
     host.poll_remote_clients();
@@ -1570,7 +1570,7 @@ fn hot_join_misaligned_interval_still_verifies_checksums() -> Result<(), Fortres
         .with_hot_join(true)
         .with_desync_detection_mode(DesyncDetection::On { interval: INTERVAL })
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
 
     host.poll_remote_clients();
@@ -1789,7 +1789,7 @@ fn hot_join_phase4_serve_timeout_keeps_slot_reserved() -> Result<(), FortressErr
         .with_num_players(2)?
         .with_hot_join(true)
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
     host.poll_remote_clients();
     assert_eq!(host.current_state(), SessionState::Running);
@@ -2001,7 +2001,7 @@ fn run_split_scenario(
         .with_hot_join_serve_timeout_polls(serve_timeout_polls)?
         .with_violation_observer(observer.clone())
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
     host.poll_remote_clients();
     assert_eq!(host.current_state(), SessionState::Running);
@@ -2268,7 +2268,7 @@ fn two_peer_fail_closed_slot_rejoins_with_a_fresh_session() -> Result<(), Fortre
         .with_hot_join(true)
         .with_hot_join_serve_timeout_polls(20)?
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
     host.poll_remote_clients();
     let _ = drain_events(&mut host);
@@ -2405,7 +2405,7 @@ fn two_peer_late_join_request_after_apply_fails_closed_at_once() -> Result<(), F
         .with_hot_join(true)
         .with_hot_join_serve_timeout_polls(SERVE_TIMEOUT)?
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
     host.poll_remote_clients();
     let _ = drain_events(&mut host);
@@ -2552,7 +2552,7 @@ fn two_peer_host_window_beyond_the_output_limit_ends_the_join() -> Result<(), Fo
         .with_hot_join(true)
         .with_violation_observer(observer.clone())
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
     host.poll_remote_clients();
     // The joiner shares the host's limit: the handshake rejects peers on
@@ -2642,7 +2642,7 @@ fn hot_join_phase4_abort_does_not_spam_send_queue() -> Result<(), FortressError>
         .with_num_players(2)?
         .with_hot_join(true)
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
     host.poll_remote_clients();
     let _ = drain_events(&mut host);
@@ -2737,7 +2737,7 @@ fn hot_join_in_session_retry_after_phase4_timeout_completes() -> Result<(), Fort
         .with_hot_join(true)
         .with_desync_detection_mode(DesyncDetection::On { interval: 2 })
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
     host.poll_remote_clients();
     assert_eq!(host.current_state(), SessionState::Running);
@@ -2943,7 +2943,7 @@ fn hot_join_host_sends_at_most_one_snapshot_per_poll() -> Result<(), FortressErr
         .with_num_players(2)?
         .with_hot_join(true)
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
 
     // Advance solo a few frames so the host has a saved state to serve.
@@ -3025,7 +3025,7 @@ fn hot_join_joiner_sends_at_most_one_ack_per_poll() -> Result<(), FortressError>
         .with_num_players(2)?
         .with_hot_join(true)
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
 
     let mut host_stub = GameStub::new();
@@ -3138,7 +3138,7 @@ fn hot_join_custom_serve_timeout_aborts_at_exactly_configured_polls() -> Result<
         .with_hot_join(true)
         .with_hot_join_serve_timeout_polls(N)?
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
 
     let mut host_stub = GameStub::new();
@@ -3219,7 +3219,7 @@ fn hot_join_reserved_disconnect_during_serve_keeps_host_running() -> Result<(), 
         .with_disconnect_notify_delay(std::time::Duration::from_millis(200))
         .with_disconnect_timeout(std::time::Duration::from_millis(600))
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
 
     let mut host_stub = GameStub::new();
@@ -3432,7 +3432,7 @@ fn graceful_dropped_slot_is_rejoinable_end_to_end() -> Result<(), FortressError>
         .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
         .with_desync_detection_mode(DesyncDetection::On { interval: 2 })
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(bus.socket(host_addr))?;
 
     host.poll_remote_clients();
@@ -3794,7 +3794,7 @@ fn witnessless_hot_join_timeout_fails_closed_without_rejoin() -> Result<(), Fort
         .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
         .with_desync_detection_mode(DesyncDetection::On { interval: 2 })
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(bus.socket(host_addr))?;
 
     host.poll_remote_clients();
@@ -4009,7 +4009,7 @@ fn auto_timeout_under_halt_with_hot_join_does_not_rearm_dropped_slot() -> Result
         .with_hot_join(true)
         .with_disconnect_behavior(DisconnectBehavior::Halt)
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(bus.socket(host_addr))?;
 
     // A reserved slot does not gate sync, so the host runs solo immediately.
@@ -4394,7 +4394,7 @@ fn dropped_slot_can_be_rejoined_repeatedly() -> Result<(), FortressError> {
         .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
         .with_desync_detection_mode(DesyncDetection::On { interval: 2 })
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(bus.socket(host_addr))?;
 
     host.poll_remote_clients();
@@ -4685,7 +4685,7 @@ fn two_machine_hot_join_host_constructs_ok() -> Result<(), FortressError> {
         .with_num_players(2)?
         .with_hot_join(true)
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
 
     Ok(())
@@ -4790,7 +4790,7 @@ fn three_machine_hot_join_host_constructs_ok() -> Result<(), FortressError> {
         .with_hot_join(true)
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
         .add_player(PlayerType::Remote(remote_addr), PlayerHandle::new(1))?
-        .add_reserved_player(reserved_addr, PlayerHandle::new(2))?
+        .add_reserved_player(PlayerHandle::new(2), reserved_addr)?
         .start_p2p_session(host_socket)?;
 
     Ok(())
@@ -4859,7 +4859,7 @@ fn npeer_host_without_every_frame_save_mode_is_rejected() -> Result<(), Fortress
         .with_hot_join(true)
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
         .add_player(PlayerType::Remote(remote_addr), PlayerHandle::new(1))?
-        .add_reserved_player(reserved_addr, PlayerHandle::new(2))?
+        .add_reserved_player(PlayerHandle::new(2), reserved_addr)?
         .start_p2p_session(host_socket);
 
     let operation = expect_not_supported(result, "an N>=3 hot-join host under SaveMode::Sparse");
@@ -4889,7 +4889,7 @@ fn npeer_host_with_nonzero_input_delay_is_rejected() -> Result<(), FortressError
         .with_hot_join(true)
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
         .add_player(PlayerType::Remote(remote_addr), PlayerHandle::new(1))?
-        .add_reserved_player(reserved_addr, PlayerHandle::new(2))?
+        .add_reserved_player(PlayerHandle::new(2), reserved_addr)?
         .start_p2p_session(host_socket);
 
     let operation = expect_not_supported(result, "an N>=3 hot-join host with input delay 1");
@@ -4983,7 +4983,7 @@ fn two_machine_hot_join_host_sparse_save_mode_still_constructs() -> Result<(), F
         .with_save_mode(fortress_rollback::SaveMode::Sparse)
         .with_hot_join(true)
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
 
     Ok(())
@@ -5004,7 +5004,7 @@ fn two_machine_hot_join_host_with_input_delay_still_constructs() -> Result<(), F
         .with_input_delay(2)?
         .with_hot_join(true)
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
 
     Ok(())
@@ -5023,7 +5023,7 @@ fn a_reserved_slot_that_shares_its_address_is_rejected() -> Result<(), FortressE
             builder.add_player(PlayerType::Remote(addr), PlayerHandle::new(2))
         }),
         ("another reserved slot", false, |builder, addr| {
-            builder.add_reserved_player(addr, PlayerHandle::new(2))
+            builder.add_reserved_player(PlayerHandle::new(2), addr)
         }),
         ("a spectator", true, |builder, addr| {
             builder
@@ -5039,7 +5039,7 @@ fn a_reserved_slot_that_shares_its_address_is_rejected() -> Result<(), FortressE
             .with_protocol_config(protocol_config(&clock))
             .with_num_players(3)?
             .add_player(PlayerType::Local, PlayerHandle::new(0))?
-            .add_reserved_player(remote_addr, PlayerHandle::new(1))?;
+            .add_reserved_player(PlayerHandle::new(1), remote_addr)?;
         let result = setup(builder, remote_addr)?.start_p2p_session(host_socket);
         match result {
             Ok(_) => assert!(accepted, "{name}: must be rejected"),
@@ -5118,7 +5118,7 @@ fn hot_join_host_with_spectator_constructs_ok() -> Result<(), FortressError> {
         .with_num_players(2)?
         .with_hot_join(true)
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(reserved_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), reserved_addr)?
         .add_player(PlayerType::Spectator(spectator_addr), PlayerHandle::new(2))?
         .start_p2p_session(host_socket)?;
 
@@ -5185,7 +5185,7 @@ fn recording_host_keeps_every_frame_across_a_hot_join() -> Result<(), FortressEr
         .with_num_players(2)?
         .with_recording(true)
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .start_p2p_session(host_socket)?;
     let mut host_stub = GameStub::new();
     for _ in 0..40 {
@@ -5319,7 +5319,7 @@ fn run_spectated_two_peer_join_at(
         .with_recording(true)
         .with_hot_join(true)
         .add_player(PlayerType::Local, PlayerHandle::new(0))?
-        .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
         .add_player(PlayerType::Spectator(spectator_addr), PlayerHandle::new(2))?
         .start_p2p_session(host_socket)?;
     let mut spectator = SessionBuilder::<StubConfig>::new()
@@ -5641,7 +5641,7 @@ fn a_rejoin_after_a_graceful_drop_keeps_the_departed_players_frames() -> Result<
             .with_hot_join(true)
             .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
             .add_player(PlayerType::Local, PlayerHandle::new(0))?
-            .add_reserved_player(joiner_addr, PlayerHandle::new(1))?
+            .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
             .add_player(PlayerType::Spectator(spectator_addr), PlayerHandle::new(2))?
             .start_p2p_session(bus.socket(host_addr))?;
         let mut spectator = SessionBuilder::<StubConfig>::new()

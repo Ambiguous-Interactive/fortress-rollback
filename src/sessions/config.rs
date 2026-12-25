@@ -1528,8 +1528,7 @@ impl std::fmt::Display for SaveMode {
 /// **automatic disconnect-timeout** fires.
 ///
 /// This setting governs ONLY the automatic timeout path. Explicit calls to
-/// [`P2PSession::disconnect_player`] always preserve the legacy halt-on-drop
-/// semantics regardless of this setting; explicit calls to
+/// [`P2PSession::halt_and_disconnect`] always end the session; explicit calls to
 /// [`P2PSession::remove_player`] always perform a graceful drop regardless
 /// of this setting. See those methods for details.
 ///
@@ -1543,7 +1542,7 @@ impl std::fmt::Display for SaveMode {
 ///
 /// All peers in a mesh should be built with the **same** `DisconnectBehavior`
 /// (and use the same disconnect entry point — [`P2PSession::remove_player`]
-/// for graceful drops, [`P2PSession::disconnect_player`] for legacy halt). The
+/// for graceful drops, [`P2PSession::halt_and_disconnect`] to end the match). The
 /// setting is local to each session; mixing policies across peers gives an
 /// asymmetric outcome where some survivors keep advancing
 /// ([`Self::ContinueWithout`]) while others halt ([`Self::Halt`], which
@@ -1575,7 +1574,7 @@ impl std::fmt::Display for SaveMode {
 /// ```
 ///
 /// [`P2PSession`]: crate::P2PSession
-/// [`P2PSession::disconnect_player`]: crate::P2PSession::disconnect_player
+/// [`P2PSession::halt_and_disconnect`]: crate::P2PSession::halt_and_disconnect
 /// [`P2PSession::remove_player`]: crate::P2PSession::remove_player
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DisconnectBehavior {
@@ -1605,16 +1604,16 @@ pub enum DisconnectBehavior {
     /// one-survivor path.
     ///
     /// **Note:** this setting governs only the **automatic** disconnect-timeout
-    /// path. The legacy [`P2PSession::disconnect_player`] retains its original
-    /// non-graceful semantics regardless of this setting; for an explicit
-    /// graceful drop, use [`P2PSession::remove_player`]. A disconnect learned
+    /// path. [`P2PSession::halt_and_disconnect`] ends the session regardless of
+    /// this setting; for an explicit graceful drop, use
+    /// [`P2PSession::remove_player`]. A disconnect learned
     /// only from another peer's connection-status gossip, with no committed
-    /// certificate (for example after that peer's `disconnect_player`), fails
+    /// certificate (for example after that peer's `halt_and_disconnect`), fails
     /// the session closed under either setting: freezing the slot from gossip
     /// alone could confirm inputs that differ from those of a peer still
     /// receiving them (#1003).
     ///
-    /// [`P2PSession::disconnect_player`]: crate::P2PSession::disconnect_player
+    /// [`P2PSession::halt_and_disconnect`]: crate::P2PSession::halt_and_disconnect
     /// [`P2PSession::remove_player`]: crate::P2PSession::remove_player
     ContinueWithout,
 }

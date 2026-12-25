@@ -1031,8 +1031,7 @@ mod json_tests {
             "test.rs:42",
         );
 
-        let json = violation.try_to_json().unwrap();
-        assert_eq!(violation.to_json().as_deref(), Some(json.as_str()));
+        let json = violation.to_json().unwrap();
         assert!(json.contains(r#""severity":"warning""#));
         assert!(json.contains(r#""kind":"frame_sync""#));
         assert!(json.contains(r#""message":"test message""#));
@@ -1051,8 +1050,7 @@ mod json_tests {
         )
         .with_frame(Frame::new(42));
 
-        let json = violation.try_to_json().unwrap();
-        assert_eq!(violation.to_json().as_deref(), Some(json.as_str()));
+        let json = violation.to_json().unwrap();
         assert!(json.contains(r#""frame":42"#));
         // Verify it's a number, not a string
         assert!(!json.contains(r#""frame":"42""#));
@@ -1102,11 +1100,7 @@ mod json_tests {
             "test.rs:1",
         );
 
-        let json_pretty = violation.try_to_json_pretty().unwrap();
-        assert_eq!(
-            violation.to_json_pretty().as_deref(),
-            Some(json_pretty.as_str())
-        );
+        let json_pretty = violation.to_json_pretty().unwrap();
         // Pretty JSON should have newlines
         assert!(json_pretty.contains('\n'));
         assert!(json_pretty.contains("  ")); // indentation
@@ -1117,8 +1111,7 @@ mod json_tests {
         let violation = InvariantViolation::new("TestType", "value out of range")
             .with_details("value=-5, expected>=0");
 
-        let json = violation.try_to_json().unwrap();
-        assert_eq!(violation.to_json().as_deref(), Some(json.as_str()));
+        let json = violation.to_json().unwrap();
         assert!(json.contains(r#""type_name":"TestType""#));
         assert!(json.contains(r#""invariant":"value out of range""#));
         assert!(json.contains(r#""details":"value=-5, expected>=0""#));
@@ -1127,13 +1120,9 @@ mod json_tests {
             serde_json::to_string_pretty(&violation).expect("reference serialization succeeds");
         assert_eq!(
             violation
-                .try_to_json_pretty()
+                .to_json_pretty()
                 .expect("pretty json serialization succeeds"),
             expected_pretty
-        );
-        assert_eq!(
-            violation.to_json_pretty().as_deref(),
-            Some(expected_pretty.as_str())
         );
     }
 
