@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798235387741,
+  "lastUpdate": 1798236592034,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "555a3be285e26aeb05a2ffc68a3523f27ad15a4a",
-          "message": "fix(spectator): report a dropped host once and stop it holding back commits (#1121) (#1122)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nFixes #1121, a follow-up to #1120's review.\n\n## Problem\n\nPR #1120 made the spectator drop a host whose acked input it cannot\nstage, as it already did for an input without a connect-status snapshot\n(#899). Both paths enqueued their own `Disconnected` event and returned\nthe host for removal at the end of the poll. That left two gaps, both\nreachable only when an allocation fails (or, for the missing-snapshot\narm, never from a builder-made host):\n\n1. **Duplicate `Disconnected` events.** The poll loop collapses repeated\n`Disconnected` and `Goodbye` events. It still processes later inputs,\nsince a final input can follow a `Goodbye`. Each failing input enqueued\nanother `Disconnected`, so `[Input(fail), Input(fail)]` or `[Goodbye,\nInput(fail)]` reported the host twice.\n2. **Held-back commits.** `disconnecting_hosts` is computed before the\nloop, so a host dropped mid-batch stayed canonical for the rest of the\npoll. Its snapshot for the failed frame can never complete, so commits\nwaited on it. A host leaving in the same poll, with a `Goodbye` and its\nfinal inputs, never committed its final frame before both hosts were\nremoved.\n\n## Fix\n\n- **Report once:** the loop now enqueues `Disconnected` when it first\nsees a host leave, whether it disconnected, said goodbye or was dropped\nfor an input. `handle_event` only returns the host.\n- **Stop being canonical:** `drop_host_for_input` marks a dropped host\nas disconnecting at once. It serves both drop paths. Its push stays\nwithin the capacity `poll` reserves for every host.\n- **Any host order:** batches run in host order, so a leaving host's\nbatch can run while a host dropped later in the poll is still canonical.\nWith no host surviving the poll, `process_host_event_batches` now\ncommits what each leaving host staged before removing them. When a host\nsurvives, nothing changes: the survivor stays canonical.\n- **`StaleSlots::mark` reserves exactly** (a mutation-lane follow-up to\n#1117). The lane missed two mutants of the reserve amount (`word + 1 -\nlen`). The `resize` that followed grew the vector to the right length\nwhatever was reserved, so a short reserve would have fallen through to\nan infallible allocation: the abort the reserve exists to prevent.\n`mark` now reserves `missing` words and extends by exactly `missing`, so\nthe amount decides the length, which the test pins after each growth.\n- **Testable seam:** the poll's batch handling moves into\n`process_host_event_batches`, with no change in behaviour, so tests can\ndrive it directly.\n- **Comment fix:** in `witness_host_status_reports`, the \"neither newer\nnor the same\" arm is reachable when the witness lags by half the epoch\nspace or more. It keeps the older witness, which is the safe direction.\n\nNo CHANGELOG entry: this changes allocation-failure paths only, and\nrefines #1120's unreleased drop path.\n\n## Tests (red first)\n\n| Test | On main |\n| --- | --- |\n| `a_host_dropped_for_its_input_is_reported_disconnected_once`: host 0\nsends `[Input(fail), Input(fail)]` and host 1 sends `[Goodbye,\nInput(fail)]` | **fails**: `[7161, 7161, 7162, 7162]` instead of `[7161,\n7162]` |\n|\n`a_host_dropped_for_its_input_does_not_hold_back_a_leaving_hosts_final_frame`:\nhost 0 sends `[Input(fail)]` and host 1 sends `[Goodbye, Input(0, 11),\nInput(0, 22)]` | **fails**: frame 0 is not committed (`Frame(-1)`) |\n|\n`a_host_dropped_after_a_leaving_hosts_final_frame_does_not_hold_it_back`:\nthe same batches with the hosts swapped | **fails**: frame 0 is not\ncommitted |\n| `stale_slots_mark_exactly_the_given_slots` (extended) pins the length\nafter each growth | catches both missed reserve mutants |\n\n`spectator_drops_a_host_whose_input_carries_no_status_snapshot` (#899)\nnow goes through the batch path, since `handle_event` no longer enqueues\nthe event itself.\n\nHand mutants, each caught:\n- no flush, or a flush only when a host survives;\n- the lane's two `StaleSlots` reserve mutants;\n- no dedupe;\n- a helper that does not mark the host;\n- a missing-snapshot arm that skips the helper;\n- a `Goodbye` that is not returned.\n\nThe unstageable-input call site (`!handle_host_input(..)`) needs an\nallocation failure to reach. The tests use the missing-snapshot input,\nwhich goes through the same helper. #1121 item 3, a test-only allocation\nrefusal to reach that call site, is split out to #1123.\n\n## Validation\n\n- **Formatting and lints:** `cargo fmt` OK. `clippy` OK, both with\n`--all-targets --features hot-join,tokio,json` and without features.\n- **Tests:**\n  - full suite: 4,135 passed;\n  - hot-join suite: 4,136 passed;\n  - spectator tests: 213 passed;\n- `cargo nextest list --locked --all-targets --features\ntokio,json,hot-join,violation-census` OK.\n- **Preflight:** `preflight --full` OK.\n- **Checks:**\n  - public API census matches (2,983 symbols);\n  - violation baseline: 333, matching;\n  - model impact: no mapped verification impact.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T05:32:15Z",
-          "tree_id": "8a3b77522e466911151a9a57bf5731f68656baa1",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/555a3be285e26aeb05a2ffc68a3523f27ad15a4a"
-        },
-        "date": 1797572834241,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 24394,
-            "range": "± 508",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 13016,
-            "range": "± 122",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 451,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 564,
-            "range": "± 104",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5112,
-            "range": "± 185",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3001,
             "range": "± 187",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "c03582a0b6a13a2e3830e6d8b17367166f5e0f3f",
+          "message": "test(verification): check that one removal gets one certificate (#573) (#1241)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nRelates to #573 and #580.\n\n**Question:** can two participants commit different digests at the same\ncut?\n\nThe earlier answer (\"unreachable\") rested on a model with one hard-coded\nauthority, which cannot reach two commits under any rule. This PR checks\nit properly. No production code changes.\n\n**Model.** `RemovalCertificateAgreement.tla` lets the coordinator and\nthe fallback both pick cuts and certify, retries attempts, and lets the\nremoved player send different inputs to different peers.\n\n- Shipped rule: no two participants commit different certificates\n(967,168 states; five participants also pass, 23.7 million states, run\nby hand).\n- Weakening any one rule breaks it: a smaller quorum, counting votes for\nanother digest, or voting twice. CI expects each of these to fail.\n\n**Real sessions.** Five players, one of whom lies and is then removed.\n\n- Lie at the cut frame: nobody commits and all four survivors stop. With\nthe digest blinded by hand, all four commit over different inputs, so\nthe test does catch the failure.\n- Lie below the cut: all four commit **the same certificate over\ndifferent histories**, because the digest covers the cut frame only. The\nchecksum exchange then reports a desync on every survivor.\n\nThe second case is a real limit that the docs did not state. It is\nordinary equivocation (B1 in the threat model: detected, not prevented).\nSAFE-12c and `coordinated-removal.md` now say so, and a test and an\nexpected-fail config pin it.\n\n**Not covered by the model:** changing membership epochs\n(`MembershipEpochChain.tla`) and hot-join.\n\n**Checks:** 2,712 library tests, Clippy with and without features,\npreflight `--full`, 285 script tests, and all seven configs through\n`verify-tla.sh`.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-25T21:53:54Z",
+          "tree_id": "b56544ce6a8866bc5f2fbd474b260812d5763e16",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/c03582a0b6a13a2e3830e6d8b17367166f5e0f3f"
+        },
+        "date": 1798236589669,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 41281,
+            "range": "± 2202",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 27916,
+            "range": "± 90",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 876,
+            "range": "± 56",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1024,
+            "range": "± 8",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 7993,
+            "range": "± 106",
             "unit": "ns/iter"
           }
         ]
