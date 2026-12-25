@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798220222176,
+  "lastUpdate": 1798220977397,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "3684fe9da0fcad3425f097243e75510585ff72d2",
-          "message": "test(spectator): pin the status-runs mutants #1102's mutation run missed (#1104) (#1105)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1104. Test-only.\n\n#1102's merge-group mutation run (50197608941, on 4b7a1d8f) missed two\nmutants in `src/network/protocol/status_runs.rs`. Both sit on defensive\npaths that no test reached:\n\n| Missed mutant | Why nothing caught it | New test |\n| --- | --- | --- |\n| `replace StatusRuns::clear with ()` | `clear_pending_output` clears\nthe runs with the queue, but it is only called on player links today,\nand those never record runs | `clearing_forgets_every_run`: a cleared\nqueue keeps no run, and a restarted one starts a single run |\n| `replace match guard run.status.len() == current.len() with true in\nStatusRuns::effective_status` | the status table always has\n`num_players` entries | `a_run_of_another_table_length_is_ignored`: a\nrun recorded under a table of another length is not applied, so the\ncurrent statuses go out as they are |\n\n## Validation\n\n- Each test fails with its mutant applied by hand, and passes without\nit.\n- Tier on 85518c6f: fmt, clippy (with and without `hot-join`), full\nsuite 4113, hot-join suite 4114, preflight.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T01:48:24Z",
-          "tree_id": "71a8f38de0f263e3954cd399ee78546b71c13a55",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/3684fe9da0fcad3425f097243e75510585ff72d2"
-        },
-        "date": 1797559292778,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 39539,
-            "range": "± 292",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 24848,
-            "range": "± 661",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1243,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2769,
-            "range": "± 164",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2785,
             "range": "± 166",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "7449bce13be77ae94fcda5ca1e8fc104b5d09d0b",
+          "message": "refactor(api)!: remove InputDelayRecommendation (#1223) (#1225)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Merge order: second of three.** #1224 is merged. Next: a #593 slice.\n\nRemoves `FortressEvent::InputDelayRecommendation` and\n`EventKind::InputDelayRecommendation`. Nothing in the crate ever sent\nthis event, yet every exhaustive `match` on `FortressEvent` needed an\narm for it.\n\nChecked before the change: in `src`, the event is only declared,\nclassified, formatted and matched. Only tests constructed it.\n\n- `EventKind::COUNT` goes from 13 to 12, or from 15 to 14 with\n`hot-join`. The JSON of event counts loses its\n`input_delay_recommendation` key.\n- Tests that used the event as filler now use `WaitRecommendation`,\nwhich has the same priority.\n- The public API census goes from 1,950 to 1,940 symbols.\n- Two changelog entries about hidden modules (#1173) are now one, to\nstay within the limit of 24. No module is lost from the list.\n\nThere is no deprecation and no replacement, as approved in the issue.\nInput delay behaves as before.\n\nCloses #1223\n\n## CAP posture\n\nNot affected.\n\n## Risks and rollback\n\nCode that names the event no longer compiles. The fix is to delete the\nmatch arm; `docs/migration.md` says so. Rollback: revert this commit.\n\n## Type of Change\n\n- [x] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] ♻️ Refactoring (no functional changes)\n\n## Verification Impact\n\n- [x] `none` — `model-impact.py affected --base origin/main` passes\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n\n## Testing\n\n**Tests added/modified:** no new test, because this only removes an API.\nThe existing `EventKind` tests check the new count and indexes with and\nwithout `hot-join`.\n\nRun locally on this commit: `cargo tfull`, the `hot-join` suite,\ndoctests, Clippy with no features and with the full set, rustdoc, script\ntests, the API census, and `agent-preflight.py --full`.\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-25T17:34:58Z",
+          "tree_id": "87e628ff8d7c7d90337d2173735326a832425535",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/7449bce13be77ae94fcda5ca1e8fc104b5d09d0b"
+        },
+        "date": 1798220975390,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39707,
+            "range": "± 1840",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 26181,
+            "range": "± 824",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1090,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1244,
+            "range": "± 20",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2784,
+            "range": "± 183",
             "unit": "ns/iter"
           }
         ]
