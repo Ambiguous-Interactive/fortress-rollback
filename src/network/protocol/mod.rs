@@ -1730,8 +1730,6 @@ impl<T: Config> UdpProtocol<T> {
         self.sync_remaining_roundtrips = self.sync_config.num_sync_packets;
         // A late reply to the old joiner's requests must not lock its ID again.
         self.sync_random_requests.clear();
-        // A `Goodbye` of the old joiner must not hide that the next one leaves.
-        self.disconnect_event_sent = false;
         #[cfg(feature = "trace-validation")]
         self.record_handshake_trace(HandshakeTraceAction::BeginSynchronization, None);
         self.send_sync_request();
@@ -2032,6 +2030,12 @@ impl<T: Config> UdpProtocol<T> {
             self.send_sync_request();
         } else {
             self.state = ProtocolState::Running;
+            // A joiner can say goodbye in the middle of the handshake and still finish it, or
+            // another one can. The goodbye must not hide that the link falls silent later.
+            #[cfg(feature = "hot-join")]
+            if self.awaits_joiner {
+                self.disconnect_event_sent = false;
+            }
             self.event_queue.push_back(Event::Synchronized);
             #[cfg(feature = "trace-validation")]
             self.record_handshake_trace(

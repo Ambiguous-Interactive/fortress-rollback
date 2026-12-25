@@ -1243,7 +1243,9 @@ endpoint is `Running`. A joiner that dies in between never causes an
 endpoint that waits for a joiner starts its handshake again by itself once the
 locked joiner has been silent for longer than the disconnect timeout, or four
 sync retry intervals if that is longer. It forgets the joiner's connection ID,
-the completed round trips, the outstanding requests and a received `Goodbye`.
+the completed round trips and the outstanding requests. When the handshake
+completes, it also forgets a `Goodbye` received during it, so that a later
+silence is still reported.
 Any packet with the locked connection ID counts as a sign of life, also one that
 the endpoint drops because it is not `Running` yet.
 

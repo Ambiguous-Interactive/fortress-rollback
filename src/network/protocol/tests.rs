@@ -1266,6 +1266,26 @@ fn a_silent_joiner_is_let_go_after_the_disconnect_timeout() {
         .any(|event| matches!(event, Event::Disconnected)));
 }
 
+/// #1219: a joiner says goodbye, but its last replies still complete the handshake. The endpoint
+/// must then report its silence, or the slot stays locked to it.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_joiner_that_finishes_after_its_goodbye_is_still_reported_as_silent() {
+    let (mut protocol, clock) = endpoint_locked_to_a_joiner(Duration::from_secs(2));
+    protocol.handle_message(&Message {
+        header: MessageHeader::new(6),
+        body: MessageBody::Goodbye(Goodbye { reason: 0 }),
+    });
+    while !protocol.is_running() {
+        answer_sync_request(&mut protocol, 6);
+    }
+    drop(protocol.poll(&[ConnectionStatus::default(); 2]));
+    advance_test_clock(&clock, Duration::from_millis(2_001));
+    assert!(protocol
+        .poll(&[ConnectionStatus::default(); 2])
+        .any(|event| matches!(event, Event::Disconnected)));
+}
+
 /// #1219: a joiner that finished its side of the handshake sends other messages. The endpoint drops
 /// them, but they prove that the joiner is alive. Those of another connection do not.
 #[cfg(feature = "hot-join")]
