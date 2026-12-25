@@ -738,9 +738,9 @@ impl<T: Config> SpectatorSession<T> {
     /// It advances one frame, or
     /// [`SpectatorConfig::catchup_speed`](crate::SpectatorConfig::catchup_speed) frames when
     /// playback is more than `max_frames_behind` behind the newest frame that `stream_delay` allows.
-    /// The result is empty if that speed is `0`; after the last host leaves, at least one buffered
-    /// frame is still played per call. With rewind enabled, a `SaveGameState` precedes each
-    /// `AdvanceFrame`.
+    /// With a speed of `0`, the result is empty while playback is that far behind, except that after
+    /// the last host leaves each call still plays one buffered frame. With rewind enabled, a
+    /// `SaveGameState` precedes each `AdvanceFrame`.
     ///
     /// # Errors
     /// - Returns [`NotSynchronized`](FortressError::NotSynchronized) until a host has synchronized.
@@ -869,8 +869,8 @@ impl<T: Config> SpectatorSession<T> {
     ///
     /// Inputs are buffered separately, counted from the newest received frame. If playback lags
     /// behind that frame, a seek near the oldest saved state can succeed and the next
-    /// `advance_frame` still return [`FortressError::SpectatorTooFarBehind`]. Seek to a later frame
-    /// to recover.
+    /// `advance_frame` still return [`FortressError::SpectatorTooFarBehind`]. Seek to a later saved
+    /// frame whose next input is still buffered. If there is none, playback cannot recover.
     ///
     /// # Errors
     ///
