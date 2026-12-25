@@ -2,8 +2,8 @@
 # rustdoc-toolchain=nightly-2026-08-26
 # all-features-excludes=z3-verification,z3-verification-bundled (test/build-only)
 # generated-by=scripts/api/public_api_census.py
-# symbols=1950
-# textual-paths=1944
+# symbols=1940
+# textual-paths=1934
 path	kind	availability	documented	owner	usage-evidence	risk	disposition	alias-of	source
 fortress_rollback	module	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/lib.rs
 fortress_rollback::BlankPrediction	struct	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/input_queue/prediction.rs
@@ -99,7 +99,6 @@ fortress_rollback::EventKind::COUNT	assoc_const	no-default+all-features	yes	obse
 fortress_rollback::EventKind::DesyncDetected	variant	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::EventKind::Disconnected	variant	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::EventKind::IncompatibleSession	variant	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
-fortress_rollback::EventKind::InputDelayRecommendation	variant	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::EventKind::JoinRequested	variant	all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::EventKind::NetworkInterrupted	variant	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::EventKind::NetworkResumed	variant	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
@@ -160,10 +159,6 @@ fortress_rollback::FortressEvent::Disconnected::addr	struct_field	no-default+all
 fortress_rollback::FortressEvent::IncompatibleSession	variant	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
 fortress_rollback::FortressEvent::IncompatibleSession::addr	struct_field	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
 fortress_rollback::FortressEvent::IncompatibleSession::reason	struct_field	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
-fortress_rollback::FortressEvent::InputDelayRecommendation	variant	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
-fortress_rollback::FortressEvent::InputDelayRecommendation::current_delay	struct_field	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
-fortress_rollback::FortressEvent::InputDelayRecommendation::player_handle	struct_field	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
-fortress_rollback::FortressEvent::InputDelayRecommendation::suggested_delay	struct_field	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
 fortress_rollback::FortressEvent::JoinRequested	variant	all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
 fortress_rollback::FortressEvent::JoinRequested::addr	struct_field	all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
 fortress_rollback::FortressEvent::JoinRequested::handle	struct_field	all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
@@ -1204,7 +1199,6 @@ fortress_rollback::metrics::EventKind::COUNT	assoc_const	no-default+all-features
 fortress_rollback::metrics::EventKind::DesyncDetected	variant	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::EventKind::DesyncDetected	src/metrics.rs
 fortress_rollback::metrics::EventKind::Disconnected	variant	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::EventKind::Disconnected	src/metrics.rs
 fortress_rollback::metrics::EventKind::IncompatibleSession	variant	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::EventKind::IncompatibleSession	src/metrics.rs
-fortress_rollback::metrics::EventKind::InputDelayRecommendation	variant	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::EventKind::InputDelayRecommendation	src/metrics.rs
 fortress_rollback::metrics::EventKind::JoinRequested	variant	all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::EventKind::JoinRequested	src/metrics.rs
 fortress_rollback::metrics::EventKind::NetworkInterrupted	variant	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::EventKind::NetworkInterrupted	src/metrics.rs
 fortress_rollback::metrics::EventKind::NetworkResumed	variant	no-default+all-features	yes	observability	compatibility-reexport	duplicate-callable-path	keep-compatibility	fortress_rollback::EventKind::NetworkResumed	src/metrics.rs
@@ -1395,10 +1389,6 @@ fortress_rollback::prelude::FortressEvent::Disconnected::addr	struct_field	no-de
 fortress_rollback::prelude::FortressEvent::IncompatibleSession	variant	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::FortressEvent::IncompatibleSession	src/lib.rs
 fortress_rollback::prelude::FortressEvent::IncompatibleSession::addr	struct_field	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::FortressEvent::IncompatibleSession::addr	src/lib.rs
 fortress_rollback::prelude::FortressEvent::IncompatibleSession::reason	struct_field	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::FortressEvent::IncompatibleSession::reason	src/lib.rs
-fortress_rollback::prelude::FortressEvent::InputDelayRecommendation	variant	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::FortressEvent::InputDelayRecommendation	src/lib.rs
-fortress_rollback::prelude::FortressEvent::InputDelayRecommendation::current_delay	struct_field	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::FortressEvent::InputDelayRecommendation::current_delay	src/lib.rs
-fortress_rollback::prelude::FortressEvent::InputDelayRecommendation::player_handle	struct_field	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::FortressEvent::InputDelayRecommendation::player_handle	src/lib.rs
-fortress_rollback::prelude::FortressEvent::InputDelayRecommendation::suggested_delay	struct_field	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::FortressEvent::InputDelayRecommendation::suggested_delay	src/lib.rs
 fortress_rollback::prelude::FortressEvent::JoinRequested	variant	all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::FortressEvent::JoinRequested	src/lib.rs
 fortress_rollback::prelude::FortressEvent::JoinRequested::addr	struct_field	all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::FortressEvent::JoinRequested::addr	src/lib.rs
 fortress_rollback::prelude::FortressEvent::JoinRequested::handle	struct_field	all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::FortressEvent::JoinRequested::handle	src/lib.rs

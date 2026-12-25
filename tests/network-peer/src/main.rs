@@ -789,7 +789,6 @@ struct EventSummary {
     sync_timeout: u32,
     incompatible_session: u32,
     wait_recommendation: u32,
-    input_delay_recommendation: u32,
     desync_detected: u32,
     peer_dropped: u32,
     replay_desync: u32,
@@ -815,9 +814,6 @@ impl EventSummary {
             FortressEvent::SyncTimeout { .. } => self.sync_timeout += 1,
             FortressEvent::IncompatibleSession { .. } => self.incompatible_session += 1,
             FortressEvent::ReplayDesync { .. } => self.replay_desync += 1,
-            FortressEvent::InputDelayRecommendation { .. } => {
-                self.input_delay_recommendation += 1;
-            },
             FortressEvent::PeerDropped { .. } => self.peer_dropped += 1,
             FortressEvent::SpectatorDivergence { .. } => self.spectator_divergence += 1,
             FortressEvent::JoinRequested { .. } => self.join_requested += 1,

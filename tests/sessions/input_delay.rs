@@ -13,7 +13,6 @@
 //!   `InputDelayDecreaseUnsupported`.
 //! - Mid-session increase with multiple local players returns
 //!   `InputDelayMidSessionMultiLocalUnsupported`.
-//! - `Display` format for `FortressEvent::InputDelayRecommendation`.
 
 // In tests: panic/unwrap/expect/etc. are appropriate.
 #![allow(
@@ -704,32 +703,6 @@ fn p2p_set_input_delay_mid_session_multi_local_returns_error() -> Result<(), For
     assert_eq!(sess1.input_delay(), 0);
 
     Ok(())
-}
-
-#[test]
-fn input_delay_recommendation_event_display() {
-    let event: FortressEvent<StubConfig> = FortressEvent::InputDelayRecommendation {
-        player_handle: PlayerHandle::new(2),
-        current_delay: 1,
-        suggested_delay: 4,
-    };
-    let formatted = event.to_string();
-    assert!(
-        formatted.contains("InputDelayRecommendation"),
-        "Display should include the variant name: {formatted}"
-    );
-    assert!(
-        formatted.contains("player=PlayerHandle(2)"),
-        "Display should include the player handle: {formatted}"
-    );
-    assert!(
-        formatted.contains("current=1"),
-        "Display should include the current delay: {formatted}"
-    );
-    assert!(
-        formatted.contains("suggested=4"),
-        "Display should include the suggested delay: {formatted}"
-    );
 }
 
 /// #894: input delay is validated only against the local queue

@@ -96,7 +96,7 @@ fn session_metrics_unknown_source_counter_saturates() {
 #[test]
 fn fortress_event_kind_maps_every_variant() {
     let a = addr();
-    let cases: [(FortressEvent<TestConfig>, EventKind); 13] = [
+    let cases: [(FortressEvent<TestConfig>, EventKind); 12] = [
         (
             FortressEvent::Synchronizing {
                 addr: a,
@@ -169,14 +169,6 @@ fn fortress_event_kind_maps_every_variant() {
                 conflicting_addr: a,
             },
             EventKind::SpectatorDivergence,
-        ),
-        (
-            FortressEvent::InputDelayRecommendation {
-                player_handle: PlayerHandle::new(0),
-                current_delay: 0,
-                suggested_delay: 0,
-            },
-            EventKind::InputDelayRecommendation,
         ),
         (
             FortressEvent::PeerDropped {

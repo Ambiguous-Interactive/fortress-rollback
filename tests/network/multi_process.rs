@@ -110,7 +110,6 @@ struct EventSummary {
     disconnected: u32,
     sync_timeout: u32,
     wait_recommendation: u32,
-    input_delay_recommendation: u32,
     desync_detected: u32,
     peer_dropped: u32,
     replay_desync: u32,
@@ -169,7 +168,7 @@ impl TestResult {
 impl EventSummary {
     fn summary(&self) -> String {
         format!(
-            "syncing={}, synced={}, interrupted={}, resumed={}, disconnected={}, sync_timeout={}, wait={}, delay={}, desync={}, dropped={}, replay_desync={}",
+            "syncing={}, synced={}, interrupted={}, resumed={}, disconnected={}, sync_timeout={}, wait={}, desync={}, dropped={}, replay_desync={}",
             self.synchronizing,
             self.synchronized,
             self.network_interrupted,
@@ -177,7 +176,6 @@ impl EventSummary {
             self.disconnected,
             self.sync_timeout,
             self.wait_recommendation,
-            self.input_delay_recommendation,
             self.desync_detected,
             self.peer_dropped,
             self.replay_desync,
@@ -4468,7 +4466,6 @@ mod infrastructure_tests {
                 disconnected: 0,
                 sync_timeout: 0,
                 wait_recommendation: 0,
-                input_delay_recommendation: 0,
                 desync_detected: 2,
                 peer_dropped: 0,
                 replay_desync: 0,
