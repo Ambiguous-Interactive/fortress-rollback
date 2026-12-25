@@ -29149,7 +29149,7 @@ mod npeer_mesh {
             for queue in heard.iter_mut() {
                 queue.extend(received.iter().cloned());
             }
-            heard[self.half].drain(..).collect()
+            Vec::from(std::mem::take(&mut heard[self.half]))
         }
     }
 
