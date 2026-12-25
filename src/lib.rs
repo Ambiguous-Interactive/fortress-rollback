@@ -14,7 +14,7 @@
 //! It began as a fortified fork of the [`ggrs`](https://github.com/gschup/ggrs) crate (itself
 //! inspired by the GGPO network SDK) and has since grown its own feature set.
 
-#![forbid(unsafe_code)] // let us try
+#![forbid(unsafe_code)]
 #![deny(warnings)] // Treat all warnings as errors (matches CI behavior)
 #![deny(missing_docs)]
 #![deny(rustdoc::broken_intra_doc_links)]
@@ -22,20 +22,9 @@
 #![deny(rustdoc::invalid_codeblock_attributes)]
 #![warn(rustdoc::invalid_html_tags)]
 #![warn(rustdoc::bare_urls)]
-//#![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
-// Zero-panic policy: enforce the panic-prone-pattern lints on non-test library
-// code in the *normal* `cargo clippy` gate (the same set as the dedicated
-// `No Panics Check` job in ci-safety.yml). Putting them here means the standard
-// `cargo clippy --all-targets` that developers and CI already run catches an
-// unchecked `[index]`, `.unwrap()`, `panic!()`, etc. in `src/` — closing the
-// gap where such patterns previously only surfaced in the separate library-only
-// job. `not(any(test, loom, kani))` exempts the crate's own `#[cfg(test)]`
-// modules plus the `#[cfg(loom)]` concurrency-model and `#[cfg(kani)]` proof
-// code (all test-only configurations that legitimately index/unwrap, e.g.
-// loom's `Mutex::lock().unwrap()`); under normal `cargo clippy` none of those
-// cfgs are set, so the deny stays active on production `src/`. Integration tests
-// and examples are separate crates and are unaffected. Use a scoped
-// `#[allow(...)]` with justification for a deliberate exception.
+// The zero-panic policy, checked by plain `cargo clippy` too and not only by the `No Panics Check`
+// job of ci-safety.yml. Tests, loom models and Kani proofs are exempt. A deliberate exception needs
+// a scoped `#[allow(...)]` with a reason.
 #![cfg_attr(
     not(any(test, loom, kani)),
     deny(
@@ -61,19 +50,10 @@ pub use error::{
     InvalidRequestKind, RleDecodeReason, SerializationErrorKind, SocketErrorKind,
 };
 
-/// A specialized `Result` type for Fortress Rollback operations.
+/// `Result` with [`FortressError`] as the default error type.
 ///
-/// This type alias provides a convenient way to write function signatures
-/// that return [`FortressError`] as the error type. It supports an optional
-/// second type parameter to override the error type if needed.
-///
-/// # Naming
-///
-/// This type is named `FortressResult` rather than `Result` to avoid
-/// shadowing `std::result::Result` when using glob imports like
-/// `use fortress_rollback::*;` or `use fortress_rollback::prelude::*;`.
-/// This prevents subtle semver hazards where downstream code might
-/// unexpectedly use this alias instead of the standard library's `Result`.
+/// It is not named `Result`, so that a glob import of this crate or its prelude does not shadow the
+/// standard one.
 ///
 /// # Examples
 ///
@@ -149,9 +129,7 @@ pub use checksum::{compute_checksum, compute_checksum_fletcher16, fletcher16, ha
 
 /// Tokio async runtime integration for Fortress Rollback.
 ///
-/// This module provides [`TokioUdpSocket`], an adapter that wraps a Tokio async UDP socket
-/// and implements the [`NonBlockingSocket`] trait for use with Fortress Rollback sessions
-/// in async Tokio applications.
+/// [`TokioUdpSocket`] wraps a Tokio UDP socket and implements [`NonBlockingSocket`].
 ///
 /// # Feature Flag
 ///
@@ -192,10 +170,7 @@ pub mod tokio_socket {
     pub use crate::network::tokio_socket::TokioUdpSocket;
 }
 
-/// State checksum utilities for rollback networking.
-///
-/// Provides deterministic checksum computation for game states, essential for
-/// desync detection in peer-to-peer rollback networking.
+/// Deterministic checksums of game states, to detect desyncs between peers.
 ///
 /// # Quick Start
 ///
@@ -210,17 +185,9 @@ pub mod tokio_socket {
 /// let checksum = compute_checksum(&state)?;
 /// # Ok::<(), ChecksumError>(())
 /// ```
-///
-/// See module documentation for detailed usage and performance considerations.
 pub mod checksum;
 
-/// Convenient re-exports for common usage.
-///
-/// This module provides a "prelude" that re-exports the most commonly used types
-/// from Fortress Rollback, allowing you to import them all at once with
-/// `use fortress_rollback::prelude::*;`
-///
-/// See the [`prelude`] module documentation for the full list of included types.
+/// The most used items, for `use fortress_rollback::prelude::*;`.
 pub mod prelude;
 
 // Internal modules. Their public items are re-exported at the crate root or in `__internal`.
@@ -232,20 +199,13 @@ pub mod hash;
 pub(crate) mod input_queue;
 /// Always-on, pull-based session metrics ([`SessionMetrics`]).
 pub mod metrics;
-/// Internal `Vec` replacement that swaps to a stack-backed inline buffer under
-/// Kani to keep CBMC tractable (zero effect on non-Kani builds).
+/// A `Vec` that Kani builds replace with an inline buffer, to keep CBMC tractable.
 pub(crate) mod proof_vec;
 /// Replay recording and playback for deterministic match replays.
 pub mod replay;
-/// Internal run-length encoding module for network compression.
-///
-/// Provides RLE encoding/decoding that replaces the `bitfield-rle` crate dependency.
-/// See the module documentation for usage details.
+/// Run-length encoding for network compression.
 pub mod rle;
-/// Internal random number generator module based on PCG32.
-///
-/// Provides a minimal, high-quality PRNG that replaces the `rand` crate dependency.
-/// See the module documentation for usage details.
+/// A small PCG32 random number generator.
 pub mod rng;
 #[cfg(test)]
 #[path = "serialization_golden_bincode_2_0_1.rs"]
@@ -254,10 +214,7 @@ mod serialization_golden_bincode_2_0_1;
 pub mod sync;
 pub(crate) mod sync_layer;
 pub mod telemetry;
-/// Shared test configuration for property-based testing.
-///
-/// This module provides centralized configuration for proptest, including
-/// Miri-aware case count reduction for faster testing under the interpreter.
+/// Shared proptest settings, with fewer cases under Miri.
 #[cfg(test)]
 pub(crate) mod test_config;
 pub(crate) mod time_sync;
@@ -267,8 +224,7 @@ pub(crate) mod sessions {
     pub(crate) mod checksum_basis;
     /// Configuration types for session behavior.
     pub mod config;
-    /// Coordinated-drop state model and pure transition kernels (extracted for
-    /// Kani).
+    /// Coordinated-drop state model and pure transitions (extracted for Kani).
     pub(crate) mod coordinated_drop;
     /// Bounded runtime events for coordinated-drop trace validation.
     #[cfg(feature = "trace-validation")]
@@ -315,9 +271,8 @@ pub(crate) mod network {
     mod buffer;
     pub mod chaos_socket;
     pub mod codec;
-    /// Recursion-depth-limited serde wrapper for peer-controlled state and
-    /// input decodes, including custom input deserializers that recursively
-    /// decode and discard helper values before returning a `Copy` input.
+    /// Depth-limited serde wrapper for decoding peer-controlled state and input, including what a
+    /// custom input deserializer decodes and discards.
     mod codec_depth;
     pub mod compression;
     pub mod messages;
@@ -329,56 +284,13 @@ pub(crate) mod network {
     pub mod udp_socket;
 }
 
-/// Internal module exposing implementation details for testing, fuzzing, and formal verification.
+/// Internals for fuzzing, property tests, formal verification and this workspace's integration
+/// tests.
 ///
-/// # ⚠️ WARNING: No Stability Guarantees
+/// # ⚠️ No stability guarantees
 ///
-/// **This module is NOT part of the public API.** Everything here is:
-/// - Subject to change without notice
-/// - Not covered by semver compatibility guarantees
-/// - Intended ONLY for:
-///   - Fuzzing (cargo-fuzz, libFuzzer, AFL)
-///   - Property-based testing (proptest)
-///   - Formal verification (Kani, Z3)
-///   - Integration testing in the same workspace
-///
-/// **DO NOT** depend on anything in this module for production code.
-/// **DO NOT** import these types in your game/application code.
-///
-/// # Rationale
-///
-/// Rollback networking has complex invariants that benefit from direct testing
-/// of internal components:
-/// - **InputQueue**: Circular buffer with prediction, frame delay, rollback semantics
-/// - **SyncLayer**: Frame synchronization, state management, rollback coordination
-/// - **TimeSync**: Time synchronization calculations and averaging
-/// - **Compression**: Delta encoding for network efficiency
-/// - **Protocol**: State machine for peer connections
-///
-/// By exposing these internals (with clear warnings), we enable:
-/// 1. Higher fuzz coverage (direct component testing vs. through session APIs)
-/// 2. Better fault isolation (pinpoint which component failed)
-/// 3. Direct invariant testing (test component contracts directly)
-/// 4. Same code paths for testing and production (no `#[cfg(test)]` divergence)
-///
-/// # Example: Fuzz Target
-///
-/// ```ignore
-/// use fortress_rollback::__internal::{InputQueue, PlayerInput};
-/// use fortress_rollback::Frame;
-///
-/// // Direct fuzzing of InputQueue (not possible without this module)
-/// fuzz_target!(|ops: Vec<QueueOp>| {
-///     let mut queue = InputQueue::<TestConfig>::with_queue_length(0, 32);
-///     for op in ops {
-///         match op {
-///             QueueOp::Add(frame, input) => queue.add_input(PlayerInput::new(frame, input)),
-///             QueueOp::Get(frame) => queue.input(frame),
-///             // ...
-///         }
-///     }
-/// });
-/// ```
+/// **This is not part of the public API.** Anything here can change or disappear in any release. Do
+/// not use it in an application.
 #[doc(hidden)]
 pub mod __internal {
 
@@ -413,18 +325,13 @@ pub mod __internal {
     pub use crate::sessions::p2p_session::HostileGossipDiagnostic;
     pub use crate::sessions::player_registry::PlayerRegistry;
 
-    /// Decodes `bytes` into `T` exactly as a hot-join joiner decodes a peer's
-    /// [`Config::State`](crate::Config::State) snapshot: through the
-    /// allocation- and depth-bounded decode.
-    ///
-    /// This unstable hook exists solely for allocation-contract tests of
-    /// hostile snapshots; applications must not treat it as a versioned API
-    /// contract.
+    /// Decodes `bytes` exactly as a hot-join joiner decodes a peer's
+    /// [`Config::State`](crate::Config::State) snapshot, with bounded allocation and depth. For
+    /// tests of hostile snapshots.
     ///
     /// # Errors
     ///
-    /// Returns the same [`CodecError`](crate::codec::CodecError) a
-    /// joiner's snapshot decode returns for malformed bytes.
+    /// Returns the [`CodecError`](crate::codec::CodecError) that a joiner gets for malformed bytes.
     #[cfg(feature = "hot-join")]
     #[doc(hidden)]
     pub fn decode_bounded_state<T: serde::de::DeserializeOwned>(
@@ -433,23 +340,17 @@ pub mod __internal {
         crate::network::codec::decode_bounded(bytes)
     }
 
-    /// Returns the exact encoded byte length and stable kind of one protocol
-    /// message.
-    ///
-    /// This unstable hook exists for deterministic integration-test fabrics;
-    /// applications must not treat it as a versioned API contract.
+    /// Returns the exact encoded length and the kind of one protocol message, for test networks.
     #[must_use]
     pub fn message_metadata(message: &crate::Message) -> (usize, crate::MessageKind) {
         (message.encoded_len(), message.kind())
     }
 
-    /// Rewrites one valid `Input.peer_connect_status[target].last_frame` by a
-    /// signed delta, clamped to the public non-negative frame domain.
+    /// Adds `delta` to `Input.peer_connect_status[target].last_frame`, clamped to non-negative
+    /// frames. For tests of hostile messages.
     ///
-    /// Returns the changed `(before, after)` pair, or `None` when the message is
-    /// not an `Input`, the target is absent, the source frame is `NULL`, or the
-    /// clamp leaves it unchanged. This unstable hook exists solely for
-    /// deterministic hostile-message integration tests.
+    /// Returns `(before, after)`, or `None` if the message is not an `Input`, the target is absent,
+    /// its frame is negative, or nothing changes.
     #[doc(hidden)]
     pub fn mutate_input_gossip_frame(
         message: &mut crate::Message,
@@ -472,13 +373,11 @@ pub mod __internal {
         Some((before, after))
     }
 
-    /// Rewrites one valid `FloorReply.floors[target]` entry by a signed delta,
-    /// clamped to the public non-negative frame domain.
+    /// Adds `delta` to `FloorReply.floors[target]`, clamped to non-negative frames. For tests of
+    /// hostile messages.
     ///
-    /// Returns the changed `(before, after, round_seq)` tuple, or `None` when
-    /// the message is not a `FloorReply`, the target is absent, the source floor
-    /// is `NULL`, or the clamp leaves it unchanged. This unstable hook exists
-    /// solely for deterministic hostile-message integration tests.
+    /// Returns `(before, after, round_seq)`, or `None` if the message is not a `FloorReply`, the
+    /// target is absent, its floor is negative, or nothing changes.
     #[doc(hidden)]
     pub fn mutate_floor_reply_frame(
         message: &mut crate::Message,
@@ -501,11 +400,8 @@ pub mod __internal {
         Some((before, after, reply.round_seq))
     }
 
-    /// Returns `(event_queue_len, event_queue_limit, local_checksum_history_len)`.
-    ///
-    /// This unstable hook exists for long-running integration tests that audit
-    /// the crate's bounded-allocation contracts without exposing mutable
-    /// internals to applications.
+    /// Returns `(event_queue_len, event_queue_limit, local_checksum_history_len)`, for long-running
+    /// tests of the allocation bounds.
     #[must_use]
     pub fn p2p_container_lengths<T: crate::Config>(
         session: &crate::P2PSession<T>,
@@ -514,69 +410,29 @@ pub mod __internal {
     }
 }
 
-// #############
-// # CONSTANTS #
-// #############
-
-/// The exact network protocol version emitted and accepted by this crate.
+/// The exact network protocol version that this crate sends and accepts.
 ///
-/// Any change to bytes that a protocol message can produce or accept requires a
-/// version bump. A new tail variant may reuse a version only when it is optional
-/// for correctness and its sender is gated by an explicitly negotiated feature.
-/// Protocol v1 added versioned framing and the fixed-width session
-/// configuration block. Protocol v2 bound hot-join membership generations and
-/// deliberately rejects both released v1 packets and legacy unversioned
-/// packets. Protocol v3 is the next compatibility boundary: it adds the
-/// current-history donor and target-acknowledgement drop report stages, binds
-/// coordinated-drop operations to the agreed participant set, carries a
-/// monotone terminal-attempt epoch on every operation and abort, and derives
-/// checksum-report basis tokens from converged freeze boundaries; it shipped in
-/// v0.14.0. Protocol v4 adds the player link's input-queue length to the
-/// session configuration block, so peers whose input rings differ fail the
-/// handshake instead of overflowing mid-session (#912); it shipped in v0.15.0.
-/// Protocol v5 adds the player link's pending-output limit to the same block,
-/// so peers that would spend each other's acknowledgement budget differently
-/// fail the handshake (#1044); it shipped in v0.16.0. Protocol v6 adds the
-/// player slots to both sync messages, so peers that disagree about who plays
-/// which slot fail the handshake instead of playing wrong inputs (#1195). It is
-/// the only unreleased protocol version; released v5 peers cannot decode it and
-/// fail closed at the header check.
+/// Any change to the bytes that a message can produce or accept needs a version bump. A new tail
+/// variant may reuse a version only if it is optional for correctness and is sent only when an
+/// explicitly negotiated feature allows it.
+///
+/// Protocol v6 adds the player slots to both sync messages (#1195). It is the only unreleased
+/// protocol version. Peers with an older one cannot decode it and fail closed at the header check.
+/// `docs/migration.md` describes the versions.
 pub const PROTOCOL_VERSION: u8 = 6;
 
-/// Internally, -1 represents no frame / invalid frame.
+/// The number of [`Frame::NULL`], which means "no frame".
 ///
-/// # Formal Specification Alignment
-/// - **TLA+**: `NULL_FRAME = 999` in `specs/tla/*.cfg` (uses 999 to stay in Nat domain)
-/// - **Z3**: `NULL_FRAME = -1` in `tests/test_z3_verification.rs`
-/// - **formal-spec.md**: `NULL_FRAME = -1`, with `VALID_FRAME(f) ↔ f ≥ 0`
+/// `docs/specs/formal-spec.md` uses the same value. The TLA+ models use 999, because their frames
+/// are natural numbers.
 pub const NULL_FRAME: i32 = -1;
 
-/// A frame is a single step of game execution.
+/// One step of the game simulation. Frames count up from 0. The special value [`NULL_FRAME`] (-1)
+/// means "no frame".
 ///
-/// Frames are the fundamental unit of time in rollback networking. Each frame
-/// represents one discrete step of game simulation. Frame numbers start at 0
-/// and increment sequentially.
-///
-/// The special value [`NULL_FRAME`] (-1) represents "no frame" or "uninitialized".
-///
-/// # Formal Specification Alignment
-/// - **TLA+**: `Frame == {NULL_FRAME} ∪ (0..MAX_FRAME)` in `specs/tla/Rollback.tla`
-/// - **Z3**: Frame arithmetic proofs in `tests/test_z3_verification.rs`
-/// - **formal-spec.md**: Core type definition with operations `frame_add`, `frame_sub`, `frame_valid`
-/// - **Kani**: `kani_frame_*` proofs verify overflow safety and arithmetic correctness
-///
-/// # Type Safety
-///
-/// `Frame` is a newtype wrapper around `i32` that provides:
-/// - Clear semantic meaning (frames vs arbitrary integers)
-/// - Helper methods like [`is_null()`](Frame::is_null) and [`is_valid()`](Frame::is_valid)
-/// - Arithmetic operations for frame calculations
-/// - Compile-time prevention of accidentally mixing frames with other integers
-///
-/// The convenience `+`, `-`, `+=`, and `-=` implementations saturate at the
-/// `i32` bounds. Remainder returns `0` when the primitive operation is undefined
-/// (a zero divisor or `i32::MIN % -1`). Use the checked or `try_*` methods when
-/// overflow or an invalid operand must be reported to the caller.
+/// The `+`, `-`, `+=` and `-=` operators saturate at the `i32` bounds. Remainder returns `0` where
+/// the primitive operation is undefined (a zero divisor or `i32::MIN % -1`). Use the `checked_*` or
+/// `try_*` methods to detect overflow or an invalid operand.
 ///
 /// # Examples
 ///
@@ -614,15 +470,11 @@ pub const NULL_FRAME: i32 = -1;
 pub struct Frame(i32);
 
 impl Frame {
-    /// The null frame constant, representing "no frame" or "uninitialized".
-    ///
-    /// This is equivalent to [`NULL_FRAME`] (-1).
+    /// The null frame, [`NULL_FRAME`] (-1).
     pub const NULL: Self = Self(NULL_FRAME);
 
-    /// Creates a new `Frame` from an `i32` value.
-    ///
-    /// Note: This does not validate the frame number. Use [`Frame::is_valid()`]
-    /// to check if the frame represents a valid (non-negative) frame number.
+    /// Creates a `Frame` from any `i32`. It does not reject negative numbers; see
+    /// [`Frame::is_valid()`].
     #[inline]
     #[must_use]
     pub const fn new(frame: i32) -> Self {
@@ -670,9 +522,7 @@ impl Frame {
         self.0 >= 0
     }
 
-    /// Returns `Some(self)` if the frame is valid, or `None` if it's null or negative.
-    ///
-    /// This is useful for handling the null/valid frame pattern with Option.
+    /// Returns `Some(self)` if the frame is valid, or `None` if it is negative.
     #[inline]
     #[must_use]
     pub const fn to_option(self) -> Option<Self> {
@@ -683,7 +533,7 @@ impl Frame {
         }
     }
 
-    /// Creates a Frame from an Option, using NULL for None.
+    /// Returns the frame, or [`Frame::NULL`] for `None`.
     #[inline]
     #[must_use]
     pub const fn from_option(opt: Option<Self>) -> Self {
@@ -693,25 +543,11 @@ impl Frame {
         }
     }
 
-    // === Checked Arithmetic Methods ===
+    // === Arithmetic ===
     //
-    // Design Philosophy: Graceful error handling over panics.
-    //
-    // These methods are the PREFERRED way to perform Frame arithmetic in production code.
-    // They allow the library to handle edge cases gracefully rather than panicking.
-    //
-    // Guidelines:
-    // - Use `checked_*` when you need to detect and handle overflow explicitly
-    // - Use `saturating_*` when clamping to bounds is acceptable behavior
-    // - Use `abs_diff` when calculating frame distances (order-independent)
-    // - Avoid raw `+` and `-` operators except in tests or where overflow is impossible
-    //
-    // Note: While `overflow-checks = true` in release catches overflow as panics,
-    // the goal is zero panics in production - use these methods proactively.
+    // Prefer these methods in library code. The operators saturate, which hides an overflow.
 
     /// Adds a value to this frame, returning `None` if overflow occurs.
-    ///
-    /// This is the preferred method for frame arithmetic when overflow must be handled.
     ///
     /// # Examples
     ///
@@ -733,8 +569,6 @@ impl Frame {
 
     /// Subtracts a value from this frame, returning `None` if overflow occurs.
     ///
-    /// This is the preferred method for frame arithmetic when overflow must be handled.
-    ///
     /// # Examples
     ///
     /// ```
@@ -755,9 +589,6 @@ impl Frame {
 
     /// Adds a value to this frame, saturating at the numeric bounds.
     ///
-    /// Use this when clamping to bounds is acceptable (e.g., frame counters that
-    /// should never go negative or exceed maximum).
-    ///
     /// # Examples
     ///
     /// ```
@@ -775,9 +606,6 @@ impl Frame {
 
     /// Subtracts a value from this frame, saturating at the numeric bounds.
     ///
-    /// Use this when clamping to bounds is acceptable (e.g., ensuring frame
-    /// never goes below zero or `i32::MIN`).
-    ///
     /// # Examples
     ///
     /// ```
@@ -793,10 +621,7 @@ impl Frame {
         Self(self.0.saturating_sub(rhs))
     }
 
-    /// Returns the absolute difference between two frames.
-    ///
-    /// This is useful for calculating frame distances without worrying about
-    /// the order of operands.
+    /// Returns the absolute difference between two frames, in either order.
     ///
     /// # Examples
     ///
@@ -818,9 +643,6 @@ impl Frame {
 
     /// Returns the frame as a `usize`, or `None` if the frame is negative.
     ///
-    /// This is useful for indexing into arrays or vectors where a valid
-    /// (non-negative) frame is required.
-    ///
     /// # Examples
     ///
     /// ```
@@ -841,10 +663,7 @@ impl Frame {
         }
     }
 
-    /// Returns the frame as a `usize`, or a `FortressError` if negative.
-    ///
-    /// This is the Result-returning version of [`as_usize`](Self::as_usize),
-    /// useful when you want to use the `?` operator for error propagation.
+    /// Returns the frame as a `usize`, or an error if it is negative.
     ///
     /// # Errors
     ///
@@ -886,11 +705,8 @@ impl Frame {
         }
     }
 
-    /// Calculates the buffer index for this frame using modular arithmetic.
-    ///
-    /// This is a common pattern for ring buffer indexing where you need to map
-    /// a frame number to a buffer slot. Returns `None` if the frame is negative
-    /// or if `buffer_size` is zero.
+    /// Returns the ring-buffer slot of this frame, `self % buffer_size`, or `None` if the frame is
+    /// negative or `buffer_size` is zero.
     ///
     /// # Examples
     ///
@@ -919,9 +735,7 @@ impl Frame {
         }
     }
 
-    /// Calculates the buffer index for this frame, returning an error for invalid frames.
-    ///
-    /// This is the Result-returning version of [`buffer_index()`][Self::buffer_index].
+    /// [`buffer_index()`][Self::buffer_index] with an error instead of `None`.
     ///
     /// # Errors
     ///
@@ -966,10 +780,7 @@ impl Frame {
 
     // === Result-Returning Arithmetic ===
 
-    /// Adds a value to this frame, returning an error if overflow occurs.
-    ///
-    /// This is the Result-returning version of [`checked_add`](Self::checked_add),
-    /// useful when you want to use the `?` operator for error propagation.
+    /// [`checked_add`](Self::checked_add) with an error instead of `None`.
     ///
     /// # Errors
     ///
@@ -1000,10 +811,7 @@ impl Frame {
             })
     }
 
-    /// Subtracts a value from this frame, returning an error if overflow occurs.
-    ///
-    /// This is the Result-returning version of [`checked_sub`](Self::checked_sub),
-    /// useful when you want to use the `?` operator for error propagation.
+    /// [`checked_sub`](Self::checked_sub) with an error instead of `None`.
     ///
     /// # Errors
     ///
@@ -1036,9 +844,7 @@ impl Frame {
 
     // === Convenience Increment/Decrement Methods ===
 
-    /// Returns the next frame, or an error if overflow would occur.
-    ///
-    /// This is equivalent to `try_add(1)`.
+    /// Returns the next frame, or an error on overflow.
     ///
     /// # Errors
     ///
@@ -1062,9 +868,7 @@ impl Frame {
         self.try_add(1)
     }
 
-    /// Returns the previous frame, or an error if overflow would occur.
-    ///
-    /// This is equivalent to `try_sub(1)`.
+    /// Returns the previous frame, or an error on overflow.
     ///
     /// # Errors
     ///
@@ -1090,8 +894,6 @@ impl Frame {
 
     /// Returns the next frame, saturating at `i32::MAX`.
     ///
-    /// This is equivalent to `saturating_add(1)`.
-    ///
     /// # Examples
     ///
     /// ```
@@ -1107,8 +909,6 @@ impl Frame {
     }
 
     /// Returns the previous frame, saturating at `i32::MIN`.
-    ///
-    /// This is equivalent to `saturating_sub(1)`.
     ///
     /// # Examples
     ///
@@ -1127,8 +927,6 @@ impl Frame {
     // === Safe usize Construction ===
 
     /// Creates a `Frame` from a `usize`, returning `None` if it exceeds `i32::MAX`.
-    ///
-    /// This is useful for converting array indices or sizes to frames safely.
     ///
     /// # Examples
     ///
@@ -1152,10 +950,7 @@ impl Frame {
         }
     }
 
-    /// Creates a `Frame` from a `usize`, returning an error if it exceeds `i32::MAX`.
-    ///
-    /// This is the Result-returning version of [`from_usize`](Self::from_usize),
-    /// useful when you want to use the `?` operator for error propagation.
+    /// [`from_usize`](Self::from_usize) with an error instead of `None`.
     ///
     /// # Errors
     ///
@@ -1208,10 +1003,7 @@ impl Frame {
         other.0.checked_sub(self.0)
     }
 
-    /// Returns `true` if `self` is within `window` frames of `reference`.
-    ///
-    /// This checks if the absolute difference between `self` and `reference`
-    /// is less than or equal to `window`.
+    /// Returns `true` if `self` and `reference` are at most `window` frames apart.
     ///
     /// # Examples
     ///
@@ -1248,10 +1040,7 @@ impl std::fmt::Display for Frame {
     }
 }
 
-// Arithmetic operations. These legacy convenience operators are total: they
-// saturate at the numeric bounds rather than inheriting primitive-integer
-// overflow panics. Callers that need to detect overflow should use `try_add`,
-// `try_sub`, or the corresponding `checked_*` methods.
+// These operators saturate. Use `try_*` or `checked_*` to detect overflow.
 
 impl std::ops::Add<i32> for Frame {
     type Output = Self;
@@ -1308,13 +1097,10 @@ impl std::ops::Rem<i32> for Frame {
 
     #[inline]
     fn rem(self, rhs: i32) -> Self::Output {
-        // `checked_rem` rejects both zero and `i32::MIN % -1`. The operator
-        // cannot return an error, so use a deterministic neutral fallback.
+        // `checked_rem` rejects zero and `i32::MIN % -1`. The operator cannot return an error.
         self.0.checked_rem(rhs).unwrap_or(0)
     }
 }
-
-// Conversion traits for backwards compatibility
 
 impl From<i32> for Frame {
     #[inline]
@@ -1330,17 +1116,8 @@ impl From<Frame> for i32 {
     }
 }
 
-/// Converts a `usize` to a `Frame`.
-///
-/// # ⚠️ Discouraged
-///
-/// **Soft-deprecated**: This conversion saturates values larger than
-/// `i32::MAX`. For conversion with overflow detection, use
-/// [`Frame::from_usize()`] or [`Frame::try_from_usize()`] instead.
-///
-/// This impl cannot use `#[deprecated]` because Rust doesn't support that attribute
-/// on trait impl blocks — no compiler warning will be emitted. Consider using the
-/// safer alternatives listed above.
+/// Converts a `usize`, saturating at `i32::MAX`. Prefer [`Frame::from_usize()`] or
+/// [`Frame::try_from_usize()`], which detect a value that is too large.
 impl From<usize> for Frame {
     #[inline]
     fn from(value: usize) -> Self {
@@ -1350,8 +1127,6 @@ impl From<usize> for Frame {
         }
     }
 }
-
-// Comparison with i32 for convenience
 
 impl PartialEq<i32> for Frame {
     #[inline]
@@ -1367,22 +1142,10 @@ impl PartialOrd<i32> for Frame {
     }
 }
 
-/// A unique identifier for a player or spectator in a session.
+/// Identifies a player or spectator of a session.
 ///
-/// Player handles are the primary way to reference participants in a Fortress Rollback
-/// session. Each player or spectator is assigned a unique handle when added to the session.
-///
-/// # Handle Ranges
-///
-/// - **Players**: Handles `0` through `num_players - 1` are reserved for active players
-/// - **Spectators**: Handles `num_players` and above are used for spectators
-///
-/// # Type Safety
-///
-/// `PlayerHandle` is a newtype wrapper around `usize` that provides:
-/// - Clear semantic meaning (player identifiers vs arbitrary integers)
-/// - Helper methods like [`is_spectator_for()`](PlayerHandle::is_spectator_for)
-/// - Compile-time prevention of accidentally mixing handles with other integers
+/// Players have the handles `0` to `num_players - 1`. Spectators have handles from `num_players`
+/// up.
 ///
 /// # Examples
 ///
@@ -1416,11 +1179,9 @@ impl PartialOrd<i32> for Frame {
 pub struct PlayerHandle(usize);
 
 impl PlayerHandle {
-    /// Creates a new `PlayerHandle` from a `usize` value.
-    ///
-    /// Note: This does not validate the handle against a specific session.
-    /// Use [`is_valid_player_for()`](Self::is_valid_player_for) or
-    /// [`is_spectator_for()`](Self::is_spectator_for) to check validity.
+    /// Creates a handle. It does not check it against a session; see
+    /// [`is_valid_player_for()`](Self::is_valid_player_for) and
+    /// [`is_spectator_for()`](Self::is_spectator_for).
     #[inline]
     #[must_use]
     pub const fn new(handle: usize) -> Self {
@@ -1434,8 +1195,7 @@ impl PlayerHandle {
         self.0
     }
 
-    /// Returns `true` if this handle refers to a valid player (not spectator)
-    /// for a session with the given number of players.
+    /// Returns `true` if this is a player's handle in a session with `num_players` players.
     ///
     /// # Examples
     ///
@@ -1452,8 +1212,7 @@ impl PlayerHandle {
         self.0 < num_players
     }
 
-    /// Returns `true` if this handle refers to a spectator
-    /// for a session with the given number of players.
+    /// Returns `true` if this is a spectator's handle in a session with `num_players` players.
     ///
     /// # Examples
     ///
@@ -1477,8 +1236,6 @@ impl std::fmt::Display for PlayerHandle {
     }
 }
 
-// Conversion traits for backwards compatibility
-
 impl From<usize> for PlayerHandle {
     #[inline]
     fn from(value: usize) -> Self {
@@ -1493,36 +1250,24 @@ impl From<PlayerHandle> for usize {
     }
 }
 
-// #############
-// #   ENUMS   #
-// #############
-
-/// Desync detection by comparing checksums between peers.
+/// Whether the peers compare checksums to detect a desync.
 ///
-/// Defaults to [`DesyncDetection::On`] with an interval of 60 (once per second at 60hz).
-/// This provides reasonable detection frequency while being bandwidth-friendly.
-/// For faster detection, you can decrease the interval; for bandwidth-constrained
-/// scenarios, you can increase the interval or disable detection entirely.
+/// The default is [`DesyncDetection::On`] with an interval of 60: once per second at 60 fps. A
+/// smaller interval detects a desync sooner and uses more bandwidth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DesyncDetection {
-    /// Desync detection is turned on with a specified interval rate given by the user.
-    ///
-    /// The interval controls how often checksums are compared. An interval of 1 means
-    /// every frame, 10 means every 10th frame (6 times per second at 60hz), etc.
+    /// The peers compare checksums every `interval` frames.
     On {
-        /// Interval rate for checksum comparison. At 60hz, an interval of 1 means
-        /// checksums are compared every frame, 10 means 6 times per second, etc.
+        /// The number of frames from one compared checksum to the next; 1 is every frame. A network
+        /// session cannot start with 0.
         interval: u32,
     },
-    /// Desync detection is turned off.
-    ///
-    /// **Warning:** Disabling desync detection means state divergence between peers
-    /// will go undetected, potentially causing confusing gameplay bugs.
+    /// The peers do not compare checksums, so a desync goes unnoticed.
     Off,
 }
 
 impl Default for DesyncDetection {
-    /// Returns [`DesyncDetection::On`] with `interval: 60` (once per second at 60hz).
+    /// Returns [`DesyncDetection::On`] with `interval: 60`.
     fn default() -> Self {
         Self::On { interval: 60 }
     }
@@ -1537,12 +1282,7 @@ impl std::fmt::Display for DesyncDetection {
     }
 }
 
-/// Defines the three types of players that Fortress Rollback considers:
-/// - local players, who play on the local device,
-/// - remote players, who play on other devices and
-/// - spectators, who are remote players that do not contribute to the game input.
-///
-/// Both [`PlayerType::Remote`] and [`PlayerType::Spectator`] have a socket address associated with them.
+/// How somebody takes part in a session. `A` is the address type.
 #[derive(Debug, Default, Copy, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PlayerType<A>
 where
@@ -1553,7 +1293,7 @@ where
     Local,
     /// This player plays on a remote device identified by the socket address.
     Remote(A),
-    /// This player spectates on a remote device identified by the socket address. They do not contribute to the game input.
+    /// This participant watches from the given address and gives no input.
     Spectator(A),
 }
 
@@ -1570,14 +1310,15 @@ where
     }
 }
 
-/// A session is always in one of these states. You can query the current state of a session via [`current_state`].
+/// The state of a session, as [`current_state`] returns it.
 ///
 /// [`current_state`]: crate::P2PSession::current_state
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SessionState {
-    /// When synchronizing, the session attempts to establish a connection to the remote clients.
+    /// The session is establishing the connection to its remote peers. A session that halted after
+    /// a disconnect or a failed removal also reports this state, and does not advance again.
     Synchronizing,
-    /// When running, the session has synchronized and is ready to take and transmit player input.
+    /// The session is synchronized: it takes input and advances frames.
     Running,
     /// The session is a hot-joiner receiving a state snapshot from a host
     /// before it can resume normal rollback play.
@@ -1596,14 +1337,17 @@ impl std::fmt::Display for SessionState {
     }
 }
 
-/// [`InputStatus`] will always be given together with player inputs when requested to advance the frame.
+/// Where the input of a player for a frame comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InputStatus {
-    /// The input of this player for this frame is an actual received input.
+    /// This input is final. A replay reports every input as confirmed, also those of a player who
+    /// left.
     Confirmed,
-    /// The input of this player for this frame is predicted.
+    /// The input has not arrived yet, so this is a prediction.
     Predicted,
-    /// The player has disconnected at or prior to this frame, so this input is a dummy.
+    /// The player left before this frame, or nobody has joined its reserved slot yet. After a
+    /// graceful drop the input repeats the one that the peers agreed to freeze; otherwise it is the
+    /// default input.
     Disconnected,
 }
 
@@ -1617,110 +1361,31 @@ impl std::fmt::Display for InputStatus {
     }
 }
 
-/// Stack-allocated vector type for player inputs.
+/// The inputs of one frame, one per player in handle order.
 ///
-/// This type uses [`SmallVec`] to avoid heap allocations for the common case of
-/// 2-4 players. Games with more than 4 players will spill to the heap automatically.
-///
-/// # Performance
-///
-/// For games with 1-4 players, input vectors are stack-allocated, avoiding the
-/// overhead of heap allocation and deallocation on every frame. This provides
-/// measurable performance improvements in the hot path of `advance_frame()`.
-///
-/// # Usage
-///
-/// `InputVec` is used in [`FortressRequest::AdvanceFrame`] and can be iterated
-/// like a regular slice:
-///
-/// ```ignore
-/// let FortressRequest::AdvanceFrame { inputs } = request else { return };
-/// for (input, status) in inputs.iter() {
-///     // Process each player's input
-/// }
-/// ```
-///
-/// # Migration from `Vec`
-///
-/// `InputVec` implements `Deref<Target = [(T::Input, InputStatus)]>`, so most code
-/// using `.iter()`, `.len()`, indexing, or other slice methods will work unchanged.
-/// If you need a `Vec`, use `.to_vec()`.
+/// Up to 4 players need no heap allocation. It dereferences to a slice; use `.to_vec()` for a
+/// `Vec`.
 pub type InputVec<I> = SmallVec<[(I, InputStatus); 4]>;
 
-/// Stack-allocated vector for player handles.
+/// A list of player handles, such as [`P2PSession::local_player_handles()`] returns.
 ///
-/// This type uses [`SmallVec`] to avoid heap allocations for the common case of
-/// up to 8 players. Games with more than 8 players will "spill" to the heap automatically,
-/// meaning the data moves from the stack to a heap allocation. This spilling is transparent
-/// and the API remains the same — it just incurs the performance cost of heap allocation.
-///
-/// # Performance
-///
-/// For games with 1-8 players, handle vectors are stack-allocated, avoiding the
-/// overhead of heap allocation and deallocation. This provides measurable performance
-/// improvements when querying player handles frequently.
-///
-/// # Usage
-///
-/// `HandleVec` is returned by methods like [`P2PSession::local_player_handles()`]:
-///
-/// ```ignore
-/// let handles = session.local_player_handles();
-/// for handle in handles {
-///     // Process each player handle
-/// }
-/// ```
-///
-/// # Migration from `Vec`
-///
-/// `HandleVec` implements `Deref<Target = [PlayerHandle]>`, so most code
-/// using `.iter()`, `.len()`, indexing, or other slice methods will work unchanged.
-/// If you need a `Vec`, use `.to_vec()`.
+/// Up to 8 handles need no heap allocation. It dereferences to a slice; use `.to_vec()` for a
+/// `Vec`.
 ///
 /// [`P2PSession::local_player_handles()`]: crate::P2PSession::local_player_handles
 pub type HandleVec = SmallVec<[PlayerHandle; 8]>;
 
-/// Stack-allocated vector for frame advance [`FortressRequest`]s.
+/// The [`FortressRequest`]s of one `advance_frame()` call, in the order to fulfill them.
 ///
-/// Uses [`SmallVec`] with inline capacity of 4 to avoid heap allocations for
-/// the common case (1 save + 1 advance = 2 requests per frame). During
-/// rollbacks, the count can grow to `2 * max_prediction + 2` (typically ~18),
-/// at which point it spills to the heap automatically.
-///
-/// # Performance
-///
-/// For the overwhelmingly common non-rollback path, request vectors are
-/// fully stack-allocated. Rollback is already an expensive operation
-/// (loading state + resimulating N frames), so the marginal cost of a
-/// heap allocation during rollback is negligible.
-///
-/// # Usage
-///
-/// `RequestVec` is returned by session `advance_frame()` methods and can be
-/// iterated like a regular slice:
-///
-/// ```ignore
-/// let requests: RequestVec<MyConfig> = session.advance_frame()?;
-/// for request in requests {
-///     // Handle each request (save, load, advance)
-/// }
-/// ```
-///
-/// # Migration from `Vec`
-///
-/// `RequestVec` implements `Deref<Target = [FortressRequest<T>]>`, so most
-/// code using `.iter()`, `.len()`, indexing, or other slice methods will work
-/// unchanged. If you need a `Vec`, use `.to_vec()`. The [`handle_requests!`]
-/// macro works unchanged because it uses `for request in $requests`, and
-/// `SmallVec` implements `IntoIterator`.
+/// Up to 4 requests need no heap allocation. That covers a frame without a rollback, which usually
+/// has one save and one advance. It dereferences to a slice, and [`handle_requests!`] accepts it;
+/// use `.to_vec()` for a `Vec`.
 ///
 /// [`handle_requests!`]: crate::handle_requests
 pub type RequestVec<T> = SmallVec<[FortressRequest<T>; 4]>;
 
-/// Why a remote endpoint cannot join this deterministic session.
-///
-/// Values are oriented from the endpoint that emits the event: `ours` is the
-/// local configuration and `theirs` is the received configuration.
+/// Why a remote endpoint cannot join this session. `ours` is the value of the endpoint that reports
+/// it and `theirs` the received one.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum IncompatibleSessionReason {
     /// The peer requires a different protocol compatibility floor.
@@ -1766,9 +1431,8 @@ pub enum IncompatibleSessionReason {
         theirs: u32,
     },
     /// The player peers configured different input-queue lengths
-    /// ([`InputQueueConfig::queue_length`]). Input rings are sized from the
-    /// local length, so a peer with a longer queue could legally run a delay
-    /// that overflows them (#912).
+    /// ([`InputQueueConfig::queue_length`]). A peer with a longer queue could run an input delay
+    /// that overflows the shorter one (#912).
     QueueLength {
         /// The local input-queue length.
         ours: u32,
@@ -1776,11 +1440,9 @@ pub enum IncompatibleSessionReason {
         theirs: u32,
     },
     /// The player peers configured different pending-output limits
-    /// ([`ProtocolConfig::pending_output_limit`]). A receiver acknowledges an
-    /// input batch at once only when it shows half of the receiver's own limit
-    /// unacknowledged, so a sender whose limit is under half its peer's could
-    /// lose round-trip budget to a deferred acknowledgement and disconnect
-    /// sooner (#1044).
+    /// ([`ProtocolConfig::pending_output_limit`]). A receiver acknowledges a batch at once only
+    /// when it shows half of the receiver's own limit unacknowledged. A sender whose limit is
+    /// smaller than that half could wait for acknowledgements and disconnect sooner (#1044).
     PendingOutputLimit {
         /// The local pending-output limit.
         ours: u32,
@@ -1809,7 +1471,7 @@ pub enum IncompatibleSessionReason {
         /// The remote protocol feature bitset.
         theirs: u32,
     },
-    /// The explicit fields matched but their canonical configuration digests did not.
+    /// The fields above match, but the digests of the configuration do not.
     ConfigDigest {
         /// The local canonical configuration digest.
         ours: u64,
@@ -1862,25 +1524,13 @@ impl std::fmt::Display for IncompatibleSessionReason {
     }
 }
 
-/// Notifications that you can receive from the session. Handling them is up to the user.
-///
-/// # Handling Events
-///
-/// Events inform you about session state changes. Match on all variants to handle each case:
-///
-/// ```ignore
-/// match event {
-///     FortressEvent::Synchronized { addr } => { /* handle */ }
-///     FortressEvent::Disconnected { addr } => { /* handle */ }
-///     // ... handle all other variants
-/// }
-/// ```
+/// Notifications from a session. Handling them is up to you.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum FortressEvent<T>
 where
     T: Config,
 {
-    /// The session made progress in synchronizing. After `total` roundtrips, the session are synchronized.
+    /// One roundtrip of the synchronization with this endpoint succeeded. It needs `total` of them.
     Synchronizing {
         /// The address of the endpoint.
         addr: T::Address,
@@ -1888,11 +1538,10 @@ where
         total: u32,
         /// Current number of successful synchronization steps.
         count: u32,
-        /// Total sync requests sent (includes retries due to packet loss).
-        /// Higher values indicate network issues during synchronization.
+        /// How many sync requests were sent, retries included. Many more than `count` means packet
+        /// loss or high latency.
         total_requests_sent: u32,
-        /// Milliseconds elapsed since synchronization started.
-        /// Useful for detecting slow sync due to high latency or packet loss.
+        /// Milliseconds since synchronization started.
         elapsed_ms: u128,
     },
     /// The session is now synchronized with the remote client.
@@ -1905,46 +1554,46 @@ where
         /// The address of the endpoint.
         addr: T::Address,
     },
-    /// The session has not received packets from the remote client for some time and will disconnect the remote in `disconnect_timeout` ms.
+    /// No packet has arrived from the remote client for a while. It is disconnected in
+    /// `disconnect_timeout` ms if none does.
     NetworkInterrupted {
         /// The address of the endpoint.
         addr: T::Address,
         /// The client will be disconnected in this amount of ms.
         disconnect_timeout: u128,
     },
-    /// Sent only after a [`FortressEvent::NetworkInterrupted`] event, if communication with that player has resumed.
+    /// Packets arrive again after a [`FortressEvent::NetworkInterrupted`].
     NetworkResumed {
         /// The address of the endpoint.
         addr: T::Address,
     },
-    /// Sent out if Fortress Rollback recommends skipping a few frames to let clients catch up. If you receive this, consider waiting `skip_frames` number of frames.
+    /// This session runs ahead. Consider skipping `skip_frames` frames, so that the others can
+    /// catch up.
     WaitRecommendation {
-        /// Amount of frames recommended to be skipped in order to let other clients catch up.
+        /// The number of frames to skip.
         skip_frames: u32,
     },
-    /// Sent whenever Fortress Rollback locally detected a discrepancy between local and remote checksums
+    /// The local and a remote checksum of the same frame differ.
     DesyncDetected {
-        /// Frame of the checksums
+        /// The frame of both checksums.
         frame: Frame,
-        /// local checksum for the given frame
+        /// The local checksum.
         local_checksum: u128,
-        /// remote checksum for the given frame
+        /// The remote checksum.
         remote_checksum: u128,
-        /// remote address of the endpoint.
+        /// The address of the endpoint.
         addr: T::Address,
     },
-    /// Synchronization has timed out. This is only emitted if a sync timeout was configured
-    /// via [`SyncConfig`]. The session will continue trying to sync, but the user may choose
-    /// to abort and disconnect.
+    /// Synchronization has taken longer than [`SyncConfig::sync_timeout`], if that is set. The
+    /// session keeps trying; you may end it instead.
     SyncTimeout {
         /// The address of the endpoint that timed out.
         addr: T::Address,
         /// Milliseconds elapsed since synchronization started.
         elapsed_ms: u128,
     },
-    /// A replay checksum mismatch was detected during validation playback.
-    /// This indicates a non-determinism bug: the same inputs produced different
-    /// game states between the original recording and the current replay.
+    /// A replay with validation computed another checksum than the recording. The simulation is not
+    /// deterministic: the same inputs gave another state.
     ReplayDesync {
         /// The frame where the checksum mismatch was detected.
         frame: Frame,
@@ -1964,14 +1613,10 @@ where
         /// The lower-priority host address that supplied conflicting input.
         conflicting_addr: T::Address,
     },
-    /// Recommends adjusting the input delay based on observed network
-    /// conditions. A session has one delay for all its local players.
+    /// Recommends another input delay for the local players.
     ///
-    /// **No built-in emitter currently produces this event.** The variant
-    /// exists so that applications and future library features (such as a
-    /// frame-advantage heuristic) may construct and dispatch recommendations
-    /// through the standard event channel. Application code may consume this
-    /// event by calling [`P2PSession::set_input_delay`] in response.
+    /// **Nothing in this crate emits this event.** An application can construct it, and can call
+    /// [`P2PSession::set_input_delay`] in response.
     ///
     /// [`P2PSession::set_input_delay`]: crate::P2PSession::set_input_delay
     InputDelayRecommendation {
@@ -1982,38 +1627,26 @@ where
         /// The suggested input delay (in frames).
         suggested_delay: usize,
     },
-    /// A peer was removed from the session and the session continues with the
-    /// remaining peers (graceful drop). Emitted in two situations:
+    /// A peer left, and the session goes on without it (graceful drop). Either
     ///
-    /// 1. Auto-removed because the disconnect timeout fired AND
-    ///    [`crate::DisconnectBehavior::ContinueWithout`] was configured.
-    /// 2. Removed explicitly via [`crate::P2PSession::remove_player`]. The
-    ///    explicit form opts in to graceful-drop semantics regardless of the
-    ///    configured `DisconnectBehavior`.
+    /// 1. it closed the connection or its disconnect timeout fired, under
+    ///    [`crate::DisconnectBehavior::ContinueWithout`], or
+    /// 2. a peer removed it with [`crate::P2PSession::remove_player`], whatever the configured
+    ///    `DisconnectBehavior` is.
     ///
-    /// In both cases this event is emitted only after the coordinated survivor
-    /// certificate commits. The dropped peer's input queue is then frozen at
-    /// the certified cut and repeats that input forever for remaining peers'
-    /// simulation. A failed or timed-out certificate emits no `PeerDropped`.
+    /// The survivors first agree on the last frame of its input. If they cannot, this event is not
+    /// emitted. From then on the player's input repeats the one of that frame.
     ///
-    /// # Coexistence with [`Self::Disconnected`]
-    ///
-    /// `FortressEvent::Disconnected` is **also** emitted for the same peer in
-    /// the same `events()` batch, immediately after `PeerDropped`. Legacy
-    /// applications that consume `Disconnected` continue to work unchanged;
-    /// graceful-drop-aware applications should match on `PeerDropped` (or on
-    /// both) to take graceful-drop-specific actions such as marking the
-    /// player as AI-controlled or showing a "left the game" UI.
+    /// There is one event per player of the peer. One [`Self::Disconnected`] for the peer follows
+    /// in the same batch.
     PeerDropped {
         /// Handle of the removed player.
         handle: PlayerHandle,
         /// Address of the removed player.
         addr: T::Address,
     },
-    /// A peer is requesting to hot-join the session by filling a reserved or
-    /// previously-dropped player slot `handle`. Informational: the host serves
-    /// a state snapshot automatically; applications may observe this to log or
-    /// gate joins.
+    /// A peer asks to join in slot `handle`, which is reserved or was dropped. The host serves the
+    /// join by itself; this event only tells you.
     #[cfg(feature = "hot-join")]
     JoinRequested {
         /// Handle of the slot the peer wants to fill.
@@ -2021,8 +1654,7 @@ where
         /// Address of the joining peer.
         addr: T::Address,
     },
-    /// A peer finished hot-joining: it loaded the snapshot and resumed
-    /// contributing inputs for slot `handle`. The session is `Running` again.
+    /// A peer finished hot-joining and gives the inputs of slot `handle` from now on.
     #[cfg(feature = "hot-join")]
     PeerJoined {
         /// Handle the joined peer now occupies.
@@ -2030,13 +1662,11 @@ where
         /// Address of the joined peer.
         addr: T::Address,
     },
-    /// The remote endpoint advertised a session configuration that cannot
-    /// participate in this deterministic session. The endpoint stops
-    /// synchronization permanently but continues answering sync requests so
-    /// both peers can diagnose the mismatch.
+    /// The remote endpoint has a session configuration that does not match this one. The endpoint
+    /// never synchronizes, but still answers sync requests, so that both peers learn the reason.
     ///
-    /// On a slot that is reserved for a hot-joiner, only that joiner is
-    /// refused: the session plays on, and a corrected joiner can still get in.
+    /// On a slot that is reserved for a hot-joiner, only that joiner is refused: the session plays
+    /// on, and a corrected joiner can still get in.
     IncompatibleSession {
         /// The address of the incompatible endpoint.
         addr: T::Address,
@@ -2046,12 +1676,7 @@ where
 }
 
 impl<T: Config> FortressEvent<T> {
-    /// The [`EventKind`] category of this event, independent of its payload.
-    ///
-    /// Useful for counting, filtering, or labeling events without matching on
-    /// every variant's payload fields.
-    ///
-    /// [`EventKind`]: crate::metrics::EventKind
+    /// The category of this event, without its payload.
     #[must_use]
     pub const fn kind(&self) -> crate::metrics::EventKind {
         use crate::metrics::EventKind;
@@ -2175,40 +1800,18 @@ where
     }
 }
 
-/// Requests that you can receive from the session. Handling them is mandatory.
+/// What a session asks your game to do. You must fulfill every request.
 ///
-/// # ⚠️ CRITICAL: Request Ordering
+/// # ⚠️ Order
 ///
-/// **Requests MUST be fulfilled in the exact order they are returned.** The session
-/// returns requests in a specific sequence that ensures correct simulation:
+/// **Fulfill the requests in the exact order in which they are returned.** Each one relies on the
+/// state that the ones before it left:
 ///
-/// ```text
-/// ┌──────────────────────────────────────────────────────────────┐
-/// │                    Request Flow                               │
-/// ├──────────────────────────────────────────────────────────────┤
-/// │ 1. SaveGameState  ─► Save current state before advancing     │
-/// │         ↓                                                     │
-/// │ 2. LoadGameState  ─► (During rollback) Load earlier state    │
-/// │         ↓                                                     │
-/// │ 3. AdvanceFrame   ─► Apply inputs and advance simulation     │
-/// └──────────────────────────────────────────────────────────────┘
-/// ```
+/// - A frame without a rollback usually has a `SaveGameState` and then an `AdvanceFrame`.
+/// - A rollback starts with a `LoadGameState`. An `AdvanceFrame` for each frame up to the present
+///   follows, with saves in between.
 ///
-/// # Why Order Matters
-///
-/// - **`SaveGameState` before `AdvanceFrame`**: Ensures the state can be rolled
-///   back if a misprediction is detected later.
-/// - **`LoadGameState` resets simulation**: When rollback occurs, loading
-///   restores an earlier known-correct state.
-/// - **`AdvanceFrame` uses loaded state**: After a load, advance applies
-///   corrected inputs to the restored state.
-///
-/// # Consequences of Wrong Ordering
-///
-/// Processing requests out of order will cause:
-/// - **Desyncs**: Wrong state saved/loaded, causing peers to diverge
-/// - **Incorrect simulation**: Inputs applied to wrong state
-/// - **Assertion failures**: Internal invariants violated
+/// In any other order you save or load the wrong state, and the peers desync.
 ///
 /// # Example
 ///
@@ -2237,28 +1840,23 @@ pub enum FortressRequest<T>
 where
     T: Config,
 {
-    /// You should save the current gamestate in the `cell` provided to you. The given `frame` is a sanity check: The gamestate you save should be from that frame.
+    /// Save the current game state in `cell`.
     SaveGameState {
         /// Use `cell.save(...)` to save your state.
         cell: GameStateCell<T::State>,
-        /// The given `frame` is a sanity check: The gamestate you save should be from that frame.
+        /// The frame that the state must be from, as a sanity check.
         frame: Frame,
     },
-    /// You should load the gamestate in the `cell` provided to you. The given `frame` is a sanity check: The gamestate you load should be from that frame.
+    /// Replace the game state with the one in `cell`.
     LoadGameState {
         /// Use `cell.load()` to load your state.
         cell: GameStateCell<T::State>,
-        /// The given `frame` is a sanity check: The gamestate you load is from that frame.
+        /// The frame that the state is from, as a sanity check.
         frame: Frame,
     },
-    /// You should advance the gamestate with the `inputs` provided to you.
-    /// Disconnected players are indicated by having [`NULL_FRAME`] instead of the correct current frame in their input.
+    /// Advance the game state by one frame with `inputs`.
     AdvanceFrame {
-        /// Contains inputs and input status for each player.
-        ///
-        /// This uses [`InputVec`] (a [`SmallVec`]) instead of [`Vec`] for better performance.
-        /// For 1-4 players, inputs are stack-allocated (no heap allocation).
-        /// The collection implements `Deref<Target = [T]>`, so `.iter()` and indexing work normally.
+        /// The input and its [`InputStatus`] for each player, in handle order.
         inputs: InputVec<T::Input>,
     },
 }
@@ -2279,10 +1877,7 @@ impl<T: Config> std::fmt::Display for FortressRequest<T> {
     }
 }
 
-/// Macro to simplify handling [`FortressRequest`] variants in a game loop.
-///
-/// This macro eliminates the boilerplate of matching on request variants, providing
-/// a concise way to handle save, load, and advance operations.
+/// Fulfills [`FortressRequest`]s with one closure per kind.
 ///
 /// # Usage
 ///
@@ -2335,11 +1930,9 @@ impl<T: Config> std::fmt::Display for FortressRequest<T> {
 /// - `load`: Closure taking `(cell: GameStateCell<State>, frame: Frame)` — called for [`FortressRequest::LoadGameState`]
 /// - `advance`: Closure taking `(inputs: InputVec<Input>)` — called for [`FortressRequest::AdvanceFrame`]
 ///
-/// # Order Preservation
+/// # Order
 ///
-/// Requests are processed in iteration order, which matches the order returned by
-/// [`P2PSession::advance_frame`]. This order is critical for correctness — do not
-/// sort, filter, or reorder the requests.
+/// The macro keeps the order of the requests, which matters. Do not sort or filter them.
 ///
 /// # Lockstep Mode
 ///
@@ -2377,19 +1970,12 @@ impl<T: Config> std::fmt::Display for FortressRequest<T> {
 /// # }
 /// ```
 ///
-/// # Exhaustive Matching
-///
-/// `FortressRequest` is exhaustively matchable (not `#[non_exhaustive]`), so this
-/// macro handles all variants. If a new variant is added in a future version,
-/// the compiler will notify you at compile time.
-///
 /// # Fallible Handlers
 ///
-/// This macro discards closure return values and cannot stop on an error. Use
-/// [`try_handle_requests!`](crate::try_handle_requests) when a missing saved
-/// state or checksum failure must abort the request loop.
+/// This macro discards what the closures return and cannot stop on an error. Use
+/// [`try_handle_requests!`](crate::try_handle_requests) when a missing saved state or a failed
+/// checksum must end the loop.
 ///
-/// [`P2PSession::advance_frame`]: crate::P2PSession::advance_frame
 /// [`RequestVec<T>`]: crate::RequestVec
 /// [`FortressRequest::SaveGameState`]: crate::FortressRequest::SaveGameState
 /// [`FortressRequest::LoadGameState`]: crate::FortressRequest::LoadGameState
@@ -2422,12 +2008,10 @@ macro_rules! handle_requests {
     }};
 }
 
-/// Fallible variant of [`handle_requests!`](crate::handle_requests).
+/// [`handle_requests!`](crate::handle_requests) for closures that return a `Result`.
 ///
-/// Each closure returns a `Result`; the first `Err` aborts the request loop and
-/// returns from the enclosing function via `?`. Use this for canonical game
-/// loops where a missing `LoadGameState` save or a checksum serialization
-/// failure must never be silently ignored.
+/// The first `Err` ends the loop and is the value of the macro. Use it where a missing saved state
+/// or a failed checksum must not be ignored.
 ///
 /// ```ignore
 /// try_handle_requests!(
@@ -2478,23 +2062,11 @@ macro_rules! try_handle_requests {
     }};
 }
 
-// #############
-// #  TRAITS   #
-// #############
-
 //  special thanks to james7132 for the idea of a config trait that bundles all generics
 
-/// Compile time parameterization for sessions.
+/// Bundles the types of a session. Implement it on a marker struct.
 ///
-/// This trait bundles the generic types needed for a session. Implement this on
-/// a marker struct to configure your session types.
-///
-/// # Thread Safety
-///
-/// When the `sync-send` feature is enabled, `Config` requires `Send + Sync`
-/// and its associated types gain additional `Send + Sync` bounds. Without the
-/// feature, these bounds are absent, allowing single-threaded or `!Send` usage
-/// (e.g., WASM).
+/// With the `sync-send` feature, `Config` and its associated types must be `Send + Sync`.
 ///
 /// # Example
 ///
@@ -2528,58 +2100,39 @@ macro_rules! try_handle_requests {
 /// }
 /// ```
 ///
-/// # Common Patterns
-///
-/// - **UDP Games**: Use `std::net::SocketAddr` for `Address`
-/// - **WebRTC/Browser**: Use a custom address type from your WebRTC library
-/// - **Local Testing**: Any `Clone + PartialEq + Eq + Ord + Hash + Debug` type works
+/// `Address` is `std::net::SocketAddr` in most UDP games. For another transport, use its address
+/// type.
 #[cfg(all(feature = "sync-send", not(feature = "hot-join")))]
 pub trait Config: 'static + Send + Sync {
-    /// The input type for a session. This is the only game-related data
-    /// transmitted over the network.
+    /// The input of one player for one frame. This is the only game data that peers exchange while
+    /// they play. Its [`Default`] means "no input".
     ///
-    /// The implementation of [Default] is used for representing "no input" for
-    /// a player, including when a player is disconnected.
-    ///
-    /// Network sessions require this type to serialize to at least one byte,
-    /// every value must serialize to the same byte length under Fortress
-    /// Rollback's codec, and each local or remote aggregate input frame must
-    /// fit the protocol receive decode cap. Prefer structs of fixed-width
-    /// numeric and boolean fields; avoid variable-length enums, strings,
-    /// vectors, maps, or other payloads whose encoded size can change from
-    /// frame to frame.
+    /// In a network session, every value must serialize to the same number of bytes under Fortress
+    /// Rollback's codec, and to at least one. The inputs of all players on one side for one frame
+    /// must fit the protocol's receive decode cap. Use structs of fixed-width numbers and booleans.
+    /// Avoid strings, vectors, maps and enums, whose encoded size can change.
     type Input: Copy + Clone + PartialEq + Eq + Default + Serialize + DeserializeOwned + Send + Sync;
 
-    /// The save state type for the session.
+    /// The saved game state.
     type State: Clone + Send + Sync;
 
     /// The address type which identifies the remote clients
     type Address: Clone + PartialEq + Eq + PartialOrd + Ord + Hash + Send + Sync + Debug;
 }
 
-/// Compile time parameterization for sessions.
+/// Bundles the types of a session. Implement it on a marker struct.
 #[cfg(all(feature = "sync-send", feature = "hot-join"))]
 pub trait Config: 'static + Send + Sync {
-    /// The input type for a session. This is the only game-related data
-    /// transmitted over the network.
+    /// The input of one player for one frame. This is the only game data that peers exchange while
+    /// they play. Its [`Default`] means "no input".
     ///
-    /// The implementation of [Default] is used for representing "no input" for
-    /// a player, including when a player is disconnected.
-    ///
-    /// Network sessions require this type to serialize to at least one byte,
-    /// every value must serialize to the same byte length under Fortress
-    /// Rollback's codec, and each local or remote aggregate input frame must
-    /// fit the protocol receive decode cap. Prefer structs of fixed-width
-    /// numeric and boolean fields; avoid variable-length enums, strings,
-    /// vectors, maps, or other payloads whose encoded size can change from
-    /// frame to frame.
+    /// In a network session, every value must serialize to the same number of bytes under Fortress
+    /// Rollback's codec, and to at least one. The inputs of all players on one side for one frame
+    /// must fit the protocol's receive decode cap. Use structs of fixed-width numbers and booleans.
+    /// Avoid strings, vectors, maps and enums, whose encoded size can change.
     type Input: Copy + Clone + PartialEq + Eq + Default + Serialize + DeserializeOwned + Send + Sync;
 
-    /// The save state type for the session.
-    ///
-    /// `Clone` is required so a hot-join host can capture a snapshot of its
-    /// saved state to serve to a joiner, and `Serialize + DeserializeOwned` so
-    /// that snapshot can be sent to and reconstructed by the joiner (see
+    /// The saved game state. A hot-join host clones it, and serializes it for the joiner (see
     /// [`SessionBuilder::start_hot_join_session`](crate::SessionBuilder::start_hot_join_session)).
     type State: Clone + Send + Sync + Serialize + DeserializeOwned;
 
@@ -2587,40 +2140,31 @@ pub trait Config: 'static + Send + Sync {
     type Address: Clone + PartialEq + Eq + PartialOrd + Ord + Hash + Send + Sync + Debug;
 }
 
-/// Custom socket trait for Fortress Rollback.
+/// Sends and receives messages. Implement it to use another transport.
 ///
-/// However you wish to send and receive messages, it should be implemented through these two methods.
-/// Messages should be sent in an UDP-like fashion, unordered and unreliable.
-/// Fortress Rollback has an internal protocol on top of this to make sure all important information is sent and received.
-/// A successful [`send_to`](Self::send_to) call is best effort: an adapter may
-/// drop or delay a message locally, including when a QUIC sender stack applies
-/// congestion control. The protocol's redundant unacknowledged-input window is
-/// designed to tolerate those omissions; adapters must not turn this method
-/// into a blocking delivery guarantee.
+/// Messages may arrive in any order or not at all, as with UDP. Fortress Rollback's protocol copes
+/// with that.
 ///
-/// One session update may call [`send_to`](Self::send_to) several times for
-/// input, acknowledgement, and control traffic. An asynchronous adapter must
-/// return promptly and either admit a bounded burst or apply an explicit
-/// freshness-preserving batch/drop policy. Waiting for a socket-wide outbound
-/// buffer to become empty after every message creates stop-and-wait behavior
-/// and can make the adapter's service rate lower than Fortress's offered rate.
+/// # Sending
+///
+/// A [`send_to`](Self::send_to) call is best effort and must return promptly. An adapter may drop
+/// or delay a message locally, for example when a QUIC stack applies congestion control, because
+/// the protocol repeats inputs until they are acknowledged. Do not turn the call into a blocking
+/// delivery guarantee. One session update may send several messages, so accept a bounded burst, or
+/// batch and drop in a way that favors fresh messages. Do not wait for an empty outbound buffer
+/// after each message. The adapter could then become slower than the session.
 ///
 /// # Allocation contract
 ///
-/// [`NonBlockingSocket::receive_all_messages`] returns an owned batch, so custom
-/// socket implementations must keep that batch bounded. Do not grow the returned
-/// [`Vec`] from untrusted wire lengths without a protocol-level cap, and prefer
-/// fallible reservation when buffering packets internally. If an implementation
-/// has more packets ready than its configured cap, it should return a bounded
-/// prefix and keep or drop the remainder according to that transport's normal
-/// backpressure policy rather than risking allocator abort. Built-in UDP,
-/// Tokio UDP, and chaos sockets cap each receive poll at 256 raw attempts
-/// and 256 decoded messages.
+/// [`receive_all_messages`](Self::receive_all_messages) returns an owned batch, which you must keep
+/// bounded. Do not size it from a length that came over the wire, and prefer fallible reservation.
+/// If more packets are ready than your cap, return a part, and keep or drop the rest. The built-in
+/// UDP, Tokio UDP and chaos sockets cap each receive poll at 256 raw attempts and 256 decoded
+/// messages.
 ///
-/// When converting received peer bytes into [`Message`], use
-/// [`crate::codec::decode_message`]. It validates every `Message`
-/// length prefix against the remaining packet before allocating; generic
-/// bincode decoding does not.
+/// Decode received bytes with [`crate::codec::decode_message`]. It checks every length in a
+/// [`Message`] against the rest of the packet before it allocates; generic bincode decoding does
+/// not.
 #[cfg(feature = "sync-send")]
 pub trait NonBlockingSocket<A>: Send + Sync
 where
@@ -2629,77 +2173,50 @@ where
     /// Takes a [`Message`] and sends it to the given address.
     fn send_to(&mut self, msg: &Message, addr: &A);
 
-    /// This method should return all messages received since the last time this method was called.
-    /// The pairs `(A, Message)` indicate from which address each packet was received.
-    ///
-    /// Allocation contract: this existing trait shape drains into a `Vec`. Current
-    /// session code treats that as the socket-adapter boundary and performs
-    /// additional internal staging fallibly where practical. A future trait
-    /// redesign should add bounded draining so socket adapters can stream packets
-    /// without building an unbounded collection first.
+    /// Returns the messages received since the last call, each with its sender's address. See the
+    /// allocation contract above.
     fn receive_all_messages(&mut self) -> Vec<(A, Message)>;
 
-    /// Returns this adapter's cumulative transport counters.
-    ///
-    /// The default implementation reports all zeros so existing adapters keep
-    /// compiling. Built-in adapters override it and expose actual accepted
-    /// sends, send failures, raw receives, decode rejections, and receive-cap
-    /// saturation through [`SessionMetrics::socket`](crate::SessionMetrics::socket).
-    /// Overriding this method is advisory: counters must remain bounded and must
-    /// not perform I/O.
+    /// Returns this adapter's cumulative counters, which
+    /// [`SessionMetrics::socket`](crate::SessionMetrics::socket) exposes. The default is all zeros.
+    /// An override must not perform I/O.
     fn socket_metrics(&self) -> SocketMetrics {
         SocketMetrics::default()
     }
 }
 
-/// Compile time parameterization for sessions.
+/// Bundles the types of a session. Implement it on a marker struct.
 #[cfg(all(not(feature = "sync-send"), not(feature = "hot-join")))]
 pub trait Config: 'static {
-    /// The input type for a session. This is the only game-related data
-    /// transmitted over the network.
+    /// The input of one player for one frame. This is the only game data that peers exchange while
+    /// they play. Its [`Default`] means "no input".
     ///
-    /// The implementation of [Default] is used for representing "no input" for
-    /// a player, including when a player is disconnected.
-    ///
-    /// Network sessions require this type to serialize to at least one byte,
-    /// every value must serialize to the same byte length under Fortress
-    /// Rollback's codec, and each local or remote aggregate input frame must
-    /// fit the protocol receive decode cap. Prefer structs of fixed-width
-    /// numeric and boolean fields; avoid variable-length enums, strings,
-    /// vectors, maps, or other payloads whose encoded size can change from
-    /// frame to frame.
+    /// In a network session, every value must serialize to the same number of bytes under Fortress
+    /// Rollback's codec, and to at least one. The inputs of all players on one side for one frame
+    /// must fit the protocol's receive decode cap. Use structs of fixed-width numbers and booleans.
+    /// Avoid strings, vectors, maps and enums, whose encoded size can change.
     type Input: Copy + Clone + PartialEq + Eq + Default + Serialize + DeserializeOwned;
 
-    /// The save state type for the session.
+    /// The saved game state.
     type State;
 
     /// The address type which identifies the remote clients
     type Address: Clone + PartialEq + Eq + PartialOrd + Ord + Hash + Debug;
 }
 
-/// Compile time parameterization for sessions.
+/// Bundles the types of a session. Implement it on a marker struct.
 #[cfg(all(not(feature = "sync-send"), feature = "hot-join"))]
 pub trait Config: 'static {
-    /// The input type for a session. This is the only game-related data
-    /// transmitted over the network.
+    /// The input of one player for one frame. This is the only game data that peers exchange while
+    /// they play. Its [`Default`] means "no input".
     ///
-    /// The implementation of [Default] is used for representing "no input" for
-    /// a player, including when a player is disconnected.
-    ///
-    /// Network sessions require this type to serialize to at least one byte,
-    /// every value must serialize to the same byte length under Fortress
-    /// Rollback's codec, and each local or remote aggregate input frame must
-    /// fit the protocol receive decode cap. Prefer structs of fixed-width
-    /// numeric and boolean fields; avoid variable-length enums, strings,
-    /// vectors, maps, or other payloads whose encoded size can change from
-    /// frame to frame.
+    /// In a network session, every value must serialize to the same number of bytes under Fortress
+    /// Rollback's codec, and to at least one. The inputs of all players on one side for one frame
+    /// must fit the protocol's receive decode cap. Use structs of fixed-width numbers and booleans.
+    /// Avoid strings, vectors, maps and enums, whose encoded size can change.
     type Input: Copy + Clone + PartialEq + Eq + Default + Serialize + DeserializeOwned;
 
-    /// The save state type for the session.
-    ///
-    /// `Clone` is required so a hot-join host can capture a snapshot of its
-    /// saved state to serve to a joiner, and `Serialize + DeserializeOwned` so
-    /// that snapshot can be sent to and reconstructed by the joiner (see
+    /// The saved game state. A hot-join host clones it, and serializes it for the joiner (see
     /// [`SessionBuilder::start_hot_join_session`](crate::SessionBuilder::start_hot_join_session)).
     type State: Clone + Serialize + DeserializeOwned;
 
@@ -2707,40 +2224,31 @@ pub trait Config: 'static {
     type Address: Clone + PartialEq + Eq + PartialOrd + Ord + Hash + Debug;
 }
 
-/// A trait for integrating custom socket implementations with Fortress Rollback.
+/// Sends and receives messages. Implement it to use another transport.
 ///
-/// However you wish to send and receive messages, it should be implemented through these two methods.
-/// Messages should be sent in an UDP-like fashion, unordered and unreliable.
-/// Fortress Rollback has an internal protocol on top of this to make sure all important information is sent and received.
-/// A completed [`send_to`](Self::send_to) call is best effort: an adapter may
-/// drop or delay a message locally, including when a QUIC sender stack applies
-/// congestion control. The protocol's redundant unacknowledged-input window is
-/// designed to tolerate those omissions; adapters must not turn this method
-/// into a blocking delivery guarantee.
+/// Messages may arrive in any order or not at all, as with UDP. Fortress Rollback's protocol copes
+/// with that.
 ///
-/// One session update may call [`send_to`](Self::send_to) several times for
-/// input, acknowledgement, and control traffic. An asynchronous adapter must
-/// return promptly and either admit a bounded burst or apply an explicit
-/// freshness-preserving batch/drop policy. Waiting for a socket-wide outbound
-/// buffer to become empty after every message creates stop-and-wait behavior
-/// and can make the adapter's service rate lower than Fortress's offered rate.
+/// # Sending
+///
+/// A [`send_to`](Self::send_to) call is best effort and must return promptly. An adapter may drop
+/// or delay a message locally, for example when a QUIC stack applies congestion control, because
+/// the protocol repeats inputs until they are acknowledged. Do not turn the call into a blocking
+/// delivery guarantee. One session update may send several messages, so accept a bounded burst, or
+/// batch and drop in a way that favors fresh messages. Do not wait for an empty outbound buffer
+/// after each message. The adapter could then become slower than the session.
 ///
 /// # Allocation contract
 ///
-/// [`NonBlockingSocket::receive_all_messages`] returns an owned batch, so custom
-/// socket implementations must keep that batch bounded. Do not grow the returned
-/// [`Vec`] from untrusted wire lengths without a protocol-level cap, and prefer
-/// fallible reservation when buffering packets internally. If an implementation
-/// has more packets ready than its configured cap, it should return a bounded
-/// prefix and keep or drop the remainder according to that transport's normal
-/// backpressure policy rather than risking allocator abort. Built-in UDP,
-/// Tokio UDP, and chaos sockets cap each receive poll at 256 raw attempts
-/// and 256 decoded messages.
+/// [`receive_all_messages`](Self::receive_all_messages) returns an owned batch, which you must keep
+/// bounded. Do not size it from a length that came over the wire, and prefer fallible reservation.
+/// If more packets are ready than your cap, return a part, and keep or drop the rest. The built-in
+/// UDP, Tokio UDP and chaos sockets cap each receive poll at 256 raw attempts and 256 decoded
+/// messages.
 ///
-/// When converting received peer bytes into [`Message`], use
-/// [`crate::codec::decode_message`]. It validates every `Message`
-/// length prefix against the remaining packet before allocating; generic
-/// bincode decoding does not.
+/// Decode received bytes with [`crate::codec::decode_message`]. It checks every length in a
+/// [`Message`] against the rest of the packet before it allocates; generic bincode decoding does
+/// not.
 #[cfg(not(feature = "sync-send"))]
 pub trait NonBlockingSocket<A>
 where
@@ -2749,32 +2257,17 @@ where
     /// Takes a [`Message`] and sends it to the given address.
     fn send_to(&mut self, msg: &Message, addr: &A);
 
-    /// This method should return all messages received since the last time this method was called.
-    /// The pairs `(A, Message)` indicate from which address each packet was received.
-    ///
-    /// Allocation contract: this existing trait shape drains into a `Vec`. Current
-    /// session code treats that as the socket-adapter boundary and performs
-    /// additional internal staging fallibly where practical. A future trait
-    /// redesign should add bounded draining so socket adapters can stream packets
-    /// without building an unbounded collection first.
+    /// Returns the messages received since the last call, each with its sender's address. See the
+    /// allocation contract above.
     fn receive_all_messages(&mut self) -> Vec<(A, Message)>;
 
-    /// Returns this adapter's cumulative transport counters.
-    ///
-    /// The default implementation reports all zeros so existing adapters keep
-    /// compiling. Built-in adapters override it and expose actual accepted
-    /// sends, send failures, raw receives, decode rejections, and receive-cap
-    /// saturation through [`SessionMetrics::socket`](crate::SessionMetrics::socket).
-    /// Overriding this method is advisory: counters must remain bounded and must
-    /// not perform I/O.
+    /// Returns this adapter's cumulative counters, which
+    /// [`SessionMetrics::socket`](crate::SessionMetrics::socket) exposes. The default is all zeros.
+    /// An override must not perform I/O.
     fn socket_metrics(&self) -> SocketMetrics {
         SocketMetrics::default()
     }
 }
-
-// ###################
-// # UNIT TESTS      #
-// ###################
 
 #[cfg(test)]
 #[allow(
@@ -2785,27 +2278,9 @@ where
 )]
 mod tests;
 
-// ###################
-// # KANI PROOFS     #
-// ###################
-
-/// Kani proofs for Frame arithmetic safety (SAFE-6 from formal-spec.md).
-///
-/// These proofs verify:
-/// - Frame addition does not overflow in typical usage
-/// - Frame subtraction produces correct results
-/// - Frame comparisons are consistent
-/// - NULL_FRAME (-1) is handled correctly
-///
-/// Note: Requires Kani verifier. Install with:
-///   cargo install --locked kani-verifier
-///   cargo kani setup
-///
-/// Run proofs with:
-///   cargo kani --tests
+/// Kani proofs for `Frame` and `PlayerHandle`, including SAFE-6 of `docs/specs/formal-spec.md`.
 #[cfg(kani)]
-// cargo-mutants parses cfg-disabled code. The always-false cfg_attr is a
-// syntax-only skip marker so Nextest mutation runs do not claim Kani proofs as
-// missed; Kani remains their executable verification owner.
+// cargo-mutants also reads code that a cfg disables. This always-false `cfg_attr` makes it skip the
+// proofs, which only Kani runs.
 #[cfg_attr(any(), mutants::skip)]
 mod kani_proofs;
