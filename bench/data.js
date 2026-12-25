@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798220977397,
+  "lastUpdate": 1798222192388,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "b7b9357cfd6a04c05040df1a99ba55c2c695471a",
-          "message": "fix(spectator): close a started stream at a frame that does not follow it (#1103) (#1106)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nCloses #1103. Found while reviewing #1102.\n\n## Problem\n\nAn `Input` numbers its frames consecutively from the oldest queued one.\n`send_confirmed_inputs_to_spectators` skips confirmed frames it can no\nlonger serve, with a violation. Three things trigger the skip:\n- an N-peer reactivation floor that has discarded the slot's live-era\nframes up to the frozen bound;\n- a ring entry evicted while the cursor lagged;\n- the `inputs.len() != num_players` guard.\n\nA spectator whose stream had already started then got the frame after\nthe gap under the number of the first skipped frame, and every later\nframe too. Its inputs were applied to the wrong frames.\n\n(The issue's 2-peer example does not arise in production:\n`poll_hot_join_host` flushes the stream through `F - 1` while the slot\nis still frozen. See the correction on the issue.)\n\n## Fix\n\n`queue_and_send_input` (`src/network/protocol/transport.rs`): a\nspectator link whose stream has started takes only the next frame. That\nis the one after its newest queued frame, or, when nothing is queued,\nafter its last acknowledged one. Any other frame closes the link before\nit is queued:\n- it reports a violation;\n- it sends a Goodbye and goes `Disconnected`, so `ready_to_send_input`\nrefuses every later frame of the same forward loop;\n- it raises `Event::Disconnected`, on which the session drops the\nspectator with `FortressEvent::Disconnected { addr }`.\n\nThis shares `close_spectator_link` with #1102's close on an unrecordable\nstatus. A stream that has not started still starts at any frame, as\nbefore. Player links are unchanged: they bridge their own gaps\n(`enqueue_replicated_input`), and the check runs only on spectator\nlinks.\n\nThe values of a skipped frame are gone from the host, so serving it is\nimpossible. Closing is the fail-closed choice, and the application hears\nabout it as a structured event rather than only a violation.\n\nThe CHANGELOG folds this into the existing spectator entry.\n`[Unreleased]` stays at 24 entries; the entry is 277 characters. One new\nviolation site is in the baseline (328).\n\n## Tests (red first)\n\n| Test | On main |\n| --- | --- |\n| `a_started_spectator_stream_closes_at_a_skipped_frame`: a host\nforwards frames 0..=1, then a reactivation floor makes frame 2\nunservable. The spectator endpoint must close, the violation must be\nreported, and the session must emit `FortressEvent::Disconnected` for\nthe spectator | **fails on main**: the endpoint stays open and queues\nframe 3 after frame 1 |\n| `a_spectator_link_closes_at_a_frame_that_does_not_follow_its_stream`:\nendpoint level. A stream starts at any frame; a gap after a queued frame\ncloses it, and the refused frame is never queued; after an ack with\nnothing queued, the next frame is accepted and a gap closes it | new\nbehaviour |\n\nThe protocol test also covers a frame sent twice, asserts each refusal\nis reported, and asserts the refused frame is never queued in either\nbranch.\n\nHand mutants: flipping the guard, weakening `!=` to `>`, dropping the\nacked-branch negation, dropping `saturating_next`, a close without the\ndisconnect or without the event, and queueing the refused frame anyway.\nEach fails a test above.\n\n## Validation\n\n- Tier on the fix (after `cargo clean -p fortress-rollback`, since the\ntarget dir was shared): fmt, clippy, full suite 4112, hot-join suite\n4113, preflight, violation baseline 328.\n- No existing test, integration or simulation, trips the new guard.\n- After that run, only tests, assertions and comments were added (review\nround 1, 636938e5). 218 spectator tests pass, and clippy is clean on all\ntargets with and without `hot-join`.\n- Fresh-context review round 1: no Critical or Major. It confirmed the\nred test fails on main for the stated reason. Turning the guard into a\npanic tripped no existing test (hot-join suite 4100, default 3672). Its\nMinor (same `Disconnected` event as a lost link) is documented; its nits\nare fixed.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T02:23:05Z",
-          "tree_id": "4091ef42ec78c295b1575cec9599d0738ca9791f",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/b7b9357cfd6a04c05040df1a99ba55c2c695471a"
-        },
-        "date": 1797561510123,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 61046,
-            "range": "± 566",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 30193,
-            "range": "± 1254",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1671,
-            "range": "± 112",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1554,
-            "range": "± 93",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3137,
-            "range": "± 207",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2784,
             "range": "± 183",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "5883de00610e3fd9e3322e6bf1c48364db4b035c",
+          "message": "docs(sessions): trim the comments of config.rs (#593) (#1226)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Merge order: third of three.** #1224 and #1225 are merged.\n\nOne comment-trim slice for #593: `src/sessions/config.rs`. Comments and\ndocs only.\n\n| | Before | After |\n| --- | ---: | ---: |\n| Lines of `config.rs` | 1,658 | 1,221 |\n| Comment lines | 932 | 496 |\n| `.crate` (bytes) | 570,001 | 563,905 |\n| Unpacked (bytes) | 2,461,692 | 2,440,594 |\n\n\"Before\" is the commit of #1225.\n\n**Proof that no code changed:** a lexer that drops comments gives the\nsame 3,515 tokens for both versions of the file.\n\nEach claim that stays was checked against the code. These were wrong or\nout of date, and are corrected or gone:\n\n- `pending_output_limit` was described as a warning level. A peer that\nreaches it is disconnected.\n- `queue_length` \"should be a power of 2\" for speed. The length is a\nruntime value, so this gains nothing.\n- `max_frames_behind` counted from the host's current frame. It counts\nfrom the newest frame that `stream_delay` allows.\n- `sync_retry_warning_threshold` did not say that successful requests\ncount too.\n- `DisconnectBehavior` was said to cover only timeouts. It also decides\nwhat a goodbye does.\n- Two file paths named files that have moved.\n\nNew: `SaveMode` says that lockstep saves nothing for rollback in either\nmode.\n\nNo behavior bug was found in the code.\n\nPart of #593, which stays open.\n\n## CAP posture\n\nNot affected.\n\n## Risks and rollback\n\nNone at runtime. Rollback: revert this commit.\n\n## Type of Change\n\n- [x] 📝 Documentation (changes to documentation only)\n\n## Verification Impact\n\n- [x] `none` — `model-impact.py affected --base origin/main` passes\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n\n## Testing\n\n**Tests added/modified:** none, because no code changed.\n\nRun locally on this commit: doctests, rustdoc with warnings as errors,\nthe rustdoc link check, `cargo tfull`, the `hot-join` suite, Clippy,\nscript tests, and `agent-preflight.py --full`.\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-25T17:56:46Z",
+          "tree_id": "a76350c05387baad24aaa14054fa3a96ba486aa6",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/5883de00610e3fd9e3322e6bf1c48364db4b035c"
+        },
+        "date": 1798222190756,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 25077,
+            "range": "± 594",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 13787,
+            "range": "± 1327",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 706,
+            "range": "± 70",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 585,
+            "range": "± 106",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 5676,
+            "range": "± 932",
             "unit": "ns/iter"
           }
         ]
