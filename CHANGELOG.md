@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `add_local_player`, `add_remote_player` and `add_reserved_player` all take a `PlayerHandle`, and take it first. The first two took a `usize`; the last took the address first (#1173).
 - **Breaking:** `P2PSession::set_input_delay` and `input_delay` take no player handle, and `input_delay` returns `usize`: all local players of a session share one delay. Different delays on one machine desynced the peers from the first frames (#1200).
 
+- **Breaking:** protocol v6: the handshake compares who plays which slot, and both peers report the new `IncompatibleSessionReason::PlayerSlots` if they disagree. They used to play wrong inputs, often without a report. v5 peers are rejected (#1195).
+
 ### Removed
 
 - **Breaking:** the string-based `FortressError::{InvalidRequest, InvalidFrame, SerializationError, InternalError, SocketError}`, which 0.16 no longer returned. Use the `Structured` variants (#1163).

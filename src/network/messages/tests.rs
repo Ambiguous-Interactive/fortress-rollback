@@ -286,7 +286,7 @@ fn input_wire_layout_has_no_disconnect_flag() {
     assert_eq!(
         message.encoded_len(),
         37,
-        "v5 Input is header(8) + tag(4) + status-len(8) + start(4) + ack(4) \
+        "v6 Input is header(8) + tag(4) + status-len(8) + start(4) + ack(4) \
          + blank-reference(1) + bytes-len(8)"
     );
 }

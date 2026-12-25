@@ -316,7 +316,7 @@ the notification delay is greater than the disconnect timeout.
 - `InvalidRequestStructured { kind: ConfigValueOutOfRange { .. } }` - a
   player count, serialized input width, FPS, prediction window, desync
   interval, input-queue length, or pending-output limit cannot be represented
-  by the fixed protocol-v5 handshake
+  by the fixed protocol-v6 handshake
 
 **Panics:** Never
 
@@ -999,6 +999,14 @@ retries, and continues answering remote sync requests with its local block.
 Applications should treat the event as terminal, destroy the session, and
 rebuild it after correcting the reported configuration. `DisconnectBehavior`
 is local policy and is not compared.
+
+The exception is an endpoint whose peer may be a hot-joiner: that of a reserved
+slot, that of a peer that left, and those of a joiner to every peer but its
+host. It refuses each wrong message by itself and continues the handshake, so a
+corrected joiner at the same address can get in. A session that runs plays on
+and must not be destroyed. Such an endpoint still emits the event once, for the
+first joiner it refuses, and again only after a joiner played or gave up and the
+endpoint was re-armed. A joiner may also see `SyncTimeout` for such a peer.
 
 ### Selected `FortressEvent` Variants — Disconnect, Graceful Drop, and Input Delay
 

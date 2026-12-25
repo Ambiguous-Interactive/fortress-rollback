@@ -52,7 +52,7 @@ use crate::network::messages::{
     ChecksumReport, ConnectionStatus, DropAbort, DropAbortReason, DropBackfill, DropCommit,
     DropOperationId, DropPrepare, DropReceipt, DropReport, DropReportStage, DropTarget, FloorReply,
     FloorRequest, Goodbye, Input, InputAck, Message, MessageBody, MessageHeader, QualityReply,
-    QualityReport, SessionConfigBlock, SyncReply, SyncRequest,
+    QualityReport, SessionConfigBlock, SlotClaim, SyncReply, SyncRequest,
 };
 use crate::Frame;
 
@@ -129,6 +129,10 @@ pub fn wire_codec_digest() -> u64 {
                 pending_output_limit: 64,
             },
             config_digest: 0x0F0E_0D0C_0B0A_0908,
+            slots: SlotClaim {
+                count: 1,
+                digest: 0x1F1E_1D1C_1B1A_1918,
+            },
         }),
         MessageBody::DropPrepare(DropPrepare {
             operation,
@@ -754,6 +758,10 @@ fn decode_sync_request(bytes: &[u8], cursor: &mut usize) -> CodecResult<SyncRequ
             ],
         )?,
         config_digest: read_u64(bytes, cursor, "sync_request.config_digest")?,
+        slots: SlotClaim {
+            count: read_u16(bytes, cursor, "sync_request.slots.count")?,
+            digest: read_u64(bytes, cursor, "sync_request.slots.digest")?,
+        },
     })
 }
 
@@ -776,6 +784,10 @@ fn decode_sync_reply(bytes: &[u8], cursor: &mut usize) -> CodecResult<SyncReply>
             ],
         )?,
         config_digest: read_u64(bytes, cursor, "sync_reply.config_digest")?,
+        slots: SlotClaim {
+            count: read_u16(bytes, cursor, "sync_reply.slots.count")?,
+            digest: read_u64(bytes, cursor, "sync_reply.slots.digest")?,
+        },
     })
 }
 
@@ -2188,11 +2200,11 @@ fn assert_wire_golden_suite(
 }
 
 #[cfg(test)]
-#[path = "wire_golden_v5.rs"]
-mod wire_golden_v5;
+#[path = "wire_golden_v6.rs"]
+mod wire_golden_v6;
 
-// The released v1-v4 suites are frozen bytes. Their Rust literals build the
-// current message structs, which v4 and v5 changed, so they are checked as
+// The released v1-v5 suites are frozen bytes. Their Rust literals build the
+// current message structs, which v4, v5 and v6 changed, so they are checked as
 // packet bytes rather than compiled. The immutable legacy-0.9 fixture module imports
 // the historical v1 name for its opposite-direction framing checks.
 #[cfg(test)]

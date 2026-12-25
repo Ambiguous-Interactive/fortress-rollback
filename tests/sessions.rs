@@ -25,6 +25,7 @@ mod sessions {
     pub mod peer_drop;
     pub mod replay_recording;
     pub mod session_trait;
+    pub mod slot_mismatch;
     pub mod spectator;
     pub mod synctest;
     pub mod synctest_enum;

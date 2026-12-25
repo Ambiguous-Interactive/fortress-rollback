@@ -4,8 +4,8 @@
 //! `wire_golden_vN.rs` byte-identical to its release tag. Those files build
 //! their fixtures from the current message structs, so a later protocol that
 //! changes a struct they construct leaves them unable to compile: v4 added
-//! `SessionConfigBlock::queue_length`, and v5
-//! `SessionConfigBlock::pending_output_limit`. They are read here as text
+//! `SessionConfigBlock::queue_length`, v5
+//! `SessionConfigBlock::pending_output_limit`, and v6 `SyncRequest::slots`. They are read here as text
 //! instead: every `const NAME: &[u8] = &[...];` packet must carry its
 //! release's header and be rejected at the version gate, before any body is
 //! decoded.
@@ -16,11 +16,12 @@ use super::decode_message;
 const PACKETS_PER_SUITE: usize = crate::metrics::MessageKind::COUNT;
 
 /// The released suites, oldest first: (protocol version, source text).
-const RELEASED: [(u8, &str); 4] = [
+const RELEASED: [(u8, &str); 5] = [
     (1, include_str!("wire_golden_v1.rs")),
     (2, include_str!("wire_golden_v2.rs")),
     (3, include_str!("wire_golden_v3.rs")),
     (4, include_str!("wire_golden_v4.rs")),
+    (5, include_str!("wire_golden_v5.rs")),
 ];
 
 /// A frozen packet. `body` holds its exact bytes; the field name matches the

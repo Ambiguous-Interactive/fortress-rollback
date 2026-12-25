@@ -62,6 +62,7 @@ EXCLUDED_PATHS = {
     "src/network/wire_golden_v2.rs",
     "src/network/wire_golden_v3.rs",
     "src/network/wire_golden_v4.rs",
+    "src/network/wire_golden_v5.rs",
     "src/network/wire_golden_legacy_0_9.rs",
     "src/serialization_golden_bincode_2_0_1.rs",
 }

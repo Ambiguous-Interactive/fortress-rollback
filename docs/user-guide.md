@@ -3565,17 +3565,22 @@ protocol endpoints.
 - `SyncConfig::extreme()` - Extreme burst loss survival (20 packets, 250ms, 30s timeout)
 - `SyncConfig::stress_test()` - Automated testing only (40 packets, 150ms, 60s timeout)
 
-Protocol v5 also verifies the deterministic settings on both endpoints before
+Protocol v6 also verifies the deterministic settings on both endpoints before
 the session can run. Player count, serialized input width, FPS, maximum
 prediction, desync-check interval, and compiled protocol features must match.
 Between player peers, `InputQueueConfig::queue_length` and
-`ProtocolConfig::pending_output_limit` must match too; a spectator link does
-not compare them.
+`ProtocolConfig::pending_output_limit` must match too, and both must agree on
+who plays which slot (`IncompatibleSessionReason::PlayerSlots`); a spectator
+link does not compare them.
 If they do not, each endpoint emits one
 `FortressEvent::IncompatibleSession { addr, reason }`, stops its sync retries,
 and remains in `SessionState::Synchronizing`. Treat this event as terminal for
 that session and rebuild it after correcting the reported field. A mismatch
-does not later produce `SyncTimeout`.
+does not later produce `SyncTimeout`. The exception is a link whose peer may be
+a hot-joiner: a slot that waits for one, or a joiner's link to any peer but its
+host. Such a link refuses only that peer and keeps retrying, so it accepts a
+corrected one. A session that already runs plays on. A joiner that sees the
+event for its own mistake must still be rebuilt.
 
 Network-session values must fit the fixed handshake fields: player count,
 serialized input width, and maximum prediction fit `u16`; FPS, the desync
