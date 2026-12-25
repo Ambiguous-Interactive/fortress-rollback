@@ -89,6 +89,7 @@ SPECS=(
     "FrameAdvantageAggregation"
     "DoubleFailureRelay"
     "MembershipEpochChain"
+    "RemovalCertificateAgreement"
     "RelayDisengage"
 )
 
@@ -102,6 +103,11 @@ EXPECTED_FAILURE_CHECKS=(
     "ChecksumBasisBlind"
     "MembershipEpochChainParticipantQuorum"
     "MembershipEpochChainWitness"
+    "RemovalCertificateAgreementSmallQuorum"
+    "RemovalCertificateAgreementCountByCut"
+    "RemovalCertificateAgreementVoteAgain"
+    "RemovalCertificateAgreementBelowCut"
+    "RemovalCertificateAgreementWitness"
     "RelayDisengageWitness"
     "RelayDisengageWitnessReengage"
     "RelayDisengageUncertifiedFreeze"
@@ -114,6 +120,7 @@ EXPECTED_FAILURE_CHECKS=(
 ADDITIONAL_CHECKS=(
     "CoordinatedPeerDropFair"
     "CoordinatedPeerDropFaults"
+    "RemovalCertificateAgreementHonest"
     "RelayDisengageOff"
     "RelayDisengageMeshAgreedOnly"
 )
@@ -931,6 +938,54 @@ main() {
         if ! verify_expected_violation "MembershipEpochChainWitness" \
             "MembershipEpochChain" "MembershipEpochChain_Witness.cfg" \
             "NeverReachesMinEpoch" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+    fi
+
+    # The #573 certificate-agreement gate: honest inputs also agree on the full
+    # histories, each weakened rule splits the survivors, equivocation below the
+    # cut escapes the digest, and everybody can finish (non-vacuity).
+    if [[ "$any_failed" == "true" && "$fail_fast" == "true" ]]; then
+        :
+    elif [[ -z "$target_spec" || "$target_spec" == "RemovalCertificateAgreement" ]]; then
+        if ! verify_companion "RemovalCertificateAgreementHonest" \
+            "RemovalCertificateAgreement" "RemovalCertificateAgreement_Honest.cfg" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "RemovalCertificateAgreementSmallQuorum" \
+            "RemovalCertificateAgreement" "RemovalCertificateAgreement_SmallQuorum.cfg" \
+            "OneDigestPerCut" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "RemovalCertificateAgreementCountByCut" \
+            "RemovalCertificateAgreement" "RemovalCertificateAgreement_CountByCut.cfg" \
+            "OneDigestPerCut" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "RemovalCertificateAgreementVoteAgain" \
+            "RemovalCertificateAgreement" "RemovalCertificateAgreement_VoteAgain.cfg" \
+            "OneCertificate" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "RemovalCertificateAgreementBelowCut" \
+            "RemovalCertificateAgreement" "RemovalCertificateAgreement_BelowCut.cfg" \
+            "FullHistoriesAgree" "$verbose"; then
+            any_failed=true
+        fi
+        echo ""
+
+        if ! verify_expected_violation "RemovalCertificateAgreementWitness" \
+            "RemovalCertificateAgreement" "RemovalCertificateAgreement_Witness.cfg" \
+            "NobodyFinishes" "$verbose"; then
             any_failed=true
         fi
         echo ""
