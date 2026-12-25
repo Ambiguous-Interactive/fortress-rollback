@@ -37,7 +37,7 @@ impl<T: Config> UdpProtocol<T> {
                     }
 
                     // some time has passed, let us send another sync request
-                    if now.saturating_duration_since(self.last_send_time)
+                    if now.saturating_duration_since(self.last_sync_request_time)
                         > self.sync_config.sync_retry_interval
                     {
                         self.send_sync_request();
@@ -964,6 +964,7 @@ impl<T: Config> UdpProtocol<T> {
             return;
         }
         self.sync_requests_sent = self.sync_requests_sent.saturating_add(1);
+        self.last_sync_request_time = self.now();
 
         // Check for excessive retries and emit warning (once)
         if !self.sync_retry_warning_sent

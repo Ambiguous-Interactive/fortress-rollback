@@ -921,6 +921,27 @@ fn local_player_handles_single_player() {
 }
 
 // ==========================================
+// local_player_handle Tests
+// ==========================================
+
+#[test]
+fn local_player_handle_returns_the_first_player() {
+    for (num_players, expected) in [
+        (0, None),
+        (1, Some(PlayerHandle::new(0))),
+        (2, Some(PlayerHandle::new(0))),
+    ] {
+        let session: SyncTestSession<TestConfig> =
+            SyncTestSession::with_queue_length(num_players, 8, 0, 0, None, 16);
+        assert_eq!(
+            session.local_player_handle(),
+            expected,
+            "{num_players} players"
+        );
+    }
+}
+
+// ==========================================
 // local_player_handle_required Tests
 // ==========================================
 

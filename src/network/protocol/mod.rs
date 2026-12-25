@@ -536,6 +536,9 @@ where
     /// honored. With `SystemTime`, wall-clock adjustments could corrupt the RTT.
     ping_epoch_base: Instant,
     last_send_time: Instant,
+    /// Paces the `SyncRequest` retry. `last_send_time` cannot: checksum reports and sync
+    /// replies also leave a synchronizing endpoint and would postpone the retry (#1194).
+    last_sync_request_time: Instant,
     last_recv_time: Instant,
 
     // debug desync
@@ -1059,6 +1062,7 @@ impl<T: Config> UdpProtocol<T> {
             round_trip_time: 0,
             ping_epoch_base: now,
             last_send_time: now,
+            last_sync_request_time: now,
             last_recv_time: now,
 
             pending_checksums: BTreeMap::new(),

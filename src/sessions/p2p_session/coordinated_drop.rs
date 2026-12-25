@@ -2258,8 +2258,10 @@ impl<T: Config> P2PSession<T> {
             // authority admits one operation at a time and consumes an epoch for each. It therefore
             // wins even when the identity order prefers the local attempt. A peer's proposal names
             // the next epoch only speculatively, so it does not qualify.
-            let authority_source = source == Some(prepare.operation.coordinator)
-                || acting.is_some_and(|acting| source == Some(acting));
+            //
+            // An acting fallback never gets here: it admits only a retained candidate, and no
+            // candidate outlives the start of an attempt.
+            let authority_source = source == Some(prepare.operation.coordinator);
             // An epoch says nothing about another target set or coordinator era; the identity order
             // decides those. Compare handles, not the digest, which also covers the target
             // generation that epochs carry across.

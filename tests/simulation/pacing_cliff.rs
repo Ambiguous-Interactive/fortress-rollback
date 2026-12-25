@@ -127,9 +127,9 @@ fn pacing_ablation_baseline_matches_gate_ledger() {
     let mobile = measure(mobile_cell(), 8, 1, AppModel::Ignore);
     let severe = measure(severe_cell(), 8, 1, AppModel::Ignore);
     assert_eq!(mobile.advance_stalls, 0, "{mobile:?}");
-    assert_eq!(severe.advance_stalls, 2_099, "{severe:?}");
+    assert_eq!(severe.advance_stalls, 2_314, "{severe:?}");
     assert_eq!(mobile.min_final_confirmed, 951, "{mobile:?}");
-    assert_eq!(severe.min_final_confirmed, 346, "{severe:?}");
+    assert_eq!(severe.min_final_confirmed, 324, "{severe:?}");
 }
 
 /// A prediction window that does not cover the measured confirmation tail is
@@ -297,11 +297,27 @@ fn input_delay_trades_latency_for_work_at_a_fixed_window() {
          {delay_1:?} -> {delay_3:?}"
     );
     // Within 1%: a reduction bought by deeper lag would show as frames of
-    // extra lag, not the 0.1% (6.804 vs 6.798) these single-seed means differ.
+    // extra lag. One seed's means differ by a few percent either way, so this
+    // compares the mean over eight; over 80 seeds delay 3 is 1.5% shallower.
+    #[allow(clippy::cast_precision_loss)]
+    let mean_lag = |input_delay| {
+        let seeds = SEED..SEED + 8;
+        let count = seeds.clone().count() as f64;
+        seeds
+            .map(|seed| {
+                let cell = CellParams {
+                    seed,
+                    ..severe_cell()
+                };
+                measure(cell, 8, input_delay, AppModel::Ignore).confirmation_lag_mean
+            })
+            .sum::<f64>()
+            / count
+    };
+    let (lag_1, lag_3) = (mean_lag(1), mean_lag(3));
     assert!(
-        delay_3.confirmation_lag_mean <= delay_1.confirmation_lag_mean * 1.01,
-        "the work reduction must not come from a deeper confirmation lag: \
-         {delay_1:?} -> {delay_3:?}"
+        lag_3 <= lag_1 * 1.01,
+        "the work reduction must not come from a deeper confirmation lag: {lag_1} -> {lag_3}"
     );
 }
 
@@ -337,8 +353,8 @@ fn latency_headroom_dominates_loss_recovery() {
          {lossless_high_latency:?}"
     );
     // One seed of a noisy cell: across 40 seeds it has a median of 130 stalls
-    // and a p90 of 200 on the #1040 baseline, 133 and 232 with #1035; seed 1
-    // is 270 with #1035. The 5x ratio below carries the claim.
+    // and a p90 of 200 on the #1040 baseline, 133 and 232 with #1035, and 121
+    // and 245 with #1194, where seed 1 is 120. The 5x ratio below carries the claim.
     assert!(
         lossy_low_latency.advance_stalls <= 300,
         "15% loss on a 10 ms path must stay far below the latency cliff: \

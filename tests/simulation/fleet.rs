@@ -719,12 +719,12 @@ fn swarm_materialized_schedule_replays_bit_identically_under_full_oracle() {
 /// (#460); each row must keep one survivor history and recover after the heal.
 ///
 /// `donor_announcements` counts accepted current-history announcements, not
-/// completed backfills. Seed 623 installs both an announced chunk and an
+/// completed backfills. Seed 43 installs both an announced chunk and an
 /// inventory-donor chunk end to end, so the assertion below pins that the
 /// announced grid actually attributes and commits rather than merely being
 /// accepted. The announced path depends on which endpoints are down when the
-/// drop runs, so it is rare (2 of 240 Mild/Swarm three-peer seeds on the
-/// #1040 baseline); seed 43 carried it until #1035 shifted the schedule.
+/// drop runs, so it is rare (2 of 488 Mild/Swarm three-peer runs since #1194
+/// paced the sync retry). Seed 623 carried it before that.
 #[test]
 fn lossy_graceful_removal_rows_keep_one_history_and_recover() {
     let mut announcement_rows = 0_usize;
@@ -732,7 +732,8 @@ fn lossy_graceful_removal_rows_keep_one_history_and_recover() {
     let mut inventory_install_rows = 0_usize;
     let mut backfill_rows = 0_usize;
     for (seed, n_players, noise) in [
-        (623_u64, 3_usize, BackgroundNoise::Mild),
+        (43_u64, 3_usize, BackgroundNoise::Swarm),
+        (623, 3, BackgroundNoise::Mild),
         (133_u64, 2_usize, BackgroundNoise::Rough),
         (203, 2, BackgroundNoise::Swarm),
         (273, 2, BackgroundNoise::Mild),
@@ -778,7 +779,7 @@ fn lossy_graceful_removal_rows_keep_one_history_and_recover() {
             "seed {seed}: installed announced chunks require an accepted announcement"
         );
         report.expect_pass(&schedule);
-        if seed == 623 {
+        if seed == 43 {
             assert!(
                 report
                     .announced_backfill_chunks
@@ -1313,13 +1314,15 @@ fn same_schedule_produces_identical_trace() {
 /// checked in; changing simulation behavior intentionally requires updating
 /// them together with the trace contract. Protocol v5's one-byte
 /// `Input::blank_reference` (#1074) moved them through the summary's
-/// `max_encoded_input_bytes` alone; every step snapshot was unchanged.
+/// `max_encoded_input_bytes` alone; every step snapshot was unchanged. Pacing the
+/// sync retry by sync requests alone (#1194) moved the two lossy seeds: they
+/// start sooner and confirm 13 to 18 more frames. Seed 7 never retried.
 #[test]
 fn smoke_traces_match_checked_in_cross_architecture_digests() {
     const EXPECTED: [(u64, u64, [i32; 3]); 3] = [
         (7, 0x1e44_4271_eaf8_a706, [578, 579, 579]),
-        (0x5EED_CAFE, 0x2433_9339_cbd6_3f35, [528, 529, 528]),
-        (41, 0xbee3_f7be_a8e9_6f4e, [547, 547, 547]),
+        (0x5EED_CAFE, 0xe991_a748_a0ac_d7ba, [541, 542, 541]),
+        (41, 0x7f7a_4664_2c49_987c, [565, 564, 565]),
     ];
 
     for (seed, expected_hash, expected_confirmed) in EXPECTED {
@@ -1354,8 +1357,9 @@ fn hot_join_trace_matches_checked_in_cross_architecture_digest() {
     // it through the network send and delivery counters alone (+10 datagrams). The joiner's
     // seeded peer views (#1169) moved it through the joiner's confirmed frame, which is the
     // snapshot frame instead of NULL for 15 steps, and through the network counters (-3 sends).
-    const EXPECTED_HASH: u64 = 0x5b33_e460_721c_0f64;
-    const EXPECTED_CONFIRMED: [i32; 4] = [861, 862, 862, 862];
+    // Pacing the sync retry by sync requests alone (#1194) moved it: 8 more frames confirm.
+    const EXPECTED_HASH: u64 = 0x2760_bcd8_46eb_4274;
+    const EXPECTED_CONFIRMED: [i32; 4] = [869, 870, 870, 870];
 
     let schedule = super::census::clean_npeer_hot_join_schedule(4);
     let report = run(&schedule, &RunOptions::default());
@@ -3271,11 +3275,12 @@ fn run_rejects_invalid_materialized_schedule_invariants() {
 
 /// Builds a schedule that reliably drives `WaitRecommendation`s: an `n`-mesh
 /// over clean links with **asymmetric one-way delay** (lower→higher index 20ms,
-/// the reverse 200ms) that heals to clean links at step 650. The heal is the
+/// the reverse 280ms) that heals to clean links at step 650. The heal is the
 /// stimulus: arrival times jump while the `RTT/2` frame-age estimate is still
-/// stale. Without it neither `n` recommends a wait (compare H-ASYM), and at
-/// 120ms the four-peer mesh recommended waits only while the session-start
-/// decode gap (#1040) skewed the peers. `app_model` selects whether the
+/// stale. Without it neither `n` recommends a wait (compare H-ASYM). A smaller
+/// delay needs peers that start further apart: at 120ms the four-peer mesh
+/// recommended waits only with the session-start decode gap (#1040), and at
+/// 200ms only while sync replies postponed the sync retry (#1194). `app_model` selects whether the
 /// harness obeys them.
 fn wait_rec_schedule(n: usize, app_model: AppModel) -> Schedule {
     let config = SimConfig {
@@ -3301,7 +3306,7 @@ fn wait_rec_schedule(n: usize, app_model: AppModel) -> Schedule {
     for from in 0..n {
         for to in 0..n {
             if from != to {
-                let ms = if from < to { 20 } else { 200 };
+                let ms = if from < to { 20 } else { 280 };
                 initial_links.push((from, to, link(ms)));
             }
         }
@@ -5689,8 +5694,8 @@ fn nightly_rare_state_coverage_cell_is_present_and_exercises_ring_and_prediction
 /// row vacuous: making the arm fail unconditionally kept it green (#990). These
 /// interleavings end 21 to 30 steps after the remove at step 618. They came
 /// from a search over end steps 624 to 750 in strides of 3, PCT seeds `0..24`
-/// and 0 to 2 priority changes, which reached the arm in 76 of 3,096 runs, all
-/// ending between steps 639 and 654. Each run must pass, and together they
+/// and 0 to 2 priority changes, which reached the arm in 109 of 3,024 runs, all
+/// ending between steps 639 and 660. Each run must pass, and together they
 /// must reach the arm (`lagging_freeze_observations_skipped`), so a protocol
 /// change that moves them all out of that window fails here instead of
 /// passing vacuously. The arm is also pinned by
@@ -5717,10 +5722,10 @@ fn pct_lagging_survivor_does_not_fake_a_freeze_divergence() {
     // row's PCT parameters; PCT draws its change step modulo the run length,
     // so the interleaving itself differs from the original 750-step one.
     let interleavings = [
-        (639_u32, 9_u64, 1_u32),
-        (642, 14, 0),
-        (645, 13, 2),
-        (648, 1, 0),
+        (642_u32, 9_u64, 1_u32),
+        (639, 0, 2),
+        (645, 13, 0),
+        (648, 14, 0),
     ];
     let mut skipped = 0;
     let mut runs = Vec::new();
