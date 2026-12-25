@@ -29126,6 +29126,206 @@ mod npeer_mesh {
         panic!("the drops did not commit one after the other");
     }
 
+    /// The socket of one half of an equivocating player: both halves hear
+    /// everything sent to their shared address, but each speaks only to its own
+    /// audience.
+    struct TwinSocket {
+        inner: MeshSocket,
+        audience: Vec<SocketAddr>,
+        heard: Arc<Mutex<[VecDeque<(SocketAddr, Message)>; 2]>>,
+        half: usize,
+    }
+
+    impl NonBlockingSocket<SocketAddr> for TwinSocket {
+        fn send_to(&mut self, msg: &Message, addr: &SocketAddr) {
+            if self.audience.contains(addr) {
+                self.inner.send_to(msg, addr);
+            }
+        }
+
+        fn receive_all_messages(&mut self) -> Vec<(SocketAddr, Message)> {
+            let received = self.inner.receive_all_messages();
+            let mut heard = self.heard.lock().expect("TwinSocket mutex poisoned");
+            for queue in heard.iter_mut() {
+                queue.extend(received.iter().cloned());
+            }
+            heard[self.half].drain(..).collect()
+        }
+    }
+
+    /// What the four survivors of [`remove_an_equivocating_player`] ended with.
+    struct EquivocationOutcome {
+        /// Each survivor's applied cut for the removed player, if it applied one.
+        cuts: Vec<Option<Frame>>,
+        halted: Vec<bool>,
+        /// Whether each survivor reported a desync against another survivor
+        /// after the removal.
+        desynced: Vec<bool>,
+        /// Each survivor's state after the cut frame.
+        states: Vec<Option<u8>>,
+    }
+
+    /// Five real sessions. E sends `lied_to` another input than the others at
+    /// `lie_frame`, stops after frame `LAST`, and is removed.
+    fn remove_an_equivocating_player(lied_to: &[usize], lie_frame: i32) -> EquivocationOutcome {
+        const E: usize = 4;
+        const TWIN: usize = 5;
+        const LAST: i32 = 12;
+        let addrs = FiveMesh::addrs();
+        let bus = MeshBus::new();
+        let clock = MeshClock::new();
+        let mut peers: Vec<_> = (0..E)
+            .map(|local| {
+                let session = FiveMesh::builder(&clock, local)
+                    .with_desync_detection_mode(DesyncDetection::On { interval: 1 })
+                    .start_p2p_session(bus.socket(addrs[local]))
+                    .expect("session builds");
+                (session, Shadow::default())
+            })
+            .collect();
+        // One seed for both halves, so they are the same player to everybody.
+        let twin_config = clock.protocol_config();
+        let heard = Arc::new(Mutex::new([VecDeque::new(), VecDeque::new()]));
+        for half in 0..2 {
+            let audience = (0..E)
+                .filter(|survivor| lied_to.contains(survivor) == (half == 1))
+                .map(|survivor| addrs[survivor])
+                .collect();
+            let session = FiveMesh::builder(&clock, E)
+                .with_protocol_config(twin_config.clone())
+                .with_desync_detection_mode(DesyncDetection::On { interval: 1 })
+                .start_p2p_session(TwinSocket {
+                    inner: bus.socket(addrs[E]),
+                    audience,
+                    heard: Arc::clone(&heard),
+                    half,
+                })
+                .expect("twin builds");
+            peers.push((session, Shadow::default()));
+        }
+        for _ in 0..300 {
+            for (session, _) in &mut peers {
+                session.poll_remote_clients();
+            }
+            clock.advance(POLL_INTERVAL);
+        }
+        assert!(
+            peers
+                .iter()
+                .all(|(session, _)| session.current_state() == SessionState::Running),
+            "the mesh did not synchronize"
+        );
+
+        let advance =
+            |(session, shadow): &mut (P2PSession<TestConfig>, Shadow), handle: usize, input: u8| {
+                session
+                    .add_local_input(PlayerHandle::new(handle), input)
+                    .expect("local input");
+                // A survivor at its prediction limit, or a halted one, only polls.
+                match session.advance_frame() {
+                    Ok(requests) => apply_requests(&requests, shadow),
+                    Err(_error) => {},
+                }
+            };
+        for frame in 0..=LAST {
+            for (index, peer) in peers.iter_mut().enumerate() {
+                assert_eq!(peer.0.current_frame(), Frame::new(frame));
+                let lie = u8::from(index == TWIN && frame == lie_frame) * 50;
+                advance(peer, index.min(E), 1 + lie);
+            }
+            clock.advance(POLL_INTERVAL);
+        }
+        for _ in 0..3 {
+            for (session, _) in &mut peers {
+                session.poll_remote_clients();
+            }
+            clock.advance(POLL_INTERVAL);
+        }
+        peers.truncate(E);
+        for (session, _) in &mut peers {
+            assert!(
+                !session
+                    .events()
+                    .any(|event| matches!(event, FortressEvent::DesyncDetected { .. })),
+                "the lie surfaced before the removal"
+            );
+        }
+
+        peers[0]
+            .0
+            .remove_player(PlayerHandle::new(E))
+            .expect("remove E");
+        let mut desynced = vec![false; E];
+        for _ in 0..400 {
+            for (index, peer) in peers.iter_mut().enumerate() {
+                advance(peer, index, 1);
+                desynced[index] |= peer.0.events().any(|event| {
+                    matches!(event, FortressEvent::DesyncDetected { addr, .. } if addr != addrs[E])
+                });
+            }
+            clock.advance(POLL_INTERVAL);
+        }
+        let cuts = peers
+            .iter()
+            .map(|(session, _)| {
+                session
+                    .coordinated_drop
+                    .committed
+                    .get(&PlayerHandle::new(E))
+                    .map(|fence| fence.cut)
+            })
+            .collect();
+        EquivocationOutcome {
+            states: peers
+                .iter()
+                .map(|(_, shadow)| shadow.states.get(&(LAST + 1)).copied())
+                .collect(),
+            halted: peers
+                .iter()
+                .map(|(session, _)| session.halt_confirmed_ceiling.is_some())
+                .collect(),
+            cuts,
+            desynced,
+        }
+    }
+
+    /// #573: survivors that hold different inputs of the removed player at the
+    /// cut must not commit. All stop instead, whichever side of the split the
+    /// coordinator (0) and its fallback (1) are on.
+    #[test]
+    fn survivors_with_different_inputs_at_the_cut_commit_no_removal() {
+        for lied_to in [&[0][..], &[1], &[3], &[0, 1], &[1, 3], &[2, 3]] {
+            let outcome = remove_an_equivocating_player(lied_to, 12);
+            assert_eq!(outcome.cuts, [None; 4], "lied to {lied_to:?}");
+            assert_eq!(outcome.halted, [true; 4], "lied to {lied_to:?}");
+        }
+    }
+
+    /// The certificate digest covers the cut frame only, so a lie below the cut
+    /// passes it. The checksum exchange between the survivors reports it (#573).
+    #[test]
+    fn survivors_with_different_inputs_below_the_cut_report_a_desync() {
+        for lied_to in [&[][..], &[0], &[3], &[2, 3]] {
+            let outcome = remove_an_equivocating_player(lied_to, 11);
+            assert_eq!(
+                outcome.cuts,
+                [Some(Frame::new(12)); 4],
+                "lied to {lied_to:?}"
+            );
+            assert_eq!(outcome.halted, [false; 4], "lied to {lied_to:?}");
+            let split = !lied_to.is_empty();
+            assert_eq!(outcome.desynced, [split; 4], "lied to {lied_to:?}");
+            for (survivor, state) in outcome.states.iter().enumerate() {
+                // Survivor 1 always hears the truth here.
+                assert_eq!(
+                    *state != outcome.states[1],
+                    lied_to.contains(&survivor),
+                    "survivor {survivor}, lied to {lied_to:?}"
+                );
+            }
+        }
+    }
+
     /// Builds the 3-peer mesh (A coordinator, B survivor, C full session),
     /// synchronizes it, advances `pre_drop_rounds` lockstep rounds, then
     /// gracefully drops C on both A and B and advances a few more rounds.

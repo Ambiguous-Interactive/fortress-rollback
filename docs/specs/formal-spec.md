@@ -5,14 +5,19 @@
 
 # Fortress Rollback Formal Specification
 
-**Version:** 1.13
-**Date:** December 13, 2026
+**Version:** 1.14
+**Date:** December 25, 2026
 **Status:** Complete
 
 This document provides a formal specification of Fortress Rollback's core components, invariants, and correctness properties. It serves as the foundation for formal verification using TLA+, Z3, and Kani.
 
 ## Changelog
 
+- **v1.14 (2026-12-25):** Added SAFE-12c and `RemovalCertificateAgreement.tla`:
+  two authorities, retries and an equivocating target cannot make two
+  participants commit different certificates for one removal (#573). The digest
+  covers the cut frame only, so equivocation below the cut is left to the
+  checksum exchange.
 - **v1.13 (2026-12-13):** Added SAFE-12b and `MembershipEpochChain.tla`: a
   removal certificate needs a strict majority of the pre-removal epoch, target
   included, so two removals over one epoch cannot both certify (#980). The
@@ -1010,9 +1015,10 @@ epoch, target included (#980). Before #980 it was a majority of the survivors on
 (`participants.len() / 2 + 1`), and two different removals over one four-member
 epoch could both certify. `MembershipEpochChain.tla` checks the epoch chain under
 the shipped rule, and its `_ParticipantQuorum` configuration is the expected
-counterexample for the old one. The divergent-digest commit the #573
-text asks the demo to find is therefore unreachable under the issue's own
-assumptions, and the observed #529 impact is the divergent lock plus the
+counterexample for the old one. Two authorities and
+retries are `RemovalCertificateAgreement.tla` (SAFE-12c), which finds the
+divergent-digest commit #573 asks for once the quorum or the digest check is
+weakened. Under the pre-#530 rule the observed #529 impact is the divergent lock plus the
 fail-closed `ConflictingHistory` in `coordinated_drop_mark_ready` and
 `apply_commit`, not two commits. The production behavior is pinned by
 `non_authority_ready_cannot_lock_the_digest_or_count`,
@@ -1116,6 +1122,37 @@ regressions are
 `p2p_four_player_staggered_two_two_partition_certifies_neither_half` and
 `same_step_multi_drop_after_asymmetric_block_fails_closed_without_an_epoch_majority`.
 
+### SAFE-12c: One certificate per removal
+
+Within one membership epoch, two participants never apply different
+certificates for the same removal:
+
+```
+□(committed(p) ∧ committed(q) → cert(p) = cert(q))
+```
+
+This holds even when the coordinator and the acting fallback both certify, when
+attempts are retried, and when the removed player sent different inputs to
+different peers. Three rules carry it: a Ready counts only if its digest equals
+the local lock, two certificate quorums share a voter, and a voter never votes
+again, because it leaves the operation only by committing or by halting for
+good.
+
+**Limit.** The digest covers the target's input *at the cut frame only*. If the
+target equivocated below the cut, survivors can commit one certificate over
+different histories. That is ordinary equivocation (B1 in the
+[threat model](../threat-model.md)): the checksum exchange between the
+survivors can report it, and nothing prevents it. With an honest target the full
+histories agree.
+
+**Verification:** `specs/tla/RemovalCertificateAgreement.tla` checks four
+participants, two authorities, two cuts, and two attempts. A smaller quorum
+(`_SmallQuorum`), digest-blind counting (`_CountByCut`), and a second vote
+(`_VoteAgain`) are enforced counterexamples, and so is the limit (`_BelowCut`).
+On real sessions:
+`survivors_with_different_inputs_at_the_cut_commit_no_removal` and
+`survivors_with_different_inputs_below_the_cut_report_a_desync`.
+
 ## Constants
 
 | Constant                     | Value         | Description                                                     |
@@ -1165,6 +1202,7 @@ regressions are
 | Coordinated-drop split-view participant sets | TLA+ | ✅ Implemented (`specs/tla/CoordinatorSplitView.tla` + manual local-view demo-fail) |
 | Coordinated-drop terminal-epoch replay guard | Rust tests + Kani + exact-byte goldens | ✅ Implemented (`src/sessions/terminal_epoch.rs` five Kani kernels and table tests; integration tests in `src/sessions/p2p_session.rs`; `src/network/wire_golden_v3.rs`) |
 | Coordinated-drop provisional `Ready` digest gate | TLA+ + Kani + Rust tests | ✅ Bounded 3-participant/1-cut/2-digest model (`specs/tla/CoordinatedReadyDigest.tla`; `ProvisionalCounts` enforced expected-fail); `ReadyTranscripts` kernels in `src/sessions/ready_transcripts.rs` with three Kani proofs and module tests |
+| One certificate per removal | TLA+ + Rust tests | ✅ `specs/tla/RemovalCertificateAgreement.tla` (4 participants, 2 authorities; three weakened rules and the below-cut limit are enforced expected-fails) |
 | Coordinated-drop state model and backfill plan | Kani + Rust tests | ✅ Extracted `src/sessions/coordinated_drop.rs`; three Kani kernels prove failover authority selection and inclusive chunk-grid coverage; session behavior stays pinned by the existing coordinated-drop tests |
 
 The complete Z3 classification, including the tautology and witness-only rows, is in the
@@ -1178,6 +1216,7 @@ and Kani harnesses named above are the production controls.
 
 | Version | Date       | Changes                                                      |
 | ------- | ---------- | ------------------------------------------------------------ |
+| 1.14    | 2026-12-25 | Added SAFE-12c and `RemovalCertificateAgreement.tla`: one certificate per removal with two authorities, retries and an equivocating target (#573); the digest covers the cut frame only |
 | 1.13    | 2026-12-13 | Added SAFE-12b and `MembershipEpochChain.tla`: removal certificates need a strict majority of the pre-removal epoch, target included (#980); the survivor-only rule is an enforced expected-fail |
 | 1.12    | 2026-12-07 | Added shared-premise controls to the 26 previously uncontrolled model-only Z3 rows (25 positive witnesses + the frame-discard boundary mutation); the other three keep existing controls; classification unchanged |
 | 1.11    | 2026-11-27 | Extracted the coordinated-drop state model and pure transitions (`src/sessions/coordinated_drop.rs`) with three Kani proofs: failover authority selection, acting-coordinator precedence, and inclusive backfill chunk-grid coverage |

@@ -26,8 +26,11 @@ that range, require one agreed chunk grid for the operation, and reject
 conflicting announcements or chunks without mixing donors. Announcements
 and chunks are retransmitted every poll, and a no-donor attempt waits
 until the operation timeout for a late announcement before failing
-closed. Every installed value is still verified against the certified cut digest
-before any participant reports ready. A Ready report observed before
+closed. The value installed at the cut is still verified against the certified
+cut digest before any participant reports ready. The digest does not cover
+earlier frames; survivors that hold different earlier inputs, because the target
+sent different ones, find out through the checksum exchange (SAFE-12c in the
+[formal spec](formal-spec.md)). A Ready report observed before
 that digest is established is provisional: it does not count toward the
 quorum until the operation authority or the receiver's independently
 verified local history locks the digest, after which only matching
