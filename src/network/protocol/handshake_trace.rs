@@ -103,7 +103,8 @@ pub enum HandshakeReplyDisposition {
 pub enum HandshakeTraceAction {
     /// Recorder activation while the endpoint is still `Initializing`.
     Activated,
-    /// The endpoint entered `Synchronizing`, before its first request was queued.
+    /// The endpoint entered `Synchronizing`, or started its handshake again after a joiner went
+    /// silent, before the first request was queued.
     BeginSynchronization,
     /// A request with this raw random ID was queued.
     SendRequest {

@@ -1233,6 +1233,27 @@ from a PERMANENT wedge (`Running`-but-mute endpoint
 filtering every fresh handshake forever) to the same
 bounded re-join.
 
+### A joiner that goes silent before the handshake finishes
+
+Source: `UdpProtocol::restart_handshake` in `src/network/protocol/mod.rs`.
+
+The first good sync reply locks `remote_conn_id`, several round trips before the
+endpoint is `Running`. A joiner that dies in between never causes an
+`Event::Disconnected`, so the re-arm above does not run (#1219). Instead, an
+endpoint that waits for a joiner starts its handshake again by itself once the
+locked joiner has been silent for longer than the disconnect timeout, or four
+sync retry intervals if that is longer. It forgets the joiner's connection ID,
+the completed round trips and the outstanding requests. When the handshake
+completes, it also forgets a `Goodbye` received during it, so that a later
+silence is still reported.
+Any packet with the locked connection ID counts as a sign of life, also one that
+the endpoint drops because it is not `Running` yet.
+
+The endpoint keeps its own connection ID, unlike in a re-arm. A joiner that only
+stalled may already be locked to that ID, and it can still finish. It is alive
+and wants this slot, so it is not the departed peer that the ID change of a
+re-arm shuts out.
+
 ## Reactivation floor
 
 Source: `UdpProtocol::reactivation_floor` in `src/network/protocol/mod.rs`.

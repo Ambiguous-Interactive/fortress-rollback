@@ -40,6 +40,7 @@ use fortress_rollback::{
     InputStatus, InputVec, Message, NonBlockingSocket, P2PSession, PlayerHandle, PlayerType,
     ProtocolConfig, SessionBuilder, SessionState,
 };
+use web_time::Duration;
 
 /// Local mirror of the crate-private `DEFAULT_HOT_JOIN_SERVE_TIMEOUT_POLLS`
 /// constant in `src/sessions/p2p_session.rs`. The Phase-4 serve-timeout tests
@@ -1337,6 +1338,122 @@ fn a_lost_first_sync_request_is_retried_at_any_checksum_interval() -> Result<(),
         );
     }
     Ok(())
+}
+
+/// Who asks for the slot after a joiner went silent in the middle of its handshake.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NextJoiner {
+    /// A new process, after the disconnect timeout.
+    FreshLater,
+    /// A new process, at once.
+    FreshAtOnce,
+    /// The same process, which only stalled for longer than the disconnect timeout.
+    Stalled,
+}
+
+/// #1219: a joiner that goes silent in the middle of the handshake must not close the slot. The
+/// host's endpoint stayed locked to that joiner's connection ID, and refused every other one.
+#[test]
+fn a_joiner_that_goes_silent_mid_handshake_leaves_the_slot_joinable() -> Result<(), FortressError> {
+    let roundtrips = fortress_rollback::SyncConfig::default().num_sync_packets;
+    for next in [
+        NextJoiner::FreshLater,
+        NextJoiner::FreshAtOnce,
+        NextJoiner::Stalled,
+    ] {
+        for completed in 0..roundtrips {
+            check_join_after_a_silent_joiner(next, completed)?;
+        }
+    }
+    Ok(())
+}
+
+/// The first joiner goes silent once the host has counted `completed` of its replies.
+#[track_caller]
+fn check_join_after_a_silent_joiner(next: NextJoiner, completed: u32) -> Result<(), FortressError> {
+    let clock = TestClock::new();
+    let bus = RoutingBus::new();
+    let host_addr: std::net::SocketAddr = ([127, 0, 0, 1], 12191).into();
+    let joiner_addr: std::net::SocketAddr = ([127, 0, 0, 1], 12192).into();
+    let mut host = SessionBuilder::<StubConfig>::new()
+        .with_protocol_config(protocol_config(&clock))
+        .with_num_players(2)?
+        .with_hot_join(true)
+        .add_player(PlayerType::Local, PlayerHandle::new(0))?
+        .add_reserved_player(PlayerHandle::new(1), joiner_addr)?
+        .start_p2p_session(bus.socket(host_addr))?;
+    let new_joiner = || {
+        SessionBuilder::<StubConfig>::new()
+            .with_protocol_config(protocol_config(&clock))
+            .with_num_players(2)?
+            .add_player(PlayerType::Remote(host_addr), PlayerHandle::new(0))?
+            .add_player(PlayerType::Local, PlayerHandle::new(1))?
+            .start_hot_join_session(bus.socket(joiner_addr), host_addr)
+    };
+    let mut host_stub = GameStub::new();
+    let mut frame = 0;
+
+    let mut joiner = new_joiner()?;
+    let mut counted = 0;
+    for _ in 0..200 {
+        if counted == completed {
+            break;
+        }
+        joiner.poll_remote_clients();
+        host.poll_remote_clients();
+        for event in drain_events(&mut host) {
+            if let FortressEvent::Synchronizing { count, .. } = event {
+                counted = count;
+            }
+        }
+        try_advance(&mut host, &mut host_stub, PlayerHandle::new(0), frame)?;
+        frame += 1;
+        clock.advance(POLL_INTERVAL_DETERMINISTIC);
+    }
+    assert_eq!(counted, completed, "the joiner must stop mid-handshake");
+
+    let silence = match next {
+        NextJoiner::FreshAtOnce => Duration::ZERO,
+        // The default disconnect timeout is 2 s.
+        NextJoiner::FreshLater | NextJoiner::Stalled => Duration::from_secs(3),
+    };
+    let silent_from = clock.now();
+    while clock.now() - silent_from < silence {
+        host.poll_remote_clients();
+        for event in drain_events(&mut host) {
+            assert!(
+                matches!(event, FortressEvent::Synchronizing { .. }),
+                "{next:?} after {completed} roundtrips: unexpected {event:?}"
+            );
+        }
+        try_advance(&mut host, &mut host_stub, PlayerHandle::new(0), frame)?;
+        frame += 1;
+        clock.advance(POLL_INTERVAL_DETERMINISTIC);
+    }
+    if next != NextJoiner::Stalled {
+        // A new process does not receive the packets sent to the old one.
+        let _ = bus.socket(joiner_addr).receive_all_messages();
+        joiner = new_joiner()?;
+    }
+
+    let retry_from = clock.now();
+    while clock.now() - retry_from < Duration::from_secs(6) {
+        host.poll_remote_clients();
+        joiner.poll_remote_clients();
+        let joined = drain_events(&mut host)
+            .iter()
+            .any(|event| matches!(event, FortressEvent::PeerJoined { .. }));
+        if joined {
+            return Ok(());
+        }
+        try_advance(&mut host, &mut host_stub, PlayerHandle::new(0), frame)?;
+        frame += 1;
+        clock.advance(POLL_INTERVAL_DETERMINISTIC);
+    }
+    panic!(
+        "{next:?} after {completed} roundtrips: must join, but the joiner is {:?}",
+        joiner.current_state()
+    );
 }
 
 // ============================================================================
