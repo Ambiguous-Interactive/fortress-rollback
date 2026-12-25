@@ -61,8 +61,8 @@ NoCert == [attempt |-> NONE, cut |-> NONE, digest |-> NONE]
 Init ==
     /\ below \in [PARTICIPANTS -> Values]
     /\ at \in [PARTICIPANTS -> Values]
-    /\ EQUIVOCATION \/ \A p, q \in PARTICIPANTS:
-                           below[p] = below[q] /\ at[p] = at[q]
+    /\ (EQUIVOCATION \/ \A p, q \in PARTICIPANTS:
+                            below[p] = below[q] /\ at[p] = at[q])
     /\ attempt = [p \in PARTICIPANTS |-> 1]
     /\ cut = [p \in PARTICIPANTS |-> NONE]
     /\ lock = [p \in PARTICIPANTS |-> NONE]
@@ -79,7 +79,7 @@ Voted(p) == \E v \in votes: v.voter = p /\ v.attempt = attempt[p]
 Counted(p) ==
     {v \in votes: /\ v.attempt = attempt[p]
                   /\ v.cut = cut[p]
-                  /\ RULE = "CountByCut" \/ v.digest = lock[p]}
+                  /\ (RULE = "CountByCut" \/ v.digest = lock[p])}
 
 Certifiable(p) == Voted(p) /\ Cardinality(Counted(p)) >= QUORUM
 
@@ -124,7 +124,7 @@ Certificate(p) == [attempt |-> attempt[p], cut |-> cut[p], digest |-> lock[p]]
 (* equal to its own lock (`coordinated_drop_apply_commit`).                 *)
 Commit(p) ==
     /\ Open(p) /\ Certifiable(p)
-    /\ p \in Authorities \/ Certificate(p) \in certs
+    /\ (p \in Authorities \/ Certificate(p) \in certs)
     /\ certs' = certs \union {Certificate(p)}
     /\ committed' = [committed EXCEPT ![p] = Certificate(p)]
     /\ UNCHANGED <<below, at, attempt, cut, lock, announced, votes>>
@@ -132,7 +132,7 @@ Commit(p) ==
 (* A superseded attempt is retried only before it has a cut.               *)
 Retry(p) ==
     /\ Open(p) /\ attempt[p] = 1
-    /\ cut[p] = NONE \/ RULE = "VoteAgain"
+    /\ (cut[p] = NONE \/ RULE = "VoteAgain")
     /\ attempt' = [attempt EXCEPT ![p] = 2]
     /\ cut' = [cut EXCEPT ![p] = NONE]
     /\ lock' = [lock EXCEPT ![p] = NONE]
