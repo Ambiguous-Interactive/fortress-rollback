@@ -156,6 +156,7 @@ fn frame_decoder_grows_payload_with_delivered_bytes() {
     let message = Message {
         header: MessageHeader::new(7),
         body: MessageBody::Input(Input {
+            fingerprint: None,
             peer_connect_status: vec![ConnectionStatus::default(); 2],
             start_frame: Frame::new(3),
             ack_frame: Frame::new(2),
@@ -212,6 +213,7 @@ fn frame_decoder_reserves_a_whole_frame_exactly() {
     let message = Message {
         header: MessageHeader::new(9),
         body: MessageBody::Input(Input {
+            fingerprint: None,
             peer_connect_status: vec![ConnectionStatus::default(); 2],
             start_frame: Frame::new(3),
             ack_frame: Frame::new(2),
@@ -613,6 +615,7 @@ fn decode_message_roundtrips_every_body_variant() {
         Message {
             header: MessageHeader::new(0xABCD),
             body: MessageBody::Input(Input {
+                fingerprint: None,
                 peer_connect_status: vec![
                     ConnectionStatus {
                         disconnected: false,
@@ -1076,7 +1079,7 @@ fn arb_message() -> impl proptest::strategy::Strategy<Value = Message> {
             any::<u32>(),
             any::<u32>(),
             any::<u32>(),
-            (any::<u64>(), any::<u16>(), any::<u64>()),
+            (any::<u64>(), any::<u16>(), any::<u64>(), any::<u128>()),
         )
             .prop_map(
                 |(
@@ -1090,9 +1093,10 @@ fn arb_message() -> impl proptest::strategy::Strategy<Value = Message> {
                     desync_interval,
                     queue_length,
                     pending_output_limit,
-                    (config_digest, count, digest),
+                    (config_digest, count, digest, secret),
                 )| {
                     MessageBody::SyncReply(SyncReply {
+                        secret,
                         random_reply,
                         min_compat_version,
                         features,
@@ -1116,11 +1120,13 @@ fn arb_message() -> impl proptest::strategy::Strategy<Value = Message> {
             any::<i32>(),
             any::<i32>(),
             any::<bool>(),
+            any::<Option<(u32, u32)>>(),
             pvec(any::<u8>(), 0..64),
         )
             .prop_map(
-                |(peer_connect_status, start, ack, blank_reference, bytes)| {
+                |(peer_connect_status, start, ack, blank_reference, fingerprint, bytes)| {
                     MessageBody::Input(Input {
+                        fingerprint: fingerprint.map(|(sum, starts)| Claim { sum, starts }),
                         peer_connect_status,
                         start_frame: Frame::new(start),
                         ack_frame: Frame::new(ack),
@@ -1476,6 +1482,7 @@ fn size_of_val_is_constant_while_wire_size_is_not_d1() {
     let heavy = Message {
         header: MessageHeader::new(0),
         body: MessageBody::Input(Input {
+            fingerprint: None,
             peer_connect_status: vec![ConnectionStatus::default(); 16],
             start_frame: Frame::new(10_000),
             ack_frame: Frame::new(9_999),
@@ -1508,6 +1515,7 @@ fn decode_message_roundtrips_input_without_generic_vec_decode() {
     let original = Message {
         header: MessageHeader::new(0xABCD),
         body: MessageBody::Input(Input {
+            fingerprint: None,
             peer_connect_status: vec![
                 ConnectionStatus {
                     disconnected: false,
@@ -1706,36 +1714,56 @@ fn decode_message_rejects_malformed_input_statuses() {
     }
 }
 
-/// #1074: `Input::blank_reference` is one byte that must be 0 or 1.
+/// `Input` has one byte of flags. Four bytes of fingerprint follow only if their flag is set, and
+/// then four more for the players' first frames (#1260).
 #[test]
-fn decode_message_rejects_a_non_boolean_input_blank_reference() {
-    let packet = |flag: u8| {
+fn decode_message_reads_the_input_flags_and_refuses_unknown_ones() {
+    let packet = |flags: u8, fingerprint: &[u8]| {
         let mut bytes = input_prefix();
         bytes.pop();
-        bytes.push(flag);
+        bytes.push(flags);
+        bytes.extend_from_slice(fingerprint);
         bytes.extend_from_slice(&[0, 0]); // both lengths
         bytes
     };
 
-    for flag in [2_u8, 0x80, u8::MAX] {
-        assert!(
-            matches!(
-                decode_message(&packet(flag)),
-                Err(CodecError::DecodeError { .. })
-            ),
-            "flag byte {flag}"
+    for flags in (4..=u8::MAX).filter(|flags| !matches!(flags, 6 | 7)) {
+        let error = decode_error(&packet(flags, &[1, 2, 3, 4, 5, 6, 7, 8]));
+        assert!(error.contains("input.flags"), "{flags:#x}: {error}");
+    }
+    for (flags, blank, fingerprint) in [
+        (0, false, None),
+        (1, true, None),
+        (2, false, Some((0x0403_0201, 0))),
+        (3, true, Some((0x0403_0201, 0))),
+        (6, false, Some((0x0403_0201, 0x0807_0605))),
+        (7, true, Some((0x0403_0201, 0x0807_0605))),
+    ] {
+        let extra: &[u8] = match fingerprint {
+            None => &[],
+            Some((_, 0)) => &[1, 2, 3, 4],
+            Some(_) => &[1, 2, 3, 4, 5, 6, 7, 8],
+        };
+        let fingerprint = fingerprint.map(|(sum, starts)| Claim { sum, starts });
+        let bytes = packet(flags, extra);
+        let (decoded, consumed) = decode_message(&bytes).expect("known flags decode");
+        assert_eq!(consumed, bytes.len());
+        assert_eq!(encode(&decoded).unwrap(), bytes);
+        let MessageBody::Input(input) = decoded.body else {
+            panic!("not an input");
+        };
+        assert_eq!(
+            (input.blank_reference, input.fingerprint),
+            (blank, fingerprint)
         );
     }
-    for (flag, expected) in [(0_u8, false), (1, true)] {
-        let (decoded, _) = decode_message(&packet(flag)).expect("a boolean flag decodes");
-        assert!(
-            matches!(
-                decoded.body,
-                MessageBody::Input(Input { blank_reference, .. }) if blank_reference == expected
-            ),
-            "flag byte {flag}"
-        );
+    for (flags, extra) in [(2, 1), (6, 4), (6, 7)] {
+        let cut = packet(flags, &vec![1; extra]);
+        assert!(decode_message(&cut).is_err(), "a cut fingerprint");
     }
+    // Zero has a shorter form, and each message has only one.
+    let error = decode_error(&packet(6, &[1, 2, 3, 4, 0, 0, 0, 0]));
+    assert!(error.contains("input.fingerprint.starts"), "{error}");
 }
 
 #[test]

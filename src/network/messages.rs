@@ -2,6 +2,7 @@ use serde::ser::SerializeTuple;
 use serde::{Serialize, Serializer};
 
 use crate::metrics::MessageKind;
+use crate::network::input_fingerprint::Claim;
 use crate::Frame;
 
 /// Connection status for a peer in the network protocol.
@@ -182,6 +183,9 @@ pub(crate) struct SyncReply {
     pub config: SessionConfigBlock,
     pub config_digest: u64,
     pub slots: SlotClaim,
+    /// The sender's half of the link's fingerprint key, or zero (#1260). Only a reply carries it: a
+    /// request can be forged.
+    pub secret: u128,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -199,7 +203,16 @@ pub(crate) struct Input {
     /// real input at the restarted stream's reference frame. Both streams
     /// carry the sender's inputs, so a stale batch decodes to true values.
     pub blank_reference: bool,
+    /// The sender's [`InputFingerprint`](crate::network::input_fingerprint::InputFingerprint).
+    pub fingerprint: Option<Claim>,
     pub bytes: Vec<u8>,
+}
+
+impl Input {
+    pub(crate) const BLANK_REFERENCE: u8 = 1;
+    pub(crate) const FINGERPRINT: u8 = 2;
+    /// [`Claim::starts`] is not zero, and follows the sum.
+    pub(crate) const STARTS: u8 = 4;
 }
 
 /// The bytes of `value` in base 128, lowest group first. Bit 7 is set on all but the last.
@@ -232,13 +245,27 @@ impl Serialize for Input {
             start_frame,
             ack_frame,
             blank_reference,
+            fingerprint,
             bytes,
         } = self;
         // A binary tuple has no length prefix, and bincode ignores this count.
         let mut out = serializer.serialize_tuple(self.encoded_len())?;
         out.serialize_element(start_frame)?;
         out.serialize_element(ack_frame)?;
-        out.serialize_element(blank_reference)?;
+        let mut flags = u8::from(*blank_reference) * Self::BLANK_REFERENCE;
+        if let Some(claim) = fingerprint {
+            flags |= Self::FINGERPRINT;
+            if claim.starts != 0 {
+                flags |= Self::STARTS;
+            }
+        }
+        out.serialize_element(&flags)?;
+        if let Some(claim) = fingerprint {
+            out.serialize_element(&claim.sum)?;
+            if claim.starts != 0 {
+                out.serialize_element(&claim.starts)?;
+            }
+        }
         serialize_varint(&mut out, peer_connect_status.len())?;
         let base = ConnectionStatus::short_base(*start_frame, *ack_frame);
         for status in peer_connect_status {
@@ -266,7 +293,8 @@ impl Input {
             .map(|status| status.wire_len_from(base))
             .sum();
         4 + 4 // start_frame, ack_frame
-            + 1 // blank_reference
+            + 1 // flags
+            + self.fingerprint.map_or(0, |claim| if claim.starts == 0 { 4 } else { 8 })
             + varint_len(self.peer_connect_status.len())
             + statuses
             + varint_len(self.bytes.len())
@@ -281,6 +309,7 @@ impl Default for Input {
             start_frame: Frame::NULL,
             ack_frame: Frame::NULL,
             blank_reference: false,
+            fingerprint: None,
             bytes: Vec::new(),
         }
     }
@@ -294,6 +323,7 @@ impl std::fmt::Debug for Input {
             start_frame,
             ack_frame,
             blank_reference,
+            fingerprint,
             bytes,
         } = self;
 
@@ -302,6 +332,7 @@ impl std::fmt::Debug for Input {
             .field("start_frame", start_frame)
             .field("ack_frame", ack_frame)
             .field("blank_reference", blank_reference)
+            .field("fingerprint", fingerprint)
             .field("bytes", &BytesDebug(bytes))
             .finish()
     }
@@ -969,12 +1000,18 @@ impl MessageBody {
 
         let payload = match self {
             Self::SyncRequest(_) | Self::SyncReply(_) => {
+                let secret = if matches!(self, Self::SyncReply(_)) {
+                    16 // u128
+                } else {
+                    0
+                };
                 4 // random token: u32
                     + 1 // min_compat_version: u8
                     + 4 // features: u32
                     + 22 // SessionConfigBlock
                     + 8 // config_digest: u64
                     + 10 // SlotClaim
+                    + secret
             },
             Self::Input(input) => input.encoded_len(),
             Self::InputAck(_) => FRAME,                // ack_frame

@@ -34,8 +34,9 @@ fn event_retention_classifies_every_kind() {
         (EventKind::ReplayDesync, EventRetention::Durable),
         (EventKind::SpectatorDivergence, EventRetention::Durable),
         (EventKind::PeerDropped, EventRetention::Durable),
+        (EventKind::InputMismatch, EventRetention::Durable),
     ];
-    assert_eq!(cases.len(), 12);
+    assert_eq!(cases.len(), 13);
     for (kind, expected) in cases {
         assert_eq!(
             event_retention(kind),
@@ -46,7 +47,7 @@ fn event_retention_classifies_every_kind() {
 
     #[cfg(feature = "hot-join")]
     {
-        assert_eq!(EventKind::COUNT, 14);
+        assert_eq!(EventKind::COUNT, 15);
         assert_eq!(
             event_retention(EventKind::JoinRequested),
             EventRetention::Routine

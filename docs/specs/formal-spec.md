@@ -547,7 +547,7 @@ SEND: SyncRequest { random: rand(), handshake: local_handshake }
       sync_requests := sync_requests ∪ {random}
 
 -- Responder (on SyncRequest)
-SEND: SyncReply { random: request.random, handshake: local_handshake }
+SEND: SyncReply { random: request.random, handshake: local_handshake, secret: local_secret }
 first_mismatch(local_handshake, request.handshake) != None ∧ ¬awaits_joiner →
     handshake_failed := first_mismatch(local_handshake, request.handshake)
 
@@ -595,9 +595,9 @@ MessageBody =
     | SyncRequest { random_request: u32, min_compat_version: u8, features: u32,
                     config: SessionConfigBlock, config_digest: u64 }
     | SyncReply { random_reply: u32, min_compat_version: u8, features: u32,
-                  config: SessionConfigBlock, config_digest: u64 }
+                  config: SessionConfigBlock, config_digest: u64, secret: u128 }
     | Input { peer_connect_status: Vec<ConnectionStatus>, start_frame: Frame, ack_frame: Frame,
-              blank_reference: bool, bytes: Vec<u8> }
+              blank_reference: bool, fingerprint: Option<{ sum: u32, starts: u32 }>, bytes: Vec<u8> }
     | InputAck { ack_frame: Frame }
     | QualityReport { frame_advantage: i16, ping: u128 }
     | QualityReply { pong: u128 }
@@ -628,6 +628,19 @@ the blank at a later frame, as a hot-join survivor does when a reopened
 attempt aborts, and a batch of the discarded stream can still arrive first.
 Every stream on a link carries the sender's own inputs, so such a batch decodes
 to true values (#1074).
+
+`Input.fingerprint` is on player links between two of three or more machines (#1260). For a link
+between machines A and B with the key `K = secret_A + secret_B (mod 2^128)`, `sum` is the sum modulo
+2^32 of `SipHash-2-4(K, frame ‖ player ‖ input)` over every player `p` of the other machines that is
+connected in `peer_connect_status`, and every frame from the player's first one up to
+`peer_connect_status[p].last_frame`. `starts` is the sum of `SipHash-2-4(¬K, first ‖ p)` over those
+players `p` whose slot another player had before. The receiver compares `sum` with the same sum over its own
+inputs once it has them, and ignores it if `starts` differs. On a link where one end joined late, the
+first difference of the two sums is the expected one while both values of `starts` and the set of
+players stay the same. `SyncReply.secret` is zero when the sender has no such players or no
+randomness; the field `fingerprint` is then left out. The comparison has no effect on any state above.
+One byte of flags holds `blank_reference`, whether `sum` follows, and whether `starts` follows because
+it is not zero.
 
 Floor-round serial zero means “no round yet.” Emitted serials advance from
 `1` through `u32::MAX`, then return to `1`; half-range serial comparison orders

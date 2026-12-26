@@ -228,6 +228,11 @@ fn remap_options(options: &RunOptions, removed: usize, steps: u32) -> RunOptions
         live_graceful_target: options.live_graceful_target,
         drop_journal_poll_probe: options.drop_journal_poll_probe,
         input_hold: options.input_hold,
+        input_lie: options.input_lie.and_then(|mut lie| {
+            lie.liar = remap_index(lie.liar, removed)?;
+            lie.victim = remap_index(lie.victim, removed)?;
+            Some(lie)
+        }),
     }
 }
 
@@ -1053,6 +1058,9 @@ mod tests {
             pending_output_probe: None,
             receipt_range_probe: None,
             hostile_gossip: None,
+            input_mismatches: Vec::new(),
+            input_mismatch_counts: Vec::new(),
+            input_lie_step: None,
             drop_journal_poll_probe: None,
             net_stats: crate::common::sim_net::SimNetStats::default(),
             blocked_drops_by_link: BTreeMap::new(),
@@ -1298,6 +1306,11 @@ mod tests {
             pct: None,
             live_graceful_target: true,
             drop_journal_poll_probe: true,
+            input_lie: Some(super::super::InputLieOptions {
+                liar: 2,
+                victim: 0,
+                frame: Some(7),
+            }),
             input_hold: Some(super::super::InputHold {
                 min_steps: 2,
                 max_steps: 5,
@@ -1317,6 +1330,15 @@ mod tests {
         assert!(mapped.live_graceful_target);
         assert!(mapped.drop_journal_poll_probe);
         assert_eq!(mapped.input_hold, options.input_hold);
+        assert_eq!(
+            mapped.input_lie,
+            Some(super::super::InputLieOptions {
+                liar: 1,
+                victim: 0,
+                frame: Some(7),
+            })
+        );
+        assert_eq!(remap_options(&options, 0, 100).input_lie, None);
         assert_eq!(mapped.pending_output_probe_link, Some((2, 0)));
         assert_eq!(mapped.receipt_range_probe_target, Some(1));
         assert_eq!(

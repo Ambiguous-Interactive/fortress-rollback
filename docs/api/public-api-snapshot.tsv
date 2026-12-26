@@ -2,8 +2,8 @@
 # rustdoc-toolchain=nightly-2026-08-26
 # all-features-excludes=z3-verification,z3-verification-bundled (test/build-only)
 # generated-by=scripts/api/public_api_census.py
-# symbols=1713
-# textual-paths=1709
+# symbols=1723
+# textual-paths=1719
 path	kind	availability	documented	owner	usage-evidence	risk	disposition	alias-of	source
 fortress_rollback	module	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/lib.rs
 fortress_rollback::BlankPrediction	struct	no-default+all-features	yes	core	rustdoc-contract	supported-public-contract	keep-supported	-	src/input_queue/prediction.rs
@@ -81,6 +81,7 @@ fortress_rollback::EventKind::COUNT	assoc_const	no-default+all-features	yes	obse
 fortress_rollback::EventKind::DesyncDetected	variant	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::EventKind::Disconnected	variant	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::EventKind::IncompatibleSession	variant	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
+fortress_rollback::EventKind::InputMismatch	variant	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::EventKind::JoinRequested	variant	all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::EventKind::NetworkInterrupted	variant	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::EventKind::NetworkResumed	variant	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
@@ -141,6 +142,9 @@ fortress_rollback::FortressEvent::Disconnected::addr	struct_field	no-default+all
 fortress_rollback::FortressEvent::IncompatibleSession	variant	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
 fortress_rollback::FortressEvent::IncompatibleSession::addr	struct_field	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
 fortress_rollback::FortressEvent::IncompatibleSession::reason	struct_field	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
+fortress_rollback::FortressEvent::InputMismatch	variant	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
+fortress_rollback::FortressEvent::InputMismatch::addr	struct_field	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
+fortress_rollback::FortressEvent::InputMismatch::frame	struct_field	no-default+all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
 fortress_rollback::FortressEvent::JoinRequested	variant	all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
 fortress_rollback::FortressEvent::JoinRequested::addr	struct_field	all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
 fortress_rollback::FortressEvent::JoinRequested::handle	struct_field	all-features	yes	core	public-data-shape	exhaustive-data-shape	keep-supported	-	src/lib.rs
@@ -539,6 +543,7 @@ fortress_rollback::PeerMetrics::floor_replies_superseded	struct_field	no-default
 fortress_rollback::PeerMetrics::fragmentation_risk_messages_sent	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::input_bytes_post_compression	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::input_bytes_pre_compression	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
+fortress_rollback::PeerMetrics::input_mismatches	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::inputs_held_past_activation	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::last_verified_frame	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
 fortress_rollback::PeerMetrics::messages_dropped_after_shutdown	struct_field	no-default+all-features	yes	observability	public-data-shape	exhaustive-data-shape	keep-supported	-	src/metrics.rs
@@ -1085,6 +1090,8 @@ fortress_rollback::__internal::encode	function	no-default+all-features	no	verifi
 fortress_rollback::__internal::fuzz_protocol_input_packet	function	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/network/protocol/mod.rs
 fortress_rollback::__internal::message_metadata	function	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/lib.rs
 fortress_rollback::__internal::mutate_floor_reply_frame	function	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/lib.rs
+fortress_rollback::__internal::mutate_input_fingerprint	function	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/lib.rs
+fortress_rollback::__internal::mutate_input_frame	function	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/lib.rs
 fortress_rollback::__internal::mutate_input_gossip_frame	function	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/lib.rs
 fortress_rollback::__internal::p2p_container_lengths	function	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/lib.rs
 fortress_rollback::__internal::try_delta_encode	function	no-default+all-features	no	verification	workspace-verification-api	hidden-semver-surface	keep-verification-compatibility	-	src/network/compression.rs
@@ -1186,6 +1193,9 @@ fortress_rollback::prelude::FortressEvent::Disconnected::addr	struct_field	no-de
 fortress_rollback::prelude::FortressEvent::IncompatibleSession	variant	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::FortressEvent::IncompatibleSession	src/lib.rs
 fortress_rollback::prelude::FortressEvent::IncompatibleSession::addr	struct_field	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::FortressEvent::IncompatibleSession::addr	src/lib.rs
 fortress_rollback::prelude::FortressEvent::IncompatibleSession::reason	struct_field	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::FortressEvent::IncompatibleSession::reason	src/lib.rs
+fortress_rollback::prelude::FortressEvent::InputMismatch	variant	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::FortressEvent::InputMismatch	src/lib.rs
+fortress_rollback::prelude::FortressEvent::InputMismatch::addr	struct_field	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::FortressEvent::InputMismatch::addr	src/lib.rs
+fortress_rollback::prelude::FortressEvent::InputMismatch::frame	struct_field	no-default+all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::FortressEvent::InputMismatch::frame	src/lib.rs
 fortress_rollback::prelude::FortressEvent::JoinRequested	variant	all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::FortressEvent::JoinRequested	src/lib.rs
 fortress_rollback::prelude::FortressEvent::JoinRequested::addr	struct_field	all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::FortressEvent::JoinRequested::addr	src/lib.rs
 fortress_rollback::prelude::FortressEvent::JoinRequested::handle	struct_field	all-features	yes	core	prelude-export	duplicate-callable-path	keep-compatibility	fortress_rollback::FortressEvent::JoinRequested::handle	src/lib.rs

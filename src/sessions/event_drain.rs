@@ -27,7 +27,8 @@ const fn event_retention(kind: EventKind) -> EventRetention {
         | EventKind::IncompatibleSession
         | EventKind::ReplayDesync
         | EventKind::SpectatorDivergence
-        | EventKind::PeerDropped => EventRetention::Durable,
+        | EventKind::PeerDropped
+        | EventKind::InputMismatch => EventRetention::Durable,
         #[cfg(feature = "hot-join")]
         EventKind::JoinRequested => EventRetention::Routine,
         #[cfg(feature = "hot-join")]

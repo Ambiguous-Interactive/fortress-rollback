@@ -138,6 +138,7 @@ impl Peer {
             if matches!(
                 event,
                 FortressEvent::DesyncDetected { .. }
+                    | FortressEvent::InputMismatch { .. }
                     | FortressEvent::IncompatibleSession { .. }
                     | FortressEvent::Disconnected { .. }
             ) {

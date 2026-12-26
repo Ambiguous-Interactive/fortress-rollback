@@ -15,7 +15,7 @@
     "correction_depth_p50": 3,
     "correction_depth_p99": 6,
     "resimulated_frames_per_sec": 14.890625,
-    "kib_sent_per_sec": 2.2478790283203125,
+    "kib_sent_per_sec": 2.2527618408203125,
     "input_latency_ms": 16
   },
   {
@@ -34,7 +34,7 @@
     "correction_depth_p50": 3,
     "correction_depth_p99": 6,
     "resimulated_frames_per_sec": 28.505208333333332,
-    "kib_sent_per_sec": 4.5916188557942705,
+    "kib_sent_per_sec": 5.0646616617838545,
     "input_latency_ms": 16
   },
   {
@@ -53,7 +53,7 @@
     "correction_depth_p50": 3,
     "correction_depth_p99": 6,
     "resimulated_frames_per_sec": 40.80859375,
-    "kib_sent_per_sec": 7.0068511962890625,
+    "kib_sent_per_sec": 7.7106170654296875,
     "input_latency_ms": 16
   },
   {
@@ -72,7 +72,7 @@
     "correction_depth_p50": 2,
     "correction_depth_p99": 5,
     "resimulated_frames_per_sec": 22.08203125,
-    "kib_sent_per_sec": 6.179126739501953,
+    "kib_sent_per_sec": 6.899295806884766,
     "input_latency_ms": 16
   }
 ]

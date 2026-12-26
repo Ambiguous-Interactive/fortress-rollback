@@ -5,8 +5,8 @@
 
 # Protocol Review
 
-**Status:** Proposal. Nothing here is approved, and no protocol code has changed.
-**Issues:** #1249, #1244, #1245
+**Status:** A proposal, except for the parts marked as done.
+**Issues:** #1249, #1244, #1245, #1260
 **Measured:** 2026-12-26 with the feel scorecard of #1246 and throwaway prototypes
 
 The goal is rollback networking that feels great. Inherited behavior must earn its place, in this
@@ -17,11 +17,12 @@ order: correct, feels great, survives a bad or lost player, cheap, simple.
 1. **Three or more players stall because confirmation takes one network trip more than the window
    allows for.** Two separate limits fix it without a wire change: 805 stalls a minute become 0.2
    with 4 players at 100 ms and 1% loss.
-2. **A player who sends different inputs to different players can be caught within about one trip**,
-   by adding a digest to the reports that players already wait for. This needs a new wire version.
+2. **A player who sends different inputs to different players is noticed within about one trip**
+   (#1260, done): each input packet carries 4 bytes that sum up what its sender received from others.
 3. **A rule for repairing that lie holds in a check of one input**, with four or more machines, one
    liar, and nobody crashing or leaving. Repeated lies can still stall the match. **With three machines
-   no rule can work** unless inputs are signed. With two machines the lie does not exist.
+   no rule can work** unless inputs are signed (#1261); until then the match goes on. With two machines
+   the lie does not exist.
 4. **The longest freezes come from the start of a match and from crashed players**, not from play.
 
 ## Verdicts
@@ -31,7 +32,7 @@ order: correct, feels great, survives a bad or lost player, cheap, simple.
 | [Handshake and start](#handshake-and-start) | **Change** | Players start at different times, which freezes the first ones for up to 1.2 s (#1252) |
 | [Input sending and loss recovery](#input-sending-acknowledgement-and-loss-recovery) | **Keep** | Resending more often doubles the traffic and removes few stalls |
 | [Prediction window](#prediction-window-and-confirmation) | **Changed** | One number did two jobs; it is split now (#1244) |
-| [Confirmation](#prediction-window-and-confirmation) | **Keep** the rule, **add** a digest | Waiting for all reports keeps player drops safe (#1244, #1245) |
+| [Confirmation](#prediction-window-and-confirmation) | **Keep** the rule | Waiting for all reports keeps player drops safe (#1244). A comparison next to it notices lies (#1260) |
 | [Clock pacing](#clock-pacing) | **Change**, after a measurement | Whole-frame waits of 3 or more frames (#1247) |
 | [Input delay](#input-delay) | **Change** | A session cannot lower it, and cannot raise it with several local players (#1257) |
 | [Checksums and desync detection](#checksums-and-desync-detection) | **Keep** | It is the only check of the game state itself |
@@ -97,8 +98,7 @@ about two trips. At 100 ms RTT that already fills the window.
   ([p2p_session.rs, lines 662 to 674](https://github.com/gschup/ggrs/blob/5ad0e634f98ddb7dd80aff9329a4b454e8945b45/src/sessions/p2p_session.rs#L662-L674)).
   Needs no larger window, and passed 1,080 crash runs. Rejected all the same: with five or more
   players a removal can commit without one survivor. If that survivor had confirmed an input that the
-  voters never received, it could not go back. The runs did not reach that case. The digest below
-  also needs the reports.
+  voters never received, it could not go back. The runs did not reach that case.
 
 **Waits** are frames that the game skips because the session asks it to. Two limits bring more of
 them, 3.2 a minute on average instead of 0.3, usually three frames in a row. That is where the 48 ms
@@ -167,26 +167,50 @@ Today a report says "I have every input up to frame 120". That proves that every
 not the *same* input. SEA (2006) broke an earlier protocol, NEO, with this gap and closed it by
 voting on a hash ([paper](https://www.comp.nus.edu.sg/~cs4344/0607s1/sea.pdf)).
 
-**Change:** each input packet also carries one digest over all players' inputs up to the newest frame
-for which the sender has all of them. A player compares it with its own digest for that frame. A frame
-is confirmed when all reports have arrived, as today, and all digests match.
+**Done (#1260), detection only.** Each input packet between two machines carries a 4-byte keyed value.
+It covers the inputs that its sender received from all *other* machines, up to the frames that the same
+packet reports. The receiver works out the value from what it received itself. If the two differ, the
+session sends `FortressEvent::InputMismatch`. Nothing waits for it, and nothing is decided by it.
 
-- **Probably no extra wait with three or more machines.** The report must arrive anyway. Two prototypes
-  each covered half of the rule: one counted a report only up to the sender's slowest player, the other
-  waited until the receiver could compare, player by player. Both had the same stalls as two limits,
-  within 1.4 a minute, in all 27 rows with 3, 4 and 8 players, and passed 1,080 crash runs each. The
-  full rule and the hash itself were not run.
-- **Off with two machines.** Nobody can send two versions there, and the digest would add a trip,
-  because it also covers the receiver's own inputs.
-- **Size.** 16 bytes in each input packet, about 2.8 KiB/s with 4 players. That is 40% more than the
-  smaller packets (#1248) send, and still less than before them. One digest for each player would cost four times that.
-- **The hash must be cryptographic**, cut to 128 bits and chained over the frames. The liar chooses both
-  versions, so it could search for a collision of a weak or short hash. This is a new dependency or
-  new code, and it needs approval.
+- **Speed.** In the simulation the two deceived players know after one round trip: 4 steps of 16 ms at
+  60 ms, 8 steps at 120 ms, at most 5 steps at 60 ms with 10% loss. The checksums need up to a second.
+- **Off with two machines.** Nobody can send two versions there. Spectator links have none either.
+- **Size.** 4 bytes in each input packet: 0.23 KiB/s for each other machine, so 0.7 KiB/s for each
+  of 4 players.
+- **Why 4 bytes are enough.** The two machines share a random secret that no other player receives.
+  The liar chooses both versions, but without the secret it cannot work out which pair would give the
+  same value. A blind try passes once in 4 billion. The hash is SipHash-2-4, written in this crate and
+  checked against its published values. An earlier version of this review asked for 16 bytes without a
+  secret; every player could then have searched for a pair.
+- **A sum, not a chain.** The value adds one hash for each player and frame. So a removed player can be
+  left out, and no frame must be agreed at which the value restarts.
+- **After a join** the joiner has no older inputs than its first. On its links the two ends take the
+  first difference of the sums as normal and compare from there. The old players go on without a gap.
+- **When a slot is used again**, both ends begin a new sum for it. From then on a packet has 4 more
+  bytes, which name the first frame of each such player. Without them, a packet that was sent before the
+  change and arrived after it could cause a false report.
+
+#### What it cannot catch
+
+- **A player who can read the traffic** between the two others, for example as their relay or on their
+  network. The secret travels in the handshake without encryption. Use an encrypted transport.
+- **Two players who lie together**, if one of them is an end of the link: it knows the secret.
+- **Who lied.** The peer that reports a difference may have invented it. So the game must not punish the
+  peer in the event, which is often the other victim.
+- **A peer that hides its value** or sends none. Only its own link goes blind.
+- **The last inputs of a player who leaves**, because the players may hold different ones. The removal
+  settles them.
+- **Inputs before the first comparison on a joiner's link.** A lie there counts as normal. The links
+  between the old players still show it, if the liar did not send both of them the same version.
+- **A link without a secret**, when the system has no randomness (reported as a violation). With
+  `ProtocolConfig::protocol_rng_seed` the secret follows from the seed, so whoever knows it can lie.
+- **A player who can send packets under another player's address** and guess the open sync token. It
+  could give an end a false secret, which blames an honest player. It could also end the handshake.
 
 ### Settling on one version
 
-When digests differ, players exchange their versions of the frames in question and settle each input.
+**Not built.** When the values differ, players would exchange their versions of the frames in question
+and settle each input.
 Votes are counted **by machine**, because a machine with two players would otherwise be the author and a
 voter. The machine of the **author has no vote**; every other machine votes for the version it
 received:
@@ -196,9 +220,10 @@ received:
    decides.
 
 The votes decide which version to **use**. The frame is **confirmed** only when every machine has
-switched and all digests match again. So "confirmed" still means that everyone holds the same inputs,
-and a removal can rely on it. **Equal digests are not votes.** With 5 machines, a liar could send one version to two players and another to the other two,
-with a matching digest to each. Both sides would then count 3 of 5 equal digests.
+switched and all values match again. So "confirmed" still means that everyone holds the same inputs,
+and a removal can rely on it. **Equal values are not votes.** With 5 machines, a liar could send one
+version to two players and another to the other two, with a matching value to each. Both sides would
+then count 3 of 5 equal values.
 
 An exhaustive check of one input with three possible versions, where every voter had received one,
 found:
@@ -216,8 +241,9 @@ More machines do not make this rule safe against two liars: it also breaks with 
 ### Where this design breaks
 
 - **Three machines.** A player that sees two versions cannot know whether the author or the other voter
-  lied. Any rule that keeps playing lets one player rewrite another player's inputs, or splits the
-  honest two. The options are to end the match with a clear reason, or signed inputs.
+  lied. Any rule that repairs the input lets one player rewrite another player's inputs, or splits the
+  honest two. **Ending the match is rejected**: one liar must not stop it for the others. So the match
+  goes on, with a warning, until inputs are signed (#1261).
 - **An author that crashed or left.** Some survivors never received its last inputs, so they have no
   vote, and the majority is gone. Then one lying survivor can split the others, or make all of them
   accept an input that the author never sent. This happens with 3, 4 and 5 survivors. **So this rule
@@ -228,18 +254,17 @@ More machines do not make this rule safe against two liars: it also breaks with 
 - **Repeated lies.** Every dispute costs an exchange of about one round trip, for everyone, because
   nobody can confirm the frame before. On a link of 150 ms that can exceed the second limit. **A liar
   can then still make the match stutter or stall.**
-- **The digest chain.** One wrong input changes every later digest. The chain must restart at an agreed
-  frame after a dispute, a removal and a join, and the rule must say who votes for which frame. A
-  joiner takes its first value from the host, so a lying host can make it disagree forever.
+- **Which frame differs.** The value only says that some input up to a frame differs. The rule must find
+  the frame, and say who votes for it.
 - **Only the rule is checked, not the protocol.** Before any code it needs a TLA+ model with loss,
   reordering, removals and hot-join.
 
 ### The seven questions of #1245
 
 1. **Slow links:** no new wait while everyone is honest. A lie costs about one round trip.
-2. **Digest with the report:** yes, probably at no extra wait with three or more machines.
+2. **Comparing with the report:** done (#1260), without any wait.
 3. **Who wins:** the majority without the author. Safe for one liar with four or more machines, while
-   the author is still in the match. Three machines have no answer without signatures.
+   the author is still in the match. Three machines have no answer without signatures, and play on.
 4. **Blame:** the rule blames nobody, so it removes nobody. Even with a majority, one player cannot
    prove to another who lied.
 5. **Repairing state (option E):** load a state only if a majority reports the same checksum for it.
@@ -259,20 +284,19 @@ author lied, and nobody can forge a third version. That solves three machines, b
 last inputs of a player who left.
 It costs about 64 bytes for each signature, signing and checking time on every platform (not
 measured), a dependency, and keys that the matchmaker must hand out. If players exchanged the keys
-themselves, a liar could give each player a different key. `docs/threat-model.md` defers this today.
-**Do not build it now;** decide after the digest works.
+themselves, a liar could give each player a different key. #1261 tracks this.
 
 ### What a liar can still do
 
-| Attack | After this design |
+| Attack | With the detection of #1260, and the repair above if it is built |
 | --- | --- |
-| Different inputs, four or more machines | Detected and repaired. Repeated lies can still slow or stall the match: **open** |
-| Different inputs, three machines | Detected; the match ends with a clear reason |
+| Different inputs, four or more machines | Detected. A repair is not built; with it, repeated lies could slow or stall the match: **open** |
+| Different inputs, three machines | Detected; the match goes on, with different states. **Open** until inputs are signed (#1261) |
 | Different inputs, then leaving | The survivors cut back to the last frame they agree on; one lying survivor can stop the match until the model shows otherwise |
 | A survivor invents last inputs of a player who left | **Open**, as today: the cut is the highest frame any voter claims |
 | Withholding inputs from one player only | **Open** (#1256): everyone stalls, and the victim looks guilty |
 | Reports that never advance | **Open:** everyone stalls at 16 frames instead of 8 |
-| Digests that never match | **Open:** nobody can confirm, so everyone stalls |
+| Values that never match | A warning only. If a repair is built that waits for them: **open** |
 | Slow or late packets on purpose | **Open:** the same as a bad link |
 | False claim that another player left | Unchanged: a removal needs a majority of votes |
 | False checksums | Unchanged: a warning only |
@@ -329,10 +353,10 @@ no wire change. **Lowest risk, but not measured.**
 ### Checksums and desync detection
 
 Players compare checksums of confirmed frames, once every 60 frames by default. It finds bugs in the
-game, which no input digest can find.
+game, which no comparison of inputs can find.
 
-**Keep.** With the digest, a checksum difference has only one meaning: the inputs agreed, so the game
-itself is not deterministic. That makes the report much more useful.
+**Keep.** With #1260, a checksum difference without an `InputMismatch` nearly always means that the
+inputs agreed, so the game itself is not deterministic. That makes the report much more useful.
 
 ### Player removal
 
@@ -380,8 +404,8 @@ seven: the disconnected bit and the distance to the packet's own acknowledged fr
 frame on a spectator link, which acknowledges nothing. A status that does not fit is sent in full. Every packet still holds every player's status, so a lost packet cannot hide a
 change. With 2, 4, 8 and 16 players a packet shrinks from 62, 74, 98 and 145 bytes to 37, 39, 43 and 49.
 
-The digest and a "ready" signal need another change. No game has shipped version 6 yet, so they can
-still join it.
+The fingerprint (#1260) added 4 bytes with three or more machines. A "ready" signal needs another change.
+No game has shipped version 6 yet, so it can still join it.
 
 ### Topology
 
@@ -401,7 +425,7 @@ The price is a trip through the server for every input, and somebody must run it
 | ---: | --- | --- | --- | --- |
 | 1 | Two limits (#1244), done | No | 805 → 0.2 stalls a minute | Up to 2.8 times the re-simulation; every use of the old limit must be found |
 | 2 | Agree on a start (#1252) | Yes | Start freezes up to 1.2 s | A player who is never ready |
-| 3 | Digest in the reports, detection only (#1245) | Yes, same version as 2 | Same stalls in 27 rows, in two partial prototypes | A hash dependency |
+| 3 | Compare received inputs, detection only (#1260), done | Yes | Noticed after one round trip; no false report in the simulations | A game that blames the wrong player |
 | 4 | Settle a lie with 4 or more machines, and cut back at a removal (#1245) | Yes, same version as 2 | Exhaustive check of one input; none for the cut | Needs a TLA+ model first |
 | 5 | Smaller wire format (#1248), done | Yes | 40 to 66% fewer bytes | New decoder bounds |
 | 6 | Shorter timeout after a crash (#1255) | No | 2.2 → 1.2 s freeze | Removes players after short outages |

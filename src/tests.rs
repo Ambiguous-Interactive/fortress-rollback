@@ -336,6 +336,11 @@ fn check_event_display(event: &FortressEvent<TestConfig>) {
             format!("remote={remote_checksum:#x}"),
             format!("addr={addr}"),
         ],
+        FortressEvent::InputMismatch { frame, addr } => vec![
+            "InputMismatch(".to_string(),
+            format!("frame={}", frame.as_i32()),
+            format!("addr={addr}"),
+        ],
         FortressEvent::SyncTimeout { addr, elapsed_ms } => vec![
             "SyncTimeout(".to_string(),
             format!("addr={addr}"),
@@ -448,6 +453,10 @@ fn fortress_event_display_renders_every_variant() {
             player: PlayerHandle::new(1),
             primary_addr: test_addr(7000),
             conflicting_addr: test_addr(7001),
+        },
+        FortressEvent::InputMismatch {
+            frame: Frame::new(41),
+            addr: test_addr(7010),
         },
         FortressEvent::PeerDropped {
             handle: PlayerHandle::new(4),

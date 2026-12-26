@@ -25,14 +25,14 @@ use super::harness::schedule::{
     SCHEDULE_SCHEMA_VERSION,
 };
 use super::harness::shrink::{shrink_failure, ShrinkConfig};
-#[cfg(feature = "hot-join")]
-use super::harness::DifferentialHotJoinControl;
 use super::harness::{
     actual_differential_input, peer_addr, reference_inputs, run, run_with_final_game_frame_offset,
     run_with_input, validate_run_options, DifferentialInputDelayControl, DifferentialMutation,
     DifferentialOptions, DifferentialRemovalControl, DifferentialTrajectory, PeerDriveOrder,
     PeerEventKey, PeerEventPayload, RunOptions, RunReport, SimInput, WideStubInput,
 };
+#[cfg(feature = "hot-join")]
+use super::harness::{DifferentialHotJoinControl, InputLieOptions};
 use crate::common::sim_net::LinkPolicy;
 use crate::common::stubs::{StateStub, StubInput};
 use fortress_rollback::hash::fnv1a_hash;
@@ -281,6 +281,37 @@ fn hot_join_during_removal_schedule() -> Schedule {
         .push((100, ScheduleEvent::HotJoin { slot: 1 }));
     schedule.events.sort_by_key(|(step, _)| *step);
     schedule
+}
+
+/// Both ways to replace a session keep the mismatches that the old one counted. A starved peer
+/// shows them nowhere else, so the check for false reports would miss them.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_replaced_starved_peer_keeps_its_mismatch_count() {
+    let differential = options(PeerDriveOrder::Forward, None);
+    let direct = super::census::clean_npeer_hot_join_schedule(4);
+    for (mut schedule, slot, options) in [
+        (hot_join_schedule_with_peers(3), 1, differential),
+        (direct, 3, RunOptions::default()),
+    ] {
+        schedule.config.starve_events = vec![slot];
+        let options = RunOptions {
+            input_lie: Some(InputLieOptions {
+                liar: 2,
+                victim: slot,
+                frame: Some(40),
+            }),
+            ..options
+        };
+        let report = run(&schedule, &options);
+        assert!(report.input_lie_step.is_some_and(|step| step < 100));
+        assert!(report.input_mismatches.iter().all(|seen| seen.peer != slot));
+        assert!(
+            report.input_mismatch_counts[slot] > 0,
+            "{:?}",
+            report.input_mismatch_counts
+        );
+    }
 }
 
 #[cfg(feature = "hot-join")]

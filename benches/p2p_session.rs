@@ -348,7 +348,7 @@ fn bench_metrics_and_wire_length(c: &mut Criterion) {
     wire.push(2); // MessageBody::Input
     wire.extend_from_slice(&0_i32.to_le_bytes()); // start_frame
     wire.extend_from_slice(&(-1_i32).to_le_bytes()); // ack_frame
-    wire.push(1); // blank_reference: a first batch is a delta from the blank (#1074)
+    wire.push(1); // flags, blank_reference: a first batch is a delta from the blank (#1074)
     wire.push(2); // peer_connect_status.len()
     wire.extend_from_slice(&[31; 2]); // each connected, with frame -1, one below the start frame
     wire.push(96); // compressed input bytes

@@ -1647,6 +1647,7 @@ impl<T: Config> SessionBuilder<T> {
                     // frame: the host would then drop its pending inputs from that frame on. The
                     // session clears this when it applies the snapshot.
                     endpoint.set_defer_input_processing(true);
+                    endpoint.expect_late_fingerprint_start();
                     // Until the snapshot arrives, any other peer may be a joiner too.
                     if peer_addr != host_addr {
                         endpoint.await_joiner();

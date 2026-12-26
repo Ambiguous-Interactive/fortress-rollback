@@ -819,6 +819,7 @@ impl<T: Config> UdpProtocol<T> {
             .saturating_add(body.bytes.len() as u64);
 
         body.ack_frame = self.last_recv_frame();
+        body.fingerprint = self.input_claim(&peer_connect_status);
         body.peer_connect_status = peer_connect_status;
 
         self.queue_message(MessageBody::Input(body));
@@ -826,6 +827,10 @@ impl<T: Config> UdpProtocol<T> {
         // input-idle substitute) stays silent for the next interval.
         self.last_input_send_time = self.now();
         true
+    }
+
+    fn input_claim(&self, connect_status: &[ConnectionStatus]) -> Option<Claim> {
+        self.input_fingerprint.as_ref()?.claim(connect_status)
     }
 
     pub(super) fn send_input_ack(&mut self) {
@@ -957,6 +962,7 @@ impl<T: Config> UdpProtocol<T> {
             ack_frame: self.last_recv_frame(),
             // Encoded against the acknowledged frame, not the blank.
             blank_reference: false,
+            fingerprint: self.input_claim(connect_status),
             bytes,
         };
         connect_status.clone_into(&mut body.peer_connect_status);

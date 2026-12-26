@@ -81,7 +81,7 @@ fn create_protocol_with_config(
 }
 
 fn matching_sync_reply(protocol: &UdpProtocol<TestConfig>, random_reply: u32) -> SyncReply {
-    protocol.local_handshake.reply(random_reply)
+    protocol.local_handshake.reply(random_reply, 0)
 }
 
 /// Completes the sync process by simulating all required sync roundtrips.
@@ -1056,6 +1056,7 @@ proptest! {
         let encoded = encode(&zeroed_bytes, std::iter::once(&test_bytes));
 
         let input = Input {
+fingerprint: None,
             start_frame: Frame::new(0),
             ack_frame: Frame::NULL,
             blank_reference: false,
@@ -1281,6 +1282,7 @@ proptest! {
         let encoded = encode(&zeroed_bytes, std::iter::once(&input_bytes_vec));
 
         let input = Input {
+fingerprint: None,
             start_frame: Frame::new(0),
             ack_frame: Frame::NULL,
             blank_reference: false,
@@ -1387,6 +1389,7 @@ proptest! {
         let gap_frame = last_frame + gap_size;
 
         let input = Input {
+fingerprint: None,
             start_frame: Frame::new(gap_frame),
             ack_frame: Frame::NULL,
             blank_reference: false,
@@ -1475,6 +1478,7 @@ proptest! {
         let encoded = encode(&last_bytes, std::iter::once(&next_bytes));
 
         let input = Input {
+fingerprint: None,
             start_frame: Frame::new(next_frame),
             ack_frame: Frame::NULL,
             blank_reference: false,
@@ -1547,6 +1551,7 @@ proptest! {
         let encoded = encode(&zeroed_bytes, std::iter::once(&input_bytes));
 
         let input = Input {
+fingerprint: None,
             start_frame: Frame::new(start_frame),
             ack_frame: Frame::NULL,
             blank_reference: false,

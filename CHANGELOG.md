@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `P2PSession::set_input_delay` and `input_delay` take no player handle, and `input_delay` returns `usize`: all local players of a session share one delay. Different delays on one machine desynced the peers from the first frames (#1200).
 - **Breaking:** protocol v6: the handshake compares who plays which slot, and both peers report the new `IncompatibleSessionReason::PlayerSlots` if they disagree. They used to play wrong inputs, often without a report. v5 peers are rejected (#1195).
 - **Breaking:** the packets of protocol v6 are smaller: with 4-byte inputs, 40% fewer bytes for 2 players and 66% for 16. `Message` no longer implements `Deserialize`: decode with `codec::decode_message`, which bounds the memory a packet can claim (#1248).
+- **Breaking:** with three or more machines, the new `FortressEvent::InputMismatch` reports within about one round trip that a player sent different inputs to different players. It is a warning: the match goes on. It costs 4 bytes in each input packet (#1260).
 
 ### Removed
 
