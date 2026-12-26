@@ -380,8 +380,8 @@ pub struct ProtocolConfig {
     /// (#1044), because a receiver may delay an acknowledgement until half of its own limit is
     /// outstanding.
     ///
-    /// With hot-join, keep it above the prediction window plus the input delay. A peer may have to
-    /// queue that whole window for a joiner at once, and if it does not fit, the join ends.
+    /// With hot-join, keep it above twice the prediction window plus the input delay. A peer may
+    /// have to queue that whole window for a joiner at once, and if it does not fit, the join ends.
     ///
     /// A spectator link does not compare it. Give a spectator at least its host's value: with a
     /// smaller one it cannot decode a backlog that the host may send, and the host drops it at the
@@ -997,7 +997,8 @@ pub struct InputQueueConfig {
     /// How many frames of input each player's queue can span, at least 2. At 60 FPS, 128 frames are
     /// about 2.1 seconds.
     ///
-    /// The prediction window plus the input delay must be less than this. A longer queue allows
+    /// The prediction window plus the input delay must be less than this. With three or more
+    /// machines the window counts twice. A longer queue allows
     /// more of both but uses more memory. A session whose queues cannot be allocated fails to start
     /// with an error.
     ///
@@ -1052,7 +1053,7 @@ impl InputQueueConfig {
     }
 
     /// Returns the largest input delay this queue allows: `queue_length - 1`. A session also counts
-    /// the prediction window against that limit.
+    /// the prediction window against that limit, twice with three or more machines.
     #[must_use]
     pub fn max_frame_delay(&self) -> usize {
         self.queue_length.saturating_sub(1)

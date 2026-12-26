@@ -616,8 +616,9 @@ impl<T: Config> SessionBuilder<T> {
     /// Returns [`InvalidRequestKind::FrameDelayTooLarge`] if `delay` exceeds `queue_length - 1`:
     /// 127 by default (about 2.1 seconds at 60 fps), configurable with
     /// [`with_input_queue_config`](Self::with_input_queue_config). The P2P, hot-join and
-    /// synctest start methods also require `max_prediction + input_delay < queue_length`, so a
-    /// large delay needs a smaller prediction window.
+    /// synctest start methods also require `max_prediction + input_delay < queue_length`, or
+    /// `2 * max_prediction + input_delay < queue_length` with three or more machines, so a large
+    /// delay needs a smaller prediction window.
     ///
     /// # Example
     ///
@@ -899,7 +900,8 @@ impl<T: Config> SessionBuilder<T> {
     /// #     type State = ();
     /// #     type Address = std::net::SocketAddr;
     /// # }
-    /// // For a prediction window plus input delay above 127, use a larger queue.
+    /// // For a prediction window plus input delay above 127, use a larger queue. With three or
+    /// // more machines, count the window twice.
     /// // Every player peer needs the same length.
     /// let builder = SessionBuilder::<MyConfig>::new()
     ///     .with_input_queue_config(InputQueueConfig::high_latency());

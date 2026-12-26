@@ -214,8 +214,8 @@ const SOMETIMES_INPUT_RING_WITHIN_ONE_SLOT: u8 = 1 << 4;
 // Not in the v1 vector: `diagnostic_input_ring_physical_capacity_seen` reports it (#894).
 const SOMETIMES_INPUT_RING_PHYSICAL_CAPACITY: u8 = 1 << 5;
 
-const fn completed_rollback_at_prediction_limit(depth: usize, max_prediction: usize) -> bool {
-    max_prediction != 0 && depth == max_prediction
+const fn completed_rollback_at_prediction_limit(depth: usize, rollback_window: usize) -> bool {
+    rollback_window != 0 && depth == rollback_window
 }
 
 /// Number of journal messages the unbounded relay would queue for one poll: the branch boundary for
@@ -2972,7 +2972,7 @@ impl<T: Config> P2PSession<T> {
     ///   `HotJoining` (`hot-join` feature).
     /// - Returns [`FortressError`] (`FrameDelayTooLarge`) if `delay` exceeds `queue_length - 1`.
     /// - Returns [`FortressError`] (`ConfigValueOutOfRange`) if `max_prediction + delay` exceeds
-    ///   `queue_length - 1`.
+    ///   `queue_length - 1`. With three or more machines, `max_prediction` counts twice.
     /// - Returns [`FortressError`] (`InputDelayDecreaseUnsupported`) if `delay` is less than the
     ///   current delay and inputs have already been added.
     /// - Returns [`FortressError`] (`InputDelayMidSessionMultiLocalUnsupported`) for a mid-session
