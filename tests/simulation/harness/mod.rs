@@ -2515,7 +2515,7 @@ fn start_hot_join_for_slot<I: SimInput>(slot: usize, step: u32, ctx: &mut HotJoi
         .session
         .confirmed_frame()
         .as_i32()
-        .saturating_sub(i32::try_from(ctx.schedule.config.max_prediction).unwrap_or(i32::MAX));
+        .saturating_sub(i32::try_from(ctx.schedule.config.rollback_window()).unwrap_or(i32::MAX));
     if let Some(control) = ctx.differential_hot_join_control.as_mut() {
         control.handoff_floor = handoff_floor;
         if handoff_floor > control.freeze_frame {
@@ -2561,7 +2561,7 @@ fn try_commit_pending_hot_join<I: SimInput>(
     peers: &mut [PeerSlot<I>],
     net: &SimNet<Message>,
     addrs: &[SocketAddr],
-    max_prediction: usize,
+    rollback_window: usize,
     oracle: &mut Oracle,
     control: &mut Option<DifferentialHotJoinControl>,
     step: u32,
@@ -2620,7 +2620,7 @@ fn try_commit_pending_hot_join<I: SimInput>(
     let handoff_floor = session
         .confirmed_frame()
         .as_i32()
-        .saturating_sub(i32::try_from(max_prediction).unwrap_or(i32::MAX));
+        .saturating_sub(i32::try_from(rollback_window).unwrap_or(i32::MAX));
     if handoff_floor > freeze {
         oracle.observe_runner_error(
             "hot_join_removal_commit",
@@ -3348,11 +3348,17 @@ pub(crate) fn validate_run_options(
         if schedule.config.max_prediction == 0 {
             return Err("differential mode requires max_prediction > 0".to_owned());
         }
+        let largest_span = schedule
+            .config
+            .input_queue_length
+            .map_or(fortress_rollback::__internal::MAX_FRAME_DELAY, |length| {
+                length.saturating_sub(1)
+            });
         if schedule
             .config
             .input_delay
-            .saturating_add(schedule.config.max_prediction)
-            > fortress_rollback::__internal::MAX_FRAME_DELAY
+            .saturating_add(schedule.config.rollback_window())
+            > largest_span
         {
             return Err(
                 "differential mode requires input_delay + max_prediction to fit the input queue"
@@ -3383,8 +3389,7 @@ pub(crate) fn validate_run_options(
                 );
             }
             if *delay > fortress_rollback::__internal::MAX_FRAME_DELAY
-                || schedule.config.max_prediction.saturating_add(*delay)
-                    > fortress_rollback::__internal::MAX_FRAME_DELAY
+                || schedule.config.rollback_window().saturating_add(*delay) > largest_span
             {
                 return Err(
                     "differential SetInputDelay and max_prediction must fit the input queue"
@@ -4820,7 +4825,7 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                         &mut peers,
                         &net,
                         &addrs,
-                        schedule.config.max_prediction,
+                        schedule.config.rollback_window(),
                         &mut oracle,
                         &mut differential_hot_join_control,
                         step,

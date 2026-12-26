@@ -871,15 +871,16 @@ fn stalled_peer_case(
 }
 
 /// #894, three peers: A stalls while C's packets stop reaching it. Gossiped
-/// connect status keeps B's and C's confirmed frames at A's view, so B (delay
-/// 23, the maximum legal value for a 32-frame queue and an 8-frame window)
-/// runs to its prediction cap above that shared confirmed frame, exactly as in
-/// the two-peer case. A's ring for B must hold B's inputs up to
-/// `confirmed + 8 + 23` beside what A retains below its confirmed frame.
+/// connect status keeps B's and C's confirmed frames at A's view, one frame
+/// below A's own frame, and B stops one frame past the inputs it has from A.
+/// B's delay of 27 is the maximum legal value for a 32-frame queue and a
+/// two-frame window, which three machines double. A's ring for B must hold B's
+/// inputs up to `confirmed + 3 + 27` beside what A retains below its confirmed
+/// frame.
 #[test]
 fn asymmetric_legal_input_delays_survive_a_stalled_three_peer_partition(
 ) -> Result<(), FortressError> {
-    const MAX_PREDICTION: usize = 8;
+    const MAX_PREDICTION: usize = 2;
     let clock = TestClock::new();
     let (s1, s2, s3, a1, a2, a3, blocked) = create_filtered_channel_triple();
     let observer = Arc::new(CollectingObserver::new());
@@ -909,7 +910,7 @@ fn asymmetric_legal_input_delays_survive_a_stalled_three_peer_partition(
     );
     let mut sessions = [
         build(a, 0, s1, [(b, a2), (c, a3)])?,
-        build(b, 23, s2, [(a, a1), (c, a3)])?,
+        build(b, 27, s2, [(a, a1), (c, a3)])?,
         build(c, 0, s3, [(a, a1), (b, a2)])?,
     ];
     let poll = |sessions: &mut [fortress_rollback::P2PSession<StubConfig>; 3], rounds: usize| {
@@ -983,8 +984,8 @@ fn asymmetric_legal_input_delays_survive_a_stalled_three_peer_partition(
     let b_lead = sessions[1].current_frame().as_i32() - sessions[1].confirmed_frame().as_i32();
     assert_eq!(
         usize::try_from(b_lead).unwrap(),
-        MAX_PREDICTION,
-        "B must run to its prediction cap during the cut"
+        MAX_PREDICTION + 1,
+        "B must stop at the end of A's inputs, one frame above the shared confirmed frame"
     );
     let (first, last) = sessions[0]
         .diagnostic_player_retained_input_range(b)

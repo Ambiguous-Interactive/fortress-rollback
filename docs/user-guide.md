@@ -3488,7 +3488,7 @@ This section documents all configuration options available when building a sessi
 | ---------------------------------------- | ----------------------------- | -------------------------------------------------------------------------------------------------- |
 | `with_num_players(n)`                    | 2                             | Number of active players (not spectators)                                                          |
 | `with_input_delay(frames)`               | 0                             | Frames of input delay for local players                                                            |
-| `with_max_prediction_window(frames)`     | 8                             | Max frames ahead without confirmed inputs (0 = lockstep)                                           |
+| `with_max_prediction_window(frames)`     | 8                             | Max frames past the received inputs, and twice that past the confirmed frame with 3+ machines (0 = lockstep) |
 | `with_fps(fps)`                          | 60                            | Expected frames per second for timing                                                              |
 | `with_save_mode(mode)`                   | `EveryFrame`                  | How often to save state for rollback                                                               |
 | `with_desync_detection_mode(mode)`       | `On { interval: 60 }`         | Checksum comparison between peers                                                                  |

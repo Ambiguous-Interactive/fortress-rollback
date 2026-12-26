@@ -671,11 +671,11 @@ impl<T: Config> P2PSession<T> {
                 ViolationSeverity::Error,
                 ViolationKind::FrameSync,
                 "cannot correct frame {}: the earliest rollback starts at frame {} (current {}, \
-                 max_prediction {}, oldest servable input {}); failing closed",
+                 rollback window {}, oldest servable input {}); failing closed",
                 first_incorrect,
                 load_target,
                 self.sync_layer.current_frame(),
-                self.max_prediction,
+                self.rollback_window,
                 retained_floor
             );
             self.cap_halted_confirmation(first_incorrect);
@@ -692,7 +692,7 @@ impl<T: Config> P2PSession<T> {
         let current_frame = self.sync_layer.current_frame();
         let window_floor = safe_frame_sub!(
             current_frame,
-            self.max_prediction as i32,
+            self.rollback_window as i32,
             "nearest_rollback_start"
         )
         .max(Frame::new(0));
@@ -800,6 +800,8 @@ impl<T: Config> P2PSession<T> {
                 telemetry.on_rollback(depth, load_target);
             }
             self.metrics.record_rollback(depth);
+            // The first limit. With three or more machines, only sparse saving corrects as many
+            // frames as the second one allows.
             if completed_rollback_at_prediction_limit(depth, self.max_prediction) {
                 self.record_sometimes_state(SOMETIMES_ROLLBACK_AT_PREDICTION_LIMIT);
             }
@@ -1478,9 +1480,9 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Whether gossip, not missing inputs, holds
-    /// [`confirmed_frame`](Self::confirmed_frame) back once the prediction window
+    /// [`confirmed_frame`](Self::confirmed_frame) back once the rollback window
     /// is exhausted: the gossip fold sits strictly below the local-receipt fold
-    /// and `current - confirmed >= max_prediction`.
+    /// and `current - confirmed >= rollback_window`.
     ///
     /// Connect-status gossip rides only on `Input`. At `N >= 3`, a peer that
     /// sends its first window before hearing a third peer leaves a stale
@@ -1499,7 +1501,7 @@ impl<T: Config> P2PSession<T> {
             .current_frame()
             .as_i32()
             .saturating_sub(confirmed.as_i32());
-        let window = i32::try_from(self.max_prediction).unwrap_or(i32::MAX);
+        let window = i32::try_from(self.rollback_window).unwrap_or(i32::MAX);
         if gap < window {
             return false;
         }
@@ -2082,7 +2084,7 @@ impl<T: Config> P2PSession<T> {
         requests: &mut RequestVec<T>,
     ) -> Result<(), FortressError> {
         // in sparse saving mode, we need to make sure not to lose the last saved frame
-        if self.sync_layer.current_frame() - last_saved >= self.max_prediction as i32 {
+        if self.sync_layer.current_frame() - last_saved >= self.rollback_window as i32 {
             if confirmed_frame >= self.sync_layer.current_frame() {
                 requests.push(self.sync_layer.save_current_state());
             } else {

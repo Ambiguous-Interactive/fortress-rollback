@@ -1261,7 +1261,7 @@ fn check_spectator_host_outage(outage_host: usize, n: usize) {
     schedule.config.steps = 360;
     schedule.heal_at = 360;
     schedule.events.push((
-        140,
+        160,
         ScheduleEvent::Block {
             from: outage_host,
             to: n,
@@ -1269,7 +1269,7 @@ fn check_spectator_host_outage(outage_host: usize, n: usize) {
         },
     ));
     schedule.events.push((
-        220,
+        240,
         ScheduleEvent::Block {
             from: outage_host,
             to: n,
@@ -3363,8 +3363,9 @@ fn removed_player_spectator_endpoint_keeps_certified_history_or_fails_closed() {
         let mut schedule =
             graceful_remove_schedule_peers(3, SavePolicy::EveryFrame, 0, Delivery::Reordered);
         schedule.config.spectator_hosts = hosts;
-        schedule.config.steps = 360;
-        schedule.heal_at = 360;
+        // Short enough that a survivor's backlog for the stalled spectator fits one datagram.
+        schedule.config.steps = 330;
+        schedule.heal_at = 330;
         schedule
     };
 

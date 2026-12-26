@@ -357,7 +357,7 @@ pub struct SimConfig {
     /// default, and P2P rings hold twice the configured length (#894). `None`
     /// keeps the library default of 128 and preserves pre-existing corpus
     /// artifacts byte for byte. A configured length just above the retained
-    /// `input_delay + max_prediction` window makes the
+    /// `input_delay + rollback_window` makes the
     /// `input_ring.within_one_slot_of_capacity.v2` sometimes-state reachable
     /// organically instead of only through a focused session test.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -371,6 +371,17 @@ pub struct SimConfig {
 }
 
 impl SimConfig {
+    /// How far a session runs past its confirmed frame: twice `max_prediction` with three or more
+    /// machines (#1244).
+    #[must_use]
+    pub fn rollback_window(&self) -> usize {
+        if self.n_players > 2 {
+            self.max_prediction.saturating_mul(2)
+        } else {
+            self.max_prediction
+        }
+    }
+
     /// The PR-smoke configuration: short schedule, mild noise.
     ///
     /// 600 steps × 16ms ≈ 10 virtual seconds, of which the last 250 steps
@@ -895,10 +906,10 @@ pub fn validate_schedule(schedule: &Schedule) -> Result<(), String> {
     let retained = schedule
         .config
         .input_delay
-        .saturating_add(schedule.config.max_prediction);
+        .saturating_add(schedule.config.rollback_window());
     if retained > input_queue_length - 1 {
         return Err(format!(
-            "input_delay + max_prediction ({retained}) must fit an input_queue_length of \
+            "input_delay + rollback_window ({retained}) must fit an input_queue_length of \
              {input_queue_length} minus its recovery slot"
         ));
     }
@@ -1068,11 +1079,12 @@ pub fn validate_schedule(schedule: &Schedule) -> Result<(), String> {
                         "SetInputDelay delay must be <= {MAX_FRAME_DELAY} (got {delay})"
                     ));
                 }
-                if schedule.config.max_prediction.saturating_add(*delay) > input_queue_length - 1 {
+                if schedule.config.rollback_window().saturating_add(*delay) > input_queue_length - 1
+                {
                     return Err(format!(
-                        "SetInputDelay delay {delay} plus max_prediction {} exceeds the \
+                        "SetInputDelay delay {delay} plus rollback_window {} exceeds the \
                          input_queue_length of {input_queue_length} minus its recovery slot",
-                        schedule.config.max_prediction
+                        schedule.config.rollback_window()
                     ));
                 }
             },
@@ -3190,7 +3202,7 @@ mod tests {
             SimConfig {
                 max_prediction: 1,
                 input_delay: 0,
-                input_queue_length: Some(2),
+                input_queue_length: Some(3),
                 ..SimConfig::smoke(3)
             },
         );
@@ -3200,7 +3212,7 @@ mod tests {
         delayed_ring.events.sort_by_key(|(step, _)| *step);
         cases.push((
             delayed_ring,
-            "SetInputDelay delay 1 plus max_prediction 1 exceeds",
+            "SetInputDelay delay 1 plus rollback_window 2 exceeds",
         ));
 
         let mut under_declared_ring = generate(
@@ -3208,7 +3220,7 @@ mod tests {
             SimConfig {
                 max_prediction: 1,
                 input_delay: 0,
-                input_queue_length: Some(2),
+                input_queue_length: Some(3),
                 ..SimConfig::smoke(3)
             },
         );
@@ -3222,7 +3234,7 @@ mod tests {
         default_ring_too_small.config.input_delay = 120;
         cases.push((
             default_ring_too_small,
-            "input_delay + max_prediction (128) must fit an input_queue_length of 128",
+            "input_delay + rollback_window (136) must fit an input_queue_length of 128",
         ));
 
         let mut default_ring_delay_event = valid.clone();
@@ -3238,7 +3250,7 @@ mod tests {
             .sort_by_key(|(step, _)| *step);
         cases.push((
             default_ring_delay_event,
-            "SetInputDelay delay 120 plus max_prediction 8 exceeds",
+            "SetInputDelay delay 120 plus rollback_window 16 exceeds",
         ));
 
         let mut zero_step_duration = valid;

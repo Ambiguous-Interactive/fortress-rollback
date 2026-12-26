@@ -937,7 +937,7 @@ fn a_correction_learned_by_the_advance_halts_before_the_spectator_flush() {
     let mut session: P2PSession<TestConfig> = SessionBuilder::new()
         .with_num_players(3)
         .expect("num_players")
-        .with_max_prediction_window(2)
+        .with_max_prediction_window(1)
         .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
         .add_player(PlayerType::Local, local)
         .expect("local player")
@@ -1049,6 +1049,271 @@ fn a_correction_at_the_window_floor_keeps_the_session_running() {
     ));
     assert_eq!(session.state, SessionState::Running);
     assert!(session.disconnect_frame.is_null());
+}
+
+/// Three machines at frame `current`: every remote input received up to `received`, and the frames
+/// up to `confirmed` confirmed. The default window is 8.
+fn three_machines_at(current: i32, received: i32, confirmed: i32) -> P2PSession<TestConfig> {
+    let mut session = create_three_player_desync_session();
+    session.state = SessionState::Running;
+    for frame in (0..current).map(Frame::new) {
+        for handle in (0..3).map(PlayerHandle::new) {
+            let input = PlayerInput::new(frame, 1u8);
+            if session.player_reg.is_local_player(handle) {
+                assert_eq!(session.sync_layer.add_local_input(handle, input), frame);
+            } else if frame.as_i32() <= received {
+                assert!(session.sync_layer.add_remote_input(handle, input));
+            } else {
+                continue;
+            }
+            session.local_connect_status[handle.as_usize()].last_frame = frame;
+        }
+        if let FortressRequest::SaveGameState { cell, frame } =
+            session.sync_layer.save_current_state()
+        {
+            cell.save(frame, Some(0), Some(0));
+        }
+        session.sync_layer.advance_frame();
+    }
+    session
+        .sync_layer
+        .set_last_confirmed_frame(Frame::new(confirmed), SaveMode::EveryFrame);
+    session
+}
+
+/// #1244: three machines correct up to twice the window, and halt one frame below it.
+#[test]
+fn three_machines_correct_twice_the_window_and_no_more() {
+    for depth in [9, 16, 17] {
+        let mut session = three_machines_at(20, 19, 2);
+        let target = Frame::new(20 - depth);
+        let mut requests = RequestVec::<TestConfig>::new();
+
+        let result = session
+            .rollback_load_target(target, Frame::new(2))
+            .and_then(|load| session.run_rollback(load, Frame::new(2), &mut requests));
+
+        if depth > 16 {
+            assert!(
+                matches!(result, Err(FortressError::NotSynchronized)),
+                "{result:?}"
+            );
+            continue;
+        }
+        assert!(result.is_ok(), "depth {depth}: {result:?}");
+        assert!(
+            matches!(
+                requests.first(),
+                Some(FortressRequest::LoadGameState { frame, cell }) if *frame == target
+                    && cell.frame() == target
+            ),
+            "depth {depth}"
+        );
+        assert_eq!(session.sync_layer.current_frame(), Frame::new(20));
+        assert_eq!(session.state, SessionState::Running);
+    }
+}
+
+/// #1244: the game stops 8 frames past the received inputs or 16 past the confirmed frame,
+/// whichever comes first.
+#[test]
+fn each_window_limits_the_advance() {
+    for (current, received, confirmed, room) in [
+        (20, 19, 5, true),
+        (20, 19, 4, false),
+        (20, 13, 5, true),
+        (20, 12, 5, false),
+        // Confirmation can pass a slot that a hot-join holds back.
+        (20, 5, 13, true),
+        (20, 5, 12, false),
+    ] {
+        let mut session = three_machines_at(current, received.max(confirmed), confirmed);
+        for remote in [1, 2] {
+            session.local_connect_status[remote].last_frame = Frame::new(received);
+        }
+        let confirmed = Frame::new(confirmed);
+        assert_eq!(
+            session.has_room(session.received_frame(confirmed), session.max_prediction)
+                && session.has_room(confirmed, session.rollback_window),
+            room,
+            "current {current}, received {received}, confirmed {confirmed}"
+        );
+    }
+}
+
+/// #1244: a replay takes the corrected checksum of every frame that one rollback can re-simulate,
+/// 16 of them with three machines.
+#[test]
+fn a_replay_refreshes_the_whole_rollback_window() {
+    let mut session = three_machines_at(20, 19, 2);
+    let mut recorder = crate::replay::ReplayRecorder::new(3);
+    for _ in 0..20 {
+        recorder.record_frame(vec![1, 1, 1], Some(7));
+    }
+    session.recording = Some(recorder);
+    session.last_recorded_frame = Frame::new(19);
+    session.pending_replay_checksum_refresh = Some(Frame::new(0));
+
+    session.finalize_pending_replay_checksums();
+
+    let replay = session.take_replay().expect("a recording");
+    // The saved states all carry checksum 0.
+    for (frame, checksum) in replay.checksums.iter().enumerate() {
+        let expected = if frame < 4 { 7 } else { 0 };
+        assert_eq!(*checksum, Some(expected), "frame {frame}");
+    }
+}
+
+/// #1244: a delay raised during the match must leave the queue room for the doubled window: 127
+/// slots less 16 frames.
+#[test]
+fn three_machines_refuse_a_delay_that_does_not_fit_the_rollback_window() {
+    let mut session = create_three_player_desync_session();
+    assert!(matches!(
+        session.set_input_delay(112),
+        Err(FortressError::InvalidRequestStructured {
+            kind: InvalidRequestKind::ConfigValueOutOfRange {
+                field: "2 * max_prediction + input_delay",
+                max: 127,
+                actual: 128,
+                ..
+            }
+        })
+    ));
+    assert!(session.set_input_delay(111).is_ok());
+}
+
+/// Sparse saving reads each checksum once its frame is confirmed, up to 16 frames late with three
+/// machines (#1244). Its ring must hold every scheduled frame until then, or the check skips frames.
+#[test]
+fn the_sparse_checksum_ring_holds_the_whole_rollback_window() {
+    for interval in [1, 2, 5, 16, 60] {
+        let session: P2PSession<TestConfig> = SessionBuilder::new()
+            .with_num_players(3)
+            .expect("num_players")
+            .with_save_mode(SaveMode::Sparse)
+            .with_desync_detection_mode(DesyncDetection::On { interval })
+            .add_player(PlayerType::Local, PlayerHandle::new(0))
+            .expect("local player")
+            .add_player(PlayerType::Remote(test_addr(8080)), PlayerHandle::new(1))
+            .expect("remote player")
+            .add_player(PlayerType::Remote(test_addr(8081)), PlayerHandle::new(2))
+            .expect("remote player")
+            .start_p2p_session(DummySocket)
+            .expect("session");
+        let cells = session.checksum_cells.as_ref().expect("a checksum ring");
+        let interval = i32::try_from(interval).expect("small interval");
+        let cell = |frame| {
+            let slot = checksum_cell_slot(Frame::new(frame), interval).expect("a slot");
+            cells.get_cell(slot).expect("a cell")
+        };
+        let window = 240 - 16..=240;
+        let scheduled = || window.clone().filter(|frame| frame % interval == 0);
+        assert!(scheduled().count() > 0, "interval {interval}");
+        for frame in scheduled() {
+            cell(frame).save(Frame::new(frame), Some(0), Some(0));
+        }
+        for frame in scheduled() {
+            assert_eq!(
+                cell(frame).frame(),
+                Frame::new(frame),
+                "interval {interval}"
+            );
+        }
+    }
+}
+
+/// #1244: a session asks for reports only once missing reports stop it, 16 frames past the
+/// confirmed frame. Before that, its own inputs carry them.
+#[test]
+fn missing_reports_ask_for_a_resend_only_at_the_second_limit() {
+    for (reported, asks) in [(5, false), (4, true)] {
+        let mut session = three_machines_at(20, 19, 0);
+        for port in [8080, 8081] {
+            let endpoint = session
+                .player_reg
+                .remotes
+                .get_mut(&test_addr(port))
+                .expect("remote endpoint");
+            endpoint.force_running_for_tests();
+            for handle in (0..3).map(PlayerHandle::new) {
+                let status = ConnectionStatus {
+                    disconnected: false,
+                    last_frame: Frame::new(reported),
+                    epoch: 0,
+                };
+                endpoint.set_peer_connect_status_for_tests(handle, status);
+            }
+        }
+        assert_eq!(session.confirmed_frame(), Frame::new(reported));
+        assert_eq!(session.gossip_holds_confirmation_below_receipts(), asks);
+    }
+}
+
+/// The second limit exists only where confirmation waits for a report. Players that share a
+/// machine need none.
+#[test]
+fn the_rollback_window_doubles_with_the_second_remote_machine() {
+    for (max_prediction, machines, window) in [(8, 0, 8), (8, 1, 8), (8, 2, 16), (8, 15, 16)] {
+        assert_eq!(rollback_window(max_prediction, machines), window);
+    }
+    assert_eq!(rollback_window(0, 7), 0, "lockstep stays lockstep");
+    let session = |second_remote| {
+        SessionBuilder::<TestConfig>::new()
+            .with_num_players(3)
+            .expect("num_players")
+            .add_player(PlayerType::Local, PlayerHandle::new(0))
+            .expect("local player")
+            .add_player(PlayerType::Remote(test_addr(8092)), PlayerHandle::new(1))
+            .expect("remote player")
+            .add_player(PlayerType::Remote(second_remote), PlayerHandle::new(2))
+            .expect("remote player")
+    };
+    // The default queue of 128 holds a window of 127 for two machines and 63 for three.
+    for (second_remote, window, largest, field) in [
+        (test_addr(8092), 8, 127, "max_prediction + input_delay"),
+        (test_addr(8093), 16, 63, "2 * max_prediction + input_delay"),
+    ] {
+        let start = |window| {
+            session(second_remote)
+                .with_max_prediction_window(window)
+                .start_p2p_session(DummySocket)
+        };
+        let built = start(8).expect("session");
+        assert_eq!(built.rollback_window, window);
+        assert_eq!(built.max_prediction(), 8);
+        assert!(start(largest).is_ok(), "window {largest}");
+        for too_large in [largest + 1, usize::MAX] {
+            assert!(
+                matches!(
+                    start(too_large),
+                    Err(FortressError::InvalidRequestStructured {
+                        kind: InvalidRequestKind::ConfigValueOutOfRange { field: found, .. }
+                    }) if found == field
+                ),
+                "window {too_large}"
+            );
+        }
+    }
+}
+
+/// #1244: a slot reserved for a later hot-join already counts, so the join changes no limit. A
+/// session cannot gain a machine in any other way.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_reserved_machine_doubles_the_rollback_window_from_the_start() {
+    let session = SessionBuilder::<TestConfig>::new()
+        .with_num_players(3)
+        .expect("num_players")
+        .add_player(PlayerType::Local, PlayerHandle::new(0))
+        .expect("local player")
+        .add_player(PlayerType::Remote(test_addr(8092)), PlayerHandle::new(1))
+        .expect("remote player")
+        .add_reserved_player(PlayerHandle::new(2), test_addr(8093))
+        .expect("reserved slot")
+        .start_p2p_session(DummySocket)
+        .expect("session");
+    assert_eq!(session.rollback_window, 16);
 }
 
 /// #1138: every correction a halted session cannot apply counts, and the
@@ -23456,7 +23721,8 @@ fn checksum_harvest_skips_speculative_cell_above_last_confirmed_frame() {
 /// the session (#892).
 #[test]
 fn checksum_harvest_sparse_exact_match_miss_skips_no_stale_read() {
-    const MAX_PREDICTION: usize = 8; // ring size = MAX_PREDICTION + 1 = 9
+    // Three machines keep twice the window: ring size = 2 * MAX_PREDICTION + 1 = 9.
+    const MAX_PREDICTION: usize = 4;
     let mut session: P2PSession<TestConfig> = SessionBuilder::new()
         .with_num_players(3)
         .expect("num_players")
@@ -23974,8 +24240,8 @@ fn checksum_schedule_frames_are_positive_multiples_of_the_interval() {
 #[test]
 fn checksum_cursor_resumes_after_its_cell_is_overwritten() {
     let mut session = create_three_player_desync_session();
-    let max_prediction = i32::try_from(session.max_prediction).unwrap_or(i32::MAX);
-    let last = max_prediction.saturating_mul(3);
+    let window = i32::try_from(session.rollback_window).unwrap_or(i32::MAX);
+    let last = window.saturating_mul(3);
     for f in 0..=last {
         let request = session.sync_layer.save_current_state();
         if let FortressRequest::SaveGameState { cell, frame } = request {
@@ -24004,7 +24270,7 @@ fn checksum_cursor_resumes_after_its_cell_is_overwritten() {
         .sync_layer
         .current_frame()
         .as_i32()
-        .saturating_sub(max_prediction);
+        .saturating_sub(window);
     assert_eq!(
         session.last_sent_checksum_frame,
         Frame::new(resume - 1),

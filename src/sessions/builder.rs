@@ -583,8 +583,15 @@ impl<T: Config> SessionBuilder<T> {
     /// Sets the maximum prediction window, in frames. The default is 8. All peers and spectators
     /// must use the same value.
     ///
-    /// `max_prediction + input_delay` must be less than the input queue length. The P2P, hot-join
-    /// and synctest start methods check this, so the setters can be called in any order.
+    /// The game stops when it is this many frames past the inputs it has received. With three or
+    /// more machines, a frame is confirmed only once every machine has reported its inputs, and the
+    /// game also stops at twice this many frames past the confirmed frame. Such a session keeps
+    /// `2 * window + 1` saved states instead of `window + 1`, and one update can re-simulate up to
+    /// `2 * window` frames.
+    ///
+    /// The window, doubled with three or more machines, plus the input delay must be less than the
+    /// input queue length. The P2P, hot-join and synctest start methods check this, so the setters
+    /// can be called in any order.
     ///
     /// # Lockstep mode
     ///
@@ -609,8 +616,9 @@ impl<T: Config> SessionBuilder<T> {
     /// Returns [`InvalidRequestKind::FrameDelayTooLarge`] if `delay` exceeds `queue_length - 1`:
     /// 127 by default (about 2.1 seconds at 60 fps), configurable with
     /// [`with_input_queue_config`](Self::with_input_queue_config). The P2P, hot-join and
-    /// synctest start methods also require `max_prediction + input_delay < queue_length`, so a
-    /// large delay needs a smaller prediction window.
+    /// synctest start methods also require `max_prediction + input_delay < queue_length`, or
+    /// `2 * max_prediction + input_delay < queue_length` with three or more machines, so a large
+    /// delay needs a smaller prediction window.
     ///
     /// # Example
     ///
@@ -892,7 +900,8 @@ impl<T: Config> SessionBuilder<T> {
     /// #     type State = ();
     /// #     type Address = std::net::SocketAddr;
     /// # }
-    /// // For a prediction window plus input delay above 127, use a larger queue.
+    /// // For a prediction window plus input delay above 127, use a larger queue. With three or
+    /// // more machines, count the window twice.
     /// // Every player peer needs the same length.
     /// let builder = SessionBuilder::<MyConfig>::new()
     ///     .with_input_queue_config(InputQueueConfig::high_latency());
@@ -1162,7 +1171,7 @@ impl<T: Config> SessionBuilder<T> {
         self.input_queue_config.validate()?;
         self.input_queue_config
             .validate_frame_delay(self.input_delay)?;
-        self.validate_rollback_window_storage()?;
+        self.validate_rollback_window_storage(self.distinct_remote_machine_count())?;
         self.sync_config.validate()?;
         self.protocol_config.validate()?;
         super::config::validate_disconnect_timing(
@@ -1201,18 +1210,19 @@ impl<T: Config> SessionBuilder<T> {
         self.input_queue_config.validate()?;
         self.input_queue_config
             .validate_frame_delay(self.input_delay)?;
-        self.validate_rollback_window_storage()
+        self.validate_rollback_window_storage(0)
     }
 
     /// The queue must hold the rollback window plus the delayed-input lead. The one extra floor
     /// entry a full protocol batch can displace has its own slot
     /// (`InputQueue::reclaimed_floor_input`).
-    fn validate_rollback_window_storage(&self) -> Result<(), FortressError> {
-        let actual = self.max_prediction.saturating_add(self.input_delay);
+    fn validate_rollback_window_storage(&self, machines: usize) -> Result<(), FortressError> {
+        let window = super::p2p_session::rollback_window(self.max_prediction, machines);
+        let actual = window.saturating_add(self.input_delay);
         let max = self.input_queue_config.queue_length.saturating_sub(1);
         if actual > max {
             return Err(InvalidRequestKind::ConfigValueOutOfRange {
-                field: "max_prediction + input_delay",
+                field: super::p2p_session::rollback_window_field(machines),
                 min: 0,
                 max: u64::try_from(max).unwrap_or(u64::MAX),
                 actual: u64::try_from(actual).unwrap_or(u64::MAX),
@@ -1225,7 +1235,6 @@ impl<T: Config> SessionBuilder<T> {
     /// The number of distinct remote addresses. Couch co-op players that share an address count
     /// once, and reserved slots count, since they are registered as remotes. Spectators do not
     /// count.
-    #[cfg(feature = "hot-join")]
     fn distinct_remote_machine_count(&self) -> usize {
         let mut addrs = std::collections::BTreeSet::<&T::Address>::new();
         for player_type in self.player_reg.handles.values() {

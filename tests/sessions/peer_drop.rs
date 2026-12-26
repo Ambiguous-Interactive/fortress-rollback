@@ -2340,15 +2340,21 @@ fn build_filtered_three_player_sessions_with_timeouts_and_prediction(
     ),
     FortressError,
 > {
-    build_filtered_three_player_sessions_observed(timeouts, max_prediction, None)
+    build_filtered_three_player_sessions_observed(
+        timeouts,
+        max_prediction,
+        SaveMode::EveryFrame,
+        None,
+    )
 }
 
 /// Like [`build_filtered_three_player_sessions_with_timeouts_and_prediction`],
-/// and when `observer` is given, every session reports its violations to it.
+/// with a save mode, and when `observer` is given, every session reports its violations to it.
 #[allow(clippy::type_complexity)]
 fn build_filtered_three_player_sessions_observed(
     timeouts: [Duration; 3],
     max_prediction: usize,
+    save_mode: SaveMode,
     observer: Option<Arc<CollectingObserver>>,
 ) -> Result<
     (
@@ -2376,6 +2382,7 @@ fn build_filtered_three_player_sessions_observed(
             .with_protocol_config(pc.clone())
             .with_num_players(3)?
             .with_max_prediction_window(max_prediction)
+            .with_save_mode(save_mode)
             .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
             .with_disconnect_timeout(disconnect_timeout)
             .with_disconnect_notify_delay(Duration::from_millis(100))
@@ -2657,6 +2664,7 @@ fn run_drop_before_one_survivor_hears_the_target(
         build_filtered_three_player_sessions_observed(
             [Duration::from_millis(400); 3],
             8,
+            SaveMode::EveryFrame,
             Some(observer.clone()),
         )?;
 
@@ -6850,19 +6858,50 @@ fn p2p_n0_detect_first_auto_timeout_under_asymmetric_loss_converges() -> Result<
 #[test]
 fn p2p_n0_small_prediction_window_staggered_drop_stays_live_and_converges(
 ) -> Result<(), FortressError> {
-    const MAX_PREDICTION: usize = 2;
+    staggered_drop(2, SaveMode::EveryFrame).map(|_| ())
+}
+
+/// Corrections of 9 to 16 frames at the default window (#1244). A sparse session loads its newest
+/// save at or below the wrong frame, and A stands 16 frames past the confirmed frame here. With a
+/// save of every frame, the relayed inputs of C keep the correction inside the first limit.
+/// The scenario checks that both survivors end with the same states.
+#[test]
+fn a_drop_corrects_the_whole_rollback_window() -> Result<(), FortressError> {
+    for max_prediction in [5, 8, 12] {
+        for (save_mode, deepest) in [
+            (SaveMode::EveryFrame, max_prediction - 1),
+            (SaveMode::Sparse, 2 * max_prediction),
+        ] {
+            assert_eq!(
+                staggered_drop(max_prediction, save_mode)?,
+                deepest,
+                "{save_mode:?}, window {max_prediction}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The scenario of [`p2p_n0_small_prediction_window_staggered_drop_stays_live_and_converges`].
+/// Returns A's deepest rollback.
+fn staggered_drop(max_prediction: usize, save_mode: SaveMode) -> Result<usize, FortressError> {
+    // Three or more machines stop at twice the window past the confirmed frame (#1244).
+    let rollback_window = 2 * max_prediction as i32;
+    let observer = Arc::new(CollectingObserver::new());
     // Short symmetric timeouts on the survivors: both detect the silent C via
     // their OWN auto-timeout while capped (B first — its last C receipt is
     // oldest — then A). C's timeout is irrelevant (it goes silent and is never
     // polled again).
     let (mut sess1, mut sess2, mut sess3, blocked, a1, a2, a3, clock) =
-        build_filtered_three_player_sessions_with_timeouts_and_prediction(
+        build_filtered_three_player_sessions_observed(
             [
                 Duration::from_millis(400),
                 Duration::from_millis(400),
                 Duration::from_secs(3),
             ],
-            MAX_PREDICTION,
+            max_prediction,
+            save_mode,
+            Some(observer.clone()),
         )?;
 
     let mut stub1 = GameStub::new();
@@ -6922,11 +6961,11 @@ fn p2p_n0_small_prediction_window_staggered_drop_stays_live_and_converges(
     // delivering to A so A's receipt — and crucially A's last GOSSIPED receipt
     // — of C climbs past B's stuck `F`). The barrier pins both survivors'
     // confirmed frames at `F` (the lagging `F`-valued gossip bounds the
-    // connected slot on both sides), so at MAX_PREDICTION = 2 both burn their
+    // connected slot on both sides), so at max_prediction = 2 both burn their
     // entire window and go gossip-mute with fully-acked send queues — the
     // deadlock precondition. ---
     blocked.block(a3, a2);
-    for i in 0..10_u32 {
+    for i in 0..2 * max_prediction as u32 + 6 {
         sess1.poll_remote_clients();
         try_advance_recording(
             &mut sess1,
@@ -6964,13 +7003,13 @@ fn p2p_n0_small_prediction_window_staggered_drop_stays_live_and_converges(
     );
     assert_eq!(
         sess1.current_frame().as_i32(),
-        pinned_conf_a.as_i32() + MAX_PREDICTION as i32,
-        "choreography: A must have burned its whole prediction window pre-detection"
+        pinned_conf_a.as_i32() + rollback_window,
+        "choreography: A must have burned its whole rollback window pre-detection"
     );
     assert_eq!(
         sess2.current_frame().as_i32(),
-        pinned_conf_b.as_i32() + MAX_PREDICTION as i32,
-        "choreography: B must have burned its whole prediction window pre-detection"
+        pinned_conf_b.as_i32() + max_prediction as i32,
+        "choreography: B must stand still for want of C's inputs"
     );
 
     // --- Phase 3: C goes fully silent. Poll-only with full clock steps until
@@ -7049,16 +7088,16 @@ fn p2p_n0_small_prediction_window_staggered_drop_stays_live_and_converges(
     );
 
     // (ii) Mesh agreement: each survivor's confirmed frame advances past the
-    // entire pre-detection stall window (`F + MAX_PREDICTION`), which is only
+    // entire pre-detection stall window (`F + rollback_window`), which is only
     // possible once the dropped slot is mesh-agreed-excluded on both sides.
     assert!(
-        sess1.confirmed_frame().as_i32() > pinned_conf_a.as_i32() + MAX_PREDICTION as i32,
+        sess1.confirmed_frame().as_i32() > pinned_conf_a.as_i32() + rollback_window,
         "sess1 confirmed_frame must advance past the stalled window after mesh agreement; \
          got {:?} (pinned at {pinned_conf_a:?})",
         sess1.confirmed_frame()
     );
     assert!(
-        sess2.confirmed_frame().as_i32() > pinned_conf_b.as_i32() + MAX_PREDICTION as i32,
+        sess2.confirmed_frame().as_i32() > pinned_conf_b.as_i32() + rollback_window,
         "sess2 confirmed_frame must advance past the stalled window after mesh agreement; \
          got {:?} (pinned at {pinned_conf_b:?})",
         sess2.confirmed_frame()
@@ -7093,7 +7132,13 @@ fn p2p_n0_small_prediction_window_staggered_drop_stays_live_and_converges(
          (bound={confirmed_bound}, compared={compared}): {divergences:?}"
     );
 
-    Ok(())
+    let errors: Vec<_> = observer
+        .violations()
+        .into_iter()
+        .filter(|violation| violation.severity >= ViolationSeverity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    Ok(sess1.metrics().max_rollback_depth as usize)
 }
 
 /// Liveness regression (the connect-status *nudge*): the COMMON clean-drop
@@ -7129,6 +7174,8 @@ fn p2p_n0_small_prediction_window_staggered_drop_stays_live_and_converges(
 #[test]
 fn p2p_n0_clean_equal_receipt_timeout_drop_stays_live_and_converges() -> Result<(), FortressError> {
     const MAX_PREDICTION: usize = 2;
+    // Three or more machines stop at twice the window past the confirmed frame (#1244).
+    const ROLLBACK_WINDOW: i32 = 2 * MAX_PREDICTION as i32;
     // Short symmetric timeouts on the survivors; C's timeout is irrelevant (it
     // goes silent and is never polled again).
     let (mut sess1, mut sess2, mut sess3, blocked, a1, a2, a3, clock) =
@@ -7218,12 +7265,12 @@ fn p2p_n0_clean_equal_receipt_timeout_drop_stays_live_and_converges() -> Result<
     assert_eq!(
         sess1.current_frame().as_i32(),
         pinned_conf_a.as_i32() + MAX_PREDICTION as i32,
-        "choreography: A must have burned its whole prediction window pre-detection"
+        "choreography: A must stand still for want of C's inputs"
     );
     assert_eq!(
         sess2.current_frame().as_i32(),
         pinned_conf_b.as_i32() + MAX_PREDICTION as i32,
-        "choreography: B must have burned its whole prediction window pre-detection"
+        "choreography: B must stand still for want of C's inputs"
     );
 
     // --- Phase 3: poll-only with full clock steps until BOTH survivors' own
@@ -7299,16 +7346,16 @@ fn p2p_n0_clean_equal_receipt_timeout_drop_stays_live_and_converges() -> Result<
     );
 
     // (ii) Mesh agreement: each survivor's confirmed frame advances past the
-    // entire pre-detection stall window (`F + MAX_PREDICTION`), which is only
+    // entire pre-detection stall window (`F + ROLLBACK_WINDOW`), which is only
     // possible once the dropped slot is mesh-agreed-excluded on both sides.
     assert!(
-        sess1.confirmed_frame().as_i32() > pinned_conf_a.as_i32() + MAX_PREDICTION as i32,
+        sess1.confirmed_frame().as_i32() > pinned_conf_a.as_i32() + ROLLBACK_WINDOW,
         "sess1 confirmed_frame must advance past the stalled window after mesh agreement; \
          got {:?} (pinned at {pinned_conf_a:?})",
         sess1.confirmed_frame()
     );
     assert!(
-        sess2.confirmed_frame().as_i32() > pinned_conf_b.as_i32() + MAX_PREDICTION as i32,
+        sess2.confirmed_frame().as_i32() > pinned_conf_b.as_i32() + ROLLBACK_WINDOW,
         "sess2 confirmed_frame must advance past the stalled window after mesh agreement; \
          got {:?} (pinned at {pinned_conf_b:?})",
         sess2.confirmed_frame()
@@ -7366,6 +7413,8 @@ fn p2p_n0_clean_equal_receipt_timeout_drop_stays_live_and_converges() -> Result<
 fn p2p_n0_quad_staggered_receipts_mutual_mute_drop_stays_live_and_converges(
 ) -> Result<(), FortressError> {
     const MAX_PREDICTION: usize = 2;
+    // Three or more machines stop at twice the window past the confirmed frame (#1244).
+    const ROLLBACK_WINDOW: i32 = 2 * MAX_PREDICTION as i32;
     // Short symmetric timeouts on the three survivors (all detect the silent D
     // via their OWN auto-timeout while capped); D's timeout is irrelevant (it
     // goes silent and is never polled again).
@@ -7464,18 +7513,18 @@ fn p2p_n0_quad_staggered_receipts_mutual_mute_drop_stays_live_and_converges(
     // If these fail the repro setup is broken (not the code under test).
     assert_eq!(
         sess1.current_frame().as_i32(),
-        pinned_conf_a.as_i32() + MAX_PREDICTION as i32,
-        "choreography: A must have burned its whole prediction window pre-detection"
+        pinned_conf_a.as_i32() + ROLLBACK_WINDOW,
+        "choreography: A must have burned its whole rollback window pre-detection"
     );
     assert_eq!(
         sess2.current_frame().as_i32(),
-        pinned_conf_b.as_i32() + MAX_PREDICTION as i32,
-        "choreography: B must have burned its whole prediction window pre-detection"
+        pinned_conf_b.as_i32() + ROLLBACK_WINDOW,
+        "choreography: B must have burned its whole rollback window pre-detection"
     );
     assert_eq!(
         sess3.current_frame().as_i32(),
         pinned_conf_c.as_i32() + MAX_PREDICTION as i32,
-        "choreography: C must have burned its whole prediction window pre-detection"
+        "choreography: C must stand still for want of D's inputs"
     );
 
     // --- Phase 3: D goes fully silent (last link cut, never polled again).
@@ -7581,7 +7630,7 @@ fn p2p_n0_quad_staggered_receipts_mutual_mute_drop_stays_live_and_converges(
         ("sess3", sess3.confirmed_frame(), pinned_conf_c),
     ] {
         assert!(
-            conf.as_i32() > pinned.as_i32() + MAX_PREDICTION as i32,
+            conf.as_i32() > pinned.as_i32() + ROLLBACK_WINDOW,
             "{name} confirmed_frame must advance past the stalled window after mesh agreement; \
              got {conf:?} (pinned at {pinned:?})"
         );
@@ -7666,6 +7715,8 @@ fn p2p_n0_quad_staggered_receipts_mutual_mute_drop_stays_live_and_converges(
 fn p2p_n0_nudge_does_not_starve_pending_retransmission_after_blackout() -> Result<(), FortressError>
 {
     const MAX_PREDICTION: usize = 1;
+    // Three or more machines stop at twice the window past the confirmed frame (#1244).
+    const ROLLBACK_WINDOW: i32 = 2 * MAX_PREDICTION as i32;
     // Survivor timeouts must EXCEED the 600ms blackout (or A would simply
     // auto-drop B mid-blackout and the repro would degrade into a different,
     // two-survivor scenario); C's timeout is irrelevant (it goes silent and is
@@ -7745,22 +7796,23 @@ fn p2p_n0_nudge_does_not_starve_pending_retransmission_after_blackout() -> Resul
     }
     let pinned_conf_a = sess1.confirmed_frame();
     let pinned_conf_b = sess2.confirmed_frame();
-    // Choreography preconditions: equal receipts pin both survivors at the
-    // same `F` with the whole window burned. If these fail the repro setup is
-    // broken (not the code under test).
+    // Choreography preconditions: both survivors stand still at the same frame,
+    // each at one of its two limits. If these fail the repro setup is broken
+    // (not the code under test).
     assert_eq!(
-        pinned_conf_a, pinned_conf_b,
-        "choreography: zero stagger must pin both survivors at the same F"
+        sess1.current_frame(),
+        sess2.current_frame(),
+        "choreography: the cut must stop both survivors at the same frame"
     );
     assert_eq!(
         sess1.current_frame().as_i32(),
         pinned_conf_a.as_i32() + MAX_PREDICTION as i32,
-        "choreography: A must have burned its whole prediction window pre-detection"
+        "choreography: A must stand still for want of C's inputs"
     );
     assert_eq!(
         sess2.current_frame().as_i32(),
-        pinned_conf_b.as_i32() + MAX_PREDICTION as i32,
-        "choreography: B must have burned its whole prediction window pre-detection"
+        pinned_conf_b.as_i32() + ROLLBACK_WINDOW,
+        "choreography: B must have burned its whole rollback window pre-detection"
     );
 
     // --- Phase 3: poll-only with full clock steps until BOTH survivors' own
@@ -7870,13 +7922,13 @@ fn p2p_n0_nudge_does_not_starve_pending_retransmission_after_blackout() -> Resul
     // entire pre-detection stall window, only possible once the dropped slot
     // is mesh-agreed-excluded on both sides.
     assert!(
-        sess1.confirmed_frame().as_i32() > pinned_conf_a.as_i32() + MAX_PREDICTION as i32,
+        sess1.confirmed_frame().as_i32() > pinned_conf_a.as_i32() + ROLLBACK_WINDOW,
         "sess1 confirmed_frame must advance past the stalled window after mesh agreement; \
          got {:?} (pinned at {pinned_conf_a:?})",
         sess1.confirmed_frame()
     );
     assert!(
-        sess2.confirmed_frame().as_i32() > pinned_conf_b.as_i32() + MAX_PREDICTION as i32,
+        sess2.confirmed_frame().as_i32() > pinned_conf_b.as_i32() + ROLLBACK_WINDOW,
         "sess2 confirmed_frame must advance past the stalled window after mesh agreement; \
          got {:?} (pinned at {pinned_conf_b:?})",
         sess2.confirmed_frame()

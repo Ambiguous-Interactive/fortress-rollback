@@ -16,10 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking:** `SessionBuilder::start_spectator_session` and `start_spectator_session_multi` return `Result` with the exact startup error instead of `Option`, replacing `try_start_spectator_session` and `try_start_spectator_session_multi`. Add `.ok()` to keep an `Option` (#1163).
+- **Breaking:** with three or more machines the game no longer stops 11 to 26 times a second at 100 to 150 ms RTT. It may run `2 * max_prediction` frames past the confirmed frame and keeps one more state than that. The default input queue fits a window of 63, not 127 (#1244).
+- **Breaking:** `start_spectator_session`, `start_spectator_session_multi` (#1163), and `to_json` and `to_json_pretty` on the metrics and violation types (#1173) return `Result` instead of `Option`, replacing their `try_` forms. Add `.ok()` to keep an `Option`.
 - **Breaking:** every network preset uses one `pending_output_limit`, 256 (default was 128, `debug()` 64), and `with_high_latency_defaults` leaves the input queue alone. Players on different presets, such as LAN and high latency, used to refuse each other (#1173).
 - **Breaking:** `P2PSession::disconnect_player` is renamed to `halt_and_disconnect`, because it ends the session; `remove_player` drops one player. `add_local_player`, `add_remote_player` and `add_reserved_player` take a `PlayerHandle` first, not a `usize` or the address (#1173).
-- **Breaking:** `to_json` and `to_json_pretty` on the metrics and violation types return `Result` instead of `Option`, replacing `try_to_json` and `try_to_json_pretty`. Add `.ok()` to keep an `Option` (#1173).
 - **Breaking:** `P2PSession::set_input_delay` and `input_delay` take no player handle, and `input_delay` returns `usize`: all local players of a session share one delay. Different delays on one machine desynced the peers from the first frames (#1200).
 - **Breaking:** protocol v6: the handshake compares who plays which slot, and both peers report the new `IncompatibleSessionReason::PlayerSlots` if they disagree. They used to play wrong inputs, often without a report. v5 peers are rejected (#1195).
 

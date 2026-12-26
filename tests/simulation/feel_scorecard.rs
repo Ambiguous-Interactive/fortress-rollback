@@ -8,14 +8,16 @@
 //! - [`feel_pr_gate`] checks a few rows against `baselines/feel-v1.json`.
 //! - [`feel_scorecard_full`] prints the table in `docs/tuning.md`. It runs
 //!   nightly.
+//! - [`a_crash_never_stops_the_others`] crashes one player in every row with three or more.
 #![allow(clippy::cast_precision_loss)] // test: totals far below 2^53
 
 use super::baseline_sweep::{depth_percentile, CellParams};
-use super::harness::schedule::AppModel;
+use super::harness::schedule::{AppModel, DropPolicy, Schedule, ScheduleEvent};
 use super::harness::{run_with_input, FreezeLog, InputHold, RunOptions, SimInput};
 use crate::common::stubs::StubInput;
 use fortress_rollback::RollbackDepthHistogram;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -80,25 +82,35 @@ struct Totals {
     bytes: u64,
 }
 
-fn run_seed(row: FeelRow, seed: u64) -> Totals {
-    let mut schedule = CellParams {
-        label: "feel",
-        n_players: row.n_players,
-        loss_pct: row.loss_pct,
-        rtt_ms: row.rtt_ms,
-        jitter_ms: JITTER_MS,
-        input_width_bytes: StubInput::WIDTH_BYTES,
-        steps: STEPS,
-        seed,
+impl FeelRow {
+    fn schedule(self, seed: u64) -> Schedule {
+        let mut schedule = CellParams {
+            label: "feel",
+            n_players: self.n_players,
+            loss_pct: self.loss_pct,
+            rtt_ms: self.rtt_ms,
+            jitter_ms: JITTER_MS,
+            input_width_bytes: StubInput::WIDTH_BYTES,
+            steps: STEPS,
+            seed,
+        }
+        .schedule();
+        // The user guide tells the game to wait when the session asks for it.
+        schedule.config.app_model = AppModel::Obey;
+        schedule
     }
-    .schedule();
-    // The user guide tells the game to wait when the session asks for it.
-    schedule.config.app_model = AppModel::Obey;
-    let options = RunOptions {
-        input_hold: row.held_inputs.then_some(HOLD),
-        ..RunOptions::default()
-    };
-    let report = run_with_input::<StubInput>(&schedule, &options);
+
+    fn options(self) -> RunOptions {
+        RunOptions {
+            input_hold: self.held_inputs.then_some(HOLD),
+            ..RunOptions::default()
+        }
+    }
+}
+
+fn run_seed(row: FeelRow, seed: u64) -> Totals {
+    let schedule = row.schedule(seed);
+    let report = run_with_input::<StubInput>(&schedule, &row.options());
     // Only a correct run is worth measuring.
     report.expect_pass(&schedule);
     let longest = |of: fn(&FreezeLog) -> u64| report.freezes.iter().map(of).max().unwrap_or(0);
@@ -160,18 +172,7 @@ fn measure(rows: &[FeelRow]) -> Vec<Feel> {
 }
 
 fn feel(row: FeelRow, totals: &Totals) -> Feel {
-    let config = CellParams {
-        label: "feel",
-        n_players: row.n_players,
-        loss_pct: row.loss_pct,
-        rtt_ms: row.rtt_ms,
-        jitter_ms: JITTER_MS,
-        input_width_bytes: StubInput::WIDTH_BYTES,
-        steps: STEPS,
-        seed: 1,
-    }
-    .schedule()
-    .config;
+    let config = row.schedule(1).config;
     let step_ms = config.step_dt_ms;
     let player_secs =
         (u64::from(STEPS) * step_ms * row.seeds) as f64 / 1_000.0 * row.n_players as f64;
@@ -282,6 +283,33 @@ fn regressions(current: &Feel, base: &Feel) -> Vec<String> {
         .collect()
 }
 
+/// The approved targets of `docs/tuning.md` that `feel` misses, one line each. The start freeze
+/// is not checked: matches still start unevenly (#1252).
+fn missed_targets(feel: &Feel) -> Vec<String> {
+    let mut targets = vec![
+        ("stalls/min", feel.stalls_per_min, 5.0),
+        ("longest freeze (ms)", feel.longest_freeze_ms as f64, 50.0),
+        (
+            "correction depth p99",
+            f64::from(feel.correction_depth_p99),
+            8.0,
+        ),
+        ("input latency (ms)", feel.input_latency_ms as f64, 16.0),
+    ];
+    if feel.row.n_players <= 4 {
+        targets.push((
+            "re-simulated frames/s",
+            feel.resimulated_frames_per_sec,
+            60.0,
+        ));
+    }
+    targets
+        .into_iter()
+        .filter(|(_, now, target)| now > target)
+        .map(|(name, now, target)| format!("{:?}: {name} {now:.1}, target {target:.1}", feel.row))
+        .collect()
+}
+
 /// The rows the PR gate checks: the common 100 ms case for each small lobby, and the 4-player
 /// 50 ms case.
 fn gate_rows() -> Vec<FeelRow> {
@@ -295,6 +323,16 @@ fn gate_rows() -> Vec<FeelRow> {
             seeds: GATE_SEEDS,
         })
         .collect()
+}
+
+/// Three or more players do not stall on an ordinary connection (#1244).
+#[test]
+fn gate_rows_reach_the_feel_targets() {
+    let missed: Vec<_> = measure(&gate_rows())
+        .iter()
+        .flat_map(missed_targets)
+        .collect();
+    assert!(missed.is_empty(), "missed targets:\n{}", missed.join("\n"));
 }
 
 /// Fails when a gate row feels worse than its baseline. Some changes trade one column for
@@ -356,6 +394,7 @@ fn a_worse_column_is_a_regression_and_a_better_one_is_not() {
         input_latency_ms: 32,
     };
     assert_eq!(regressions(&worse, &base).len(), 10);
+    assert_eq!(missed_targets(&worse).len(), 3);
     assert_eq!(regressions(&base, &worse), Vec::<String>::new());
 }
 
@@ -413,4 +452,62 @@ fn feel_scorecard_full() {
             feel.kib_sent_per_sec,
         );
     }
+}
+
+/// One player crashes, at one of two moments, in every row with three or more players. The others
+/// must play on and stay equal.
+#[test]
+#[ignore = "1,080 runs; run nightly or offline"]
+#[allow(clippy::print_stdout, clippy::disallowed_macros)]
+fn a_crash_never_stops_the_others() {
+    let jobs: Vec<(FeelRow, u64, u32)> = full_rows()
+        .into_iter()
+        .filter(|row| row.n_players > 2)
+        .flat_map(|row| {
+            (1..=row.seeds).flat_map(move |seed| [300, 415].map(|step| (row, seed, step)))
+        })
+        .collect();
+    let next = AtomicUsize::new(0);
+    let deepest = Mutex::new(BTreeMap::<u32, u32>::new());
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(&(row, seed, step)) = jobs.get(next.fetch_add(1, Ordering::Relaxed))
+                {
+                    let depth = crash_run(row, seed, step + 3 * seed as u32);
+                    *deepest.lock().unwrap().entry(depth).or_default() += 1;
+                }
+            });
+        }
+    });
+    println!(
+        "{} crash runs; deepest correction of each: {:?}",
+        jobs.len(),
+        deepest.into_inner().unwrap()
+    );
+}
+
+/// The survivors' deepest correction when the last player crashes at `step`.
+fn crash_run(row: FeelRow, seed: u64, step: u32) -> u32 {
+    let mut schedule = row.schedule(seed);
+    schedule.config.disconnect_behavior = DropPolicy::ContinueWithout;
+    let crashed = row.n_players - 1;
+    schedule
+        .events
+        .push((step, ScheduleEvent::PeerKill { peer: crashed }));
+    schedule.events.sort_by_key(|(step, _)| *step);
+    let report = run_with_input::<StubInput>(&schedule, &row.options());
+    report.expect_pass(&schedule);
+    let slowest = report.final_confirmed[..crashed].iter().min().unwrap();
+    // The 2 s timeout is 125 steps.
+    assert!(
+        *slowest > step as i32 + 150,
+        "{row:?}, seed {seed}: the others stopped at {slowest}, crash at {step}"
+    );
+    report.metrics[..crashed]
+        .iter()
+        .map(|metrics| metrics.max_rollback_depth)
+        .max()
+        .unwrap()
 }

@@ -313,15 +313,15 @@ impl<T: Config> P2PSession<T> {
             }
             // Outside the rollback window.
             let behind = self.sync_layer.current_frame() - activation_frame;
-            if behind < 0 || behind > self.max_prediction as i32 {
+            if behind < 0 || behind > self.rollback_window as i32 {
                 report_violation!(
                     ViolationSeverity::Warning,
                     ViolationKind::FrameSync,
-                    "Skipping hot-join serve: activation frame {} is {} frames behind current {} (max_prediction {})",
+                    "Skipping hot-join serve: activation frame {} is {} frames behind current {} (rollback window {})",
                     activation_frame,
                     behind,
                     self.sync_layer.current_frame(),
-                    self.max_prediction
+                    self.rollback_window
                 );
                 continue;
             }
@@ -1481,7 +1481,7 @@ impl<T: Config> P2PSession<T> {
     /// queued then, and the caller decides what that means for the join (#953).
     ///
     /// Every peer owes the joiner its inputs from `F`, but a survivor advanced up to
-    /// `max_prediction` frames past `F` before its joiner channel existed. Those frames were never
+    /// `rollback_window` frames past `F` before its joiner channel existed. Those frames were never
     /// queued toward the joiner, so without the backfill it could never confirm past `F`. The
     /// endpoint must be `Running`: [`UdpProtocol::enqueue_replicated_input`] silently does nothing
     /// otherwise. See "Activation-window backfill" in `docs/specs/hot-join-lifecycle.md`.
@@ -1593,7 +1593,7 @@ impl<T: Config> P2PSession<T> {
 
         // Gather everything before touching the endpoint, so a missing frame cannot leave a
         // half-cleared queue.
-        let mut window: Vec<BTreeMap<PlayerHandle, PlayerInput<T::Input>>> = Vec::new(); // alloc-bound: at most max_prediction frames (the pause cap bounds the window), pre-checked against the pending-output capacity above.
+        let mut window: Vec<BTreeMap<PlayerHandle, PlayerInput<T::Input>>> = Vec::new(); // alloc-bound: at most rollback_window frames (the pause cap bounds the window), pre-checked against the pending-output capacity above.
         let mut frame = activation_frame;
         while frame <= last_added {
             let mut inputs = BTreeMap::new();

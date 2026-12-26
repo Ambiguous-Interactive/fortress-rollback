@@ -39,7 +39,7 @@ dropping peer under asymmetric loss, with two damage mechanisms:
 
 - **Window floor (the mechanism the red repros actually hit):** the
   race lets `current_frame` run so far that the `F + 1` rollback
-  target falls below the prediction-window floor. The session then
+  target falls below the rollback-window floor. The session then
   re-simulated only from the floor, leaving every frame in
   `(F, floor)` permanently uncorrected; it now fails closed instead (see
   [Rollback reach](#rollback-reach)) (the constant post-floor offset
@@ -82,8 +82,8 @@ safe:
   <= every endpoint term, hence <= any such override — so
   `confirmed <= override`, the re-roll input at the override frame is
   retained (discard runs through `confirmed - 1`), and the
-  `override + 1` rollback target stays inside the prediction window
-  (the throttle caps `current <= confirmed + max_prediction`). If `F'`
+  `override + 1` rollback target stays inside the rollback window
+  (the throttle caps `current <= confirmed + rollback_window`). If `F'`
   is the ORIGINAL local detection value (never mined), no re-roll below
   it is ever needed — the frozen value was captured at detection time,
   when the pre-detection bound (which still folded the local term) had
@@ -93,7 +93,7 @@ safe:
   future convergence.
 - **Liveness (why the local term is dropped):** connect-status
   gossip travels only in Input messages, a session capped at
-  `confirmed + max_prediction` with a fully-acked send queue sends no
+  `confirmed + rollback_window` with a fully-acked send queue sends no
   Input messages, and `update_player_disconnects` runs in
   `advance_frame` BEFORE the throttle. Under asymmetric loss both
   survivors can burn their entire window against the lagging receipt
@@ -290,7 +290,19 @@ mesh agreement and mine convergence overrides down to `NULL` there.
 
 Source: `P2PSession::rollback_load_target` in `src/sessions/p2p_session/lifecycle.rs`.
 
-A rollback can only start inside the prediction window, at an input the queues
+A session has two limits (#1244). It advances only while it is less than `max_prediction` frames past
+the inputs it received, and less than `rollback_window` past the confirmed frame. `rollback_window`
+is `max_prediction` with one remote machine, where received inputs are confirmed at once, and twice
+that with more, where confirmation waits one more trip for the reports. The confirmed frame itself
+does not depend on either limit, so nothing in the fold above changes.
+
+Everything that reaches back from the current frame covers the rollback window: the saved states,
+the rollback floor, the forced save of sparse saving, the checksum cells, the replay refresh, the
+frames a hot-join host serves, and the input queues. The received inputs that an endpoint keeps to
+decode later packets still cover `max_prediction`: on each link both sides stay within
+`max_prediction` frames of the other's inputs, as with two machines.
+
+A rollback can only start inside the rollback window, at an input the queues
 still hold, and in sparse mode at a checkpoint. If the first wrong frame lies
 below all of those, the frames in between can never be corrected. The session
 used to re-simulate the part it could reach, warn, and run on with a state it
@@ -305,7 +317,7 @@ A certified drop never needs this, for any number of players:
 - the cut is at or above `held_at` on every participant that applies it, because
   a lower one is refused and fails closed;
 - `held_at` is at or above every frame the session ever confirmed; and
-- the current frame is at most `max_prediction` past the last confirmed frame,
+- the current frame is at most `rollback_window` past the last confirmed frame,
   and inputs are kept from the frame before it.
 
 So the rollback to the cut starts at the window floor at the lowest. Uncertified
@@ -721,11 +733,11 @@ back.
 
 Why this needs a dedicated liveness carrier: connect-status gossip
 rides only `Input` messages. At `N >= 3`, if a peer sends its entire
-initial prediction window's inputs before hearing a third peer's first
+initial window's inputs before hearing a third peer's first
 input (transient startup loss/jitter/reorder is enough), its last
 gossip leaves that slot's view at `Frame::NULL` in every receiver's
-cache. Once **every** peer exhausts its prediction window
-(`current - confirmed >= max_prediction`) with fully-acked send
+cache. Once **every** peer exhausts its rollback window
+(`current - confirmed >= rollback_window`) with fully-acked send
 queues, no peer ever sends another `Input` — `KeepAlive`,
 `QualityReport`, and `InputAck` carry no connect status — so the stale
 caches never refresh and the whole mesh deadlocks permanently at
@@ -743,14 +755,15 @@ receipts and the fold releases.
 The condition deliberately requires BOTH legs of the deadlock
 signature:
 
-1. **The prediction window is exhausted**
-   (`current - confirmed >= max_prediction`): a healthy `N >= 3` mesh
+1. **The rollback window is exhausted**
+   (`current - confirmed >= rollback_window`): a healthy `N >= 3` mesh
    *permanently* paces `confirmed` roughly one gossip delivery behind
    the local receipts (GGPO `PollNPlayers` parity — see
    `confirmed_frame`), so "gossip binds" alone
    is the ordinary steady state, not a stall; while the window has
    room, real input traffic flows and carries gossip organically.
-   Only a session that can no longer advance has lost its carrier.
+   Only a session that can no longer advance has lost its carrier. A session that stops at the first
+   limit misses inputs, which the sender's retransmission brings, so it needs no nudge.
 2. **Gossip, not receipts, is what binds**
    (`confirmed < receipt_fold`): when confirmation is receipt-bound (a
    peer's inputs are genuinely missing locally) no nudge fires —

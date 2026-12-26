@@ -252,6 +252,7 @@ model_only = [
   "z3_proof_gen_range_threshold_valid",
   "z3_proof_gen_range_acceptance_probability",
   "z3_proof_pcg32_different_seeds_different_states",
+  "z3_proof_rollback_window_bounded",
 ]
 witness_only = [
   "z3_proof_circular_distance_non_wrapped",
@@ -259,7 +260,6 @@ witness_only = [
   "z3_proof_complete_rollback_safety",
   "z3_proof_input_queue_length_calculation",
   "z3_proof_saved_states_availability",
-  "z3_proof_prediction_window_bounded",
   "z3_proof_fnv1a_single_byte_formula",
   "z3_proof_fnv1a_single_byte_no_collision",
   "z3_proof_fnv1a_value_always_64bit",

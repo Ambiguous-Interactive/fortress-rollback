@@ -28,7 +28,7 @@ use super::P2PSession;
 /// The most reopens of one slot the spectator stream keeps at once, stored
 /// inline. A reopen needs a drop and a hot-join round trip first, and the
 /// stream forwards up to the confirmed frame, which the session runs at most
-/// its prediction window ahead of, so an honest mesh needs one or two.
+/// its rollback window ahead of, so an honest mesh needs one or two.
 pub(super) const SPECTATOR_REOPEN_HISTORY: usize = 4;
 
 /// One slot's reopens, in activation order, that the spectator stream has

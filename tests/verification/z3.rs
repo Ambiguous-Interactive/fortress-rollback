@@ -1872,101 +1872,88 @@ fn z3_proof_first_incorrect_frame_bound() {
     });
 }
 
-/// # Prediction Window Bounded (INV-2)
+/// # Rollback Window Bounded (INV-2)
 ///
-/// Proves that the prediction window (number of unconfirmed frames) is bounded
-/// by max_prediction. This is critical for ensuring rollback operations remain
-/// tractable and SavedStates has sufficient capacity.
+/// Proves that a P2P session never needs a rollback deeper than its rollback window, that ordinary
+/// corrections stay inside `max_prediction`, and that the saved states a rollback can need never
+/// share a ring slot.
 ///
 /// # Model
 ///
-/// - `current_frame`: The simulation's current frame number
-/// - `last_confirmed_frame`: The last frame where all inputs are confirmed
-/// - `frames_ahead`: Distance from last_confirmed to current (prediction count)
-/// - `first_incorrect`: Frame where misprediction was detected
-/// - `rollback_distance`: How far back we need to roll
+/// - `received`: the newest frame with the input of every connected player
+/// - `confirmed`: the newest frame that every machine has also reported, never past `received`
+/// - An advance needs `current - received < max_prediction` and
+///   `current - confirmed < rollback_window` (`P2PSession::drive_frame`)
+/// - `rollback_window` is `max_prediction` with one remote machine, where the two frames are equal,
+///   and `2 * max_prediction` with more (`p2p_session::rollback_window`)
 ///
-/// # Preconditions
-///
-/// All preconditions asserted in this proof:
-/// - `current_frame >= 0` (valid simulation)
-/// - `last_confirmed_frame >= NULL_FRAME` (NULL or valid)
-/// - `last_confirmed_frame < current_frame` (some unconfirmed frames exist)
-/// - `frames_ahead <= MAX_PREDICTION + 1` (session enforces this limit)
-/// - `first_incorrect >= last_confirmed_frame` (misprediction after confirmation)
-/// - `first_incorrect < current_frame` (misprediction is in the past)
-///
-/// # Property Verified
-///
-/// Given the prediction window constraint, any rollback distance will be within
-/// bounds. This is a satisfiability check confirming valid rollback scenarios
-/// exist under these constraints.
-///
-/// # Relationship to Production Code
-///
-/// This models behavior in:
-/// - `src/sessions/p2p_session.rs` - prediction window enforcement
-/// - `src/sync_layer/mod.rs` - `SyncLayer` state management
-/// - `src/sessions/builder.rs` - max_prediction configuration
-///
-/// Production enforcement:
-/// ```ignore
-/// // In P2PSession::advance_frame():
-/// let prediction_count = current_frame - last_confirmed_frame;
-/// if prediction_count >= self.max_prediction {
-///     // Session rejects new inputs / waits for confirmations
-///     return Err(FortressError::PredictionThreshold { ... });
-/// }
-/// ```
-///
-/// This maps to formal specification invariant **INV-2**:
-/// > `rollback_depth <= max_prediction`
-///
-/// # Limitations
-///
-/// - Does not model the actual rejection mechanism
-/// - Assumes session correctly enforces the prediction limit
-/// - See `z3_proof_complete_rollback_safety` for combined safety proof
-/// - See TLA+ spec in `specs/tla/Rollback.tla` for state machine model
+/// This maps to formal specification invariant **INV-2**: `rollback_depth <= rollback_window`.
 #[test]
-fn z3_proof_prediction_window_bounded() {
+fn z3_proof_rollback_window_bounded() {
     let cfg = Config::new();
     with_z3_config(&cfg, || {
-        let solver = Solver::new();
+        for (machines, rollback_window) in [(1, MAX_PREDICTION), (2, 2 * MAX_PREDICTION)] {
+            let before = Int::fresh_const("current_frame");
+            let received = Int::fresh_const("received_frame");
+            let confirmed = Int::fresh_const("confirmed_frame");
+            let mut premises: Vec<Bool> = vec![
+                before.ge(0),
+                confirmed.ge(NULL_FRAME),
+                received.ge(&confirmed),
+                (&before - &received).lt(MAX_PREDICTION),
+                (&before - &confirmed).lt(rollback_window),
+            ];
+            if machines == 1 {
+                premises.push(received.eq(&confirmed));
+            }
+            let current = &before + 1;
 
-        let current_frame = Int::fresh_const("current_frame");
-        let last_confirmed_frame = Int::fresh_const("last_confirmed_frame");
+            // An input that arrives late is newer than everything received.
+            let late = Int::fresh_const("late_input_frame");
+            let mut late_input = premises.clone();
+            late_input.extend([late.gt(&received), late.lt(&current)]);
+            check_property(
+                &late_input,
+                &(&current - &late).ge(MAX_PREDICTION),
+                SatResult::Unsat,
+                "a late input corrects fewer than max_prediction frames",
+            );
 
-        // Valid frames
-        solver.assert(current_frame.ge(0));
-        solver.assert(last_confirmed_frame.ge(NULL_FRAME));
-        solver.assert(last_confirmed_frame.lt(&current_frame));
+            // A certified removal cuts at or above the confirmed frame.
+            let target = Int::fresh_const("rollback_target");
+            let mut cut = premises.clone();
+            cut.extend([target.ge(&confirmed), target.ge(0), target.lt(&current)]);
+            check_property(
+                &cut,
+                &(&current - &target).gt(rollback_window),
+                SatResult::Unsat,
+                "no rollback is deeper than the rollback window",
+            );
+            check_property(
+                &cut,
+                &(&current - &target).eq(rollback_window),
+                SatResult::Sat,
+                "the deepest rollback is reachable",
+            );
 
-        // Session enforces: current - last_confirmed <= max_prediction + 1
-        // (allows up to max_prediction unconfirmed frames)
-        let frames_ahead = &current_frame - &last_confirmed_frame;
-        solver.assert(frames_ahead.le(MAX_PREDICTION + 1));
-
-        // Verify rollback would be within bounds
-        // If we need to rollback, it's to first_incorrect_frame >= last_confirmed
-        let first_incorrect = Int::fresh_const("first_incorrect");
-        solver.assert(first_incorrect.ge(&last_confirmed_frame));
-        solver.assert(first_incorrect.lt(&current_frame));
-
-        // Rollback distance
-        let rollback_distance = &current_frame - &first_incorrect;
-
-        // Must be within prediction window
-        let bounded = rollback_distance.le(MAX_PREDICTION + 1);
-        solver.assert(&bounded);
-
-        // This should be satisfiable
-        let check_result = solver.check();
-        assert_eq!(
-            check_result,
-            SatResult::Sat,
-            "Z3 should find valid prediction window states"
-        );
+            // The ring holds one state more than the window.
+            let mut two_states = cut.clone();
+            let newer = Int::fresh_const("newer_frame");
+            two_states.extend([newer.gt(&target), newer.le(&current)]);
+            let slots = rollback_window + 1;
+            check_property(
+                &two_states,
+                &(&newer % slots).eq(&target % slots),
+                SatResult::Unsat,
+                "two states inside the window never share a slot",
+            );
+            check_property(
+                &two_states,
+                &(&newer % (slots - 1)).eq(&target % (slots - 1)),
+                SatResult::Sat,
+                "a ring one state smaller loses a state",
+            );
+        }
     });
 }
 

@@ -122,7 +122,7 @@ Achievability bound (honest, fail-closed — review minor m3): the
 gate transitively needs every survivor's gossiped claims to cover
 `S`, and a survivor that hits its prediction cap goes gossip-idle
 with whatever claims it last sent. If cross-peer delivery lag
-exceeds the prediction window, those pre-cap claims never reach
+exceeds the rollback window, those pre-cap claims never reach
 `S`, the gate starves, and EVERY attempt ends in the serve-timeout abort
 (which fires a Warning violation per attempt, so operators
 can see why joins never land). That is the honest outcome — abort
@@ -139,7 +139,7 @@ reopen time (chunk N4).
 
 Why this is load-bearing: the activation contract makes the joiner real
 from `F`, which requires **every** peer's input stream from `F` onward —
-but a survivor legally advanced up to `max_prediction` frames past `F`
+but a survivor legally advanced up to `rollback_window` frames past `F`
 under the pause cap BEFORE its joiner channel existed (`send_encoded_input` is
 a no-op on a non-`Running` endpoint), so its organic stream toward the
 joiner would START at its current frame. The frames in between were
@@ -169,7 +169,7 @@ Coverage cases (the queue must stay frame-monotonic):
   acked none of them.
 
 Bounded: the pause cap holds this survivor's `current <=
-S + max_prediction`, so the window is at most `max_prediction` frames.
+S + rollback_window`, so the window is at most `rollback_window` frames.
 A `pending_output_limit` below the window is valid, though, so the
 capacity is pre-checked fail-closed: on overflow nothing is queued and
 the result is `false`. A survivor then refuses the attempt (no reopen,
