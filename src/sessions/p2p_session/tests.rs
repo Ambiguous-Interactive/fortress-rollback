@@ -41794,33 +41794,37 @@ mod npeer_mesh {
         }
     }
 
+    /// A valid prepare of the first participant that removes `target`.
+    fn removal_of(target: u16, participants: Vec<u16>) -> crate::network::messages::DropPrepare {
+        use crate::network::messages::{DropOperationId, DropPrepare, DropTarget};
+
+        type Session = P2PSession<TestConfig>;
+        let targets = vec![DropTarget {
+            handle: target,
+            generation: 0,
+        }];
+        DropPrepare {
+            operation: DropOperationId {
+                coordinator: participants[0],
+                target_set_digest: Session::coordinated_drop_target_digest(&targets),
+                participant_set_digest: Session::coordinated_drop_participant_digest(&participants),
+                ..Default::default()
+            },
+            targets,
+            participants,
+        }
+    }
+
     /// #1238 control: only a valid removal of the coordinator that names the joiner proves the
     /// commit. A survivor that does not count the joiner has seen none, a stale or malformed
     /// prepare says nothing, and while the coordinator lives only its own message settles the join.
     #[test]
     fn only_a_valid_removal_of_the_coordinator_that_names_the_joiner_proves_its_commit() {
-        use crate::network::messages::{DropOperationId, DropPrepare, DropTarget};
+        use crate::network::messages::{DropPrepare, DropTarget};
 
         type Session = P2PSession<TestConfig>;
         type Case = (&'static str, u16, fn(&mut DropPrepare));
-        let prepare = |target: u16, participants: Vec<u16>| {
-            let targets = vec![DropTarget {
-                handle: target,
-                generation: 0,
-            }];
-            DropPrepare {
-                operation: DropOperationId {
-                    coordinator: participants[0],
-                    target_set_digest: Session::coordinated_drop_target_digest(&targets),
-                    participant_set_digest: Session::coordinated_drop_participant_digest(
-                        &participants,
-                    ),
-                    ..Default::default()
-                },
-                targets,
-                participants,
-            }
-        };
+        let prepare = removal_of;
         let applies = |prepare: &DropPrepare, source: u16| {
             let (mut c2, _, _) = seam_staged_real_joiner();
             c2.session.join_on_survivor_evidence(prepare, source);
@@ -41860,6 +41864,132 @@ mod npeer_mesh {
             let mut bad = prepare(0, vec![1, 2]);
             change(&mut bad);
             assert!(!applies(&bad, source), "{name}");
+        }
+    }
+
+    /// #1259: a joiner that already told its application to rebuild never plays, whatever proof
+    /// comes late.
+    #[test]
+    fn a_torn_down_joiner_ignores_late_proof_of_its_commit() {
+        for torn_down in [false, true] {
+            let (mut c2, _, _) = seam_staged_real_joiner();
+            if torn_down {
+                c2.session.teardown_joiner_terminal();
+            }
+
+            c2.session
+                .join_on_survivor_evidence(&removal_of(0, vec![1, 2]), 1);
+
+            assert_eq!(
+                c2.session.current_state() != SessionState::Running,
+                torn_down
+            );
+            let joiner = c2.session.hot_join.joiner.as_ref().expect("joiner");
+            assert_eq!(joiner.applied_frame.is_none(), torn_down);
+        }
+    }
+
+    /// #1259: the voters of a valid removal are the players that the snapshot has as live and not
+    /// as removed. A player that fails either test does not vote.
+    #[test]
+    fn a_removal_proves_the_commit_only_with_the_voters_of_the_snapshot() {
+        for (d_disconnected, d_removed) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let d_votes = !d_disconnected && !d_removed;
+            for d_named in [false, true] {
+                let bus = MeshBus::new();
+                let clock = MeshClock::new();
+                let session = SessionBuilder::<TestConfig>::new()
+                    .with_num_players(4)
+                    .expect("num players")
+                    .with_protocol_config(clock.protocol_config())
+                    .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
+                    .add_player(PlayerType::Remote(addr_a()), PlayerHandle::new(0))
+                    .expect("host")
+                    .add_player(PlayerType::Remote(addr_b()), PlayerHandle::new(1))
+                    .expect("survivor")
+                    .add_player(PlayerType::Local, PlayerHandle::new(2))
+                    .expect("joiner")
+                    .add_player(PlayerType::Remote(addr_d()), PlayerHandle::new(3))
+                    .expect("fourth player")
+                    .start_hot_join_session_skip_build_guards_for_test(
+                        bus.socket(addr_c()),
+                        addr_a(),
+                    )
+                    .expect("joiner builds");
+                let mut joiner = RealJoiner {
+                    session,
+                    shadow: Shadow::default(),
+                    events: Vec::new(),
+                };
+                let frame = Frame::new(5);
+                let status = |disconnected| ConnectionStatus {
+                    disconnected,
+                    last_frame: if disconnected { Frame::new(2) } else { frame },
+                    epoch: 0,
+                };
+                let mut snapshot = seam_snapshot_with_statuses(
+                    frame,
+                    7,
+                    &[1, 2, 3],
+                    vec![
+                        status(false),
+                        status(false),
+                        status(true),
+                        status(d_disconnected),
+                    ],
+                );
+                snapshot.num_players = 4;
+                codec_test_encode_input(4, &mut snapshot.bridge_inputs);
+                if d_removed {
+                    snapshot.certified_dropped.push(3);
+                }
+                joiner
+                    .coordinator_proto_mut()
+                    .set_received_snapshot_for_test(snapshot);
+                joiner.poll();
+                let case = format!("{d_disconnected} {d_removed} {d_named}");
+                assert!(joiner.buffered_frames().is_some(), "{case}");
+                let voters = if d_named { vec![1, 2, 3] } else { vec![1, 2] };
+
+                joiner
+                    .session
+                    .join_on_survivor_evidence(&removal_of(0, voters), 1);
+
+                assert_eq!(
+                    joiner.session.current_state() == SessionState::Running,
+                    d_named == d_votes,
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    /// #1259: the wait for a commit ends exactly when its time is over.
+    #[test]
+    fn the_wait_for_a_commit_ends_at_its_deadline() {
+        for (wait, torn_down) in [
+            (
+                NPEER_JOIN_COMMIT_GRACE.saturating_sub(Duration::from_nanos(1)),
+                false,
+            ),
+            (NPEER_JOIN_COMMIT_GRACE, true),
+        ] {
+            let bus = MeshBus::new();
+            let clock = MeshClock::new();
+            let mut c2 = RealJoiner::new(&bus, &clock);
+            c2.coordinator_proto_mut()
+                .set_received_snapshot_for_test(seam_snapshot(Frame::new(5), 7, &[1, 2, 3]));
+            c2.poll();
+            c2.session.await_commit_without_host(&addr_a());
+            clock.advance(wait);
+
+            c2.poll();
+
+            let joiner = c2.session.hot_join.joiner.as_ref().expect("joiner");
+            assert_eq!(joiner.torn_down, torn_down, "after {wait:?}");
+            assert_eq!(joiner.buffered.is_none(), torn_down, "after {wait:?}");
         }
     }
 

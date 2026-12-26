@@ -7,14 +7,12 @@
 use super::*;
 
 impl<T: Config> P2PSession<T> {
-    /// Drives hot-join once per [`poll_remote_clients`](P2PSession::poll_remote_clients) call,
-    /// after message handling and before the outgoing flush, so a queued message goes out in the
-    /// same poll.
+    /// Drives hot-join once per [`poll_remote_clients`](P2PSession::poll_remote_clients), before
+    /// the outgoing flush, so that a queued message goes out in the same poll.
     #[cfg(feature = "hot-join")]
     pub(super) fn poll_hot_join(&mut self) {
-        // A host whose only unsynchronized endpoints are reserved slots never gets an
-        // `Event::Synchronized`, so drive the transition here. Not gated on the serve flag: a host
-        // with a reserved slot but serving disabled must still reach Running.
+        // A host whose only unsynchronized endpoints are reserved never gets `Event::Synchronized`,
+        // and must reach Running even with serving disabled.
         if !self.hot_join.reserved_slots.is_empty() {
             self.check_initial_sync();
         }
@@ -24,29 +22,24 @@ impl<T: Config> P2PSession<T> {
         if self.hot_join.joiner.is_some() {
             self.poll_hot_join_joiner();
         }
-        // Not gated on `accept_hot_join`: survivors are plain P2P sessions that never opted into
-        // serving.
+        // Survivors never opted into serving.
         self.poll_npeer_survivor();
-        // Hot-join orchestration can mutate connect status outside the event pass. Drop the poll
-        // cache only when the session carries hot-join state, so an ordinary session built with the
-        // feature does not pay a second mesh fold per frame.
+        // Hot-join can change the connect status outside the event pass. Without hot-join state the
+        // cache stays, or every session would pay a second mesh fold per frame.
         if self.hot_join.carries_orchestration_state() {
             self.confirmed_frame_cache = None;
         }
     }
 
-    /// Aborts an in-flight hot-join serve for `handle`. Every abort path uses this one teardown.
-    /// Returns `true` if a serve was open.
+    /// Aborts the open serve for `handle`, on every abort path. Returns `true` if there was one.
+    /// The slot stays reserved, so the host resumes solo and the joiner can retry.
     ///
-    /// The joiner endpoint's `pending_output` is cleared: the paused host queued inputs the joiner
-    /// never acked, and left behind they would overflow the queue and raise a disconnect on every
-    /// later frame. A retry loads a snapshot, so it never needs them. (A successful join keeps
-    /// them: the joiner needs the frames `>= F`.) The slot stays in `reserved_slots`, so the host
-    /// resumes solo and the joiner can retry.
+    /// The joiner never acked what the paused host queued. Left behind, it would overflow
+    /// `pending_output` and raise a disconnect every frame; a retry loads a snapshot instead. (A
+    /// successful join keeps it: the joiner needs the frames `>= F`.)
     ///
-    /// The endpoint keeps deferring `Input` after the abort (#953). The joiner may already have
-    /// applied the snapshot, and only such a joiner sends input, so input that arrives while the
-    /// slot stays reserved proves a split that
+    /// The endpoint keeps deferring `Input` (#953). Only a joiner that applied the snapshot sends
+    /// input, so input for a still reserved slot proves a split that
     /// [`fail_closed_on_abandoned_joiners`](Self::fail_closed_on_abandoned_joiners) ends.
     #[cfg(feature = "hot-join")]
     pub(super) fn abort_hot_join_serve(&mut self, handle: PlayerHandle) -> bool {
@@ -60,12 +53,10 @@ impl<T: Config> P2PSession<T> {
         true
     }
 
-    /// Fails closed on every reserved slot, with no serve open, whose joiner sent input (#953).
-    ///
-    /// Only a joiner that applied a snapshot sends input, so the host aborted a serve the joiner
-    /// applied anyway. The joiner simulates its real input while the host keeps the slot frozen,
-    /// and neither side can reconcile that. Runs before Phase 1, so a late `JoinRequest` from that
-    /// joiner cannot open a serve for it.
+    /// Fails closed on every reserved slot, with no serve open, whose joiner sent input (#953): it
+    /// applied a serve that the host aborted. It plays its real input while the host keeps the slot
+    /// frozen, and neither can reconcile that. Runs before Phase 1, so a late `JoinRequest` cannot
+    /// open a serve for that joiner.
     #[cfg(feature = "hot-join")]
     fn fail_closed_on_abandoned_joiners(&mut self) {
         let mut abandoned: Vec<(PlayerHandle, T::Address, Frame)> = Vec::new();
@@ -90,10 +81,9 @@ impl<T: Config> P2PSession<T> {
     /// Ends one split 2-peer join (#953): the joiner at `addr` runs on a snapshot from frame
     /// `applied` whose serve the host never committed.
     ///
-    /// The Goodbye makes the joiner report `Disconnected` instead of running a slot the host keeps
-    /// frozen. The endpoint is re-armed so a rebuilt joiner session can join again; the slot stays
-    /// reserved and frozen. `clear_retry` clears the slot's serve-retry backoff; a failure that
-    /// every retry will repeat keeps it instead.
+    /// The Goodbye makes the joiner report `Disconnected`, and the re-armed endpoint lets its
+    /// rebuilt session join again. The slot stays reserved and frozen. `clear_retry` clears the
+    /// slot's serve backoff; a failure that every retry repeats keeps it.
     #[cfg(feature = "hot-join")]
     fn fail_close_abandoned_joiner(
         &mut self,
@@ -133,9 +123,8 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Turns joiners away from a halted host (#1175). The host never advances again, so a join
-    /// would leave the joiner on a dead session. Aborts every open serve, and dismisses its joiner
-    /// and the joiner behind each new request.
+    /// Turns joiners away from a halted host (#1175), which never advances again. Aborts every open
+    /// serve, and dismisses its joiner and the joiner behind each new request.
     #[cfg(feature = "hot-join")]
     fn refuse_joins_when_halted(&mut self, requesting: Vec<T::Address>) {
         // alloc-bound: at most one address per registered remote endpoint.
@@ -166,16 +155,13 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Refuses a join for a slot that shares its address with another slot (#1186), and returns
-    /// `true` if it did.
-    ///
-    /// A joiner sends input for exactly one player, but this endpoint splits every packet over all
-    /// the slots it owns, so the host would read wrong inputs. If another slot is live, a serve
-    /// would also disturb the match: with two machines it ends by disconnecting that player, with
-    /// more it pauses everyone. So a live player's request is only ignored; a joiner is told at
-    /// once.
-    ///
-    /// The builder rejects a reserved slot that shares its address, but every slot of a dropped
+    /// `true` if it did. The builder rejects such a reserved slot, but every slot of a dropped
     /// couch co-op peer becomes reserved.
+    ///
+    /// A joiner sends input for one player, but this endpoint splits every packet over all its
+    /// slots, so the host would read wrong inputs. If another slot is live, a serve would also
+    /// disconnect that player (two machines) or pause everyone (more), so the request is only
+    /// ignored. If every slot is reserved, the joiner is told at once.
     #[cfg(feature = "hot-join")]
     fn refuse_shared_address_join(&mut self, handle: PlayerHandle, addr: &T::Address) -> bool {
         let Some(endpoint) = self.player_reg.remotes.get(addr) else {
@@ -197,16 +183,15 @@ impl<T: Config> P2PSession<T> {
         true
     }
 
-    /// Host side of 2-peer hot-join: an **ack-gated, pause-based** transaction. While a serve is
-    /// open, [`advance_frame`](Self::advance_frame) pauses the host, which keeps the cached serve
-    /// frame in the prediction window.
+    /// Host side of 2-peer hot-join. While a serve is open, [`advance_frame`](Self::advance_frame)
+    /// pauses the host, which keeps the served frame in the prediction window.
     ///
-    /// 1. **Open.** For a requested reserved slot, capture the snapshot once at
-    ///    `F = last_saved_frame`. The slot stays frozen and disconnected.
+    /// 1. **Open.** For a requested reserved slot, capture the snapshot once at `F =
+    ///    last_saved_frame`. The slot stays frozen and disconnected.
     /// 2. **Re-send** the cached snapshot every poll.
-    /// 3. **Commit** when the joiner's ack matches `F`: reactivate the slot with
-    ///    `last_frame = F - 1`.
-    /// 4. **Time out** a serve open for the configured number of polls (default
+    /// 3. **Commit** when the joiner's ack matches `F`: reactivate the slot with `last_frame = F -
+    ///    1`.
+    /// 4. **Time out** after the configured polls (default
     ///    [`DEFAULT_HOT_JOIN_SERVE_TIMEOUT_POLLS`]). The slot stays reserved, so the joiner may
     ///    retry.
     ///
@@ -220,9 +205,8 @@ impl<T: Config> P2PSession<T> {
             let Some(requested) = endpoint.take_pending_join_request() else {
                 continue;
             };
-            // Only the endpoint that owns the handle may solicit its snapshot. `requested` is
-            // peer-controlled; without this check any endpoint could be served another's reserved
-            // slot and be paired to it.
+            // `requested` is peer-controlled: without this check any endpoint could be served
+            // another's reserved slot.
             if endpoint.handles().contains(&PlayerHandle::new(requested)) {
                 join_requests.push((endpoint.peer_addr(), requested));
             } else {
@@ -269,17 +253,16 @@ impl<T: Config> P2PSession<T> {
                 continue;
             }
 
-            // Every mesh of 3+ machines takes the N-peer arm, even with no survivor currently
-            // reachable. The joiner derives its role from its own registered remotes, so a 2-peer
-            // serve here would be rejected as the wrong shape on every retry.
+            // Every mesh of 3+ machines takes the N-peer arm, even with no survivor reachable: the
+            // joiner derives its role from its own remotes and would reject a 2-peer serve on every
+            // retry.
             let npeer_mesh = self.player_reg.remotes.len() > 1;
             let survivors = self.npeer_survivor_addrs(&addr);
             if npeer_mesh {
                 self.try_open_npeer_serve(addr, handle, survivors);
                 continue;
             }
-            // One join at a time, mesh-wide. Defensive: an N-peer serve needs more than one remote,
-            // and such a mesh takes the arm above.
+            // Defensive: a mesh that can have an N-peer serve takes the arm above.
             if self.hot_join.npeer.is_some() {
                 self.metrics.record_hot_join_serve_deferral();
                 continue;
@@ -292,9 +275,8 @@ impl<T: Config> P2PSession<T> {
                 continue;
             }
             // Never activate at or below the departed player's last frame (#1037): the host already
-            // confirmed, streamed and recorded that player's inputs through it. Under sparse saving
-            // the last saved frame can trail there; the host saves past it within `max_prediction`
-            // frames.
+            // confirmed, streamed and recorded inputs through it. Under sparse saving the last save
+            // can trail there, for at most `max_prediction` frames.
             if self
                 .local_connect_status
                 .get(handle.as_usize())
@@ -305,8 +287,7 @@ impl<T: Config> P2PSession<T> {
             }
             // Never activate at or below a frame the replay already holds (#1046). An advance that
             // fails after recording drops its save and returns `last_saved_frame` to an earlier
-            // value (#933) while the replay keeps those frames. The retry saves again past them.
-            // This happens in both save modes.
+            // value (#933), in both save modes. The retry saves past it again.
             if activation_frame <= self.last_recorded_frame {
                 self.metrics.record_hot_join_serve_deferral();
                 continue;
@@ -326,16 +307,14 @@ impl<T: Config> P2PSession<T> {
                 continue;
             }
 
-            // After a timed-out attempt the host must make bounded forward progress before the next
-            // pause. Checked before capturing the (potentially large) snapshot.
+            // Checked before capturing the (potentially large) snapshot.
             if !self.hot_join.serve_retry_allows(handle, activation_frame) {
                 self.metrics.record_hot_join_serve_deferral();
                 continue;
             }
 
             if !self.checksum_basis.is_representable() {
-                // More frozen slots than the bounded basis can name: the joiner could never keep
-                // such a snapshot's tokens canonical.
+                // More frozen slots than the bounded basis can name.
                 continue;
             }
 
@@ -368,14 +347,12 @@ impl<T: Config> P2PSession<T> {
             if !self.player_reg.remotes.contains_key(&addr) {
                 continue;
             }
-            // A real Input(F) can overtake the snapshot ack. Defer input until Phase 3 reactivates
-            // the slot; otherwise the protocol acks F while the slot is still disconnected, and the
-            // session rejects F+1 forever as a sequence gap.
+            // A real Input(F) can overtake the snapshot ack. Undeferred, the protocol would ack F
+            // while the slot is still disconnected, and the session would reject F+1 forever as a
+            // sequence gap.
             if let Some(endpoint) = self.player_reg.remotes.get_mut(&addr) {
                 endpoint.set_defer_input_processing(true);
             }
-            // Do not send here: Phase 2 below is the only send site, so `polls_since_serve` counts
-            // sends exactly.
             self.hot_join.joining.insert(
                 handle,
                 JoinServe {
@@ -385,9 +362,8 @@ impl<T: Config> P2PSession<T> {
                     polls_since_serve: 0,
                 },
             );
-            // Frames below `F` are final. Spectators and the replay were held below the activation
-            // frame a serve could pick (#1037), and the commit blanks the slot's history below `F`,
-            // so flush them while the frozen branch can still serve them.
+            // Frames below `F` are final, but were held back while a serve could pick them (#1037).
+            // The commit blanks the slot's history below `F`, so flush them now.
             let final_frame = activation_frame.saturating_prev();
             if let Err(error) = self.send_confirmed_inputs_to_spectators(final_frame) {
                 report_violation!(
@@ -412,13 +388,12 @@ impl<T: Config> P2PSession<T> {
             }
         }
 
-        // Phase 3: commit on the ack. An input stream that starts at the activation frame is the
-        // same evidence (#953): the joiner sends input only after it applied, and its unacked
-        // stream begins at `F`. So a join whose acks are lost still commits.
+        // Phase 3: commit on the ack, or on an input stream that starts at `F` (#953): the joiner
+        // sends input only after it applied. So a join whose acks are lost still commits.
         //
-        // An ack for another frame, or input that starts elsewhere, proves the joiner runs on a
-        // snapshot from an earlier, aborted serve. This serve cannot succeed, so fail closed now
-        // rather than pause until the timeout.
+        // An ack for another frame, or input that starts elsewhere, proves that the joiner runs on
+        // an earlier, aborted serve. This serve cannot succeed, so fail closed now rather than
+        // pause until the timeout.
         let mut acks: Vec<PlayerHandle> = Vec::new();
         let mut split: Vec<(PlayerHandle, T::Address, Frame)> = Vec::new();
         for (&handle, serve) in &self.hot_join.joining {
@@ -444,14 +419,13 @@ impl<T: Config> P2PSession<T> {
             let addr = serve.addr.clone();
 
             // A host with input delay `d` has already recorded `[F, F + d]`. If
-            // `pending_output_limit` cannot hold that window, the joiner could never confirm past
-            // `F` while both peers keep the link alive (#953). So plan it before touching the slot,
-            // and end the join if it does not fit.
+            // `pending_output_limit` cannot hold that, the joiner could never confirm past `F`
+            // while both links stay alive (#953), so end the join before touching the slot.
             let Some(backfill) = self.plan_joiner_backfill(&addr, activation_frame) else {
                 self.abort_hot_join_serve(handle);
                 self.fail_close_abandoned_joiner(handle, &addr, activation_frame, false);
-                // The limit is configuration, so every retry fails the same way: charge the growing
-                // backoff of a timed-out serve.
+                // The limit is configuration, so every retry fails the same way. Grow the backoff,
+                // as after a timeout.
                 self.hot_join.record_serve_timeout(handle, activation_frame);
                 continue;
             };
@@ -485,20 +459,17 @@ impl<T: Config> P2PSession<T> {
                 continue;
             }
             self.record_committed_reactivation(handle, activation_frame);
-            // Re-simulate from F so the prediction for the reactivated slot anchors there. The host
-            // is paused at F + 1; without this its first request would anchor at F + 1, the
-            // joiner's real input for F would be dropped as late, and the host would keep F
-            // simulated with the stale frozen input. See "Re-simulation from the activation frame"
-            // in `docs/specs/hot-join-lifecycle.md`.
+            // The host is paused at F + 1. Without a re-simulation from F, the joiner's real input
+            // for F would be dropped as late and the host would keep the stale frozen one. See
+            // "Re-simulation from the activation frame" in `docs/specs/hot-join-lifecycle.md`.
             self.disconnect_frame = if self.disconnect_frame.is_null() {
                 activation_frame
             } else {
                 std::cmp::min(self.disconnect_frame, activation_frame)
             };
-            // A freshly rearmed endpoint can commit a serve before `advance_frame` ever queued the
-            // host's input at F. Without the backfill the joiner would receive F+1 first and reject
-            // the whole stream. Planned above, so only a vanished endpoint, which the helper
-            // reports, can fail.
+            // A freshly rearmed endpoint can commit before `advance_frame` queued the host's input
+            // at F, and the joiner would reject a stream that starts at F+1. Only a vanished
+            // endpoint, which the helper reports, can fail here.
             let _window_queued = self.apply_joiner_backfill(&addr, backfill);
             if let Some(endpoint) = self.player_reg.remotes.get_mut(&addr) {
                 endpoint.set_defer_input_processing(false);
@@ -510,8 +481,7 @@ impl<T: Config> P2PSession<T> {
             self.enqueue_event(FortressEvent::PeerJoined { handle, addr });
         }
 
-        // Phase 4: time out. Phase 2 incremented the counter this poll, so `>=` keeps a serve open
-        // for exactly the documented number of polls.
+        // Phase 4: time out. Phase 2 already counted this poll.
         let serve_timeout_polls = self.hot_join.serve_timeout_polls;
         let timed_out: Vec<PlayerHandle> = self
             .hot_join
@@ -533,8 +503,6 @@ impl<T: Config> P2PSession<T> {
                 handle,
                 serve_timeout_polls
             );
-            // The next serve opens only after the host has advanced a growing number of frames (1,
-            // 2, 4, ...).
             self.hot_join.record_serve_timeout(handle, served_frame);
             self.abort_hot_join_serve(handle);
         }
@@ -567,10 +535,9 @@ impl<T: Config> P2PSession<T> {
         survivors
     }
 
-    /// Opens an N-peer serve for `handle`, if every fail-closed gate that makes the snapshot frame
-    /// `S` equal the survivor cap `L` holds. On a gate failure the request is dropped; the joiner
-    /// re-requests every poll, so a transient failure heals and a configuration failure repeats its
-    /// violation.
+    /// Opens an N-peer serve for `handle`, if every gate that makes the snapshot frame `S` equal
+    /// the survivor cap `L` holds. Otherwise the request is dropped; the joiner repeats it every
+    /// poll.
     #[cfg(feature = "hot-join")]
     pub(super) fn try_open_npeer_serve(
         &mut self,
@@ -588,9 +555,8 @@ impl<T: Config> P2PSession<T> {
             return;
         }
 
-        // R2a: `S = L` needs saved state at exactly the last-sent frame, which only
-        // `SaveMode::EveryFrame` guarantees. Under sparse saving the older frame could pick an `F`
-        // that survivors already committed frozen.
+        // R2a: `S = L` needs saved state at exactly the last-sent frame. An older one could pick an
+        // `F` that survivors already committed frozen.
         if self.save_mode != SaveMode::EveryFrame {
             report_violation!(
                 ViolationSeverity::Warning,
@@ -603,9 +569,8 @@ impl<T: Config> P2PSession<T> {
         }
 
         // R2b: the survivor cap is the minimum of the coordinator's gossiped local last-input
-        // frames, which include input delay. With a delay the cap sits at a frame the coordinator
-        // has not simulated, so no correct snapshot exists. Checked per serve because the delay can
-        // change at runtime. A coordinator with no local players gossips no cap at all.
+        // frames. With an input delay that is a frame it has not simulated. Checked per serve
+        // because the delay can change at runtime.
         let snapshot_frame = self.sync_layer.last_saved_frame();
         if snapshot_frame.is_null() {
             self.metrics.record_hot_join_serve_deferral();
@@ -657,12 +622,11 @@ impl<T: Config> P2PSession<T> {
             return;
         }
 
-        // The served slot's freeze must be mesh-converged here before a serve opens: a survivor
-        // that still claims it connected has an unknown freeze, and a claim below the local freeze
-        // means this coordinator owes a mine-down that would rewrite the snapshot. Both heal within
-        // a few polls. A NULL local freeze is already the global minimum (and a never-occupied
-        // slot's survivors claim it connected forever), so it skips the check. See "Freeze
-        // convergence before a serve opens" in `docs/specs/hot-join-lifecycle.md`.
+        // The slot's freeze must be mesh-converged before a serve opens: a survivor that claims it
+        // connected has an unknown freeze, and a claim below the local freeze owes a mine-down that
+        // would rewrite the snapshot. Both heal within a few polls. A NULL local freeze is already
+        // the minimum. See "Freeze convergence before a serve opens" in
+        // `docs/specs/hot-join-lifecycle.md`.
         {
             let Some(local_freeze) = self
                 .local_connect_status
@@ -709,13 +673,12 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Returns `true` while the last serve's commit may be unheard, so a new serve must not replace
-    /// its announcement (#1148).
+    /// its announcement (#1148). A survivor that missed it would have to guess it from the next
+    /// directive, and a joiner that missed it cannot take part in the next serve.
     ///
-    /// A survivor that missed a commit would have to guess it from the next directive. A joiner
-    /// that missed it cannot take part in the next serve until it hears. An abort needs no wait:
-    /// a survivor's guess is right without the message, and
+    /// An abort needs no wait: a survivor's guess is then right, and
     /// [`answer_npeer_snapshot_acks`](Self::answer_npeer_snapshot_acks) keeps telling the joiner.
-    /// The wait is bounded, so a peer that never answers cannot block other joins for good.
+    /// The wait is bounded, so a silent peer cannot block other joins for good.
     #[cfg(feature = "hot-join")]
     pub(super) fn npeer_commit_blocks_serve(&self) -> bool {
         let Some(post) = &self.hot_join.npeer_post else {
@@ -737,11 +700,9 @@ impl<T: Config> P2PSession<T> {
         !post.awaiting_ack.is_empty() || (joiner_running && !joiner_heard)
     }
 
-    /// Answers each joiner that still acks the snapshot of a concluded N-peer serve.
-    ///
-    /// A buffered joiner acks every poll and never requests again, so without an answer it waits
-    /// until it tears down. This does not depend on [`NPeerPostServe`], which the next serve
-    /// replaces (#1148).
+    /// Answers each joiner that still acks the snapshot of a concluded N-peer serve. It acks every
+    /// poll and never requests again, so without an answer it waits until it tears down.
+    /// Independent of [`NPeerPostServe`], which the next serve replaces (#1148).
     #[cfg(feature = "hot-join")]
     pub(super) fn answer_npeer_snapshot_acks(&mut self) {
         for (addr, outcome) in &self.hot_join.npeer_outcomes {
@@ -783,13 +744,13 @@ impl<T: Config> P2PSession<T> {
         self.hot_join.npeer_outcomes.insert(addr.clone(), outcome); // alloc-bound: one entry per remote endpoint (registry-sized).
     }
 
-    /// Returns `true` while a freeze-frame convergence re-adjust that would re-simulate from at or
-    /// below `snapshot_frame` is owed but not yet applied: endpoint claims merge during the poll,
-    /// but [`update_player_disconnects`](Self::update_player_disconnects) runs only inside
+    /// Returns `true` while a freeze re-adjust that would re-simulate from at or below
+    /// `snapshot_frame` is owed but not applied: claims merge during the poll, but
+    /// [`update_player_disconnects`](Self::update_player_disconnects) runs only inside
     /// `advance_frame`.
     ///
-    /// A read-only dry run of the re-adjust trigger, folding claims exactly as the real fold does.
-    /// The serve poll uses it to defer a capture, or to abort a serve that already captured.
+    /// A read-only dry run that folds claims exactly as the real fold does. The serve poll uses it
+    /// to defer a capture, or to abort a serve that already captured.
     #[cfg(feature = "hot-join")]
     pub(super) fn npeer_owed_freeze_readjust_at_or_below(&self, snapshot_frame: Frame) -> bool {
         for handle_idx in 0..self.num_players {
@@ -840,16 +801,15 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Captures the N-peer serve snapshot at `S`, with the **bridge inputs**: the confirmed inputs
-    /// at `S` for every slot, in handle order. The joiner replays them to go from state@`S` to
-    /// state@`F = S + 1`. Call only once `confirmed_frame() >= S` with no misprediction pending, so
-    /// every carried input is real, never predicted.
+    /// of every slot at `S`, in handle order. They take the joiner from state@`S` to state@`F`, one
+    /// frame later. Call only once `confirmed_frame() >= S` with no misprediction pending, so that
+    /// none is predicted.
     #[cfg(feature = "hot-join")]
     pub(super) fn capture_npeer_snapshot(
         &self,
         snapshot_frame: Frame,
     ) -> Result<Option<StateSnapshot>, FortressError> {
         if !self.checksum_basis.is_representable() {
-            // An over-cap basis cannot be carried without losing per-slot identity.
             return Ok(None);
         }
         let bridge = self
@@ -862,8 +822,7 @@ impl<T: Config> P2PSession<T> {
             self.num_players,
             self.hot_join.max_snapshot_wire_bytes,
             bridge_bytes,
-            // This coordinator's own table, converged under the same capture gate. The joiner
-            // stamps from it instead of assuming every slot is live.
+            // Converged under the same capture gate.
             self.snapshot_connect_statuses(),
             &self.certified_dropped_wire(),
             self.checksum_basis.snapshot(),
@@ -873,9 +832,8 @@ impl<T: Config> P2PSession<T> {
     /// Drives the open N-peer serve one poll.
     #[cfg(feature = "hot-join")]
     pub(super) fn poll_npeer_host_serve(&mut self) {
-        // The serve is out of `npeer` for the whole poll while the capture gate folds
-        // `confirmed_frame`. Keep the relay gate's in-flight hold visible until the poll returns
-        // (#995).
+        // The serve is out of `npeer` while the capture gate folds `confirmed_frame`. Keep the
+        // relay gate's in-flight hold visible until the poll returns (#995).
         self.hot_join.serve_polling = true;
         self.drive_npeer_host_serve();
         self.hot_join.serve_polling = false;
@@ -888,9 +846,8 @@ impl<T: Config> P2PSession<T> {
         let Some(mut serve) = self.hot_join.npeer.take() else {
             return;
         };
-        // A concurrent removal can change certified membership after the capture. Abort rather than
-        // replace the bytes at the same frame: the joiner acknowledges by frame, so it could hold
-        // either version.
+        // A concurrent removal can change certified membership after the capture. Never replace the
+        // bytes at the same frame: the joiner acks by frame, so it could hold either version.
         if let Some(snapshot) = serve.snapshot.as_ref() {
             if snapshot.certified_dropped != self.certified_dropped_wire() {
                 self.abort_npeer_serve(serve);
@@ -899,7 +856,7 @@ impl<T: Config> P2PSession<T> {
         }
         serve.polls_since_serve = serve.polls_since_serve.saturating_add(1);
 
-        // Do not wait on a dead survivor's ack. It stays in `survivors`; sending to it is a no-op.
+        // Do not wait on a dead survivor's ack.
         serve.pending_acks.retain(|addr| {
             self.player_reg
                 .remotes
@@ -913,8 +870,7 @@ impl<T: Config> P2PSession<T> {
             }
         }
 
-        // Drain every survivor, not only pending ones, so a duplicate ack cannot linger in the
-        // endpoint's single slot.
+        // Drain every survivor, or a duplicate ack lingers in the endpoint's single slot.
         for addr in &serve.survivors {
             let Some(endpoint) = self.player_reg.remotes.get_mut(addr) else {
                 continue;
@@ -923,8 +879,8 @@ impl<T: Config> P2PSession<T> {
                 continue;
             };
             if ack.concluded {
-                // Never a reopen ack (#1084): it belongs to an earlier attempt, because an honest
-                // survivor has heard no outcome for this one.
+                // It belongs to an earlier attempt: an honest survivor has heard no outcome for
+                // this one (#1084).
                 if ack.handle == serve.handle.as_usize() && ack.frame == serve.activation_frame {
                     report_violation!(
                         ViolationSeverity::Warning,
@@ -957,9 +913,9 @@ impl<T: Config> P2PSession<T> {
 
         // A freeze claim that arrived this poll can satisfy the capture gate while the state
         // rewrite it owes still waits for `advance_frame`. Before the capture, defer; after it,
-        // abort. Never recapture at the same `S`: the joiner keeps the first snapshot it receives
-        // and acks by frame, so it could hold the stale bytes. See "Freeze re-adjust owed during a
-        // serve" in `docs/specs/hot-join-lifecycle.md`.
+        // abort: the joiner acks by frame, so a recapture at the same `S` could not be told from
+        // the stale bytes. See "Freeze re-adjust owed during a serve" in
+        // `docs/specs/hot-join-lifecycle.md`.
         let owed_readjust = self.npeer_owed_freeze_readjust_at_or_below(serve.snapshot_frame);
         if owed_readjust && serve.snapshot.is_some() {
             report_violation!(
@@ -973,9 +929,8 @@ impl<T: Config> P2PSession<T> {
             return;
         }
 
-        // R1: capture only a fully confirmed, non-speculative state at `S`. The paused arm of
-        // `advance_frame` repairs a pending misprediction; this gate waits for it. If delivery lag
-        // exceeds the prediction window, survivors' claims never reach `S` and every attempt times
+        // R1: capture only a fully confirmed state at `S`. The paused `advance_frame` repairs a
+        // pending misprediction. If delivery lag exceeds the prediction window, every attempt times
         // out below: a failed join, never a wrong `F`.
         if serve.snapshot.is_none()
             && !owed_readjust
@@ -989,8 +944,7 @@ impl<T: Config> P2PSession<T> {
                 match self.capture_npeer_snapshot(serve.snapshot_frame) {
                     Ok(Some(snapshot)) => serve.snapshot = Some(snapshot),
                     Ok(None) => {
-                        // Should not happen under the EveryFrame gate; retry next poll, bounded by
-                        // the timeout.
+                        // Should not happen under the EveryFrame gate; retry until the timeout.
                     },
                     Err(e) => {
                         report_violation!(
@@ -1003,9 +957,8 @@ impl<T: Config> P2PSession<T> {
                     },
                 }
             } else {
-                // A late input can trigger a rollback repair after the serve opens and move
-                // `last_saved` off S. No bytes were sent yet, so abort now and let the retry pick a
-                // later frame.
+                // A late input can trigger a rollback repair that moves `last_saved` off S. No
+                // bytes were sent yet, so let the retry pick a later frame.
                 report_violation!(
                     ViolationSeverity::Warning,
                     ViolationKind::FrameSync,
@@ -1039,15 +992,13 @@ impl<T: Config> P2PSession<T> {
             }
         }
 
-        // Commit only when the joiner has the snapshot and every live survivor has reopened and
-        // acked. Resuming earlier would lift the cap and let a survivor commit `F` frozen, which
+        // Resuming before every live survivor has reopened would let one commit `F` frozen, which
         // cannot be undone.
         if serve.joiner_acked && serve.pending_acks.is_empty() {
             self.commit_npeer_serve(serve);
             return;
         }
 
-        // A liveness bound only, never a safety lever.
         if serve.polls_since_serve >= self.hot_join.serve_timeout_polls {
             let served_frame = serve.snapshot_frame;
             let handle = serve.handle;
@@ -1082,7 +1033,7 @@ impl<T: Config> P2PSession<T> {
         } = serve;
 
         self.hot_join.clear_serve_retry(handle);
-        // Read before the status flip below; it arms the serving floor.
+        // Read before the status flip below.
         let frozen_bound = self
             .local_connect_status
             .get(handle.as_usize())
@@ -1115,13 +1066,12 @@ impl<T: Config> P2PSession<T> {
             return;
         }
         // Defense in depth: the wait gate and the paused spectator flush already keep requests
-        // below `F` from reaching this coordinator.
+        // below `F` away.
         if let Err(e) =
             self.sync_layer
                 .set_reactivation_floor(handle, activation_frame, frozen_bound)
         {
-            // Unreachable by construction: `reactivate_player_at_frame` validated the same handle
-            // just above.
+            // Unreachable: `reactivate_player_at_frame` validated the same handle.
             report_violation!(
                 ViolationSeverity::Error,
                 ViolationKind::InternalError,
@@ -1142,15 +1092,14 @@ impl<T: Config> P2PSession<T> {
         }
         self.record_committed_reactivation(handle, activation_frame);
         self.coordinated_drop.certified_dropped.remove(&handle);
-        // Anchor the slot's prediction at F, so the joiner's first real input is accepted and
-        // compared. The pause pinned `current == F`, so nothing is re-simulated.
+        // Anchor the slot's prediction at F, so the joiner's first real input is compared. The
+        // pause pinned `current == F`, so nothing is re-simulated.
         self.disconnect_frame = if self.disconnect_frame.is_null() {
             activation_frame
         } else {
             std::cmp::min(self.disconnect_frame, activation_frame)
         };
 
-        // This is the commit, so the merge reactivation floor arms here.
         self.reset_reactivated_slot_gossip(
             handle,
             activation_frame,
@@ -1187,10 +1136,9 @@ impl<T: Config> P2PSession<T> {
         });
     }
 
-    /// Concludes an N-peer serve unsuccessfully: announces `JoinAborted`, clears the joiner
-    /// endpoint's stale `pending_output` (see
-    /// [`abort_hot_join_serve`](Self::abort_hot_join_serve)), arms the next-serve guard, and
-    /// resumes. The slot stays reserved, so the joiner can retry.
+    /// Concludes an N-peer serve unsuccessfully: announces `JoinAborted`, clears the joiner's stale
+    /// `pending_output` (see [`abort_hot_join_serve`](Self::abort_hot_join_serve)), arms the
+    /// next-serve guard, and resumes. The slot stays reserved, so the joiner can retry.
     #[cfg(feature = "hot-join")]
     pub(super) fn abort_npeer_serve(&mut self, serve: NPeerServe<T>) {
         let NPeerServe {
@@ -1251,10 +1199,9 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Announces a concluded attempt's outcome one poll: a bounded burst, then every poll to each
-    /// survivor that has not acknowledged it with a concluded `ReactivateSlotAck`, for up to the
-    /// serve timeout (#1084). A survivor's waiting ack proves that it has not heard the outcome and
-    /// re-arms one resend. The memo lives until the next N-peer serve;
+    /// Announces a concluded attempt's outcome, one poll: a bounded burst, then every poll to each
+    /// survivor that has not sent a concluded `ReactivateSlotAck`, for up to the serve timeout
+    /// (#1084). Lives until the next N-peer serve;
     /// [`answer_npeer_snapshot_acks`](Self::answer_npeer_snapshot_acks) answers the joiner.
     #[cfg(feature = "hot-join")]
     pub(super) fn poll_npeer_post_serve(&mut self) {
@@ -1264,7 +1211,7 @@ impl<T: Config> P2PSession<T> {
 
         post.hold_polls_left = post.hold_polls_left.saturating_sub(1);
 
-        // A reopened survivor re-acks until it hears the outcome; a concluded ack ends its resends.
+        // A waiting ack proves that the survivor has not heard the outcome.
         for addr in &post.survivors {
             let Some(endpoint) = self.player_reg.remotes.get_mut(addr) else {
                 continue;
@@ -1292,7 +1239,7 @@ impl<T: Config> P2PSession<T> {
         if burst {
             post.resends_left -= 1;
         }
-        // Counts only polls past the burst, so a serve timeout shorter than the burst still leaves
+        // Counts only polls past the burst, or a serve timeout shorter than the burst would skip
         // this phase.
         let until_acked = !burst && post.ack_wait_polls_left > 0 && !post.awaiting_ack.is_empty();
         if until_acked {
@@ -1327,12 +1274,12 @@ impl<T: Config> P2PSession<T> {
         self.hot_join.npeer_post = Some(post);
     }
 
-    /// Re-seeds every endpoint's cached view of a reactivated slot to `{connected, F - 1}`, and
-    /// bootstraps the joiner endpoint's caches for every other slot.
+    /// Re-seeds every endpoint's cached view of a reactivated slot to `{connected, F - 1}`, and the
+    /// joiner endpoint's caches for every other slot.
     ///
-    /// The gossip merge is sticky-disconnected, so without the re-seed `update_player_disconnects`
-    /// would re-apply the drop to the reopened slot forever (see
-    /// [`UdpProtocol::seed_peer_connect_status_for_reactivation`]). The rebuilt joiner endpoint's
+    /// The gossip merge is sticky-disconnected, so otherwise `update_player_disconnects` would
+    /// re-apply the drop to the reopened slot forever (see
+    /// [`UdpProtocol::seed_peer_connect_status_for_reactivation`]), and the joiner endpoint's
     /// default `{connected, NULL}` caches would pin the confirmed frame at `NULL` until its first
     /// gossip (see [`UdpProtocol::seed_peer_connect_status_for_joiner_bootstrap`]).
     ///
@@ -1359,9 +1306,8 @@ impl<T: Config> P2PSession<T> {
             if addr != joiner_addr {
                 continue;
             }
-            // Live slots are claimed through at most `S = F - 1`, which the acked snapshot covers.
-            // Dropped slots keep the agreed frozen view: claiming them connected would block their
-            // exclusion from the confirmed fold.
+            // Live slots are claimed through at most `S`, which the acked snapshot covers. Claiming
+            // a dropped slot connected would block its exclusion from the confirmed fold.
             for (idx, local) in self.local_connect_status.iter().enumerate() {
                 let bootstrap_handle = PlayerHandle::new(idx);
                 if bootstrap_handle == handle {
@@ -1381,27 +1327,23 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// The N-peer coordinator's paused `advance_frame`: never advances to a new frame (the pause is
-    /// the survivor cap), but repairs mispredictions at or below `S` so the capture gate can be
-    /// satisfied.
+    /// The N-peer coordinator's paused `advance_frame`: never advances to a new frame (the survivor
+    /// cap), but repairs mispredictions at or below `S`, which the capture gate waits for.
     ///
-    /// It still streams confirmed inputs to spectators and the replay: the commit blanks the slot's
-    /// history below `F`, so any frame owed below `F - 1` must be flushed while the frozen branch
-    /// can serve it.
+    /// It still streams to spectators and the replay: the commit blanks the slot's history below
+    /// `F`, so every frame below that must be flushed while the frozen branch can serve it.
     #[cfg(feature = "hot-join")]
     pub(super) fn advance_frame_npeer_paused(&mut self) -> FortressResult<RequestVec<T>> {
         let mut requests = RequestVec::<T>::new();
 
-        // Inputs for frames never requested cannot create mispredictions, so this repairs only
-        // speculation from before the pause.
+        // Only speculation from before the pause can be wrong here.
         let confirmed_frame = self.confirmed_frame_fold();
 
         // Before the flush, as in the normal advance (#1176).
         let rollback_target = self.plan_rollback(confirmed_frame)?;
 
         // Flush before the rollback, so a flush failure cannot discard a built batch. No input is
-        // discarded while paused (`set_last_confirmed_frame` is not called): the snapshot still
-        // needs its source data.
+        // discarded while paused: the snapshot still needs its source data.
         self.send_confirmed_inputs_to_spectators(confirmed_frame)?;
 
         if let Some(load_target) = rollback_target {
@@ -1430,8 +1372,8 @@ impl<T: Config> P2PSession<T> {
     /// reopen, and applies the coordinator's `JoinCommitted`/`JoinAborted`.
     #[cfg(feature = "hot-join")]
     pub(super) fn poll_npeer_survivor(&mut self) {
-        // Drain even messages this session will reject, so the endpoints' single slots cannot hold
-        // stale ones.
+        // Drain even messages this session will reject, or they linger in the endpoints' single
+        // slots.
         let mut directives: Vec<(T::Address, crate::network::messages::ReactivateSlot)> =
             Vec::new(); // alloc-bound: at most one buffered directive per remote endpoint (registry-sized).
         let mut committed: Vec<(T::Address, crate::network::messages::JoinCommitted)> = Vec::new(); // alloc-bound: at most one per remote endpoint (registry-sized).
@@ -1461,9 +1403,9 @@ impl<T: Config> P2PSession<T> {
             self.acknowledge_concluded_lifecycle(&sender, body.handle, body.frame);
         }
 
-        // While reopened and pending, re-ack every poll: the coordinator answers with one more
-        // outcome resend. The survivor never guesses the outcome. Input progress does not prove a
-        // commit, because a live joiner legally feeds the reopened queue before an eventual abort.
+        // Re-ack every poll: the coordinator answers with one more outcome. The survivor never
+        // guesses it. Input progress does not prove a commit, because a live joiner legally feeds
+        // the reopened queue before an abort.
         if let Some(pending) = &self.hot_join.pending_reactivation {
             if pending.reopened {
                 let handle = pending.handle.as_usize();
@@ -1476,15 +1418,15 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Backfills this session's own inputs for the activation window `[F, last_added]` into the
-    /// joiner endpoint's send queue. Returns `false` if the window cannot be delivered; nothing is
-    /// queued then, and the caller decides what that means for the join (#953).
+    /// Queues this session's own inputs for the activation window `[F, last_added]` toward the
+    /// joiner. Returns `false`, with nothing queued, if the window cannot be delivered; the caller
+    /// decides what that means for the join (#953).
     ///
-    /// Every peer owes the joiner its inputs from `F`, but a survivor advanced up to
-    /// `rollback_window` frames past `F` before its joiner channel existed. Those frames were never
-    /// queued toward the joiner, so without the backfill it could never confirm past `F`. The
-    /// endpoint must be `Running`: [`UdpProtocol::enqueue_replicated_input`] silently does nothing
-    /// otherwise. See "Activation-window backfill" in `docs/specs/hot-join-lifecycle.md`.
+    /// A survivor advances up to `rollback_window` frames past `F` before its joiner channel
+    /// exists. Those frames were never queued, so without the backfill the joiner could never
+    /// confirm past `F`. The endpoint must be `Running`: [`UdpProtocol::enqueue_replicated_input`]
+    /// silently does nothing otherwise. See "Activation-window backfill" in
+    /// `docs/specs/hot-join-lifecycle.md`.
     #[cfg(feature = "hot-join")]
     #[must_use = "a false result means the joiner cannot receive this session's inputs from F"]
     pub(super) fn backfill_joiner_pending_inputs(
@@ -1511,9 +1453,8 @@ impl<T: Config> P2PSession<T> {
         if locals.is_empty() {
             return Some(JoinerBackfill::Covered);
         }
-        // The most recent frame every local queue has recorded. `Frame::NULL` sorts below every
-        // real frame, so an empty queue counts as covered: the organic stream will start at F or
-        // earlier.
+        // The most recent frame every local queue has recorded. `Frame::NULL` sorts first, so an
+        // empty queue counts as covered.
         let mut ceiling: Option<Frame> = None;
         for &local in &locals {
             match self.sync_layer.last_added_frame(local) {
@@ -1521,8 +1462,8 @@ impl<T: Config> P2PSession<T> {
                     ceiling = Some(ceiling.map_or(frame, |seen| std::cmp::min(seen, frame)));
                 },
                 Err(e) => {
-                    // Unreachable: `locals` comes from the registry. Report it; a silent skip would
-                    // hide the stall this helper prevents.
+                    // Unreachable: `locals` comes from the registry. A silent skip would hide the
+                    // stall this prevents.
                     report_violation!(
                         ViolationSeverity::Error,
                         ViolationKind::InternalError,
@@ -1542,9 +1483,8 @@ impl<T: Config> P2PSession<T> {
         }
 
         let endpoint = self.player_reg.remotes.get(joiner_addr)?;
-        // Enqueueing on a non-Running endpoint is a silent no-op and its capacity reads as
-        // unlimited, so a backfill here would look successful and deliver nothing. Only the
-        // defensive reopen on an unexpected commit can reach this.
+        // Enqueueing here would look successful and deliver nothing. Only the defensive reopen on
+        // an unexpected commit can reach this.
         if !endpoint.is_running() {
             report_violation!(
                 ViolationSeverity::Warning,
@@ -1591,8 +1531,7 @@ impl<T: Config> P2PSession<T> {
             return None;
         }
 
-        // Gather everything before touching the endpoint, so a missing frame cannot leave a
-        // half-cleared queue.
+        // Gather everything first, so a missing frame cannot leave a half-cleared queue.
         let mut window: Vec<BTreeMap<PlayerHandle, PlayerInput<T::Input>>> = Vec::new(); // alloc-bound: at most rollback_window frames (the pause cap bounds the window), pre-checked against the pending-output capacity above.
         let mut frame = activation_frame;
         while frame <= last_added {
@@ -1624,9 +1563,8 @@ impl<T: Config> P2PSession<T> {
         })
     }
 
-    /// Queues a planned activation-window backfill onto the joiner's endpoint
-    /// and flushes it. Returns `false` only if the endpoint vanished since the
-    /// plan, which nothing between a plan and its apply can cause.
+    /// Queues a planned backfill onto the joiner's endpoint and flushes it. Returns `false` only if
+    /// the endpoint vanished since the plan, which nothing in between can cause.
     #[cfg(feature = "hot-join")]
     pub(super) fn apply_joiner_backfill(
         &mut self,
@@ -1646,8 +1584,7 @@ impl<T: Config> P2PSession<T> {
             return false;
         };
         if clear {
-            // The queue must stay frame-monotonic from F. The joiner acked none of the cleared
-            // entries, and the window includes them.
+            // The queue must stay frame-monotonic from F. The window includes the cleared entries.
             endpoint.clear_pending_output();
         }
         for inputs in &window {
@@ -1689,11 +1626,10 @@ impl<T: Config> P2PSession<T> {
     /// Restores a reopened slot to its captured pre-reopen reserved state, for every path that
     /// closes an attempt as aborted.
     ///
-    /// The frozen value comes from the directive-time capture, because the reopened queue may
-    /// already hold a leaked joiner input (see [`PendingReactivation::pre_freeze_input`]). The
-    /// status epoch advances rather than reverting: a spectator observes the abort as a genuine
-    /// `connected -> disconnected` transition. The slot is reserved again so the rearmed joiner
-    /// endpoint stays out of the folds.
+    /// The frozen value comes from the capture, because the reopened queue may hold a leaked joiner
+    /// input (see [`PendingReactivation::pre_freeze_input`]). The status epoch advances rather than
+    /// reverting: a spectator observes the abort as a genuine `connected -> disconnected`
+    /// transition. The slot is reserved again so that the joiner endpoint stays out of the folds.
     #[cfg(feature = "hot-join")]
     pub(super) fn restore_pre_reopen_frozen_state(
         &mut self,
@@ -1726,17 +1662,17 @@ impl<T: Config> P2PSession<T> {
                 handle
             );
         }
-        // The attempt introduced a later spectator status era. Keep the canonical membership
-        // generation, but release the prior drop certificate's cut-ownership shield so ordinary
-        // gossip convergence, and its fail-closed path, can run again.
+        // Keep the canonical membership generation, but release the prior drop certificate's
+        // cut-ownership shield, so that ordinary gossip convergence, and its fail-closed path, can
+        // run again.
         self.coordinated_drop.committed.remove(&handle);
         self.hot_join.reserved_slots.insert(handle);
-        // Now, not at the next check: a retry's directive can reopen the slot in this same poll,
-        // which would hide that the joiner left the fold (#1167).
+        // Now, not at the next check: a retry's directive can reopen the slot in this same poll and
+        // hide that the joiner left the fold (#1167).
         self.reset_floor_round_on_prune();
 
-        // Frames at or past F may have been simulated with the joiner's real inputs, which no other
-        // survivor will confirm. Recompute them with the restored value.
+        // Frames at or past F may hold the joiner's real inputs, which no other survivor will
+        // confirm.
         self.disconnect_frame = if self.disconnect_frame.is_null() {
             frame
         } else {
@@ -1755,11 +1691,10 @@ impl<T: Config> P2PSession<T> {
     ///    only a committed era's re-drop can do.
     ///
     /// Received input (the local `last_frame`, or another peer's connected claim `>= F`) is
-    /// deliberately **not** evidence. A live joiner legally feeds reopened queues before an abort,
-    /// so treating it as a commit would freeze a leaked value no other peer holds. A wrong
-    /// "aborted" stalls the mesh or makes the joiner fail closed instead. The soundness argument
-    /// and the known residuals are in "Commit evidence for an unheard attempt" in
-    /// `docs/specs/hot-join-lifecycle.md`.
+    /// deliberately **not** evidence: a live joiner legally feeds reopened queues before an abort,
+    /// so counting it would freeze a leaked value no other peer holds. A wrong "aborted" stalls the
+    /// mesh or makes the joiner fail closed instead. See "Commit evidence for an unheard attempt"
+    /// in `docs/specs/hot-join-lifecycle.md`.
     #[cfg(feature = "hot-join")]
     pub(super) fn npeer_attempt_commit_evidence(&self, handle: PlayerHandle, frame: Frame) -> bool {
         if std::cmp::max(
@@ -1775,9 +1710,9 @@ impl<T: Config> P2PSession<T> {
         })
     }
 
-    /// Closes a reopened attempt whose outcome this survivor missed, as `committed` says (see
-    /// [`Self::npeer_attempt_commit_evidence`]): a commit leaves the slot live, an abort applies
-    /// the pre-reopen restore.
+    /// Closes a reopened attempt whose outcome this survivor missed: `committed`
+    /// ([`Self::npeer_attempt_commit_evidence`]) leaves the slot live, otherwise the pre-reopen
+    /// state is restored.
     #[cfg(feature = "hot-join")]
     pub(super) fn close_unheard_reopened_attempt(&mut self, committed: bool) {
         let Some(pending) = self.hot_join.pending_reactivation.take() else {
@@ -1789,9 +1724,8 @@ impl<T: Config> P2PSession<T> {
             self.coordinated_drop
                 .certified_dropped
                 .remove(&pending.handle);
-            // A stale disconnected claim may have re-stuck the cached views since the reopen. This
-            // close is the commit evidence, so the merge reactivation floor arms here; unarmed, a
-            // stale pre-attempt carrier could re-drop the committed slot below F - 1.
+            // A stale disconnected claim may have re-stuck the cached views since the reopen.
+            // Unarmed, one could re-drop the committed slot below F - 1.
             self.reset_reactivated_slot_gossip(
                 pending.handle,
                 pending.frame,
@@ -1799,9 +1733,9 @@ impl<T: Config> P2PSession<T> {
                 FloorArming::CommitEvidence,
             );
         } else {
-            // Connected gossip at or past F is not commit evidence, but it means the attempt may
-            // have committed while this survivor was starved of every other signal, and then this
-            // restore can stall the mesh. Leave operators a trace.
+            // Connected gossip at or past F is not evidence, but the attempt may have committed
+            // while this survivor was starved of every other signal. Then this restore can stall
+            // the mesh, so leave operators a trace.
             if self.player_reg.remotes.values().any(|endpoint| {
                 let claim = endpoint.peer_connect_status(pending.handle);
                 !claim.disconnected && claim.last_frame >= pending.frame
@@ -1827,16 +1761,15 @@ impl<T: Config> P2PSession<T> {
 
     /// Closes a reopened pending reactivation when its joiner's endpoint dies.
     ///
-    /// Otherwise the pending entry would outlive the drop: it exempts the slot from the disconnect
-    /// fold and blocks every later directive, so losing the coordinator too would wedge the slot
-    /// mesh-wide. The outcome is read from
-    /// [`npeer_attempt_commit_evidence`](Self::npeer_attempt_commit_evidence). After a commit, the
+    /// Otherwise the entry would outlive the drop: it exempts the slot from the disconnect fold and
+    /// blocks every later directive, so losing the coordinator too would wedge the slot mesh-wide.
+    /// After a commit ([`npeer_attempt_commit_evidence`](Self::npeer_attempt_commit_evidence)), the
     /// caller's ordinary disconnect handling freezes the slot; after an abort, the pre-reopen state
     /// is restored.
     ///
-    /// A pre-reopen pending is left alone: the slot is still reserved, the coordinator's timeout
-    /// owns the attempt, and any future directive can supersede it. See "Joiner endpoint death
-    /// while reopened" in `docs/specs/hot-join-lifecycle.md`.
+    /// A pre-reopen pending is left alone: the slot is still reserved and the coordinator's timeout
+    /// owns the attempt. See "Joiner endpoint death while reopened" in
+    /// `docs/specs/hot-join-lifecycle.md`.
     #[cfg(feature = "hot-join")]
     pub(super) fn close_reopened_pending_on_joiner_endpoint_death(&mut self, addr: &T::Address) {
         let Some(pending) = &self.hot_join.pending_reactivation else {
@@ -1859,14 +1792,14 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Closes a reopened pending reactivation before a user-initiated disconnect or removal of its
-    /// joiner. [`halt_and_disconnect`](Self::halt_and_disconnect) and
-    /// [`remove_player`](Self::remove_player) call this first.
+    /// joiner ([`halt_and_disconnect`](Self::halt_and_disconnect),
+    /// [`remove_player`](Self::remove_player)).
     ///
     /// Otherwise the kick would freeze the slot at its local receipt, which a leaked joiner input
-    /// can have raised to `>= F`. That would mint a `{disconnected, >= F}` claim in an aborted
-    /// world, the one claim [`npeer_attempt_commit_evidence`](Self::npeer_attempt_commit_evidence)
-    /// relies on never existing there. After an abort the kick then reports the slot already
-    /// disconnected; after a commit it proceeds as an ordinary drop.
+    /// can have raised to `>= F`: a `{disconnected, >= F}` claim in an aborted world, which
+    /// [`npeer_attempt_commit_evidence`](Self::npeer_attempt_commit_evidence) relies on never
+    /// existing. After an abort the kick reports the slot already disconnected; after a commit it
+    /// is an ordinary drop.
     #[cfg(feature = "hot-join")]
     pub(super) fn close_reopened_pending_before_user_disconnect(&mut self, addr: &T::Address) {
         let Some(pending) = &self.hot_join.pending_reactivation else {
@@ -1889,14 +1822,13 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Returns `true` if `frame` is past the slot's frozen bound, the confirmed fold, and the
-    /// discard high-water, so reopening there cannot rewrite history this session already confirmed
-    /// or discarded.
+    /// discard high-water, so reopening there cannot rewrite history already confirmed or
+    /// discarded.
     ///
-    /// Checked when a directive is accepted and again at both reopen sites. The coordinator's pause
-    /// protects the first check, but the pause also ends at an abort, and a pre-reopen survivor
-    /// that misses `JoinAborted` legitimately confirms past `F`. A late reopen would then re-target
-    /// discarded state on every advance, a permanent wedge. See "Activation-frame sanity at the
-    /// reopen" in `docs/specs/hot-join-lifecycle.md`.
+    /// Checked when a directive is accepted and again at both reopen sites: a pre-reopen survivor
+    /// that misses `JoinAborted` legitimately confirms past `F`, and a late reopen would then
+    /// re-target discarded state on every advance, a permanent wedge. See "Activation-frame sanity
+    /// at the reopen" in `docs/specs/hot-join-lifecycle.md`.
     #[cfg(feature = "hot-join")]
     pub(super) fn npeer_activation_frame_is_sane(&self, frame: Frame, frozen_bound: Frame) -> bool {
         !frame.is_null()
@@ -1976,11 +1908,11 @@ impl<T: Config> P2PSession<T> {
                 }
                 return;
             }
-            // R3 makes one coordinator's activation frames strictly increase, so a newer frame from
-            // the same coordinator is a genuine retry, and anything else from it is a stale
-            // duplicate, even once it died. A pre-reopen attempt yields to such a retry, or to
-            // another sender once its coordinator is gone. Among directives, only such a retry closes
-            // a reopened attempt, because it proves the outcome was missed (one join at a time).
+            // One coordinator's activation frames strictly increase (R3), so a newer frame from it
+            // is a genuine retry and anything else a stale duplicate, even once it died. A
+            // pre-reopen attempt yields to a retry, or to another sender once its coordinator is
+            // gone. A reopened attempt yields only to a retry, which proves that the outcome was
+            // missed.
             let coordinator_alive = self
                 .player_reg
                 .remotes
@@ -2017,7 +1949,7 @@ impl<T: Config> P2PSession<T> {
                 );
                 self.close_unheard_reopened_attempt(committed);
                 // Fall through: after an implied commit the slot is live, so the frozen gate below
-                // rejects the new directive until the mesh's genuine re-drop lands.
+                // rejects the new directive until the genuine re-drop lands.
             } else if newer_same_coordinator || (!coordinator_alive && !same_coordinator) {
                 report_violation!(
                     ViolationSeverity::Warning,
@@ -2047,9 +1979,8 @@ impl<T: Config> P2PSession<T> {
             }
         }
 
-        // The sender already aborted this attempt; the directive arrived reordered behind the
-        // outcome (#1090). Checked after the pending attempt, so a newer directive still concludes
-        // one whose outcome was lost.
+        // The directive was reordered behind its own abort (#1090). Checked after the pending
+        // attempt, so a newer directive still concludes one whose outcome was lost.
         if let Some(&aborted) = self
             .hot_join
             .npeer_unmatched_aborts
@@ -2069,8 +2000,7 @@ impl<T: Config> P2PSession<T> {
             }
         }
 
-        // A delayed duplicate of a concluded attempt. Reopening it would wait for lifecycle
-        // messages that no longer exist; every genuine new attempt is strictly newer (R3).
+        // A delayed duplicate of a concluded attempt, whose outcome would never come again.
         if let Some(&closed) = self.hot_join.npeer_closed_attempt_frames.get(&handle) {
             if frame <= closed {
                 report_violation!(
@@ -2108,8 +2038,8 @@ impl<T: Config> P2PSession<T> {
             );
             return;
         }
-        // An honest coordinator's F clears this by the cap argument. The discard high-water is
-        // checked too because `confirmed_frame()` can dip below it while endpoint caches churn.
+        // `confirmed_frame()` can dip below the discard high-water while endpoint caches churn, so
+        // both are checked.
         if !self.npeer_activation_frame_is_sane(frame, status.last_frame) {
             report_violation!(
                 ViolationSeverity::Warning,
@@ -2125,13 +2055,13 @@ impl<T: Config> P2PSession<T> {
             return;
         }
 
-        // The attempt assumes one mesh-agreed pre-attempt freeze, but survivors often freeze a
-        // dying peer at different frames, and a held pending suspends the re-adjust that converges
-        // them. Accepting early would let this survivor confirm receipts no other peer serves. So
-        // refuse, without recording anything: the coordinator re-sends every poll and the re-adjust
-        // runs in the next `advance_frame`. A claim above the local freeze is that peer's to
-        // re-adjust, and a NULL local freeze is already the global minimum. See "Freeze convergence
-        // before a directive is accepted" in `docs/specs/hot-join-lifecycle.md`.
+        // Survivors often freeze a dying peer at different frames, and a held pending suspends the
+        // re-adjust that converges them, so accepting early would let this survivor confirm
+        // receipts no other peer serves. Refuse without recording anything: the coordinator
+        // re-sends every poll and the re-adjust runs in the next `advance_frame`. A claim above the
+        // local freeze is that peer's to re-adjust, and a NULL local freeze is already the minimum.
+        // See "Freeze convergence before a directive is accepted" in
+        // `docs/specs/hot-join-lifecycle.md`.
         if !status.last_frame.is_null() {
             let mut any_connected_claim = false;
             let mut claim_min: Option<Frame> = None;
@@ -2142,17 +2072,15 @@ impl<T: Config> P2PSession<T> {
                 if self.hot_join.endpoint_is_reserved(endpoint) {
                     continue;
                 }
-                // The joiner reports its own slot connected, which says nothing about the
-                // pre-attempt freeze. Counting it would reject every retry once its handshake
-                // completes before the directive arrives.
+                // The joiner reports its own slot connected. Counting that would reject every retry
+                // whose handshake completes before the directive arrives.
                 if addr == &joiner_addr {
                     continue;
                 }
                 let claim = endpoint.peer_connect_status(handle);
                 // A connected claim above the local freeze is stale gossip from a peer that is
-                // ahead; it cannot undercut this freeze, and that peer's own directive gate still
-                // requires it to be frozen before it reopens. One at or below it (including the
-                // NULL default) leaves the freeze unknown.
+                // ahead, and cannot undercut this freeze. One at or below it (including the NULL
+                // default) leaves the freeze unknown.
                 if !claim.disconnected && claim.last_frame <= status.last_frame {
                     any_connected_claim = true;
                 }
@@ -2206,9 +2134,8 @@ impl<T: Config> P2PSession<T> {
             },
         }
 
-        // Reserve the slot while the attempt is pending. The joiner endpoint's fresh
-        // `{connected, NULL}` cache would otherwise pin the confirmed frame at NULL, and the
-        // coordinator's timeout owns a joiner that dies before the reopen.
+        // Reserved while the attempt is pending, or the joiner endpoint's fresh `{connected, NULL}`
+        // cache would pin the confirmed frame at NULL.
         self.hot_join.reserved_slots.insert(handle);
 
         self.hot_join.pending_reactivation = Some(PendingReactivation {
@@ -2223,9 +2150,8 @@ impl<T: Config> P2PSession<T> {
         });
     }
 
-    /// Once the joiner endpoint is `Running`, reopens the slot at `F` and acks the coordinator.
-    /// Waiting for the channel keeps the survivor from going live on a slot it cannot receive
-    /// inputs for.
+    /// Once the joiner endpoint is `Running`, and so can deliver inputs, reopens the slot at `F`
+    /// and acks the coordinator.
     #[cfg(feature = "hot-join")]
     pub(super) fn progress_pending_reactivation(&mut self) {
         let Some(pending) = &self.hot_join.pending_reactivation else {
@@ -2249,12 +2175,10 @@ impl<T: Config> P2PSession<T> {
         let joiner_addr = pending.joiner_addr.clone();
         let frozen_bound = pending.pre_freeze_status.last_frame;
 
-        // An unheard abort lets this survivor confirm past `F` while the attempt is pending; see
-        // `npeer_activation_frame_is_sane`. Cancelling is safe: the commit barrier needs this
-        // survivor's ack, which it has not sent, so the attempt cannot have committed unless the
-        // coordinator pruned this survivor, and then staying frozen is safer than reopening. No
-        // closed-attempt frame is recorded, so a live retry can re-validate from this reserved
-        // shape.
+        // An unheard abort lets this survivor confirm past `F`; see
+        // `npeer_activation_frame_is_sane`. Cancelling is safe: this survivor has not acked, so the
+        // attempt can only have committed if the coordinator pruned it, and then staying frozen is
+        // safer. No closed-attempt frame is recorded, so a live retry can still be accepted.
         if !self.npeer_activation_frame_is_sane(frame, frozen_bound) {
             report_violation!(
                 ViolationSeverity::Warning,
@@ -2272,9 +2196,9 @@ impl<T: Config> P2PSession<T> {
 
         // The ack certifies that the joiner will receive this survivor's inputs from `F`; a missing
         // window would pin the whole mesh while the links stay alive (#953). So plan the backfill
-        // before mutating, and refuse if it does not fit: without the ack the serve times out and
-        // the joiner may retry. It is queued after the reopen, so the flush carries the reopened
-        // status.
+        // before mutating anything, and refuse if it does not fit: without the ack the serve times
+        // out and the joiner may retry. The backfill is queued after the reopen, so the flush
+        // carries the reopened status.
         let Some(backfill) = self.plan_joiner_backfill(&joiner_addr, frame) else {
             report_violation!(
                 ViolationSeverity::Warning,
@@ -2291,9 +2215,8 @@ impl<T: Config> P2PSession<T> {
         };
 
         if let Err(e) = self.sync_layer.reactivate_player_at_frame(handle, frame) {
-            // Unreachable (validated with the directive). The slot stays reserved so the rearmed
-            // joiner endpoint stays out of the folds. No closed-attempt frame is recorded: the
-            // coordinator's serve is still open and may legitimately retry the same `(h, F)`.
+            // Unreachable (validated with the directive). No closed-attempt frame is recorded: the
+            // open serve may legitimately retry the same `(h, F)`.
             report_violation!(
                 ViolationSeverity::Error,
                 ViolationKind::InternalError,
@@ -2305,9 +2228,9 @@ impl<T: Config> P2PSession<T> {
             self.hot_join.pending_reactivation = None;
             return;
         }
-        // Nothing gates a survivor's receipts at the reopen, so a late misprediction below F or a
-        // lagging spectator flush can still ask for pre-activation frames. They must present as
-        // before the reopen; see `SyncLayer::set_reactivation_floor`.
+        // A late misprediction below F or a lagging spectator flush can still ask for
+        // pre-activation frames, which must present as before; see
+        // `SyncLayer::set_reactivation_floor`.
         if let Err(e) = self
             .sync_layer
             .set_reactivation_floor(handle, frame, frozen_bound)
@@ -2331,24 +2254,21 @@ impl<T: Config> P2PSession<T> {
             );
         }
         self.hot_join.reserved_slots.remove(&handle);
-        // Unlike the paused coordinator, this survivor kept advancing and has typically simulated
-        // frames >= F with the frozen value. The reactivation cleared the prediction episode, so
-        // without a re-simulation from F the joiner's real inputs would be stored but never
-        // compared: a silent desync.
+        // Unlike the paused coordinator, this survivor has typically simulated frames >= F with the
+        // frozen value. Without a re-simulation from F the joiner's real inputs would be stored but
+        // never compared: a silent desync.
         self.disconnect_frame = if self.disconnect_frame.is_null() {
             frame
         } else {
             std::cmp::min(self.disconnect_frame, frame)
         };
-        // SeedOnly: this reopen precedes the commit. A floor armed now would, after an abort,
-        // filter the mesh's genuine drop gossip forever and pin this survivor's confirmed frame at
-        // F - 1.
+        // A floor armed before the commit would, after an abort, filter the mesh's genuine drop
+        // gossip forever and pin this survivor's confirmed frame at F - 1.
         self.reset_reactivated_slot_gossip(handle, frame, &joiner_addr, FloorArming::SeedOnly);
 
         // Before the ack, which lets the coordinator commit the joiner into needing this stream.
         if !self.apply_joiner_backfill(&joiner_addr, backfill) {
-            // Unreachable: nothing since the plan removes the endpoint. Undo the reopen and refuse,
-            // rather than ack a window that cannot be delivered.
+            // Unreachable: nothing since the plan removes the endpoint.
             let restore = self.hot_join.pending_reactivation.as_mut().map(|p| {
                 p.backfill_refused = true;
                 (p.pre_freeze_status, p.pre_freeze_input)
@@ -2373,9 +2293,8 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Tells a lifecycle message's sender that nothing for `(handle, frame)` is pending here any
-    /// more, so it can stop re-sending (#1084). Duplicates are acknowledged too, in case the last
-    /// ack was lost. A joiner's copies of its own attempt go unanswered, because the coordinator
-    /// awaits survivors only.
+    /// more, so it can stop re-sending (#1084). Duplicates are acknowledged too. A joiner's copies
+    /// of its own attempt go unanswered: the coordinator awaits survivors only.
     #[cfg(feature = "hot-join")]
     pub(super) fn acknowledge_concluded_lifecycle(
         &mut self,
@@ -2419,8 +2338,7 @@ impl<T: Config> P2PSession<T> {
             && pending.frame == body.frame
             && pending.coordinator_addr == *sender;
         if !matches {
-            // A resend for this session's own concluded join is normal during a later attempt, so
-            // it is counted rather than reported.
+            // Normal for this session's own concluded join during a later attempt.
             if self.is_own_concluded_attempt_straggler(body.handle, body.frame) {
                 self.metrics.record_hot_join_lifecycle_message_ignored();
                 return;
@@ -2444,15 +2362,13 @@ impl<T: Config> P2PSession<T> {
         if !pending.reopened {
             // The commit barrier requires our ack, so the coordinator or the channel misbehaved.
             // Reopen anyway: staying frozen while the mesh commits the slot live would diverge
-            // confirmed history, and reopening at worst stalls. Stall over desync.
+            // confirmed history, and reopening at worst stalls.
             let handle = pending.handle;
             let frame = pending.frame;
             let frozen_bound = pending.pre_freeze_status.last_frame;
-            // Unless F is no longer past this session's confirmed history: a reopen there would
-            // wedge the session permanently. The only honest way here is a coordinator that pruned
-            // this survivor mid-serve, where the histories already diverged and staying frozen is
-            // safer. No closed-attempt frame is recorded; stale duplicates fail the sanity check
-            // again.
+            // Unless F is no longer past this session's confirmed history, where a reopen would
+            // wedge the session for good. The only honest way here is a coordinator that pruned
+            // this survivor mid-serve; the histories already diverged, and staying frozen is safer.
             if !self.npeer_activation_frame_is_sane(frame, frozen_bound) {
                 report_violation!(
                     ViolationSeverity::Error,
@@ -2477,8 +2393,7 @@ impl<T: Config> P2PSession<T> {
                 sender
             );
             if let Err(e) = self.sync_layer.reactivate_player_at_frame(handle, frame) {
-                // Unreachable (handle validated). Stays reserved, with no closed-attempt frame, as
-                // in `progress_pending_reactivation`.
+                // Unreachable (handle validated); see `progress_pending_reactivation`.
                 report_violation!(
                     ViolationSeverity::Error,
                     ViolationKind::InternalError,
@@ -2522,12 +2437,11 @@ impl<T: Config> P2PSession<T> {
             } else {
                 std::cmp::min(self.disconnect_frame, frame)
             };
-            // The joiner still needs this session's inputs from F. A failed backfill is reported by
-            // the helper; refusing the commit now would only add a second divergence.
+            // A failed backfill is reported by the helper; refusing the commit now would add a
+            // second divergence.
             let _window_covered = self.backfill_joiner_pending_inputs(&pending_joiner_addr, frame);
         }
-        // Stale disconnected gossip may have re-stuck the cached views since the reopen. The
-        // receipt is this survivor's commit evidence, so the floor arms here.
+        // Stale disconnected gossip may have re-stuck the cached views since the reopen.
         let handle = pending_handle;
         let frame = pending_frame;
         self.record_committed_reactivation(handle, frame);
@@ -2574,9 +2488,8 @@ impl<T: Config> P2PSession<T> {
             if pending_coordinator == *sender && body.frame > pending_frame {
                 // The coordinator aborted a strictly later attempt, so it concluded the pending one
                 // and its outcome was lost (one serve at a time, R3). Conclude it now rather than
-                // wait for the next directive (#1108). A higher commit needs no such arm: it
-                // requires this survivor's ack of the later attempt, which would have replaced this
-                // one.
+                // wait for the next directive (#1108). A higher commit needs this survivor's ack of
+                // the later attempt, which would have replaced this one.
                 if pending_reopened {
                     let committed =
                         self.npeer_attempt_commit_evidence(pending_handle, pending_frame);
@@ -2603,8 +2516,8 @@ impl<T: Config> P2PSession<T> {
                         pending_handle,
                         pending_frame
                     );
-                    // Never acked, so it aborted. Record it: the abort names another slot or frame,
-                    // so its own record does not cover the dropped attempt's stale directive.
+                    // Never acked, so it aborted. The abort names another slot or frame, so its own
+                    // record does not cover this one.
                     self.hot_join.pending_reactivation = None;
                     self.record_closed_npeer_attempt(pending_handle, pending_frame);
                 }
@@ -2634,15 +2547,14 @@ impl<T: Config> P2PSession<T> {
         self.record_closed_npeer_attempt(handle, frame);
 
         if !reopened {
-            // Only the rearm and the reservation happened. Keep both, ready for the joiner's retry.
+            // Keep the rearm and the reservation, ready for the joiner's retry.
             return;
         }
 
         self.restore_pre_reopen_frozen_state(handle, frame, pre_freeze_status, pre_freeze_input);
-        // The aborted joiner acked none of the stream the reopen started, and it retries from the
-        // same session. Kept, that stream grew one frame per advance across the retry backoff,
-        // overflowed `pending_output_limit`, and stranded the joiner (#1074). An acknowledged
-        // stream is kept.
+        // The joiner retries from the same session. Kept, the unacked stream grew one frame per
+        // advance across the retry backoff, overflowed `pending_output_limit`, and stranded the
+        // joiner (#1074).
         self.discard_unacked_joiner_stream(&joiner_addr);
     }
 
@@ -2676,7 +2588,8 @@ impl<T: Config> P2PSession<T> {
             self.poll_hot_join_joiner_npeer();
             return;
         }
-        // A halted or torn-down session must never go Running on a late snapshot; only a rebuild recovers it.
+        // A halted or torn-down session must never go Running on a late snapshot; only a rebuild
+        // recovers it.
         if joiner.torn_down || self.halt_confirmed_ceiling.is_some() {
             return;
         }
@@ -2699,9 +2612,8 @@ impl<T: Config> P2PSession<T> {
             .get_mut(&host_addr)
             .and_then(UdpProtocol::take_received_snapshot);
 
-        // Already applied. This is the only ack re-send site, so a poll never acks twice. A
-        // duplicate snapshot proves the host has not seen the ack and re-arms the budget; host
-        // inputs for frames >= F prove it has.
+        // The only ack re-send site, so a poll never acks twice. A duplicate snapshot proves that
+        // the host has not seen the ack; host inputs for frames >= F prove that it has.
         if let Some(frame) = applied_frame {
             if snapshot.is_some() {
                 let ack_resends = self.hot_join.ack_resends;
@@ -2730,8 +2642,8 @@ impl<T: Config> P2PSession<T> {
             return;
         };
 
-        // Bridge inputs and statuses mark the N-peer serve shape, whose frame is `S`, not `F`.
-        // Applying it here would be off by one frame. A correct 2-peer host never sends them.
+        // The N-peer serve shape, whose frame is `S`, not `F`. A correct 2-peer host never sends
+        // it.
         if !snapshot.bridge_inputs.is_empty() || !snapshot.bridge_statuses.is_empty() {
             report_violation!(
                 ViolationSeverity::Error,
@@ -2774,8 +2686,8 @@ impl<T: Config> P2PSession<T> {
             },
         };
 
-        // Adopt the host's basis so post-join checksum reports describe the same history for every
-        // frame, including rewrite floors above the snapshot frame.
+        // Adopt the host's basis so that checksum reports describe the same history, including
+        // rewrite floors above the snapshot frame.
         let basis = snapshot.checksum_basis;
         if !basis.is_valid() {
             report_violation!(
@@ -2816,8 +2728,7 @@ impl<T: Config> P2PSession<T> {
         }
 
         // An Input the host sent before its commit can start past F and arrive first; the endpoint
-        // holds it back until the stream from F arrives (#1045). Only the host endpoint resumes,
-        // because a 2-peer joiner has no other remote.
+        // holds it back until the stream from F arrives (#1045).
         if let Some(endpoint) = self.player_reg.remotes.get_mut(&host_addr) {
             endpoint.resume_input_processing_from(activation_frame);
             endpoint.send_state_snapshot_ack(activation_frame);
@@ -2833,18 +2744,16 @@ impl<T: Config> P2PSession<T> {
             status.last_frame = baseline;
         }
 
-        // Checksums are compared by exact frame number, and the host sends only at multiples of
-        // `interval`. The joiner must land on that grid, or desync detection is silently off after
-        // a join. See "Checksum grid after a join" in `docs/specs/hot-join-lifecycle.md`.
+        // Checksums are compared by exact frame number at multiples of `interval`. Off that grid,
+        // desync detection would be silently off. See "Checksum grid after a join" in
+        // `docs/specs/hot-join-lifecycle.md`.
         self.reroot_checksum_grid_for_hot_join(activation_frame);
 
-        // This layer holds nothing below the loaded frame. Left at 0, the cursor would make every
-        // later `advance_frame` fail with `NoConfirmedInput` when this joiner has its own
-        // spectators.
+        // Nothing below the loaded frame is held here. Left at 0, the cursor would fail every later
+        // `advance_frame` with `NoConfirmedInput` when this joiner has its own spectators.
         self.next_spectator_frame = activation_frame;
 
-        // The user must restore the received state before any AdvanceFrame, so the load is the only
-        // request of the next `advance_frame`.
+        // The user must restore the received state before any AdvanceFrame.
         let ack_resends = self.hot_join.ack_resends;
         if let Some(joiner) = self.hot_join.joiner.as_mut() {
             joiner.pending_requests.push(load);
@@ -2876,28 +2785,24 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// One poll of the N-peer joiner. It buffers a valid snapshot without applying it, acks it
-    /// every poll until the outcome arrives, applies it only on the matching `JoinCommitted`, and
-    /// discards it on the matching `JoinAborted`. Buffering is monotone in the snapshot frame, and
-    /// a closed attempt's snapshot is never buffered again.
+    /// One poll of the N-peer joiner. It buffers a valid snapshot, acks it every poll until the
+    /// outcome arrives, applies it only on the matching `JoinCommitted` (or
+    /// [`Self::join_on_survivor_evidence`]), and discards it on the matching `JoinAborted`. The
+    /// buffered frame never goes back, and a closed attempt's snapshot is never buffered again.
     ///
-    /// The per-poll re-ack is what recovers a lost outcome: the coordinator answers each one with
-    /// one more resend. Losing the coordinator while buffered discards the attempt, because no
-    /// outcome can arrive. After the apply, this session is an ordinary survivor for later
-    /// attempts, so the lifecycle messages are left to
-    /// [`poll_npeer_survivor`](Self::poll_npeer_survivor). See "N-peer joiner lifecycle" in
-    /// `docs/specs/hot-join-lifecycle.md`.
+    /// The re-ack recovers a lost outcome: the coordinator answers each one. Under
+    /// `ContinueWithout`, a coordinator that leaves or times out starts
+    /// [`Self::await_commit_without_host`]. After the apply, this session is an ordinary survivor
+    /// for later attempts. See "N-peer joiner lifecycle" in `docs/specs/hot-join-lifecycle.md`.
     #[cfg(feature = "hot-join")]
     pub(super) fn poll_hot_join_joiner_npeer(&mut self) {
         let Some(joiner) = self.hot_join.joiner.as_ref() else {
             return;
         };
-        // Terminal: a late straggler must not half-resurrect a session whose teardown the app has
-        // observed; see [`JoinerState::torn_down`].
+        // See [`JoinerState::torn_down`].
         if joiner.torn_down {
             return;
         }
-        // A halted session must never go Running on a late snapshot; only a rebuild recovers it.
         if self.halt_confirmed_ceiling.is_some() {
             return;
         }
@@ -2905,11 +2810,9 @@ impl<T: Config> P2PSession<T> {
         let local_handle = joiner.local_handle;
         let applied_frame = joiner.applied_frame;
 
-        // The own attempt is concluded, so this session is an ordinary survivor for every later
-        // attempt. Leave the lifecycle slots to `poll_npeer_survivor`: draining them here would eat
-        // a later attempt's outcome, a desync for an abort and a permanent wait for a commit. The
-        // snapshot slot is still drained, because a snapshot can only serve this session's own
-        // slot, which is live. No ack is re-sent; the commit proves the coordinator consumed it.
+        // Leave the lifecycle slots to `poll_npeer_survivor`: draining them here would eat a later
+        // attempt's outcome, a desync for an abort and a permanent wait for a commit. A snapshot
+        // can only serve this session's own slot, which is live.
         if applied_frame.is_some() {
             if let Some(endpoint) = self.player_reg.remotes.get_mut(&host_addr) {
                 let _ = endpoint.take_received_snapshot();
@@ -2918,8 +2821,7 @@ impl<T: Config> P2PSession<T> {
             return;
         }
 
-        // Drain before `poll_npeer_survivor`, which would otherwise consume this joiner's own
-        // lifecycle messages.
+        // Drain before `poll_npeer_survivor` would consume this joiner's own lifecycle messages.
         let (snapshot, committed, aborted) = match self.player_reg.remotes.get_mut(&host_addr) {
             Some(endpoint) => (
                 endpoint.take_received_snapshot(),
@@ -2936,8 +2838,8 @@ impl<T: Config> P2PSession<T> {
             .and_then(|joiner| joiner.buffered.as_ref())
             .map(|buffered| buffered.snapshot.frame);
 
-        // A dead coordinator can never deliver the outcome, so waiting would wedge the joiner. Dead
-        // means a terminal state or a vanished endpoint; one still synchronizing is not dead.
+        // A closed or vanished coordinator can never deliver the outcome; one still synchronizing
+        // can.
         if let Some(buffered) = buffered_frame {
             let coordinator_dead = self
                 .player_reg
@@ -2960,7 +2862,6 @@ impl<T: Config> P2PSession<T> {
             }
         }
 
-        // While buffered, requesting stops: the attempt is in its commit barrier.
         if self.state == SessionState::HotJoining && buffered_frame.is_none() {
             if let Some(endpoint) = self.player_reg.remotes.get_mut(&host_addr) {
                 if endpoint.is_running() {
@@ -2969,9 +2870,9 @@ impl<T: Config> P2PSession<T> {
             }
         }
 
-        // R3 makes snapshot frames strictly increase across attempts, so a newer frame supersedes
-        // the buffer and an older one is a stale retransmit. A same-frame duplicate changes
-        // nothing: the coordinator never recaptures at the same S.
+        // Snapshot frames strictly increase across attempts (R3), so a newer one supersedes the
+        // buffer and an older one is a stale retransmit. The coordinator never recaptures at the
+        // same S.
         match (buffered_frame, snapshot) {
             (None, Some(snapshot)) => self.buffer_npeer_snapshot(snapshot),
             (Some(buffered), Some(snapshot)) if snapshot.frame > buffered => {
@@ -3007,10 +2908,9 @@ impl<T: Config> P2PSession<T> {
             return;
         }
 
-        // Re-ack while buffered, for at most the serve timeout. On exhaustion, tear down for good
-        // instead of retrying: the unheard outcome may be the commit. Then the slot is no longer
-        // reserved, a new JoinRequest would be ignored, and this joiner's polling would keep a
-        // stalled mesh alive.
+        // Re-ack for at most the serve timeout, then tear down for good instead of retrying: the
+        // unheard outcome may be the commit. Then a new JoinRequest would be ignored, and this
+        // joiner's polling would keep a stalled mesh alive.
         let still_buffered = self
             .hot_join
             .joiner
@@ -3033,7 +2933,6 @@ impl<T: Config> P2PSession<T> {
                 if let Some(joiner) = self.hot_join.joiner.as_mut() {
                     joiner.buffered = None;
                 }
-                // Stale retransmits of its snapshot must never re-buffer it.
                 self.record_closed_joiner_attempt(frame);
                 self.teardown_joiner_terminal();
                 return;
@@ -3044,10 +2943,9 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Validates and buffers a received N-peer snapshot, without applying it. A rejected snapshot
-    /// is never acked and leaves an existing buffer untouched. Everything the apply would
-    /// refuse about the snapshot itself is checked here or by the wire decoder, because once this
-    /// joiner acks, the mesh may commit (#1162).
+    /// Validates and buffers a received N-peer snapshot. A rejected one is never acked and leaves
+    /// an existing buffer untouched. Everything the apply would refuse about the snapshot is
+    /// checked here or by the wire decoder, because after the ack the mesh may commit (#1162).
     #[cfg(feature = "hot-join")]
     pub(super) fn buffer_npeer_snapshot(&mut self, snapshot: StateSnapshot) {
         if snapshot.num_players != self.num_players {
@@ -3137,8 +3035,7 @@ impl<T: Config> P2PSession<T> {
             .joiner
             .as_ref()
             .map(|joiner| joiner.local_handle);
-        // An honest coordinator captures while the served slot is still frozen, and a slot frozen
-        // above S has ring history the bridge cannot carry.
+        // An honest coordinator captures while the served slot is still frozen.
         let own_carried_connected = local_handle.is_some_and(|handle| {
             snapshot
                 .bridge_statuses
@@ -3182,8 +3079,8 @@ impl<T: Config> P2PSession<T> {
             );
             return;
         }
-        // The decoded value is discarded rather than cached: caching would add a `Config::State` to
-        // the buffer and could diverge from the bytes the apply decodes.
+        // Not cached: that would add a `Config::State` to the buffer and could diverge from what
+        // the apply decodes.
         if let Err(e) = crate::sessions::hot_join::deserialize_state::<T>(&snapshot.state_bytes) {
             report_violation!(
                 ViolationSeverity::Warning,
@@ -3201,7 +3098,6 @@ impl<T: Config> P2PSession<T> {
                 snapshot,
                 bridge_inputs,
                 activation_frame,
-                // A superseding snapshot starts a fresh timeout budget.
                 polls_buffered: 0,
             });
         }
@@ -3273,20 +3169,19 @@ impl<T: Config> P2PSession<T> {
     /// A survivor counts a joining slot as a voter only once it knows the commit
     /// ([`Self::coordinated_drop_membership_epoch`]), and only the attempt this joiner acked last,
     /// the buffered one, can have committed. Only a removal of the coordinator is read: while the
-    /// coordinator lives, its own message settles the join.
+    /// coordinator lives, its own message settles the join. After the apply nothing is buffered, and
+    /// the caller reads no prepare once the session has halted.
     #[cfg(feature = "hot-join")]
     pub(super) fn join_on_survivor_evidence(
         &mut self,
         prepare: &crate::network::messages::DropPrepare,
         source: u16,
     ) {
-        let Some(joiner) = self.hot_join.joiner.as_ref() else {
-            return;
-        };
-        if joiner.torn_down
-            || joiner.applied_frame.is_some()
-            || joiner.buffered.is_none()
-            || self.halt_confirmed_ceiling.is_some()
+        if self
+            .hot_join
+            .joiner
+            .as_ref()
+            .is_none_or(|joiner| joiner.torn_down)
         {
             return;
         }
@@ -3365,7 +3260,7 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Ends a join that can no longer finish and tells every peer, so that the survivors close the
-    /// slot at once instead of after another disconnect timeout.
+    /// slot without another disconnect timeout.
     #[cfg(feature = "hot-join")]
     fn leave_unfinished_join(&mut self) {
         if self
@@ -3382,8 +3277,8 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Tears the joiner down once the coordinator is gone and its commit can no longer be expected:
-    /// the attempt was aborted, or the wait since [`JoinerState::commit_wait_started`] is over. Returns `true` if it
-    /// did.
+    /// the attempt was aborted, or the wait since [`JoinerState::commit_wait_started`] is over.
+    /// Returns `true` if it did.
     #[cfg(feature = "hot-join")]
     fn expire_commit_grace(&mut self) -> bool {
         let now = self.coordinated_drop_now();
@@ -3408,11 +3303,11 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Terminally tears down this joiner session, 2-peer or N-peer; see [`JoinerState::torn_down`].
+    /// Idempotent.
     ///
-    /// Disconnecting every endpoint is the step that recovers the mesh: survivors can only time out
-    /// a silent peer, and their drop handling is what makes the slot joinable again. The
-    /// `Disconnected` event is the same signal the app gets when the coordinator dies, so one
-    /// recovery covers both: rebuild the session and rejoin. Idempotent.
+    /// Disconnecting every endpoint recovers the mesh: survivors time out only a silent peer, and
+    /// that drop makes the slot joinable again. The `Disconnected` event tells the app to rebuild
+    /// the session and rejoin, as when the coordinator dies.
     #[cfg(feature = "hot-join")]
     pub(super) fn teardown_joiner_terminal(&mut self) {
         let Some(joiner) = self.hot_join.joiner.as_mut() else {
@@ -3429,9 +3324,8 @@ impl<T: Config> P2PSession<T> {
         for endpoint in self.player_reg.spectators.values_mut() {
             endpoint.disconnect_remote();
         }
-        // The latch above limits the teardown to one event. The app can still see a second
-        // `Disconnected` for the coordinator if its endpoint died on its own first; apps should
-        // treat a repeat as the same cue.
+        // The app can see a second `Disconnected` for the coordinator if its endpoint died on its
+        // own first.
         self.enqueue_event(FortressEvent::Disconnected { addr: host_addr });
 
         // A queued removal can never start in a session that must be rebuilt.
@@ -3473,10 +3367,9 @@ impl<T: Config> P2PSession<T> {
                 LateSync::StillSynchronizing => {},
                 LateSync::Running => {
                     if !self.backfill_joiner_pending_inputs(&addr, activation_frame) {
-                        // This survivor can never receive the joiner's inputs from `F`, so the
-                        // whole mesh would stop confirming while the links stay alive (#953). Leave
-                        // the mesh. Halt first so `advance_frame` stops; going dark then lets every
-                        // survivor time this joiner out.
+                        // The whole mesh would stop confirming while the links stay alive (#953),
+                        // so leave it. Halt first so that `advance_frame` stops; going dark then
+                        // lets every survivor time this joiner out.
                         report_violation!(
                             ViolationSeverity::Warning,
                             ViolationKind::NetworkProtocol,
@@ -3502,8 +3395,7 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Joiner-side `JoinAborted{handle, F}`: a matching one discards the buffered snapshot and
-    /// closes the attempt, so its in-flight retransmits are rejected. Nothing user-visible was
-    /// loaded, so the joiner retries in the same session.
+    /// closes the attempt, so its retransmits are rejected. The joiner retries in the same session.
     #[cfg(feature = "hot-join")]
     pub(super) fn handle_npeer_joiner_aborted(
         &mut self,
@@ -3514,8 +3406,8 @@ impl<T: Config> P2PSession<T> {
         };
         let local_handle = joiner.local_handle;
         let Some(buffered) = joiner.buffered.as_ref() else {
-            // The abort outran the snapshot. Close the attempt (its snapshot frame is F - 1) so the
-            // late snapshot is rejected; R3 keeps every genuine new attempt strictly higher.
+            // The abort outran the snapshot. Close the attempt (its snapshot frame is F - 1) so
+            // that the late snapshot is rejected.
             if body.handle == local_handle.as_usize() && body.frame.as_i32() >= 0 {
                 let closed_snapshot_frame = safe_frame_sub!(
                     body.frame,
@@ -3555,8 +3447,8 @@ impl<T: Config> P2PSession<T> {
         // Still HotJoining: `JoinRequest` resumes next poll.
     }
 
-    /// Joiner-side `JoinCommitted{handle, F}`: a matching one applies the buffered snapshot, and
-    /// nothing else does. A commit with no buffer is ignored: there is nothing to apply.
+    /// Joiner-side `JoinCommitted{handle, F}`: a matching one applies the buffered snapshot.
+    /// Without a buffer there is nothing to apply.
     #[cfg(feature = "hot-join")]
     pub(super) fn handle_npeer_joiner_committed(
         &mut self,
@@ -3591,11 +3483,10 @@ impl<T: Config> P2PSession<T> {
     /// Applies the buffered N-peer snapshot: seeks to `S`, runs the one-frame bridge to state@`F`,
     /// and goes `Running` with `[LoadGameState(S), AdvanceFrame(bridge)]` queued.
     ///
-    /// Input was deferred on every endpoint so the joiner could not ack, and a sender trim, a frame
-    /// it still needs. Now `F` is known, and every peer's stream covers `[F, ..]` (survivors
-    /// through [`backfill_joiner_pending_inputs`](Self::backfill_joiner_pending_inputs)), so all
-    /// endpoints resume. See "Resuming every endpoint at the apply" in
-    /// `docs/specs/hot-join-lifecycle.md`.
+    /// Input was deferred on every endpoint, so that no sender could trim a frame the joiner still
+    /// needs. Now `F` is known and every peer's stream covers `[F, ..]` (see
+    /// [`backfill_joiner_pending_inputs`](Self::backfill_joiner_pending_inputs)), so all resume.
+    /// See "Resuming every endpoint at the apply" in `docs/specs/hot-join-lifecycle.md`.
     #[cfg(feature = "hot-join")]
     pub(super) fn apply_buffered_npeer_snapshot(&mut self) {
         let Some(joiner) = self.hot_join.joiner.as_mut() else {
@@ -3617,10 +3508,9 @@ impl<T: Config> P2PSession<T> {
         ) {
             Ok(pair) => pair,
             Err(e) => {
-                // The snapshot was validated before the ack, so the local sync layer could not be
-                // reset or seeded. The coordinator has committed and the
-                // mesh waits for this slot, so staying HotJoining would stall it past any timeout
-                // (#953). Go quiet instead.
+                // The snapshot was validated before the ack, so the local sync layer failed. The
+                // mesh has committed and waits for this slot; staying HotJoining would stall it
+                // past any timeout (#953).
                 report_violation!(
                     ViolationSeverity::Error,
                     ViolationKind::InternalError,
@@ -3663,25 +3553,20 @@ impl<T: Config> P2PSession<T> {
             .as_ref()
             .map(|joiner| joiner.local_handle)
         {
-            // The joining slot is live from its activation frame; its pre-activation freeze term
-            // must not gate post-join comparisons.
+            // The slot's freeze term must not gate comparisons after its activation.
             self.checksum_basis
                 .release(local_handle, buffered.activation_frame);
         }
 
-        // Endpoints still handshaking cannot take the joiner's own inputs from F yet; each gets the
-        // late backfill once it is Running.
         let mut pending_backfill = std::collections::BTreeSet::new();
         // A live survivor's stream must reach this joiner from F, so an Input that starts later is
         // held back (#1045, #1051).
         //
-        // An endpoint whose slots are all carried dead is reserved, as a survivor does for an
-        // accepted reactivation (#1049). Otherwise the slot's next occupant can handshake first,
-        // and its default `{connected, NULL}` status mines the slot's freeze below this joiner's
-        // baseline and tears it down. Closing the endpoint would strand an occupant already bound
-        // to it. It gets no late backfill: the occupant's reopen backfills from its own activation
-        // frame. See "Endpoints whose slots are all carried dead" in
-        // `docs/specs/hot-join-lifecycle.md`.
+        // An endpoint whose slots are all carried dead is reserved, as for an accepted reactivation
+        // (#1049). Otherwise the slot's next occupant can handshake first, and its default
+        // `{connected, NULL}` status mines the slot's freeze below this joiner's baseline and tears
+        // it down. It gets no late backfill: the occupant's reopen does that. See "Endpoints whose
+        // slots are all carried dead" in `docs/specs/hot-join-lifecycle.md`.
         let mut carried_dead_handles = Vec::new(); // alloc-bound: at most num_players handles across the registry.
         for (addr, endpoint) in self.player_reg.remotes.iter_mut() {
             if endpoint_carries_a_live_slot(
@@ -3689,8 +3574,7 @@ impl<T: Config> P2PSession<T> {
                 &buffered.snapshot.bridge_statuses,
             ) {
                 endpoint.resume_input_processing_from(buffered.activation_frame);
-                // `is_synchronized` covers `Running`, so this is every unfinished handshake
-                // (#1061).
+                // Unfinished handshakes cannot take input yet (#1061).
                 if !endpoint.is_synchronized() {
                     pending_backfill.insert(addr.clone());
                 }
@@ -3707,10 +3591,8 @@ impl<T: Config> P2PSession<T> {
         // An occupant that already runs on such an endpoint leaves the fold here (#1167).
         self.reset_floor_round_on_prune();
 
-        // Stamp from the carried statuses. A carried-dead slot stays dead: stamping it live would
-        // resurrect it in this joiner's gossip. A live slot is claimed through at most S, which the
-        // snapshot and bridge cover. This is the only place the joiner raises its own claim before
-        // its first real input.
+        // Stamping a carried-dead slot live would resurrect it in this joiner's gossip. A live slot
+        // is claimed through at most S, which the snapshot and bridge cover.
         let local_idx = local_handle.as_usize();
         for (idx, status) in self.local_connect_status.iter_mut().enumerate() {
             let carried = buffered.snapshot.bridge_statuses.get(idx);
@@ -3733,7 +3615,7 @@ impl<T: Config> P2PSession<T> {
                     };
                 },
                 None => {
-                    // Unreachable by construction: the count was validated at buffer time.
+                    // Unreachable: the count was validated at buffer time.
                     report_violation!(
                         ViolationSeverity::Error,
                         ViolationKind::InternalError,
@@ -3745,12 +3627,11 @@ impl<T: Config> P2PSession<T> {
                 },
             }
         }
-        // A live peer this joiner has not heard from yet still has the default `{connected, NULL}`
-        // view of every slot. Next to another peer's claim that a slot is dead, that reads as a
-        // freeze at `NULL`, below this joiner's baseline, and tears it down (#1169). A seed confirms
-        // nothing the loaded snapshot does not hold: live slots are claimed through at most `S`, and
-        // a peer's real, lower freeze still wins the merge. See "Joiner endpoint cache bootstrap" in
-        // `docs/specs/hot-join-lifecycle.md`.
+        // A live peer not heard from yet still has the default `{connected, NULL}` view of every
+        // slot. Next to another peer's claim that a slot is dead, that reads as a freeze at `NULL`,
+        // below this joiner's baseline, and tears it down (#1169). The seed claims nothing beyond
+        // the snapshot, and a peer's real, lower freeze still wins the merge. See "Joiner endpoint
+        // cache bootstrap" in `docs/specs/hot-join-lifecycle.md`.
         for endpoint in self.player_reg.remotes.values_mut() {
             if !endpoint_carries_a_live_slot(
                 endpoint.handle_slice(),
@@ -3772,8 +3653,7 @@ impl<T: Config> P2PSession<T> {
             let (carried, live) = (*carried, *live);
             self.record_spectator_reopen(local_handle, activation_frame, carried, live);
         }
-        // A joiner must derive the same participant set as the survivors. Locally observed
-        // disconnects are not authoritative membership.
+        // A joiner must derive the same participant set as the survivors.
         self.coordinated_drop.certified_dropped = buffered
             .snapshot
             .certified_dropped
@@ -3795,9 +3675,8 @@ impl<T: Config> P2PSession<T> {
 
         self.reroot_checksum_grid_for_hot_join(activation_frame);
 
-        // `S`, not `F`: the inputs at `S` are what advance state@`S` to state@`F`, so a spectator
-        // anchored at the snapshot needs them. As in the 2-peer apply, a cursor left at 0 would
-        // wedge a joiner that has its own spectators.
+        // `S`, not `F`: a spectator anchored at the snapshot needs the inputs at `S` to reach
+        // state@`F`.
         self.next_spectator_frame = snapshot_frame;
 
         // No ack re-arm: the commit proves the coordinator consumed it.
@@ -3817,10 +3696,8 @@ impl<T: Config> P2PSession<T> {
 }
 
 /// Whether an endpoint carrying `handles` streams to an N-peer joiner from its activation frame
-/// (#1045). One live slot is enough, even beside a dead one (#1051): nobody can join a slot that
-/// shares its address (#1186), so that dead slot never needs a later floor. An
-/// endpoint with only dead slots gets no floor, because a later joiner streams from its own, later
-/// activation frame.
+/// (#1045). One live slot is enough (#1051): nobody can join a slot that shares its address
+/// (#1186). A later joiner on dead slots streams from its own, later activation frame.
 #[cfg(feature = "hot-join")]
 pub(super) fn endpoint_carries_a_live_slot(
     handles: &[PlayerHandle],
