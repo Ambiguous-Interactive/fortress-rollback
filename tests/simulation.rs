@@ -30,6 +30,7 @@ mod simulation {
     pub mod coordinated_drop_trace_validation;
     pub mod corpus_replay;
     pub mod differential;
+    pub mod feel_scorecard;
     pub mod fleet;
     pub mod harness;
     pub mod pacing_cliff;

@@ -29,4 +29,5 @@ mod sessions {
     pub mod spectator;
     pub mod synctest;
     pub mod synctest_enum;
+    pub mod telemetry;
 }

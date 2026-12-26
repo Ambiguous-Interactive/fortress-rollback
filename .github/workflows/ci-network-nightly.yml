@@ -139,7 +139,7 @@ jobs:
         run: |
           rm -rf "$RUNNER_TEMP/fortress-sweep"
           mkdir -p "$RUNNER_TEMP/fortress-sweep"
-          cargo nextest run --profile ci-network-nightly --release --run-ignored ignored-only -E 'test(full_matrix_sweep) | test(partition_sweep_full)' --test simulation --no-capture
+          cargo nextest run --profile ci-network-nightly --release --run-ignored ignored-only -E 'test(full_matrix_sweep) | test(partition_sweep_full) | test(feel_scorecard_full)' --test simulation --no-capture
         env:
           FORTRESS_SWEEP_OUT: ${{ runner.temp }}/fortress-sweep/full-matrix.jsonl
           FORTRESS_PARTITION_SWEEP_OUT: ${{ runner.temp }}/fortress-sweep/partition-matrix.jsonl

@@ -62,6 +62,94 @@ confirmed through frame 3,292, but its stalls and encoded demand are a capacity 
 endorsement of 16-player full mesh. Keep network inputs fixed-width and as small as the game
 permits.
 
+## Feel scorecard
+
+What a player notices, with realistic inputs (#1246). Each simulated player holds an input for 48 to
+384 ms, and each row pools ten runs of 16 seconds with different seeds. The other settings are the
+defaults: input delay 1, max prediction 8, 20 ms of jitter, and a game that waits when the session
+recommends it. Rates are per player. Local input latency is 16 ms (the input delay) in every row.
+
+- **Stalls** and **longest freeze** leave out the first second. **Start freeze** is the longest one
+  that begins in that second: some players start before the others have finished connecting
+  (#1252).
+- **Corrections** are rollbacks. Depth and re-simulated frames say how large and how costly they are.
+
+Reproduce the table:
+
+```bash
+cargo test --release --test simulation feel_scorecard_full -- --ignored --nocapture
+```
+
+| Inputs | Players | RTT | Loss | Stalls/min | Waits/min | Longest freeze | Start freeze | Corrections/min | Depth p50 / p99 | Re-simulated frames/s | KiB/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| held | 2 | 50 ms | 0% | 0.0 | 1.1 | 0 ms | 48 ms | 208 | 2 / 4 | 7.6 | 3.7 |
+| held | 2 | 50 ms | 1% | 0.0 | 0.6 | 0 ms | 128 ms | 203 | 2 / 4 | 7.6 | 3.7 |
+| held | 2 | 50 ms | 5% | 0.0 | 3.9 | 0 ms | 368 ms | 192 | 3 / 7 | 8.0 | 3.7 |
+| held | 2 | 100 ms | 0% | 0.0 | 0.6 | 0 ms | 48 ms | 267 | 3 / 6 | 14.7 | 4.0 |
+| held | 2 | 100 ms | 1% | 0.0 | 1.7 | 48 ms | 128 ms | 266 | 3 / 6 | 14.7 | 4.0 |
+| held | 2 | 100 ms | 5% | 0.4 | 2.8 | 48 ms | 384 ms | 261 | 3 / 7 | 14.6 | 4.0 |
+| held | 2 | 150 ms | 0% | 0.0 | 0.0 | 0 ms | 32 ms | 263 | 5 / 7 | 20.7 | 4.2 |
+| held | 2 | 150 ms | 1% | 0.6 | 0.0 | 16 ms | 144 ms | 262 | 5 / 7 | 20.6 | 4.2 |
+| held | 2 | 150 ms | 5% | 2.4 | 0.0 | 32 ms | 304 ms | 259 | 5 / 7 | 20.6 | 4.2 |
+| held | 3 | 50 ms | 0% | 0.0 | 0.0 | 0 ms | 32 ms | 401 | 2 / 4 | 14.9 | 8.2 |
+| held | 3 | 50 ms | 1% | 1.0 | 0.0 | 16 ms | 304 ms | 445 | 2 / 4 | 14.4 | 8.2 |
+| held | 3 | 50 ms | 5% | 6.9 | 0.4 | 48 ms | 656 ms | 478 | 2 / 4 | 14.6 | 8.1 |
+| held | 3 | 100 ms | 0% | 673.6 | 0.0 | 80 ms | 128 ms | 507 | 2 / 4 | 19.8 | 7.2 |
+| held | 3 | 100 ms | 1% | 706.8 | 0.0 | 96 ms | 352 ms | 496 | 2 / 5 | 19.6 | 7.1 |
+| held | 3 | 100 ms | 5% | 760.9 | 0.0 | 144 ms | 640 ms | 478 | 2 / 6 | 19.0 | 6.8 |
+| held | 3 | 150 ms | 0% | 1199.6 | 0.0 | 96 ms | 208 ms | 482 | 2 / 5 | 19.5 | 6.1 |
+| held | 3 | 150 ms | 1% | 1216.8 | 0.0 | 96 ms | 560 ms | 470 | 2 / 6 | 19.4 | 6.0 |
+| held | 3 | 150 ms | 5% | 1281.4 | 0.0 | 160 ms | 624 ms | 460 | 2 / 6 | 18.6 | 5.7 |
+| held | 4 | 50 ms | 0% | 0.0 | 0.0 | 0 ms | 32 ms | 594 | 2 / 4 | 21.6 | 13.6 |
+| held | 4 | 50 ms | 1% | 0.9 | 0.0 | 16 ms | 384 ms | 679 | 2 / 4 | 21.0 | 13.5 |
+| held | 4 | 50 ms | 5% | 17.7 | 0.0 | 48 ms | 720 ms | 687 | 2 / 4 | 20.8 | 13.3 |
+| held | 4 | 100 ms | 0% | 782.2 | 0.0 | 64 ms | 80 ms | 722 | 2 / 4 | 27.2 | 11.4 |
+| held | 4 | 100 ms | 1% | 804.8 | 0.0 | 80 ms | 544 ms | 709 | 2 / 4 | 26.9 | 11.2 |
+| held | 4 | 100 ms | 5% | 899.5 | 0.0 | 144 ms | 864 ms | 684 | 2 / 5 | 25.2 | 10.7 |
+| held | 4 | 150 ms | 0% | 1189.8 | 0.0 | 64 ms | 208 ms | 682 | 2 / 5 | 27.6 | 9.9 |
+| held | 4 | 150 ms | 1% | 1251.5 | 0.0 | 160 ms | 512 ms | 664 | 2 / 5 | 26.5 | 9.5 |
+| held | 4 | 150 ms | 5% | 1350.7 | 0.0 | 192 ms | 848 ms | 636 | 2 / 6 | 24.6 | 8.9 |
+| held | 8 | 50 ms | 0% | 0.0 | 0.0 | 0 ms | 16 ms | 1302 | 2 / 4 | 44.1 | 43.4 |
+| held | 8 | 50 ms | 1% | 2.1 | 0.0 | 32 ms | 720 ms | 1439 | 2 / 3 | 42.1 | 42.4 |
+| held | 8 | 50 ms | 5% | 117.6 | 0.0 | 96 ms | 880 ms | 1344 | 2 / 4 | 40.6 | 40.7 |
+| held | 8 | 100 ms | 0% | 901.2 | 0.0 | 48 ms | 80 ms | 1377 | 2 / 4 | 49.2 | 33.9 |
+| held | 8 | 100 ms | 1% | 959.3 | 0.0 | 128 ms | 608 ms | 1346 | 2 / 4 | 47.9 | 32.5 |
+| held | 8 | 100 ms | 5% | 1126.7 | 0.0 | 240 ms | 960 ms | 1262 | 2 / 6 | 42.9 | 29.7 |
+| held | 8 | 150 ms | 0% | 1172.2 | 0.0 | 64 ms | 96 ms | 1266 | 2 / 5 | 52.2 | 30.4 |
+| held | 8 | 150 ms | 1% | 1347.1 | 0.0 | 320 ms | 672 ms | 1210 | 2 / 5 | 46.4 | 27.6 |
+| held | 8 | 150 ms | 5% | 1554.1 | 0.0 | 560 ms | 1152 ms | 1119 | 2 / 7 | 40.9 | 24.3 |
+| every frame | 2 | 100 ms | 1% | 0.0 | 1.7 | 48 ms | 128 ms | 2803 | 3 / 6 | 158.1 | 5.2 |
+| every frame | 3 | 100 ms | 1% | 706.8 | 0.0 | 96 ms | 352 ms | 3044 | 3 / 4 | 128.2 | 8.6 |
+| every frame | 4 | 100 ms | 1% | 804.8 | 0.0 | 80 ms | 544 ms | 3212 | 2 / 4 | 133.2 | 13.2 |
+| every frame | 8 | 100 ms | 1% | 959.3 | 0.0 | 128 ms | 608 ms | 3350 | 2 / 4 | 137.5 | 36.7 |
+
+The last four rows change every input on every frame, the worst case for prediction. The command
+prints that case for every path.
+
+With three or more players at 100 ms or more, the default window is too small: the game stalls 11 to
+26 times a second, even without loss (11 to 20 times). Confirmation waits for every player's report, which costs an
+extra network trip (#1244). Until that changes, a max prediction of 16 removes nearly all of these
+stalls. The cost is about half as many re-simulated frames again at 100 ms, twice as many at 150 ms,
+and deeper corrections when packets are lost.
+
+### Proposed targets
+
+These targets wait for approval. Nothing enforces them yet.
+
+| Column | Target for every row | Rows that miss it today |
+| --- | --- | --- |
+| Stalls | at most 5 a minute | 3 or more players at 100 or 150 ms, or at 50 ms with 5% loss |
+| Longest freeze | at most 50 ms | most rows with 3 or more players at 100 or 150 ms |
+| Start freeze | at most 250 ms | most rows with 1% or 5% loss |
+| Correction depth p99 | at most 8 frames | none |
+| Re-simulated frames | at most 60 a second for up to 4 players | none |
+| Local input latency | at most 16 ms | none |
+
+The PR gate `feel_pr_gate` holds four rows to `tests/simulation/baselines/feel-v1.json`: 2, 3 and 4
+players at 100 ms, and 4 players at 50 ms, all with 1% loss and four seeds. It fails when a column
+gets worse by more than 5% and a small margin. If a change trades one column for another, refresh the
+baseline with `FORTRESS_FEEL_BLESS=1` and explain the trade in the PR.
+
 ## Pacing and liveness cliffs (measured)
 
 The severe 4-player baseline row sits at a prediction-window boundary; the mobile 2-player row fits
