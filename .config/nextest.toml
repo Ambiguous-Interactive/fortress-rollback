@@ -73,6 +73,13 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 filter = 'test(n16_lossy_partitioned_removal_commits_on_every_survivor)'
 slow-timeout = { period = "60s", terminate-after = 3 }
 
+# One 16-player mesh. Alone it takes 16 to 22 s in a debug build. In the
+# mutation baseline on CI it took 28 to 51 s, and after #1260 more than 60 s on
+# slow runners, which stopped the whole lane.
+[[profile.default.overrides]]
+filter = 'test(nightly_rare_state_coverage_cell_is_present_and_exercises_ring_and_prediction_states)'
+slow-timeout = { period = "60s", terminate-after = 3 }
+
 [profile.default.junit]
 # Generate JUnit XML reports for CI integration
 path = "target/nextest/default/junit.xml"
