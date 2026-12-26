@@ -28,6 +28,7 @@ use crate::network::codec;
 #[cfg(test)]
 use crate::network::compression::try_encode;
 use crate::network::compression::{decode_with_max_len_from, try_encode_with_scratch};
+use crate::network::input_fingerprint::{Claim, InputFingerprint};
 use crate::network::messages::{
     ChecksumReport, ConnectionStatus, DropAbort, DropBackfill, DropCommit, DropPrepare, DropReport,
     DropReportStage, FloorReply, FloorRequest, Goodbye, Input, InputAck, Message, MessageBody,
@@ -40,7 +41,7 @@ use crate::network::messages::{
     StateSnapshotAck,
 };
 use crate::rle;
-use crate::rng::{random, Pcg32, Rng, SeedableRng};
+use crate::rng::{os_secret, random, Pcg32, Rng, SeedableRng};
 use crate::sessions::config::{validate_disconnect_timing, ProtocolConfig, SyncConfig};
 use crate::telemetry::{ViolationKind, ViolationSeverity};
 use crate::time_sync::{TimeSync, TimeSyncConfig};
@@ -219,7 +220,7 @@ impl HandshakeConfig {
         }
     }
 
-    const fn reply(self, random_reply: u32) -> SyncReply {
+    const fn reply(self, random_reply: u32, secret: u128) -> SyncReply {
         SyncReply {
             random_reply,
             min_compat_version: self.min_compat_version,
@@ -227,6 +228,7 @@ impl HandshakeConfig {
             config: self.config,
             config_digest: self.config_digest,
             slots: self.slots,
+            secret,
         }
     }
 
@@ -424,6 +426,10 @@ where
     local_handshake: HandshakeConfig,
     /// The slot claim this endpoint accepts from its peer. Zero on a spectator link.
     expected_slots: SlotClaim,
+    /// `None` on a spectator link, and when no third machine plays.
+    input_fingerprint: Option<InputFingerprint>,
+    /// See [`PeerMetrics::input_mismatches`].
+    input_mismatches: u64,
     handshake_failed: Option<IncompatibleSessionReason>,
     /// Whether the peer may be a joiner. One joiner after another may try, so a refused one must
     /// not stop the handshake with the next (#1195).
@@ -689,6 +695,7 @@ pub fn fuzz_protocol_input_packet(
     start_frame: i32,
     ack_frame: i32,
     blank_reference: bool,
+    fingerprint: Option<(u32, u32)>,
     peer_connect_status: &[(bool, i32)],
     bytes: &[u8],
     pending_frames: &[i32],
@@ -775,6 +782,7 @@ pub fn fuzz_protocol_input_packet(
         start_frame: Frame::new(start_frame),
         ack_frame: Frame::new(ack_frame),
         blank_reference,
+        fingerprint: fingerprint.map(|(sum, starts)| Claim { sum, starts }),
         bytes: packet_bytes,
     };
     protocol.on_input(&body);
@@ -1038,6 +1046,8 @@ impl<T: Config> UdpProtocol<T> {
             sync_config,
             local_handshake,
             expected_slots: SlotClaim::default(),
+            input_fingerprint: None,
+            input_mismatches: 0,
             handshake_failed: None,
             #[cfg(feature = "hot-join")]
             awaits_joiner: false,
@@ -1247,6 +1257,7 @@ impl<T: Config> UdpProtocol<T> {
             messages_dropped_out_of_state: self.messages_dropped_out_of_state,
             floor_replies_superseded: self.floor_replies_superseded,
             floor_messages_rejected: self.floor_messages_rejected,
+            input_mismatches: self.input_mismatches,
             pending_output_len: u64::try_from(self.pending_output.len()).unwrap_or(u64::MAX),
             pending_checksums_len: u64::try_from(self.pending_checksums.len()).unwrap_or(u64::MAX),
             last_verified_frame: self.last_verified_frame,
@@ -1604,6 +1615,73 @@ impl<T: Config> UdpProtocol<T> {
     pub(crate) fn compare_slots(&mut self, local_slots: &[PlayerHandle]) {
         self.local_handshake.slots = slot_claim(local_slots, &self.handles);
         self.expected_slots = slot_claim(&self.handles, local_slots);
+        let third_party = (0..self.num_players).filter(|&slot| {
+            let slot = PlayerHandle::new(slot);
+            !local_slots.contains(&slot) && !self.handles.contains(&slot)
+        });
+        let history = usize::try_from(self.local_handshake.config.queue_length).unwrap_or(0);
+        self.input_fingerprint =
+            InputFingerprint::new(third_party, history, self.new_fingerprint_secret());
+    }
+
+    /// With [`ProtocolConfig::protocol_rng_seed`] the packets must be reproducible, so the secret
+    /// follows from the seed.
+    fn new_fingerprint_secret(&self) -> u128 {
+        self.protocol_config
+            .protocol_rng_seed
+            .map_or_else(os_secret, |seed| u128::from(seed) << 1 | 1)
+    }
+
+    /// Begins to compare the inputs of third machines with this peer (#1260). Returns the inputs
+    /// that arrived before; see [`InputFingerprint::start`].
+    pub(crate) fn start_input_fingerprint(&mut self) -> Vec<(usize, Frame, Frame)> {
+        self.input_fingerprint
+            .as_mut()
+            .map(InputFingerprint::start)
+            .unwrap_or_default()
+    }
+
+    /// Whether [`Self::record_input`] uses `player`'s inputs.
+    pub(crate) fn fingerprints_player(&self, player: PlayerHandle) -> bool {
+        self.input_fingerprint
+            .as_ref()
+            .is_some_and(|it| it.tracks(player.as_usize()))
+    }
+
+    /// Adds an input that this session received from a third machine.
+    pub(crate) fn record_input(&mut self, player: PlayerHandle, frame: Frame, message: &[u8]) {
+        if let Some(fingerprint) = &mut self.input_fingerprint {
+            fingerprint.record(player.as_usize(), frame, message);
+        }
+    }
+
+    pub(crate) fn stop_input_fingerprint(&mut self) {
+        if let Some(fingerprint) = &mut self.input_fingerprint {
+            fingerprint.stop();
+        }
+    }
+
+    /// `player`'s slot has a new occupant.
+    #[cfg(feature = "hot-join")]
+    pub(crate) fn restart_fingerprint_of(&mut self, player: PlayerHandle) {
+        if let Some(fingerprint) = &mut self.input_fingerprint {
+            fingerprint.restart_player(player.as_usize());
+        }
+    }
+
+    /// This session joins late, so it misses inputs that the peer has hashed.
+    #[cfg(feature = "hot-join")]
+    pub(crate) fn expect_late_fingerprint_start(&mut self) {
+        if let Some(fingerprint) = &mut self.input_fingerprint {
+            fingerprint.expect_late_start();
+        }
+    }
+
+    /// Returns the newest frame of the compared inputs when the peer's first differ from ours.
+    pub(crate) fn take_input_mismatch(&mut self) -> Option<Frame> {
+        let frame = self.input_fingerprint.as_mut()?.compare()?;
+        self.input_mismatches = self.input_mismatches.saturating_add(1);
+        (self.input_mismatches == 1).then_some(frame)
     }
 
     /// States slots this session did not register, also in the sync requests queued already. For
@@ -1628,6 +1706,7 @@ impl<T: Config> UdpProtocol<T> {
     #[cfg(feature = "hot-join")]
     pub(crate) fn await_joiner(&mut self) {
         self.awaits_joiner = true;
+        self.expect_late_fingerprint_start();
     }
 
     /// Moves from `Initializing` to `Synchronizing`, or returns
@@ -1699,6 +1778,11 @@ impl<T: Config> UdpProtocol<T> {
         // The slots are set after construction too (#1195).
         rebuilt.local_handshake.slots = self.local_handshake.slots;
         rebuilt.expected_slots = self.expected_slots;
+        rebuilt.input_fingerprint = self.input_fingerprint.take();
+        let secret = rebuilt.new_fingerprint_secret();
+        if let Some(fingerprint) = &mut rebuilt.input_fingerprint {
+            fingerprint.restart(secret);
+        }
         rebuilt.awaits_joiner = true;
 
         *self = rebuilt;
@@ -1882,7 +1966,11 @@ impl<T: Config> UdpProtocol<T> {
         let already_incompatible = self.handshake_failed.is_some();
         // Answer even after our own handshake has failed, so the requester can diagnose the
         // same incompatibility itself.
-        let reply_body = self.local_handshake.reply(body.random_request);
+        let secret = self
+            .input_fingerprint
+            .as_ref()
+            .map_or(0, InputFingerprint::local_secret);
+        let reply_body = self.local_handshake.reply(body.random_request, secret);
         self.queue_message(MessageBody::SyncReply(reply_body));
 
         let compatible = self.state != ProtocolState::Synchronizing
@@ -1997,6 +2085,9 @@ impl<T: Config> UdpProtocol<T> {
         // an old era.
         if self.remote_conn_id == 0 {
             self.remote_conn_id = header.conn_id;
+        }
+        if let Some(fingerprint) = &mut self.input_fingerprint {
+            fingerprint.set_peer_secret(body.secret);
         }
         let Some(remaining_roundtrips) = self.sync_remaining_roundtrips.checked_sub(1) else {
             report_violation!(
@@ -2197,6 +2288,9 @@ impl<T: Config> UdpProtocol<T> {
         // Merge before the decode-skip paths below, so disconnect gossip converges even
         // when the carrying packet's inputs are dropped.
         self.merge_peer_connect_status(body);
+        if let (Some(fingerprint), Some(claim)) = (&mut self.input_fingerprint, body.fingerprint) {
+            fingerprint.receive(claim, &body.peer_connect_status);
+        }
 
         let last_recv_frame = self.last_recv_frame();
         // A hot-joiner waits for each stream from its activation frame (#1045), so holding

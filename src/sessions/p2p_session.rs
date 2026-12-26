@@ -344,6 +344,8 @@ where
     /// Scratch: one frame of inputs, encoded once and shared by every endpoint that sends it
     /// (#893).
     shared_input_bytes: Vec<u8>,
+    /// Reused by [`encode_for_fingerprint`].
+    fingerprint_scratch: Vec<u8>,
 
     desync_detection: DesyncDetection,
     local_checksum_history: BTreeMap<Frame, u128>,
@@ -932,6 +934,21 @@ mod hot_join;
 #[cfg(feature = "hot-join")]
 mod spectator_status;
 
+/// Writes the bytes that every machine hashes for one input (#1260): the frame, the player and the
+/// input as this library encodes it. Returns whether that worked.
+///
+/// The received bytes would not do: the endpoint may drop them before the session sees the input.
+fn encode_for_fingerprint<I: serde::Serialize + Copy + Eq>(
+    message: &mut Vec<u8>,
+    player: PlayerHandle,
+    input: PlayerInput<I>,
+) -> bool {
+    message.clear();
+    let slot = player.as_usize() as u32;
+    crate::network::codec::encode_append(&(input.frame, slot), message).is_ok()
+        && crate::network::codec::encode_append(&input.input, message).is_ok()
+}
+
 mod lifecycle;
 
 mod diagnostics;
@@ -1140,6 +1157,7 @@ impl<T: Config> P2PSession<T> {
             slot_round_walks: std::sync::atomic::AtomicU64::new(0),
             local_inputs,
             shared_input_bytes: Vec::new(),
+            fingerprint_scratch: Vec::new(),
             desync_detection,
             local_checksum_history: BTreeMap::new(),
             checksum_removal_scratch: Vec::new(),
@@ -1837,6 +1855,8 @@ impl<T: Config> P2PSession<T> {
             self.enter_fail_closed_disconnect_state_at(self.confirmed_frame_fold());
             return;
         }
+
+        self.report_input_mismatches();
 
         // After endpoint events and before the final flush, so its messages go out on this poll.
         self.poll_coordinated_drop();
@@ -3381,6 +3401,7 @@ impl<T: Config> P2PSession<T> {
                 self.enqueue_event(FortressEvent::NetworkResumed { addr });
             },
             Event::Synchronized => {
+                self.start_input_fingerprint(&addr);
                 self.check_initial_sync();
                 self.enqueue_event(FortressEvent::Synchronized { addr });
             },
@@ -3646,6 +3667,7 @@ impl<T: Config> P2PSession<T> {
                             {
                                 status.last_frame = input.frame;
                             }
+                            self.record_received_input(player, input);
                             return;
                         }
                         let confirmed_before_failure = self.confirmed_frame_fold();
@@ -3655,8 +3677,62 @@ impl<T: Config> P2PSession<T> {
                     if let Some(status) = self.local_connect_status.get_mut(player.as_usize()) {
                         status.last_frame = input.frame;
                     }
+                    self.record_received_input(player, input);
                 }
             },
+        }
+    }
+
+    /// Adds an accepted input to what this session compares with the other machines (#1260).
+    fn record_received_input(&mut self, player: PlayerHandle, input: PlayerInput<T::Input>) {
+        let mut remotes = self.player_reg.remotes.values_mut();
+        // Two machines: there is nobody else to compare with.
+        if remotes.len() < 2 {
+            return;
+        }
+        let encoded = encode_for_fingerprint(&mut self.fingerprint_scratch, player, input);
+        remotes.by_ref().for_each(|endpoint| {
+            if encoded {
+                endpoint.record_input(player, input.frame, &self.fingerprint_scratch);
+            } else if endpoint.fingerprints_player(player) {
+                endpoint.stop_input_fingerprint();
+            }
+        });
+    }
+
+    /// Starts the comparison with the peer at `addr`, whose handshake just finished. Another
+    /// player's first inputs can arrive before that.
+    fn start_input_fingerprint(&mut self, addr: &T::Address) {
+        let Some(endpoint) = self.player_reg.remotes.get_mut(addr) else {
+            return;
+        };
+        for (player, first, last) in endpoint.start_input_fingerprint() {
+            let player = PlayerHandle::new(player);
+            for frame in first.as_i32()..=last.as_i32() {
+                let input = self.sync_layer.confirmed_input(player, Frame::new(frame));
+                let encoded = input.is_ok_and(|input| {
+                    encode_for_fingerprint(&mut self.fingerprint_scratch, player, input)
+                });
+                if !encoded {
+                    endpoint.stop_input_fingerprint();
+                    return;
+                }
+                endpoint.record_input(player, Frame::new(frame), &self.fingerprint_scratch);
+            }
+        }
+    }
+
+    /// Reports peers that received other inputs than this session. It only reports: a peer can
+    /// claim a difference that does not exist, so nothing may depend on it.
+    fn report_input_mismatches(&mut self) {
+        let mut found = SmallVec::<[(Frame, T::Address); 1]>::new();
+        for endpoint in self.player_reg.remotes.values_mut() {
+            if let Some(frame) = endpoint.take_input_mismatch() {
+                found.push((frame, endpoint.peer_addr()));
+            }
+        }
+        for (frame, addr) in found {
+            self.enqueue_event(FortressEvent::InputMismatch { frame, addr });
         }
     }
 

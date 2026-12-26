@@ -43,6 +43,7 @@ use std::fmt;
 use std::hash::Hasher as _;
 use std::io::{self, Write};
 
+use crate::network::input_fingerprint::Claim;
 #[cfg(feature = "hot-join")]
 use crate::network::messages::{
     ChecksumBasis, JoinAborted, JoinCommitted, JoinRequest, ReactivateSlot, ReactivateSlotAck,
@@ -789,6 +790,7 @@ fn decode_sync_reply(bytes: &[u8], cursor: &mut usize) -> CodecResult<SyncReply>
             count: read_u16(bytes, cursor, "sync_reply.slots.count")?,
             digest: read_u64(bytes, cursor, "sync_reply.slots.digest")?,
         },
+        secret: read_u128(bytes, cursor, "sync_reply.secret")?,
     })
 }
 
@@ -837,7 +839,34 @@ fn decode_input_status(
 fn decode_input(bytes: &[u8], cursor: &mut usize) -> CodecResult<Input> {
     let start_frame = Frame::new(read_i32(bytes, cursor, "input.start_frame")?);
     let ack_frame = Frame::new(read_i32(bytes, cursor, "input.ack_frame")?);
-    let blank_reference = read_bool(bytes, cursor, "input.blank_reference")?;
+    let [flags] = read_array::<1>(bytes, cursor, "input.flags")?;
+    let known = if flags & Input::FINGERPRINT == 0 {
+        Input::BLANK_REFERENCE
+    } else {
+        Input::BLANK_REFERENCE | Input::FINGERPRINT | Input::STARTS
+    };
+    if flags & !known != 0 {
+        return Err(decode_message_error(format!(
+            "invalid value 0x{flags:02x} for input.flags"
+        )));
+    }
+    let blank_reference = flags & Input::BLANK_REFERENCE != 0;
+    let fingerprint = if flags & Input::FINGERPRINT != 0 {
+        let sum = read_u32(bytes, cursor, "input.fingerprint.sum")?;
+        let starts = if flags & Input::STARTS == 0 {
+            0
+        } else {
+            read_u32(bytes, cursor, "input.fingerprint.starts")?
+        };
+        if starts == 0 && flags & Input::STARTS != 0 {
+            return Err(decode_message_error(
+                "input.fingerprint.starts is zero but sent".to_owned(),
+            ));
+        }
+        Some(Claim { sum, starts })
+    } else {
+        None
+    };
 
     let status_len = read_varint(bytes, cursor, "input.peer_connect_status.len")?;
     // A status takes one byte here and eight in memory. The player count is a `u16`, which bounds
@@ -876,6 +905,7 @@ fn decode_input(bytes: &[u8], cursor: &mut usize) -> CodecResult<Input> {
         start_frame,
         ack_frame,
         blank_reference,
+        fingerprint,
         bytes: input_bytes,
     })
 }

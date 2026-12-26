@@ -106,6 +106,10 @@ impl<T: Config> P2PSession<T> {
         // The slot's new occupant is not the peer an earlier request here
         // named (#1125).
         self.coordinated_drop.local_requests.remove(&handle);
+        #[cfg(feature = "hot-join")]
+        for endpoint in self.player_reg.remotes.values_mut() {
+            endpoint.restart_fingerprint_of(handle);
+        }
         let frozen = *status;
         Self::arm_status_epoch(status, false);
         status.last_frame = seeded_last_frame;

@@ -515,6 +515,19 @@ fn os_entropy() -> Option<u64> {
     }
 }
 
+/// 128 bits of OS randomness for a secret, or 0 if there is none: a seeded generator would let a
+/// player who sees some of its output work out the rest.
+pub(crate) fn os_secret() -> u128 {
+    let mut bytes = [0; 16];
+    match getrandom::fill(&mut bytes) {
+        Ok(()) => u128::from_le_bytes(bytes),
+        Err(error) => {
+            report_os_entropy_failure(&error, &OS_ENTROPY_FAILURE_REPORTED);
+            0
+        },
+    }
+}
+
 /// Reports the first OS-randomness failure that `reported` has not seen.
 fn report_os_entropy_failure(
     error: &dyn std::fmt::Display,

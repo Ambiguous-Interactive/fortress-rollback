@@ -274,6 +274,7 @@ pub(crate) mod network {
     /// custom input deserializer decodes and discards.
     mod codec_depth;
     pub mod compression;
+    mod input_fingerprint;
     pub mod messages;
     pub mod network_stats;
     pub mod protocol;
@@ -369,6 +370,61 @@ pub mod __internal {
         }
         status.last_frame = after;
         Some((before, after))
+    }
+
+    /// Changes the first input byte of `frame` by `mask` in an `Input`, as a player does who sends
+    /// another version of one input to one recipient. That recipient must get every packet through
+    /// this function. For tests of hostile messages.
+    ///
+    /// Returns whether the message now decodes to another input for `frame`.
+    #[doc(hidden)]
+    pub fn mutate_input_frame(
+        message: &mut crate::Message,
+        input_len: usize,
+        frame: crate::Frame,
+        mask: u8,
+    ) -> bool {
+        let crate::network::messages::MessageBody::Input(input) = &mut message.body else {
+            return false;
+        };
+        // Against a blank reference the decoder returns the deltas themselves.
+        let mut blank = Vec::new();
+        if blank.try_reserve_exact(input_len).is_err() {
+            return false;
+        }
+        blank.resize(input_len, 0); // alloc-bound: the caller's own input size, in tests.
+        let Ok(mut deltas) = decode(&blank, &input.bytes) else {
+            return false;
+        };
+        let offset = frame.as_i32().checked_sub(input.start_frame.as_i32());
+        let mut changed = false;
+        for (index, delta) in deltas.iter_mut().enumerate() {
+            // The recipient holds the changed input, which is the reference of the next batch.
+            let from_changed = offset == Some(-1) && !input.blank_reference;
+            let is_frame = offset.is_some_and(|it| usize::try_from(it) == Ok(index));
+            if let Some(byte) = delta.first_mut().filter(|_| from_changed || is_frame) {
+                *byte ^= mask;
+            }
+            changed |= is_frame;
+        }
+        let Ok(bytes) = try_encode(&blank, deltas.iter()) else {
+            return false;
+        };
+        input.bytes = bytes;
+        changed
+    }
+
+    /// Makes the fingerprint in an `Input` false, as a hostile peer does. For tests of hostile
+    /// messages. Returns whether the message has one.
+    #[doc(hidden)]
+    pub fn mutate_input_fingerprint(message: &mut crate::Message) -> bool {
+        let crate::network::messages::MessageBody::Input(input) = &mut message.body else {
+            return false;
+        };
+        if let Some(fingerprint) = &mut input.fingerprint {
+            fingerprint.sum = fingerprint.sum.wrapping_mul(3).wrapping_add(1);
+        }
+        input.fingerprint.is_some()
     }
 
     /// Adds `delta` to `FloorReply.floors[target]`, clamped to non-negative frames. For tests of
@@ -1582,6 +1638,19 @@ where
         /// The address of the endpoint.
         addr: T::Address,
     },
+    /// A player sent different inputs to this session and to the peer at `addr`, or that peer says
+    /// so falsely. The library cannot tell which, so it takes no action: the match goes on, and
+    /// its states may differ from now on.
+    ///
+    /// Sessions compare inputs only with three or more machines, and not those from just before a
+    /// hot-joiner's link starts. The event comes once for each peer, and
+    /// [`PeerMetrics::input_mismatches`] counts further differences.
+    InputMismatch {
+        /// The newest frame of the compared inputs. The difference is at this frame or before it.
+        frame: Frame,
+        /// The peer whose received inputs differ from the local ones.
+        addr: T::Address,
+    },
     /// Synchronization has taken longer than [`SyncConfig::sync_timeout`], if that is set. The
     /// session keeps trying; you may end it instead.
     SyncTimeout {
@@ -1672,6 +1741,7 @@ impl<T: Config> FortressEvent<T> {
             Self::NetworkResumed { .. } => EventKind::NetworkResumed,
             Self::WaitRecommendation { .. } => EventKind::WaitRecommendation,
             Self::DesyncDetected { .. } => EventKind::DesyncDetected,
+            Self::InputMismatch { .. } => EventKind::InputMismatch,
             Self::SyncTimeout { .. } => EventKind::SyncTimeout,
             Self::IncompatibleSession { .. } => EventKind::IncompatibleSession,
             Self::ReplayDesync { .. } => EventKind::ReplayDesync,
@@ -1729,6 +1799,9 @@ where
                 remote_checksum,
                 addr
             ),
+            Self::InputMismatch { frame, addr } => {
+                write!(f, "InputMismatch(frame={}, addr={})", frame.as_i32(), addr)
+            },
             Self::SyncTimeout { addr, elapsed_ms } => {
                 write!(f, "SyncTimeout(addr={}, elapsed={}ms)", addr, elapsed_ms)
             },

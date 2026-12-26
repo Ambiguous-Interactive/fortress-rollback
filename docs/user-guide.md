@@ -756,6 +756,12 @@ fn handle_event(event: FortressEvent<GameConfig>, policy: &mut EventPolicy) {
             policy.match_quarantined = true;
         }
 
+        FortressEvent::InputMismatch { frame, addr } => {
+            // Some player sent different inputs to us and to `addr`, or `addr` says so falsely.
+            // Do not blame `addr`: it is often the other victim. The match goes on.
+            eprintln!("Inputs up to frame {} differ from those of {}", frame, addr);
+        }
+
         FortressEvent::SyncTimeout { addr, elapsed_ms } => {
             eprintln!(
                 "Sync timeout with {} after {}ms",

@@ -80,6 +80,7 @@ fn test_input_default() {
 #[test]
 fn test_input_debug() {
     let input = Input {
+        fingerprint: None,
         peer_connect_status: vec![ConnectionStatus::default()],
         start_frame: Frame::new(10),
         ack_frame: Frame::new(5),
@@ -252,6 +253,7 @@ fn test_input_serialization() {
     use crate::network::codec;
 
     let input = Input {
+        fingerprint: None,
         peer_connect_status: vec![
             ConnectionStatus {
                 disconnected: false,
@@ -298,6 +300,7 @@ fn input_wire_layout_has_no_disconnect_flag() {
 #[test]
 fn test_bytes_debug_empty() {
     let input = Input {
+        fingerprint: None,
         peer_connect_status: vec![],
         start_frame: Frame::NULL,
         ack_frame: Frame::NULL,

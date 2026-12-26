@@ -410,10 +410,12 @@ pub struct ProtocolConfig {
     /// Default: 2
     pub input_history_multiplier: usize,
 
-    /// Seed for the protocol's random numbers: connection IDs and sync tokens.
+    /// Seed for the protocol's random numbers: connection IDs, sync tokens and the secrets behind
+    /// [`FortressEvent::InputMismatch`](crate::FortressEvent::InputMismatch).
     ///
     /// With a seed they are reproducible, for tests, replays and debugging. Without one they are
-    /// unpredictable, which makes a connection harder to spoof.
+    /// unpredictable, which makes a connection harder to spoof. A player who knows the seed can
+    /// send different inputs without being noticed, so set none in a match between strangers.
     ///
     /// # Example
     ///

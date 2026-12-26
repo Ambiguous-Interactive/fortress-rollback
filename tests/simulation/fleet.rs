@@ -1328,13 +1328,13 @@ fn same_schedule_produces_identical_trace() {
 /// sync retry by sync requests alone (#1194) moved the two lossy seeds: they
 /// start sooner and confirm 13 to 18 more frames. Seed 7 never retried. The two
 /// windows (#1244) moved the same two seeds: they stall less. Smaller packets (#1248) moved
-/// all three through `max_encoded_input_bytes` alone.
+/// all three through `max_encoded_input_bytes` alone, and so did the fingerprint (#1260).
 #[test]
 fn smoke_traces_match_checked_in_cross_architecture_digests() {
     const EXPECTED: [(u64, u64, [i32; 3]); 3] = [
-        (7, 0xcded_da02_733b_8eed, [578, 579, 579]),
-        (0x5EED_CAFE, 0x27b6_2b81_a574_aab5, [541, 542, 543]),
-        (41, 0x4f9e_1d5d_7a23_e870, [565, 566, 567]),
+        (7, 0xadf8_c4f1_bb63_f002, [578, 579, 579]),
+        (0x5EED_CAFE, 0x7162_9d3c_8cfe_58c2, [541, 542, 543]),
+        (41, 0x2ffe_1155_d40a_d9b6, [565, 566, 567]),
     ];
 
     for (seed, expected_hash, expected_confirmed) in EXPECTED {
@@ -1371,8 +1371,9 @@ fn hot_join_trace_matches_checked_in_cross_architecture_digest() {
     // snapshot frame instead of NULL for 15 steps, and through the network counters (-3 sends).
     // Pacing the sync retry by sync requests alone (#1194) moved it: 8 more frames confirm.
     // The two windows (#1244) moved it: survivors stall less, and 15 to 17 more frames confirm.
-    // Smaller packets (#1248) moved it through `max_encoded_input_bytes` alone.
-    const EXPECTED_HASH: u64 = 0xca29_5ecb_c074_1aef;
+    // Smaller packets (#1248) and the fingerprint (#1260) moved it through
+    // `max_encoded_input_bytes` alone.
+    const EXPECTED_HASH: u64 = 0x63de_602e_25e0_0952;
     const EXPECTED_CONFIRMED: [i32; 4] = [885, 885, 886, 887];
 
     let schedule = super::census::clean_npeer_hot_join_schedule(4);

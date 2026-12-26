@@ -295,9 +295,10 @@ fn scale_bandwidth_fragmentation_schedule(
         bandwidth: include_bandwidth.then_some(BandwidthPolicy {
             // #1248 made each packet about 100 bytes smaller, so 7,925 B/s and an 8 KiB burst never
             // queued. Here neither the link nor the lost fragments queue anything alone, but
-            // together they do. The band is narrow: 50 B/s less stops frames from confirming in
-            // time, and 50 B/s more leaves waiting nothing to improve.
-            rate_bytes_per_second: 2_500,
+            // together they do. The fingerprint (#1260) adds 4 bytes to each packet, 240 B/s. The
+            // band is narrow: 70 B/s less stops frames from confirming in time, and 20 B/s more
+            // leaves waiting nothing to improve.
+            rate_bytes_per_second: 2_720,
             burst_bytes: 6_144,
             queue_capacity_bytes: 32_768,
         }),
@@ -1298,7 +1299,7 @@ fn h_pollcap_targeted_release_defers_without_starvation() {
 /// H-BLOAT scale interaction: an N=16 mesh with incompressible 32-byte inputs
 /// releases a bounded pending-input backlog into one constrained directed
 /// link. No-bandwidth and zero-fragment-loss controls separate queue activation
-/// and fragment loss from the matched app treatments. The pinned 2,500 B/s
+/// and fragment loss from the matched app treatments. The pinned 2,720 B/s
 /// rate, 6 KiB burst, and 32 KiB tail-drop queue exercise a bounded near-capacity
 /// case, not a general model of every N=16 uplink. The backlog intentionally
 /// crosses the production IPv4 fragmentation alarm boundary on peers 0 and 1;
@@ -1383,17 +1384,17 @@ fn h_bloat_scale_fragmentation_interaction_is_bounded_and_recovers() {
         (
             "unconstrained Ignore",
             &unconstrained_ignore_report,
-            [1498, 1495],
+            [1502, 1499],
         ),
-        ("unconstrained Obey", &unconstrained_report, [1498, 1501]),
-        ("fragment Ignore", &fragment_ignore_report, [1498, 1495]),
-        ("fragment Obey", &fragment_obey_report, [1498, 1501]),
-        ("bandwidth Ignore", &bandwidth_ignore_report, [1498, 1495]),
-        ("bandwidth Obey", &bandwidth_obey_report, [1498, 1501]),
-        ("matched Ignore", &ignore_report, [1498, 1495]),
-        ("matched Obey", &obey_report, [1498, 1501]),
-        ("matched Ignore replay", &ignore_replay, [1498, 1495]),
-        ("matched Obey replay", &replay, [1498, 1501]),
+        ("unconstrained Obey", &unconstrained_report, [1502, 1505]),
+        ("fragment Ignore", &fragment_ignore_report, [1502, 1499]),
+        ("fragment Obey", &fragment_obey_report, [1502, 1505]),
+        ("bandwidth Ignore", &bandwidth_ignore_report, [1502, 1499]),
+        ("bandwidth Obey", &bandwidth_obey_report, [1502, 1505]),
+        ("matched Ignore", &ignore_report, [1502, 1499]),
+        ("matched Obey", &obey_report, [1502, 1505]),
+        ("matched Ignore replay", &ignore_replay, [1502, 1499]),
+        ("matched Obey replay", &replay, [1502, 1505]),
     ] {
         assert_expected_fragmentation_alarms(label, report, encoded_bytes);
     }

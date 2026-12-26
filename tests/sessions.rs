@@ -18,6 +18,7 @@ mod sessions {
     #[cfg(feature = "hot-join")]
     pub mod hot_join;
     pub mod input_delay;
+    pub mod input_mismatch;
     pub mod macro_tests;
     pub mod misuse;
     pub mod p2p;

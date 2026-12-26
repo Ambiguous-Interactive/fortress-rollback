@@ -497,6 +497,7 @@ fn spectator_input_message(
     Message {
         header: MessageHeader::new(1),
         body: MessageBody::Input(Input {
+            fingerprint: None,
             peer_connect_status,
             start_frame: frame,
             ack_frame: Frame::NULL,

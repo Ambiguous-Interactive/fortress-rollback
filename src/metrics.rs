@@ -72,6 +72,8 @@ pub enum EventKind {
     SpectatorDivergence,
     /// [`FortressEvent::PeerDropped`](crate::FortressEvent::PeerDropped).
     PeerDropped,
+    /// [`FortressEvent::InputMismatch`](crate::FortressEvent::InputMismatch).
+    InputMismatch,
     /// [`FortressEvent::JoinRequested`](crate::FortressEvent::JoinRequested).
     #[cfg(feature = "hot-join")]
     JoinRequested,
@@ -86,13 +88,13 @@ impl EventKind {
     /// Varies with enabled features: two additional categories exist when the
     /// `hot-join` feature is on.
     #[cfg(not(feature = "hot-join"))]
-    pub const COUNT: usize = 12;
+    pub const COUNT: usize = 13;
     /// The number of event categories.
     ///
     /// Varies with enabled features: two additional categories exist when the
     /// `hot-join` feature is on.
     #[cfg(feature = "hot-join")]
-    pub const COUNT: usize = 14;
+    pub const COUNT: usize = 15;
 
     /// Every category, in declaration order. Its length is [`Self::COUNT`].
     #[cfg(not(feature = "hot-join"))]
@@ -109,6 +111,7 @@ impl EventKind {
         Self::ReplayDesync,
         Self::SpectatorDivergence,
         Self::PeerDropped,
+        Self::InputMismatch,
     ];
     /// Every category, in declaration order. Its length is [`Self::COUNT`].
     #[cfg(feature = "hot-join")]
@@ -125,6 +128,7 @@ impl EventKind {
         Self::ReplayDesync,
         Self::SpectatorDivergence,
         Self::PeerDropped,
+        Self::InputMismatch,
         Self::JoinRequested,
         Self::PeerJoined,
     ];
@@ -146,6 +150,7 @@ impl EventKind {
             Self::ReplayDesync => "replay_desync",
             Self::SpectatorDivergence => "spectator_divergence",
             Self::PeerDropped => "peer_dropped",
+            Self::InputMismatch => "input_mismatch",
             #[cfg(feature = "hot-join")]
             Self::JoinRequested => "join_requested",
             #[cfg(feature = "hot-join")]
@@ -169,10 +174,11 @@ impl EventKind {
             Self::ReplayDesync => 9,
             Self::SpectatorDivergence => 10,
             Self::PeerDropped => 11,
+            Self::InputMismatch => 12,
             #[cfg(feature = "hot-join")]
-            Self::JoinRequested => 12,
+            Self::JoinRequested => 13,
             #[cfg(feature = "hot-join")]
-            Self::PeerJoined => 13,
+            Self::PeerJoined => 14,
         }
     }
 }
@@ -1240,6 +1246,12 @@ pub struct PeerMetrics {
     /// incompatible or misbehaving peer. Zero outside the 4-or-more-peer
     /// relay topology.
     pub floor_messages_rejected: u64,
+
+    /// How often the inputs that this peer received from the other machines began to differ from
+    /// the ones received here. Any count means that some player sent different inputs to different
+    /// players, or that this peer reports false inputs. See
+    /// [`FortressEvent::InputMismatch`](crate::FortressEvent::InputMismatch).
+    pub input_mismatches: u64,
 }
 
 impl PeerMetrics {

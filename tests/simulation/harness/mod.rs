@@ -247,6 +247,25 @@ pub struct HostileGossipEvidence {
     pub probe: Option<HostileGossipProbeEvidence>,
 }
 
+/// One player sends another version of one input to one recipient (#1260).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputLieOptions {
+    pub liar: usize,
+    pub victim: usize,
+    /// The frame whose input differs. `None` sends the true inputs, each with a false fingerprint.
+    pub frame: Option<i32>,
+}
+
+/// One [`FortressEvent::InputMismatch`] that a peer received.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputMismatchObservation {
+    pub step: u32,
+    pub peer: usize,
+    pub frame: i32,
+    pub addr: SocketAddr,
+}
+
 /// Receiver-side cache and fold state sampled at the configured probe cut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -438,6 +457,10 @@ pub struct RunOptions {
     /// reference history assumes the historical inputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_hold: Option<InputHold>,
+    /// Let one player lie about one input. A run without a hostile peer panics if any session
+    /// reports a mismatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_lie: Option<InputLieOptions>,
 }
 
 /// The frame opportunities that brought a running peer no new frame. A match starts before every
@@ -1414,6 +1437,10 @@ pub struct RunReport {
     /// Mutation accounting and receiver diagnostics for a dishonest treatment
     /// or its zero-delta matched control.
     pub hostile_gossip: Option<HostileGossipEvidence>,
+    /// Every input mismatch, in the order of the polls.
+    pub input_mismatches: Vec<InputMismatchObservation>,
+    /// The step at which [`RunOptions::input_lie`] first left the liar.
+    pub input_lie_step: Option<u32>,
     /// Per-poll drop-control journal traffic, when
     /// [`RunOptions::drop_journal_poll_probe`] is set.
     pub drop_journal_poll_probe: Option<DropJournalPollEvidence>,
@@ -2026,6 +2053,39 @@ impl HostileGossipCounters {
                 .then(|| self.last_round_seq.load(Ordering::Relaxed)),
             probe,
         }
+    }
+}
+
+struct InputLieSocket {
+    inner: SimSocket<Message>,
+    options: InputLieOptions,
+    victim_addr: SocketAddr,
+    input_len: usize,
+    current_step: Arc<AtomicU32>,
+    first_step: Arc<AtomicU32>,
+}
+
+impl NonBlockingSocket<SocketAddr> for InputLieSocket {
+    fn send_to(&mut self, msg: &Message, addr: &SocketAddr) {
+        let mut message = msg.clone();
+        let mut lies = || match self.options.frame {
+            Some(frame) => fortress_rollback::__internal::mutate_input_frame(
+                &mut message,
+                self.input_len,
+                Frame::new(frame),
+                1,
+            ),
+            None => fortress_rollback::__internal::mutate_input_fingerprint(&mut message),
+        };
+        if *addr == self.victim_addr && lies() {
+            let step = self.current_step.load(Ordering::Relaxed);
+            self.first_step.fetch_min(step, Ordering::Relaxed);
+        }
+        self.inner.send_to(&message, addr);
+    }
+
+    fn receive_all_messages(&mut self) -> Vec<(SocketAddr, Message)> {
+        self.inner.receive_all_messages()
     }
 }
 
@@ -3093,6 +3153,7 @@ fn peer_event_key<I: SimInput>(event: &FortressEvent<I::SessionConfig>) -> Optio
         | FortressEvent::NetworkInterrupted { addr, .. }
         | FortressEvent::NetworkResumed { addr }
         | FortressEvent::DesyncDetected { addr, .. }
+        | FortressEvent::InputMismatch { addr, .. }
         | FortressEvent::SyncTimeout { addr, .. }
         | FortressEvent::IncompatibleSession { addr, .. } => PeerEventPayload::Addr(*addr),
         FortressEvent::PeerDropped { handle, addr } => PeerEventPayload::PlayerAddr {
@@ -3884,6 +3945,8 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
     let spectator_handle = PlayerHandle::new(n);
     let hostile_current_step = Arc::new(AtomicU32::new(0));
     let hostile_counters = Arc::new(HostileGossipCounters::new());
+    let input_lie_step = Arc::new(AtomicU32::new(u32::MAX));
+    let mut input_mismatches = Vec::new();
     let mut peers: Vec<PeerSlot<I>> = (0..n)
         .map(|i| {
             let socket: SimSocket<Message> = net.attach(addrs[i]);
@@ -3949,6 +4012,17 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                         observer_addr: addrs[hostile.observer],
                         current_step: Arc::clone(&hostile_current_step),
                         counters: Arc::clone(&hostile_counters),
+                    })
+                    .expect("session starts")
+            } else if let Some(lie) = options.input_lie.filter(|lie| lie.liar == i) {
+                builder
+                    .start_p2p_session(InputLieSocket {
+                        inner: socket,
+                        options: lie,
+                        victim_addr: addrs[lie.victim],
+                        input_len: I::WIDTH_BYTES as usize,
+                        current_step: Arc::clone(&hostile_current_step),
+                        first_step: Arc::clone(&input_lie_step),
                     })
                     .expect("session starts")
             } else {
@@ -4924,6 +4998,14 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                                     peer_dropped_order_by_peer[i].push(handle);
                                 }
                             }
+                        }
+                        if let FortressEvent::InputMismatch { frame, addr } = event {
+                            input_mismatches.push(InputMismatchObservation {
+                                step,
+                                peer: i,
+                                frame: frame.as_i32(),
+                                addr: *addr,
+                            });
                         }
                         if let FortressEvent::DesyncDetected { frame, .. } = event {
                             oracle.observe_desync_event(i, *frame);
@@ -6070,6 +6152,18 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
     let hostile_gossip = options
         .hostile_gossip
         .map(|_| hostile_counters.evidence(hostile_gossip_probe));
+    let hostile = options.hostile_gossip.is_some() || options.input_lie.is_some();
+    let counted: u64 = peers
+        .iter()
+        .flat_map(|peer| (0..n).map(move |remote| (peer, PlayerHandle::new(remote))))
+        .filter_map(|(peer, remote)| peer.session.peer_metrics(remote).ok())
+        .map(|metrics| metrics.input_mismatches)
+        .sum();
+    assert!(
+        hostile || (input_mismatches.is_empty() && counted == 0),
+        "honest peers were reported ({counted} mismatches): {input_mismatches:?}"
+    );
+    let input_lie_step = Some(input_lie_step.load(Ordering::Relaxed)).filter(|&it| it != u32::MAX);
     let sometimes_state_by_peer = if schedule.schema_version >= 20 {
         peers
             .iter()
@@ -6184,6 +6278,8 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
         pending_output_probe,
         receipt_range_probe,
         hostile_gossip,
+        input_mismatches,
+        input_lie_step,
         drop_journal_poll_probe,
         net_stats: net.stats(),
         blocked_drops_by_link,

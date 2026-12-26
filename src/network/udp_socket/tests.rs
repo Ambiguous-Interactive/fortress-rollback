@@ -290,6 +290,7 @@ fn test_udp_socket_send_reports_oversized_payload() {
     let msg = Message {
         header: MessageHeader::new(0x1234),
         body: MessageBody::Input(crate::network::messages::Input {
+            fingerprint: None,
             peer_connect_status: vec![crate::network::messages::ConnectionStatus::default(); 2],
             start_frame: crate::Frame::new(0),
             ack_frame: crate::Frame::NULL,

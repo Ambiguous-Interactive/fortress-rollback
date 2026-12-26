@@ -33,6 +33,7 @@ mod simulation {
     pub mod feel_scorecard;
     pub mod fleet;
     pub mod harness;
+    pub mod input_lie;
     pub mod pacing_cliff;
     pub mod partition_sweep;
     pub mod sometimes_state;

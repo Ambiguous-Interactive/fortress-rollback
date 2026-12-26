@@ -250,7 +250,7 @@ fn matching_sync_request<T: Config>(protocol: &UdpProtocol<T>, random_request: u
 }
 
 fn matching_sync_reply<T: Config>(protocol: &UdpProtocol<T>, random_reply: u32) -> SyncReply {
-    protocol.local_handshake.reply(random_reply)
+    protocol.local_handshake.reply(random_reply, 0)
 }
 
 fn queued_input_body(protocol: &UdpProtocol<TestConfig>) -> &Input {
@@ -887,7 +887,7 @@ fn round_trip_handshake_body(body: MessageBody) -> MessageBody {
 fn every_local_handshake_surface_pins_the_compatibility_floor() {
     let handshake = HandshakeConfig::new(handshake_test_config());
     let request = handshake.request(0xA1B2_C3D4);
-    let reply = handshake.reply(0x0F1E_2D3C);
+    let reply = handshake.reply(0x0F1E_2D3C, 0);
 
     assert_eq!(
         request.min_compat_version,
@@ -1383,13 +1383,13 @@ fn a_wrong_joiner_does_not_stop_the_handshake_with_the_next() {
             }
         );
         let echo = *protocol.sync_random_requests.first().unwrap();
-        protocol.on_sync_reply(MessageHeader::new(6), wrong.reply(echo));
+        protocol.on_sync_reply(MessageHeader::new(6), wrong.reply(echo, 0));
         assert_eq!(protocol.sync_remaining_roundtrips, roundtrips - (turn - 1));
         assert_ne!(protocol.remote_conn_id, 6);
 
         protocol.send_sync_request();
         let echo = *protocol.sync_random_requests.first().unwrap();
-        protocol.on_sync_reply(MessageHeader::new(7), right.reply(echo));
+        protocol.on_sync_reply(MessageHeader::new(7), right.reply(echo, 0));
         assert_eq!(protocol.sync_remaining_roundtrips, roundtrips - turn);
         assert_eq!(protocol.remote_conn_id, 7);
     }
@@ -1426,7 +1426,9 @@ fn mismatched_request_replies_with_ours_and_fails_exactly_once() {
     );
     assert_eq!(
         protocol.send_queue.back().map(|message| &message.body),
-        Some(&MessageBody::SyncReply(protocol.local_handshake.reply(7)))
+        Some(&MessageBody::SyncReply(
+            protocol.local_handshake.reply(7, 0)
+        ))
     );
 
     theirs.config.num_players = 4;
@@ -1456,12 +1458,12 @@ fn reply_validates_echo_before_config_and_mismatch_is_terminal() {
 
     protocol.on_sync_reply(
         MessageHeader::new(999),
-        theirs.reply(valid_random ^ u32::MAX),
+        theirs.reply(valid_random ^ u32::MAX, 0),
     );
     assert_eq!(protocol.handshake_failed, None);
     assert_eq!(protocol.sync_remaining_roundtrips, initial_remaining);
 
-    protocol.on_sync_reply(MessageHeader::new(999), theirs.reply(valid_random));
+    protocol.on_sync_reply(MessageHeader::new(999), theirs.reply(valid_random, 0));
     assert_eq!(
         protocol.handshake_failed,
         Some(IncompatibleSessionReason::Fps {
@@ -1473,7 +1475,7 @@ fn reply_validates_echo_before_config_and_mismatch_is_terminal() {
     let outstanding = *protocol.sync_random_requests.iter().next().unwrap();
     protocol.on_sync_reply(
         MessageHeader::new(999),
-        protocol.local_handshake.reply(outstanding),
+        protocol.local_handshake.reply(outstanding, 0),
     );
     assert_eq!(protocol.remote_conn_id, 0);
     assert_eq!(protocol.sync_remaining_roundtrips, initial_remaining);
@@ -1591,7 +1593,9 @@ fn failed_handshake_stops_retries_and_timeout_but_keeps_answering() {
     protocol.on_sync_request(theirs.request(2));
     assert_eq!(
         protocol.send_queue.back().map(|message| &message.body),
-        Some(&MessageBody::SyncReply(protocol.local_handshake.reply(2)))
+        Some(&MessageBody::SyncReply(
+            protocol.local_handshake.reply(2, 0)
+        ))
     );
 }
 
@@ -1609,7 +1613,9 @@ fn running_endpoint_answers_a_mismatched_request_and_plays_on() {
 
     assert_eq!(
         protocol.send_queue.back().map(|message| &message.body),
-        Some(&MessageBody::SyncReply(protocol.local_handshake.reply(9)))
+        Some(&MessageBody::SyncReply(
+            protocol.local_handshake.reply(9, 0)
+        ))
     );
     assert_eq!(protocol.handshake_failed, None);
     assert!(protocol.event_queue.is_empty());
@@ -2018,6 +2024,7 @@ fn handle_message_drops_gameplay_messages_while_synchronizing_without_side_effec
         Message {
             header: MessageHeader::new(123),
             body: MessageBody::Input(Input {
+                fingerprint: None,
                 peer_connect_status: vec![
                     ConnectionStatus {
                         disconnected: true,
@@ -2324,6 +2331,7 @@ fn on_input_rejects_invalid_start_frame() {
     protocol.event_queue.clear();
 
     protocol.on_input(&Input {
+        fingerprint: None,
         start_frame: Frame::NULL,
         ack_frame: Frame::NULL,
         blank_reference: false,
@@ -2354,6 +2362,7 @@ fn on_input_reports_decoded_frame_overflow() {
         crate::network::compression::encode(&reference, [&frame_bytes, &frame_bytes].into_iter());
 
     protocol.on_input(&Input {
+        fingerprint: None,
         start_frame: Frame::new(i32::MAX),
         ack_frame: Frame::NULL,
         blank_reference: false,
@@ -2388,6 +2397,7 @@ fn on_input_ignores_future_ack_but_accepts_valid_input() {
     let encoded = crate::network::compression::encode(&zeroed_bytes, std::iter::once(&test_bytes));
 
     protocol.on_input(&Input {
+        fingerprint: None,
         start_frame: Frame::new(0),
         ack_frame: Frame::new(99),
         blank_reference: false,
@@ -2428,6 +2438,7 @@ fn on_input_mixed_stale_and_new_batch_stages_only_new_frames() {
             .clone();
         let frames: Vec<Vec<u8>> = values.iter().map(|&value| bytes_of(value)).collect();
         Input {
+            fingerprint: None,
             start_frame: Frame::new(start),
             ack_frame: Frame::NULL,
             blank_reference: false,
@@ -2624,6 +2635,56 @@ fn rearm_keeps_the_advertised_queue_length() {
     }
 }
 
+/// A leaver must not know the key of its successor's link. With a seed the secret may repeat.
+#[test]
+#[cfg(feature = "hot-join")]
+fn rearm_draws_a_new_fingerprint_secret() {
+    let (mut protocol, _clock) = running_nudge_protocol();
+    protocol.compare_slots(&player_handles(&[1]));
+    assert!(protocol.input_fingerprint.is_none(), "two machines");
+    let secret = |protocol: &UdpProtocol<TestConfig>| {
+        let fingerprint = protocol.input_fingerprint.as_ref();
+        fingerprint.map(InputFingerprint::local_secret)
+    };
+    protocol.num_players = 3;
+    protocol.compare_slots(&player_handles(&[1]));
+    let before = secret(&protocol).expect("a third machine plays");
+    protocol.disconnect();
+    protocol.rearm_for_rejoin().expect("rearmed");
+    let after = secret(&protocol).expect("still a third machine");
+    assert!(before != 0 && after != 0 && before != after);
+}
+
+/// While no inputs flow, only the nudge tells the peer what this session received.
+#[test]
+fn the_nudge_carries_the_fingerprint_of_its_statuses() {
+    let (mut protocol, clock) = running_nudge_protocol();
+    protocol.num_players = 3;
+    protocol.compare_slots(&player_handles(&[1]));
+    if let Some(fingerprint) = &mut protocol.input_fingerprint {
+        fingerprint.set_peer_secret(7);
+    }
+    assert_eq!(protocol.start_input_fingerprint(), []);
+    protocol.record_input(PlayerHandle::new(2), Frame::new(0), b"input");
+    protocol.last_acked_input.frame = Frame::new(3);
+    protocol.set_connect_status_nudge(true);
+    let statuses = [0; 3].map(|frame| ConnectionStatus {
+        last_frame: Frame::new(frame),
+        ..ConnectionStatus::default()
+    });
+    advance_test_clock(&clock, Duration::from_millis(201));
+    let _ = protocol.poll(&statuses).count();
+    let expected = protocol
+        .input_fingerprint
+        .as_ref()
+        .unwrap()
+        .claim(&statuses);
+    assert!(expected.is_some());
+    let inputs = queued_inputs(&protocol);
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs[0].fingerprint, expected);
+}
+
 #[test]
 #[cfg(feature = "hot-join")]
 fn rearm_discards_old_era_queue_before_new_sync_request() {
@@ -2679,6 +2740,7 @@ fn deferred_input_records_only_framed_input_and_clears_on_toggle() {
     protocol.event_queue.clear();
     protocol.set_defer_input_processing(true);
     let input = |start_frame: Frame, bytes: Vec<u8>| Input {
+        fingerprint: None,
         start_frame,
         ack_frame: Frame::NULL,
         blank_reference: false,
@@ -2762,6 +2824,7 @@ fn a_resumed_joiner_holds_back_a_first_input_past_its_activation_frame() {
             .map(|&inp| crate::network::codec::encode(&TestInput { inp }).unwrap())
             .collect();
         Input {
+            fingerprint: None,
             start_frame: Frame::new(start),
             ack_frame: Frame::NULL,
             blank_reference: false,
@@ -2809,6 +2872,7 @@ fn a_resumed_joiner_holds_back_a_first_input_past_its_activation_frame() {
     // undecodable, not counted against the activation frame.
     // A gap is rejected before decoding, so its bytes are never read.
     protocol.on_input(&Input {
+        fingerprint: None,
         start_frame: Frame::new(14),
         ack_frame: Frame::NULL,
         blank_reference: false,
@@ -2891,6 +2955,7 @@ fn running_protocol_with_frame_zero() -> UdpProtocol<TestConfig> {
     let test_bytes = crate::network::codec::encode(&TestInput { inp: 1 }).unwrap();
     let encoded = crate::network::compression::encode(&zeroed_bytes, std::iter::once(&test_bytes));
     protocol.on_input(&Input {
+        fingerprint: None,
         start_frame: Frame::new(0),
         ack_frame: Frame::NULL,
         blank_reference: false,
@@ -2914,6 +2979,7 @@ fn gossip_slot_one(protocol: &mut UdpProtocol<TestConfig>, disconnected: bool, l
     let test_bytes = crate::network::codec::encode(&TestInput { inp: 1 }).unwrap();
     let encoded = crate::network::compression::encode(&zeroed_bytes, std::iter::once(&test_bytes));
     protocol.on_input(&Input {
+        fingerprint: None,
         start_frame: Frame::new(0),
         ack_frame: Frame::NULL,
         blank_reference: false,
@@ -3953,6 +4019,7 @@ fn on_input_fresh_gossip_too_far_ahead_merges_before_gap_return() {
     // intermediate frames" shape.
     let keys_before: Vec<Frame> = protocol.recv_inputs.keys().copied().collect();
     protocol.on_input(&Input {
+        fingerprint: None,
         start_frame: Frame::new(10),
         ack_frame: Frame::NULL,
         blank_reference: false,
@@ -4013,6 +4080,7 @@ fn on_input_decode_guard_false_only_for_stale_pruned_reference() {
     // decode reference is missing -> decode-guard-false branch. It carries the
     // sender's CURRENT gossip ("C disconnected @ 49").
     let stale = Input {
+        fingerprint: None,
         start_frame: Frame::new(50),
         ack_frame: Frame::new(0),
         blank_reference: false,
@@ -4099,6 +4167,7 @@ fn on_input_low_start_frame_with_present_reference_applies_fresh_gossip() {
     // Oldest-unacked retransmission: start_frame 3 (ref frame 2 present),
     // carrying FRESH "C disconnected @ 4" gossip. Decodes -> merge runs.
     protocol.on_input(&Input {
+        fingerprint: None,
         start_frame: Frame::new(3),
         ack_frame: Frame::NULL,
         blank_reference: false,
@@ -4135,6 +4204,7 @@ fn on_input_hoisted_merge_does_not_un_converge_freeze_from_stale_packet() {
         },
     );
     protocol.on_input(&Input {
+        fingerprint: None,
         start_frame: Frame::new(1),
         ack_frame: Frame::NULL,
         blank_reference: false,
@@ -4158,6 +4228,7 @@ fn on_input_hoisted_merge_does_not_un_converge_freeze_from_stale_packet() {
         },
     );
     protocol.on_input(&Input {
+        fingerprint: None,
         start_frame: Frame::new(50),
         ack_frame: Frame::NULL,
         blank_reference: false,
@@ -4610,6 +4681,7 @@ fn input_body_with_message_len<T: Config>(
     target_len: usize,
 ) -> MessageBody {
     let mut input = Input {
+        fingerprint: None,
         peer_connect_status: Vec::new(),
         start_frame: Frame::new(0),
         ack_frame: Frame::NULL,
@@ -5977,6 +6049,7 @@ fn on_input_resets_retry_pacer_only_when_new_frames_staged() {
     // alloc-bound: test fixture uses a width derived from the bounded protocol input configuration.
     let dup_reference = vec![0u8; width];
     let dup_body = Input {
+        fingerprint: None,
         peer_connect_status: connect_status.clone(),
         start_frame: Frame::new(3),
         ack_frame: Frame::NULL,
@@ -6003,6 +6076,7 @@ fn on_input_resets_retry_pacer_only_when_new_frames_staged() {
     // alloc-bound: test fixture uses a width derived from the bounded protocol input configuration.
     let fresh_bytes = vec![7u8; width];
     let fresh_body = Input {
+        fingerprint: None,
         peer_connect_status: connect_status,
         start_frame: Frame::new(6),
         ack_frame: Frame::NULL,
@@ -6278,6 +6352,7 @@ fn on_input_rejects_input_with_too_large_gap() {
     // Try to receive an input that's too far ahead (frame 5 when we're at 0)
     // This creates a gap that's too large to decode
     let input = Input {
+        fingerprint: None,
         start_frame: Frame::new(5), // Gap of 5 when max is 1
         ack_frame: Frame::NULL,
         blank_reference: false,
@@ -6341,6 +6416,7 @@ fn on_input_accepts_consecutive_frame() {
         crate::network::compression::encode(&initial_bytes, std::iter::once(&frame1_bytes));
 
     let input = Input {
+        fingerprint: None,
         start_frame: Frame::new(1), // Consecutive - gap of 1 is ok
         ack_frame: Frame::NULL,
         blank_reference: false,
@@ -6407,6 +6483,7 @@ fn on_input_accepts_first_input_with_null_frame() {
     let encoded = crate::network::compression::encode(&zeroed_bytes, std::iter::once(&test_bytes));
 
     let input = Input {
+        fingerprint: None,
         start_frame: Frame::new(0),
         ack_frame: Frame::NULL,
         blank_reference: false,
@@ -6448,6 +6525,7 @@ fn on_input_classifies_the_piggybacked_ack_exactly_once() {
         bytes: vec![0; zeroed_bytes.len()],
     });
     let input = Input {
+        fingerprint: None,
         start_frame: Frame::new(0),
         ack_frame: Frame::new(0),
         blank_reference: false,
@@ -6498,6 +6576,7 @@ fn on_input_boundary_gap_of_one_is_acceptable() {
         crate::network::compression::encode(&frame5_bytes, std::iter::once(&frame6_bytes));
 
     let input = Input {
+        fingerprint: None,
         start_frame: Frame::new(6), // last_recv_frame() + 1 = 6, so 6 >= 6 is ok
         ack_frame: Frame::NULL,
         blank_reference: false,
@@ -6550,6 +6629,7 @@ fn on_input_drops_packet_when_configured_decode_limit_overflows() {
     );
 
     let input = Input {
+        fingerprint: None,
         start_frame: Frame::new(1),
         ack_frame: Frame::NULL,
         blank_reference: false,
@@ -6598,6 +6678,7 @@ fn on_input_clamps_configured_decode_limit_to_rle_default_cap() {
     bomb.push(header as u8);
 
     let input = Input {
+        fingerprint: None,
         start_frame: Frame::new(1),
         ack_frame: Frame::NULL,
         blank_reference: false,
@@ -6625,6 +6706,7 @@ fn on_input_rejects_wrong_status_length_atomically() {
     });
 
     let input = Input {
+        fingerprint: None,
         start_frame: Frame::new(0),
         ack_frame: Frame::new(0),
         blank_reference: false,
@@ -6687,6 +6769,7 @@ fn on_input_rejects_malformed_per_player_decode_atomically() {
         .clone();
     let malformed_frame = vec![2_u8, 0_u8];
     let input = Input {
+        fingerprint: None,
         start_frame: Frame::new(0),
         ack_frame: Frame::new(0),
         blank_reference: false,
@@ -6732,6 +6815,7 @@ fn on_input_boundary_gap_of_two_is_rejected() {
 
     // Try to receive frame 7 (gap of 2 - we're missing frame 6)
     let input = Input {
+        fingerprint: None,
         start_frame: Frame::new(7), // last_recv_frame() + 1 = 6, but we have 7 < 6 is false
         ack_frame: Frame::NULL,
         blank_reference: false,
@@ -8674,6 +8758,7 @@ fn on_input_without_opt_in_builds_no_status_snapshot() {
     for frame in 0..3 {
         statuses[1].last_frame = Frame::new(frame);
         protocol.on_input(&Input {
+            fingerprint: None,
             start_frame: Frame::new(frame),
             ack_frame: Frame::NULL,
             blank_reference: false,
@@ -8732,6 +8817,7 @@ fn on_input_reuses_status_snapshot_across_unchanged_packets() {
     };
 
     protocol.on_input(&Input {
+        fingerprint: None,
         start_frame: Frame::new(0),
         ack_frame: Frame::NULL,
         blank_reference: false,
@@ -8744,6 +8830,7 @@ fn on_input_reuses_status_snapshot_across_unchanged_packets() {
     // A later packet carrying a new frame but the same gossip must not
     // replace the snapshot: every event keeps sharing the first allocation.
     protocol.on_input(&Input {
+        fingerprint: None,
         start_frame: Frame::new(1),
         ack_frame: Frame::NULL,
         blank_reference: false,
@@ -8760,6 +8847,7 @@ fn on_input_reuses_status_snapshot_across_unchanged_packets() {
     let mut changed = statuses;
     changed[1].last_frame = Frame::new(5);
     protocol.on_input(&Input {
+        fingerprint: None,
         start_frame: Frame::new(2),
         ack_frame: Frame::NULL,
         blank_reference: false,
@@ -9187,6 +9275,7 @@ fn peer_disconnected_count_tracks_every_write() {
         epoch: 0,
     };
     let input = |peer_connect_status: Vec<ConnectionStatus>| Input {
+        fingerprint: None,
         peer_connect_status,
         start_frame: Frame::new(0),
         ack_frame: Frame::new(0),
