@@ -731,6 +731,20 @@ pub fn fuzz_protocol_input_packet(
     ) else {
         return;
     };
+    if fingerprint.is_some() {
+        // Players 3 and 4 are on other machines, so there is something to compare.
+        protocol.num_players = 5;
+        protocol.compare_slots(&[PlayerHandle::new(2)]);
+        if let Some(fingerprint) = &mut protocol.input_fingerprint {
+            fingerprint.set_peer_secret(1);
+        }
+        let _ = protocol.start_input_fingerprint();
+        for frame in 0..4 {
+            for player in [3, 4] {
+                protocol.record_input(PlayerHandle::new(player), Frame::new(frame), &[0]);
+            }
+        }
+    }
     // Keep the snapshot cache path under fuzzing (#899).
     protocol.enable_input_connect_status_snapshots();
 
@@ -786,6 +800,7 @@ pub fn fuzz_protocol_input_packet(
         bytes: packet_bytes,
     };
     protocol.on_input(&body);
+    let _ = protocol.take_input_mismatch();
 
     let history_limit = protocol
         .protocol_config

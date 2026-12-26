@@ -155,7 +155,7 @@ authenticated transport reduces it to a configured participant identity.
 
 | Capability | Current posture | Residual risk |
 | --- | --- | --- |
-| Conflicting inputs for one frame | With three or more machines, `InputMismatch` reports it after about one round trip; checksums can show it later. Neither shows who lied | Honest peers may diverge; prevention needs stronger agreement or signed evidence |
+| Conflicting inputs for one frame | With three or more machines, `InputMismatch` reports the first one per peer after about one round trip, and `PeerMetrics::input_mismatches` counts later ones; checksums can show it later. None of them shows who lied | Honest peers may diverge; prevention needs stronger agreement or signed evidence |
 | False connection-status gossip | Range checks and converge-down merging bound invalid or inflated values | One valid low report can conservatively pin one observer; the measured one-edge B2 row recovered after the lie stopped |
 | False checksum report | Advisory per-peer trust downgrade; never automatic ejection | A peer can accuse an honest participant; a mismatch does not prove local fault |
 | False floor-round report | Range, solicitation, sequence, freshness, and consumer-state checks reject malformed or stale reports | The round runs only while a drop is unsettled. In that window one valid low floor can wedge an observer by exactly the lie, which the live-round B4 row measures. One valid high floor can release a hold early, bounded by truthful status and other terms; unit tests pin that bound, but no simulation row measures the release yet |
@@ -175,13 +175,18 @@ frame to different recipients. Fortress does not run a commit-reveal round or
 cross-sign every 60 Hz input.
 
 With three or more machines, each input packet carries a 4-byte keyed value over
-the inputs that its sender received from the other machines. A session that
-received different ones reports `FortressEvent::InputMismatch`, within about one
-round trip. This is a warning and changes nothing in the session. Each pair of
+the inputs that its sender received from third machines: the players on neither
+end of that link. A session that received different ones reports
+`FortressEvent::InputMismatch`, within about one round trip. The event comes once
+per peer; `PeerMetrics::input_mismatches` counts every further difference. A game
+that never drains its events can lose it. It is a warning and changes nothing in
+the session. Each pair of
 machines draws its key at random and exchanges it in the handshake, in clear
 text. So a player who can read or relay the traffic of the two others can avoid
-detection, and so can one who works together with either of them. The peer that the event names is
-the one whose inputs differ, which may be the other victim or a liar: do not
+detection, and so can one who works together with either of them. The event names
+the peer whose value differs, not the player who sent different inputs. That peer
+is usually the other victim, but it can also claim a difference that does not
+exist. Do not
 remove or punish it for this event alone. Do not set
 `ProtocolConfig::protocol_rng_seed` in a match between strangers: the key follows
 from it. The

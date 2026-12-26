@@ -2655,6 +2655,19 @@ fn rearm_draws_a_new_fingerprint_secret() {
     assert!(before != 0 && after != 0 && before != after);
 }
 
+/// Claims about frames that never came, short status lists and unknown starts must not panic.
+#[test]
+fn the_fuzz_helper_survives_odd_claims() {
+    for (last_frame, disconnected) in [(-1, false), (3, false), (i32::MAX, false), (3, true)] {
+        let statuses = [(disconnected, last_frame); 5];
+        for statuses in [&statuses[..], &statuses[..3], &[]] {
+            for fingerprint in [None, Some((0, 0)), Some((7, 0)), Some((u32::MAX, 1))] {
+                fuzz_protocol_input_packet(0, -1, false, fingerprint, statuses, &[], &[]);
+            }
+        }
+    }
+}
+
 /// While no inputs flow, only the nudge tells the peer what this session received.
 #[test]
 fn the_nudge_carries_the_fingerprint_of_its_statuses() {

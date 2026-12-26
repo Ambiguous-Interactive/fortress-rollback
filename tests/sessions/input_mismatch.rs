@@ -166,7 +166,9 @@ fn honest_machines_are_not_reported() {
         vec![1, 2, 3],
         vec![2, 2, 2, 2],
     ] {
-        assert_eq!(play(&layout, None).0, [], "{layout:?}");
+        let (mismatches, frames) = play(&layout, None);
+        assert_eq!(mismatches, [], "{layout:?}");
+        assert!(frames.iter().all(|&frame| frame > 150), "{frames:?}");
     }
 }
 
@@ -174,7 +176,9 @@ fn honest_machines_are_not_reported() {
 #[test]
 fn two_machines_compare_nothing() {
     for layout in [[1, 1], [2, 2]] {
-        assert_eq!(play(&layout, Some((0, 1))).0, [], "{layout:?}");
+        let (mismatches, frames) = play(&layout, Some((0, 1)));
+        assert_eq!(mismatches, [], "{layout:?}");
+        assert!(frames.iter().all(|&frame| frame > 150), "{frames:?}");
     }
 }
 

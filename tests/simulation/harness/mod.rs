@@ -2167,6 +2167,8 @@ struct PeerSlot<I: SimInput> {
     /// generation from the earlier of those two boundaries, then resumes
     /// confirmed-input sampling above the loaded snapshot frame.
     pending_replacement_handoff_floor: Option<i32>,
+    /// Mismatches that a replaced session of this slot counted.
+    former_input_mismatches: u64,
 }
 
 struct SpectatorSlot<I: SimInput> {
@@ -2601,11 +2603,21 @@ fn start_hot_join_for_slot<I: SimInput>(slot: usize, step: u32, ctx: &mut HotJoi
     // inbox, then recreate an empty inbox at the same address for that socket.
     ctx.net.detach(ctx.addrs[slot]);
     let _replacement_inbox = ctx.net.attach(ctx.addrs[slot]);
+    ctx.peers[slot].former_input_mismatches += counted_input_mismatches(&ctx.peers[slot].session);
     ctx.peers[slot].session = replacement;
     ctx.peers[slot].binding = replacement_binding;
     ctx.peers[slot].source_addrs = vec![ctx.addrs[slot]];
     ctx.peers[slot].protocol_rng_seed = replacement_protocol_seed;
     ctx.peers[slot].pending_replacement_handoff_floor = Some(handoff_floor);
+}
+
+/// The mismatches a session counted on all its links. A starved peer reads no events, so only this
+/// shows them.
+fn counted_input_mismatches<C: Config>(session: &P2PSession<C>) -> u64 {
+    (0..session.num_players())
+        .filter_map(|remote| session.peer_metrics(PlayerHandle::new(remote)).ok())
+        .map(|metrics| metrics.input_mismatches)
+        .sum()
 }
 
 /// Completes a pending N-peer hot join once the host observes the asynchronous
@@ -4067,6 +4079,7 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                 sampled_confirmed: -1,
                 protocol_rng_seed: peer_protocol_seed(schedule, i),
                 pending_replacement_handoff_floor: None,
+                former_input_mismatches: 0,
             }
         })
         .collect();
@@ -6152,12 +6165,13 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
     let hostile_gossip = options
         .hostile_gossip
         .map(|_| hostile_counters.evidence(hostile_gossip_probe));
-    let hostile = options.hostile_gossip.is_some() || options.input_lie.is_some();
+    let hostile = options
+        .hostile_gossip
+        .is_some_and(|gossip| gossip.delta != 0)
+        || options.input_lie.is_some();
     let counted: u64 = peers
         .iter()
-        .flat_map(|peer| (0..n).map(move |remote| (peer, PlayerHandle::new(remote))))
-        .filter_map(|(peer, remote)| peer.session.peer_metrics(remote).ok())
-        .map(|metrics| metrics.input_mismatches)
+        .map(|peer| peer.former_input_mismatches + counted_input_mismatches(&peer.session))
         .sum();
     assert!(
         hostile || (input_mismatches.is_empty() && counted == 0),
@@ -7203,6 +7217,7 @@ mod tests {
             sampled_confirmed: -1,
             protocol_rng_seed: peer_protocol_seed(schedule, peer),
             pending_replacement_handoff_floor: None,
+            former_input_mismatches: 0,
         }
     }
 
