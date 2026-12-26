@@ -960,7 +960,7 @@ def test_changelog_release_ready_budget_rejects_an_over_long_entry(tmp_path: Pat
         check=False,
     )
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "280-character budget" in result.stderr
+    assert "280-character limit" in result.stderr
 
 
 def test_plan_checks_wire_golden_rule_checks_worktree_and_index() -> None:

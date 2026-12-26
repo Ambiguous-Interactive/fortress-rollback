@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the release-ready changelog budget and structure gate."""
+"""Tests for the release-ready changelog length and structure gate."""
 
 from __future__ import annotations
 
@@ -74,22 +74,25 @@ def test_entries_are_counted_across_subsection_boundaries() -> None:
     assert metrics.words == 4
 
 
-def test_entry_budget_is_enforced() -> None:
-    notes = "### Fixed\n\n" + "".join(f"- Fix {index}.\n" for index in range(5))
-    with pytest.raises(CHECK.ChangelogReadyError, match="exceeds the release budget"):
-        CHECK.check(_changelog(notes), "0.13.0", max_entries=4)
+def test_any_number_of_entries_and_words_is_release_ready() -> None:
+    # The operator removed both limits on 2026-12-26: a long release needs its notes.
+    entry = " ".join(["word"] * 50)
+    metrics = CHECK.check(
+        _changelog("### Fixed\n\n" + f"- {entry}\n" * 100), "0.13.0"
+    )
+    assert (metrics.entries, metrics.words) == (100, 5_000)
 
 
-def test_word_budget_is_enforced() -> None:
-    notes = "### Added\n\n- " + " ".join(["word"] * 20) + ".\n"
-    with pytest.raises(CHECK.ChangelogReadyError, match="words exceeds"):
-        CHECK.check(_changelog(notes), "0.13.0", max_words=10)
-
-
-def test_entry_length_budget_is_enforced() -> None:
-    notes = "### Added\n\n- " + "x" * 300 + "\n"
-    with pytest.raises(CHECK.ChangelogReadyError, match="characters"):
-        CHECK.check(_changelog(notes), "0.13.0", max_entry_chars=280)
+@pytest.mark.parametrize(("length", "accepted"), [(280, True), (281, False)])
+def test_default_entry_length_limit_is_280_characters(
+    length: int, accepted: bool
+) -> None:
+    notes = _changelog("### Added\n\n- " + "x" * length + "\n")
+    if accepted:
+        assert CHECK.check(notes, "0.13.0").max_entry_chars == length
+    else:
+        with pytest.raises(CHECK.ChangelogReadyError, match="281 characters"):
+            CHECK.check(notes, "0.13.0")
 
 
 def test_cli_reports_metrics(tmp_path: Path) -> None:

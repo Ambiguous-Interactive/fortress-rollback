@@ -58,15 +58,15 @@ Sections: Added, Changed, Deprecated, Removed, Fixed, Security.
 version, self-declared with the `**Pre-existing:**` prefix (mirrors `**Breaking:**`). Fixes to
 the unreleased features themselves must be folded into their `### Added` entry instead.
 
-**Release-ready budget (hook-enforced):** `[Unreleased]` may contain at most 24 entries,
-1,500 words, and 280 characters per entry; it must use canonical sections with no duplicates
-and no misplaced `**Breaking:**` markers. Run:
+**Release-ready check (hook-enforced):** an entry holds at most 280 characters. The number of
+entries and words is not limited. `[Unreleased]` must use canonical sections with no duplicates and
+no misplaced `**Breaking:**` markers. Run:
 
 ```bash
 python3 scripts/hooks/check-changelog-release-ready.py
 ```
 
-The weekly conductor blocks rather than publishing a verbose or malformed delta. Curate the
+The weekly conductor blocks rather than publishing an overlong entry or a malformed delta. Curate the
 entry in the merging PR; release day only rotates the heading.
 
 ## Release Header and Version Sync

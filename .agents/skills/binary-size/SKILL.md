@@ -1,9 +1,28 @@
 ---
 name: binary-size
-description: "Binary Size Optimization guidance for Fortress Rollback. Use when Reducing binary size, WASM size optimization, LTO configuration."
+description: "Crate and binary size guidance for Fortress Rollback. Use when changing src/ or dependencies, writing or trimming comments, reducing the packed crate, binary size or WASM size, or configuring LTO."
 ---
 
-# Binary Size Optimization
+# Crate and Binary Size
+
+## The Published Crate
+
+Every user downloads the packed crate, so each comment and dependency has a cost
+(operator, 2026-12-26).
+
+- A comment says only **why**, in few words. Long reasoning goes to `docs/specs/`, which is not shipped.
+- Keep the public docs that users need.
+- Tests, proofs and fixtures stay out of the package (`include` in `Cargo.toml`).
+- Add no dependency without a measured size and the operator's approval.
+- Every PR that changes `src/` or dependencies states the packed size before and after.
+
+```bash
+python3 scripts/dev/crate_size.py report --base origin/main       # Sizes, and files with most comments
+python3 scripts/dev/crate_size.py same-tokens --base origin/main  # Proof that only comments changed
+```
+
+The report has no limit and blocks nothing. `same-tokens` ignores doc comments, so run
+`cargo test --doc` too.
 
 ---
 

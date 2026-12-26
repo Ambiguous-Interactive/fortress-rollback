@@ -75,7 +75,7 @@ workflow input.
 ## Recovery
 
 - **No notes:** add a curated `[Unreleased]` entry and let the next run prepare.
-- **Malformed/verbose changelog:** run `python3 scripts/hooks/check-changelog-release-ready.py`,
+- **Malformed changelog or overlong entry:** run `python3 scripts/hooks/check-changelog-release-ready.py`,
   fix the entries, then rerun.
 - **Release PR stale:** rerun the conductor. It regenerates the branch from the current `main` with
   a compare-and-swap push, including when the branch was accidentally given a merge commit. Do not
@@ -99,10 +99,10 @@ workflow input.
 | `publish` | The target/tag/crate/GitHub Release checkpoint is incomplete; dispatch publication |
 | `blocked` | Version, changelog, tag, or PR identity is inconsistent; fail closed |
 
-## Evidence and budgets
+## Evidence and limits
 
-The release-ready gate measures `[Unreleased]` entries, words, and the longest entry. The current
-budget is 24 entries, 1,500 words, and 280 characters per entry. Protocol protection comes from
+The release-ready gate allows at most 280 characters per `[Unreleased]` entry, and any number of
+entries. It prints the number of entries and words for information. Protocol protection comes from
 `scripts/release/protocol_baseline.py`: the current protocol must equal the latest released
 protocol or exactly one version above it. All unreleased protocol changes collapse into that one
 successor.

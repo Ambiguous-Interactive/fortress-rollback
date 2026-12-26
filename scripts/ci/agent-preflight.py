@@ -1264,9 +1264,9 @@ def plan_checks(
             )
         )
 
-    # CI's Changelog Reminder enforces the release-ready budget on every
+    # CI's Changelog Reminder enforces the release-ready check on every
     # CHANGELOG.md change; plan it for the same diff (#987). Deliberately not
-    # `run_all`: right after a release [Unreleased] is empty and the budget
+    # `run_all`: right after a release [Unreleased] is empty and the check
     # fails, which must not turn an unrelated `--all` handoff red. Under
     # `--all` the selection already includes the merge-base diff, so a branch
     # that edits CHANGELOG.md still runs it. CI skips the step on release
@@ -1278,8 +1278,8 @@ def plan_checks(
             PlannedCheck(
                 check_id="changelog-release-ready",
                 description=(
-                    "enforce the [Unreleased] release-ready budget in CHANGELOG.md "
-                    "(entry count, words, and 280 characters per entry)"
+                    "check that [Unreleased] in CHANGELOG.md is release-ready "
+                    "(structure, and 280 characters per entry)"
                 ),
                 command=[
                     PYTHON_EXECUTABLE,
@@ -1287,9 +1287,8 @@ def plan_checks(
                 ],
                 fix_hint=(
                     "keep [Unreleased] release-ready: each entry one plain sentence "
-                    "of at most 280 characters, at most 24 entries and 1,500 words, "
-                    "and the section structure release_policy accepts. The error "
-                    "names the limit that failed. See .agents/skills/changelog/SKILL.md."
+                    "of at most 280 characters, in the section structure "
+                    "release_policy accepts. See .agents/skills/changelog/SKILL.md."
                 ),
                 # Prose edit -- no safe auto-fix.
                 fix_command=None,
