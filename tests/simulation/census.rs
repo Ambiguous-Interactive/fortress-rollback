@@ -287,6 +287,8 @@ fn scale_bandwidth_fragmentation_schedule(
 ) -> Schedule {
     let mut schedule = fragmentation_schedule(fragment_drop_rate);
     schedule.config.app_model = app_model;
+    // Sixteen machines keep two windows of 120 frames past the confirmed one (#1244).
+    schedule.config.input_queue_length = Some(256);
 
     let constrained = LinkPolicy {
         fragmentation: Some(FragmentationPolicy { fragment_drop_rate }),
