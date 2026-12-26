@@ -2822,6 +2822,18 @@ fn one_way_minority_partition_commits_majority_and_fails_minority_closed_d14() {
         *slowest > 700 && fastest - slowest <= 1,
         "the certified majority must keep confirming together: {majority:?}"
     );
+    // The oracle compares states only up to peer 4's last frame. Above it, the sessions' own
+    // checksum reports compare them: each frame that peer 4 also reached gives at most four matches.
+    let interval = i32::try_from(schedule.config.desync_interval).expect("small interval");
+    let up_to_the_minority = 4 * (report.final_confirmed[4] / interval + 1);
+    for metrics in &report.metrics[..4] {
+        assert_eq!(metrics.checksums_mismatched, 0, "{metrics:?}");
+        assert!(
+            metrics.checksums_matched > u64::try_from(up_to_the_minority).expect("a frame count"),
+            "the majority must compare states above frame {}: {metrics:?}",
+            report.final_confirmed[4]
+        );
+    }
     assert!(
         report.verdict.failures.iter().all(|failure| match failure {
             OracleFailure::Violation { violation, .. } => {

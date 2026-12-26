@@ -196,7 +196,8 @@ The current frame never decreases except during explicit rollback.
 (#1244).
 A session advances only while `current_frame - received_frame < max_prediction` and
 `current_frame - confirmed_frame < rollback_window`, where `received_frame` is the newest frame with
-the input of every connected player.
+the input of every connected player. In lockstep (`max_prediction = 0`) it instead advances only
+when the current frame is confirmed.
 
 ### INV-3: Input Consistency (Immutability)
 
@@ -225,9 +226,12 @@ Once confirmed, inputs never change.
 ### INV-6: State Availability
 
 ```
-□(∀f ∈ [current_frame - rollback_window, current_frame]:
-    state_exists(f) ∨ f < first_saved_frame)
+□(∀f ∈ (confirmed_frame, current_frame]:
+    ∃s ∈ [current_frame - rollback_window, f]: state_exists(s))
 ```
+
+A correction of frame `f` starts at `s`. Saving every frame keeps `s = f`. Sparse saving keeps one
+state at or before the confirmed frame.
 
 ### INV-7: Confirmed Frame Consistency
 

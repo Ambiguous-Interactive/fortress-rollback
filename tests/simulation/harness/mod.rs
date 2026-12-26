@@ -3348,11 +3348,17 @@ pub(crate) fn validate_run_options(
         if schedule.config.max_prediction == 0 {
             return Err("differential mode requires max_prediction > 0".to_owned());
         }
+        let largest_span = schedule
+            .config
+            .input_queue_length
+            .map_or(fortress_rollback::__internal::MAX_FRAME_DELAY, |length| {
+                length.saturating_sub(1)
+            });
         if schedule
             .config
             .input_delay
             .saturating_add(schedule.config.rollback_window())
-            > fortress_rollback::__internal::MAX_FRAME_DELAY
+            > largest_span
         {
             return Err(
                 "differential mode requires input_delay + max_prediction to fit the input queue"
@@ -3383,8 +3389,7 @@ pub(crate) fn validate_run_options(
                 );
             }
             if *delay > fortress_rollback::__internal::MAX_FRAME_DELAY
-                || schedule.config.rollback_window().saturating_add(*delay)
-                    > fortress_rollback::__internal::MAX_FRAME_DELAY
+                || schedule.config.rollback_window().saturating_add(*delay) > largest_span
             {
                 return Err(
                     "differential SetInputDelay and max_prediction must fit the input queue"

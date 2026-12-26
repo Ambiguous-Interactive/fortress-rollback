@@ -1207,8 +1207,9 @@ fn the_sparse_checksum_ring_holds_the_whole_rollback_window() {
             let slot = checksum_cell_slot(Frame::new(frame), interval).expect("a slot");
             cells.get_cell(slot).expect("a cell")
         };
-        let window = 200 - 16..=200;
+        let window = 240 - 16..=240;
         let scheduled = || window.clone().filter(|frame| frame % interval == 0);
+        assert!(scheduled().count() > 0, "interval {interval}");
         for frame in scheduled() {
             cell(frame).save(Frame::new(frame), Some(0), Some(0));
         }
@@ -1293,6 +1294,25 @@ fn the_rollback_window_doubles_with_the_second_remote_machine() {
             largest + 1
         );
     }
+}
+
+/// #1244: a slot reserved for a later hot-join already counts, so the join changes no limit. A
+/// session cannot gain a machine in any other way.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_reserved_machine_doubles_the_rollback_window_from_the_start() {
+    let session = SessionBuilder::<TestConfig>::new()
+        .with_num_players(3)
+        .expect("num_players")
+        .add_player(PlayerType::Local, PlayerHandle::new(0))
+        .expect("local player")
+        .add_player(PlayerType::Remote(test_addr(8092)), PlayerHandle::new(1))
+        .expect("remote player")
+        .add_reserved_player(PlayerHandle::new(2), test_addr(8093))
+        .expect("reserved slot")
+        .start_p2p_session(DummySocket)
+        .expect("session");
+    assert_eq!(session.rollback_window, 16);
 }
 
 /// #1138: every correction a halted session cannot apply counts, and the

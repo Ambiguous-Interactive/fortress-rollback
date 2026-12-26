@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking:** with three or more machines the game no longer stops 11 to 26 times a second at 100 ms RTT or more. It may run `2 * max_prediction` frames past the confirmed frame and keeps one more state than that. The default input queue fits a window of 63, not 127 (#1244).
+- **Breaking:** with three or more machines the game no longer stops 11 to 26 times a second at 100 to 150 ms RTT. It may run `2 * max_prediction` frames past the confirmed frame and keeps one more state than that. The default input queue fits a window of 63, not 127 (#1244).
 - **Breaking:** `start_spectator_session`, `start_spectator_session_multi` (#1163), and `to_json` and `to_json_pretty` on the metrics and violation types (#1173) return `Result` instead of `Option`, replacing their `try_` forms. Add `.ok()` to keep an `Option`.
 - **Breaking:** every network preset uses one `pending_output_limit`, 256 (default was 128, `debug()` 64), and `with_high_latency_defaults` leaves the input queue alone. Players on different presets, such as LAN and high latency, used to refuse each other (#1173).
 - **Breaking:** `P2PSession::disconnect_player` is renamed to `halt_and_disconnect`, because it ends the session; `remove_player` drops one player. `add_local_player`, `add_remote_player` and `add_reserved_player` take a `PlayerHandle` first, not a `usize` or the address (#1173).
