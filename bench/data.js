@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798236592034,
+  "lastUpdate": 1798253901872,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "06a8445bebedf70d06e6f986a3712e03df6ff109",
-          "message": "test(spectator): reach the unstageable-input drop with a test-only growth refusal (#1123) (#1124)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\nFixes #1123, the test-coverage item 3 of #1121, which was split out of\n#1122.\n\n## Gap\n\n`handle_event` drops a host when `handle_host_input` returns `false`.\nThat happens only when the spectator cannot stage an acked input: the\nstale mask (`StaleSlots`) cannot grow, or the frame snapshot cannot\nallocate. No test reached that call site. The tests reached the shared\ndrop helper only through the missing-snapshot arm. So a mutant that\nignored `handle_host_input`'s return, or skipped `drop_host_for_input`\non that path, passed every test.\n\n## Change\n\n- **Hook:** `StaleSlots::mark` asks `stale_growth_allowed()` before it\nreserves. Outside unit tests it always allows.\n- **Test refusal:** a unit test refuses growth through a thread-local in\nthe `tests` module and a RAII guard (`RefuseStaleGrowth`). It refuses\nevery growth, even into the inline word that a real allocator cannot\nfail, to reach the path a failed allocation takes past 64 slots.\n- **Guard behaviour:** the guard restores the previous setting on drop.\nIt is `#[must_use]`, and `!Send` because it must drop on the thread\nwhose flag it set.\n- **One function for both builds:** the hook mirrors\n`endpoint_in_relay_gate`, so no compiled-out variant leaves mutants that\nonly the other build could catch.\n- **Clippy:** the hook returns `!refused`, which keeps `let_and_return`\nquiet in the non-test build.\n\n## Test\n\n`a_host_whose_stale_report_cannot_be_recorded_is_dropped`:\n- **Setup:** two hosts commit frame 0 with slot 1 at epoch 6.\n- **Under test:** with growth refused, host 0's frame-1 report carries\nslot 1 at epoch 4, which is stale. In the same poll, host 1 leaves with\na `Goodbye` plus its frame-1 inputs.\n- **Asserts:**\n  - one Error violation: \"could not record host 0's stale status\";\n  - one `Disconnected` per host, and both hosts removed;\n  - frame 1 committed through the leaving host.\n\nMutants, each caught by this test (before it, the first two passed every\ntest):\n- ignoring `handle_host_input`'s return;\n- skipping `drop_host_for_input` on the `false` path;\n- returning `true` on the stale failure;\n- `||` to `&&` in `mark`;\n- the hook body replaced by `true`;\n- the hook body replaced by `false`, which also fails four other tests.\n\nNo CHANGELOG entry: this is test-only behaviour.\n\n## Validation\n\n- **Formatting and lints:** `cargo fmt` OK. `clippy` OK, both with\n`--all-targets --features hot-join,tokio,json` and without features.\n- **Tests:**\n  - full suite: 4,136 passed;\n  - hot-join suite: 4,137 passed;\n  - spectator tests: 214 passed;\n- `cargo nextest list --locked --all-targets --features\ntokio,json,hot-join,violation-census` OK.\n- **Preflight:** `preflight --full` OK.\n- **Checks:**\n  - public API census matches (2,983 symbols);\n  - violation baseline: 333, matching;\n  - model impact: no mapped verification impact.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T05:57:11Z",
-          "tree_id": "96a041339d969d1828754ef175d1d50ffdd3c4ac",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/06a8445bebedf70d06e6f986a3712e03df6ff109"
-        },
-        "date": 1797574196699,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 26332,
-            "range": "± 286",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 13004,
-            "range": "± 161",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 450,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 562,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 5092,
-            "range": "± 198",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 7993,
             "range": "± 106",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "16283337f7c6d2ceb05d6a93555e96b93ad18093",
+          "message": "fix(hot-join): survivors play on when a join loses its coordinator (#1238) (#1251)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nFixes #1238. No wire change.\n\n**Bug.** When the host that serves a join died silently in the middle of\nit, the whole match stopped. The survivors had already reopened the\njoiner's slot and waited for its inputs. The joiner had failed closed,\nbut its links kept answering, so nobody ever timed it out.\n\n**Fix.**\n\n- A joiner that can no longer finish says goodbye to every peer and goes\ndark. The survivors close the slot at once and play on.\n- A joiner that already holds the snapshot waits up to 500 ms for proof\nthat the join committed. The proof is a survivor's removal of the host\nthat names the joiner as a voter. The joiner then applies its snapshot,\nvotes and plays. With four players that vote is needed: the removal\ntakes three of four.\n- A slot reserved at build time now becomes a voter only when its join\ncommits, as a slot that was dropped earlier already did. Without this,\nthe proof above was false for such slots, and the survivors halted.\n- While the joiner waits, it no longer halts because players who left\nlong ago still count against its majority.\n\n**Still a halt** (documented in `docs/specs/hot-join-lifecycle.md`): the\nsurvivors' removal reaches the joiner after the wait; only some\nsurvivors know the commit; or a single survivor is left and the join did\nnot commit, which it cannot tell from its own network failing.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n\n## Verification Impact\n\n- [x] `updated: docs/specs/verification-manifest.toml` — the new mesh\ntests are mapped to the affected components\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n## Testing\n\n- `survivors_play_on_when_a_join_loses_its_coordinator`: full sessions;\neight combinations of who is in the mesh and how far the join got, each\nwith the joiner losing the host before, with and after the others.\nEveryone who plays must agree on every confirmed state.\n-\n`only_a_removal_of_the_coordinator_that_names_the_joiner_proves_its_commit`,\n`a_silent_host_ends_a_two_peer_join`.\n- The mesh test fails on the old code and with each of these parts\nremoved: the goodbye, going dark, the proof, the wait, the later\nmajority check, the later voter.\n- An independent review of the first version found the last two parts\nmissing; both are now covered.\n\nLocal checks on abf52430 all pass: the full test suite with real-UDP\npeers, doctests, clippy (default, PR and full feature sets), rustdoc\nlinks, API census, preflight and the script tests.\n\n## Related Issues\n\nFixes #1238\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-26T02:43:07Z",
+          "tree_id": "c2d8b89d690f669ab99789cb76b1b900333c41a0",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/16283337f7c6d2ceb05d6a93555e96b93ad18093"
+        },
+        "date": 1798253899596,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 61737,
+            "range": "± 3206",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 32413,
+            "range": "± 1155",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1863,
+            "range": "± 100",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1555,
+            "range": "± 55",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3147,
+            "range": "± 217",
             "unit": "ns/iter"
           }
         ]
