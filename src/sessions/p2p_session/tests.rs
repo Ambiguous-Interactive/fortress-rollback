@@ -41563,7 +41563,15 @@ mod npeer_mesh {
         assert!(applies(&prepare(0, vec![1, 2]), 1), "the valid removal");
         assert!(!applies(&prepare(0, vec![1]), 1), "the joiner is no voter");
         assert!(!applies(&prepare(1, vec![0, 2]), 0), "another target");
-        let cases: [Case; 5] = [
+        let cases: [Case; 6] = [
+            ("a target of another endpoint as well", 1, |prepare| {
+                prepare.targets.push(DropTarget {
+                    handle: 2,
+                    generation: 1,
+                });
+                prepare.operation.target_set_digest =
+                    Session::coordinated_drop_target_digest(&prepare.targets);
+            }),
             ("from a player who is no voter", 3, |_| {}),
             ("a stale coordinator", 1, |prepare| {
                 prepare.operation.coordinator_generation = 9;

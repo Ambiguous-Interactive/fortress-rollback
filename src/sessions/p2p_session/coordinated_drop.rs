@@ -2041,7 +2041,13 @@ impl<T: Config> P2PSession<T> {
         &self,
         prepare: &DropPrepare,
     ) -> bool {
-        let Some(first_target) = prepare.targets.first() else {
+        self.coordinated_drop_targets_are_one_endpoint(&prepare.targets)
+            && self.coordinated_drop_participants(&prepare.targets) == prepare.participants
+    }
+
+    /// Whether `targets` are exactly the handles of one remote endpoint.
+    pub(super) fn coordinated_drop_targets_are_one_endpoint(&self, targets: &[DropTarget]) -> bool {
+        let Some(first_target) = targets.first() else {
             return false;
         };
         let target_handle = PlayerHandle::new(usize::from(first_target.handle));
@@ -2049,7 +2055,7 @@ impl<T: Config> P2PSession<T> {
         else {
             return false;
         };
-        if prepare.targets.iter().any(|target| {
+        if targets.iter().any(|target| {
             !matches!(
                 self.player_reg
                     .handles
@@ -2071,10 +2077,7 @@ impl<T: Config> P2PSession<T> {
                 )
             })
             .count();
-        if prepare.targets.len() != canonical_targets {
-            return false;
-        }
-        self.coordinated_drop_participants(&prepare.targets) == prepare.participants
+        targets.len() == canonical_targets
     }
 
     /// Whether a prepare is well formed, whatever this session knows about the membership.

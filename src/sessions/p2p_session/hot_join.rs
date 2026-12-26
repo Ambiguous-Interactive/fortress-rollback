@@ -3306,8 +3306,8 @@ impl<T: Config> P2PSession<T> {
     /// Whether this joiner would admit `prepare` once it applied the buffered snapshot. Checked
     /// first, because an apply cannot be undone: a stale or malformed prepare proves nothing.
     ///
-    /// It repeats [`Self::coordinated_drop_validate_prepare`] over the membership and generations
-    /// that [`Self::apply_buffered_npeer_snapshot`] would install, with this joiner as a voter.
+    /// The checks are those of [`Self::coordinated_drop_validate_prepare`], but the voters and the
+    /// generations are the ones that [`Self::apply_buffered_npeer_snapshot`] would install.
     #[cfg(feature = "hot-join")]
     fn prepare_fits_buffered_snapshot(
         &self,
@@ -3352,6 +3352,7 @@ impl<T: Config> P2PSession<T> {
                 })
         };
         self.coordinated_drop_prepare_is_canonical(prepare)
+            && self.coordinated_drop_targets_are_one_endpoint(&prepare.targets)
             && prepare.participants == voters
             && generation_fits(
                 prepare.operation.coordinator,
