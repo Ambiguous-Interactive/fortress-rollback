@@ -173,12 +173,24 @@ impl<T: Config> P2PSession<T> {
 
     /// Whether `handle`'s queued intent must wait for the hot-join snapshot import.
     ///
-    /// Only an explicit intent waits: its participant set needs the certified exclusions the
-    /// snapshot carries. An automatic one never waits, so the snapshot gate cannot delay the
-    /// teardown after a coordinator loss.
+    /// An explicit intent waits: its participant set needs the certified exclusions the snapshot
+    /// carries. An automatic one does not, so the snapshot gate cannot delay the teardown after a
+    /// coordinator loss, unless this joiner still waits for proof of its commit.
     pub(super) fn queued_intent_must_wait_for_snapshot(&self, handle: PlayerHandle) -> bool {
-        !self.coordinated_drop.queued_automatic.contains(&handle)
-            && !self.coordinated_drop_epoch_is_imported()
+        self.coordinated_drop_must_wait_for_snapshot(
+            self.coordinated_drop.queued_automatic.contains(&handle),
+        )
+    }
+
+    /// Whether a removal must wait for the snapshot; see
+    /// [`Self::queued_intent_must_wait_for_snapshot`]. A removal that starts without the snapshot
+    /// reports an empty history, which no survivor can match.
+    fn coordinated_drop_must_wait_for_snapshot(&self, automatic: bool) -> bool {
+        #[cfg(feature = "hot-join")]
+        if self.join_awaits_commit_without_host() {
+            return true;
+        }
+        !automatic && !self.coordinated_drop_epoch_is_imported()
     }
 
     /// Whether an N-peer reactivation this peer takes part in can still widen its membership epoch:
@@ -309,7 +321,9 @@ impl<T: Config> P2PSession<T> {
             // would derive different quorums for one operation.
             #[cfg(feature = "hot-join")]
             {
-                if self.hot_join.endpoint_is_reserved(endpoint) {
+                if self.hot_join.endpoint_is_reserved(endpoint)
+                    || self.hot_join.endpoint_awaits_commit(endpoint)
+                {
                     continue;
                 }
             }
@@ -1698,7 +1712,7 @@ impl<T: Config> P2PSession<T> {
         // A joiner's epoch is not canonical until its snapshot is imported, so an explicit intent
         // waits (#749). An automatic one does not: a coordinator loss must not wait for the
         // snapshot.
-        if !automatic && !self.coordinated_drop_epoch_is_imported() {
+        if self.coordinated_drop_must_wait_for_snapshot(automatic) {
             return self.queue_coordinated_drop_intent(player_handle, automatic);
         }
 
@@ -4162,6 +4176,8 @@ impl<T: Config> P2PSession<T> {
             }
             let result = match message {
                 DropControlMessage::Prepare(prepare) => {
+                    #[cfg(feature = "hot-join")]
+                    self.join_on_survivor_evidence(&prepare);
                     self.coordinated_drop_accept_prepare(prepare, Some(source))
                 },
                 DropControlMessage::Report(report) => {

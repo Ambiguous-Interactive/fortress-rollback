@@ -4907,7 +4907,7 @@ fn every_hot_join_orchestration_field_invalidates_the_poll_fold() {
             closed_attempt_snapshot_frame: Frame::NULL,
             pending_backfill: std::collections::BTreeSet::new(),
             torn_down: false,
-            commit_grace_polls: None,
+            commit_wait_started: None,
         });
     });
     assert_detected("in-flight serve", |hot_join| {
@@ -41252,6 +41252,408 @@ mod npeer_mesh {
         duo
     }
 
+    /// Who else is in the mesh of a join whose coordinator dies (#1238).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum JoinRoster {
+        /// The joiner's slot was dropped earlier; B and D survive.
+        Rejoin,
+        /// The slot has been reserved since the session was built; B and D survive.
+        FirstJoin,
+        /// As `FirstJoin`, but D never hears that the slot reopens.
+        FirstJoinUnheardByD,
+        /// The joiner's slot and D were both dropped earlier; only B survives.
+        RejoinWithoutD,
+    }
+
+    /// How far a join got when its coordinator died (#1238).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum JoinStage {
+        /// The joiner has no snapshot.
+        NoSnapshot,
+        /// The joiner holds the snapshot, but the coordinator never saw its ack.
+        Buffered,
+        /// The coordinator committed and the survivors know; the joiner does not.
+        CommitUnheard,
+    }
+
+    /// The three machines left after a coordinator died during a join.
+    struct Bereaved {
+        duo: Duo,
+        /// `None` for [`JoinRoster::RejoinWithoutD`].
+        d: Option<P2PSession<TestConfig>>,
+        d_shadow: Shadow,
+        d_events: Vec<FortressEvent<TestConfig>>,
+        c2: RealJoiner,
+        /// The highest confirmed frame of B and D when A died.
+        confirmed_at_loss: Frame,
+    }
+
+    impl Bereaved {
+        fn poll(&mut self) {
+            self.duo.b.poll_remote_clients();
+            self.duo.b_events.extend(self.duo.b.events());
+            if let Some(d) = &mut self.d {
+                d.poll_remote_clients();
+                self.d_events.extend(d.events());
+            }
+            self.c2.poll();
+        }
+
+        /// Every machine that runs plays one frame, up to its prediction limit.
+        fn play(&mut self, input: u8) {
+            let d = self.d.as_mut().map(|d| (d, 3, &mut self.d_shadow));
+            for (session, handle, shadow) in [
+                (&mut self.duo.b, 1, &mut self.duo.b_shadow),
+                (&mut self.c2.session, 2, &mut self.c2.shadow),
+            ]
+            .into_iter()
+            .chain(d)
+            {
+                if session.current_state() == SessionState::Running {
+                    let input = input.wrapping_add(u8::try_from(handle).expect("small handle"));
+                    try_advance_capped(
+                        session,
+                        handle,
+                        input,
+                        shadow,
+                        apply_requests_disconnect_folding,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Runs a join to `stage`, then stops its coordinator A for good.
+    ///
+    /// `skew` is by how many polls the joiner hears A longer than the survivors do; a negative
+    /// one makes the joiner lose A first.
+    fn quad_join_that_loses_its_coordinator(
+        roster: JoinRoster,
+        stage: JoinStage,
+        skew: i32,
+    ) -> Bereaved {
+        let (duo, d, d_shadow) = match roster {
+            JoinRoster::Rejoin => {
+                let (duo, d, d_shadow) = quad_mesh_with_dropped_c_live_d(600, 6);
+                (duo, Some(d), d_shadow)
+            },
+            JoinRoster::FirstJoin | JoinRoster::FirstJoinUnheardByD => {
+                let (duo, d, d_shadow) = quad_mesh_with_reserved_c(600);
+                (duo, Some(d), d_shadow)
+            },
+            JoinRoster::RejoinWithoutD => (
+                quad_mesh_with_dead_d_and_dropped_c(600, 6),
+                None,
+                Shadow::default(),
+            ),
+        };
+        if roster == JoinRoster::FirstJoinUnheardByD {
+            duo.bus.block(addr_a(), addr_d(), "ReactivateSlot");
+        }
+        match stage {
+            JoinStage::NoSnapshot => duo.bus.block(addr_a(), addr_c(), "StateSnapshot"),
+            JoinStage::Buffered => duo.bus.block(addr_c(), addr_a(), "StateSnapshotAck"),
+            JoinStage::CommitUnheard => duo.bus.block(addr_a(), addr_c(), "JoinCommitted"),
+        }
+        let c2 = RealJoiner::new_quad(&duo.bus, &duo.clock);
+        let mut mesh = Bereaved {
+            duo,
+            d,
+            d_shadow,
+            d_events: Vec::new(),
+            c2,
+            confirmed_at_loss: Frame::NULL,
+        };
+        let survivor_is_staged = |session: &P2PSession<TestConfig>| {
+            let pending = session.hot_join.pending_reactivation.as_ref();
+            if stage == JoinStage::CommitUnheard {
+                pending.is_none() && !session.local_connect_status[2].disconnected
+            } else {
+                pending.is_some_and(|pending| pending.reopened)
+            }
+        };
+        let d_is_staged = |d: Option<&P2PSession<TestConfig>>| {
+            d.map_or(true, |d| {
+                survivor_is_staged(d) != (roster == JoinRoster::FirstJoinUnheardByD)
+            })
+        };
+        let mut staged = false;
+        for round in 0..400_u32 {
+            mesh.duo.a.poll_remote_clients();
+            mesh.duo.a_events.extend(mesh.duo.a.events());
+            mesh.poll();
+            mesh.duo.clock.advance(POLL_INTERVAL);
+            if round % 3 == 2 {
+                // The coordinator captures the snapshot once every live player has moved on.
+                advance_a_guarded_disconnect_folding(&mut mesh.duo, 8);
+                mesh.play(9);
+            }
+            staged = survivor_is_staged(&mesh.duo.b)
+                && d_is_staged(mesh.d.as_ref())
+                && mesh.c2.buffered_frames().is_some() == (stage != JoinStage::NoSnapshot);
+            if staged {
+                break;
+            }
+        }
+        assert!(staged, "staging {roster:?}, {stage:?}");
+
+        // A's last packets reach only one side.
+        let deaf: &[SocketAddr] = if skew < 0 {
+            &[addr_c()]
+        } else {
+            &[addr_b(), addr_d()]
+        };
+        for _ in 0..skew.unsigned_abs() {
+            mesh.duo.a.poll_remote_clients();
+            {
+                let mut inboxes = mesh.duo.bus.inboxes.lock().expect("MeshBus mutex poisoned");
+                for addr in deaf {
+                    if let Some(inbox) = inboxes.get_mut(addr) {
+                        inbox.retain(|(from, _)| *from != addr_a());
+                    }
+                }
+            }
+            mesh.poll();
+            mesh.duo.clock.advance(POLL_INTERVAL);
+        }
+        mesh.confirmed_at_loss = mesh
+            .d
+            .iter()
+            .map(P2PSession::confirmed_frame)
+            .fold(mesh.duo.b.confirmed_frame(), std::cmp::max);
+        mesh
+    }
+
+    /// #1238: a coordinator dies during a join. Whatever the joiner had, the survivors drop the
+    /// coordinator and play on, and all who play agree on every confirmed frame.
+    #[test]
+    fn survivors_play_on_when_a_join_loses_its_coordinator() {
+        for (roster, stage) in [
+            (JoinRoster::Rejoin, JoinStage::NoSnapshot),
+            (JoinRoster::Rejoin, JoinStage::Buffered),
+            (JoinRoster::Rejoin, JoinStage::CommitUnheard),
+            (JoinRoster::FirstJoin, JoinStage::NoSnapshot),
+            (JoinRoster::FirstJoin, JoinStage::Buffered),
+            (JoinRoster::FirstJoin, JoinStage::CommitUnheard),
+            (JoinRoster::FirstJoinUnheardByD, JoinStage::Buffered),
+            // Without a commit, B is alone and cannot tell this from its own network failing.
+            (JoinRoster::RejoinWithoutD, JoinStage::CommitUnheard),
+        ] {
+            for skew in [-6, 0, 6] {
+                let case = format!("{roster:?}, {stage:?}, skew {skew}");
+                let mut mesh = quad_join_that_loses_its_coordinator(roster, stage, skew);
+
+                for round in 0..300_u32 {
+                    mesh.poll();
+                    mesh.duo.clock.advance(POLL_INTERVAL);
+                    if round % 3 == 2 {
+                        #[allow(clippy::cast_possible_truncation)]
+                        // test: bounded loop counter.
+                        mesh.play((round % 50) as u8);
+                    }
+                    if round == 60 {
+                        // One disconnect timeout (40 polls) after the loss, not two.
+                        assert!(
+                            mesh.duo.b.confirmed_frame() > mesh.confirmed_at_loss + 3,
+                            "{case}: the survivors still wait for the joiner"
+                        );
+                    }
+                }
+
+                let joined = stage == JoinStage::CommitUnheard;
+                let mut players = vec![("B", &mesh.duo.b, &mesh.duo.b_shadow)];
+                players.extend(mesh.d.iter().map(|d| ("D", d, &mesh.d_shadow)));
+                let joiner = mesh.c2.session.hot_join.joiner.as_ref().expect("joiner");
+                assert_eq!(joiner.torn_down, !joined, "{case}");
+                assert_eq!(joiner.applied_frame.is_some(), joined, "{case}");
+                if joined {
+                    players.push(("C", &mesh.c2.session, &mesh.c2.shadow));
+                } else {
+                    let told = mesh
+                        .c2
+                        .events
+                        .iter()
+                        .filter(|event| {
+                            matches!(event, FortressEvent::Disconnected { addr } if *addr == addr_a())
+                        })
+                        .count();
+                    assert_eq!(told, 1, "{case}: the joiner's application must rebuild");
+                }
+                for (name, session, _) in &players {
+                    assert_eq!(
+                        session.current_state(),
+                        SessionState::Running,
+                        "{case}: {name}"
+                    );
+                    assert!(
+                        session.confirmed_frame() > mesh.confirmed_at_loss + 50,
+                        "{case}: {name} stopped at {}",
+                        session.confirmed_frame()
+                    );
+                    assert!(
+                        session.local_connect_status[0].disconnected,
+                        "{case}: {name}"
+                    );
+                    assert_eq!(
+                        session.local_connect_status[2].disconnected, !joined,
+                        "{case}: {name}"
+                    );
+                }
+                let last = players
+                    .iter()
+                    .map(|(_, session, _)| session.confirmed_frame())
+                    .min()
+                    .expect("players");
+                for frame in (mesh.confirmed_at_loss + 3).as_i32()..=last.as_i32() {
+                    let expected = mesh.duo.b_shadow.states.get(&frame);
+                    assert!(expected.is_some(), "{case}: B has no state at {frame}");
+                    for (name, _, shadow) in &players {
+                        assert_eq!(
+                            shadow.states.get(&frame),
+                            expected,
+                            "{case}: {name} at frame {frame}"
+                        );
+                    }
+                }
+                assert!(
+                    !mesh
+                        .duo
+                        .b_events
+                        .iter()
+                        .chain(&mesh.d_events)
+                        .chain(&mesh.c2.events)
+                        .any(|event| matches!(event, FortressEvent::DesyncDetected { .. })),
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    /// #1238 control: a survivor that does not count the joiner as a voter has seen no commit,
+    /// and while the coordinator lives only its own message settles the join.
+    #[test]
+    fn only_a_removal_of_the_coordinator_that_names_the_joiner_proves_its_commit() {
+        for (target, participants, applies) in [
+            (0, vec![1, 2], true),
+            (0, vec![1], false),
+            (1, vec![0, 2], false),
+        ] {
+            let (mut c2, _, _) = seam_staged_real_joiner();
+            c2.session
+                .join_on_survivor_evidence(&crate::network::messages::DropPrepare {
+                    targets: vec![crate::network::messages::DropTarget {
+                        handle: target,
+                        generation: 0,
+                    }],
+                    participants: participants.clone(),
+                    ..Default::default()
+                });
+            assert_eq!(
+                c2.session.current_state() == SessionState::Running,
+                applies,
+                "removal of {target} by {participants:?}"
+            );
+        }
+    }
+
+    /// #1238: a joiner whose host goes silent before the snapshot tells its application to
+    /// rebuild, also when no other player is there to help and under either disconnect policy.
+    #[test]
+    fn a_silent_host_ends_a_two_peer_join() {
+        for behavior in [
+            DisconnectBehavior::Halt,
+            DisconnectBehavior::ContinueWithout,
+        ] {
+            let bus = MeshBus::new();
+            let clock = MeshClock::new();
+            let mut joiner = two_peer_joiner(&bus, &clock, behavior);
+            joiner.handle_event(
+                Event::Disconnected,
+                Arc::from([PlayerHandle::new(0)]),
+                addr_a(),
+            );
+
+            joiner.poll_remote_clients();
+
+            assert!(
+                joiner
+                    .events()
+                    .any(|event| matches!(event, FortressEvent::Disconnected { .. })),
+                "{behavior:?}"
+            );
+            let state = joiner.hot_join.joiner.as_ref().expect("joiner");
+            assert!(state.torn_down, "{behavior:?}");
+        }
+    }
+
+    /// A four-player mesh in which slot 2 (C) has been reserved since every session was built,
+    /// after a few frames. Returns `(duo, d, d_shadow)`.
+    fn quad_mesh_with_reserved_c(
+        serve_timeout_polls: usize,
+    ) -> (Duo, P2PSession<TestConfig>, Shadow) {
+        let bus = MeshBus::new();
+        let clock = MeshClock::new();
+        let build = |local: usize| {
+            let addrs = [addr_a(), addr_b(), addr_c(), addr_d()];
+            let mut builder = SessionBuilder::<TestConfig>::new()
+                .with_num_players(4)
+                .expect("num players")
+                .with_protocol_config(clock.protocol_config())
+                .with_desync_detection_mode(DesyncDetection::On { interval: 2 })
+                .with_hot_join_serve_timeout_polls(serve_timeout_polls)
+                .expect("serve timeout")
+                .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
+                .add_reserved_player(PlayerHandle::new(2), addrs[2])
+                .expect("reserved C")
+                // The reservation makes every peer a host, and a host refuses to be a survivor.
+                .with_hot_join(local == 0);
+            for handle in [0, 1, 3] {
+                let player = if handle == local {
+                    PlayerType::Local
+                } else {
+                    PlayerType::Remote(addrs[handle])
+                };
+                builder = builder
+                    .add_player(player, PlayerHandle::new(handle))
+                    .expect("player");
+            }
+            builder
+                .start_p2p_session(bus.socket(addrs[local]))
+                .expect("session builds")
+        };
+        let (a, b, mut d) = (build(0), build(1), build(3));
+        let mut duo = Duo {
+            bus,
+            clock,
+            a,
+            b,
+            a_shadow: Shadow::default(),
+            b_shadow: Shadow::default(),
+            a_events: Vec::new(),
+            b_events: Vec::new(),
+        };
+        let mut d_shadow = Shadow::default();
+        for _ in 0..400 {
+            quad_settle(&mut duo, None, Some(&mut d), 1);
+            if [&duo.a, &duo.b, &d]
+                .iter()
+                .all(|session| session.current_state() == SessionState::Running)
+            {
+                break;
+            }
+        }
+        for i in 0..6_u8 {
+            quad_settle(&mut duo, None, Some(&mut d), 3);
+            duo.advance_both_disconnect_folding(10 + i, 20 + i);
+            d.add_local_input(PlayerHandle::new(3), D_FROZEN_INPUT)
+                .expect("D local input");
+            let requests = d.advance_frame().expect("D advance");
+            apply_requests_disconnect_folding(&requests, &mut d_shadow);
+        }
+        quad_settle(&mut duo, None, Some(&mut d), 6);
+        (duo, d, d_shadow)
+    }
+
     /// The 1b staging: the quad with C (slot 2) dropped mesh-wide and D
     /// (slot 3) STILL LIVE — the test stages D's asymmetric death itself.
     /// Returns `(duo, d_session, d_shadow)` settled (all receipts even).
@@ -45315,7 +45717,7 @@ fn reactivation_in_flight_detects_each_field_alone() {
             closed_attempt_snapshot_frame: Frame::NULL,
             pending_backfill: std::collections::BTreeSet::new(),
             torn_down: false,
-            commit_grace_polls: None,
+            commit_wait_started: None,
         });
     });
     in_flight("two-peer serve", &|hot_join| {

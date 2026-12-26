@@ -151,6 +151,12 @@ pub(crate) const DEFAULT_HOT_JOIN_MAX_SNAPSHOT_WIRE_BYTES: usize =
 #[cfg(feature = "hot-join")]
 pub(crate) const DEFAULT_HOT_JOIN_ACK_RESENDS: usize = 30;
 
+/// How long an N-peer joiner that holds a snapshot waits for proof of a commit once its
+/// coordinator is gone. Long enough for a survivor to notice the same loss, whose last packet can
+/// be a keepalive interval younger, and to say so.
+#[cfg(feature = "hot-join")]
+pub(crate) const NPEER_JOIN_COMMIT_GRACE: web_time::Duration = web_time::Duration::from_millis(500);
+
 /// Polls over which an N-peer coordinator re-sends a concluded serve's outcome to the joiner and
 /// every survivor. See [`NPeerPostServe`] for what follows.
 #[cfg(feature = "hot-join")]
@@ -521,6 +527,18 @@ impl<T: Config> HotJoinState<T> {
                 .all(|handle| self.reserved_slots.contains(handle))
     }
 
+    /// Whether `endpoint` is the joiner of a reopened attempt whose commit this survivor has not
+    /// heard of. A build-time reservation ends at the reopen, but only a commit makes a voter.
+    fn endpoint_awaits_commit(&self, endpoint: &UdpProtocol<T>) -> bool {
+        self.pending_reactivation.as_ref().is_some_and(|pending| {
+            pending.reopened
+                && endpoint
+                    .handles()
+                    .iter()
+                    .all(|handle| *handle == pending.handle || self.reserved_slots.contains(handle))
+        })
+    }
+
     /// Whether any handle `endpoint` owns is still in a timed-out serve's retry backoff.
     ///
     /// The session withholds simulation inputs from it for that window: the abandoned joiner cannot
@@ -786,9 +804,10 @@ where
     /// `Synchronizing` state would resume on the next disconnect event. See "Torn-down joiner
     /// contract" in `docs/specs/hot-join-lifecycle.md`.
     torn_down: bool,
-    /// N-peer only: polls left to hear a commit from a coordinator that said goodbye while an
-    /// attempt was buffered. `None` until then; see [`P2PSession::end_join_on_host_goodbye`].
-    commit_grace_polls: Option<usize>,
+    /// N-peer only: until when to wait for proof of a commit after the coordinator left or timed
+    /// out while an attempt was buffered. `None` until then; see
+    /// [`P2PSession::await_commit_without_host`].
+    commit_wait_started: Option<web_time::Instant>,
 }
 
 /// An N-peer joiner's received but unapplied snapshot (see [`JoinerState::buffered`]).
@@ -1138,7 +1157,7 @@ impl<T: Config> P2PSession<T> {
                     closed_attempt_snapshot_frame: Frame::NULL,
                     pending_backfill: std::collections::BTreeSet::new(),
                     torn_down: false,
-                    commit_grace_polls: None,
+                    commit_wait_started: None,
                 }),
                 serve_timeout_polls: hot_join.serve_timeout_polls,
                 max_snapshot_wire_bytes: hot_join.max_snapshot_wire_bytes,
@@ -3324,6 +3343,8 @@ impl<T: Config> P2PSession<T> {
                 if peer_sent_goodbye && self.end_join_on_host_goodbye(&addr) {
                     return;
                 }
+                #[cfg(feature = "hot-join")]
+                self.await_commit_without_host(&addr);
                 // If this endpoint is the joiner of a reopened reactivation, close the attempt
                 // first. An abort re-reserves the slot, so the branch below swallows the event; a
                 // commit falls through to an ordinary drop of the live slot.
@@ -3385,7 +3406,15 @@ impl<T: Config> P2PSession<T> {
                 match self.player_reg.handles.get(&target_handle) {
                     Some(PlayerType::Remote(_)) => {
                         if self.disconnect_behavior == DisconnectBehavior::ContinueWithout {
+                            // Its own removal waits for that proof, so the reachability checks run
+                            // when the removal starts (#1238). Before the snapshot, the epoch
+                            // still counts players that left long ago.
+                            #[cfg(feature = "hot-join")]
+                            let awaits_commit = self.join_awaits_commit_without_host();
+                            #[cfg(not(feature = "hot-join"))]
+                            let awaits_commit = false;
                             if !peer_sent_goodbye
+                                && !awaits_commit
                                 && (!self.coordinated_drop_has_independent_witness(&addr)
                                     || !self.automatic_drop_survivor_quorum_met(target_handle))
                             {

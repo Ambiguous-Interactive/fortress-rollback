@@ -779,7 +779,7 @@ Source: `P2PSession::teardown_joiner_terminal` in `src/sessions/p2p_session/hot_
 
 Terminal teardown of this joiner session (chunk N5 fix
 round 1) — the conclusion shared by a goodbye from the host before the
-apply (#1175), the buffered-attempt timeout, the committed joiner's baseline-violation fail-closed, a failed apply on
+apply (#1175), any fail-closed halt before the apply (#1238), the buffered-attempt timeout, the committed joiner's baseline-violation fail-closed, a failed apply on
 the matching commit (#965), and a failed late activation-window
 backfill (#953; see "Torn-down joiner contract" for the full contract):
 
@@ -1034,13 +1034,46 @@ An N-peer joiner that holds a buffered snapshot has acked it, so a coordinator
 that leaves may have committed the join first. The survivors then count on the
 joiner, and halt if it goes dark while they remove the coordinator. The commit
 can arrive in the same poll as the Goodbye, or shortly after it. The joiner
-therefore waits up to `NPEER_JOIN_LIFECYCLE_RESENDS` more polls for it: a
-commit wins, and an abort that arrives ends the wait. A dismissed joiner
-usually waits the full count, because its host re-armed the endpoint and the
-abort no longer reaches it. The wait is counted in polls, so an application
-that polls very fast can still miss a late commit. Under
-`DisconnectBehavior::Halt` there is no wait: the joiner halts on the Goodbye, as
-that policy does for any lost peer.
+therefore waits up to `NPEER_JOIN_COMMIT_GRACE` for it: a commit wins, and an
+abort that arrives ends the wait. A dismissed joiner usually waits the full
+time, because its host re-armed the endpoint and the abort no longer reaches
+it. Under `DisconnectBehavior::Halt` there is no wait: the joiner halts on the
+Goodbye, as that policy does for any lost peer.
+
+## A coordinator that dies during a join
+
+Source: `P2PSession::await_commit_without_host` and
+`P2PSession::join_on_survivor_evidence` in
+`src/sessions/p2p_session/hot_join.rs`.
+
+A silent death of the coordinator (#1238) reaches the joiner as a timeout. What
+the joiner does depends on what it holds:
+
+- **No snapshot.** The joiner fails closed, says goodbye to every peer and goes
+  dark. Without that, its endpoints kept answering, and the survivors that had
+  reopened its slot waited for its inputs forever.
+- **A buffered snapshot.** The coordinator may have committed. The joiner holds
+  its own removal of the coordinator back, because without the snapshot it
+  would report an empty history. It waits up to `NPEER_JOIN_COMMIT_GRACE` for
+  proof of the commit, and leaves as above if none comes.
+
+The proof can be a survivor's `DropPrepare` that removes the coordinator and
+names the joiner as a voter. A survivor leaves a joining slot out of its
+membership epoch until it knows the commit, whether the slot was dropped
+earlier or reserved at build time. Only the attempt the joiner acked last can
+have committed. The joiner then applies its snapshot and votes. In a mesh of
+four that vote is needed: the removal takes three of four voters.
+
+The joiner checks that it can reach a majority only when its removal starts.
+Before the snapshot it still counts players that left long ago, so an earlier
+check could fail without cause.
+
+Two cases still end in a halt: the survivors know the commit, but their
+`DropPrepare` arrives after the wait; and only some survivors know it, so they
+do not agree on the voters.
+
+A lone survivor also halts if the join did not commit. It is one of two voters
+and cannot tell the coordinator's death from its own network failing.
 
 ## Closing a pending reactivation
 
