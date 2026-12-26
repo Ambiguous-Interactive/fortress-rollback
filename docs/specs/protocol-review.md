@@ -1,0 +1,417 @@
+
+<p align="center">
+  <img src="../assets/logo-small.svg" alt="Fortress Rollback" width="64">
+</p>
+
+# Protocol Review
+
+**Status:** Proposal. Nothing here is approved, and no protocol code has changed.
+**Issues:** #1249, #1244, #1245
+**Measured:** 2026-12-26 with the feel scorecard of #1246 and throwaway prototypes
+
+The goal is rollback networking that feels great. Inherited behavior must earn its place, in this
+order: correct, feels great, survives a bad or lost player, cheap, simple.
+
+## Summary
+
+1. **Three or more players stall because confirmation takes one network trip more than the window
+   allows for.** Two separate limits fix it without a wire change: 805 stalls a minute become 0.2
+   with 4 players at 100 ms and 1% loss.
+2. **A player who sends different inputs to different players can be caught within about one trip**,
+   by adding a digest to the reports that players already wait for. This needs a new wire version.
+3. **A rule for repairing that lie holds in a check of one input**, with four or more machines, one
+   liar, and nobody crashing or leaving. Repeated lies can still stall the match. **With three machines
+   no rule can work** unless inputs are signed. With two machines the lie does not exist.
+4. **The longest freezes come from the start of a match and from crashed players**, not from play.
+
+## Verdicts
+
+| Part | Verdict | Why |
+| --- | --- | --- |
+| [Handshake and start](#handshake-and-start) | **Change** | Players start at different times, which freezes the first ones for up to 1.2 s (#1252) |
+| [Input sending and loss recovery](#input-sending-acknowledgement-and-loss-recovery) | **Keep** | Resending more often doubles the traffic and removes few stalls |
+| [Prediction window](#prediction-window-and-confirmation) | **Change** | One number does two jobs; split it (#1244) |
+| [Confirmation](#prediction-window-and-confirmation) | **Keep** the rule, **add** a digest | Waiting for all reports keeps player drops safe (#1244, #1245) |
+| [Clock pacing](#clock-pacing) | **Change**, after a measurement | Whole-frame waits of 3 or more frames (#1247) |
+| [Input delay](#input-delay) | **Change** | A session cannot lower it, and cannot raise it with several local players (#1257) |
+| [Checksums and desync detection](#checksums-and-desync-detection) | **Keep** | It is the only check of the game state itself |
+| [Player removal](#player-removal) | **Keep** the votes, **change** the lie at the cut and the timeout | One lie halts everyone (#1245); a crash freezes everyone for over 2 s (#1255) |
+| [Hot-join](#hot-join) | **Keep**, fix #1250 | Complex, but it is a feature of its own, and off by default |
+| [Spectators](#spectators) | **Keep** | They follow confirmed inputs and cannot slow the players |
+| [Wire format](#wire-format) | **Change** together with the digest | 80 to 90% of the bytes are not input (#1248) |
+| [Topology](#topology) | **Keep** the mesh | A relay adds a trip to every input; not measured |
+
+Nothing is marked "remove". The parts that looked removable each protect a tested case: the reports
+protect drops, and the floor rounds protect a double failure
+([confirmed-frame fold](confirmed-frame-fold.md)).
+
+## How the numbers were made
+
+Each row pools ten seeds of 16 seconds, with 20 ms of jitter and inputs held for 48 to 384 ms.
+[Tuning](../tuning.md) explains the columns and has the command. RTT is the round trip. Rates are per
+player. The prototypes were switches in a private copy. The simulator checked after every run that
+all players computed the same states; every measured run passed.
+
+## Prediction window and confirmation
+
+### What happens today
+
+A player confirms a frame when it has every input for it, **and** every other player has reported the
+same. The second condition comes from GGPO
+([p2p.cpp, lines 196 to 240](https://github.com/pond3r/ggpo/blob/7ddadef8546a7d99ff0b3530c6056bc8ee4b9c0a/src/lib/ggpo/backends/p2p.cpp#L196-L240)).
+The game may run at most `max_prediction` (8) frames past the confirmed frame.
+
+With two players there is nobody else to report, so the wait is one trip. With three or more it is
+about two trips. At 100 ms RTT that already fills the window.
+
+### Options, measured
+
+| Players / RTT / loss | Variant | Stalls per min | Waits per min | Longest freeze | Corrections per min | Depth p50 / p99 | Re-simulated per s | KiB/s sent |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 / 100 ms / 1% | today | 0.0 | 1.7 | 48 ms | 266 | 3 / 6 | 14.7 | 4.0 |
+| | window 16 | 0.0 | 3.2 | 128 ms | 265 | 3 / 6 | 14.8 | 4.0 |
+| | two limits | 0.0 | 1.7 | 48 ms | 266 | 3 / 6 | 14.7 | 4.0 |
+| 3 / 100 ms / 1% | today | 706.8 | 0.0 | 96 ms | 496 | 2 / 5 | 19.6 | 7.1 |
+| | window 16 | 0.0 | 3.0 | 48 ms | 506 | 3 / 6 | 28.4 | 8.7 |
+| | two limits | 0.0 | 4.1 | 48 ms | 506 | 3 / 6 | 28.1 | 8.7 |
+| | resend every frame | 566.9 | 0.0 | 48 ms | 505 | 3 / 4 | 21.5 | 14.7 |
+| 4 / 100 ms / 1% | today | 804.8 | 0.0 | 80 ms | 709 | 2 / 4 | 26.9 | 11.2 |
+| | window 16 | 0.0 | 3.9 | 48 ms | 725 | 3 / 6 | 41.0 | 14.2 |
+| | two limits | 0.2 | 5.6 | 48 ms | 729 | 3 / 6 | 40.7 | 14.2 |
+| | resend every frame | 648.8 | 0.0 | 64 ms | 726 | 2 / 4 | 29.5 | 23.8 |
+| 4 / 150 ms / 5% | today | 1,350.7 | 0.0 | 192 ms | 636 | 2 / 6 | 24.6 | 8.9 |
+| | window 16 | 2.8 | 3.9 | 48 ms | 701 | 5 / 11 | 57.2 | 14.7 |
+| | two limits | 5.7 | 4.5 | 48 ms | 708 | 5 / 7 | 56.4 | 14.8 |
+| | resend every frame | 1,168.2 | 0.0 | 80 ms | 688 | 3 / 5 | 30.2 | 21.7 |
+| 8 / 150 ms / 5% | today | 1,554.1 | 0.0 | 560 ms | 1,119 | 2 / 7 | 40.9 | 24.3 |
+| | window 16 | 20.1 | 6.0 | 272 ms | 1,369 | 5 / 10 | 112.3 | 44.4 |
+| | two limits | 15.3 | 6.9 | 48 ms | 1,398 | 5 / 7 | 112.3 | 44.9 |
+| | resend every frame | 1,231.6 | 0.0 | 80 ms | 1,321 | 2 / 5 | 55.6 | 67.1 |
+
+- **Two limits** (recommended). The game may run at most 8 frames past the inputs it has
+  *received*, and at most 16 past the *confirmed* frame. The confirmation rule stays as it is.
+- **Window 16.** The same stalls, but deeper corrections (p99 of 11 instead of 7 on a bad link), and
+  longer freezes when one player waits for another.
+- **Resend every frame.** Twice the traffic, and most stalls stay.
+- **Confirm on receipt alone**, as GGRS does
+  ([p2p_session.rs, lines 662 to 674](https://github.com/gschup/ggrs/blob/5ad0e634f98ddb7dd80aff9329a4b454e8945b45/src/sessions/p2p_session.rs#L662-L674)).
+  Needs no larger window, and passed 1,080 crash runs. Rejected all the same: with five or more
+  players a removal can commit without one survivor. If that survivor had confirmed an input that the
+  voters never received, it could not go back. The runs did not reach that case. The digest below
+  also needs the reports.
+
+**Waits** are frames that the game skips because the session asks it to. Two limits bring more of
+them, 3.2 a minute on average instead of 0.3, usually three frames in a row. That is where the 48 ms
+freezes come from, and it makes smooth pacing (#1247) more useful afterwards.
+
+### Cost of two limits
+
+- **Memory:** the session keeps 17 saved states instead of 9. For a 256 KiB state that is 2 MiB more.
+  Sparse saving does not shrink the ring.
+- **CPU:** 1.4 to 1.9 times as many re-simulated frames at 100 ms, and 2 to 2.8 times at 150 ms. Most
+  of that is not new waste: today the game stands still instead. The most frames one update can
+  re-simulate doubles from 8 to 16. The deepest correction measured, crashes included, was 8.
+- **Bandwidth:** up to 85% more in the worst row, because the game sends a packet for each frame that
+  it no longer skips.
+- **Wire:** none expected. `max_prediction` keeps its value in the handshake, and each player derives
+  the second limit from it. Not tested: old and new versions in one match.
+- **Smaller largest window:** the input queue must hold the second limit plus the input delay. With
+  the default queue of 128, the largest `max_prediction` drops from 127 to 63.
+
+### Player drops
+
+A crash test removed one player without a goodbye, at two moments, over the 54 rows with 3, 4 and 8
+players and ten seeds. All 1,080 runs went on and stayed equal, for today's rule and for each variant.
+The confirmed frame does not change with two limits, so the argument for a safe cut in
+[confirmed-frame fold](confirmed-frame-fold.md) still holds.
+
+The prototype widened the whole window and added the first limit. A real change must move each of
+these to the second limit, or a correction of 9 to 16 frames ends the match:
+
+- the ring of saved states and the rollback floor (`nearest_rollback_start`);
+- the trigger that resends reports to a stalled player, and the forced save of sparse saving;
+- the checksum history and the point where checksums resume after a gap;
+- the oldest frame that a refresh may replay, and the frames a hot-join host may serve;
+- the history of received inputs in the protocol;
+- the proof in [confirmed-frame fold](confirmed-frame-fold.md), which names `max_prediction`.
+
+### Slow links (#388)
+
+Issue #388 rejected a rule that waits for acknowledgements, because progress on slow links collapsed.
+Two limits wait for nothing new.
+
+| Players / RTT / loss | Today | Window 16 | Limits 8 and 16 | Limits 12 and 24 |
+| --- | ---: | ---: | ---: | ---: |
+| 2 / 250 ms / 15% | 575 | 1 | 545 | 6 |
+| 4 / 200 ms / 5% | 1,783 | 257 | 293 | 0 |
+| 4 / 250 ms / 15% | 2,057 | 829 | 810 | 17 |
+| 4 / 300 ms / 1% | 2,248 | 1,032 | 977 | 5 |
+
+Stalls per minute. Limits 8 and 16 more than halve the stalls, but a game that supports such links
+must raise `max_prediction` to 12. It then pays for up to 113 re-simulated frames a second. The
+one-way partition tail of #388 does not get longer, because it depends on received inputs.
+
+## Lies about inputs
+
+This is the combined design for #1244 and #1245. It builds on the two limits.
+
+### Detecting the lie
+
+Today a report says "I have every input up to frame 120". That proves that everyone has *an* input,
+not the *same* input. SEA (2006) broke an earlier protocol, NEO, with this gap and closed it by
+voting on a hash ([paper](https://www.comp.nus.edu.sg/~cs4344/0607s1/sea.pdf)).
+
+**Change:** each input packet also carries one digest over all players' inputs up to the newest frame
+for which the sender has all of them. A player compares it with its own digest for that frame. A frame
+is confirmed when all reports have arrived, as today, and all digests match.
+
+- **Probably no extra wait with three or more machines.** The report must arrive anyway. Two prototypes
+  each covered half of the rule: one counted a report only up to the sender's slowest player, the other
+  waited until the receiver could compare, player by player. Both had the same stalls as two limits,
+  within 1.4 a minute, in all 27 rows with 3, 4 and 8 players, and passed 1,080 crash runs each. The
+  full rule and the hash itself were not run.
+- **Off with two machines.** Nobody can send two versions there, and the digest would add a trip,
+  because it also covers the receiver's own inputs.
+- **Size.** 16 bytes in each input packet, about 2.8 KiB/s with 4 players. That is 20% more, which the
+  smaller wire format (#1248) should win back. One digest for each player would cost four times that.
+- **The hash must be cryptographic**, cut to 128 bits and chained over the frames. The liar chooses both
+  versions, so it could search for a collision of a weak or short hash. This is a new dependency or
+  new code, and it needs approval.
+
+### Settling on one version
+
+When digests differ, players exchange their versions of the frames in question and settle each input.
+Votes are counted **by machine**, because a machine with two players would otherwise be the author and a
+voter. The machine of the **author has no vote**; every other machine votes for the version it
+received:
+
+1. If more than half of the voters hold one version, it wins at once.
+2. Otherwise, wait for all voters. The most votes win. In a tie, the voter with the lowest handle
+   decides.
+
+The votes decide which version to **use**. The frame is **confirmed** only when every machine has
+switched and all digests match again. So "confirmed" still means that everyone holds the same inputs,
+and a removal can rely on it. **Equal digests are not votes.** With 5 machines, a liar could send one version to two players and another to the other two,
+with a matching digest to each. Both sides would then count 3 of 5 equal digests.
+
+An exhaustive check of one input with three possible versions, where every voter had received one,
+found:
+
+| Machines | One liar, the author | One liar, a voter | Author and one voter lie together |
+| ---: | --- | --- | --- |
+| 3 | holds | **breaks** | nobody honest is left to disagree |
+| 4 to 6 | holds | holds | **breaks** |
+
+"Holds" means that all honest players end with the same input, and with the author's own input if the
+author is honest. This agrees with theory: no asynchronous protocol agrees with a third or more of
+its members lying ([Bracha and Toueg 1985](https://users.dimi.uniud.it/~gabriele.puppis/teaching/Distributed%20Systems/Additional%20material/Reading%20notes/Bracha-Toueg%20asyncronous%201-crash%20consensus.pdf)).
+More machines do not make this rule safe against two liars: it also breaks with 7.
+
+### Where this design breaks
+
+- **Three machines.** A player that sees two versions cannot know whether the author or the other voter
+  lied. Any rule that keeps playing lets one player rewrite another player's inputs, or splits the
+  honest two. The options are to end the match with a clear reason, or signed inputs.
+- **An author that crashed or left.** Some survivors never received its last inputs, so they have no
+  vote, and the majority is gone. Then one lying survivor can split the others, or make all of them
+  accept an input that the author never sent. This happens with 3, 4 and 5 survivors. **So this rule
+  must not be used for a removal**; see [Player removal](#player-removal).
+- **A voter that crashes while the players settle.** If it told only one survivor its version, the
+  survivors can settle differently: 504 of 2,592 cases with 5 machines. If the removal carries every
+  version that a survivor heard from it, all cases hold, but only while the survivors are honest.
+- **Repeated lies.** Every dispute costs an exchange of about one round trip, for everyone, because
+  nobody can confirm the frame before. On a link of 150 ms that can exceed the second limit. **A liar
+  can then still make the match stutter or stall.**
+- **The digest chain.** One wrong input changes every later digest. The chain must restart at an agreed
+  frame after a dispute, a removal and a join, and the rule must say who votes for which frame. A
+  joiner takes its first value from the host, so a lying host can make it disagree forever.
+- **Only the rule is checked, not the protocol.** Before any code it needs a TLA+ model with loss,
+  reordering, removals and hot-join.
+
+### The seven questions of #1245
+
+1. **Slow links:** no new wait while everyone is honest. A lie costs about one round trip.
+2. **Digest with the report:** yes, probably at no extra wait with three or more machines.
+3. **Who wins:** the majority without the author. Safe for one liar with four or more machines, while
+   the author is still in the match. Three machines have no answer without signatures.
+4. **Blame:** the rule blames nobody, so it removes nobody. Even with a majority, one player cannot
+   prove to another who lied.
+5. **Repairing state (option E):** load a state only if a majority reports the same checksum for it.
+   With this design, E is needed only for bugs in the game, because the inputs agree. **Do not build
+   it now.**
+6. **Replays and final events:** a confirmed frame stays final, because a disputed frame is not
+   confirmed. No counterexample was found with four or more machines, one liar and no removal; the
+   model must prove it.
+7. **Endless repairs:** yes, a liar can force them. Only the players with the losing version rewind, by
+   at most 16 frames, but everyone waits for the exchange. Today a player can already force corrections
+   of up to 8 frames by sending late.
+
+### Signed inputs
+
+A signature turns two versions into a proof: two different signed inputs for one frame show that the
+author lied, and nobody can forge a third version. That solves three machines, blame, and the invented
+last inputs of a player who left.
+It costs about 64 bytes for each signature, signing and checking time on every platform (not
+measured), a dependency, and keys that the matchmaker must hand out. If players exchanged the keys
+themselves, a liar could give each player a different key. `docs/threat-model.md` defers this today.
+**Do not build it now;** decide after the digest works.
+
+### What a liar can still do
+
+| Attack | After this design |
+| --- | --- |
+| Different inputs, four or more machines | Detected and repaired. Repeated lies can still slow or stall the match: **open** |
+| Different inputs, three machines | Detected; the match ends with a clear reason |
+| Different inputs, then leaving | The survivors cut back to the last frame they agree on; one lying survivor can stop the match until the model shows otherwise |
+| A survivor invents last inputs of a player who left | **Open**, as today: the cut is the highest frame any voter claims |
+| Withholding inputs from one player only | **Open** (#1256): everyone stalls, and the victim looks guilty |
+| Reports that never advance | **Open:** everyone stalls at 16 frames instead of 8 |
+| Digests that never match | **Open:** nobody can confirm, so everyone stalls |
+| Slow or late packets on purpose | **Open:** the same as a bad link |
+| False claim that another player left | Unchanged: a removal needs a majority of votes |
+| False checksums | Unchanged: a warning only |
+| False floor reports during a removal | **Open**, as in the [threat model](../threat-model.md) |
+| A false snapshot for a joiner | **Open:** the joiner trusts its host |
+| Two liars together | **Open** |
+
+So the design makes a single lie about inputs visible, and repairable if the model confirms the rule. But
+**one bad player can still stop a match**, most easily by withholding inputs or reports. No rule can remove the right player from a
+frozen report alone, because it does not show which end of the link is at fault. That needs a design of
+its own, for example passing inputs on through the other players, so that nobody can withhold them.
+
+## The other parts
+
+### Handshake and start
+
+Five round trips, as in GGPO, and each player starts as soon as its own connections are ready. The
+first player runs into its window and stands still until the last one starts. The freeze grows with
+the gap between the starts (correlation 0.94 over 720 runs, #1252).
+
+Fewer round trips alone do not fix it. With 2 instead of 5, the longest start freeze at 100 ms and 1%
+loss went from 128 to 0 ms with 2 players and from 544 to 304 ms with 4, but stayed at 608 ms with 8.
+With 5% loss and 2 players it grew from 384 to 768 ms.
+
+**Change:** agree on a start. The game begins when everyone has reported "ready", so that the wait
+shows as "connecting". **Risk:** one player who is never ready must not block the start for good.
+
+### Input sending, acknowledgement and loss recovery
+
+Every packet carries all inputs that the receiver has not acknowledged, as differences from the last
+acknowledged one. So one lost packet costs one frame, not a round trip. GGPO and GGRS do the same.
+
+**Keep.** The 200 ms resend timer only matters while a player stands still, and two limits remove
+nearly all of those moments.
+
+### Clock pacing
+
+A player that runs ahead is told to skip at least 3 frames, at most once every 60 frames. GGPO and
+GGRS give the same advice. The scorecard shows few waits, but it does not cover clock drift, so the
+effect on feel is still unknown.
+
+**Change, after a measurement (#1247).** Offer a small speed change instead of a skip.
+
+### Input delay
+
+All players on one machine share one delay. A session can raise it, but cannot lower it, and with
+several local players it cannot raise it either. A game that starts with a cautious delay must keep it
+for the whole match.
+
+**Change:** let a session lower the delay, and allow both with several local players. Lowering it means
+dropping or merging the inputs in between, so the game must say how. This is an API question and needs
+no wire change. **Lowest risk, but not measured.**
+
+### Checksums and desync detection
+
+Players compare checksums of confirmed frames, once every 60 frames by default. It finds bugs in the
+game, which no input digest can find.
+
+**Keep.** With the digest, a checksum difference has only one meaning: the inputs agreed, so the game
+itself is not deterministic. That makes the report much more useful.
+
+### Player removal
+
+A removal needs votes from a majority of the players, and all agree on the last input of the player
+who left. GGPO and GGRS let one player's claim decide, so one liar can remove anyone. GekkoNet also
+carries the missing inputs and takes the highest frame, as this library does, and ends the session if
+a claim arrives late
+([backend.cpp, lines 1431 to 1436](https://github.com/HeatXD/GekkoNet/blob/daee0288953fb6e55d101b68ce53d3b8c0d8e42e/GekkoLib/src/backend.cpp#L1431-L1436)).
+
+**Keep** the majority, the coordinator, the fallback and the floor rounds
+([consensus posture](consensus-posture.md)).
+
+**Change two things:**
+
+- **The lie at the cut.** Survivors with different last inputs halt today. They should **cut back to the
+  last frame on which all of them agree**. A missing input is no disagreement: it is filled in, as today.
+  Only two different versions of one input move the cut back, and never below a frame that a survivor
+  has confirmed. The player who left loses a few last inputs. A survivor can still invent an input that no
+  other voter received. This rule comes from the last review rounds: it is reasoned, not checked, and
+  belongs in the same TLA+ model.
+- **The timeout.** A player that crashes freezes the others until the 2 s timeout. With two limits the
+  mean freeze was 2.2 s; with a timeout of 1 s it was 1.2 s, and with 0.7 s it was 0.9 s (540 runs each,
+  no failures). A shorter timeout removes players who only had a short outage. **Measure outages before
+  changing the default.**
+
+### Hot-join
+
+GGPO and GGRS have none. It is the most complex part after removal, and it is behind a feature flag.
+
+**Keep.** #1238 removed the case where a lost host stopped the match for good. #1250 is still open: a
+slot that every player reserves cannot be joined with three or more machines.
+
+### Spectators
+
+A spectator receives confirmed inputs from one player and never affects the others. It trails the
+players by the confirmation time.
+
+**Keep.** Two limits do not change what it receives.
+
+### Wire format
+
+Only 10 to 20% of the bytes are inputs (#1248). The rest is fixed-width fields.
+
+**Change once.** The digest needs a new wire version. Put the smaller format, the digest and a "ready"
+signal into that same version, so that games break only once.
+
+### Topology
+
+Each player sends to every other player. With 8 players at 100 ms that is 32 KiB/s today, and 44 KiB/s
+once the stalls are gone.
+
+Server-based engines solve slow players and lies more simply. Photon Quantum replaces an input that
+comes too late ([documentation](https://doc-api.photonengine.com/en/quantum/current/class_photon_1_1_deterministic_1_1_deterministic_session_config.html)),
+and Factorio's server leaves out a player who lags ([FFF-147](https://factorio.com/blog/post/fff-147)).
+The price is a trip through the server for every input, and somebody must run it.
+
+**Keep** the mesh for the core library. **Not measured:** a relay for 8 or more players.
+
+## Ranked list
+
+| Rank | Change | Wire change | Evidence | Main risk |
+| ---: | --- | --- | --- | --- |
+| 1 | Two limits (#1244) | No | 805 → 0.2 stalls a minute | Up to 2.8 times the re-simulation; every use of the old limit must be found |
+| 2 | Agree on a start (#1252) | Yes | Start freezes up to 1.2 s | A player who is never ready |
+| 3 | Digest in the reports, detection only (#1245) | Yes, same version as 2 | Same stalls in 27 rows, in two partial prototypes | A hash dependency |
+| 4 | Settle a lie with 4 or more machines, and cut back at a removal (#1245) | Yes, same version as 2 | Exhaustive check of one input; none for the cut | Needs a TLA+ model first |
+| 5 | Smaller wire format (#1248) | Yes, same version as 2 | Byte counts only | New decoder bounds |
+| 6 | Shorter timeout after a crash (#1255) | No | 2.2 → 1.2 s freeze | Removes players after short outages |
+| 7 | Smooth clock pacing (#1247) | No | None yet | Measure first |
+| 8 | Lower the input delay in a session (#1257) | No | None | What happens to the inputs in between |
+
+Not recommended now: signed inputs, repairing state from the majority, a relay, waiting for
+acknowledgements (#388), commit and reveal (threat model).
+
+## What was read, and what is missing
+
+Read in the source: GGPO (`7ddadef`), GGRS (`5ad0e63`), GekkoNet (`daee028`) and Backroll (`f75b9cc`).
+Read as documentation: Photon Quantum and the Factorio blog posts 76, 147 and 302. Papers: Baughman and
+Levine (2001), NEO (2004), SEA (2006), Bracha and Toueg (1985), and
+a [2001 paper on asynchronous broadcast](https://www.shoup.net/papers/ckps.pdf).
+
+Missing:
+
+- No measurement of clock drift, unequal links, a relay, signatures or the hash itself.
+- No simulation of a lying player with the new rule, and no failing test yet for a lie away from a
+  removal. The lie at the cut has one: `survivors_with_different_inputs_at_the_cut_commit_no_removal`.
+- No crash test with a lost link at the same time.
+- Memory is computed, not measured.

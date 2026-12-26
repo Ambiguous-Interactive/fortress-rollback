@@ -233,6 +233,7 @@ nav:
       - Confirmed-Frame Fold: specs/confirmed-frame-fold.md
       - Hot-Join Lifecycle: specs/hot-join-lifecycle.md
       - Coordinated Removal: specs/coordinated-removal.md
+      - Protocol Review: specs/protocol-review.md
   - Contributing:
       - Guidelines: contributing.md
       - Code of Conduct: code-of-conduct.md
