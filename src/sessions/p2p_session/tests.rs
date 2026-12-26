@@ -41373,9 +41373,8 @@ mod npeer_mesh {
             }
         };
         let d_is_staged = |d: Option<&P2PSession<TestConfig>>| {
-            d.map_or(true, |d| {
-                survivor_is_staged(d) != (roster == JoinRoster::FirstJoinUnheardByD)
-            })
+            d.into_iter()
+                .all(|d| survivor_is_staged(d) != (roster == JoinRoster::FirstJoinUnheardByD))
         };
         let mut staged = false;
         for round in 0..400_u32 {
