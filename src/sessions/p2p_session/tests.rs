@@ -1164,6 +1164,25 @@ fn a_replay_refreshes_the_whole_rollback_window() {
     }
 }
 
+/// #1244: a delay raised during the match must leave the queue room for the doubled window: 127
+/// slots less 16 frames.
+#[test]
+fn three_machines_refuse_a_delay_that_does_not_fit_the_rollback_window() {
+    let mut session = create_three_player_desync_session();
+    assert!(matches!(
+        session.set_input_delay(112),
+        Err(FortressError::InvalidRequestStructured {
+            kind: InvalidRequestKind::ConfigValueOutOfRange {
+                field: "2 * max_prediction + input_delay",
+                max: 127,
+                actual: 128,
+                ..
+            }
+        })
+    ));
+    assert!(session.set_input_delay(111).is_ok());
+}
+
 /// Sparse saving reads each checksum once its frame is confirmed, up to 16 frames late with three
 /// machines (#1244). Its ring must hold every scheduled frame until then, or the check skips frames.
 #[test]
