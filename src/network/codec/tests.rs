@@ -1384,6 +1384,7 @@ proptest::proptest! {
     /// field width or the codec configuration ever changes. This asserts it
     /// equals the exact serialized byte count for arbitrary messages of every
     /// variant — the property that makes it a trustworthy bandwidth meter.
+    #[cfg_attr(miri, ignore)] // arbitrary-message proptest takes ~11 minutes on Windows Miri
     #[test]
     fn encoded_len_matches_exact_wire_bytes(msg in arb_message()) {
         let encoded = encode(&msg).expect("arbitrary message must encode");
@@ -1593,7 +1594,9 @@ fn decode_message_bounds_the_input_lengths() {
 /// The inputs' length takes one byte per started group of seven bits.
 #[test]
 fn input_lengths_roundtrip_at_every_size_boundary() {
-    for (len, length_bytes) in [(0, 1), (127, 1), (128, 2), (16_383, 2), (16_384, 3)] {
+    let sizes = [(0, 1), (127, 1), (128, 2), (16_383, 2), (16_384, 3)];
+    let count = if cfg!(miri) { 3 } else { sizes.len() }; // 16 KiB takes over a minute under Miri
+    for &(len, length_bytes) in sizes.iter().take(count) {
         let message = Message {
             header: MessageHeader::new(0xABCD),
             body: MessageBody::Input(Input {
@@ -1612,7 +1615,12 @@ fn input_lengths_roundtrip_at_every_size_boundary() {
 /// and its frame is 32 below to 31 above the ack frame.
 #[test]
 fn input_statuses_roundtrip_in_one_byte_or_in_full() {
-    let near = |ack: i32| (-34..=34).filter_map(move |distance| ack.checked_add(distance));
+    let step = if cfg!(miri) { 17 } else { 1 }; // every distance takes 4 minutes on Windows Miri
+    let near = |ack: i32| {
+        (-34..=34)
+            .step_by(step)
+            .filter_map(move |distance| ack.checked_add(distance))
+    };
     for ack in [-1, 0, 20, 50, 1_000_000, i32::MAX - 31, i32::MAX] {
         for frame in near(ack)
             .chain([-1, 0, i32::MAX])
