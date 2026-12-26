@@ -19,9 +19,9 @@ order: correct, feels great, survives a bad or lost player, cheap, simple.
    with 4 players at 100 ms and 1% loss.
 2. **A player who sends different inputs to different players can be caught within about one trip**,
    by adding a digest to the reports that players already wait for. This needs a new wire version.
-3. **Repairing that lie works with four or more machines and one liar, while nobody crashes or
-   leaves. With three machines it cannot work** unless inputs are signed. With two machines the lie
-   does not exist.
+3. **A rule for repairing that lie holds in a check of one input**, with four or more machines, one
+   liar, and nobody crashing or leaving. Repeated lies can still stall the match. **With three machines
+   no rule can work** unless inputs are signed. With two machines the lie does not exist.
 4. **The longest freezes come from the start of a match and from crashed players**, not from play.
 
 ## Verdicts
@@ -165,10 +165,11 @@ voting on a hash ([paper](https://www.comp.nus.edu.sg/~cs4344/0607s1/sea.pdf)).
 for which the sender has all of them. A player compares it with its own digest for that frame. A frame
 is confirmed when all reports have arrived, as today, and all digests match.
 
-- **No extra wait with three or more machines.** The report must arrive anyway. A prototype that counts
-  a report only up to the sender's slowest player had the same stalls as two limits, within 1.4 a
-  minute, in all 27 rows with 3, 4 and 8 players. All 1,080 crash runs passed. It did not compute the
-  hash itself.
+- **Probably no extra wait with three or more machines.** The report must arrive anyway. Two prototypes
+  each covered half of the rule: one counted a report only up to the sender's slowest player, the other
+  waited until the receiver could compare, player by player. Both had the same stalls as two limits,
+  within 1.4 a minute, in all 27 rows with 3, 4 and 8 players, and passed 1,080 crash runs each. The
+  full rule and the hash itself were not run.
 - **Off with two machines.** Nobody can send two versions there, and the digest would add a trip,
   because it also covers the receiver's own inputs.
 - **Size.** 16 bytes in each input packet, about 2.8 KiB/s with 4 players. That is 20% more, which the
@@ -188,8 +189,9 @@ received:
 2. Otherwise, wait for all voters. The most votes win. In a tie, the voter with the lowest handle
    decides.
 
-A frame with a dispute is confirmed only when every input in it has such a majority. **Equal digests are
-not votes.** With 5 machines, a liar could send one version to two players and another to the other two,
+The votes decide which version to **use**. The frame is **confirmed** only when every machine has
+switched and all digests match again. So "confirmed" still means that everyone holds the same inputs,
+and a removal can rely on it. **Equal digests are not votes.** With 5 machines, a liar could send one version to two players and another to the other two,
 with a matching digest to each. Both sides would then count 3 of 5 equal digests.
 
 An exhaustive check of one input with three possible versions, where every voter had received one,
@@ -229,7 +231,7 @@ More machines do not make this rule safe against two liars: it also breaks with 
 ### The seven questions of #1245
 
 1. **Slow links:** no new wait while everyone is honest. A lie costs about one round trip.
-2. **Digest with the report:** yes, at no measurable cost with three or more machines.
+2. **Digest with the report:** yes, probably at no extra wait with three or more machines.
 3. **Who wins:** the majority without the author. Safe for one liar with four or more machines, while
    the author is still in the match. Three machines have no answer without signatures.
 4. **Blame:** the rule blames nobody, so it removes nobody. Even with a majority, one player cannot
@@ -260,11 +262,11 @@ themselves, a liar could give each player a different key. `docs/threat-model.md
 | --- | --- |
 | Different inputs, four or more machines | Detected and repaired. Repeated lies can still slow or stall the match: **open** |
 | Different inputs, three machines | Detected; the match ends with a clear reason |
-| Different inputs, then leaving | The survivors cut back to the last frame they agree on; a second liar among them can stop the match |
+| Different inputs, then leaving | The survivors cut back to the last frame they agree on; one lying survivor can stop the match until the model shows otherwise |
 | A survivor invents last inputs of a player who left | **Open**, as today: the cut is the highest frame any voter claims |
 | Withholding inputs from one player only | **Open** (#1256): everyone stalls, and the victim looks guilty |
 | Reports that never advance | **Open:** everyone stalls at 16 frames instead of 8 |
-| Digests that never match | Every frame needs an exchange: **open**, as for repeated lies |
+| Digests that never match | **Open:** nobody can confirm, so everyone stalls |
 | Slow or late packets on purpose | **Open:** the same as a bad link |
 | False claim that another player left | Unchanged: a removal needs a majority of votes |
 | False checksums | Unchanged: a warning only |
@@ -272,8 +274,8 @@ themselves, a liar could give each player a different key. `docs/threat-model.md
 | A false snapshot for a joiner | **Open:** the joiner trusts its host |
 | Two liars together | **Open** |
 
-So the design makes a lie about inputs visible and usually harmless, but **one bad player can still stop
-a match**, most easily by withholding inputs or reports. No rule can remove the right player from a
+So the design makes a single lie about inputs visible, and repairable if the model confirms the rule. But
+**one bad player can still stop a match**, most easily by withholding inputs or reports. No rule can remove the right player from a
 frozen report alone, because it does not show which end of the link is at fault. That needs a design of
 its own, for example passing inputs on through the other players, so that nobody can withhold them.
 
@@ -340,10 +342,11 @@ a claim arrives late
 **Change two things:**
 
 - **The lie at the cut.** Survivors with different last inputs halt today. They should **cut back to the
-  last frame on which all of them agree**. Nobody votes, so no survivor can put its own version in place
-  of a real input. The player who left loses a few last inputs. If a survivor has already confirmed more
-  than that, the removal stops, as today. This rule comes from the last review round: it is reasoned, not
-  checked, and belongs in the same TLA+ model.
+  last frame on which all of them agree**. A missing input is no disagreement: it is filled in, as today.
+  Only two different versions of one input move the cut back, and never below a frame that a survivor
+  has confirmed. The player who left loses a few last inputs. A survivor can still invent an input that no
+  other voter received. This rule comes from the last review rounds: it is reasoned, not checked, and
+  belongs in the same TLA+ model.
 - **The timeout.** A player that crashes freezes the others until the 2 s timeout. With two limits the
   mean freeze was 2.2 s; with a timeout of 1 s it was 1.2 s, and with 0.7 s it was 0.9 s (540 runs each,
   no failures). A shorter timeout removes players who only had a short outage. **Measure outages before
@@ -388,7 +391,7 @@ The price is a trip through the server for every input, and somebody must run it
 | ---: | --- | --- | --- | --- |
 | 1 | Two limits (#1244) | No | 805 → 0.2 stalls a minute | Up to 2.8 times the re-simulation; every use of the old limit must be found |
 | 2 | Agree on a start (#1252) | Yes | Start freezes up to 1.2 s | A player who is never ready |
-| 3 | Digest in the reports, detection only (#1245) | Yes, same version as 2 | Same stalls in 27 rows | A hash dependency |
+| 3 | Digest in the reports, detection only (#1245) | Yes, same version as 2 | Same stalls in 27 rows, in two partial prototypes | A hash dependency |
 | 4 | Settle a lie with 4 or more machines, and cut back at a removal (#1245) | Yes, same version as 2 | Exhaustive check of one input; none for the cut | Needs a TLA+ model first |
 | 5 | Smaller wire format (#1248) | Yes, same version as 2 | Byte counts only | New decoder bounds |
 | 6 | Shorter timeout after a crash (#1255) | No | 2.2 → 1.2 s freeze | Removes players after short outages |
@@ -403,7 +406,7 @@ acknowledgements (#388), commit and reveal (threat model).
 Read in the source: GGPO (`7ddadef`), GGRS (`5ad0e63`), GekkoNet (`daee028`) and Backroll (`f75b9cc`).
 Read as documentation: Photon Quantum and the Factorio blog posts 76, 147 and 302. Papers: Baughman and
 Levine (2001), NEO (2004), SEA (2006), Bracha and Toueg (1985), and
-"Secure and Efficient Asynchronous Broadcast Protocols" (2001).
+a [2001 paper on asynchronous broadcast](https://www.shoup.net/papers/ckps.pdf).
 
 Missing:
 
