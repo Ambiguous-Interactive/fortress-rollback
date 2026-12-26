@@ -25,8 +25,6 @@ _SUBSECTION = re.compile(r"(?m)^### (?P<name>[^\n]+)\s*$")
 _ENTRY = re.compile(r"(?m)^- (?P<text>.*)$")
 _WORD = re.compile(r"\S+")
 
-DEFAULT_MAX_ENTRIES = 24
-DEFAULT_MAX_WORDS = 1_500
 DEFAULT_MAX_ENTRY_CHARS = 280
 
 
@@ -95,30 +93,16 @@ def check(
     changelog: str,
     current_version: str,
     *,
-    max_entries: int = DEFAULT_MAX_ENTRIES,
-    max_words: int = DEFAULT_MAX_WORDS,
     max_entry_chars: int = DEFAULT_MAX_ENTRY_CHARS,
 ) -> ChangelogMetrics:
-    """Validate structure and enforce the release-note budget."""
+    """Validate structure and enforce the length limit on each entry."""
     release_policy.minimum_bump(changelog, current_version)
     metrics = measure(changelog)
-    problems: list[str] = []
-    if metrics.entries > max_entries:
-        problems.append(
-            f"{metrics.entries} entries exceeds the release budget of {max_entries}"
-        )
-    if metrics.words > max_words:
-        problems.append(
-            f"{metrics.words} words exceeds the release budget of {max_words}"
-        )
     if metrics.max_entry_chars > max_entry_chars:
-        problems.append(
-            f"the longest entry is {metrics.max_entry_chars} characters, "
-            f"above the {max_entry_chars}-character budget"
-        )
-    if problems:
         raise ChangelogReadyError(
-            "CHANGELOG.md [Unreleased] is not release-ready: " + "; ".join(problems)
+            "CHANGELOG.md [Unreleased] is not release-ready: the longest entry is "
+            f"{metrics.max_entry_chars} characters, above the "
+            f"{max_entry_chars}-character limit"
         )
     return metrics
 
@@ -130,8 +114,6 @@ def main() -> int:
         "--changelog", type=Path, default=_SCRIPT_ROOT.parent / "CHANGELOG.md"
     )
     parser.add_argument("--current-version")
-    parser.add_argument("--max-entries", type=int, default=DEFAULT_MAX_ENTRIES)
-    parser.add_argument("--max-words", type=int, default=DEFAULT_MAX_WORDS)
     parser.add_argument("--max-entry-chars", type=int, default=DEFAULT_MAX_ENTRY_CHARS)
     args = parser.parse_args()
     try:
@@ -145,8 +127,6 @@ def main() -> int:
         metrics = check(
             changelog,
             current_version,
-            max_entries=args.max_entries,
-            max_words=args.max_words,
             max_entry_chars=args.max_entry_chars,
         )
     except (

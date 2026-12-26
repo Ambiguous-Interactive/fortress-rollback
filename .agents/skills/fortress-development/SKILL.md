@@ -75,6 +75,8 @@ Zero-panic key principles: never swallow errors (use `?`), validate all inputs, 
 
 ## Code Design Principles
 
+**Crate size:** follow [`binary-size`](../binary-size/SKILL.md#the-published-crate) for every change to `src/` or dependencies.
+
 Follow SOLID, DRY, and Clean Architecture. Rely on descriptive names; comment only the "why." Prefer zero-cost abstractions (generics/traits over dynamic dispatch), value types, and minimal allocations.
 
 Design patterns used: **Builder** (SessionBuilder), **State Machine** (protocol/connection states), **Strategy** (input prediction), **Iterator** (combinators over manual loops).

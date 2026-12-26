@@ -196,7 +196,7 @@ add another workflow trigger that can race publication. If a generator or
 release-workflow defect is repaired on a generated release branch, land the
 same fix on `main`; closing a release PR must not strand generator fixes.
 The changelog is a curated user-facing delta, not a commit log: a release PR is
-blocked when `[Unreleased]` exceeds the release-ready budget or contains
+blocked when `[Unreleased]` holds an entry over 280 characters or
 duplicate/misplaced sections. Protocol versions are collapsed to one
 unreleased compatibility boundary; `protocol_baseline.py` is the oracle.
 
