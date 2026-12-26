@@ -1804,7 +1804,7 @@ fn h_ring_double_failure_relay_schedule() -> Schedule {
     config.noise = BackgroundNoise::Clean;
     config.disconnect_behavior = DropPolicy::ContinueWithout;
     config.input_delay = 0;
-    config.max_prediction = fortress_rollback::__internal::MAX_FRAME_DELAY;
+    config.max_prediction = fortress_rollback::__internal::MAX_FRAME_DELAY / 2;
 
     let events = vec![
         // Build the target-receipt gradient: the low origin stops receiving
@@ -1852,35 +1852,6 @@ fn hostile_connection_status_schedule() -> Schedule {
         initial_links: clean_initial_links(N),
         events: vec![(251, ScheduleEvent::HealAll)],
         heal_at: 251,
-    }
-}
-
-fn hostile_floor_reply_schedule() -> Schedule {
-    const N: usize = 4;
-    const PRUNED_ORIGIN: usize = 0;
-    let mut config = SimConfig::smoke(N);
-    config.steps = 650;
-    config.noise = BackgroundNoise::Clean;
-    config.disconnect_behavior = DropPolicy::ContinueWithout;
-    config.input_delay = 0;
-    config.max_prediction = 32;
-
-    Schedule {
-        schema_version: SCHEDULE_SCHEMA_VERSION,
-        seed: 0xCE45_B400,
-        link_seed: 0xCE45_B401,
-        config,
-        initial_links: clean_initial_links(N),
-        events: vec![
-            (
-                50,
-                ScheduleEvent::PeerKill {
-                    peer: PRUNED_ORIGIN,
-                },
-            ),
-            (300, ScheduleEvent::HealAll),
-        ],
-        heal_at: 300,
     }
 }
 
@@ -2071,11 +2042,12 @@ fn hostile_connection_status_lie_has_bounded_single_observer_effect() {
 #[test]
 fn hostile_floor_reply_lie_is_inert_after_the_drop_settles() {
     const OBSERVER: usize = 3;
-    const DELTA: i32 = 12;
-    // The observer commits the step-50 kill near step 178 and the drop is
-    // mesh-agreed right after; this step is safely past both.
+    // More than the 32-frame lead of the relays, so the lie also bites while the round runs.
+    const DELTA: i32 = 44;
+    // The observer prunes the origin at step 178 and the drop is mesh-agreed by
+    // step 181; this step is safely past both.
     const SETTLED_BY: u32 = 200;
-    let schedule = hostile_floor_reply_schedule();
+    let schedule = hostile_floor_reply_live_round_schedule();
     let control_options = hostile_options(HostileGossipMode::FloorReply, 0, 150, 300);
     let control = run(&schedule, &control_options);
     let low = run(
@@ -2154,12 +2126,12 @@ fn hostile_floor_reply_lie_is_inert_after_the_drop_settles() {
 }
 
 /// B4, live round (#1016): while the floor round runs, a valid but false
-/// `FloorReply` that lowers the floor lowers one observer's confirmation by
-/// exactly the lie, and an inflated one does not move it.
+/// `FloorReply` lowers one observer's bound for the target by exactly the lie,
+/// and an inflated one does not move it.
 ///
 /// A single failed link keeps the round engaged from the observer's prune
 /// until both relays report the drop settled; the row probes inside that
-/// window. The mesh is stalled at the prediction cap there, so the liar's
+/// window. The mesh stands still at its limits there, so the liar's
 /// truthful floor is not below its status term, and the observer's own
 /// receipt of the target already bounds the slot. The high lie is therefore
 /// inert: this staging can neither show it releasing confirmation early nor
@@ -2171,7 +2143,10 @@ fn hostile_floor_reply_lie_is_inert_after_the_drop_settles() {
 #[test]
 fn hostile_floor_reply_lie_has_exact_wedge_while_the_round_runs() {
     const OBSERVER: usize = 3;
-    const DELTA: i32 = 12;
+    // The relays may run one window (32) past the observer, whose own slot then sets its confirmed
+    // frame. The lie must exceed that lead to reach it (#1244).
+    const LEAD: i32 = 32;
+    const DELTA: i32 = LEAD + 12;
     const LIE_FROM: u32 = 150;
     // The observer prunes the origin at step 178, commits the drop at 179,
     // and both relays report it settled at 182.
@@ -2200,8 +2175,8 @@ fn hostile_floor_reply_lie_has_exact_wedge_while_the_round_runs() {
     assert!(control_probe.endpoint_running && !control_probe.status_disconnected);
     assert_eq!(
         control_probe.target_confirmed_bound,
-        Some(control_confirmed),
-        "the target's bound must set the observer's confirmation: {control_probe:?}"
+        Some(control_confirmed + LEAD),
+        "the target must be one window ahead of the observer: {control_probe:?}"
     );
     for (name, report, delta) in [("low", &low, -DELTA), ("high", &high, DELTA)] {
         let evidence = report
@@ -2257,12 +2232,12 @@ fn hostile_floor_reply_lie_has_exact_wedge_while_the_round_runs() {
     );
     assert_eq!(
         low_probe.target_confirmed_bound,
-        Some(control_confirmed - DELTA)
+        Some(control_confirmed + LEAD - DELTA)
     );
     assert_eq!(
         low.probe_confirmed[OBSERVER],
-        control_confirmed - DELTA,
-        "the low floor must wedge the observer by exactly the lie: {low_evidence:?}"
+        control_confirmed + LEAD - DELTA,
+        "the low floor must hold the observer at exactly the lied frame: {low_evidence:?}"
     );
     assert!(
         high_probe.round_floor > high_probe.status_frame,
@@ -2834,18 +2809,16 @@ fn one_way_minority_partition_commits_majority_and_fails_minority_closed_d14() {
         "the uncertified minority must fail closed: {:?}",
         final_snapshot.session_states
     );
-    let majority_state = final_snapshot
-        .game_states
-        .first()
-        .expect("five-player trace must contain peer 0 state");
+    // The oracle checks that their states agree on every confirmed frame. They need not stand at
+    // the same current frame: each may be up to one window ahead of another (#1244).
+    let majority = &report.final_confirmed[..4];
+    let (slowest, fastest) = (
+        majority.iter().min().expect("four survivors"),
+        majority.iter().max().expect("four survivors"),
+    );
     assert!(
-        final_snapshot
-            .game_states
-            .iter()
-            .take(4)
-            .all(|state| state == majority_state),
-        "the certified majority must converge on one final state: {:?}",
-        final_snapshot.game_states
+        *slowest > 700 && fastest - slowest <= 1,
+        "the certified majority must keep confirming together: {majority:?}"
     );
     assert!(
         report.verdict.failures.iter().all(|failure| match failure {
@@ -2965,9 +2938,8 @@ fn full_window_receipt_stagger_stays_retained() {
     assert_eq!(probe.target, TARGET);
     assert!(
         probe.max_spread
-            >= u32::try_from(fortress_rollback::__internal::MAX_FRAME_DELAY)
-                .expect("frame delay bound fits u32"),
-        "H-RING must reach the configured input-queue boundary: {probe:?}"
+            >= u32::try_from(schedule.config.rollback_window()).expect("the window fits u32"),
+        "H-RING must fill the largest legal rollback window: {probe:?}"
     );
     assert_eq!(
         probe.connected[OBSERVER],

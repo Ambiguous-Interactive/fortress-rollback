@@ -889,7 +889,8 @@ for _ in 0..frames_to_resimulate {
 
 ### Prediction Window
 
-The `max_prediction` setting limits how far ahead simulation can run without confirmed inputs:
+The `max_prediction` setting limits how far the simulation runs past the inputs it has received.
+With two machines, received inputs are confirmed at once:
 
 ```
 Confirmed    Current
@@ -902,12 +903,18 @@ Frame        Frame
   Frames 6-12 may need rollback if predictions were wrong
 ```
 
+With three or more machines, a frame is confirmed only once every machine has reported its inputs.
+That takes one more trip, so a second limit applies there: at most `2 * max_prediction` frames past
+the confirmed frame. This larger limit is the **rollback window**. With two machines both limits are
+the same (#1244).
+
 ### Saved States Buffer
 
-States are stored in a circular buffer of size `max_prediction + 1`:
+States are stored in a circular buffer that holds the rollback window and one more: 9 states for two
+machines at the default window, 17 for three or more.
 
 ```
-max_prediction = 8
+rollback window = 8
 buffer size = 9
 
 Frame:  [0] [1] [2] [3] [4] [5] [6] [7] [8]

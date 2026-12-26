@@ -140,7 +140,7 @@ how TLA+ constants map to production configuration.
 | TLA+ Constant      | Config Struct      | Field              | Default | Notes                          |
 | ------------------ | ------------------ | ------------------ | ------- | ------------------------------ |
 | `QUEUE_LENGTH`     | `InputQueueConfig` | `queue_length`     | 128     | TLA+ uses 3 for tractability   |
-| `MAX_PREDICTION`   | `SessionBuilder`   | `max_prediction`   | 8       | TLA+ uses 1-3 for tractability |
+| `MAX_PREDICTION`   | `P2PSession`       | `rollback_window`  | 8 or 16 | TLA+ uses 1-3 for tractability |
 | `NUM_SYNC_PACKETS` | `SyncConfig`       | `num_sync_packets` | 5       | Same in TLA+ and production    |
 | `NUM_PLAYERS`      | `SessionBuilder`   | (player count)     | 2       | TLA+ focuses on 2-player case  |
 
@@ -162,7 +162,7 @@ so they don't have TLA+ counterparts:
 | `INPUT_QUEUE_LENGTH` | `InputQueueConfig` | `queue_length`     | 128     | 2+    |
 | `MAX_FRAME_DELAY`    | (derived)          | `queue_length - 1` | 127     | -     |
 | `NUM_SYNC_PACKETS`   | `SyncConfig`       | `num_sync_packets` | 5       | 1+    |
-| `MAX_PREDICTION`     | `SessionBuilder`   | `max_prediction`   | 8       | 1+    |
+| `MAX_PREDICTION`     | `P2PSession`       | `rollback_window`  | 8 or 16 | 1+    |
 | `WINDOW_SIZE`        | `TimeSyncConfig`   | `window_size`      | 30      | 1+    |
 | `SPECTATOR_BUFFER`   | `SpectatorConfig`  | `buffer_size`      | 60      | 1+    |
 

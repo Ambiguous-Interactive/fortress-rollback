@@ -175,6 +175,9 @@ items and aliases that rendered rustdoc omits; this table remains the behavioral
 **Post:**
 
 - `self.max_prediction = window`
+- A P2P session runs at most `window` frames past the inputs it received. With two or more remote
+  machines it runs at most `2 * window` past the confirmed frame, and that doubled value must fit the
+  input queue with the input delay
 - `window = 0` → session operates in lockstep (no rollbacks, no `LoadGameState`; with desync
   detection on, a `SaveGameState` at each scheduled checksum frame, used only for its checksum)
 
@@ -723,7 +726,7 @@ remote-frame aging assumes symmetric one-way delay (`RTT/2`), so asymmetric path
 **Errors:**
 
 - `InvalidRequestStructured { kind: FrameDelayTooLarge { delay, max_delay } }` - `delay` exceeds `queue_length - 1`
-- `InvalidRequestStructured { kind: ConfigValueOutOfRange { .. } }` - `max_prediction + delay` exceeds `queue_length - 1`
+- `InvalidRequestStructured { kind: ConfigValueOutOfRange { .. } }` - `max_prediction + delay` (`2 * max_prediction + delay` with two or more remote machines) exceeds `queue_length - 1`
 - `NotSupported` - `delay` is non-zero while the session is `HotJoining` (`hot-join` feature)
 - `InvalidRequestStructured { kind: InputDelayDecreaseUnsupported { current, requested } }` - `requested < current` and inputs have already been added
 - `InvalidRequestStructured { kind: InputDelayMidSessionMultiLocalUnsupported { local_players } }` - mid-session increase attempted with more than one local player on this peer

@@ -132,7 +132,7 @@
 (*     recorded SOURCE frame `recSrc` (g for a real record, the freeze frame   *)
 (*     for a frozen record) and compare those — a byte divergence iff the       *)
 (*     source frames differ. This drops the stream variable with no loss.      *)
-(*   - The prediction window is the constant WINDOW; a committed frame g is     *)
+(*   - The rollback window is the constant WINDOW; a committed frame g is       *)
 (*     LOCKED (irreversibly discarded, no longer re-rollable) once bound has    *)
 (*     advanced past g + WINDOW. This is the S20-clamp / ring-floor mechanism. *)
 (*   - A peer "death" (an explicit remove_player or a disconnect timeout) is    *)
@@ -223,7 +223,7 @@ CONSTANTS
     SURVIVORS,     \* observing survivors, e.g. {a, b, c} (a=us, b=dying origin, c=relay)
     MAX_FRAME,     \* maximum frame number for model checking
     NULL_FRAME,    \* sentinel "no frame" (-1 in impl)
-    WINDOW,        \* prediction window: frames > bound - WINDOW are still re-rollable
+    WINDOW,        \* rollback window: frames > bound - WINDOW are still re-rollable
     RECEIPTS,      \* allowed per-survivor receipts of the dropped slot (adversarial at Init)
     FIX_MODE,      \* "Baseline" | "Tombstone" | "MeshAgree" | "InheritedFloor"
                    \*   | "AsyncAckTwoPhase" | "AsyncAckGossip" | "AsyncAckStale" (S47 — in-flight ack
@@ -621,7 +621,7 @@ GlobalMin == MinI({recvThrough[s] : s \in SURVIVORS})
 (***************************************************************************)
 (* The window floor for survivor s: frames strictly below it are LOCKED        *)
 (* (discarded, no longer re-rollable). Mirrors adjust_gamestate's              *)
-(* frame_to_load.max(current - max_prediction).                               *)
+(* frame_to_load.max(current - rollback_window).                              *)
 (***************************************************************************)
 WindowFloor(s) ==
     IF bound[s] = NULL_FRAME THEN 0

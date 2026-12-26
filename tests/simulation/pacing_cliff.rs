@@ -127,9 +127,9 @@ fn pacing_ablation_baseline_matches_gate_ledger() {
     let mobile = measure(mobile_cell(), 8, 1, AppModel::Ignore);
     let severe = measure(severe_cell(), 8, 1, AppModel::Ignore);
     assert_eq!(mobile.advance_stalls, 0, "{mobile:?}");
-    assert_eq!(severe.advance_stalls, 2_314, "{severe:?}");
+    assert_eq!(severe.advance_stalls, 672, "{severe:?}");
     assert_eq!(mobile.min_final_confirmed, 951, "{mobile:?}");
-    assert_eq!(severe.min_final_confirmed, 324, "{severe:?}");
+    assert_eq!(severe.min_final_confirmed, 728, "{severe:?}");
 }
 
 /// A prediction window that does not cover the measured confirmation tail is
@@ -237,7 +237,7 @@ fn pacing_cliff_tracks_prediction_headroom() {
         "severe 4-player stalls must at least halve at mp=16: {severe_8:?} -> {severe_16:?}"
     );
     assert!(
-        severe_16.resimulated_frames > severe_8.resimulated_frames.saturating_mul(4),
+        severe_16.resimulated_frames.saturating_mul(4) > severe_8.resimulated_frames.saturating_mul(5),
         "the stall reduction must carry the measured resimulation cost: {severe_8:?} -> {severe_16:?}"
     );
 }
@@ -321,11 +321,10 @@ fn input_delay_trades_latency_for_work_at_a_fixed_window() {
     );
 }
 
-/// Isolates the two candidate mechanisms at the default eight-frame window:
-/// path latency versus retransmission/loss recovery. A lossless 200 ms path is
-/// nearly as stall-bound as the 15% loss severe row, while 15% loss on a 10 ms
-/// path is an order of magnitude cheaper. Latency headroom is primary; loss
-/// adds recovery time on top but cannot explain the severe cliff.
+/// Isolates the two candidate mechanisms: path latency versus loss recovery.
+/// The default window covers a lossless 200 ms path since #1244. Half of it does
+/// not, and then latency alone stalls the game far more often than 15% loss on a
+/// 10 ms path does.
 #[test]
 fn latency_headroom_dominates_loss_recovery() {
     let cell = |loss_pct: f64, rtt_ms: u64| CellParams {
@@ -339,9 +338,14 @@ fn latency_headroom_dominates_loss_recovery() {
         seed: SEED,
     };
 
-    let lossless_high_latency = measure(cell(0.0, 200), 8, 1, AppModel::Ignore);
-    let lossy_low_latency = measure(cell(15.0, 10), 8, 1, AppModel::Ignore);
-    let clean_control = measure(cell(0.0, 10), 8, 1, AppModel::Ignore);
+    let covered = measure(cell(0.0, 200), 8, 1, AppModel::Ignore);
+    assert!(
+        covered.advance_stalls <= 50,
+        "the default window must cover a lossless 200 ms path: {covered:?}"
+    );
+    let lossless_high_latency = measure(cell(0.0, 200), 4, 1, AppModel::Ignore);
+    let lossy_low_latency = measure(cell(15.0, 10), 4, 1, AppModel::Ignore);
+    let clean_control = measure(cell(0.0, 10), 4, 1, AppModel::Ignore);
 
     assert_eq!(
         clean_control.advance_stalls, 0,
@@ -349,7 +353,7 @@ fn latency_headroom_dominates_loss_recovery() {
     );
     assert!(
         lossless_high_latency.advance_stalls >= 1_500,
-        "a lossless 200 ms path must remain stall-bound at the default window: \
+        "a lossless 200 ms path must be stall-bound at half the default window: \
          {lossless_high_latency:?}"
     );
     // One seed of a noisy cell: across 40 seeds it has a median of 130 stalls

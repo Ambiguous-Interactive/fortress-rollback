@@ -313,15 +313,15 @@ impl<T: Config> P2PSession<T> {
             }
             // Outside the rollback window.
             let behind = self.sync_layer.current_frame() - activation_frame;
-            if behind < 0 || behind > self.max_prediction as i32 {
+            if behind < 0 || behind > self.rollback_window as i32 {
                 report_violation!(
                     ViolationSeverity::Warning,
                     ViolationKind::FrameSync,
-                    "Skipping hot-join serve: activation frame {} is {} frames behind current {} (max_prediction {})",
+                    "Skipping hot-join serve: activation frame {} is {} frames behind current {} (rollback window {})",
                     activation_frame,
                     behind,
                     self.sync_layer.current_frame(),
-                    self.max_prediction
+                    self.rollback_window
                 );
                 continue;
             }

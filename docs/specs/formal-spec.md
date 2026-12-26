@@ -188,9 +188,15 @@ The current frame never decreases except during explicit rollback.
 ### INV-2: Rollback Boundedness
 
 ```
-□(rollback_depth ≤ max_prediction)
+□(rollback_depth ≤ rollback_window)
     where rollback_depth = current_frame - frame_to_load
 ```
+
+`rollback_window` is `max_prediction` with one remote machine and `2 * max_prediction` with more
+(#1244).
+A session advances only while `current_frame - received_frame < max_prediction` and
+`current_frame - confirmed_frame < rollback_window`, where `received_frame` is the newest frame with
+the input of every connected player.
 
 ### INV-3: Input Consistency (Immutability)
 
@@ -219,7 +225,7 @@ Once confirmed, inputs never change.
 ### INV-6: State Availability
 
 ```
-□(∀f ∈ [current_frame - max_prediction, current_frame]:
+□(∀f ∈ [current_frame - rollback_window, current_frame]:
     state_exists(f) ∨ f < first_saved_frame)
 ```
 
@@ -444,7 +450,7 @@ is handled by `skip_rollback()` instead.
 PRE:
     frame ≠ NULL_FRAME
     frame < current_frame           -- STRENGTHENED: was ≤, now strictly <
-    frame ≥ current_frame - max_prediction
+    frame ≥ current_frame - rollback_window
 
 POST:
     current_frame' = frame
@@ -675,13 +681,13 @@ not alter the deterministic protocol-v6 message format.
 ### SAFE-2: No Invalid Frame Access
 
 ```
-□(∀access(f): f = NULL_FRAME ∨ f ∈ [0, current_frame + max_prediction])
+□(∀access(f): f = NULL_FRAME ∨ f ∈ [0, current_frame + rollback_window])
 ```
 
 ### SAFE-3: No State Loss
 
 ```
-□(∀f ∈ [current_frame - max_prediction, current_frame]:
+□(∀f ∈ [current_frame - rollback_window, current_frame]:
     needs_rollback(f) → state_loadable(f))
 ```
 

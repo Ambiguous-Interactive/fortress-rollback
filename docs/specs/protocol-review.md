@@ -30,7 +30,7 @@ order: correct, feels great, survives a bad or lost player, cheap, simple.
 | --- | --- | --- |
 | [Handshake and start](#handshake-and-start) | **Change** | Players start at different times, which freezes the first ones for up to 1.2 s (#1252) |
 | [Input sending and loss recovery](#input-sending-acknowledgement-and-loss-recovery) | **Keep** | Resending more often doubles the traffic and removes few stalls |
-| [Prediction window](#prediction-window-and-confirmation) | **Change** | One number does two jobs; split it (#1244) |
+| [Prediction window](#prediction-window-and-confirmation) | **Changed** | One number did two jobs; it is split now (#1244) |
 | [Confirmation](#prediction-window-and-confirmation) | **Keep** the rule, **add** a digest | Waiting for all reports keeps player drops safe (#1244, #1245) |
 | [Clock pacing](#clock-pacing) | **Change**, after a measurement | Whole-frame waits of 3 or more frames (#1247) |
 | [Input delay](#input-delay) | **Change** | A session cannot lower it, and cannot raise it with several local players (#1257) |
@@ -54,12 +54,12 @@ all players computed the same states; every measured run passed.
 
 ## Prediction window and confirmation
 
-### What happens today
+### What happened before #1244
 
 A player confirms a frame when it has every input for it, **and** every other player has reported the
 same. The second condition comes from GGPO
 ([p2p.cpp, lines 196 to 240](https://github.com/pond3r/ggpo/blob/7ddadef8546a7d99ff0b3530c6056bc8ee4b9c0a/src/lib/ggpo/backends/p2p.cpp#L196-L240)).
-The game may run at most `max_prediction` (8) frames past the confirmed frame.
+The game could run at most `max_prediction` (8) frames past the confirmed frame.
 
 With two players there is nobody else to report, so the wait is one trip. With three or more it is
 about two trips. At 100 ms RTT that already fills the window.
@@ -88,7 +88,7 @@ about two trips. At 100 ms RTT that already fills the window.
 | | two limits | 15.3 | 6.9 | 48 ms | 1,398 | 5 / 7 | 112.3 | 44.9 |
 | | resend every frame | 1,231.6 | 0.0 | 80 ms | 1,321 | 2 / 5 | 55.6 | 67.1 |
 
-- **Two limits** (recommended). The game may run at most 8 frames past the inputs it has
+- **Two limits** (built in #1244). The game may run at most 8 frames past the inputs it has
   *received*, and at most 16 past the *confirmed* frame. The confirmation rule stays as it is.
 - **Window 16.** The same stalls, but deeper corrections (p99 of 11 instead of 7 on a bad link), and
   longer freezes when one player waits for another.
@@ -110,7 +110,8 @@ freezes come from, and it makes smooth pacing (#1247) more useful afterwards.
   Sparse saving does not shrink the ring.
 - **CPU:** 1.4 to 1.9 times as many re-simulated frames at 100 ms, and 2 to 2.8 times at 150 ms. Most
   of that is not new waste: today the game stands still instead. The most frames one update can
-  re-simulate doubles from 8 to 16. The deepest correction measured, crashes included, was 8.
+  re-simulate doubles from 8 to 16. The deepest correction measured with a save of every frame,
+  crashes included, was 8. Sparse saving reaches 16.
 - **Bandwidth:** up to 85% more in the worst row, because the game sends a packet for each frame that
   it no longer skips.
 - **Wire:** none expected. `max_prediction` keeps its value in the handshake, and each player derives
@@ -125,15 +126,20 @@ players and ten seeds. All 1,080 runs went on and stayed equal, for today's rule
 The confirmed frame does not change with two limits, so the argument for a safe cut in
 [confirmed-frame fold](confirmed-frame-fold.md) still holds.
 
-The prototype widened the whole window and added the first limit. A real change must move each of
-these to the second limit, or a correction of 9 to 16 frames ends the match:
+The finished change repeated the crash runs with the same result. The nightly test
+`a_crash_never_stops_the_others` keeps them.
+
+These follow the second limit, or a correction of 9 to 16 frames would end the match:
 
 - the ring of saved states and the rollback floor (`nearest_rollback_start`);
 - the trigger that resends reports to a stalled player, and the forced save of sparse saving;
 - the checksum history and the point where checksums resume after a gap;
 - the oldest frame that a refresh may replay, and the frames a hot-join host may serve;
-- the history of received inputs in the protocol;
-- the proof in [confirmed-frame fold](confirmed-frame-fold.md), which names `max_prediction`.
+- the check that the input queue holds the window and the input delay;
+- the proof in [confirmed-frame fold](confirmed-frame-fold.md), which names the rollback window.
+
+The history of received inputs in the protocol stays as it was. It only has to cover how far the two
+ends of one link drift apart, and the first limit bounds that as before.
 
 ### Slow links (#388)
 
@@ -389,7 +395,7 @@ The price is a trip through the server for every input, and somebody must run it
 
 | Rank | Change | Wire change | Evidence | Main risk |
 | ---: | --- | --- | --- | --- |
-| 1 | Two limits (#1244) | No | 805 → 0.2 stalls a minute | Up to 2.8 times the re-simulation; every use of the old limit must be found |
+| 1 | Two limits (#1244), done | No | 805 → 0.2 stalls a minute | Up to 2.8 times the re-simulation; every use of the old limit must be found |
 | 2 | Agree on a start (#1252) | Yes | Start freezes up to 1.2 s | A player who is never ready |
 | 3 | Digest in the reports, detection only (#1245) | Yes, same version as 2 | Same stalls in 27 rows, in two partial prototypes | A hash dependency |
 | 4 | Settle a lie with 4 or more machines, and cut back at a removal (#1245) | Yes, same version as 2 | Exhaustive check of one input; none for the cut | Needs a TLA+ model first |
