@@ -214,8 +214,8 @@ const SOMETIMES_INPUT_RING_WITHIN_ONE_SLOT: u8 = 1 << 4;
 // Not in the v1 vector: `diagnostic_input_ring_physical_capacity_seen` reports it (#894).
 const SOMETIMES_INPUT_RING_PHYSICAL_CAPACITY: u8 = 1 << 5;
 
-const fn completed_rollback_at_prediction_limit(depth: usize, rollback_window: usize) -> bool {
-    rollback_window != 0 && depth == rollback_window
+const fn completed_rollback_at_prediction_limit(depth: usize, max_prediction: usize) -> bool {
+    max_prediction != 0 && depth == max_prediction
 }
 
 /// Number of journal messages the unbounded relay would queue for one poll: the branch boundary for

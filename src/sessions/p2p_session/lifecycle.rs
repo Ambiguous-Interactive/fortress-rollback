@@ -800,7 +800,9 @@ impl<T: Config> P2PSession<T> {
                 telemetry.on_rollback(depth, load_target);
             }
             self.metrics.record_rollback(depth);
-            if completed_rollback_at_prediction_limit(depth, self.rollback_window) {
+            // The first limit. With three or more machines, only sparse saving corrects as many
+            // frames as the second one allows.
+            if completed_rollback_at_prediction_limit(depth, self.max_prediction) {
                 self.record_sometimes_state(SOMETIMES_ROLLBACK_AT_PREDICTION_LIMIT);
             }
         }
