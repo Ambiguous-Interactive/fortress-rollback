@@ -1,434 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798312810553,
+  "lastUpdate": 1798314388634,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Informational Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "49699333+dependabot[bot]@users.noreply.github.com",
-            "name": "dependabot[bot]",
-            "username": "dependabot[bot]"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "d59f53d2e8006d0bc4441bb4ebf5a6ec9b7e40b8",
-          "message": "chore(deps): bump the cargo-workspace group with 5 updates (#1112)\n\nBumps the cargo-workspace group with 5 updates:\n\n| Package | From | To |\n| --- | --- | --- |\n| [serde](https://github.com/serde-rs/serde) | `1.0.229` | `1.0.230` |\n| [getrandom](https://github.com/rust-random/getrandom) | `0.4.3` |\n`0.4.4` |\n| [tracing](https://github.com/tokio-rs/tracing) | `0.1.44` | `0.1.45` |\n| [tokio](https://github.com/tokio-rs/tokio) | `1.54.1` | `1.54.2` |\n| [tracing-subscriber](https://github.com/tokio-rs/tracing) | `0.3.23` |\n`0.3.24` |\n\nUpdates `serde` from 1.0.229 to 1.0.230\n<details>\n<summary>Release notes</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/serde-rs/serde/releases\">serde's\nreleases</a>.</em></p>\n<blockquote>\n<h2>v1.0.230</h2>\n<ul>\n<li>Remove #[automatically_derived] attribute on inherent impls (<a\nhref=\"https://redirect.github.com/serde-rs/serde/issues/3133\">#3133</a>,\nthanks <a href=\"https://github.com/mejrs\"><code>@​mejrs</code></a>)</li>\n<li>Synchronize serde's rust-version with serde_derive's (<a\nhref=\"https://redirect.github.com/serde-rs/serde/issues/3140\">#3140</a>)</li>\n</ul>\n</blockquote>\n</details>\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/serde-rs/serde/commit/0233d417233589e5429d6235cacdb93d738d543a\"><code>0233d41</code></a>\nRelease 1.0.230</li>\n<li><a\nhref=\"https://github.com/serde-rs/serde/commit/b7a429fdd70757cb23353c8f524783efe325a780\"><code>b7a429f</code></a>\nMerge pull request <a\nhref=\"https://redirect.github.com/serde-rs/serde/issues/3140\">#3140</a>\nfrom dtolnay/rustversion</li>\n<li><a\nhref=\"https://github.com/serde-rs/serde/commit/698c4be1a591c543e1292d5b26f702b3ddeb2a35\"><code>698c4be</code></a>\nDelete no_serde_derive cfg</li>\n<li><a\nhref=\"https://github.com/serde-rs/serde/commit/44f1151361606277b6d26343401afcb509f44ef0\"><code>44f1151</code></a>\nRaise required compiler to Rust 1.71</li>\n<li><a\nhref=\"https://github.com/serde-rs/serde/commit/e283db81b44a4090674c5311fece50f5311e1dbb\"><code>e283db8</code></a>\nResolve unnecessary_map_or clippy lint</li>\n<li><a\nhref=\"https://github.com/serde-rs/serde/commit/8d71ef271727908a50ac584ef11fe290e17a4bc4\"><code>8d71ef2</code></a>\nRaise required compiler to Rust 1.70</li>\n<li><a\nhref=\"https://github.com/serde-rs/serde/commit/4bf6f996f5db8c3235042d1071c9d5754b81013f\"><code>4bf6f99</code></a>\nResolve manual_let_else pedantic clippy lint</li>\n<li><a\nhref=\"https://github.com/serde-rs/serde/commit/1dd68591886283332231dd1c4b5d5364f426f144\"><code>1dd6859</code></a>\nRaise required compiler to Rust 1.65</li>\n<li><a\nhref=\"https://github.com/serde-rs/serde/commit/14aad223049fc1addbef3b036620d1a179330044\"><code>14aad22</code></a>\nDelete no_core_cstr cfg</li>\n<li><a\nhref=\"https://github.com/serde-rs/serde/commit/e2c99b2ec204edb19e826142606cb2b5a7ae9a6f\"><code>e2c99b2</code></a>\nRaise required compiler to Rust 1.64</li>\n<li>Additional commits viewable in <a\nhref=\"https://github.com/serde-rs/serde/compare/v1.0.229...v1.0.230\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\nUpdates `getrandom` from 0.4.3 to 0.4.4\n<details>\n<summary>Changelog</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/rust-random/getrandom/blob/master/CHANGELOG.md\">getrandom's\nchangelog</a>.</em></p>\n<blockquote>\n<h2><a\nhref=\"https://github.com/rust-random/getrandom/compare/v0.4.3...v0.4.4\">0.4.4</a>\n- 2026-12-07</h2>\n<h3>Added</h3>\n<ul>\n<li>Apache NuttX support (<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/861\">#861</a>)</li>\n<li>Support for <code>target_os = &quot;qnx&quot;</code> via the\n<code>use_file</code> backend (<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/884\">#884</a>)</li>\n</ul>\n<h3>Fixed</h3>\n<ul>\n<li>Deprecation warning for <code>libc::INT_MAX</code> <a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/868\">#868</a></li>\n<li>Compilation error caused by custom backend errors when backend is\noverridden using <code>getrandom_backend</code> configuration flag (<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/876\">#876</a>)</li>\n<li>Signature of <code>esp_fill_random</code> extern function in\n<code>esp_idf</code> backend (<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/885\">#885</a>)</li>\n<li>Handling of unexpected error values in <code>wasi_p1</code> backend\n(<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/885\">#885</a>)</li>\n</ul>\n<h3>Changed</h3>\n<ul>\n<li>Bumped <code>r-efi</code> dependency to v7 (<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/869\">#869</a>)</li>\n<li>Removed <code>wasm-bindgen-test</code> dev dependency (<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/870\">#870</a>)</li>\n<li>Use <code>libc::getrandom</code> on Redox instead of reading\n<code>/dev/urandom</code> (<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/871\">#871</a>)</li>\n<li>Use <code>CCRandomGenerateBytes</code> on macOS instead of\n<code>getentropy</code> (<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/879\">#879</a>)</li>\n</ul>\n<h3>Removed</h3>\n<ul>\n<li><code>getrandom::implementation::{u32, u64}</code> attribute macros\n(<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/882\">#882</a>)</li>\n</ul>\n<p><a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/861\">#861</a>:\n<a\nhref=\"https://redirect.github.com/rust-random/getrandom/pull/861\">rust-random/getrandom#861</a>\n<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/868\">#868</a>:\n<a\nhref=\"https://redirect.github.com/rust-random/getrandom/pull/868\">rust-random/getrandom#868</a>\n<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/869\">#869</a>:\n<a\nhref=\"https://redirect.github.com/rust-random/getrandom/pull/869\">rust-random/getrandom#869</a>\n<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/870\">#870</a>:\n<a\nhref=\"https://redirect.github.com/rust-random/getrandom/pull/870\">rust-random/getrandom#870</a>\n<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/871\">#871</a>:\n<a\nhref=\"https://redirect.github.com/rust-random/getrandom/pull/871\">rust-random/getrandom#871</a>\n<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/876\">#876</a>:\n<a\nhref=\"https://redirect.github.com/rust-random/getrandom/pull/876\">rust-random/getrandom#876</a>\n<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/879\">#879</a>:\n<a\nhref=\"https://redirect.github.com/rust-random/getrandom/pull/879\">rust-random/getrandom#879</a>\n<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/882\">#882</a>:\n<a\nhref=\"https://redirect.github.com/rust-random/getrandom/pull/882\">rust-random/getrandom#882</a>\n<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/884\">#884</a>:\n<a\nhref=\"https://redirect.github.com/rust-random/getrandom/pull/884\">rust-random/getrandom#884</a>\n<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/885\">#885</a>:\n<a\nhref=\"https://redirect.github.com/rust-random/getrandom/pull/885\">rust-random/getrandom#885</a></p>\n</blockquote>\n</details>\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/rust-random/getrandom/commit/c825e843b9fc1dd4b9b678241faeb4114efc0bf3\"><code>c825e84</code></a>\nRelease v0.4.4 (<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/872\">#872</a>)</li>\n<li><a\nhref=\"https://github.com/rust-random/getrandom/commit/1fac18081ed8d15ab2f1b4ced10da6f91e30e6dd\"><code>1fac180</code></a>\nbackends: fix esp_idf FFI signature and wasi_p1 negation (<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/885\">#885</a>)</li>\n<li><a\nhref=\"https://github.com/rust-random/getrandom/commit/173262fe9e9c6dd05c40266a66fdf6a6e2193b49\"><code>173262f</code></a>\nAdd support for <code>target_os = &quot;qnx&quot;</code> via the\n<code>use_file</code> backend (<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/884\">#884</a>)</li>\n<li><a\nhref=\"https://github.com/rust-random/getrandom/commit/ca83fda92187b0ac1135e122064961e8f46e32a2\"><code>ca83fda</code></a>\nRemove stale doc for <code>getrandom::Error</code> (<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/883\">#883</a>)</li>\n<li><a\nhref=\"https://github.com/rust-random/getrandom/commit/4c48f01e13b4cd758bf0a43c137cd8a8337b747b\"><code>4c48f01</code></a>\nRemove <code>implementation::{u32, u64}</code> attribute macros (<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/882\">#882</a>)</li>\n<li><a\nhref=\"https://github.com/rust-random/getrandom/commit/97a7d496d9570cc138abd3b8b79690c75a66927f\"><code>97a7d49</code></a>\nUse CCRandomGenerateBytes on macOS (<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/879\">#879</a>)</li>\n<li><a\nhref=\"https://github.com/rust-random/getrandom/commit/967752d9889ce890c7ac2c8d304d1748d7911d11\"><code>967752d</code></a>\nFix compilation error caused by custom backend errors on backend\noverride (<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/876\">#876</a>)</li>\n<li><a\nhref=\"https://github.com/rust-random/getrandom/commit/6a04900732207b537b2d3ea7bee61ab0a6c6ca9f\"><code>6a04900</code></a>\nUse <code>libc::getrandom</code> on Redox (<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/871\">#871</a>)</li>\n<li><a\nhref=\"https://github.com/rust-random/getrandom/commit/efc4daaaf5c7698b4d185d193e0a88fcc4cc6abb\"><code>efc4daa</code></a>\nTweak Web WASM tests (<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/870\">#870</a>)</li>\n<li><a\nhref=\"https://github.com/rust-random/getrandom/commit/7ce68004541895b6939c5ed64c8db7e8652e3be8\"><code>7ce6800</code></a>\nBump <code>r-efi</code> dependency to v7 (<a\nhref=\"https://redirect.github.com/rust-random/getrandom/issues/869\">#869</a>)</li>\n<li>Additional commits viewable in <a\nhref=\"https://github.com/rust-random/getrandom/compare/v0.4.3...v0.4.4\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\nUpdates `tracing` from 0.1.44 to 0.1.45\n<details>\n<summary>Release notes</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/tokio-rs/tracing/releases\">tracing's\nreleases</a>.</em></p>\n<blockquote>\n<h2>tracing 0.1.45</h2>\n<h3>Added</h3>\n<ul>\n<li>Add <code>Instrumented::span_and_inner_pin_mut</code> (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3475\">#3475</a>)</li>\n</ul>\n<h3>Changed</h3>\n<ul>\n<li>Use a function to convert from <code>Level</code> to\n<code>log::Level</code> to reduce the amount of generated code (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3603\">#3603</a>)</li>\n<li>Bump MSRV to 1.71 (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3629\">#3629</a>)</li>\n<li>Simplify check for interest before creating events/spans/logging/etc\nin macros (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3626\">#3626</a>)</li>\n<li><strong>core</strong>: Use const initializers instead of\n<code>once_cell</code> (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3314\">#3314</a>)</li>\n</ul>\n<h3>Documented</h3>\n<ul>\n<li>Recommend configuring <code>await-holding-invalid-types</code> lint\n(<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3463\">#3463</a>)</li>\n</ul>\n<p><a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3314\">#3314</a>:\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/pull/3314\">tokio-rs/tracing#3314</a>\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3463\">#3463</a>:\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/pull/3463\">tokio-rs/tracing#3463</a>\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3475\">#3475</a>:\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/pull/3475\">tokio-rs/tracing#3475</a>\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3603\">#3603</a>:\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/pull/3603\">tokio-rs/tracing#3603</a>\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3626\">#3626</a>:\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/pull/3626\">tokio-rs/tracing#3626</a>\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3629\">#3629</a>:\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/pull/3629\">tokio-rs/tracing#3629</a></p>\n</blockquote>\n</details>\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/tokio-rs/tracing/commit/d7c901a60ce5a4f4875c4952d14c9d32ca71a71c\"><code>d7c901a</code></a>\nchore: prepare tracing 0.1.45 (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3710\">#3710</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tracing/commit/501518429e224776e5b1d93f00f857d2ffd581a4\"><code>5015184</code></a>\nchore: prepare tracing-attributes 0.1.32 (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3699\">#3699</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tracing/commit/0f4fd7c8b86fc730cbfbcb5ac34e5d40e4e8a160\"><code>0f4fd7c</code></a>\nchore: prepare tracing-core 0.1.37 (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3698\">#3698</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tracing/commit/8d4d4d6ceaba222a1fcf94d98f030d2970a26611\"><code>8d4d4d6</code></a>\ncore: don't report out-of-range fields as contained (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3665\">#3665</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tracing/commit/a3d8b7fd3a8bafd1b98f9a6f48418640aab0af8a\"><code>a3d8b7f</code></a>\nsubscriber: record error sources in JSON fields (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3654\">#3654</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tracing/commit/79b80a9095944cef1006ec2893510325e157639d\"><code>79b80a9</code></a>\nsubscriber: format the default timestamp without <code>write!</code> (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3648\">#3648</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tracing/commit/9d0e557728ecb91e467fc29dfe738b9f28cf6684\"><code>9d0e557</code></a>\nappender: document that the rolling appender constructors panic (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3632\">#3632</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tracing/commit/db5e784448bd12429eb94d1e689f5c4b82621944\"><code>db5e784</code></a>\ntracing: simplify check for interest before creating\nevents/spans/logging/etc...</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tracing/commit/87a7a512fb9873b239013a50d1001bb9805d9aca\"><code>87a7a51</code></a>\nchore: bump tracing-attributes to syn 3.0 (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3594\">#3594</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tracing/commit/c78ceb065299d1f20ca369e3b6d8ecb1f0b43768\"><code>c78ceb0</code></a>\nattributes: fix duplicate check for <code>parent</code> and\n<code>follows_from</code> (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3630\">#3630</a>)</li>\n<li>Additional commits viewable in <a\nhref=\"https://github.com/tokio-rs/tracing/compare/tracing-0.1.44...tracing-0.1.45\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\nUpdates `tokio` from 1.54.1 to 1.54.2\n<details>\n<summary>Release notes</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/tokio-rs/tokio/releases\">tokio's\nreleases</a>.</em></p>\n<blockquote>\n<h2>Tokio v1.54.2</h2>\n<h1>1.54.2 (December 11th, 2026)</h1>\n<h3>Fixed</h3>\n<ul>\n<li>rt: abort if dropping a caught panic payload panics (<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8869\">#8869</a>)</li>\n<li>rt: handle panicking join wakers in task harness (<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8867\">#8867</a>)</li>\n<li>rt: handle panicking <code>LocalSet</code> waker in\n<code>wake_by_val</code> (<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8870\">#8870</a>)</li>\n<li>rt: keep <code>current_thread</code> driver when a waker panics\nduring park (<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8880\">#8880</a>)</li>\n<li>rt: keep <code>JOIN_WAKER</code> consistent when replacing waker\npanics (<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8868\">#8868</a>)</li>\n</ul>\n<h3>Fixed (unstable)</h3>\n<ul>\n<li>io: release cancelled <code>io_uring</code> resources outside the\nring lock (<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8785\">#8785</a>)</li>\n<li>rt: fix <code>io_uring</code> shutdown errors (<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8634\">#8634</a>)</li>\n</ul>\n<p><a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8634\">#8634</a>:\n<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/pull/8634\">tokio-rs/tokio#8634</a>\n<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8785\">#8785</a>:\n<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/pull/8785\">tokio-rs/tokio#8785</a>\n<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8867\">#8867</a>:\n<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/pull/8867\">tokio-rs/tokio#8867</a>\n<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8868\">#8868</a>:\n<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/pull/8868\">tokio-rs/tokio#8868</a>\n<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8869\">#8869</a>:\n<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/pull/8869\">tokio-rs/tokio#8869</a>\n<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8870\">#8870</a>:\n<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/pull/8870\">tokio-rs/tokio#8870</a>\n<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8880\">#8880</a>:\n<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/pull/8880\">tokio-rs/tokio#8880</a></p>\n</blockquote>\n</details>\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/tokio-rs/tokio/commit/6eb667dfcfb290b906e40949bb2eccf27a6212fc\"><code>6eb667d</code></a>\nchore: prepare Tokio v1.54.2 (<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8904\">#8904</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tokio/commit/3236e2d32516fafcd08853c10db0d78b9ebc6d69\"><code>3236e2d</code></a>\nMerge 'tokio-1.53.4' into 'tokio-1.54.x' (<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8903\">#8903</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tokio/commit/4184a654c19d0abd5e8a6ba5c8f1c4820b5acdb9\"><code>4184a65</code></a>\nchore: prepare Tokio v1.53.4 (<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8902\">#8902</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tokio/commit/8431ca2e312bc43544928059c1c1f032fa5e8e5e\"><code>8431ca2</code></a>\nMerge 'tokio-1.51.7' into 'tokio-1.53.x' (<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8901\">#8901</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tokio/commit/f285e0215ffe334fe135fdfa0ed757a364de9ba6\"><code>f285e02</code></a>\nchore: prepare Tokio v1.51.7 (<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8900\">#8900</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tokio/commit/9d7d6cc42b1a70fc716d70f01670eee579245a5c\"><code>9d7d6cc</code></a>\nci: update serde_json in Cargo.lock (<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8906\">#8906</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tokio/commit/d4bd70649617552125439d94ed04304624f75d78\"><code>d4bd706</code></a>\nrt: keep current_thread driver when a waker panics during park (<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8880\">#8880</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tokio/commit/65c329b2eee0eb62dec4754749f0f9cf30e5874b\"><code>65c329b</code></a>\nrt: handle panicking <code>LocalSet</code> waker in\n<code>wake_by_val</code> (<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8870\">#8870</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tokio/commit/9350ba3213cdb066b88c9327cd116da84c4f761e\"><code>9350ba3</code></a>\nrt: handle panicking join wakers in task harness (<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8867\">#8867</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tokio/commit/82e70af0bf9c6cf5012461e9ac0dfcba179435d9\"><code>82e70af</code></a>\nrt: keep JOIN_WAKER consistent when replacing waker panics (<a\nhref=\"https://redirect.github.com/tokio-rs/tokio/issues/8868\">#8868</a>)</li>\n<li>Additional commits viewable in <a\nhref=\"https://github.com/tokio-rs/tokio/compare/tokio-1.54.1...tokio-1.54.2\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\nUpdates `tracing-subscriber` from 0.3.23 to 0.3.24\n<details>\n<summary>Release notes</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/tokio-rs/tracing/releases\">tracing-subscriber's\nreleases</a>.</em></p>\n<blockquote>\n<h2>tracing-subscriber 0.3.24</h2>\n<h3>Added</h3>\n<ul>\n<li>Record error sources in JSON fields (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3654\">#3654</a>)</li>\n</ul>\n<h3>Changed</h3>\n<ul>\n<li>Skip RwLock in EnvFilter span callbacks when no dynamic directives\n(<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3487\">#3487</a>)</li>\n<li>Bump MSRV to 1.71 (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3629\">#3629</a>)</li>\n<li>Format the default timestamp without <code>write!</code> (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3648\">#3648</a>)</li>\n</ul>\n<h3>Fixed</h3>\n<ul>\n<li>Propagate <code>on_register_dispatch</code> for\n<code>Option&lt;Layer&gt;</code> and <code>Vec&lt;Layer&gt;</code> (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3478\">#3478</a>)</li>\n</ul>\n<h3>Documented</h3>\n<ul>\n<li>Improve assert message to mention a possible cause of hitting\ncloning a span after it is closed (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3512\">#3512</a>)</li>\n</ul>\n<p><a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3478\">#3478</a>:\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/pull/3478\">tokio-rs/tracing#3478</a>\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3487\">#3487</a>:\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/pull/3487\">tokio-rs/tracing#3487</a>\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3512\">#3512</a>:\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/pull/3512\">tokio-rs/tracing#3512</a>\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3629\">#3629</a>:\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/pull/3629\">tokio-rs/tracing#3629</a>\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3648\">#3648</a>:\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/pull/3648\">tokio-rs/tracing#3648</a>\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3654\">#3654</a>:\n<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/pull/3654\">tokio-rs/tracing#3654</a></p>\n</blockquote>\n</details>\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/tokio-rs/tracing/commit/10f1f242e65818bf17ef9b8d3367853fc58be804\"><code>10f1f24</code></a>\nchore: prepare tracing-subscriber 0.3.24 (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3711\">#3711</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tracing/commit/d7c901a60ce5a4f4875c4952d14c9d32ca71a71c\"><code>d7c901a</code></a>\nchore: prepare tracing 0.1.45 (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3710\">#3710</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tracing/commit/501518429e224776e5b1d93f00f857d2ffd581a4\"><code>5015184</code></a>\nchore: prepare tracing-attributes 0.1.32 (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3699\">#3699</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tracing/commit/0f4fd7c8b86fc730cbfbcb5ac34e5d40e4e8a160\"><code>0f4fd7c</code></a>\nchore: prepare tracing-core 0.1.37 (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3698\">#3698</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tracing/commit/8d4d4d6ceaba222a1fcf94d98f030d2970a26611\"><code>8d4d4d6</code></a>\ncore: don't report out-of-range fields as contained (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3665\">#3665</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tracing/commit/a3d8b7fd3a8bafd1b98f9a6f48418640aab0af8a\"><code>a3d8b7f</code></a>\nsubscriber: record error sources in JSON fields (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3654\">#3654</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tracing/commit/79b80a9095944cef1006ec2893510325e157639d\"><code>79b80a9</code></a>\nsubscriber: format the default timestamp without <code>write!</code> (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3648\">#3648</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tracing/commit/9d0e557728ecb91e467fc29dfe738b9f28cf6684\"><code>9d0e557</code></a>\nappender: document that the rolling appender constructors panic (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3632\">#3632</a>)</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tracing/commit/db5e784448bd12429eb94d1e689f5c4b82621944\"><code>db5e784</code></a>\ntracing: simplify check for interest before creating\nevents/spans/logging/etc...</li>\n<li><a\nhref=\"https://github.com/tokio-rs/tracing/commit/87a7a512fb9873b239013a50d1001bb9805d9aca\"><code>87a7a51</code></a>\nchore: bump tracing-attributes to syn 3.0 (<a\nhref=\"https://redirect.github.com/tokio-rs/tracing/issues/3594\">#3594</a>)</li>\n<li>Additional commits viewable in <a\nhref=\"https://github.com/tokio-rs/tracing/compare/tracing-subscriber-0.3.23...tracing-subscriber-0.3.24\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\n\nDependabot will resolve any conflicts with this PR as long as you don't\nalter it yourself. You can also trigger a rebase manually by commenting\n`@dependabot rebase`.\n\n[//]: # (dependabot-automerge-start)\n[//]: # (dependabot-automerge-end)\n\n---\n\n<details>\n<summary>Dependabot commands and options</summary>\n<br />\n\nYou can trigger Dependabot actions by commenting on this PR:\n- `@dependabot rebase` will rebase this PR\n- `@dependabot recreate` will recreate this PR, overwriting any edits\nthat have been made to it\n- `@dependabot show <dependency name> ignore conditions` will show all\nof the ignore conditions of the specified dependency\n- `@dependabot ignore <dependency name> major version` will close this\ngroup update PR and stop Dependabot creating any more for the specific\ndependency's major version (unless you unignore this specific\ndependency's major version or upgrade to it yourself)\n- `@dependabot ignore <dependency name> minor version` will close this\ngroup update PR and stop Dependabot creating any more for the specific\ndependency's minor version (unless you unignore this specific\ndependency's minor version or upgrade to it yourself)\n- `@dependabot ignore <dependency name>` will close this group update PR\nand stop Dependabot creating any more for the specific dependency\n(unless you unignore this specific dependency or upgrade to it yourself)\n- `@dependabot unignore <dependency name>` will remove all of the ignore\nconditions of the specified dependency\n- `@dependabot unignore <dependency name> <ignore condition>` will\nremove the ignore condition of the specified dependency and ignore\nconditions\n\n\n</details>\n\nSigned-off-by: dependabot[bot] <support@github.com>\nCo-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-19T20:58:02Z",
-          "tree_id": "1ba51a2d78183205dd3f4b420da5a7ca68e338ed",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/d59f53d2e8006d0bc4441bb4ebf5a6ec9b7e40b8"
-        },
-        "date": 1797714716596,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Frame/new",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame/is_null",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame/is_valid",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/1",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/10",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/100",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/1000",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/4",
-            "value": 25,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/8",
-            "value": 24,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/16",
-            "value": 24,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/64",
-            "value": 39,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/256",
-            "value": 106,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/4",
-            "value": 29,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/8",
-            "value": 31,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/16",
-            "value": 36,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/64",
-            "value": 66,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/256",
-            "value": 197,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/4",
-            "value": 24,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/8",
-            "value": 24,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/16",
-            "value": 24,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/64",
-            "value": 25,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/256",
-            "value": 28,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_4b/8",
-            "value": 79,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_4b/8",
-            "value": 95,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_4b/8",
-            "value": 125,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_4b/16",
-            "value": 141,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_4b/16",
-            "value": 201,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_4b/16",
-            "value": 284,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_4b/32",
-            "value": 252,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_4b/32",
-            "value": 350,
-            "range": "± 8",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_4b/32",
-            "value": 529,
-            "range": "± 17",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_8b/8",
-            "value": 141,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_8b/8",
-            "value": 173,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_8b/8",
-            "value": 201,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_8b/16",
-            "value": 255,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_8b/16",
-            "value": 305,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_8b/16",
-            "value": 398,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_8b/32",
-            "value": 476,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_8b/32",
-            "value": 572,
-            "range": "± 10",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_8b/32",
-            "value": 751,
-            "range": "± 8",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/idle",
-            "value": 322,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/active",
-            "value": 438,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/fighting",
-            "value": 617,
-            "range": "± 12",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/analog",
-            "value": 771,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_no_rollback/2",
-            "value": 108,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_no_rollback/4",
-            "value": 152,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_with_rollback/2",
-            "value": 482,
-            "range": "± 17",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_with_rollback/4",
-            "value": 752,
-            "range": "± 15",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_with_rollback/7",
-            "value": 1063,
-            "range": "± 23",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "P2PSession/metrics",
-            "value": 43,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message/encoded_len",
-            "value": 2,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "P2PSession/receive_input_with_stale_frames/0",
-            "value": 765,
-            "range": "± 21",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "P2PSession/receive_input_with_stale_frames/5",
-            "value": 758,
-            "range": "± 46",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=2",
-            "value": 22,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=4",
-            "value": 44,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=8",
-            "value": 116,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=16",
-            "value": 363,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P advance_frame/warmed_mesh/N=8",
-            "value": 42947,
-            "range": "± 154",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P advance_frame/warmed_mesh/N=16",
-            "value": 192244,
-            "range": "± 799",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P post-drop advance_frame/post_drop_mesh/N=8",
-            "value": 35438,
-            "range": "± 111",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P post-drop advance_frame/survivor_mesh/N=7",
-            "value": 32512,
-            "range": "± 183",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P post-drop advance_frame/post_drop_mesh/N=16",
-            "value": 179640,
-            "range": "± 976",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P post-drop advance_frame/survivor_mesh/N=15",
-            "value": 169517,
-            "range": "± 876",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P full frame/memory/N=8",
-            "value": 69327,
-            "range": "± 457",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P full frame/udp/N=8",
-            "value": 453662,
-            "range": "± 3027",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P full frame/memory/N=16",
-            "value": 317919,
-            "range": "± 1590",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P full frame/udp/N=16",
-            "value": 1947653,
-            "range": "± 55859",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -24791,6 +24365,504 @@ window.BENCHMARK_DATA = {
             "name": "H-16P hot path/desync_compare/N=16/batch=4",
             "value": 1075404,
             "range": "± 106081",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "1185efc8dd1930af57a818d2a3553cdd50a2b455",
+          "message": "perf(network)!: make packets a third to two thirds smaller (#1248) (#1263)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nMost of what we sent was not input. An `Input` packet now has:\n\n| Field | Before | After |\n| --- | ---: | ---: |\n| Message tag | 4 bytes | 1 |\n| Each of the two lengths | 8 | 1 to 5, usually 1 |\n| Status of one player | 7 | 1, or 8 when it does not fit |\n\nA one-byte status holds the disconnected bit and the distance (-32 to\n31) to the packet's own ack frame. A spectator link acknowledges\nnothing, so it counts from the start frame instead. A status with a\nnonzero epoch, or a frame further away, is sent in full.\n\n**A lost packet cannot hide a change.** Every packet still holds the\nstatus of every player, and refers to no earlier packet. That is why\nthis does not send statuses as changes.\n\n### Measured\n\n`N` sessions in one process, 60 Hz, 4-byte inputs that change ten times\na second, 1,500 frames. Sizes are exact. Times are the middle of 3\ninterleaved runs of 41 rounds each.\n\n| Players | Payload KiB/s per player | Bytes per packet | Encode ns |\nDecode ns | KiB/s with UDP and IP headers |\n| ---: | ---: | ---: | ---: | ---: | ---: |\n| 2 | 4.33 → 2.59 | 62.4 → 37.4 | 9 → 14 | 66 → 56 | 6.27 → 4.54 |\n| 4 | 15.44 → 8.14 | 74.2 → 39.1 | 9 → 14 | 78 → 65 | 21.26 → 13.96 |\n| 8 | 47.51 → 20.62 | 97.9 → 42.5 | 17 → 24 | 104 → 73 | 61.10 → 34.21 |\n| 16 | 151.03 → 51.23 | 145.2 → 49.3 | 26 → 37 | 135 → 85 | 180.15 →\n80.35 |\n\nEncoding costs 5 to 11 ns more per packet, decoding 10 to 50 ns less.\nWith 32-byte inputs the sweep's byte rate falls by only 8% to 25%.\n\n**The game plays the same.** All 40 rows of the feel scorecard differ in\nKiB/s only. With the one packet-size field masked, the hashes of all 5\npinned simulation traces equal those of `main`.\n\n### Breaking\n\n- The wire format of v6 changes without a new version number. **0.16.0\nshipped v5**, so its packets are refused at the version check\n(`every_released_packet_is_rejected_at_the_version_gate`). The comment\nin #1248 that says 0.16.0 has the same number is wrong.\n- `Message` no longer implements `Deserialize`: a generic decoder would\nskip the checks on a hostile packet. A custom socket must use\n`codec::decode_message`. The migration guide says so, and the\n`custom_socket` example does it.\n\n### Decoder limits\n\nEvery message has exactly one encoding: padded lengths, full statuses\nthat fit in one byte and unknown markers are refused. A packet can claim\nat most 65,535 statuses (512 KiB), and only if it holds as many bytes.\n\n## Type of Change\n\n- [x] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] ✨ New feature (non-breaking change that adds functionality)\n\n## Verification Impact\n\n- [x] `updated: input_statuses_roundtrip_in_one_byte_or_in_full` — the\nmodels of `checksum-basis` and `double-failure-relay` assume that a\nstatus arrives as it was sent. This new test checks that at every\nboundary, and the manifest now maps it to both.\n\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness: 14 hand mutants of the encoder and decoder each fail at least\none test.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [x] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n- `cargo tfull`: 4,264 passed. Doc tests: 145 passed. Script tests:\n3,674 passed. The `network::` library tests pass on i686 too.\n- Fuzzing for 60 s each: `fuzz_message_parsing` 2,159,480 runs and\n`fuzz_protocol_input_packet` 936,239 runs, no finding. The first now\nasserts one encoding per accepted message, and also fuzzes `Input`\nbodies behind a valid prefix.\n- A separate reviewer tried to break the format. It found a test that\nfailed on 32-bit, an example that no longer compiled, and that spectator\nlinks lost most of the saving. All three are fixed; the last has a test.\n- The bandwidth census probes have new limits, because smaller packets\nno longer filled their queues.\n\n## Related Issues\n\nCloses #1248. Part of #1249.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-26T19:31:52Z",
+          "tree_id": "4225ca81891c30515a329371500f155d3446eae9",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/1185efc8dd1930af57a818d2a3553cdd50a2b455"
+        },
+        "date": 1798314388513,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Frame/new",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame/is_null",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame/is_valid",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/1",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/10",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/100",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/1000",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/4",
+            "value": 23,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/8",
+            "value": 24,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/16",
+            "value": 23,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/64",
+            "value": 33,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/256",
+            "value": 85,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/4",
+            "value": 22,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/8",
+            "value": 23,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/16",
+            "value": 25,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/64",
+            "value": 39,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/256",
+            "value": 113,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/4",
+            "value": 20,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/8",
+            "value": 20,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/16",
+            "value": 20,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/64",
+            "value": 21,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/256",
+            "value": 36,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_4b/8",
+            "value": 54,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_4b/8",
+            "value": 68,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_4b/8",
+            "value": 93,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_4b/16",
+            "value": 86,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_4b/16",
+            "value": 122,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_4b/16",
+            "value": 172,
+            "range": "± 8",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_4b/32",
+            "value": 150,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_4b/32",
+            "value": 222,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_4b/32",
+            "value": 360,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_8b/8",
+            "value": 84,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_8b/8",
+            "value": 97,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_8b/8",
+            "value": 125,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_8b/16",
+            "value": 146,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_8b/16",
+            "value": 186,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_8b/16",
+            "value": 254,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_8b/32",
+            "value": 268,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_8b/32",
+            "value": 350,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_8b/32",
+            "value": 493,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/idle",
+            "value": 231,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/active",
+            "value": 325,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/fighting",
+            "value": 473,
+            "range": "± 14",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/analog",
+            "value": 584,
+            "range": "± 8",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_no_rollback/2",
+            "value": 92,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_no_rollback/4",
+            "value": 123,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_with_rollback/2",
+            "value": 409,
+            "range": "± 10",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_with_rollback/4",
+            "value": 632,
+            "range": "± 7",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_with_rollback/7",
+            "value": 890,
+            "range": "± 14",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "P2PSession/metrics",
+            "value": 32,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message/encoded_len",
+            "value": 5,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "P2PSession/receive_input_with_stale_frames/0",
+            "value": 596,
+            "range": "± 8",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "P2PSession/receive_input_with_stale_frames/5",
+            "value": 612,
+            "range": "± 10",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=2",
+            "value": 16,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=4",
+            "value": 34,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=8",
+            "value": 93,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=16",
+            "value": 293,
+            "range": "± 11",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P advance_frame/warmed_mesh/N=8",
+            "value": 35423,
+            "range": "± 86",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P advance_frame/warmed_mesh/N=16",
+            "value": 166561,
+            "range": "± 674",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P post-drop advance_frame/post_drop_mesh/N=8",
+            "value": 29329,
+            "range": "± 245",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P post-drop advance_frame/survivor_mesh/N=7",
+            "value": 27148,
+            "range": "± 120",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P post-drop advance_frame/post_drop_mesh/N=16",
+            "value": 154763,
+            "range": "± 760",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P post-drop advance_frame/survivor_mesh/N=15",
+            "value": 146333,
+            "range": "± 1520",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P full frame/memory/N=8",
+            "value": 54024,
+            "range": "± 427",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P full frame/udp/N=8",
+            "value": 367833,
+            "range": "± 1522",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P full frame/memory/N=16",
+            "value": 264153,
+            "range": "± 743",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P full frame/udp/N=16",
+            "value": 1588831,
+            "range": "± 64748",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_receive/N=8/k=1",
+            "value": 51952,
+            "range": "± 310",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_ack/N=8/k=1",
+            "value": 54563,
+            "range": "± 510",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_ack/N=8/k=2",
+            "value": 98588,
+            "range": "± 1080",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_ack/N=8/k=4",
+            "value": 187674,
+            "range": "± 2000",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/desync_compare/N=8/batch=1",
+            "value": 65126,
+            "range": "± 391",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/desync_compare/N=8/batch=4",
+            "value": 227396,
+            "range": "± 1181",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_receive/N=16/k=1",
+            "value": 258061,
+            "range": "± 2387",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_ack/N=16/k=1",
+            "value": 274954,
+            "range": "± 8858",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_ack/N=16/k=2",
+            "value": 483908,
+            "range": "± 3460",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_ack/N=16/k=4",
+            "value": 917834,
+            "range": "± 7268",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/desync_compare/N=16/batch=1",
+            "value": 315824,
+            "range": "± 1663",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/desync_compare/N=16/batch=4",
+            "value": 1070004,
+            "range": "± 5089",
             "unit": "ns/iter"
           }
         ]
