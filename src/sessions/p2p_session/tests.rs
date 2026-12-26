@@ -1141,6 +1141,68 @@ fn each_window_limits_the_advance() {
     }
 }
 
+/// #1244: a replay takes the corrected checksum of every frame that one rollback can re-simulate,
+/// 16 of them with three machines.
+#[test]
+fn a_replay_refreshes_the_whole_rollback_window() {
+    let mut session = three_machines_at(20, 19, 2);
+    let mut recorder = crate::replay::ReplayRecorder::new(3);
+    for _ in 0..20 {
+        recorder.record_frame(vec![1, 1, 1], Some(7));
+    }
+    session.recording = Some(recorder);
+    session.last_recorded_frame = Frame::new(19);
+    session.pending_replay_checksum_refresh = Some(Frame::new(0));
+
+    session.finalize_pending_replay_checksums();
+
+    let replay = session.take_replay().expect("a recording");
+    // The saved states all carry checksum 0.
+    for (frame, checksum) in replay.checksums.iter().enumerate() {
+        let expected = if frame < 4 { 7 } else { 0 };
+        assert_eq!(*checksum, Some(expected), "frame {frame}");
+    }
+}
+
+/// Sparse saving reads each checksum once its frame is confirmed, up to 16 frames late with three
+/// machines (#1244). Its ring must hold every scheduled frame until then, or the check skips frames.
+#[test]
+fn the_sparse_checksum_ring_holds_the_whole_rollback_window() {
+    for interval in [1, 2, 5, 16, 60] {
+        let session: P2PSession<TestConfig> = SessionBuilder::new()
+            .with_num_players(3)
+            .expect("num_players")
+            .with_save_mode(SaveMode::Sparse)
+            .with_desync_detection_mode(DesyncDetection::On { interval })
+            .add_player(PlayerType::Local, PlayerHandle::new(0))
+            .expect("local player")
+            .add_player(PlayerType::Remote(test_addr(8080)), PlayerHandle::new(1))
+            .expect("remote player")
+            .add_player(PlayerType::Remote(test_addr(8081)), PlayerHandle::new(2))
+            .expect("remote player")
+            .start_p2p_session(DummySocket)
+            .expect("session");
+        let cells = session.checksum_cells.as_ref().expect("a checksum ring");
+        let interval = i32::try_from(interval).expect("small interval");
+        let cell = |frame| {
+            let slot = checksum_cell_slot(Frame::new(frame), interval).expect("a slot");
+            cells.get_cell(slot).expect("a cell")
+        };
+        let window = 200 - 16..=200;
+        let scheduled = || window.clone().filter(|frame| frame % interval == 0);
+        for frame in scheduled() {
+            cell(frame).save(Frame::new(frame), Some(0), Some(0));
+        }
+        for frame in scheduled() {
+            assert_eq!(
+                cell(frame).frame(),
+                Frame::new(frame),
+                "interval {interval}"
+            );
+        }
+    }
+}
+
 /// #1244: a session asks for reports only once missing reports stop it, 16 frames past the
 /// confirmed frame. Before that, its own inputs carry them.
 #[test]
