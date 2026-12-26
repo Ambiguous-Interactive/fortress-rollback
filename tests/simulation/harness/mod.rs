@@ -1439,6 +1439,8 @@ pub struct RunReport {
     pub hostile_gossip: Option<HostileGossipEvidence>,
     /// Every input mismatch, in the order of the polls.
     pub input_mismatches: Vec<InputMismatchObservation>,
+    /// The mismatches that each slot's sessions counted, also those of a replaced session.
+    pub input_mismatch_counts: Vec<u64>,
     /// The step at which [`RunOptions::input_lie`] first left the liar.
     pub input_lie_step: Option<u32>,
     /// Per-poll drop-control journal traffic, when
@@ -2171,6 +2173,33 @@ struct PeerSlot<I: SimInput> {
     former_input_mismatches: u64,
 }
 
+impl<I: SimInput> PeerSlot<I> {
+    /// Mismatches that all sessions of this slot counted. A starved peer reads no events, so only
+    /// this shows them.
+    fn input_mismatches(&self) -> u64 {
+        let counted: u64 = (0..self.session.num_players())
+            .filter_map(|remote| self.session.peer_metrics(PlayerHandle::new(remote)).ok())
+            .map(|metrics| metrics.input_mismatches)
+            .sum();
+        self.former_input_mismatches + counted
+    }
+
+    #[cfg(feature = "hot-join")]
+    fn replace_session(
+        &mut self,
+        session: P2PSession<I::SessionConfig>,
+        binding: SimSocketBinding<Message>,
+        addr: SocketAddr,
+        protocol_rng_seed: u64,
+    ) {
+        self.former_input_mismatches = self.input_mismatches();
+        self.session = session;
+        self.binding = binding;
+        self.source_addrs = vec![addr];
+        self.protocol_rng_seed = protocol_rng_seed;
+    }
+}
+
 struct SpectatorSlot<I: SimInput> {
     session: SpectatorSession<I::SessionConfig>,
     observer: Arc<CollectingObserver>,
@@ -2603,21 +2632,13 @@ fn start_hot_join_for_slot<I: SimInput>(slot: usize, step: u32, ctx: &mut HotJoi
     // inbox, then recreate an empty inbox at the same address for that socket.
     ctx.net.detach(ctx.addrs[slot]);
     let _replacement_inbox = ctx.net.attach(ctx.addrs[slot]);
-    ctx.peers[slot].former_input_mismatches += counted_input_mismatches(&ctx.peers[slot].session);
-    ctx.peers[slot].session = replacement;
-    ctx.peers[slot].binding = replacement_binding;
-    ctx.peers[slot].source_addrs = vec![ctx.addrs[slot]];
-    ctx.peers[slot].protocol_rng_seed = replacement_protocol_seed;
+    ctx.peers[slot].replace_session(
+        replacement,
+        replacement_binding,
+        ctx.addrs[slot],
+        replacement_protocol_seed,
+    );
     ctx.peers[slot].pending_replacement_handoff_floor = Some(handoff_floor);
-}
-
-/// The mismatches a session counted on all its links. A starved peer reads no events, so only this
-/// shows them.
-fn counted_input_mismatches<C: Config>(session: &P2PSession<C>) -> u64 {
-    (0..session.num_players())
-        .filter_map(|remote| session.peer_metrics(PlayerHandle::new(remote)).ok())
-        .map(|metrics| metrics.input_mismatches)
-        .sum()
 }
 
 /// Completes a pending N-peer hot join once the host observes the asynchronous
@@ -2715,10 +2736,12 @@ fn try_commit_pending_hot_join<I: SimInput>(
     // retry its handshake against a fresh endpoint at the same address.
     net.detach(addrs[target]);
     let _replacement_inbox = net.attach(addrs[target]);
-    peers[target].session = state.replacement;
-    peers[target].binding = state.replacement_binding;
-    peers[target].source_addrs = vec![addrs[target]];
-    peers[target].protocol_rng_seed = state.replacement_protocol_seed;
+    peers[target].replace_session(
+        state.replacement,
+        state.replacement_binding,
+        addrs[target],
+        state.replacement_protocol_seed,
+    );
     peers[target].pending_replacement_handoff_floor = Some(handoff_floor);
 }
 
@@ -6169,13 +6192,12 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
         .hostile_gossip
         .is_some_and(|gossip| gossip.delta != 0)
         || options.input_lie.is_some();
-    let counted: u64 = peers
-        .iter()
-        .map(|peer| peer.former_input_mismatches + counted_input_mismatches(&peer.session))
-        .sum();
+    let input_mismatch_counts: Vec<_> = peers.iter().map(PeerSlot::input_mismatches).collect();
     assert!(
-        hostile || (input_mismatches.is_empty() && counted == 0),
-        "honest peers were reported ({counted} mismatches): {input_mismatches:?}"
+        hostile
+            || (input_mismatches.is_empty()
+                && input_mismatch_counts.iter().all(|&count| count == 0)),
+        "honest peers were reported ({input_mismatch_counts:?}): {input_mismatches:?}"
     );
     let input_lie_step = Some(input_lie_step.load(Ordering::Relaxed)).filter(|&it| it != u32::MAX);
     let sometimes_state_by_peer = if schedule.schema_version >= 20 {
@@ -6293,6 +6315,7 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
         receipt_range_probe,
         hostile_gossip,
         input_mismatches,
+        input_mismatch_counts,
         input_lie_step,
         drop_journal_poll_probe,
         net_stats: net.stats(),

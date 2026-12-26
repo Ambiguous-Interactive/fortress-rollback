@@ -1059,6 +1059,7 @@ mod tests {
             receipt_range_probe: None,
             hostile_gossip: None,
             input_mismatches: Vec::new(),
+            input_mismatch_counts: Vec::new(),
             input_lie_step: None,
             drop_journal_poll_probe: None,
             net_stats: crate::common::sim_net::SimNetStats::default(),
