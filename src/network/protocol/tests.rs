@@ -709,17 +709,18 @@ fn slot_claim_uses_exact_canonical_bytes() {
 /// mismatch: a slot too many, too few, another slot, and the two lists swapped.
 #[test]
 fn slot_claims_differ_for_every_split_of_eight_slots() {
+    let slot_count = if cfg!(miri) { 4 } else { 8 }; // 8 slots take 2 to 6 minutes on Windows Miri
     let slots = |mask: u32| {
         player_handles(
-            &(0..8)
+            &(0..slot_count)
                 .filter(|slot| mask & (1 << slot) != 0)
                 .collect::<Vec<usize>>(),
         )
     };
     let mut claims = BTreeSet::new();
     let mut splits = 0;
-    for sender in 0..256_u32 {
-        for receiver in (0..256_u32).filter(|receiver| receiver & sender == 0) {
+    for sender in 0..1_u32 << slot_count {
+        for receiver in (0..1_u32 << slot_count).filter(|receiver| receiver & sender == 0) {
             let claim = slot_claim(&slots(sender), &slots(receiver));
             assert_eq!(u32::from(claim.count), sender.count_ones());
             assert_ne!(claim, SlotClaim::default(), "zero is for spectator links");
