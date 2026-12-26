@@ -482,7 +482,7 @@ fn partition_during_hot_join_schedule(include_partition: bool) -> Schedule {
     );
     schedule
         .events
-        .push((154, ScheduleEvent::PeerStall { peer: 1, steps: 1 }));
+        .push((154, ScheduleEvent::PeerStall { peer: 1, steps: 2 }));
     if include_partition {
         for other in [0, 2, 3] {
             schedule.events.push((

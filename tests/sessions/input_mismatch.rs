@@ -219,8 +219,6 @@ fn a_join_into_a_slot_that_was_free_from_the_start_is_compared() {
             if machine == 2 {
                 builder.start_hot_join_session(socket, addrs[0]).unwrap()
             } else {
-                // Only one machine may serve the join (#1250).
-                let builder = builder.with_hot_join(machine == 0);
                 builder.start_p2p_session(socket).unwrap()
             }
         };

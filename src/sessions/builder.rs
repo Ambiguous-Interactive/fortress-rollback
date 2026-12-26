@@ -423,6 +423,9 @@ impl<T: Config> SessionBuilder<T> {
     /// input delay and at least one local player; [`start_p2p_session`](Self::start_p2p_session)
     /// checks this.
     ///
+    /// Any number of machines may serve, but only one join runs at a time. If two hosts start one
+    /// at once, the host with the lower slot goes first, and the other join follows by itself.
+    ///
     /// # Abandoned joins
     ///
     /// If the joiner stops acking, the host aborts the serve after

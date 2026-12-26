@@ -896,15 +896,21 @@ the coordinator's and every survivor's view of the slot.
 
 Source: `HotJoinState::withholds_inputs_from_reserved` in `src/sessions/p2p_session.rs`.
 
-Returns `true` when this session does not serve hot-joins, holds
-`endpoint` reserved, and has not started an input stream to it, so it
-withholds simulation inputs, input-delay gap-fill included (#1057).
+Returns `true` when this session holds `endpoint` reserved and has not
+started an input stream to it, so it withholds simulation inputs,
+input-delay gap-fill included (#1057). There are two exceptions.
 
-A session that does not serve holds no reserved slot live: an N-peer
-joiner reserves the slots its snapshot carried dead (#1049), and a
-survivor reserves a slot it declared with `add_reserved_player`, or
-one whose `ReactivateSlot` it accepted until the reopen, or again
-after an abort. The slot's occupant may bind to the endpoint long
+- The host of a two-machine session starts the stream before the join.
+  Its activation frame is its last saved frame, whose input it may
+  already have sent.
+- The host of an open N-peer serve. It is paused, so only the gap-fill of
+  a raised input delay can start the stream, and that starts exactly at
+  the activation frame, which the joiner needs.
+
+An N-peer joiner reserves the slots its snapshot carried dead (#1049). A
+survivor reserves a slot it declared with `add_reserved_player`, a
+dropped slot if it can serve, one whose `ReactivateSlot` it accepted
+until the reopen, and again after an abort. The slot's occupant may bind to the endpoint long
 before the reopen, but it defers inputs while it joins and sends no
 acks, and the reopen starts its stream with a backfill from its own
 activation frame
@@ -918,9 +924,26 @@ the endpoint reads as not started again (#1074). An `Input`
 message encodes `pending_output` as one run of consecutive frames from
 its oldest, and the backfill counts a queue whose oldest frame is at
 or below the activation frame as already covering it, so a gap left
-after that frame would mislabel every later frame. A serving session
-keeps sending to its reserved endpoints (pre-commit bridging) outside
-a serve's retry backoff.
+after that frame would mislabel every later frame.
+
+## Several machines that can serve
+
+Source: `P2PSession::serve_goes_before` and `P2PSession::takes_part_in_another_join` in
+`src/sessions/p2p_session/hot_join.rs` (#1250).
+
+Every machine that reserves a slot can serve, and a joiner picks its host. So a session that can
+serve is also a survivor in the joins of the other hosts. It never does both at once:
+
+- While it takes part in another host's join, it defers its own.
+- If a valid `ReactivateSlot` arrives while it serves, the serve of the host with the lower slot goes
+  on. The other host aborts its own, which is safe at any time before the commit, and takes part. Its
+  joiner gets `JoinAborted`, keeps asking, and is served next. Without this rule each host would wait
+  for the other's ack until both time out.
+
+A host defers only to an attempt that is still open. An open attempt holds the confirmed frame below
+its activation frame. So once the confirmed frame has passed it, an attempt that the host has not
+acked is over, and its outcome was lost. The host then forgets it. Otherwise it could never serve
+again.
 
 ## Pausing the N-peer coordinator
 

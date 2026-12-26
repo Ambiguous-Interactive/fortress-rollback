@@ -1372,9 +1372,10 @@ fn hot_join_trace_matches_checked_in_cross_architecture_digest() {
     // Pacing the sync retry by sync requests alone (#1194) moved it: 8 more frames confirm.
     // The two windows (#1244) moved it: survivors stall less, and 15 to 17 more frames confirm.
     // Smaller packets (#1248) and the fingerprint (#1260) moved it through
-    // `max_encoded_input_bytes` alone.
-    const EXPECTED_HASH: u64 = 0x63de_602e_25e0_0952;
-    const EXPECTED_CONFIRMED: [i32; 4] = [885, 885, 886, 887];
+    // `max_encoded_input_bytes` alone. Survivors that can serve too (#1250) moved it: their
+    // endpoint for the joiner is ready before the directive arrives, and 4 more frames confirm.
+    const EXPECTED_HASH: u64 = 0x1ad2_da70_c3a2_76b8;
+    const EXPECTED_CONFIRMED: [i32; 4] = [889, 889, 890, 891];
 
     let schedule = super::census::clean_npeer_hot_join_schedule(4);
     let report = run(&schedule, &RunOptions::default());

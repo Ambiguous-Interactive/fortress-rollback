@@ -37,7 +37,7 @@ order: correct, feels great, survives a bad or lost player, cheap, simple.
 | [Input delay](#input-delay) | **Change** | A session cannot lower it, and cannot raise it with several local players (#1257) |
 | [Checksums and desync detection](#checksums-and-desync-detection) | **Keep** | It is the only check of the game state itself |
 | [Player removal](#player-removal) | **Keep** the votes, **change** the lie at the cut and the timeout | One lie halts everyone (#1245); a crash freezes everyone for over 2 s (#1255) |
-| [Hot-join](#hot-join) | **Keep**, fix #1250 | Complex, but it is a feature of its own, and off by default |
+| [Hot-join](#hot-join) | **Keep** | Complex, but it is a feature of its own, and off by default |
 | [Spectators](#spectators) | **Keep** | They follow confirmed inputs and cannot slow the players |
 | [Wire format](#wire-format) | **Changed** (#1248) | 80 to 90% of the bytes were not input |
 | [Topology](#topology) | **Keep** the mesh | A relay adds a trip to every input; not measured |
@@ -386,8 +386,8 @@ a claim arrives late
 
 GGPO and GGRS have none. It is the most complex part after removal, and it is behind a feature flag.
 
-**Keep.** #1238 removed the case where a lost host stopped the match for good. #1250 is still open: a
-slot that every player reserves cannot be joined with three or more machines.
+**Keep.** #1238 removed the case where a lost host stopped the match for good, and #1250
+the one where a slot that every player reserved could not be joined with three or more machines.
 
 ### Spectators
 

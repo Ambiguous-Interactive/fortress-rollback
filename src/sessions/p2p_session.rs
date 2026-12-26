@@ -579,14 +579,20 @@ impl<T: Config> HotJoinState<T> {
     }
 
     /// Whether to withhold inputs, including input-delay gap-fill, from a reserved `endpoint`
-    /// (#1057): this session does not serve hot-joins, and it has not started an input stream to
-    /// the endpoint.
+    /// (#1057).
     ///
     /// The occupant acks no input until the slot reopens, so earlier ones would overflow
-    /// `pending_output`. A started stream must keep flowing without a gap. See "Withholding inputs
-    /// from a reserved endpoint" in `docs/specs/hot-join-lifecycle.md`.
-    fn withholds_inputs_from_reserved(&self, endpoint: &UdpProtocol<T>) -> bool {
-        !self.accept_hot_join
+    /// `pending_output`. A started stream must keep flowing without a gap. Only a serve needs
+    /// inputs sent before the slot reopens. See "Withholding inputs from a reserved endpoint" in
+    /// `docs/specs/hot-join-lifecycle.md`.
+    fn withholds_inputs_from_reserved(&self, endpoint: &UdpProtocol<T>, remotes: usize) -> bool {
+        let two_machine_host = self.accept_hot_join && remotes <= 1;
+        let serving = self
+            .npeer
+            .as_ref()
+            .is_some_and(|serve| endpoint.handles().contains(&serve.handle));
+        !two_machine_host
+            && !serving
             && self.endpoint_is_reserved(endpoint)
             && !endpoint.input_stream_started()
     }
@@ -1548,14 +1554,18 @@ impl<T: Config> P2PSession<T> {
                 // Encode once, at the first endpoint ready for the inputs, and share the bytes
                 // (#893). `None`: not yet encoded. `Some(None)`: the encode failed.
                 let mut encoded_frame: Option<Option<Frame>> = None;
+                #[cfg(feature = "hot-join")]
+                let remotes = self.player_reg.remotes.len();
                 for endpoint in self.player_reg.remotes.values_mut() {
-                    // The abandoned joiner of a timed-out serve cannot consume inputs, and a
-                    // session that does not serve withholds them until the reopen (#1057).
+                    // The abandoned joiner of a timed-out serve cannot consume inputs, nor can one
+                    // whose slot is not open yet (#1057).
                     #[cfg(feature = "hot-join")]
                     if self
                         .hot_join
                         .endpoint_is_in_serve_backoff(endpoint, self.sync_layer.last_saved_frame())
-                        || self.hot_join.withholds_inputs_from_reserved(endpoint)
+                        || self
+                            .hot_join
+                            .withholds_inputs_from_reserved(endpoint, remotes)
                     {
                         endpoint.send_all_messages(&mut self.socket);
                         continue;
@@ -3078,7 +3088,10 @@ impl<T: Config> P2PSession<T> {
                 // One gap-fill entry would start a withheld stream (#1057). The reopen backfills
                 // these frames from the input queue.
                 #[cfg(feature = "hot-join")]
-                if self.hot_join.withholds_inputs_from_reserved(endpoint) {
+                if self
+                    .hot_join
+                    .withholds_inputs_from_reserved(endpoint, self.player_reg.remotes.len())
+                {
                     continue;
                 }
                 min_capacity =
@@ -3104,13 +3117,18 @@ impl<T: Config> P2PSession<T> {
 
         let new_last_added = self.sync_layer.last_added_frame(player_handle)?;
         let mut frame = safe_frame_add!(prev_last_added, 1, "P2PSession::set_input_delay gap fill");
+        #[cfg(feature = "hot-join")]
+        let remotes = self.player_reg.remotes.len();
         while frame <= new_last_added {
             let player_input = self.sync_layer.confirmed_input(player_handle, frame)?;
             let mut inputs = std::collections::BTreeMap::new();
             inputs.insert(player_handle, player_input);
             for endpoint in self.player_reg.remotes.values_mut() {
                 #[cfg(feature = "hot-join")]
-                if self.hot_join.withholds_inputs_from_reserved(endpoint) {
+                if self
+                    .hot_join
+                    .withholds_inputs_from_reserved(endpoint, remotes)
+                {
                     continue;
                 }
                 endpoint.enqueue_replicated_input(&inputs);
