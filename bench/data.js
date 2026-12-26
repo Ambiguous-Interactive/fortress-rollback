@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798318525489,
+  "lastUpdate": 1798324571927,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "cd9825bf4fbac4c562f4fda7e56066f0fe5f3b82",
-          "message": "fix(sessions): a failed-closed session confirms no frame its pending rollback would fix (#1137) (#1139)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\n**Goal.** Fix #1137, the bug that turned `CI - Simulation Tests\n(Nightly)` red on `main` (dispatch 50560827564). A session that fails\nclosed must not report a frame as confirmed when the rollback that would\ncorrect it can no longer run.\n\n**Bug.** `enter_fail_closed_disconnect_state_at` latched the session's\nconfirmed ceiling at the confirmation fold. A failed-closed session\nrefuses every later `advance_frame`, so a rollback still pending at the\nlatch never runs. The states it would have corrected stay speculative,\nyet `confirmed_frame()` (and the replay export, bounded by the same\nfold) report them as final.\n\nA live `remove_player` target reaches this when the survivor's held\ninputs and the removal commit arrive in one poll. The unknown-commit arm\nin `coordinated_drop_transfer.rs` then fails closed at the fold.\nInstrumented on a 2-peer held-link schedule:\n\n```text\ntarget fail-closed: fold=Frame(101) first_incorrect=Frame(96) current=Frame(103) cut=Frame(101)\n```\n\nThe target exposed frames 97 to 101, whose states came from predicted\ninputs. Those frames are below the certified cut, so they are shared\nhistory, and the oracle reports `StateDivergence` against the survivor.\nNightly seed 50560827564165 is the same failure at frames 1737 to 1740.\n\n**Fix.** The helper every fail-closed path uses now caps the latched\nceiling at `check_simulation_consistency(disconnect_frame)`, the first\nframe that `advance_frame` would roll back to, whenever that is\nnon-NULL. Nothing else changes. Failed-closed sessions already stop\nproducing coordinated-drop reports, so the lower value only affects what\nthe session exposes as confirmed.\n\nClassification: product bug, P0 under the bug-hunt rubric (desync /\nwrong rollback in a supported configuration). Reach is limited to the\nremoved target's exposed history. Red evidence was recorded on #1137\nbefore this PR (comment 7878787348).\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [ ] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed (`python3\nscripts/verification/model-impact.py affected --base origin/main`: \"No\nmapped verification impact\")\n- [ ] `updated: <spec/proof>` — the model, proof, or mapped test is\nupdated in this PR\n- [ ] `waived: <reason + approver>` — a named maintainer approved the\nexception and it is recorded in the tracked issue/PR\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n(n/a)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n-\n`sessions::p2p_session::tests::failing_closed_with_a_pending_rollback_does_not_confirm_its_speculative_frames`:\nuses the #918 fixture and asserts its preconditions first (fold 3;\npending rollback from 2 or 1). It covers a misprediction, a pending\ndisconnect re-simulation, both together, and a nothing-pending control\nthat keeps the requested ceiling. **Red on main:** `left: Frame(3)\nright: Frame(2)`.\n-\n`simulation::partition_sweep::live_target_failing_closed_with_a_pending_rollback_confirms_no_speculative_frame`:\na 2-peer clean mesh with `Hold 1->0` at step 100 and `GracefulRemove {\nby: 1, target: 0 }` at 106 or 104, the hold released at 128 or 140, 400\nsteps, live target. It asserts a clean oracle, a retired `Synchronizing`\ntarget, a `Running` survivor that keeps confirming, and a reproducible\ntrace. It also pins the target's frontier at frame 96, the first\nsurvivor input it predicted once the hold began. That pin is the\nnon-vacuity witness that the row still latches with the rollback\npending. **Red on main in both rows:** `final_confirmed=[101, 395]` with\n`StateDivergence` at frames 97 to 100, and `[99, 395]` at frames 97 to\n99.\n- Hand mutants, both killed by the unit test: inverting the NULL check\n(the control case fails) and dropping the `disconnect_frame` term (the\ndisconnect case fails, `left: Frame(3) right: Frame(1)`).\n\n**Validation (cd97efe1, local devcontainer, 8 cores):**\n\n- `cargo nextest run --workspace --features tokio,json`: 4,151 passed,\n78 skipped (4,149 before).\n- `cargo nextest run --features hot-join`: 4,101 passed, 78 skipped.\n- `cargo test --doc`: 160 passed. `RUSTDOCFLAGS=\"-D warnings\" cargo doc\n--no-deps --features hot-join,tokio,json,sync-send\n--document-private-items`: clean.\n- `cargo clippy --workspace --all-targets -- -D warnings` (no features)\nand with `--features tokio,json`: clean. `cargo check --target\nwasm32-unknown-unknown --lib`: clean.\n- **Nightly lane, seed base 50560827564 (the red dispatch):** the full\nCI fleet filter (8 seed shards plus the 5 targeted probes) gives 13/13\npassed in 307 s on cd97efe1 (and on 6a2caab2), and\n`merge_nightly_sometimes_state_census` passes. Shard 1 failed with 4\n`StateDivergence` before the fix.\n- `python3 scripts/ci/agent-preflight.py --full --auto-fix`: 34 PASS, no\nchanges. `pytest scripts/tests`: 3,509 passed, 2 skipped. Hand mutants\nre-run on the final helper are killed. `public_api_census.py --check`:\nmatches (2,983). `check-changelog-release-ready.py`: 24 entries, max\n280.\n\n**Cross-platform:** this touches session membership (sessions/hot-join\ngate). The change is a `Frame` minimum with no float, width or time\ndependence. The wasm32 check ran locally. The Godot and wasm-browser\nlanes run in this PR's CI and the merge queue.\n\n## Risks\n\n- `confirmed_frame()` on a failed-closed session can now report a lower\nframe than the fold did, at most `max_prediction` frames lower and only\nwhen a rollback was pending. It is already documented as non-monotonic,\nand the rustdoc now states this cap. A failed-closed target's replay\nexport stops at the same frame rather than pairing real inputs with\nspeculative checksums.\n- CAP/PACELC: membership/confirmation (PC/EC). The posture is unchanged:\nthe session still fails closed and only exposes less.\n- Not covered, filed as #1138: (1) the dropped-rollback path\n(`fail_closed_if_rollback_dropped`, #918) still over-claims, because its\npredictions were already reset, and fixing it would truncate the replay\nframes #933 deliberately keeps; (2) a re-simulation that disconnect\nknowledge arms *after* the latch. Both need the cap re-applied in\n`confirmed_frame_fold`. That symbol is mapped to the coordinated-barrier\nand double-failure-relay models, so it needs a model update or a\nmaintainer waiver. I tried a read-time cap during review and backed it\nout; the cost is recorded on #1138.\n- CHANGELOG `[Unreleased]` is at its 24-entry cap, so the entry is\nfolded into the related #933 line (280 chars).\n\n## Rollback\n\nRevert the squash commit. The only production change is the cap\n`enter_fail_closed_disconnect_state_at` applies through\n`cap_at_pending_rollback`. No wire, API or config change is involved.\n\n## Review\n\nA fresh-context reviewer read the diff and the explain-back, without\nbuilding. They found nothing Critical or Major. Their Minor findings are\naddressed in cd97efe1: the doc scope, the test-comment wording, and the\nrow's non-vacuity witness. The later-armed-rollback variant moves to\n#1138 (see Risks). The reviewer also confirmed the frame arithmetic (the\nceiling may be the first re-simulated frame `F`, since cell `F` holds\nthe state before frame `F` and is reloaded unchanged), checked all 20\nfail-closed call sites (none hands rollback requests to the application\nafter latching), and confirmed that no consumer misbehaves on the lower\nvalue.\n\n## Related Issues\n\nFixes #1137. Follow-up: #1138.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-20T03:13:17Z",
-          "tree_id": "64f46f54173110a1cec78180c3a4fcf9c3be5578",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/cd9825bf4fbac4c562f4fda7e56066f0fe5f3b82"
-        },
-        "date": 1797737340343,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 63269,
-            "range": "± 3170",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 30493,
-            "range": "± 740",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1862,
-            "range": "± 112",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1555,
-            "range": "± 61",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 3154,
-            "range": "± 187",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 2773,
             "range": "± 169",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": false,
+          "id": "8c4ac9e64a35520ce20b5a4e4fe91b212deeacec",
+          "message": "feat(network)!: notice a player who sends different inputs to different players (#1260) (#1268)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## What changes\n\nWith three or more machines, a player can send one input to you and\nanother to somebody else. Until now only a checksum comparison could\nshow that, up to a second later. Now the two deceived players notice\nafter about one network round trip and get `FortressEvent::InputMismatch\n{ frame, addr }`.\n\nEach pair of machines agrees on a random secret while it connects. Each\ninput packet then carries a 4-byte keyed hash (SipHash-2-4, written in\nthis crate) of the inputs that its sender received from the *other*\nmachines. The receiver compares it with what it received itself.\n\n**It only reports.** It never holds back a frame, removes a player or\nends the match. A test sends false values in every packet, through a\nremoval, a crash and a hot-join: every other result of the run is\nidentical to the honest run.\n\nWith two machines it is off. No new dependency. Protocol v6 changes\nwithout a new number; packets from 0.16.0 are still refused at the\nhandshake.\n\n## Evidence\n\n- **Failing first:** with the comparison switched off, both liar\nsimulations fail with \"player 0 did not notice the lie\".\n- **Speed:** 2, 4 and 8 steps of 16 ms at 0, 60 and 120 ms round trip. 4\nto 5 steps at 60 ms with 10% loss, and with 4 and 8 players.\n- **No false report:** the simulation harness now panics if an honest\nrun reports anything. It covers the sweeps, loss, removal, hot-join, and\ntwo players on one machine.\n- **Nothing else moved:** with the packet-size field masked, the trace\ndigests equal those of main.\n- **SipHash** matches all 64 published vectors, and the standard\nlibrary's version for other keys and lengths.\n\nA fresh reviewer tried to break it and found two real problems, both\nfixed here with tests:\n\n1. A packet from before a slot was reused could arrive afterwards and\ncause a false report. Packets now name the first frames of players in\nreused slots (4 more bytes, only after a slot was reused).\n2. A lie sent during a hot-join went unnoticed even between two old\nplayers. Their links now compare without a gap.\n\nOne hand-made mutant survives: skipping the hash for an input that a\nremoval had already delivered. 180 lossy removals never reach that line;\nthe effect would be a link that stops comparing, not a false report.\n\n## Cost\n\nPer player, 60 frames per second, one small input each. Time is the\nmedian per frame; instructions come from callgrind and do not depend on\nmachine load.\n\n| Players | Payload KiB/s | With UDP/IP KiB/s | Native µs | Native\ninstructions | WASM µs |\n| ---: | ---: | ---: | ---: | ---: | ---: |\n| 2 | 2.59 → 2.59 | 4.54 → 4.54 | 1.76 → 1.74 | 15,705 → 15,952 (+2%) |\n5.6 → 5.7 |\n| 3 | 5.31 → 5.78 | 9.19 → 9.66 | 3.00 → 3.30 | 27,470 → 29,953 (+9%) |\n5.9 → 5.9 |\n| 4 | 8.14 → 8.84 | 13.96 → 14.66 | 4.27 → 4.79 | 39,553 → 44,616 (+13%)\n| 6.6 → 7.2 |\n| 8 | 20.62 → 22.26 | 34.21 → 35.85 | 9.71 → 11.86 | 90,995 → 115,973\n(+27%) | 14.2 → 16.8 |\n| 16 | 51.23 → 54.74 | 80.35 → 83.86 | 21.06 → 31.78 | 204,313 → 316,391\n(+55%) | 28.2 → 43.3 |\n\nThe times are noisy, because other work ran on the same computer; WASM\nmost of all. At 16 players the extra 11 µs are 0.06% of a 16.7 ms frame.\nThe feel targets hold; only KiB/s changed in the feel baseline.\n\n**Packed crate:** 564,028 → 572,371 bytes (+8,343).\n\n## What it cannot catch\n\n- A player who can read the traffic between the two others, for example\nas their relay. The secret is sent without encryption.\n- Two players who lie together, if one of them is an end of the link.\n- Who lied. `addr` is often the other victim, so a game must not punish\nthat peer.\n- A lie before the first comparison on a joiner's own links, and the\nlast inputs of a player who leaves.\n- Anything, if the game sets `protocol_rng_seed` and a player knows the\nseed.\n\n`docs/specs/protocol-review.md` has the full list. It no longer asks for\n16 bytes, and no longer suggests ending a three-player match.\n\n## Differences from the design in #1260\n\n- The hash covers only players on neither end of the link: both ends\nalready know their own inputs.\n- It is a sum of one hash per input, not a chain. So a removed player\ncan be left out, and no frame has to be agreed at which the value\nrestarts.\n\nFixes #1260. Part of #1245.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-26T22:19:12Z",
+          "tree_id": "2fa7a098e8286ad36e216e4f0fe70fb803d8bb46",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/8c4ac9e64a35520ce20b5a4e4fe91b212deeacec"
+        },
+        "date": 1798324569865,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 61198,
+            "range": "± 2813",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 29915,
+            "range": "± 283",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1728,
+            "range": "± 124",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1555,
+            "range": "± 46",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 3015,
+            "range": "± 198",
             "unit": "ns/iter"
           }
         ]
