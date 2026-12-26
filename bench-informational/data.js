@@ -1,434 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798254208803,
+  "lastUpdate": 1798312810553,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Informational Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "dfab09ad11a3fe3c58c835a71a0470069b36c60e",
-          "message": "test(simulation): recalibrate the nightly H-BLOAT probe for v5 and ack coalescing (#1131) (#1134)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nFixes #1131. `CI - Simulation Tests (Nightly)` has been red on `main`\nevery night since 2026-12-14. The ignored, nightly-only targeted probe\n`h_bloat_scale_fragmentation_interaction_is_bounded_and_recovers` fails.\n`merge_nightly_sometimes_state_census` then finds 3 of 4 targeted\nartifacts. No PR lane runs the probe, so neither drift below was caught\nat merge.\n\nTwo merged changes moved it. Each is attributed by running the probe at\nthe commit and at its parent (table on #1131):\n\n1. **#1043 (afc29fc2) carries the input ack on the next Input** instead\nof a standalone InputAck. Its parent, 170ab5f4, passes with the\nlast-green summary line; #1043 fails. At 8,750 B/s on `main`, the\nbandwidth-only Ignore control admits all 22,963 of its bytes within the\nrate plus the 8 KiB burst and never queues:\n- the zero-fragment Ignore control stopped queueing (`the zero-fragment\nIgnore control must activate the configured bucket`);\n- the matched run lost its congestion: 0 tail drops, a 1 KB peak queue,\nand Obey peers 2..15 never wait.\n2. **#1085 (ebda2d2f, protocol v5) adds `Input.blank_reference`, one\nbyte.** The probe at #1085's parent (ebb1309a) gives Ignore [1501, 1501]\nand Obey [1501, 1507]. At #1085 it gives [1502, 1502] and [1502, 1472].\n- Peer 1's last Obey Input below the boundary goes from 1,471 to 1,472\nbytes.\n- `queue_message` alarms at `>=` 1,472, so the alarm fires one Input\nearlier.\n\n## Change (test only)\n\n- The constrained-link rate goes from 8,750 to **7,925 B/s**. Burst\n(8,192) and queue (32,768) are unchanged.\n- The alarm bytes are re-pinned, with a comment naming the commit that\nmoved each value.\n- No assertion is removed or loosened. The lower rate makes the link\nmore constrained.\n\n**How 7,925 was chosen.** A temporary sweep test (not committed) set the\nbandwidth policy on the four bandwidth runs and checked approximations\nof the probe's bandwidth-dependent assertions. Only 7,925 has been\nthrough the real test. Results with burst and queue fixed:\n\n| Rate (B/s) | Result |\n| --- | --- |\n| 5,000–7,750 | fails: Obey queues in the zero-fragment control, alarms\nmultiply, findings lost |\n| 7,800 | fails: admitted reduction < 5%, amplification |\n| **7,825** | pass |\n| 7,850–7,875 | fails: admitted-byte reduction < 5% |\n| **7,900–7,950** | pass |\n| 7,975–8,025 | fails: no sampled Obey drain step |\n| 8,050–8,750 | fails: the zero-fragment control no longer queues |\n\nChanging only the burst at 8,750 (2,048 to 7,168) never passed. 7,925 is\nthe middle of the contiguous band. It also has the widest margin on the\ntightest finding: an 8.1% admitted-byte cut against the 5% bar.\n\nIts summary line closely matches the last green nightly (49065501349,\nbefore #1043):\n\n| `H-BLOAT-SCALE` | last green (8,750, v4) | this PR (7,925, v5) |\n| --- | --- | --- |\n| admitted bytes, Ignore→Obey | 66,360→60,931 | 64,108→58,907 |\n| tail-dropped bytes | 110,030→15,089 | 97,190→4,236 |\n| max queue bytes | 32,764→32,380 | 32,758→32,045 |\n| max queue delay | 1,227→664 ms | 1,173→579 ms |\n| drain step | 412→412 | 412→412 |\n| zero-fragment / Obey skips | [3,3,0…] / [6,6,3…] | [3,3,0…] / [6,6,3…]\n|\n| work / resimulation | 22,472→36,974 / 11,352→25,908 | 22,366→36,891 /\n11,246→25,825 |\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none`: no mapped production path or symbol changed\n(`model-impact.py affected --base origin/main`: \"No mapped verification\nimpact\").\n\n- [ ] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (no proof changed)\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy** (test-only change)\n- [x] I have added tests that prove my fix is effective or my feature\nworks (the probe is red on `main` and green here)\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings (also with no features)\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [ ] I have updated the documentation accordingly (N/A)\n- [ ] I have added an entry to `CHANGELOG.md` for user-facing changes\n(N/A: test only)\n- [ ] I have updated relevant examples in the `examples/` directory\n(N/A)\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Red, on `main` (cd430ede), using the nightly command:**\n\n`cargo nextest run --profile ci-simulation-nightly --release\n--run-ignored ignored-only -E\n'test(simulation::census::h_bloat_scale_fragmentation_interaction_is_bounded_and_recovers)'\n--test simulation --features hot-join`\n\nIt fails with `unconstrained Ignore emitted an unexpected oracle\nfailure: … encoded_bytes=1502`, the same failure as the nightly.\n\n**Green:** the same command passes in 4.4 s.\n\n**Full nightly lane, run locally:**\n\n- every probe and shard in the fleet `-E` filter, with\n`FORTRESS_SIM_TIER=nightly` and the seed base of the last red run;\n- then `merge_nightly_sometimes_state_census`.\n\nAll 13 tests passed: 8 shards, the 2026-12 seed regression and 4\ntargeted probes, in 1,116 s. The census merge then passed with all four\ntargeted artifacts present. On `main` it fails with `expected 4 targeted\nprobe artifacts, found 3`.\n\n**Other checks:**\n\n- `cargo tfull`: 4,147 passed, 78 skipped.\n- `cargo test --doc`, rustdoc `-D warnings`, and `agent-preflight.py\n--full`: doctests 160 passed; rustdoc clean; preflight passes. `cargo\nclippy --workspace --all-targets -- -D warnings` is clean with no\nfeatures and with `tokio,json`.\n- `pytest scripts/tests`: 3,509 passed, 2 skipped.\n- `public_api_census.py --check`: matches (2,983 symbols).\n- `check-changelog-release-ready.py` and plan hygiene: pass.\n\n## Risks\n\n- **Fragile calibration.** The probe sits on a near-capacity edge whose\nresponse to the rate is non-monotonic (7,825 passes, 7,850 fails). Any\nchange to per-frame demand on that link can break it again. Only the\nnightly runs it, so the break surfaces a day later. The same thing\nhappened here, and it went unnoticed for six nights (#1132, #718).\n- **Oracle.** No assertion was deleted, skipped or loosened. The fixture\nrate changed to restore the probe's own premise, which its unchanged\nassertions check: the zero-fragment Ignore control queues and the\nzero-fragment Obey control does not. A maintainer may prefer a different\ncalibration. That is a one-constant change.\n\n- **Fresh-context review:** no blocking findings. Its should-fixes were\napplied: the code comments no longer claim more than the sweep shows,\nattribution is by bisect, and the 1,471-byte figure is marked as a\ndeduction. Its one out-of-scope finding is #1133: an ignored \"nightly\"\nfragmentation test that no workflow runs is red on `main`.\n\n## Rollback\n\nRevert this commit. The nightly lane goes back to red with the same\nfailure; no production code is involved.\n\n## Related Issues\n\nFixes #1131. Related: #1043, #1085, #1132, #718.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T19:17:43Z",
-          "tree_id": "82e6615c708ec4497ae82d87e504d00b1e5fc750",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/dfab09ad11a3fe3c58c835a71a0470069b36c60e"
-        },
-        "date": 1797708625578,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Frame/new",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame/is_null",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame/is_valid",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/1",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/10",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/100",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Frame arithmetic/add/1000",
-            "value": 0,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/4",
-            "value": 24,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/8",
-            "value": 25,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/16",
-            "value": 24,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/64",
-            "value": 33,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/zeros/256",
-            "value": 89,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/4",
-            "value": 24,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/8",
-            "value": 26,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/16",
-            "value": 31,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/64",
-            "value": 57,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE encode/random/256",
-            "value": 173,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/4",
-            "value": 22,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/8",
-            "value": 23,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/16",
-            "value": 23,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/64",
-            "value": 24,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "RLE decode/zeros/256",
-            "value": 26,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_4b/8",
-            "value": 63,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_4b/8",
-            "value": 84,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_4b/8",
-            "value": 110,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_4b/16",
-            "value": 95,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_4b/16",
-            "value": 147,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_4b/16",
-            "value": 231,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_4b/32",
-            "value": 196,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_4b/32",
-            "value": 259,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_4b/32",
-            "value": 415,
-            "range": "± 12",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_8b/8",
-            "value": 92,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_8b/8",
-            "value": 121,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_8b/8",
-            "value": 152,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_8b/16",
-            "value": 172,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_8b/16",
-            "value": 224,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_8b/16",
-            "value": 277,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/idle_encode_8b/32",
-            "value": 282,
-            "range": "± 5",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/active_encode_8b/32",
-            "value": 399,
-            "range": "± 10",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression pipeline/fighting_encode_8b/32",
-            "value": 554,
-            "range": "± 20",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/idle",
-            "value": 254,
-            "range": "± 6",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/active",
-            "value": 363,
-            "range": "± 8",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/fighting",
-            "value": 526,
-            "range": "± 13",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Compression ratio analysis/roundtrip/analog",
-            "value": 658,
-            "range": "± 14",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_no_rollback/2",
-            "value": 97,
-            "range": "± 2",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_no_rollback/4",
-            "value": 136,
-            "range": "± 3",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_with_rollback/2",
-            "value": 403,
-            "range": "± 11",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_with_rollback/4",
-            "value": 612,
-            "range": "± 17",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncTestSession/advance_frame_with_rollback/7",
-            "value": 911,
-            "range": "± 18",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "P2PSession/metrics",
-            "value": 36,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message/encoded_len",
-            "value": 2,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "P2PSession/receive_input_with_stale_frames/0",
-            "value": 676,
-            "range": "± 19",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "P2PSession/receive_input_with_stale_frames/5",
-            "value": 691,
-            "range": "± 25",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=2",
-            "value": 18,
-            "range": "± 0",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=4",
-            "value": 50,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=8",
-            "value": 103,
-            "range": "± 1",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P confirmed_frame/steady_mesh/N=16",
-            "value": 309,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P advance_frame/warmed_mesh/N=8",
-            "value": 34072,
-            "range": "± 915",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P advance_frame/warmed_mesh/N=16",
-            "value": 154771,
-            "range": "± 2822",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P post-drop advance_frame/post_drop_mesh/N=8",
-            "value": 27819,
-            "range": "± 653",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P post-drop advance_frame/survivor_mesh/N=7",
-            "value": 25222,
-            "range": "± 412",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P post-drop advance_frame/post_drop_mesh/N=16",
-            "value": 141677,
-            "range": "± 2266",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P post-drop advance_frame/survivor_mesh/N=15",
-            "value": 135606,
-            "range": "± 2086",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P full frame/memory/N=8",
-            "value": 52712,
-            "range": "± 664",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P full frame/udp/N=8",
-            "value": 389606,
-            "range": "± 8097",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P full frame/memory/N=16",
-            "value": 253870,
-            "range": "± 4328",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "H-16P full frame/udp/N=16",
-            "value": 1722103,
-            "range": "± 76093",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -24719,6 +24293,504 @@ window.BENCHMARK_DATA = {
             "name": "H-16P hot path/desync_compare/N=16/batch=4",
             "value": 990445,
             "range": "± 6760",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "cb050aa1e6e34082c9a5142d6876038046d4f40c",
+          "message": "fix(session)!: let 3+ machines run past the wait for reports (#1244) (#1262)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nWith three or more machines, the game froze about 13 times a second at a\n100 ms round trip. The inputs had arrived, but the session also waited\nfor every machine to report that it had them, which takes one more trip.\n\nThe session now has two limits:\n\n1. At most `max_prediction` (8) frames past the inputs it **received**.\nThis is the old limit, and it bounds the usual correction.\n2. At most `2 * max_prediction` (16) frames past the **confirmed**\nframe. Saved states, corrections and checksums need this one.\n\nThe rule for confirming a frame does not change. Sessions of two\nmachines behave exactly as before. Players that share a machine count as\none machine.\n\n**Breaking:** with three or more machines, the input queue must hold `2\n* max_prediction + input_delay`. With the default queue of 128, the\nlargest window is 63 (it was 127).\n\n### Feel, before and after\n\nInputs that players hold, from `feel_scorecard_full`:\n\n| Players | Round trip | Loss | Stalls a minute | Longest freeze |\nFrames re-simulated a second | KiB/s |\n| ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n| 4 | 100 ms | 1% | 804.8 → **0.2** | 80 → 48 ms | 26.9 → 40.7 | 11.2 →\n14.2 |\n| 4 | 100 ms | 5% | 899.5 → **0.9** | 144 → 48 ms | 25.2 → 40.7 | 10.7 →\n14.1 |\n| 4 | 150 ms | 1% | 1251.5 → **1.4** | 160 → 16 ms | 26.5 → 57.1 | 9.5 →\n15.0 |\n| 4 | 150 ms | 5% | 1350.7 → **5.7** | 192 → 48 ms | 24.6 → 56.4 | 8.9 →\n14.8 |\n| 8 | 100 ms | 1% | 959.3 → **0.0** | 128 → 48 ms | 47.9 → 83.1 | 32.5 →\n44.4 |\n| 8 | 100 ms | 5% | 1126.7 → **1.6** | 240 → 48 ms | 42.9 → 81.7 | 29.7\n→ 43.8 |\n\nOnly two rows still miss the target of 5 stalls a minute: 4 players\n(5.7) and 8 players (15.3), both at 150 ms with 5% loss. The PR gate\nenforces only the targets that this change reaches.\n\n### Cost\n\nMedian of 25 interleaved runs each, on an otherwise idle machine\n(`representative_tier_ledger`, release):\n\n| Tier | p50 per update | p99 per update | Frames re-simulated |\nAllocated by the whole match |\n| --- | ---: | ---: | ---: | ---: |\n| 2 players, mobile | 0.036 → 0.036 ms | 0.061 → 0.063 ms | 377 → 377 |\n1.6 → 1.6 MiB |\n| 4 players, wifi | 0.075 → 0.083 ms | 0.274 → 0.294 ms | 375 → 375 |\n9.0 → 17.0 MiB |\n| 4 players, severe | 0.285 → 0.368 ms | 0.483 → 0.545 ms | 2084 → 2891\n| 13.1 → 25.1 MiB |\n| 16 players, regional | 0.098 → 0.102 ms | 0.136 → 0.155 ms | 3530 →\n4060 | 9.6 → 17.7 MiB |\n\n- **Memory:** 17 saved states instead of 9 for each machine. For a 256\nKiB state that is 2 MiB more.\n- **CPU:** part of the extra work is progress. In the severe tier, 166\nframes are confirmed instead of 142.\n\n### Places that use the second limit\n\nThe saved states, the rollback floor, the forced save of sparse saving,\nthe resend request, the checksum ring and its resume point, the replay\nchecksum refresh, the hot-join serve check, and both checks of the input\nqueue.\n\nI put each place back to the old limit, one at a time, and ran the\nlibrary, session and simulation tests. Five of the nine changes failed a\ntest at once. Three survived, so this PR adds a test for each: the\nchecksum ring, the replay refresh and `set_input_delay`. The hot-join\nserve check also survives, but it only runs for two machines, where the\nlimits are equal. Four changes to the limits themselves all failed\ntests.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [x] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [x] 🧪 Test (adding or updating tests)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n- [x] Any new or changed proof has a RED mutation or a non-vacuity\nwitness (state which below)\n\n`z3_proof_rollback_window_bounded` replaces\n`z3_proof_prediction_window_bounded`. The confirmed-frame document and\nthe TLA+ comments name the two limits.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [x] My changes generate no new compiler warnings\n\n## Testing\n\n**Tests added/modified:**\n\n- `gate_rows_reach_the_feel_targets` failed before the fix (3 players:\n704 stalls a minute, 4 players: 807).\n- `three_machines_correct_twice_the_window_and_no_more`: corrections of\n9 and 16 frames work, and 17 stops the session.\n- `a_drop_corrects_the_whole_rollback_window`: the same through a real\nplayer drop, for windows 5, 8 and 12.\n- `each_window_limits_the_advance`,\n`the_rollback_window_doubles_with_the_second_remote_machine`,\n`missing_reports_ask_for_a_resend_only_at_the_second_limit`, and the\nthree tests named above.\n\n**Manual testing performed:**\n\n- Crash runs with 3, 4 and 8 players: 1,080 passed, and no correction\nwas deeper than 8 frames.\n- The same simulation digests on x86_64, i686 and aarch64 (qemu).\n- A separate reviewer fuzzed the change with 24,000 random matches (3 to\n5 players, windows 1 to 12, delays 0 to 6, both save modes, joins and\ndrops). It found no failure that this change causes. 2,581 runs failed\nbecause the fuzz harness gave the spectator another window than its\nhost. On the 2,500 of those seeds that it also ran on the parent commit,\nthe number of failures was the same.\n\n## Related Issues\n\nFixes #1244. Relates to #1249, #1252.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-26T19:05:05Z",
+          "tree_id": "5b015aa5b2349f70ef1be64884738fdbb9fb19b5",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/cb050aa1e6e34082c9a5142d6876038046d4f40c"
+        },
+        "date": 1798312810413,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Frame/new",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame/is_null",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame/is_valid",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/1",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/10",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/100",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Frame arithmetic/add/1000",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/4",
+            "value": 22,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/8",
+            "value": 23,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/16",
+            "value": 23,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/64",
+            "value": 38,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/zeros/256",
+            "value": 118,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/4",
+            "value": 23,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/8",
+            "value": 26,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/16",
+            "value": 31,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/64",
+            "value": 42,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE encode/random/256",
+            "value": 128,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/4",
+            "value": 22,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/8",
+            "value": 23,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/16",
+            "value": 23,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/64",
+            "value": 24,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "RLE decode/zeros/256",
+            "value": 32,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_4b/8",
+            "value": 74,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_4b/8",
+            "value": 94,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_4b/8",
+            "value": 127,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_4b/16",
+            "value": 120,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_4b/16",
+            "value": 165,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_4b/16",
+            "value": 249,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_4b/32",
+            "value": 231,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_4b/32",
+            "value": 327,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_4b/32",
+            "value": 497,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_8b/8",
+            "value": 93,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_8b/8",
+            "value": 113,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_8b/8",
+            "value": 147,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_8b/16",
+            "value": 186,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_8b/16",
+            "value": 230,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_8b/16",
+            "value": 321,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/idle_encode_8b/32",
+            "value": 329,
+            "range": "± 7",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/active_encode_8b/32",
+            "value": 415,
+            "range": "± 13",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression pipeline/fighting_encode_8b/32",
+            "value": 590,
+            "range": "± 11",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/idle",
+            "value": 270,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/active",
+            "value": 369,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/fighting",
+            "value": 531,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Compression ratio analysis/roundtrip/analog",
+            "value": 663,
+            "range": "± 10",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_no_rollback/2",
+            "value": 97,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_no_rollback/4",
+            "value": 127,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_with_rollback/2",
+            "value": 603,
+            "range": "± 18",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_with_rollback/4",
+            "value": 1020,
+            "range": "± 17",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncTestSession/advance_frame_with_rollback/7",
+            "value": 1524,
+            "range": "± 42",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "P2PSession/metrics",
+            "value": 27,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message/encoded_len",
+            "value": 2,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "P2PSession/receive_input_with_stale_frames/0",
+            "value": 719,
+            "range": "± 14",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "P2PSession/receive_input_with_stale_frames/5",
+            "value": 705,
+            "range": "± 13",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=2",
+            "value": 21,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=4",
+            "value": 40,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=8",
+            "value": 102,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P confirmed_frame/steady_mesh/N=16",
+            "value": 308,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P advance_frame/warmed_mesh/N=8",
+            "value": 37329,
+            "range": "± 272",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P advance_frame/warmed_mesh/N=16",
+            "value": 163155,
+            "range": "± 967",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P post-drop advance_frame/post_drop_mesh/N=8",
+            "value": 30626,
+            "range": "± 158",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P post-drop advance_frame/survivor_mesh/N=7",
+            "value": 28186,
+            "range": "± 167",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P post-drop advance_frame/post_drop_mesh/N=16",
+            "value": 148662,
+            "range": "± 1362",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P post-drop advance_frame/survivor_mesh/N=15",
+            "value": 141502,
+            "range": "± 1063",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P full frame/memory/N=8",
+            "value": 57198,
+            "range": "± 353",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P full frame/udp/N=8",
+            "value": 241161,
+            "range": "± 2331",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P full frame/memory/N=16",
+            "value": 254004,
+            "range": "± 4358",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P full frame/udp/N=16",
+            "value": 1057259,
+            "range": "± 17532",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_receive/N=8/k=1",
+            "value": 54987,
+            "range": "± 348",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_ack/N=8/k=1",
+            "value": 57951,
+            "range": "± 347",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_ack/N=8/k=2",
+            "value": 105978,
+            "range": "± 536",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_ack/N=8/k=4",
+            "value": 199107,
+            "range": "± 1500",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/desync_compare/N=8/batch=1",
+            "value": 70150,
+            "range": "± 549",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/desync_compare/N=8/batch=4",
+            "value": 236934,
+            "range": "± 1704",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_receive/N=16/k=1",
+            "value": 244581,
+            "range": "± 1617",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_ack/N=16/k=1",
+            "value": 264632,
+            "range": "± 1496",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_ack/N=16/k=2",
+            "value": 479022,
+            "range": "± 3103",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/batched_ack/N=16/k=4",
+            "value": 931583,
+            "range": "± 4082",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/desync_compare/N=16/batch=1",
+            "value": 313533,
+            "range": "± 2479",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "H-16P hot path/desync_compare/N=16/batch=4",
+            "value": 1075404,
+            "range": "± 106081",
             "unit": "ns/iter"
           }
         ]
