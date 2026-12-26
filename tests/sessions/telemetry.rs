@@ -41,7 +41,7 @@ fn every_telemetry_callback_reports_what_a_real_session_did() -> Result<(), Fort
         .map(|_| Arc::new(CollectingTelemetry::new()))
         .collect();
     let mut sessions: Vec<P2PSession<StubConfig>> = Vec::new();
-    for local in 0..PLAYERS {
+    for (local, telemetry) in telemetry.iter().enumerate() {
         let mut builder = SessionBuilder::<StubConfig>::new()
             .with_num_players(PLAYERS)?
             .with_protocol_config(ProtocolConfig {
@@ -49,7 +49,7 @@ fn every_telemetry_callback_reports_what_a_real_session_did() -> Result<(), Fort
                 protocol_rng_seed: Some(7 + local as u64),
                 ..ProtocolConfig::default()
             })
-            .with_telemetry(telemetry[local].clone());
+            .with_telemetry(telemetry.clone());
         for slot in 0..PLAYERS {
             let player = if slot == local {
                 PlayerType::Local

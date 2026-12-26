@@ -341,7 +341,7 @@ fn a_worse_column_is_a_regression_and_a_better_one_is_not() {
         kib_sent_per_sec: 4.0,
         input_latency_ms: 16,
     };
-    assert!(regressions(&base, &base).is_empty());
+    assert_eq!(regressions(&base, &base), Vec::<String>::new());
     let worse = Feel {
         row,
         stalls_per_min: 108.0,
@@ -356,7 +356,7 @@ fn a_worse_column_is_a_regression_and_a_better_one_is_not() {
         input_latency_ms: 32,
     };
     assert_eq!(regressions(&worse, &base).len(), 10);
-    assert!(regressions(&base, &worse).is_empty());
+    assert_eq!(regressions(&base, &worse), Vec::<String>::new());
 }
 
 /// Held inputs really are held: far fewer corrections than with a new input on every frame.

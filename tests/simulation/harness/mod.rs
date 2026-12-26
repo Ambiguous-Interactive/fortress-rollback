@@ -506,10 +506,10 @@ impl InputHold {
         let mut word = 0;
         while words.len() < steps {
             word = (word + rng.gen_range(1..WORDS)) % WORDS;
-            let hold = rng.gen_range(self.min_steps..self.max_steps + 1);
-            words.extend((0..hold).map(|_| word));
+            let hold = rng.gen_range(self.min_steps..self.max_steps.saturating_add(1));
+            let left = steps - words.len();
+            words.extend((0..hold).map(|_| word).take(left));
         }
-        words.truncate(steps);
         words
     }
 }
