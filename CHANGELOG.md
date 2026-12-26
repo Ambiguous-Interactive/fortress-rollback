@@ -22,15 +22,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `P2PSession::disconnect_player` is renamed to `halt_and_disconnect`, because it ends the session; `remove_player` drops one player. `add_local_player`, `add_remote_player` and `add_reserved_player` take a `PlayerHandle` first, not a `usize` or the address (#1173).
 - **Breaking:** `P2PSession::set_input_delay` and `input_delay` take no player handle, and `input_delay` returns `usize`: all local players of a session share one delay. Different delays on one machine desynced the peers from the first frames (#1200).
 - **Breaking:** protocol v6: the handshake compares who plays which slot, and both peers report the new `IncompatibleSessionReason::PlayerSlots` if they disagree. They used to play wrong inputs, often without a report. v5 peers are rejected (#1195).
+- **Breaking:** the packets of protocol v6 are smaller: with 4-byte inputs, 40% fewer bytes for 2 players and 66% for 16. `Message` no longer implements `Deserialize`: decode with `codec::decode_message`, which bounds the memory a packet can claim (#1248).
 
 ### Removed
 
-- **Breaking:** the string-based `FortressError::{InvalidRequest, InvalidFrame, SerializationError, InternalError, SocketError}`, which 0.16 no longer returned. Use the `Structured` variants (#1163).
+- **Breaking:** the string-based variants of `FortressError`, such as `InvalidRequest`: use the `Structured` ones (#1163). The `_iter` handle getters, such as `local_player_handles_iter`: use the name without `_iter`, which returns a `HandleVec` (#1173).
 - **Breaking:** `SessionBuilder::with_max_frames_behind` and `with_catchup_speed`: use `with_spectator_config`. `with_sparse_saving_mode`: use `with_save_mode`. `Debug` output shows the first two only inside `spectator_config` (#1163).
 - **Breaking:** `NetworkStats` fields `last_compared_frame`, `local_checksum`, `remote_checksum` and `checksums_match`: they were empty after most comparisons, so a check missed real desyncs. Use `sync_health` and the new `PeerMetrics::last_verified_frame` (#1196).
 - **Breaking:** the hidden public modules `error`, `frame_info`, `input_queue`, `network`, `sessions`, `sync_layer` and `time_sync`. Import from the crate root; `network::codec` is now `fortress_rollback::codec`, and internal items stay only in the unstable `__internal` (#1173).
 - **Breaking:** `FortressEvent::InputDelayRecommendation` and `EventKind::InputDelayRecommendation`: nothing ever sent the event. Delete the match arm. `EventKind::COUNT` drops by one, and the JSON of event counts loses the `input_delay_recommendation` key (#1223).
-- **Breaking:** the `_iter` form of each handle getter on `P2PSession` and `SyncTestSession`, such as `local_player_handles_iter`. Use the name without `_iter`, which returns a `HandleVec` (#1173).
 - **Breaking:** the modules `metrics` and `replay` (import from the crate root), `PlayerRegistry`, `DeltaDecodeReason`, three `InternalErrorKind::Delta…` variants, and five error variants that nothing returned. The migration guide lists them (#1240).
 
 ### Fixed

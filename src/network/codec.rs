@@ -678,6 +678,7 @@ fn decode_connection_status(bytes: &[u8], cursor: &mut usize) -> CodecResult<Con
 /// The fixed wire footprint, in bytes, of one encoded [`ConnectionStatus`].
 //
 // 1-byte bool + 4-byte fixed-int i32 + 2-byte fixed-int u16.
+#[cfg(feature = "hot-join")]
 const CONNECTION_STATUS_WIRE_LEN: usize = 7;
 
 /// The fixed wire footprint, in bytes, of one encoded [`Frame`] (a fixed-int
@@ -791,38 +792,82 @@ fn decode_sync_reply(bytes: &[u8], cursor: &mut usize) -> CodecResult<SyncReply>
     })
 }
 
-fn decode_input(bytes: &[u8], cursor: &mut usize) -> CodecResult<Input> {
-    let status_len = read_usize(bytes, cursor, "input.peer_connect_status.len")?;
-    ensure_length_within_remaining(
-        bytes,
-        *cursor,
-        status_len,
-        CONNECTION_STATUS_WIRE_LEN,
-        "input.peer_connect_status",
-    )?;
+/// Reads a length in base 128, as `Input` writes it. Each length has one encoding, and no length
+/// takes more than five bytes.
+fn read_varint(bytes: &[u8], cursor: &mut usize, field: &'static str) -> CodecResult<u64> {
+    let mut value = 0_u64;
+    for shift in [0, 7, 14, 21, 28] {
+        let [byte] = read_array::<1>(bytes, cursor, field)?;
+        value |= u64::from(byte & 0x7F) << shift;
+        if byte & 0x80 == 0 {
+            if byte == 0 && shift != 0 {
+                return Err(decode_message_error(format!("{field} is padded")));
+            }
+            return Ok(value);
+        }
+    }
+    Err(decode_message_error(format!("{field} is too long")))
+}
 
+/// Reads a status of an `Input`: one byte, or a marker and the full status.
+fn decode_input_status(
+    bytes: &[u8],
+    cursor: &mut usize,
+    base: Frame,
+) -> CodecResult<ConnectionStatus> {
+    const FIELD: &str = "input.peer_connect_status";
+    let [first] = read_array::<1>(bytes, cursor, FIELD)?;
+    if first == ConnectionStatus::FULL {
+        let status = decode_connection_status(bytes, cursor)?;
+        if status.short(base).is_some() {
+            return Err(decode_message_error(format!("{FIELD} is padded")));
+        }
+        return Ok(status);
+    }
+    if first & ConnectionStatus::FULL != 0 {
+        return Err(decode_message_error(format!(
+            "invalid marker 0x{first:02x} for {FIELD}"
+        )));
+    }
+    ConnectionStatus::from_short(first, base)
+        .filter(|status| status.last_frame.is_null() || status.last_frame.is_valid())
+        .ok_or_else(|| decode_message_error(format!("invalid frame for {FIELD}")))
+}
+
+fn decode_input(bytes: &[u8], cursor: &mut usize) -> CodecResult<Input> {
+    let start_frame = Frame::new(read_i32(bytes, cursor, "input.start_frame")?);
+    let ack_frame = Frame::new(read_i32(bytes, cursor, "input.ack_frame")?);
+    let blank_reference = read_bool(bytes, cursor, "input.blank_reference")?;
+
+    let status_len = read_varint(bytes, cursor, "input.peer_connect_status.len")?;
+    // A status takes one byte here and eight in memory. The player count is a `u16`, which bounds
+    // that growth for a frame of any size.
+    let status_len = u16::try_from(status_len).map(usize::from).map_err(|_err| {
+        decode_message_error(format!(
+            "input.peer_connect_status length {status_len} exceeds the u16 player domain"
+        ))
+    })?;
+    ensure_length_within_remaining(bytes, *cursor, status_len, 1, "input.peer_connect_status")?;
     let mut peer_connect_status = Vec::new();
     peer_connect_status
         .try_reserve_exact(status_len)
         .map_err(|_err| {
             decode_message_error(format!(
-                "failed to reserve {} connection status entries",
-                status_len
+                "failed to reserve {status_len} connection status entries"
             ))
         })?;
+    let base = ConnectionStatus::short_base(start_frame, ack_frame);
     for _ in 0..status_len {
-        peer_connect_status.push(decode_connection_status(bytes, cursor)?);
+        peer_connect_status.push(decode_input_status(bytes, cursor, base)?);
     }
 
-    let start_frame = Frame::new(read_i32(bytes, cursor, "input.start_frame")?);
-    let ack_frame = Frame::new(read_i32(bytes, cursor, "input.ack_frame")?);
-    let blank_reference = read_bool(bytes, cursor, "input.blank_reference")?;
-
-    let byte_len = read_usize(bytes, cursor, "input.bytes.len")?;
+    // No packet is as long as a length that a 32-bit `usize` cannot hold.
+    let byte_len = usize::try_from(read_varint(bytes, cursor, "input.bytes.len")?)
+        .map_err(|_err| decode_message_error("truncated input.bytes"))?;
     let byte_slice = take_bytes(bytes, cursor, byte_len, "input.bytes")?;
     let mut input_bytes = Vec::new();
     input_bytes.try_reserve_exact(byte_len).map_err(|_err| {
-        decode_message_error(format!("failed to reserve {} input bytes", byte_len))
+        decode_message_error(format!("failed to reserve {byte_len} input bytes"))
     })?;
     input_bytes.extend_from_slice(byte_slice);
 
@@ -1790,7 +1835,7 @@ pub fn decode_message(bytes: &[u8]) -> CodecResult<(Message, usize)> {
         flags,
         conn_id,
     };
-    let variant = read_u32(bytes, &mut cursor, "message.body.variant")?;
+    let [variant] = read_array::<1>(bytes, &mut cursor, "message.body.variant")?;
     let body = match variant {
         0 => MessageBody::SyncRequest(decode_sync_request(bytes, &mut cursor)?),
         1 => MessageBody::SyncReply(decode_sync_reply(bytes, &mut cursor)?),
@@ -2172,9 +2217,6 @@ fn assert_wire_golden_suite(
             expected_bytes.len(),
             "encoded length for {variant}"
         );
-        let generic: Message =
-            decode_value(expected_bytes).expect("fixture must generically decode");
-        assert_eq!(generic, message, "generic decode for {variant}");
         if !matches!(
             &message.body,
             MessageBody::JoinRequest(_)

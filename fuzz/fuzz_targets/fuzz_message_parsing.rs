@@ -8,23 +8,30 @@
 //! - No panics on arbitrary input
 //! - No unbounded memory allocation
 //! - Graceful error handling for invalid data
+//! - One encoding for each accepted message
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 
-// Import the Message type and codec from the public API
-use fortress_rollback::codec;
-use fortress_rollback::Message;
+// Import the codec from the public API
+use fortress_rollback::{codec, PROTOCOL_VERSION};
+
+/// The header and tag of an `Input`, the body with short lengths and statuses.
+const INPUT_PREFIX: [u8; 9] = [0xF5, 0x52, PROTOCOL_VERSION, 0, 1, 0, 0, 0, 2];
+
+fn check(data: &[u8]) {
+    let Ok((message, consumed)) = codec::decode_message(data) else {
+        return;
+    };
+    // Each message has one encoding, so the accepted bytes come back.
+    let encoded = codec::encode(&message).expect("a decoded message must encode");
+    assert_eq!(data.get(..consumed), Some(encoded.as_slice()));
+}
 
 fuzz_target!(|data: &[u8]| {
-    // Test codec deserialization - should never panic
-    // Even malformed data should return Err, not panic
-    let _result: Result<(Message, usize), _> = codec::decode_message(data);
-
-    // If deserialization succeeded, ensure re-serialization works
-    if let Ok((msg, _consumed)) = codec::decode_message(data) {
-        // Round-trip should work without panicking
-        let _serialized = codec::encode(&msg);
-    }
+    check(data);
+    let mut input = INPUT_PREFIX.to_vec();
+    input.extend_from_slice(data);
+    check(&input);
 });

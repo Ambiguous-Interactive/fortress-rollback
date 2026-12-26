@@ -200,8 +200,8 @@ fn test_floor_round_serialization() {
         body: MessageBody::FloorRequest(FloorRequest { round_seq: 9 }),
     };
     let serialized = codec::encode(&request).expect("serialization should succeed");
-    let (deserialized, _): (Message, _) =
-        codec::decode(&serialized).expect("deserialization should succeed");
+    let (deserialized, _) =
+        codec::decode_message(&serialized).expect("deserialization should succeed");
     assert_eq!(request, deserialized);
 
     let reply = Message {
@@ -212,8 +212,8 @@ fn test_floor_round_serialization() {
         }),
     };
     let serialized = codec::encode(&reply).expect("serialization should succeed");
-    let (deserialized, _): (Message, _) =
-        codec::decode(&serialized).expect("deserialization should succeed");
+    let (deserialized, _) =
+        codec::decode_message(&serialized).expect("deserialization should succeed");
     assert_eq!(reply, deserialized);
 }
 
@@ -242,8 +242,8 @@ fn test_message_serialization() {
 
     // Test that serialization/deserialization roundtrips correctly
     let serialized = codec::encode(&msg).expect("serialization should succeed");
-    let (deserialized, _): (Message, _) =
-        codec::decode(&serialized).expect("deserialization should succeed");
+    let (deserialized, _) =
+        codec::decode_message(&serialized).expect("deserialization should succeed");
     assert_eq!(msg, deserialized);
 }
 
@@ -270,10 +270,14 @@ fn test_input_serialization() {
         bytes: vec![1, 2, 3, 4, 5],
     };
 
-    let serialized = codec::encode(&input).expect("serialization should succeed");
-    let (deserialized, _): (Input, _) =
-        codec::decode(&serialized).expect("deserialization should succeed");
-    assert_eq!(input, deserialized);
+    let message = Message {
+        header: MessageHeader::new(1),
+        body: MessageBody::Input(input),
+    };
+    let serialized = codec::encode(&message).expect("serialization should succeed");
+    let (deserialized, _) =
+        codec::decode_message(&serialized).expect("deserialization should succeed");
+    assert_eq!(message, deserialized);
 }
 
 #[test]
@@ -285,9 +289,9 @@ fn input_wire_layout_has_no_disconnect_flag() {
 
     assert_eq!(
         message.encoded_len(),
-        37,
-        "v6 Input is header(8) + tag(4) + status-len(8) + start(4) + ack(4) \
-         + blank-reference(1) + bytes-len(8)"
+        20,
+        "v6 Input is header(8) + tag(1) + start(4) + ack(4) + blank-reference(1) \
+         + status-len(1) + bytes-len(1)"
     );
 }
 

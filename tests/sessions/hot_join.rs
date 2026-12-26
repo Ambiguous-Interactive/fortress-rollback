@@ -57,27 +57,21 @@ fn protocol_config(clock: &TestClock) -> ProtocolConfig {
     }
 }
 
-/// Returns `true` if `msg` is a hot-join `StateSnapshot` message.
+/// The tag of the message's body: the first byte after the eight-byte header.
 ///
-/// `Message`'s fields are `pub(crate)`, so the test cannot match on the body
-/// directly. Instead it serializes the message (which derives `Serialize`) and
-/// inspects the externally-tagged enum representation: a `StateSnapshot` body
-/// serializes with a top-level `"StateSnapshot"` tag. This is deterministic and
-/// independent of message size.
-fn is_state_snapshot(msg: &Message) -> bool {
-    match serde_json::to_string(msg) {
-        Ok(json) => json.contains("StateSnapshot\":") && !json.contains("StateSnapshotAck\":"),
-        Err(_) => false,
-    }
+/// `Message`'s fields are `pub(crate)`, so a test cannot match on the body directly.
+fn body_tag(msg: &Message) -> u8 {
+    fortress_rollback::codec::encode(msg).expect("a message must encode")[8]
 }
 
-/// Returns `true` if `msg` is a hot-join `StateSnapshotAck` message. Mirror of
-/// [`is_state_snapshot`] for the ack body (used to count acks a joiner emits).
+/// Returns `true` if `msg` is a hot-join `StateSnapshot` message.
+fn is_state_snapshot(msg: &Message) -> bool {
+    body_tag(msg) == 11
+}
+
+/// Returns `true` if `msg` is a hot-join `StateSnapshotAck` message.
 fn is_state_snapshot_ack(msg: &Message) -> bool {
-    match serde_json::to_string(msg) {
-        Ok(json) => json.contains("StateSnapshotAck\":"),
-        Err(_) => false,
-    }
+    body_tag(msg) == 12
 }
 
 /// A deterministic [`NonBlockingSocket`] wrapper that COUNTS the hot-join
@@ -1254,11 +1248,7 @@ fn hot_join_completes_when_first_snapshot_is_dropped() -> Result<(), FortressErr
 
 /// Returns `true` if `msg` is a `SyncRequest`.
 fn is_sync_request(msg: &Message) -> bool {
-    serde_json::to_value(msg)
-        .unwrap()
-        .get("body")
-        .and_then(|body| body.get("SyncRequest"))
-        .is_some()
+    body_tag(msg) == 0
 }
 
 /// Drops the first outgoing `SyncRequest` and counts all of them.
@@ -2552,7 +2542,7 @@ fn two_peer_fail_closed_slot_rejoins_with_a_fresh_session() -> Result<(), Fortre
 
 /// Returns `true` if `msg` is a hot-join `JoinRequest`.
 fn is_join_request(msg: &Message) -> bool {
-    serde_json::to_string(msg).is_ok_and(|json| json.contains("JoinRequest\":"))
+    body_tag(msg) == 10
 }
 
 /// A joiner socket that can hold everything it sends (`HOLD_ALL`), then

@@ -3209,9 +3209,9 @@ fn absent_differential_option_preserves_legacy_serde_and_trace() {
     // the option still absent when #1035 removed the standalone InputAcks from
     // its datagram stream, and again when protocol v5 added the one-byte
     // `Input::blank_reference` (#1074), which moved only the summary's
-    // `max_encoded_input_bytes`. The tail digest covers the complete retained
+    // `max_encoded_input_bytes`, as the smaller packets of #1248 did. The tail digest covers the complete retained
     // trace, not merely another same-code replay.
-    assert_eq!(first.trace_hash, 0x1265_2840_1E47_0916);
+    assert_eq!(first.trace_hash, 0xDE2D_3BC5_DA30_1312);
     assert_eq!(first.final_confirmed, vec![195, 195]);
     let tail_bytes = serde_json::to_vec(&first.trace_tail).expect("legacy trace tail serializes");
     assert_eq!(fnv1a_hash(&tail_bytes), 0x6696_0CE7_D12E_3D35);
