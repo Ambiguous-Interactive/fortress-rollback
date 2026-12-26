@@ -38,6 +38,7 @@ maintenance = { status = "actively-developed" }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)'] }
+# Older toolchains do not know lints that were renamed later (`unchecked_time_subtraction`, 1.92).
 unknown_lints = "allow"
 renamed_and_removed_lints = "allow"
 
@@ -96,7 +97,7 @@ trivially_copy_pass_by_ref = "allow"
 unchecked_time_subtraction = "allow"
 
 # Not enabled on purpose:
-# - wildcard_enum_match_arm: tests and examples use wildcards for internal enums.
+# - wildcard_enum_match_arm: tests use wildcards for internal enums, examples for brevity.
 # - clone_on_ref_ptr: `arc.clone()` is idiomatic.
 # - same_name_method: PCG32's next_u32/next_u64 shadow the RngCore methods.
 # - std_instead_of_core, alloc_instead_of_core: the crate needs std.

@@ -15,7 +15,7 @@ pub(super) fn coordinated_drop_relay_start(journal_cursor: usize, journal_len: u
 }
 
 impl<T: Config> P2PSession<T> {
-    /// The session's protocol clock, read once per call (#1036).
+    /// The session's protocol clock, read once per session call (#1036).
     pub(super) fn coordinated_drop_now(&self) -> web_time::Instant {
         crate::clock_lease::now(self.protocol_config.clock.as_ref())
     }
@@ -59,7 +59,8 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// Whether this session's membership epoch includes the exclusions of its hot-join
-    /// snapshot. Always true for a session that is not a joiner.
+    /// snapshot (`applied_frame` is set after them). Always true for a session that is not a
+    /// joiner.
     ///
     /// Before that, a joiner may count a slot that the survivors dropped. They would
     /// discard the participant set of its operation, which then fails closed at its
@@ -113,8 +114,8 @@ impl<T: Config> P2PSession<T> {
         automatic: bool,
     ) -> bool {
         // Before the import an explicit intent waits for a snapshot that may never arrive.
-        // So a target that times out, or that serves the join, must stay automatic to fail
-        // closed.
+        // So a timeout makes the request automatic, which fails closed, and for the join
+        // coordinator it stays so.
         let imported = self.coordinated_drop_epoch_is_imported();
         if automatic {
             earlier_automatic || !imported
@@ -259,9 +260,10 @@ impl<T: Config> P2PSession<T> {
     /// reserved and certified-dropped slots.
     ///
     /// An unreachable slot still counts, or the two sides of a partition would derive
-    /// different quorums (#504). All inputs are shared by all peers, except for a few round
-    /// trips during an N-peer reactivation (#1006); the spec explains why that cannot split
-    /// the membership.
+    /// different quorums (#504). All inputs are shared by all peers, except, normally for a
+    /// few round trips, during an N-peer reactivation (#1006). That cannot split the
+    /// membership while both views have three members or more; a smaller view waits
+    /// ([`Self::coordinated_drop_rejoin_may_widen_epoch`], #1022).
     pub(super) fn coordinated_drop_membership_epoch(&self) -> Vec<u16> {
         // alloc-bound: at most one entry per configured player slot.
         let mut epoch = Vec::new();
@@ -988,9 +990,9 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
-    /// Sends a prepare to the operation's participants. All but the coordinator relay it
-    /// there without admitting it. So a removal survives a lost link between requester and
-    /// coordinator, and cannot open a conflicting attempt.
+    /// Sends a prepare to the operation's participants. A copy that is not from the
+    /// coordinator is only relayed to it, not admitted. So a removal survives a lost link
+    /// between requester and coordinator, and cannot open a conflicting attempt.
     pub(super) fn coordinated_drop_send_prepare(
         &mut self,
         prepare: DropPrepare,
@@ -1335,7 +1337,8 @@ impl<T: Config> P2PSession<T> {
     }
 
     /// A strict majority of the epoch **before** the removal, target included (#980). With
-    /// only the survivors, both halves of an even split could remove each other.
+    /// only the survivors, both halves of an even split could remove each other. Of two
+    /// members, the one survivor is enough.
     pub(super) fn coordinated_drop_quorum(participants_len: usize) -> usize {
         removal_certificate_quorum(participants_len)
     }
@@ -2117,8 +2120,8 @@ impl<T: Config> P2PSession<T> {
             Self::coordinated_drop_discard_artifact("prepare", DropAbortReason::GenerationChanged);
             return Ok(());
         }
-        // Only the coordinator's copy opens an attempt. Otherwise, under loss, disjoint
-        // removals could win on different subsets.
+        // At a participant only the coordinator's copy opens an attempt, except in a
+        // takeover. Otherwise, under loss, disjoint removals could win on different subsets.
         let Some(coordinator) = Self::coordinated_drop_coordinator(&prepare.participants) else {
             Self::coordinated_drop_discard_artifact("prepare", DropAbortReason::GenerationChanged);
             return Ok(());
@@ -2842,7 +2845,7 @@ impl<T: Config> P2PSession<T> {
             Self::coordinated_drop_discard_artifact("abort", abort.reason);
             return;
         }
-        // Also without an attempt: the abort may have overtaken its prepare.
+        // Fence the epoch even without an attempt: the abort may have overtaken its prepare.
         let targets = if !abort.targets.is_empty() {
             abort.targets.clone()
         } else if active_matches {

@@ -113,12 +113,18 @@ had opened its own attempt queues the target locally when it receives
 the matching abort, so the losing operation retries after the winner
 clears. An incoming prepare that sorts **before** an active `Inventory`
 attempt wins: the coordinator aborts the previous attempt with
-`Superseded` and queues that attempt's target. Once the active attempt has
-left `Inventory`, an incoming prepare that sorts **before** it fails the
+`Superseded` and queues that attempt's target. While the active attempt is
+in `Backfill` or `Ready`, a prepare that sorts **before** it fails the
 session closed (`Synchronizing`) only if it comes from that prepare's own
-coordinator. From any other peer it is rejected, and the attempt goes on
-(#505): one peer must not be able to halt a removal. While an attempt is `Committed`, an incoming prepare is held
-and re-evaluated after the committed certificate clears.
+coordinator. From any other peer, that coordinator rejects it (other
+participants only relay it), and the attempt goes on (#505): one peer must
+not be able to halt a removal. While an attempt is `Committed`, an incoming
+prepare is held and re-evaluated after the committed certificate clears.
+
+One prepare wins without regard to this order: one from the coordinator
+itself for the same target handles, coordinator, and coordinator
+generation, with a newer terminal epoch. The coordinator admits one
+operation at a time, so this proves that the active attempt is closed.
 
 Rejected and superseded operations are retained in a bounded journal.
 While an entry is retained, any retransmitted prepare or report for it
@@ -228,7 +234,7 @@ everyone write a default frame 0 after the cut (#947). If it has confirmed frame
 default at once. Under a later cut, frame 0 is sent again, so the overlap check fails the attempt closed
 if the two differ (#945).
 
-A slot that was reactivated at frame `F` reports `F - 1` as held. Otherwise a slot that died before its
+For a slot that was reactivated at frame `F` and has no input yet, it reports `F - 1` as held. Otherwise a slot that died before its
 input at `F` arrived would leave only empty receipts above frame 0, which the inventory rejects, and the
 drop would fail closed (#964). Every participant that reopened the slot armed the same floor, so the cut
 never falls below `F - 1`, and the backfill asks only for frames that somebody holds. A cut at `F - 1`
