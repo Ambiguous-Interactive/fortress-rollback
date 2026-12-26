@@ -1,62 +1,8 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798253901872,
+  "lastUpdate": 1798254206171,
   "repoUrl": "https://github.com/Ambiguous-Interactive/fortress-rollback",
   "entries": {
     "Fortress Rollback Benchmarks": [
-      {
-        "commit": {
-          "author": {
-            "email": "wallstop@wallstopstudios.com",
-            "name": "Eli Pinkerton",
-            "username": "wallstop"
-          },
-          "committer": {
-            "email": "noreply@github.com",
-            "name": "GitHub",
-            "username": "web-flow"
-          },
-          "distinct": true,
-          "id": "0f62e1a8f3e61168446de672acaa72d607c55c48",
-          "message": "fix(sessions): one failed link removes one of its peers, not both (#1125) (#1126)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nFixes #1125. When one link fails in both directions and both of its\npeers can still reach everyone else, the mesh now removes one of the two\npeers instead of both.\n\n**The bug.** Each peer of the failed link times out on the other and\nasks to remove it. Both requests reach the surviving peers. A survivor\nkeeps one attempt; the other loses its attempt in one of three ways:\n- a lower operation's prepare supersedes it during inventory;\n- a `Superseded` abort arrives for it during inventory;\n- it was deferred, and the commit that closed the first attempt changed\nthe membership, so it is rebased.\n\nIn all three cases the survivor re-queued the losing target into\n`queued` as its own explicit intent, as if its application had called\n`remove_player`. After the first removal committed, the survivor, now\nthe deterministic coordinator, certified the second removal with the\nremaining survivors. It removed a peer it could still hear, at the\nrequest of a peer that was no longer a member. Every certificate was a\nmajority of its epoch, so no quorum rule caught it.\n\nIn the shapes where the peer removed second had already committed the\nfirst drop, its confirmation was unpinned. It confirmed one more frame\nwith its own live input before the survivors froze its slot below that\nframe. The census row saw a `ConfirmedInputDivergence` at frame 76.\n\n**The fix.** A new guard, `coordinated_drop_requeue_stands`, runs at all\nthree sites. It re-queues a target only while the target is connected\nhere and either:\n- this peer itself asked to remove a handle of the target's endpoint.\n`begin_coordinated_drop_with_origin` records every removal this peer\nstarts in `CoordinatedDropState::local_requests`: the application's\n`remove_player`, its own disconnect verdict (silence timeout, send-queue\noverflow or goodbye), or a queued intent. An attempt names a\nmulti-handle endpoint from its first handle, so a request for any of the\nendpoint's handles counts.\n- this peer has its own evidence against the target: its endpoint has\nstopped (`Disconnected` or `Shutdown`; one still initializing or\nsynchronizing is no evidence), or has latched its silence timeout or\ngoodbye.\n\n**Why liveness is kept.**\n- A genuinely dead target is still removed, because every survivor times\nout on it and queues its own automatic intent.\n- A requester that is still a member keeps its own attempt and resends\nit.\n- The request of a removed peer no longer outlives that peer.\n\n**Bounds and clearing.** `local_requests` is a `BTreeSet<PlayerHandle>`\nbounded by `num_players`. A request that cannot start is forgotten,\nunless an earlier request recorded it. A slot forgets its request when\nit reopens (`reopen_local_connect_status`) or its reactivation commits,\nbecause its new occupant is not the peer the request named. No wire, API\nor allocation-path changes.\n\n## Type of Change\n\n- [x] 🐛 Bug fix (non-breaking change that fixes an issue)\n- [ ] ✨ New feature (non-breaking change that adds functionality)\n- [ ] 💥 Breaking change (fix or feature that would cause existing\nfunctionality to change)\n- [x] 📚 Documentation (changes to documentation only)\n- [ ] ♻️ Refactor (code change that neither fixes a bug nor adds a\nfeature)\n- [x] 🧪 Test (adding or updating tests)\n- [ ] 🔧 CI/Build (changes to CI configuration or build process)\n\n## Testing\n\n**Red first** (recorded on #1125 before the fix):\n\n- **`one_failed_link_removes_exactly_one_of_its_peers`** (simulation\ncensus): six shapes, N=3/4/5 two-way blocks, under `ContinueWithout`. It\nasserts:\n- exactly one peer of the failed link leaves, and every other peer stays\n`Running`;\n  - every survivor drops exactly that peer, once;\n- only the removed peer may fail an oracle check: the progress bars, or\nits own drop timing out. Nothing else is allowed, so no confirmed\nhistory diverges.\n  - The run replays exactly.\n  - On main it fails at `N=3 0<->2`: two peers leave.\n- **`p2p_four_player_single_failed_link_removes_exactly_one_peer`**\n(session level, `FilterSocket`): four shapes. On main it fails at\n`0<->3`: peers 1 and 2 drop both 0 and 3.\n- The `0<->1` and `1<->3` (N=5) shapes already passed. They stay in as\ncontrols.\n\n**Unit tests:**\n- One for the guard.\n- One for each of the three re-queue sites, each run with no reason, an\nexplicit request, a stopped endpoint and a latched goodbye.\n- One for the request record: automatic and explicit removals are\nrecorded, a request that cannot start is forgotten, and an earlier entry\nsurvives a failed retry.\n- One each for the reopen and reactivation clear.\n- One for a multi-handle endpoint.\n- One for a synchronizing endpoint, which is no evidence until it stops.\n\n**Hand mutants, all killed:**\n- `||` to `&&` in the evidence check;\n- a deleted `!` on `is_running`;\n- the earlier `!is_running()` predicate, which counted a synchronizing\nendpoint as stopped;\n- a flipped connected check;\n- `&&` to `||` in the rollback;\n- `any` to `all` over the endpoint's handles;\n- a removed reopen clear.\n\n**Validation:**\n- `cargo fmt`, clippy (`--all-targets --features hot-join,tokio,json`);\n- nextest full and hot-join;\n- `agent-preflight.py --full`;\n- the violation-site baseline (unchanged, 333);\n- `model-impact.py affected --base origin/main` (no mapped impact);\n- the public API census.\n\n## Docs\n\n- `docs/specs/consensus-posture.md`: a **Removal legitimacy** bullet in\nthe CAP posture.\n- `docs/reconnect-playbook.md`: what a single failed link does.\n- `CHANGELOG.md`: the Unreleased section is at its 24-entry cap, so the\nfix is folded into the related coordinated-drop entry for #1034.\n\n## Checklist\n\n### Required\n\n- [x] I have read the [CONTRIBUTING guide](../docs/contributing.md)\n- [x] I have followed the **zero-panic policy**\n- [x] I have added tests that prove my fix is effective or my feature\nworks\n- [x] I have run `cargo fmt && cargo clippy --workspace --all-targets\n--features tokio,json` with no warnings\n- [x] I have run `cargo nextest run` and all tests pass\n\n### If Applicable\n\n- [x] I have updated the documentation accordingly\n- [x] I have added an entry to `CHANGELOG.md` for user-facing changes\n- [ ] I have updated relevant examples in the `examples/` directory\n- [x] My changes generate no new compiler warnings\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
-          "timestamp": "2026-12-18T21:56:45Z",
-          "tree_id": "5ced243a856f3c5e82536f1c553e27781be6b5b6",
-          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/0f62e1a8f3e61168446de672acaa72d607c55c48"
-        },
-        "date": 1797631890475,
-        "tool": "cargo",
-        "benches": [
-          {
-            "name": "Message serialization/round_trip_input_msg",
-            "value": 41422,
-            "range": "± 3987",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_serialize",
-            "value": 25642,
-            "range": "± 735",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_deserialize",
-            "value": 1091,
-            "range": "± 7",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "Message serialization/input_encode_into_buffer",
-            "value": 1243,
-            "range": "± 4",
-            "unit": "ns/iter"
-          },
-          {
-            "name": "SyncLayer/256_frame_save_advance",
-            "value": 2818,
-            "range": "± 224",
-            "unit": "ns/iter"
-          }
-        ]
-      },
       {
         "commit": {
           "author": {
@@ -2699,6 +2645,60 @@ window.BENCHMARK_DATA = {
             "name": "SyncLayer/256_frame_save_advance",
             "value": 3147,
             "range": "± 217",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "wallstop@wallstopstudios.com",
+            "name": "Eli Pinkerton",
+            "username": "wallstop"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "478bf02ce44dde6bafd09b861d3ed6fd1b52bcbd",
+          "message": "test(simulation): add a feel scorecard with realistic inputs (#1246) (#1253)\n\nDISCLOSURE: LLM-GENERATED TEXT.\n\n## Description\n\nFixes #1246. Tests, docs and one nightly test only. No protocol or\nlibrary change.\n\n**Feel scorecard.** One command prints what a player notices, for 2, 3,\n4 and 8 players, 50 to 150 ms, and 0, 1 and 5% loss. Inputs are held for\n48 to 384 ms like a person holds a stick; the old \"new input on every\nframe\" stays as the worst case. Each row pools ten seeds. It takes about\nfive seconds in release mode.\n\n```bash\ncargo test --release --test simulation feel_scorecard_full -- --ignored --nocapture\n```\n\n**What it shows**\n\n- With 3 or more players at 100 ms, the game stalls 11 to 20 times a\nsecond without any loss (#1244). With 2 players it does not stall.\n- The long freezes are not in play. They come right after the start,\nwhen some players start before the others are ready. Filed as #1252, and\nmeasured in its own column.\n\n**Gate.** `feel_pr_gate` holds four rows to a baseline and takes about\nhalf a second in a debug build. It fails when any column gets worse.\n\n**Targets for approval** are in `docs/tuning.md`: at most 5 stalls a\nminute, no freeze over 50 ms in play or 250 ms at the start, corrections\nwithin 8 frames, at most 60 re-simulated frames a second for up to 4\nplayers, and one frame of input latency. Nothing enforces them yet.\n\n**Telemetry.**\n`every_telemetry_callback_reports_what_a_real_session_did` attaches the\ncallbacks to three real sessions and compares each with the requests and\nmetrics. It found no bug.\n\n## Type of Change\n\n- [x] 🧪 Test (adding or updating tests)\n- [x] 📚 Documentation (changes to documentation only)\n\n## Verification Impact\n\n- [x] `none` — no mapped production path or symbol changed\n\n## Testing\n\n- `a_worse_column_is_a_regression_and_a_better_one_is_not`: the gate\nreports each of its ten columns.\n- `held_inputs_need_fewer_corrections_than_changing_ones`,\n`held_input_words_change_after_every_hold`,\n`a_freeze_belongs_to_the_phase_it_began_in`.\n\n## Related Issues\n\nFixes #1246. Part of #1249.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-26T02:47:51Z",
+          "tree_id": "af9c1a1b69d59a7d24d6010ff88e1abd969521e9",
+          "url": "https://github.com/Ambiguous-Interactive/fortress-rollback/commit/478bf02ce44dde6bafd09b861d3ed6fd1b52bcbd"
+        },
+        "date": 1798254203695,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "Message serialization/round_trip_input_msg",
+            "value": 39533,
+            "range": "± 450",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_serialize",
+            "value": 23476,
+            "range": "± 476",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_deserialize",
+            "value": 1090,
+            "range": "± 7",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "Message serialization/input_encode_into_buffer",
+            "value": 1243,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SyncLayer/256_frame_save_advance",
+            "value": 2776,
+            "range": "± 169",
             "unit": "ns/iter"
           }
         ]
