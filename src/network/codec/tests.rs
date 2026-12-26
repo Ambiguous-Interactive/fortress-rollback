@@ -10,9 +10,9 @@ use crate::network::messages::{
     SyncReply, SyncRequest,
 };
 
-fn wire_prefix(conn_id: u32, variant: u32) -> Vec<u8> {
+fn wire_prefix(conn_id: u32, variant: u8) -> Vec<u8> {
     let mut bytes = encode(&MessageHeader::new(conn_id)).unwrap();
-    bytes.extend_from_slice(&variant.to_le_bytes());
+    bytes.push(variant);
     bytes
 }
 
@@ -320,7 +320,7 @@ fn frame_decoder_finish_distinguishes_partial_prefix_and_payload() {
     );
     let error = decoder.finish().unwrap_err();
     assert!(error.to_string().contains("incomplete frame payload"));
-    assert!(error.to_string().contains("11 of 12"));
+    assert!(error.to_string().contains("8 of 9"));
 }
 
 #[test]
@@ -352,7 +352,7 @@ fn test_encode_decode_roundtrip_message() {
         }),
     };
     let bytes = encode(&original).unwrap();
-    let (decoded, _): (Message, _) = decode(&bytes).unwrap();
+    let (decoded, _) = decode_message(&bytes).unwrap();
     assert_eq!(original, decoded);
 }
 
@@ -391,7 +391,7 @@ fn codec_wire_format_uses_fixed_little_endian_bytes() {
             vec![
                 0xF5, 0x52, 0x06, 0x00, // sentinel, version, flags
                 0xCD, 0xAB, 0x00, 0x00, // conn_id
-                0x00, 0x00, 0x00, 0x00, // MessageBody::SyncRequest tag
+                0x00, // MessageBody::SyncRequest tag
                 0xE7, 0x03, 0x00, 0x00, // random_request
                 0x06, // min_compat_version
                 0x01, 0x00, 0x00, 0x00, // features
@@ -419,7 +419,7 @@ fn codec_wire_format_uses_fixed_little_endian_bytes() {
             vec![
                 0xF5, 0x52, 0x06, 0x00, // sentinel, version, flags
                 0x34, 0x12, 0x00, 0x00, // MessageHeader::conn_id
-                0x04, 0x00, 0x00, 0x00, // MessageBody::QualityReport tag
+                0x04, // MessageBody::QualityReport tag
                 0xFE, 0xFF, // frame_advantage: i16 -2
                 0x10, 0x0F, 0x0E, 0x0D, 0x0C, 0x0B, 0x0A, 0x09, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03,
                 0x02, 0x01, // ping: u128
@@ -434,7 +434,7 @@ fn codec_wire_format_uses_fixed_little_endian_bytes() {
             vec![
                 0xF5, 0x52, 0x06, 0x00, // sentinel, version, flags
                 0x34, 0x12, 0x00, 0x00, // MessageHeader::conn_id
-                0x11, 0x00, 0x00, 0x00, // MessageBody::Goodbye tag 17
+                0x11, // MessageBody::Goodbye tag 17
                 0x07, // reason
             ],
         ),
@@ -444,9 +444,7 @@ fn codec_wire_format_uses_fixed_little_endian_bytes() {
         let bytes = encode(&original).unwrap();
         assert_eq!(bytes, expected, "encoded bytes for {name}");
 
-        let generic: Message = decode_value(&bytes).unwrap();
         let (manual, consumed) = decode_message(&bytes).unwrap();
-        assert_eq!(generic, original, "generic decode for {name}");
         assert_eq!(manual, original, "manual decode for {name}");
         assert_eq!(consumed, bytes.len(), "consumed bytes for {name}");
     }
@@ -477,7 +475,7 @@ fn decode_message_rejects_every_truncated_handshake_field() {
         }),
     };
     let bytes = encode(&message).unwrap();
-    assert_eq!(bytes.len(), 61);
+    assert_eq!(bytes.len(), 58);
 
     for len in 0..bytes.len() {
         assert!(
@@ -683,10 +681,8 @@ fn decode_message_roundtrips_every_body_variant() {
 
     for original in messages {
         let bytes = encode(&original).unwrap();
-        let generic: Message = decode_value(&bytes).unwrap();
         let (manual, consumed) = decode_message(&bytes).unwrap();
 
-        assert_eq!(generic, original);
         assert_eq!(manual, original);
         assert_eq!(consumed, bytes.len());
     }
@@ -703,7 +699,7 @@ fn drop_operation() -> DropOperationId {
     }
 }
 
-fn drop_bodies() -> Vec<(u32, MessageBody)> {
+fn drop_bodies() -> Vec<(u8, MessageBody)> {
     vec![
         (
             18,
@@ -788,7 +784,7 @@ fn drop_bodies() -> Vec<(u32, MessageBody)> {
 }
 
 #[test]
-fn coordinated_drop_v6_goldens_roundtrip_with_manual_generic_parity() {
+fn coordinated_drop_v6_goldens_roundtrip() {
     for (tag, body) in drop_bodies() {
         let original = Message {
             header: MessageHeader::new(0x1234),
@@ -797,41 +793,40 @@ fn coordinated_drop_v6_goldens_roundtrip_with_manual_generic_parity() {
         let bytes = encode(&original).unwrap();
         let expected: &[u8] = match tag {
             18 => &[
-                0xF5, 0x52, 0x06, 0x00, 0x34, 0x12, 0x00, 0x00, 0x12, 0x00, 0x00, 0x00, 0x02, 0x00,
-                0x07, 0x00, 0x40, 0x30, 0x20, 0x10, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
-                0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00,
-                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x09, 0x00, 0x05, 0x00, 0x09, 0x00,
-                0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00,
-                0x03, 0x00,
+                0xF5, 0x52, 0x06, 0x00, 0x34, 0x12, 0x00, 0x00, 0x12, 0x02, 0x00, 0x07, 0x00, 0x40,
+                0x30, 0x20, 0x10, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, 0x18, 0x17, 0x16,
+                0x15, 0x14, 0x13, 0x12, 0x11, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x04, 0x00, 0x09, 0x00, 0x05, 0x00, 0x09, 0x00, 0x04, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x03, 0x00,
             ],
             19 => &[
-                0xF5, 0x52, 0x06, 0x00, 0x34, 0x12, 0x00, 0x00, 0x13, 0x00, 0x00, 0x00, 0x02, 0x00,
-                0x07, 0x00, 0x40, 0x30, 0x20, 0x10, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
-                0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
-                0x00, 0x00, 0x00, 0x00, 0x1E, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00,
-                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                0x04, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00, 0x05, 0x00, 0x0B, 0x00,
-                0x00, 0x00, 0x1F, 0x00, 0x00, 0x00,
+                0xF5, 0x52, 0x06, 0x00, 0x34, 0x12, 0x00, 0x00, 0x13, 0x02, 0x00, 0x07, 0x00, 0x40,
+                0x30, 0x20, 0x10, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, 0x18, 0x17, 0x16,
+                0x15, 0x14, 0x13, 0x12, 0x11, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x1E, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x0A,
+                0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00, 0x05, 0x00, 0x0B, 0x00, 0x00, 0x00, 0x1F,
+                0x00, 0x00, 0x00,
             ],
             20 => &[
-                0xF5, 0x52, 0x06, 0x00, 0x34, 0x12, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x02, 0x00,
-                0x07, 0x00, 0x40, 0x30, 0x20, 0x10, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
-                0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x03, 0x00, 0x18, 0x00, 0x00, 0x00, 0x02, 0x00,
-                0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xAA, 0xBB, 0xCC, 0xDD,
+                0xF5, 0x52, 0x06, 0x00, 0x34, 0x12, 0x00, 0x00, 0x14, 0x02, 0x00, 0x07, 0x00, 0x40,
+                0x30, 0x20, 0x10, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, 0x18, 0x17, 0x16,
+                0x15, 0x14, 0x13, 0x12, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF,
+                0xFF, 0x01, 0x00, 0x03, 0x00, 0x18, 0x00, 0x00, 0x00, 0x02, 0x00, 0x04, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0xAA, 0xBB, 0xCC, 0xDD,
             ],
             21 => &[
-                0xF5, 0x52, 0x06, 0x00, 0x34, 0x12, 0x00, 0x00, 0x15, 0x00, 0x00, 0x00, 0x02, 0x00,
-                0x07, 0x00, 0x40, 0x30, 0x20, 0x10, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
-                0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, 0x00, 0x00, 0x00, 0x00, 0x1F, 0x00,
-                0x00, 0x00, 0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11,
+                0xF5, 0x52, 0x06, 0x00, 0x34, 0x12, 0x00, 0x00, 0x15, 0x02, 0x00, 0x07, 0x00, 0x40,
+                0x30, 0x20, 0x10, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, 0x18, 0x17, 0x16,
+                0x15, 0x14, 0x13, 0x12, 0x11, 0x00, 0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00, 0x18,
+                0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11,
             ],
             22 => &[
-                0xF5, 0x52, 0x06, 0x00, 0x34, 0x12, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00, 0x02, 0x00,
-                0x07, 0x00, 0x40, 0x30, 0x20, 0x10, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
-                0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00,
-                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                0x04, 0x00, 0x09, 0x00, 0x05, 0x00, 0x09, 0x00,
+                0xF5, 0x52, 0x06, 0x00, 0x34, 0x12, 0x00, 0x00, 0x16, 0x02, 0x00, 0x07, 0x00, 0x40,
+                0x30, 0x20, 0x10, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, 0x18, 0x17, 0x16,
+                0x15, 0x14, 0x13, 0x12, 0x11, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x09,
+                0x00, 0x05, 0x00, 0x09, 0x00,
             ],
             other => panic!("missing coordinated-drop golden for tag {other}"),
         };
@@ -839,12 +834,10 @@ fn coordinated_drop_v6_goldens_roundtrip_with_manual_generic_parity() {
             bytes, expected,
             "immutable protocol-v6 golden for tag {tag}"
         );
-        assert_eq!(bytes.get(8..12), Some(tag.to_le_bytes().as_slice()));
+        assert_eq!(bytes.get(8), Some(&tag));
         assert_eq!(original.encoded_len(), bytes.len());
 
-        let generic: Message = decode_value(&bytes).unwrap();
         let (manual, consumed) = decode_message(&bytes).unwrap();
-        assert_eq!(generic, original, "generic decode for drop tag {tag}");
         assert_eq!(manual, original, "manual decode for drop tag {tag}");
         assert_eq!(consumed, bytes.len());
     }
@@ -852,32 +845,32 @@ fn coordinated_drop_v6_goldens_roundtrip_with_manual_generic_parity() {
 
 #[test]
 fn wire_codec_digest_is_pinned() {
-    assert_eq!(wire_codec_digest(), 1_250_388_251_802_685_806);
+    assert_eq!(wire_codec_digest(), 8_046_411_093_385_128_888);
 }
 
 #[cfg(feature = "hot-join")]
 #[test]
 fn wire_codec_hot_join_digest_is_pinned() {
-    assert_eq!(wire_codec_digest_hot_join(), 11_966_538_659_274_249_824);
+    assert_eq!(wire_codec_digest_hot_join(), 124_307_992_667_500_851);
 }
 
 #[test]
 fn drop_operation_decode_errors_name_each_body_prefix() {
     let prefixes = [
-        (18_u32, "drop_prepare"),
+        (18_u8, "drop_prepare"),
         (19, "drop_report"),
         (20, "drop_backfill"),
         (21, "drop_commit"),
         (22, "drop_abort"),
     ];
-    // Header (8) + variant (4), then the operation fields in wire order.
+    // Header (8) + tag (1), then the operation fields in wire order.
     let fields = [
-        (12, "coordinator"),
-        (14, "coordinator_generation"),
-        (16, "sequence"),
-        (20, "target_set_digest"),
-        (28, "participant_set_digest"),
-        (36, "terminal_epoch"),
+        (9, "coordinator"),
+        (11, "coordinator_generation"),
+        (13, "sequence"),
+        (17, "target_set_digest"),
+        (25, "participant_set_digest"),
+        (33, "terminal_epoch"),
     ];
     for (tag, body) in drop_bodies() {
         let message = Message {
@@ -910,7 +903,7 @@ fn coordinated_drop_decoder_rejects_invalid_typed_discriminants() {
         body: drop_bodies().remove(1).1,
     };
     let mut report_bytes = encode(&report).unwrap();
-    report_bytes[42..46].copy_from_slice(&5_u32.to_le_bytes());
+    report_bytes[39..43].copy_from_slice(&5_u32.to_le_bytes());
     let report_error = decode_message(&report_bytes).unwrap_err();
     assert!(report_error
         .to_string()
@@ -926,7 +919,7 @@ fn coordinated_drop_decoder_rejects_invalid_typed_discriminants() {
         }),
     };
     let mut abort_bytes = encode(&abort).unwrap();
-    abort_bytes[40..44].copy_from_slice(&7_u32.to_le_bytes());
+    abort_bytes[37..41].copy_from_slice(&7_u32.to_le_bytes());
     let abort_error = decode_message(&abort_bytes).unwrap_err();
     assert!(abort_error
         .to_string()
@@ -1540,40 +1533,179 @@ fn decode_message_roundtrips_input_without_generic_vec_decode() {
     assert_eq!(consumed, bytes.len());
 }
 
-#[test]
-fn decode_message_rejects_vec_length_that_exceeds_packet_bytes() {
+/// The packet of an `Input` with start frame 100 and ack frame 50, up to its first list.
+fn input_prefix() -> Vec<u8> {
     let mut bytes = wire_prefix(0xABCD, 2);
-    bytes.extend_from_slice(&u64::MAX.to_le_bytes()); // peer_connect_status len
-
-    let result = decode_message(&bytes);
-
-    assert!(matches!(result, Err(CodecError::DecodeError { .. })));
-}
-
-#[test]
-fn decode_message_rejects_input_bytes_length_that_exceeds_packet_bytes() {
-    let mut bytes = wire_prefix(0xABCD, 2);
-    bytes.extend_from_slice(&0_u64.to_le_bytes()); // peer_connect_status len
     bytes.extend_from_slice(&100_i32.to_le_bytes()); // start_frame
     bytes.extend_from_slice(&50_i32.to_le_bytes()); // ack_frame
     bytes.push(0); // blank_reference
-    bytes.extend_from_slice(&u64::MAX.to_le_bytes()); // input.bytes len
+    bytes
+}
 
-    let result = decode_message(&bytes);
+fn decode_error(bytes: &[u8]) -> String {
+    decode_message(bytes).unwrap_err().to_string()
+}
 
-    assert!(matches!(result, Err(CodecError::DecodeError { .. })));
+fn input_message(ack_frame: Frame, peer_connect_status: Vec<ConnectionStatus>) -> Message {
+    Message {
+        header: MessageHeader::new(0xABCD),
+        body: MessageBody::Input(Input {
+            peer_connect_status,
+            ack_frame,
+            ..Input::default()
+        }),
+    }
+}
+
+/// A hostile length is refused before memory is reserved for it, and each length has one encoding.
+#[test]
+fn decode_message_bounds_the_input_lengths() {
+    let five_gib = [0xFF, 0xFF, 0xFF, 0xFF, 0x13];
+    for (lengths, expected) in [
+        (&five_gib[..], "exceeds the u16 player domain"),
+        // 65,536 statuses, one more than a session can have.
+        (&[0x80, 0x80, 0x04], "exceeds the u16 player domain"),
+        (&[0xFF, 0xFF, 0x03], "exceeds the 0 remaining byte(s)"),
+        (&[0x01], "exceeds the 0 remaining byte(s)"),
+        (&[0x80, 0x00], "peer_connect_status.len is padded"),
+        (&[0x80; 5], "peer_connect_status.len is too long"),
+        (&[0x80], "truncated input.peer_connect_status.len"),
+        // No statuses, then the length of the inputs.
+        (
+            &[0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x13],
+            "truncated input.bytes",
+        ),
+        (&[0x00, 0x01], "truncated input.bytes"),
+        (&[0x00, 0x81, 0x00], "input.bytes.len is padded"),
+        (
+            &[0x00, 0x80, 0x80, 0x80, 0x80, 0x80],
+            "input.bytes.len is too long",
+        ),
+        (&[0x00], "truncated input.bytes.len"),
+    ] {
+        let mut bytes = input_prefix();
+        bytes.extend_from_slice(lengths);
+        let error = decode_error(&bytes);
+        assert!(error.ends_with(expected), "{lengths:02x?}: {error}");
+    }
+}
+
+/// The inputs' length takes one byte per started group of seven bits.
+#[test]
+fn input_lengths_roundtrip_at_every_size_boundary() {
+    for (len, length_bytes) in [(0, 1), (127, 1), (128, 2), (16_383, 2), (16_384, 3)] {
+        let message = Message {
+            header: MessageHeader::new(0xABCD),
+            body: MessageBody::Input(Input {
+                bytes: vec![0xA5; len],
+                ..Input::default()
+            }),
+        };
+        let bytes = encode(&message).unwrap();
+        assert_eq!(bytes.len(), 19 + length_bytes + len);
+        assert_eq!(bytes.len(), message.encoded_len());
+        assert_eq!(decode_message(&bytes), Ok((message, bytes.len())));
+    }
+}
+
+/// Every status survives, whatever the ack frame, and takes one byte exactly when its epoch is 0
+/// and its frame is 32 below to 31 above the ack frame.
+#[test]
+fn input_statuses_roundtrip_in_one_byte_or_in_full() {
+    let near = |ack: i32| (-34..=34).filter_map(move |distance| ack.checked_add(distance));
+    for ack in [-1, 0, 20, 50, 1_000_000, i32::MAX - 31, i32::MAX] {
+        for frame in near(ack)
+            .chain([-1, 0, i32::MAX])
+            .filter(|&frame| frame >= -1)
+        {
+            for disconnected in [false, true] {
+                for epoch in [0, 1, u16::MAX] {
+                    let status = ConnectionStatus {
+                        disconnected,
+                        last_frame: Frame::new(frame),
+                        epoch,
+                    };
+                    let message = input_message(Frame::new(ack), vec![status; 3]);
+                    let bytes = encode(&message).unwrap();
+                    let distance = i64::from(frame) - i64::from(ack);
+                    let short = epoch == 0 && (-32..=31).contains(&distance);
+                    let width = if short { 1 } else { 8 };
+                    assert_eq!(bytes.len(), 20 + 3 * width, "{status} at ack {ack}");
+                    assert_eq!(bytes.len(), message.encoded_len());
+                    assert_eq!(decode_message(&bytes), Ok((message, bytes.len())));
+                }
+            }
+        }
+    }
+}
+
+/// A host has no ack frame for its spectators, so their statuses count from the start frame.
+#[test]
+fn input_statuses_without_an_ack_frame_count_from_the_start_frame() {
+    for start in [0, 31, 1_000, 1_000_000] {
+        let status = |distance: i32| ConnectionStatus {
+            last_frame: Frame::new(start + distance),
+            ..ConnectionStatus::default()
+        };
+        let message = Message {
+            header: MessageHeader::new(0xABCD),
+            body: MessageBody::Input(Input {
+                peer_connect_status: vec![status(0), status(31), status(32)],
+                start_frame: Frame::new(start),
+                ack_frame: Frame::NULL,
+                ..Input::default()
+            }),
+        };
+        let bytes = encode(&message).unwrap();
+        assert_eq!(bytes.len(), 20 + 1 + 1 + 8, "start {start}");
+        assert_eq!(bytes.len(), message.encoded_len());
+        assert_eq!(decode_message(&bytes), Ok((message, bytes.len())));
+    }
+}
+
+#[test]
+fn decode_message_rejects_malformed_input_statuses() {
+    let ack_at = |ack: i32, status: &[u8]| {
+        let mut bytes = wire_prefix(0xABCD, 2);
+        bytes.extend_from_slice(&0_i32.to_le_bytes()); // start_frame
+        bytes.extend_from_slice(&ack.to_le_bytes()); // ack_frame
+        bytes.extend_from_slice(&[0, 1]); // blank_reference, one status
+        bytes.extend_from_slice(status);
+        bytes.push(0); // no inputs
+        bytes
+    };
+    let full = |disconnected: u8, frame: i32, epoch: u16| {
+        let mut status = vec![0x80, disconnected];
+        status.extend_from_slice(&frame.to_le_bytes());
+        status.extend_from_slice(&epoch.to_le_bytes());
+        status
+    };
+    assert!(decode_message(&ack_at(50, &[32])).is_ok());
+    assert!(decode_message(&ack_at(50, &full(0, 100, 0))).is_ok());
+    for (ack, status, expected) in [
+        // One below the null frame, one past the last frame, and an ack frame below both.
+        (0, vec![30], "invalid frame"),
+        (i32::MAX, vec![33], "invalid frame"),
+        (i32::MIN, vec![0], "invalid frame"),
+        (50, vec![0x81], "invalid marker 0x81"),
+        (50, vec![0xFF], "invalid marker 0xff"),
+        (50, full(0, 50, 0), "padded"),
+        (50, full(0, -2, 1), "invalid negative frame -2"),
+        (50, full(2, 100, 0), "invalid boolean value 2"),
+    ] {
+        let error = decode_error(&ack_at(ack, &status));
+        assert!(error.contains(expected), "{status:02x?} at {ack}: {error}");
+    }
 }
 
 /// #1074: `Input::blank_reference` is one byte that must be 0 or 1.
 #[test]
 fn decode_message_rejects_a_non_boolean_input_blank_reference() {
     let packet = |flag: u8| {
-        let mut bytes = wire_prefix(0xABCD, 2);
-        bytes.extend_from_slice(&0_u64.to_le_bytes()); // peer_connect_status len
-        bytes.extend_from_slice(&100_i32.to_le_bytes()); // start_frame
-        bytes.extend_from_slice(&50_i32.to_le_bytes()); // ack_frame
-        bytes.push(flag); // blank_reference
-        bytes.extend_from_slice(&0_u64.to_le_bytes()); // input.bytes len
+        let mut bytes = input_prefix();
+        bytes.pop();
+        bytes.push(flag);
+        bytes.extend_from_slice(&[0, 0]); // both lengths
         bytes
     };
 
@@ -1596,24 +1728,6 @@ fn decode_message_rejects_a_non_boolean_input_blank_reference() {
             "flag byte {flag}"
         );
     }
-}
-
-#[test]
-fn decode_message_rejects_negative_connection_status_frame() {
-    let message = Message {
-        header: MessageHeader::new(0xABCD),
-        body: MessageBody::Input(Input {
-            peer_connect_status: vec![ConnectionStatus::default()],
-            ..Input::default()
-        }),
-    };
-    let mut bytes = encode(&message).unwrap();
-    // header (8) + variant (4) + status length (8) + disconnected (1)
-    bytes[21..25].copy_from_slice(&(-2_i32).to_le_bytes());
-
-    let result = decode_message(&bytes);
-
-    assert!(matches!(result, Err(CodecError::DecodeError { .. })));
 }
 
 #[test]
@@ -1690,8 +1804,8 @@ fn decode_message_rejects_negative_floor_reply_frame() {
         }),
     };
     let mut bytes = encode(&message).unwrap();
-    // header (8) + variant (4) + round sequence (4) + floors length (8)
-    bytes[24..28].copy_from_slice(&(-2_i32).to_le_bytes());
+    // header (8) + tag (1) + round sequence (4) + floors length (8)
+    bytes[21..25].copy_from_slice(&(-2_i32).to_le_bytes());
 
     let result = decode_message(&bytes);
 
@@ -1876,6 +1990,6 @@ fn test_encode_into_message() {
     let mut buffer = [0u8; 256];
     let len = encode_into(&msg, &mut buffer).unwrap();
 
-    let (decoded, _): (Message, _) = decode(&buffer[..len]).unwrap();
+    let (decoded, _) = decode_message(&buffer[..len]).unwrap();
     assert_eq!(msg, decoded);
 }

@@ -38,7 +38,7 @@ order: correct, feels great, survives a bad or lost player, cheap, simple.
 | [Player removal](#player-removal) | **Keep** the votes, **change** the lie at the cut and the timeout | One lie halts everyone (#1245); a crash freezes everyone for over 2 s (#1255) |
 | [Hot-join](#hot-join) | **Keep**, fix #1250 | Complex, but it is a feature of its own, and off by default |
 | [Spectators](#spectators) | **Keep** | They follow confirmed inputs and cannot slow the players |
-| [Wire format](#wire-format) | **Change** together with the digest | 80 to 90% of the bytes are not input (#1248) |
+| [Wire format](#wire-format) | **Changed** (#1248) | 80 to 90% of the bytes were not input |
 | [Topology](#topology) | **Keep** the mesh | A relay adds a trip to every input; not measured |
 
 Nothing is marked "remove". The parts that looked removable each protect a tested case: the reports
@@ -178,8 +178,8 @@ is confirmed when all reports have arrived, as today, and all digests match.
   full rule and the hash itself were not run.
 - **Off with two machines.** Nobody can send two versions there, and the digest would add a trip,
   because it also covers the receiver's own inputs.
-- **Size.** 16 bytes in each input packet, about 2.8 KiB/s with 4 players. That is 20% more, which the
-  smaller wire format (#1248) should win back. One digest for each player would cost four times that.
+- **Size.** 16 bytes in each input packet, about 2.8 KiB/s with 4 players. That is 40% more than the
+  smaller packets (#1248) send, and still less than before them. One digest for each player would cost four times that.
 - **The hash must be cryptographic**, cut to 128 bits and chained over the frames. The liar chooses both
   versions, so it could search for a collision of a weak or short hash. This is a new dependency or
   new code, and it needs approval.
@@ -374,15 +374,19 @@ players by the confirmation time.
 
 ### Wire format
 
-Only 10 to 20% of the bytes are inputs (#1248). The rest is fixed-width fields.
+**Done (#1248).** Only 10 to 20% of the bytes were inputs; the rest was fixed-width fields. Now the tag
+takes one byte, the two lengths of an input packet one or two, and most players' statuses one instead of
+seven: the disconnected bit and the distance to the packet's own acknowledged frame, or to its start
+frame on a spectator link, which acknowledges nothing. A status that does not fit is sent in full. Every packet still holds every player's status, so a lost packet cannot hide a
+change. With 2, 4, 8 and 16 players a packet shrinks from 62, 74, 98 and 145 bytes to 37, 39, 43 and 49.
 
-**Change once.** The digest needs a new wire version. Put the smaller format, the digest and a "ready"
-signal into that same version, so that games break only once.
+The digest and a "ready" signal need another change. No game has shipped version 6 yet, so they can
+still join it.
 
 ### Topology
 
-Each player sends to every other player. With 8 players at 100 ms that is 32 KiB/s today, and 44 KiB/s
-once the stalls are gone.
+Each player sends to every other player. With 8 players at 100 ms that is 18 KiB/s
+(44 KiB/s before the smaller packets).
 
 Server-based engines solve slow players and lies more simply. Photon Quantum replaces an input that
 comes too late ([documentation](https://doc-api.photonengine.com/en/quantum/current/class_photon_1_1_deterministic_1_1_deterministic_session_config.html)),
@@ -399,7 +403,7 @@ The price is a trip through the server for every input, and somebody must run it
 | 2 | Agree on a start (#1252) | Yes | Start freezes up to 1.2 s | A player who is never ready |
 | 3 | Digest in the reports, detection only (#1245) | Yes, same version as 2 | Same stalls in 27 rows, in two partial prototypes | A hash dependency |
 | 4 | Settle a lie with 4 or more machines, and cut back at a removal (#1245) | Yes, same version as 2 | Exhaustive check of one input; none for the cut | Needs a TLA+ model first |
-| 5 | Smaller wire format (#1248) | Yes, same version as 2 | Byte counts only | New decoder bounds |
+| 5 | Smaller wire format (#1248), done | Yes | 40 to 66% fewer bytes | New decoder bounds |
 | 6 | Shorter timeout after a crash (#1255) | No | 2.2 → 1.2 s freeze | Removes players after short outages |
 | 7 | Smooth clock pacing (#1247) | No | None yet | Measure first |
 | 8 | Lower the input delay in a session (#1257) | No | None | What happens to the inputs in between |

@@ -1,4 +1,5 @@
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeTuple;
+use serde::{Serialize, Serializer};
 
 use crate::metrics::MessageKind;
 use crate::Frame;
@@ -9,7 +10,7 @@ use crate::Frame;
 ///
 /// This type is re-exported in [`__internal`](crate::__internal) for testing and fuzzing.
 /// It is not part of the stable public API.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ConnectionStatus {
     /// Whether this peer has disconnected.
     pub disconnected: bool,
@@ -44,11 +45,53 @@ pub struct ConnectionStatus {
 }
 
 impl ConnectionStatus {
-    /// Exact number of bytes a `ConnectionStatus` serializes to under the crate's
-    /// bincode configuration (little-endian, fixed-int): `disconnected` (`bool`, 1) +
-    /// `last_frame` ([`Frame`] = `i32`, 4) + `epoch` (`u16`, 2). Kept honest by
-    /// [`Message::encoded_len`]'s wire-exactness property test.
+    /// The bytes of a full status, as a hot-join snapshot carries it: `disconnected` (`bool`),
+    /// `last_frame` ([`Frame`]) and `epoch` (`u16`).
     pub(crate) const WIRE_LEN: usize = 1 + 4 + 2;
+
+    /// The frame that the short statuses of an [`Input`] count from. A host gets no inputs from its
+    /// spectators, so it has no ack frame for them.
+    pub(crate) fn short_base(start_frame: Frame, ack_frame: Frame) -> Frame {
+        if ack_frame.is_null() {
+            start_frame
+        } else {
+            ack_frame
+        }
+    }
+
+    /// The bytes of this status in an [`Input`] that counts from `base`: a short status in one, or a
+    /// marker and the full status (#1248).
+    pub(crate) fn wire_len_from(&self, base: Frame) -> usize {
+        match self.short(base) {
+            Some(_) => 1,
+            None => 1 + Self::WIRE_LEN,
+        }
+    }
+
+    /// The marker before a full status. No short status has it, because bit 7 is clear there.
+    pub(crate) const FULL: u8 = 0x80;
+    /// The distances from the base that a short status holds: `-32..=31`, stored plus 32.
+    const SHORT_BIAS: i32 = 32;
+
+    /// This status in one byte, if its epoch is 0 and its frame is near `base`: bit 6 is
+    /// `disconnected`, and the low six bits are the distance from `base`.
+    ///
+    /// Every packet holds every player's whole status, so a lost packet cannot hide a change.
+    pub(crate) fn short(&self, base: Frame) -> Option<u8> {
+        let distance = self.last_frame.as_i32().checked_sub(base.as_i32())?;
+        let biased = u8::try_from(distance.checked_add(Self::SHORT_BIAS)?).ok()?;
+        (self.epoch == 0 && biased < 64).then_some(biased | u8::from(self.disconnected) << 6)
+    }
+
+    /// The status that [`Self::short`] made `byte` from. `None` if its frame is out of range.
+    pub(crate) fn from_short(byte: u8, base: Frame) -> Option<Self> {
+        let distance = i32::from(byte & 63) - Self::SHORT_BIAS;
+        Some(Self {
+            disconnected: byte & 64 != 0,
+            last_frame: Frame::new(base.as_i32().checked_add(distance)?),
+            epoch: 0,
+        })
+    }
 }
 
 impl Default for ConnectionStatus {
@@ -86,7 +129,7 @@ impl std::fmt::Display for ConnectionStatus {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Default)]
 pub(crate) struct SessionConfigBlock {
     pub num_players: u16,
     pub input_bytes_per_player: u16,
@@ -113,7 +156,7 @@ pub(crate) struct SessionConfigBlock {
 ///
 /// The two sides hold different slots, so this is not part of [`SessionConfigBlock`], which must be
 /// equal on both. A spectator link sends zeros and compares nothing.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Default)]
 pub(crate) struct SlotClaim {
     /// How many slots the sender plays itself.
     pub count: u16,
@@ -121,7 +164,7 @@ pub(crate) struct SlotClaim {
     pub digest: u64,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Default)]
 pub(crate) struct SyncRequest {
     pub random_request: u32, // please reply back with this random data
     pub min_compat_version: u8,
@@ -131,7 +174,7 @@ pub(crate) struct SyncRequest {
     pub slots: SlotClaim,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Default)]
 pub(crate) struct SyncReply {
     pub random_reply: u32, // here's your random data back
     pub min_compat_version: u8,
@@ -141,7 +184,7 @@ pub(crate) struct SyncReply {
     pub slots: SlotClaim,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Input {
     pub peer_connect_status: Vec<ConnectionStatus>,
     pub start_frame: Frame,
@@ -157,6 +200,78 @@ pub(crate) struct Input {
     /// carry the sender's inputs, so a stale batch decodes to true values.
     pub blank_reference: bool,
     pub bytes: Vec<u8>,
+}
+
+/// The bytes of `value` in base 128, lowest group first. Bit 7 is set on all but the last.
+pub(crate) fn varint_len(value: usize) -> usize {
+    let mut rest = value >> 7;
+    let mut len: usize = 1;
+    while rest != 0 {
+        rest >>= 7;
+        len = len.saturating_add(1);
+    }
+    len
+}
+
+fn serialize_varint<S: SerializeTuple>(out: &mut S, value: usize) -> Result<(), S::Error> {
+    let mut rest = value;
+    while rest > 0x7F {
+        out.serialize_element(&((rest & 0x7F) as u8 | 0x80))?;
+        rest >>= 7;
+    }
+    out.serialize_element(&(rest as u8))
+}
+
+/// The wire format of [`codec::decode_message`](crate::codec::decode_message): the frames and the
+/// flag, then each list with a short length. The frames come before the statuses that count from
+/// them.
+impl Serialize for Input {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            peer_connect_status,
+            start_frame,
+            ack_frame,
+            blank_reference,
+            bytes,
+        } = self;
+        // A binary tuple has no length prefix, and bincode ignores this count.
+        let mut out = serializer.serialize_tuple(self.encoded_len())?;
+        out.serialize_element(start_frame)?;
+        out.serialize_element(ack_frame)?;
+        out.serialize_element(blank_reference)?;
+        serialize_varint(&mut out, peer_connect_status.len())?;
+        let base = ConnectionStatus::short_base(*start_frame, *ack_frame);
+        for status in peer_connect_status {
+            if let Some(short) = status.short(base) {
+                out.serialize_element(&short)?;
+            } else {
+                out.serialize_element(&ConnectionStatus::FULL)?;
+                out.serialize_element(status)?;
+            }
+        }
+        serialize_varint(&mut out, bytes.len())?;
+        for byte in bytes {
+            out.serialize_element(byte)?;
+        }
+        out.end()
+    }
+}
+
+impl Input {
+    fn encoded_len(&self) -> usize {
+        let base = ConnectionStatus::short_base(self.start_frame, self.ack_frame);
+        let statuses: usize = self
+            .peer_connect_status
+            .iter()
+            .map(|status| status.wire_len_from(base))
+            .sum();
+        4 + 4 // start_frame, ack_frame
+            + 1 // blank_reference
+            + varint_len(self.peer_connect_status.len())
+            + statuses
+            + varint_len(self.bytes.len())
+            + self.bytes.len()
+    }
 }
 
 impl Default for Input {
@@ -203,7 +318,7 @@ impl std::fmt::Debug for BytesDebug<'_> {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct InputAck {
     pub ack_frame: Frame,
 }
@@ -216,7 +331,7 @@ impl Default for InputAck {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Default)]
 pub(crate) struct QualityReport {
     /// Frame advantage of other player.
     ///
@@ -234,12 +349,12 @@ pub(crate) struct QualityReport {
     pub ping: u128,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Default)]
 pub(crate) struct QualityReply {
     pub pong: u128,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Default)]
 pub(crate) struct ChecksumReport {
     pub checksum: u128,
     /// The confirmed frame whose state produced `checksum`.
@@ -291,7 +406,7 @@ pub(crate) struct ChecksumReport {
 /// tracked separately, observer-local: the reply must answer a request issued
 /// AFTER the observer's most recent prune. No floor-epoch wire field is needed
 /// (S54 machine-shows the seq + dedicated channel replace it).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Default)]
 pub(crate) struct FloorRequest {
     /// The requesting observer's monotonic per-request sequence number, echoed
     /// verbatim in [`FloorReply`] (see the struct docs).
@@ -318,7 +433,7 @@ pub(crate) struct FloorRequest {
 /// prior round (excess trailing entries are ignored). A reported `Frame::NULL`
 /// slot is read as "fall back to `last_frame`" and never confirms higher than
 /// the legacy fold.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Default)]
 pub(crate) struct FloorReply {
     /// The originating [`FloorRequest::round_seq`], echoed verbatim.
     pub round_seq: u32,
@@ -329,7 +444,7 @@ pub(crate) struct FloorReply {
     pub floors: Vec<Frame>,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct MessageHeader {
     pub sentinel: [u8; 2],
     pub protocol_version: u8,
@@ -353,7 +468,7 @@ impl Default for MessageHeader {
         Self::new(1)
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct JoinRequest {
     /// The player handle (slot index) the joiner wants to occupy.
     pub player_handle: usize,
@@ -372,7 +487,7 @@ pub(crate) struct JoinRequest {
 /// and frames below its fold floor have no reconstructible basis. A session with
 /// more simultaneously frozen slots than [`MAX_CHECKSUM_BASIS_EVENTS`] refuses
 /// the hot-join serve instead of folding identities a joiner could not update.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct ChecksumBasis {
     /// Folded per-slot term sum.
     pub base: u64,
@@ -441,7 +556,7 @@ impl ChecksumBasis {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct StateSnapshot {
     /// The frame the serialized state corresponds to. On the 2-peer host path
     /// this is the activation frame `F` (the joiner is real from the frame it
@@ -503,19 +618,19 @@ pub(crate) struct StateSnapshot {
     /// history and reports would be suppressed or mismatched.
     pub checksum_basis: ChecksumBasis,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct StateSnapshotAck {
     /// The frame the joiner successfully loaded.
     pub frame: Frame,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct ReactivateSlot {
     /// The player handle (slot index) the survivor should reopen.
     pub handle: usize,
     /// The activation frame at which the slot becomes live again.
     pub frame: Frame,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct ReactivateSlotAck {
     /// The player handle (slot index) the survivor reopened.
     pub handle: usize,
@@ -535,7 +650,7 @@ pub(crate) struct ReactivateSlotAck {
 /// `frame` is the activation frame `F` of the attempt, carried for attempt
 /// discrimination: receivers ignore a `JoinCommitted` whose `(handle, frame)`
 /// does not match their pending attempt (a stale resend from an earlier serve).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct JoinCommitted {
     /// The player handle (slot index) whose join committed.
     pub handle: usize,
@@ -550,7 +665,7 @@ pub(crate) struct JoinCommitted {
 ///
 /// `frame` is the activation frame `F` of the aborted attempt (see
 /// [`JoinCommitted`] for the attempt-discrimination contract).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct JoinAborted {
     /// The player handle (slot index) whose join aborted.
     pub handle: usize,
@@ -558,15 +673,13 @@ pub(crate) struct JoinAborted {
     pub frame: Frame,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Default)]
 pub(crate) struct Goodbye {
     pub reason: u8,
 }
 
 /// Stable identity of one coordinated graceful-drop attempt.
-#[derive(
-    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
-)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Default)]
 pub(crate) struct DropOperationId {
     /// Smallest player handle owned by the coordinating endpoint.
     pub coordinator: u16,
@@ -598,9 +711,7 @@ pub(crate) struct DropOperationId {
 }
 
 /// One player slot owned by the endpoint being gracefully dropped.
-#[derive(
-    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
-)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Default)]
 pub(crate) struct DropTarget {
     /// Player handle of the target slot.
     pub handle: u16,
@@ -609,7 +720,7 @@ pub(crate) struct DropTarget {
 }
 
 /// Opens a coordinated graceful-drop attempt.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Default)]
 pub(crate) struct DropPrepare {
     pub operation: DropOperationId,
     /// Canonical sorted target slots belonging to the departing endpoint.
@@ -619,7 +730,7 @@ pub(crate) struct DropPrepare {
 }
 
 /// Phase represented by a [`DropReport`].
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Default)]
 pub(crate) enum DropReportStage {
     /// Initial exposed-confirmation and retained-history inventory.
     #[default]
@@ -642,7 +753,7 @@ pub(crate) enum DropReportStage {
 ///
 /// `Frame::NULL` on both ends is an empty receipt: the participant holds none
 /// of the target's inputs. It is valid only while nothing is exposed (#947).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct DropReceipt {
     pub target: u16,
     pub available_from: Frame,
@@ -660,7 +771,7 @@ impl Default for DropReceipt {
 }
 
 /// Participant inventory, ready acknowledgement, or committed acknowledgement.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct DropReport {
     pub operation: DropOperationId,
     pub participant: u16,
@@ -676,7 +787,7 @@ pub(crate) struct DropReport {
 }
 
 /// One bounded chunk of target input history used to close receipt gaps.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct DropBackfill {
     pub operation: DropOperationId,
     /// Participant handle that produced this chunk. Relays preserve it, so a
@@ -696,7 +807,7 @@ pub(crate) struct DropBackfill {
 }
 
 /// Irrevocable coordinated graceful-drop decision.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct DropCommit {
     pub operation: DropOperationId,
     pub cut: Frame,
@@ -704,7 +815,7 @@ pub(crate) struct DropCommit {
 }
 
 /// Why a coordinated graceful-drop attempt closed without committing.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) enum DropAbortReason {
     /// A deterministically higher-priority concurrent operation won.
     Superseded,
@@ -723,7 +834,7 @@ pub(crate) enum DropAbortReason {
 }
 
 /// Closes an uncommitted coordinated graceful-drop attempt.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct DropAbort {
     pub operation: DropOperationId,
     pub reason: DropAbortReason,
@@ -758,7 +869,9 @@ pub(crate) struct DropAbort {
 /// operation's certified cut. Receivers re-derive the canonical chunk count
 /// from `[start, cut]` and the target set instead of trusting a range width.
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+// Without `hot-join`, nothing builds the hot-join bodies, but their tags stay reserved.
+#[cfg_attr(not(feature = "hot-join"), allow(dead_code))]
 pub(crate) enum MessageBody {
     SyncRequest(SyncRequest),
     SyncReply(SyncReply),
@@ -770,9 +883,8 @@ pub(crate) enum MessageBody {
     KeepAlive,
     // Floor-round messages (double-failure-relay connected-relay reorder fix,
     // S55) are appended AFTER the original core variants so the existing core
-    // discriminants (0..=7) stay stable. The wire vocabulary below is compiled
-    // in every feature build so serde's positional tags never shift; the
-    // hand-written `codec::decode_message` mirrors this numbering.
+    // tags (0..=7) stay stable. `Self::tag` numbers them, and the hand-written
+    // `codec::decode_message` mirrors it.
     FloorRequest(FloorRequest),
     FloorReply(FloorReply),
     JoinRequest(JoinRequest),
@@ -782,10 +894,10 @@ pub(crate) enum MessageBody {
     ReactivateSlotAck(ReactivateSlotAck),
     JoinCommitted(JoinCommitted),
     JoinAborted(JoinAborted),
-    // Protocol-v1 tag 17.
+    // Tag 17.
     Goodbye(Goodbye),
     // D14 coordinated graceful-drop barrier, tags 18..=22. These stay in every
-    // feature build so the v1 discriminants remain feature-independent.
+    // feature build so the tags remain feature-independent.
     DropPrepare(DropPrepare),
     DropReport(DropReport),
     DropBackfill(DropBackfill),
@@ -793,14 +905,50 @@ pub(crate) enum MessageBody {
     DropAbort(DropAbort),
 }
 
-/// A messages that [`NonBlockingSocket`] sends and receives. When implementing [`NonBlockingSocket`],
-/// you should deserialize received messages into this `Message` type and pass them.
+/// A message that [`NonBlockingSocket`] sends and receives. When implementing [`NonBlockingSocket`],
+/// encode a message with [`codec::encode`](crate::codec::encode) and decode the received bytes with
+/// [`codec::decode_message`](crate::codec::decode_message).
 ///
 /// [`NonBlockingSocket`]: crate::NonBlockingSocket
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Message {
     pub(crate) header: MessageHeader,
     pub(crate) body: MessageBody,
+}
+
+fn tagged<S: Serializer>(serializer: S, tag: u8, body: &impl Serialize) -> Result<S::Ok, S::Error> {
+    (tag, body).serialize(serializer)
+}
+
+/// A one-byte tag, then the body. The tags are the variants' positions.
+impl Serialize for MessageBody {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::SyncRequest(body) => tagged(serializer, 0, body),
+            Self::SyncReply(body) => tagged(serializer, 1, body),
+            Self::Input(body) => tagged(serializer, 2, body),
+            Self::InputAck(body) => tagged(serializer, 3, body),
+            Self::QualityReport(body) => tagged(serializer, 4, body),
+            Self::QualityReply(body) => tagged(serializer, 5, body),
+            Self::ChecksumReport(body) => tagged(serializer, 6, body),
+            Self::KeepAlive => tagged(serializer, 7, &()),
+            Self::FloorRequest(body) => tagged(serializer, 8, body),
+            Self::FloorReply(body) => tagged(serializer, 9, body),
+            Self::JoinRequest(body) => tagged(serializer, 10, body),
+            Self::StateSnapshot(body) => tagged(serializer, 11, body),
+            Self::StateSnapshotAck(body) => tagged(serializer, 12, body),
+            Self::ReactivateSlot(body) => tagged(serializer, 13, body),
+            Self::ReactivateSlotAck(body) => tagged(serializer, 14, body),
+            Self::JoinCommitted(body) => tagged(serializer, 15, body),
+            Self::JoinAborted(body) => tagged(serializer, 16, body),
+            Self::Goodbye(body) => tagged(serializer, 17, body),
+            Self::DropPrepare(body) => tagged(serializer, 18, body),
+            Self::DropReport(body) => tagged(serializer, 19, body),
+            Self::DropBackfill(body) => tagged(serializer, 20, body),
+            Self::DropCommit(body) => tagged(serializer, 21, body),
+            Self::DropAbort(body) => tagged(serializer, 22, body),
+        }
+    }
 }
 
 impl MessageBody {
@@ -815,7 +963,7 @@ impl MessageBody {
     /// is accounted here.
     pub(crate) fn encoded_len(&self) -> usize {
         // Fixed bincode widths under `standard().with_little_endian().with_fixed_int_encoding()`.
-        const DISCRIMINANT: usize = 4; // enum variant tag (u32)
+        const TAG: usize = 1;
         const FRAME: usize = 4; // Frame(i32)
         const LEN_PREFIX: usize = 8; // collection length (usize -> u64 with fixed-int)
 
@@ -828,15 +976,7 @@ impl MessageBody {
                     + 8 // config_digest: u64
                     + 10 // SlotClaim
             },
-            Self::Input(input) => {
-                LEN_PREFIX
-                    + input.peer_connect_status.len() * ConnectionStatus::WIRE_LEN
-                    + FRAME // start_frame
-                    + FRAME // ack_frame
-                    + 1 // blank_reference: bool
-                    + LEN_PREFIX
-                    + input.bytes.len() // bytes: Vec<u8>
-            },
+            Self::Input(input) => input.encoded_len(),
             Self::InputAck(_) => FRAME,                // ack_frame
             Self::QualityReport(_) => 2 + 16,          // frame_advantage: i16, ping: u128
             Self::QualityReply(_) => 16,               // pong: u128
@@ -911,7 +1051,7 @@ impl MessageBody {
             },
         };
 
-        DISCRIMINANT + payload
+        TAG + payload
     }
 
     /// The payload-independent [`MessageKind`] category of this body.

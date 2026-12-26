@@ -4620,8 +4620,9 @@ fn input_body_with_message_len<T: Config>(
         body: MessageBody::Input(input.clone()),
     }
     .encoded_len();
+    // The length of 128 or more bytes takes one byte more than the empty list's.
     // alloc-bound: test fixture uses a width derived from the bounded protocol input configuration.
-    input.bytes = vec![0; target_len.checked_sub(base_len).unwrap()];
+    input.bytes = vec![0; target_len.checked_sub(base_len + 1).unwrap()];
     let body = MessageBody::Input(input);
     assert_eq!(
         Message {

@@ -57,6 +57,9 @@ from 2,053 to 2,023. The second limit (#1244, below) then cut the four-player ro
 It also removed the LAN row's one rollback and cut the two-player Wi-Fi row's
 rollback p99 and max depth and max confirmation lag from 4 / 7 / 8 to 3 / 4 / 5.
 
+The table's byte rates also predate the smaller packets (#1248), which cut the gate's 4-byte rows by a
+third to a half and its 32-byte rows by 8% to 25%.
+
 The 32-byte input rows preserve the same rollback and lag results but cost 8.05, 13.45, 19.73,
 41.90, 17.79, and 220.10 KiB/s/player respectively. The N=16 row remained at zero desyncs and
 confirmed through frame 3,292, but its stalls and encoded demand are a capacity warning, not a general
@@ -83,46 +86,46 @@ cargo test --release --test simulation feel_scorecard_full -- --ignored --nocapt
 
 | Inputs | Players | RTT | Loss | Stalls/min | Waits/min | Longest freeze | Start freeze | Corrections/min | Depth p50 / p99 | Re-simulated frames/s | KiB/s |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| held | 2 | 50 ms | 0% | 0.0 | 1.1 | 0 ms | 48 ms | 208 | 2 / 4 | 7.6 | 3.7 |
-| held | 2 | 50 ms | 1% | 0.0 | 0.6 | 0 ms | 128 ms | 203 | 2 / 4 | 7.6 | 3.7 |
-| held | 2 | 50 ms | 5% | 0.0 | 3.9 | 0 ms | 368 ms | 192 | 3 / 7 | 8.0 | 3.7 |
-| held | 2 | 100 ms | 0% | 0.0 | 0.6 | 0 ms | 48 ms | 267 | 3 / 6 | 14.7 | 4.0 |
-| held | 2 | 100 ms | 1% | 0.0 | 1.7 | 48 ms | 128 ms | 266 | 3 / 6 | 14.7 | 4.0 |
-| held | 2 | 100 ms | 5% | 0.4 | 2.8 | 48 ms | 384 ms | 261 | 3 / 7 | 14.6 | 4.0 |
-| held | 2 | 150 ms | 0% | 0.0 | 0.0 | 0 ms | 32 ms | 263 | 5 / 7 | 20.7 | 4.2 |
-| held | 2 | 150 ms | 1% | 0.6 | 0.0 | 16 ms | 144 ms | 262 | 5 / 7 | 20.6 | 4.2 |
-| held | 2 | 150 ms | 5% | 2.4 | 0.0 | 32 ms | 304 ms | 259 | 5 / 7 | 20.6 | 4.2 |
-| held | 3 | 50 ms | 0% | 0.0 | 0.8 | 0 ms | 48 ms | 402 | 2 / 4 | 14.9 | 8.2 |
-| held | 3 | 50 ms | 1% | 0.0 | 3.8 | 0 ms | 176 ms | 378 | 2 / 5 | 15.5 | 8.2 |
-| held | 3 | 50 ms | 5% | 0.0 | 4.5 | 48 ms | 528 ms | 399 | 2 / 6 | 15.2 | 8.2 |
-| held | 3 | 100 ms | 0% | 0.0 | 1.1 | 0 ms | 48 ms | 511 | 3 / 6 | 28.3 | 8.7 |
-| held | 3 | 100 ms | 1% | 0.0 | 4.1 | 48 ms | 160 ms | 506 | 3 / 6 | 28.1 | 8.7 |
-| held | 3 | 100 ms | 5% | 0.5 | 4.5 | 48 ms | 528 ms | 498 | 3 / 7 | 28.2 | 8.6 |
-| held | 3 | 150 ms | 0% | 0.0 | 0.0 | 0 ms | 16 ms | 504 | 5 / 7 | 39.8 | 9.3 |
-| held | 3 | 150 ms | 1% | 1.1 | 1.5 | 16 ms | 352 ms | 499 | 5 / 7 | 39.4 | 9.2 |
-| held | 3 | 150 ms | 5% | 3.4 | 1.5 | 32 ms | 432 ms | 493 | 5 / 7 | 39.2 | 9.2 |
-| held | 4 | 50 ms | 0% | 0.0 | 1.1 | 0 ms | 48 ms | 603 | 2 / 4 | 21.6 | 13.6 |
-| held | 4 | 50 ms | 1% | 0.0 | 5.6 | 0 ms | 160 ms | 581 | 2 / 5 | 22.1 | 13.5 |
-| held | 4 | 50 ms | 5% | 0.0 | 5.6 | 48 ms | 672 ms | 596 | 2 / 5 | 21.8 | 13.4 |
-| held | 4 | 100 ms | 0% | 0.0 | 1.7 | 48 ms | 48 ms | 740 | 3 / 6 | 41.1 | 14.3 |
-| held | 4 | 100 ms | 1% | 0.2 | 5.6 | 48 ms | 320 ms | 729 | 3 / 6 | 40.7 | 14.2 |
-| held | 4 | 100 ms | 5% | 0.9 | 5.6 | 48 ms | 784 ms | 718 | 3 / 6 | 40.7 | 14.1 |
-| held | 4 | 150 ms | 0% | 0.0 | 0.0 | 0 ms | 16 ms | 729 | 5 / 7 | 57.6 | 15.1 |
-| held | 4 | 150 ms | 1% | 1.4 | 4.5 | 16 ms | 336 ms | 723 | 5 / 7 | 57.1 | 15.0 |
-| held | 4 | 150 ms | 5% | 5.7 | 4.5 | 48 ms | 592 ms | 708 | 5 / 7 | 56.4 | 14.8 |
-| held | 8 | 50 ms | 0% | 0.0 | 0.8 | 0 ms | 48 ms | 1268 | 2 / 4 | 44.5 | 43.4 |
-| held | 8 | 50 ms | 1% | 0.0 | 9.3 | 48 ms | 384 ms | 1246 | 2 / 5 | 44.9 | 42.9 |
-| held | 8 | 50 ms | 5% | 0.0 | 8.9 | 48 ms | 560 ms | 1234 | 2 / 6 | 45.4 | 42.5 |
-| held | 8 | 100 ms | 0% | 0.0 | 0.1 | 0 ms | 48 ms | 1485 | 3 / 6 | 84.2 | 44.9 |
-| held | 8 | 100 ms | 1% | 0.0 | 8.3 | 48 ms | 352 ms | 1463 | 3 / 6 | 83.1 | 44.4 |
-| held | 8 | 100 ms | 5% | 1.6 | 7.5 | 48 ms | 784 ms | 1423 | 3 / 6 | 81.7 | 43.8 |
-| held | 8 | 150 ms | 0% | 0.0 | 0.0 | 0 ms | 0 ms | 1456 | 5 / 7 | 116.9 | 46.5 |
-| held | 8 | 150 ms | 1% | 1.5 | 5.9 | 16 ms | 400 ms | 1436 | 5 / 7 | 114.9 | 45.9 |
-| held | 8 | 150 ms | 5% | 15.3 | 6.9 | 48 ms | 800 ms | 1398 | 5 / 7 | 112.3 | 44.9 |
-| every frame | 2 | 100 ms | 1% | 0.0 | 1.7 | 48 ms | 128 ms | 2803 | 3 / 6 | 158.1 | 5.2 |
-| every frame | 3 | 100 ms | 1% | 0.0 | 4.1 | 48 ms | 160 ms | 3374 | 4 / 6 | 207.5 | 11.1 |
-| every frame | 4 | 100 ms | 1% | 0.2 | 5.6 | 48 ms | 320 ms | 3497 | 4 / 6 | 226.9 | 17.8 |
-| every frame | 8 | 100 ms | 1% | 0.0 | 8.3 | 48 ms | 352 ms | 3523 | 4 / 7 | 247.0 | 52.5 |
+| held | 2 | 50 ms | 0% | 0.0 | 1.1 | 0 ms | 48 ms | 208 | 2 / 4 | 7.6 | 1.9 |
+| held | 2 | 50 ms | 1% | 0.0 | 0.6 | 0 ms | 128 ms | 203 | 2 / 4 | 7.6 | 1.9 |
+| held | 2 | 50 ms | 5% | 0.0 | 3.9 | 0 ms | 368 ms | 192 | 3 / 7 | 8.0 | 2.0 |
+| held | 2 | 100 ms | 0% | 0.0 | 0.6 | 0 ms | 48 ms | 267 | 3 / 6 | 14.7 | 2.2 |
+| held | 2 | 100 ms | 1% | 0.0 | 1.7 | 48 ms | 128 ms | 266 | 3 / 6 | 14.7 | 2.2 |
+| held | 2 | 100 ms | 5% | 0.4 | 2.8 | 48 ms | 384 ms | 261 | 3 / 7 | 14.6 | 2.2 |
+| held | 2 | 150 ms | 0% | 0.0 | 0.0 | 0 ms | 32 ms | 263 | 5 / 7 | 20.7 | 2.5 |
+| held | 2 | 150 ms | 1% | 0.6 | 0.0 | 16 ms | 144 ms | 262 | 5 / 7 | 20.6 | 2.5 |
+| held | 2 | 150 ms | 5% | 2.4 | 0.0 | 32 ms | 304 ms | 259 | 5 / 7 | 20.6 | 2.5 |
+| held | 3 | 50 ms | 0% | 0.0 | 0.8 | 0 ms | 48 ms | 402 | 2 / 4 | 14.9 | 4.0 |
+| held | 3 | 50 ms | 1% | 0.0 | 3.8 | 0 ms | 176 ms | 378 | 2 / 5 | 15.5 | 4.0 |
+| held | 3 | 50 ms | 5% | 0.0 | 4.5 | 48 ms | 528 ms | 399 | 2 / 6 | 15.2 | 4.0 |
+| held | 3 | 100 ms | 0% | 0.0 | 1.1 | 0 ms | 48 ms | 511 | 3 / 6 | 28.3 | 4.6 |
+| held | 3 | 100 ms | 1% | 0.0 | 4.1 | 48 ms | 160 ms | 506 | 3 / 6 | 28.1 | 4.6 |
+| held | 3 | 100 ms | 5% | 0.5 | 4.5 | 48 ms | 528 ms | 498 | 3 / 7 | 28.2 | 4.5 |
+| held | 3 | 150 ms | 0% | 0.0 | 0.0 | 0 ms | 16 ms | 504 | 5 / 7 | 39.8 | 5.2 |
+| held | 3 | 150 ms | 1% | 1.1 | 1.5 | 16 ms | 352 ms | 499 | 5 / 7 | 39.4 | 5.1 |
+| held | 3 | 150 ms | 5% | 3.4 | 1.5 | 32 ms | 432 ms | 493 | 5 / 7 | 39.2 | 5.1 |
+| held | 4 | 50 ms | 0% | 0.0 | 1.1 | 0 ms | 48 ms | 603 | 2 / 4 | 21.6 | 6.2 |
+| held | 4 | 50 ms | 1% | 0.0 | 5.6 | 0 ms | 160 ms | 581 | 2 / 5 | 22.1 | 6.2 |
+| held | 4 | 50 ms | 5% | 0.0 | 5.6 | 48 ms | 672 ms | 596 | 2 / 5 | 21.8 | 6.2 |
+| held | 4 | 100 ms | 0% | 0.0 | 1.7 | 48 ms | 48 ms | 740 | 3 / 6 | 41.1 | 7.0 |
+| held | 4 | 100 ms | 1% | 0.2 | 5.6 | 48 ms | 320 ms | 729 | 3 / 6 | 40.7 | 7.0 |
+| held | 4 | 100 ms | 5% | 0.9 | 5.6 | 48 ms | 784 ms | 718 | 3 / 6 | 40.7 | 7.0 |
+| held | 4 | 150 ms | 0% | 0.0 | 0.0 | 0 ms | 16 ms | 729 | 5 / 7 | 57.6 | 7.9 |
+| held | 4 | 150 ms | 1% | 1.4 | 4.5 | 16 ms | 336 ms | 723 | 5 / 7 | 57.1 | 7.9 |
+| held | 4 | 150 ms | 5% | 5.7 | 4.5 | 48 ms | 592 ms | 708 | 5 / 7 | 56.4 | 7.8 |
+| held | 8 | 50 ms | 0% | 0.0 | 0.8 | 0 ms | 48 ms | 1268 | 2 / 4 | 44.5 | 16.1 |
+| held | 8 | 50 ms | 1% | 0.0 | 9.3 | 48 ms | 384 ms | 1246 | 2 / 5 | 44.9 | 16.0 |
+| held | 8 | 50 ms | 5% | 0.0 | 8.9 | 48 ms | 560 ms | 1234 | 2 / 6 | 45.4 | 16.1 |
+| held | 8 | 100 ms | 0% | 0.0 | 0.1 | 0 ms | 48 ms | 1485 | 3 / 6 | 84.2 | 18.1 |
+| held | 8 | 100 ms | 1% | 0.0 | 8.3 | 48 ms | 352 ms | 1463 | 3 / 6 | 83.1 | 18.0 |
+| held | 8 | 100 ms | 5% | 1.6 | 7.5 | 48 ms | 784 ms | 1423 | 3 / 6 | 81.7 | 18.0 |
+| held | 8 | 150 ms | 0% | 0.0 | 0.0 | 0 ms | 0 ms | 1456 | 5 / 7 | 116.9 | 20.1 |
+| held | 8 | 150 ms | 1% | 1.5 | 5.9 | 16 ms | 400 ms | 1436 | 5 / 7 | 114.9 | 20.0 |
+| held | 8 | 150 ms | 5% | 15.3 | 6.9 | 48 ms | 800 ms | 1398 | 5 / 7 | 112.3 | 19.7 |
+| every frame | 2 | 100 ms | 1% | 0.0 | 1.7 | 48 ms | 128 ms | 2803 | 3 / 6 | 158.1 | 3.4 |
+| every frame | 3 | 100 ms | 1% | 0.0 | 4.1 | 48 ms | 160 ms | 3374 | 4 / 6 | 207.5 | 6.9 |
+| every frame | 4 | 100 ms | 1% | 0.2 | 5.6 | 48 ms | 320 ms | 3497 | 4 / 6 | 226.9 | 10.5 |
+| every frame | 8 | 100 ms | 1% | 0.0 | 8.3 | 48 ms | 352 ms | 3523 | 4 / 7 | 247.0 | 26.1 |
 
 The last four rows change every input on every frame, the worst case for prediction. The command
 prints that case for every path.
@@ -136,7 +139,9 @@ rows stalled 11 to 26 times a second at 100 ms or more. What it costs with three
   Before, the game stood still instead.
 - **Memory:** 17 saved states instead of 9 at the default window. For a 256 KiB state that is 2 MiB
   more. Sparse saving keeps as many, and one of its corrections can re-simulate 16 frames.
-- **Bandwidth:** up to 85% more, because the game sends a packet for each frame it no longer skips.
+- **Bandwidth:** up to 85% more packets, because the game sends one for each frame it no longer skips.
+  Smaller packets (#1248) more than pay for it: at 100 ms with 1% loss, 4 players send 7.0 KiB/s each
+  (11.2 before both changes) and 8 players 18.0 KiB/s (32.5 before).
 
 ### Targets
 

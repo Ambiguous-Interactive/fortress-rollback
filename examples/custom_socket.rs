@@ -410,11 +410,11 @@ mod tests {
     use super::*;
 
     fn keep_alive_message() -> Message {
-        let mut bytes = vec![0xF5, 0x52, 2, 0];
+        let mut bytes = vec![0xF5, 0x52, fortress_rollback::PROTOCOL_VERSION, 0];
         bytes.extend_from_slice(&1_u32.to_le_bytes());
-        bytes.extend_from_slice(&7_u32.to_le_bytes());
+        bytes.push(7);
         // In tests: the fixed KeepAlive wire fixture must remain decodable.
-        codec::decode(&bytes)
+        codec::decode_message(&bytes)
             .expect("KeepAlive fixture should decode")
             .0
     }

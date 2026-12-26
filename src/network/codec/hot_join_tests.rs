@@ -9,20 +9,16 @@ use crate::network::messages::{
     ReactivateSlotAck, StateSnapshot, StateSnapshotAck,
 };
 
-fn wire_prefix(conn_id: u32, variant: u32) -> Vec<u8> {
+fn wire_prefix(conn_id: u32, variant: u8) -> Vec<u8> {
     let mut bytes = encode(&MessageHeader::new(conn_id)).unwrap();
-    bytes.extend_from_slice(&variant.to_le_bytes());
+    bytes.push(variant);
     bytes
 }
 
 fn roundtrip(original: Message) {
     let bytes = encode(&original).unwrap();
-    // The generic bincode decode is the authority for the wire format; the manual
-    // bounded decoder must agree with it byte-for-byte.
-    let generic: Message = decode_value(&bytes).unwrap();
     let (manual, consumed) = decode_message(&bytes).unwrap();
 
-    assert_eq!(generic, original, "generic bincode decode must roundtrip");
     assert_eq!(manual, original, "manual bounded decode must roundtrip");
     assert_eq!(
         consumed,
@@ -160,7 +156,7 @@ fn state_snapshot_checksum_basis_rejects_noncanonical_events() {
 #[test]
 fn decode_message_rejects_handles_and_counts_outside_the_u16_domain() {
     let huge = u64::MAX.to_le_bytes();
-    for variant in [10_u32, 13, 14, 15, 16] {
+    for variant in [10_u8, 13, 14, 15, 16] {
         let mut bytes = wire_prefix(1, variant);
         bytes.extend_from_slice(&huge);
         if variant != 10 {
@@ -174,7 +170,7 @@ fn decode_message_rejects_handles_and_counts_outside_the_u16_domain() {
         );
     }
 
-    // StateSnapshot: header (8) + variant (4) + frame (4), then num_players.
+    // StateSnapshot: header (8) + tag (1) + frame (4), then num_players.
     let snapshot = Message {
         header: MessageHeader::new(0xABCD),
         body: MessageBody::StateSnapshot(StateSnapshot {
