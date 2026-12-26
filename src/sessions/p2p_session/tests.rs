@@ -41597,6 +41597,75 @@ mod npeer_mesh {
         }
     }
 
+    /// #1238: the proof may come from any voter. A joiner with the lowest handle coordinates the
+    /// removal itself, so it never gets a prepare from the removal's coordinator.
+    #[test]
+    fn a_joiner_with_the_lowest_handle_takes_the_proof_from_another_voter() {
+        use crate::network::messages::{DropOperationId, DropPrepare, DropTarget};
+
+        type Session = P2PSession<TestConfig>;
+        let bus = MeshBus::new();
+        let clock = MeshClock::new();
+        let session = SessionBuilder::<TestConfig>::new()
+            .with_num_players(3)
+            .expect("num players")
+            .with_protocol_config(clock.protocol_config())
+            .with_disconnect_behavior(DisconnectBehavior::ContinueWithout)
+            .add_player(PlayerType::Local, PlayerHandle::new(0))
+            .expect("joiner")
+            .add_player(PlayerType::Remote(addr_a()), PlayerHandle::new(1))
+            .expect("host")
+            .add_player(PlayerType::Remote(addr_b()), PlayerHandle::new(2))
+            .expect("survivor")
+            .start_hot_join_session_skip_build_guards_for_test(bus.socket(addr_c()), addr_a())
+            .expect("joiner builds");
+        let mut joiner = RealJoiner {
+            session,
+            shadow: Shadow::default(),
+            events: Vec::new(),
+        };
+        let frame = Frame::new(5);
+        let status = |disconnected, last_frame| ConnectionStatus {
+            disconnected,
+            last_frame,
+            epoch: 0,
+        };
+        joiner
+            .coordinator_proto_mut()
+            .set_received_snapshot_for_test(seam_snapshot_with_statuses(
+                frame,
+                7,
+                &[1, 2, 3],
+                vec![
+                    status(true, Frame::new(2)),
+                    status(false, frame),
+                    status(false, frame),
+                ],
+            ));
+        joiner.poll();
+        let targets = vec![DropTarget {
+            handle: 1,
+            generation: 0,
+        }];
+        let participants = vec![0, 2];
+        let prepare = DropPrepare {
+            operation: DropOperationId {
+                coordinator: 0,
+                // The survivor saw the joiner's slot reopen.
+                coordinator_generation: 1,
+                target_set_digest: Session::coordinated_drop_target_digest(&targets),
+                participant_set_digest: Session::coordinated_drop_participant_digest(&participants),
+                ..Default::default()
+            },
+            targets,
+            participants,
+        };
+
+        joiner.session.join_on_survivor_evidence(&prepare, 2);
+
+        assert_eq!(joiner.session.current_state(), SessionState::Running);
+    }
+
     /// #1238: a joiner whose host goes silent before the snapshot tells its application to
     /// rebuild, also when no other player is there to help and under either disconnect policy.
     #[test]
