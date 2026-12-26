@@ -29,7 +29,6 @@ use crate::sessions::terminal_epoch::TerminalEpochTable;
 use crate::Frame;
 use crate::PlayerHandle;
 
-#[allow(dead_code)] // consumed incrementally by the D14 session state machine in `p2p_session`
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) enum CoordinatedDropPhase {
     Inventory,

@@ -126,7 +126,6 @@ pub struct EventDrain<'a, T: Config> {
 
 enum EventDrainInner<'a, T: Config> {
     Queue(Drain<'a, FortressEvent<T>>),
-    #[allow(dead_code)]
     Empty,
 }
 
@@ -137,7 +136,6 @@ impl<'a, T: Config> EventDrain<'a, T> {
         }
     }
 
-    #[allow(dead_code)]
     pub(crate) fn empty() -> Self {
         Self {
             inner: EventDrainInner::Empty,

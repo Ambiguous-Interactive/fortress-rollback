@@ -3,8 +3,7 @@
 //! This module is the bridge between a host's saved `Config::State` and the
 //! `StateSnapshot` wire message: it serializes/deserializes `Config::State`,
 //! captures a snapshot from a host `SyncLayer`, and applies a received
-//! snapshot on a joiner `SyncLayer`. Chunk 5's orchestration drives these
-//! helpers; until then everything carries `#[allow(dead_code)]`.
+//! snapshot on a joiner `SyncLayer`.
 //!
 //! All items are `pub(crate)` and gated behind the `hot-join` feature.
 //!
@@ -83,9 +82,7 @@ pub(crate) const DEFAULT_HOT_JOIN_MAX_SNAPSHOT_WIRE_BYTES: usize = 4096;
 ///
 /// Returns [`FortressError::SerializationErrorStructured`] if the codec fails to
 /// encode `state` (indicates a bug in the user's `Config::State` serialization).
-// dead_code: consumed by chunk 5's host snapshot orchestration.
 #[cfg(feature = "hot-join")]
-#[allow(dead_code)]
 pub(crate) fn serialize_state<T: Config>(state: &T::State) -> Result<Vec<u8>, FortressError> {
     codec::encode(state).map_err(|err| {
         report_violation!(
@@ -271,9 +268,7 @@ fn validate_snapshot_wire_size(
 /// nested past the recursion-depth limit. These malformed Serde structures
 /// yield `Err` rather than an oversized deserializer allocation or
 /// stack-overflow abort.
-// dead_code: consumed by chunk 5's joiner snapshot orchestration.
 #[cfg(feature = "hot-join")]
-#[allow(dead_code)]
 pub(crate) fn deserialize_state<T: Config>(bytes: &[u8]) -> Result<T::State, FortressError> {
     // alloc-bound: delegated to codec::decode_bounded, which allocates strings
     // and byte buffers only for bytes present, offers no input-sized size
@@ -293,69 +288,6 @@ pub(crate) fn deserialize_state<T: Config>(bytes: &[u8]) -> Result<T::State, For
             kind: crate::SerializationErrorKind::Custom("hot-join state deserialization failed"),
         }
     })
-}
-
-/// Captures a `StateSnapshot` from a host's saved state at `frame`.
-///
-/// Reads the saved state and checksum at `frame` via
-/// `SyncLayer::capture_snapshot_state`, serializes the state, and builds a
-/// `StateSnapshot { frame, num_players, state_bytes, bridge_inputs: [], checksum, certified_dropped: Vec::new(), checksum_basis }`
-/// (the 2-peer serve shape: empty bridge inputs).
-///
-/// Returns `Ok(None)` when there is no valid saved state at `frame` (the slot is
-/// empty or has wrapped to a different frame), so the host can wait or skip
-/// rather than treat a not-yet-available frame as an error.
-///
-/// # Errors
-///
-/// Returns [`FortressError::SerializationErrorStructured`] only if serializing
-/// the (present) saved state fails — see `serialize_state`.
-// dead_code: consumed by chunk 5's host snapshot orchestration.
-#[cfg(feature = "hot-join")]
-#[allow(dead_code)]
-pub(crate) fn capture_snapshot<T: Config>(
-    sync_layer: &SyncLayer<T>,
-    frame: Frame,
-    num_players: usize,
-) -> Result<Option<StateSnapshot>, FortressError>
-where
-    // `capture_snapshot_state` clones the saved state out of its cell.
-    T::State: Clone,
-{
-    capture_snapshot_with_max_wire_bytes(
-        sync_layer,
-        frame,
-        num_players,
-        DEFAULT_HOT_JOIN_MAX_SNAPSHOT_WIRE_BYTES,
-    )
-}
-
-/// Captures a host snapshot after validating the complete encoded wire length.
-///
-/// This is the configurable form used by P2P hot-join orchestration. It measures
-/// the serialized state before allocating `state_bytes` so an over-limit state is
-/// rejected deterministically instead of being repeatedly encoded into packets
-/// a built-in socket cannot receive.
-#[cfg(feature = "hot-join")]
-#[allow(dead_code)]
-pub(crate) fn capture_snapshot_with_max_wire_bytes<T: Config>(
-    sync_layer: &SyncLayer<T>,
-    frame: Frame,
-    num_players: usize,
-    max_snapshot_wire_bytes: usize,
-) -> Result<Option<StateSnapshot>, FortressError>
-where
-    // `capture_snapshot_state` clones the saved state out of its cell.
-    T::State: Clone,
-{
-    capture_snapshot_with_exclusions(
-        sync_layer,
-        frame,
-        num_players,
-        max_snapshot_wire_bytes,
-        &[],
-        ChecksumBasis::none(),
-    )
 }
 
 /// Captures a host snapshot with the certified-dropped membership exclusions
@@ -423,34 +355,8 @@ where
 ///   so the joiner could never reproduce it (an N>=4 corner; refusing the
 ///   capture defers the serve into its Phase-4 abort, and the retry's later
 ///   `S` clears the condition — honest, never wrong).
-#[cfg(feature = "hot-join")]
-#[allow(dead_code)]
-pub(crate) fn capture_npeer_snapshot_with_max_wire_bytes<T: Config>(
-    sync_layer: &SyncLayer<T>,
-    frame: Frame,
-    num_players: usize,
-    max_snapshot_wire_bytes: usize,
-    bridge_inputs: Vec<u8>,
-    bridge_statuses: Vec<ConnectionStatus>,
-) -> Result<Option<StateSnapshot>, FortressError>
-where
-    // `capture_snapshot_state` clones the saved state out of its cell.
-    T::State: Clone,
-{
-    capture_npeer_snapshot_with_exclusions(
-        sync_layer,
-        frame,
-        num_players,
-        max_snapshot_wire_bytes,
-        bridge_inputs,
-        bridge_statuses,
-        &[],
-        ChecksumBasis::none(),
-    )
-}
-
-/// Captures an N-peer snapshot with the certified-dropped membership
-/// exclusions that a fresh joiner must import.
+///
+/// `certified_dropped` holds the membership exclusions that a fresh joiner must import.
 #[cfg(feature = "hot-join")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn capture_npeer_snapshot_with_exclusions<T: Config>(
@@ -584,9 +490,7 @@ where
 ///   [`InvalidRequestKind::Custom`] if the
 ///   joiner layer is otherwise non-fresh.
 /// - Any error `SyncLayer::inject_snapshot_state` can return.
-// dead_code: consumed by chunk 5's joiner snapshot orchestration.
 #[cfg(feature = "hot-join")]
-#[allow(dead_code)]
 pub(crate) fn apply_snapshot<T: Config>(
     sync_layer: &mut SyncLayer<T>,
     snapshot: &StateSnapshot,

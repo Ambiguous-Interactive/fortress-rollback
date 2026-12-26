@@ -88,7 +88,6 @@ pub const INPUT_QUEUE_LENGTH: usize = 128;
 ///
 /// Note: This constant is primarily used for testing. Production code uses
 /// the configurable `max_frame_delay()` method on `InputQueueConfig` or `InputQueue`.
-#[allow(dead_code)]
 pub const MAX_FRAME_DELAY: usize = INPUT_QUEUE_LENGTH - 1;
 
 fn circular_index_add(index: usize, offset: usize, modulus: usize) -> Option<usize> {
@@ -268,7 +267,6 @@ impl<T: Config> InputQueue<T> {
     ///
     /// # Returns
     /// Returns `None` if the default queue length is invalid (should never happen).
-    #[allow(dead_code)]
     #[must_use]
     pub fn new(player_index: usize) -> Option<Self> {
         Self::with_queue_length(player_index, INPUT_QUEUE_LENGTH)
@@ -892,10 +890,7 @@ impl<T: Config> InputQueue<T> {
     /// therefore follow this with `Self::reset_to_frame`, which both unfreezes
     /// and repositions the queue to accept inputs from the activation frame
     /// onward.
-    // dead_code: consumed by chunk 5's session orchestration (host reactivation
-    // of a reserved/dropped slot). Only the input-queue primitive lands here.
     #[cfg(feature = "hot-join")]
-    #[allow(dead_code)]
     pub fn unfreeze(&mut self) {
         self.frozen = false;
     }
@@ -953,10 +948,7 @@ impl<T: Config> InputQueue<T> {
     /// `frame` must be non-negative. On a negative or [`Frame::NULL`] frame this
     /// reports a violation and leaves the queue **unchanged** (it does not
     /// panic).
-    // dead_code: consumed by chunk 5's session orchestration; the public session
-    // API that drives reactivation/seek lands there.
     #[cfg(feature = "hot-join")]
-    #[allow(dead_code)]
     pub(crate) fn reset_to_frame(&mut self, frame: Frame) {
         if frame.as_i32() < 0 {
             report_violation!(
