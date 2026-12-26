@@ -115,8 +115,8 @@ pub(crate) const fn rollback_window(max_prediction: usize, remote_machines: usiz
 }
 
 /// The `field` of the error for a [`rollback_window`] and input delay that do not fit the queue.
-pub(crate) const fn rollback_window_field(doubled: bool) -> &'static str {
-    if doubled {
+pub(crate) const fn rollback_window_field(remote_machines: usize) -> &'static str {
+    if remote_machines > 1 {
         "2 * max_prediction + input_delay"
     } else {
         "max_prediction + input_delay"
@@ -3022,7 +3022,7 @@ impl<T: Config> P2PSession<T> {
         }
         if storage_span > max_storage_span {
             return Err(InvalidRequestKind::ConfigValueOutOfRange {
-                field: rollback_window_field(self.rollback_window > self.max_prediction),
+                field: rollback_window_field(self.player_reg.remotes.len()),
                 min: 0,
                 max: u64::try_from(max_storage_span).unwrap_or(u64::MAX),
                 actual: u64::try_from(storage_span).unwrap_or(u64::MAX),

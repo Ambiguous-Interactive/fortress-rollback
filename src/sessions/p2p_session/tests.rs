@@ -1283,16 +1283,17 @@ fn the_rollback_window_doubles_with_the_second_remote_machine() {
         assert_eq!(built.rollback_window, window);
         assert_eq!(built.max_prediction(), 8);
         assert!(start(largest).is_ok(), "window {largest}");
-        assert!(
-            matches!(
-                start(largest + 1),
-                Err(FortressError::InvalidRequestStructured {
-                    kind: InvalidRequestKind::ConfigValueOutOfRange { field: found, .. }
-                }) if found == field
-            ),
-            "window {}",
-            largest + 1
-        );
+        for too_large in [largest + 1, usize::MAX] {
+            assert!(
+                matches!(
+                    start(too_large),
+                    Err(FortressError::InvalidRequestStructured {
+                        kind: InvalidRequestKind::ConfigValueOutOfRange { field: found, .. }
+                    }) if found == field
+                ),
+                "window {too_large}"
+            );
+        }
     }
 }
 

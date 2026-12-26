@@ -1171,10 +1171,7 @@ impl<T: Config> SessionBuilder<T> {
         self.input_queue_config.validate()?;
         self.input_queue_config
             .validate_frame_delay(self.input_delay)?;
-        self.validate_rollback_window_storage(super::p2p_session::rollback_window(
-            self.max_prediction,
-            self.distinct_remote_machine_count(),
-        ))?;
+        self.validate_rollback_window_storage(self.distinct_remote_machine_count())?;
         self.sync_config.validate()?;
         self.protocol_config.validate()?;
         super::config::validate_disconnect_timing(
@@ -1213,18 +1210,19 @@ impl<T: Config> SessionBuilder<T> {
         self.input_queue_config.validate()?;
         self.input_queue_config
             .validate_frame_delay(self.input_delay)?;
-        self.validate_rollback_window_storage(self.max_prediction)
+        self.validate_rollback_window_storage(0)
     }
 
     /// The queue must hold the rollback window plus the delayed-input lead. The one extra floor
     /// entry a full protocol batch can displace has its own slot
     /// (`InputQueue::reclaimed_floor_input`).
-    fn validate_rollback_window_storage(&self, window: usize) -> Result<(), FortressError> {
+    fn validate_rollback_window_storage(&self, machines: usize) -> Result<(), FortressError> {
+        let window = super::p2p_session::rollback_window(self.max_prediction, machines);
         let actual = window.saturating_add(self.input_delay);
         let max = self.input_queue_config.queue_length.saturating_sub(1);
         if actual > max {
             return Err(InvalidRequestKind::ConfigValueOutOfRange {
-                field: super::p2p_session::rollback_window_field(window > self.max_prediction),
+                field: super::p2p_session::rollback_window_field(machines),
                 min: 0,
                 max: u64::try_from(max).unwrap_or(u64::MAX),
                 actual: u64::try_from(actual).unwrap_or(u64::MAX),
