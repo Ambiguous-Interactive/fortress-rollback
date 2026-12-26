@@ -1061,7 +1061,9 @@ The proof can be a survivor's `DropPrepare` that removes the coordinator and
 names the joiner as a voter. A survivor leaves a joining slot out of its
 membership epoch until it knows the commit, whether the slot was dropped
 earlier or reserved at build time. Only the attempt the joiner acked last can
-have committed. The joiner then applies its snapshot and votes. In a mesh of
+have committed. The joiner first checks the message against the membership and
+generations its snapshot carries, because an apply cannot be undone. It then
+applies the snapshot and votes. In a mesh of
 four that vote is needed: the removal takes three of four voters.
 
 The joiner checks that it can reach a majority only when its removal starts.

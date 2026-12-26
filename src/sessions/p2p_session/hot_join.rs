@@ -3267,8 +3267,8 @@ impl<T: Config> P2PSession<T> {
         })
     }
 
-    /// Applies the buffered snapshot when a survivor's `prepare` proves that the join committed
-    /// although this joiner never heard so (#1238).
+    /// Applies the buffered snapshot when the `prepare` of survivor `source` proves that the join
+    /// committed although this joiner never heard so (#1238).
     ///
     /// A survivor counts a joining slot as a voter only once it knows the commit
     /// ([`Self::coordinated_drop_membership_epoch`]), and only the attempt this joiner acked last,
@@ -3278,6 +3278,7 @@ impl<T: Config> P2PSession<T> {
     pub(super) fn join_on_survivor_evidence(
         &mut self,
         prepare: &crate::network::messages::DropPrepare,
+        source: u16,
     ) {
         let Some(joiner) = self.hot_join.joiner.as_ref() else {
             return;
@@ -3289,16 +3290,77 @@ impl<T: Config> P2PSession<T> {
         {
             return;
         }
-        let names_joiner = u16::try_from(joiner.local_handle.as_usize())
-            .is_ok_and(|local| prepare.participants.contains(&local));
         let removes_host = prepare.targets.iter().any(|target| {
             self.coordinated_drop_handle_is_join_coordinator(PlayerHandle::new(usize::from(
                 target.handle,
             )))
         });
-        if names_joiner && removes_host {
+        if removes_host
+            && prepare.participants.contains(&source)
+            && self.prepare_fits_buffered_snapshot(prepare)
+        {
             self.apply_buffered_npeer_snapshot();
         }
+    }
+
+    /// Whether this joiner would admit `prepare` once it applied the buffered snapshot. Checked
+    /// first, because an apply cannot be undone: a stale or malformed prepare proves nothing.
+    ///
+    /// It repeats [`Self::coordinated_drop_validate_prepare`] over the membership and generations
+    /// that [`Self::apply_buffered_npeer_snapshot`] would install, with this joiner as a voter.
+    #[cfg(feature = "hot-join")]
+    fn prepare_fits_buffered_snapshot(
+        &self,
+        prepare: &crate::network::messages::DropPrepare,
+    ) -> bool {
+        let Some(joiner) = self.hot_join.joiner.as_ref() else {
+            return false;
+        };
+        let Some(buffered) = joiner.buffered.as_ref() else {
+            return false;
+        };
+        let Ok(local) = u16::try_from(joiner.local_handle.as_usize()) else {
+            return false;
+        };
+        let snapshot = &buffered.snapshot;
+        let is_target = |handle: u16| prepare.targets.iter().any(|target| target.handle == handle);
+        let mut voters = vec![local]; // alloc-bound: at most one entry per configured player slot.
+        for endpoint in self.player_reg.remotes.values() {
+            let handles = endpoint.handle_slice();
+            let raw = || {
+                handles
+                    .iter()
+                    .filter_map(|handle| u16::try_from(handle.as_usize()).ok())
+            };
+            if endpoint_carries_a_live_slot(handles, &snapshot.bridge_statuses)
+                && !raw().any(|handle| snapshot.certified_dropped.contains(&handle))
+            {
+                voters.extend(raw().min().filter(|handle| !is_target(*handle)));
+            }
+        }
+        voters.sort_unstable();
+        // A live slot may be one generation ahead at the sender, as in
+        // `coordinated_drop_target_generation_acceptable`.
+        let generation_fits = |handle: u16, generation: u16| {
+            snapshot
+                .bridge_statuses
+                .get(usize::from(handle))
+                .is_some_and(|carried| {
+                    let expected = carried.epoch.wrapping_add(u16::from(handle == local));
+                    (handle == local || !carried.disconnected)
+                        && (generation == expected || generation == expected.wrapping_add(1))
+                })
+        };
+        self.coordinated_drop_prepare_is_canonical(prepare)
+            && prepare.participants == voters
+            && generation_fits(
+                prepare.operation.coordinator,
+                prepare.operation.coordinator_generation,
+            )
+            && prepare
+                .targets
+                .iter()
+                .all(|target| generation_fits(target.handle, target.generation))
     }
 
     /// Ends a join that can no longer finish and tells every peer, so that the survivors close the

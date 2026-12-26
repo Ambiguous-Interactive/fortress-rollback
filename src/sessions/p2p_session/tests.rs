@@ -41528,30 +41528,64 @@ mod npeer_mesh {
         }
     }
 
-    /// #1238 control: a survivor that does not count the joiner as a voter has seen no commit,
-    /// and while the coordinator lives only its own message settles the join.
+    /// #1238 control: only a valid removal of the coordinator that names the joiner proves the
+    /// commit. A survivor that does not count the joiner has seen none, a stale or malformed
+    /// prepare says nothing, and while the coordinator lives only its own message settles the join.
     #[test]
-    fn only_a_removal_of_the_coordinator_that_names_the_joiner_proves_its_commit() {
-        for (target, participants, applies) in [
-            (0, vec![1, 2], true),
-            (0, vec![1], false),
-            (1, vec![0, 2], false),
-        ] {
-            let (mut c2, _, _) = seam_staged_real_joiner();
-            c2.session
-                .join_on_survivor_evidence(&crate::network::messages::DropPrepare {
-                    targets: vec![crate::network::messages::DropTarget {
-                        handle: target,
-                        generation: 0,
-                    }],
-                    participants: participants.clone(),
+    fn only_a_valid_removal_of_the_coordinator_that_names_the_joiner_proves_its_commit() {
+        use crate::network::messages::{DropOperationId, DropPrepare, DropTarget};
+
+        type Session = P2PSession<TestConfig>;
+        type Case = (&'static str, u16, fn(&mut DropPrepare));
+        let prepare = |target: u16, participants: Vec<u16>| {
+            let targets = vec![DropTarget {
+                handle: target,
+                generation: 0,
+            }];
+            DropPrepare {
+                operation: DropOperationId {
+                    coordinator: participants[0],
+                    target_set_digest: Session::coordinated_drop_target_digest(&targets),
+                    participant_set_digest: Session::coordinated_drop_participant_digest(
+                        &participants,
+                    ),
                     ..Default::default()
-                });
-            assert_eq!(
-                c2.session.current_state() == SessionState::Running,
-                applies,
-                "removal of {target} by {participants:?}"
-            );
+                },
+                targets,
+                participants,
+            }
+        };
+        let applies = |prepare: &DropPrepare, source: u16| {
+            let (mut c2, _, _) = seam_staged_real_joiner();
+            c2.session.join_on_survivor_evidence(prepare, source);
+            c2.session.current_state() == SessionState::Running
+        };
+        assert!(applies(&prepare(0, vec![1, 2]), 1), "the valid removal");
+        assert!(!applies(&prepare(0, vec![1]), 1), "the joiner is no voter");
+        assert!(!applies(&prepare(1, vec![0, 2]), 0), "another target");
+        let cases: [Case; 5] = [
+            ("from a player who is no voter", 3, |_| {}),
+            ("a stale coordinator", 1, |prepare| {
+                prepare.operation.coordinator_generation = 9;
+            }),
+            ("a stale target", 1, |prepare| {
+                prepare.targets[0].generation = 9;
+                prepare.operation.target_set_digest =
+                    Session::coordinated_drop_target_digest(&prepare.targets);
+            }),
+            ("another target set digest", 1, |prepare| {
+                prepare.operation.target_set_digest ^= 1;
+            }),
+            ("a voter that the snapshot does not know", 1, |prepare| {
+                prepare.participants.push(3);
+                prepare.operation.participant_set_digest =
+                    Session::coordinated_drop_participant_digest(&prepare.participants);
+            }),
+        ];
+        for (name, source, change) in cases {
+            let mut bad = prepare(0, vec![1, 2]);
+            change(&mut bad);
+            assert!(!applies(&bad, source), "{name}");
         }
     }
 

@@ -2077,7 +2077,8 @@ impl<T: Config> P2PSession<T> {
         self.coordinated_drop_participants(&prepare.targets) == prepare.participants
     }
 
-    pub(super) fn coordinated_drop_validate_prepare(&self, prepare: &DropPrepare) -> bool {
+    /// Whether a prepare is well formed, whatever this session knows about the membership.
+    pub(super) fn coordinated_drop_prepare_is_canonical(&self, prepare: &DropPrepare) -> bool {
         if prepare.targets.is_empty()
             || prepare.targets.len() > self.num_players
             || prepare.participants.is_empty()
@@ -2101,7 +2102,11 @@ impl<T: Config> P2PSession<T> {
             return false;
         }
         // A forged coordinator must not open a second authority for the same participant set.
-        if prepare.participants.first().copied() != Some(prepare.operation.coordinator) {
+        prepare.participants.first().copied() == Some(prepare.operation.coordinator)
+    }
+
+    pub(super) fn coordinated_drop_validate_prepare(&self, prepare: &DropPrepare) -> bool {
+        if !self.coordinated_drop_prepare_is_canonical(prepare) {
             return false;
         }
         // A participant list that differs from the epoch would let one peer choose who certifies a
@@ -4177,7 +4182,7 @@ impl<T: Config> P2PSession<T> {
             let result = match message {
                 DropControlMessage::Prepare(prepare) => {
                     #[cfg(feature = "hot-join")]
-                    self.join_on_survivor_evidence(&prepare);
+                    self.join_on_survivor_evidence(&prepare, source);
                     self.coordinated_drop_accept_prepare(prepare, Some(source))
                 },
                 DropControlMessage::Report(report) => {
