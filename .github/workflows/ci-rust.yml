@@ -291,7 +291,7 @@ jobs:
   # Platform strategy:
   # - Linux: 4 jobs with 2 seeds for race detection, full coverage
   #   (input_queue + sync_layer split into separate job for balanced load)
-  # - Windows: 5 jobs with 1 seed, platform-specific UB detection
+  # - Windows: 6 jobs with 1 seed, platform-specific UB detection
   #   (sessions; network + sync_layer; misc split three ways)
   # - macOS: 3 jobs with 1 seed, platform-specific UB detection
   #   (sessions; network + sync_layer; misc)
@@ -306,7 +306,7 @@ jobs:
   # Performance notes:
   # - Property tests are 50-300x slower under Miri (skipped, use proptest directly)
   # - Concurrent tests are extremely slow under Miri (skipped, use loom instead)
-  # - Total: 12 jobs, sharded so each has headroom under the 30-minute cap for hosted-runner variance
+  # - Total: 13 jobs, sharded so each has headroom under the 30-minute cap for hosted-runner variance
   miri:
     name: Miri (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
@@ -351,25 +351,33 @@ jobs:
             skip_filter: "--skip property_tests --skip concurrent --skip sessions:: --skip network:: --skip input_queue:: --skip sync_layer::"
 
           # ============================================================
-          # Windows jobs (1 seed each, 5 jobs total)
+          # Windows jobs (1 seed each, 6 jobs total)
           # ============================================================
 
-          # Windows Job 1: Sessions (~253 tests). Split from the old combined
-          # core job, which repeatedly hit the 30-minute Windows Miri timeout.
-          - name: Windows - sessions
+          # Windows Jobs 1 and 2: Sessions (~953 tests). One job took 23 to 29
+          # minutes and then hit the 30-minute limit. Job A runs the tests of
+          # p2p_session that begin with a to f, and job B skips exactly those,
+          # so every test runs once.
+          - name: Windows - sessions A
+            os: windows-latest
+            seeds: "0..1"
+            test_filter: "sessions::p2p_session::tests::a sessions::p2p_session::tests::b sessions::p2p_session::tests::c sessions::p2p_session::tests::d sessions::p2p_session::tests::e sessions::p2p_session::tests::f"
+            skip_filter: "--skip property_tests --skip concurrent"
+
+          - name: Windows - sessions B
             os: windows-latest
             seeds: "0..1"
             test_filter: "sessions::"
-            skip_filter: "--skip property_tests --skip concurrent"
+            skip_filter: "--skip property_tests --skip concurrent --skip sessions::p2p_session::tests::a --skip sessions::p2p_session::tests::b --skip sessions::p2p_session::tests::c --skip sessions::p2p_session::tests::d --skip sessions::p2p_session::tests::e --skip sessions::p2p_session::tests::f"
 
-          # Windows Job 2: Network + sync_layer (~321 tests)
+          # Windows Job 3: Network + sync_layer (~321 tests)
           - name: Windows - network
             os: windows-latest
             seeds: "0..1"
             test_filter: "network:: sync_layer::"
             skip_filter: "--skip property_tests --skip concurrent"
 
-          # Windows Job 3: Input queue (~123 native tests). Isolated because
+          # Windows Job 4: Input queue (~123 native tests). Isolated because
           # the Miri input_queue tests dominate the old misc lane runtime.
           - name: Windows - misc A
             os: windows-latest
@@ -377,7 +385,7 @@ jobs:
             test_filter: "input_queue::"
             skip_filter: "--skip property_tests --skip concurrent --skip sessions:: --skip network:: --skip sync_layer::"
 
-          # Windows Job 4: Error and misc unit tests (~222 native tests).
+          # Windows Job 5: Error and misc unit tests (~222 native tests).
           # Keep these together only while a cold-cache run completes.
           - name: Windows - misc B
             os: windows-latest
@@ -385,7 +393,7 @@ jobs:
             test_filter: "error:: tests::"
             skip_filter: "--skip property_tests --skip concurrent --skip sessions:: --skip network:: --skip sync_layer:: --skip input_queue::"
 
-          # Windows Job 5: Remaining modules (~345 native tests). The skips
+          # Windows Job 6: Remaining modules (~345 native tests). The skips
           # above are repeated so every remaining test runs exactly once.
           - name: Windows - misc C
             os: windows-latest
