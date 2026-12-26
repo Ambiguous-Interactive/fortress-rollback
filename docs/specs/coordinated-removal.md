@@ -113,11 +113,18 @@ had opened its own attempt queues the target locally when it receives
 the matching abort, so the losing operation retries after the winner
 clears. An incoming prepare that sorts **before** an active `Inventory`
 attempt wins: the coordinator aborts the previous attempt with
-`Superseded` and queues that attempt's target. An incoming prepare that
-sorts **before** an active `Ready` attempt instead fails the affected
-session closed (`Synchronizing`) rather than continuing on a conflicting
-history. While an attempt is `Committed`, an incoming prepare is held
-and re-evaluated after the committed certificate clears.
+`Superseded` and queues that attempt's target. While the active attempt is
+in `Backfill` or `Ready`, a prepare that sorts **before** it fails the
+session closed (`Synchronizing`) only if it comes from that prepare's own
+coordinator. From any other peer, that coordinator rejects it (other
+participants only relay it), and the attempt goes on (#505): one peer must
+not be able to halt a removal. While an attempt is `Committed`, an incoming
+prepare is held and re-evaluated after the committed certificate clears.
+
+One prepare wins without regard to this order: one from the coordinator
+itself for the same target handles, coordinator, and coordinator
+generation, with a newer terminal epoch. The coordinator admits one
+operation at a time, so this proves that the active attempt is closed.
 
 Rejected and superseded operations are retained in a bounded journal.
 While an entry is retained, any retransmitted prepare or report for it
@@ -197,10 +204,42 @@ and strict majorities of two epochs that differ by one slot always share a membe
 
 A two-member epoch is different: its one-survivor certificate is not a majority, and no receiver
 checks it. So a peer that may be in the window does not certify alone until the attempt closes
-(`coordinated_drop_rejoin_may_widen_epoch`, #1022).
+(`coordinated_drop_rejoin_may_widen_epoch`, #1022). That wait is bounded. A survivor's reopened
+attempt closes on `JoinCommitted`, `JoinAborted`, a newer directive, or the loss of the joiner or the
+coordinator. A serve commits, or aborts at its timeout. An automatic timeout on a two-member view
+fails closed before it starts, because one reachable member of two is no strict majority.
+
+An attempt that has not reopened does not count. The coordinator commits only after every survivor
+that it counts as live has reopened, so it can commit without this one only after it pruned it as
+dead. Waiting could also last forever, because such an attempt may never close once its coordinator is
+gone.
+
+If the coordinator is lost while a survivor has a reopened attempt, the survivor closes it by the
+commit evidence that it has. Missing evidence does not prove an abort: the coordinator may have
+committed and left before this survivor confirmed the activation frame. The joiner then counts three
+members, ignores the survivor's lone certificate, and fails closed. That loses the joiner, but does
+not split the membership.
 
 Two thresholds that a prepare does not carry can also differ in the window:
 `coordinated_drop_unseen_commit_corroborated` and `automatic_drop_survivor_quorum_met`.
+
+## A target without inputs
+
+Source: `P2PSession::coordinated_drop_inventory` in
+`src/sessions/p2p_session/coordinated_drop.rs`.
+
+A participant may hold no input of the target. If it has confirmed nothing, it reports an empty
+receipt, and the backfill installs the real history from frame 0. Only when nobody holds an input does
+everyone write a default frame 0 after the cut (#947). If it has confirmed frame 0, it writes that
+default at once. Under a later cut, frame 0 is sent again, so the overlap check fails the attempt closed
+if the two differ (#945).
+
+For a slot that was reactivated at frame `F` and has no input yet, it reports `F - 1` as held. Otherwise a slot that died before its
+input at `F` arrived would leave only empty receipts above frame 0, which the inventory rejects, and the
+drop would fail closed (#964). Every participant that reopened the slot armed the same floor, so the cut
+never falls below `F - 1`, and the backfill asks only for frames that somebody holds. A cut at `F - 1`
+simulates that frame again and freezes at the floor's value: the frozen value, or, if the slot had no
+frozen frames in between, its last live frame (#968).
 
 ## Waiting for a silent participant
 

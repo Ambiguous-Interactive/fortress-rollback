@@ -1,14 +1,13 @@
 [workspace]
 members = [".", "tests/network-peer", "tests/replay-fixture", "tests/wasm-browser-smoke"]
-# Note: loom-tests is intentionally NOT in the workspace because it requires
-# special cfg flags (--cfg loom) that conflict with normal builds
+# loom-tests is not a member: its `--cfg loom` conflicts with normal builds.
 
 [package]
 name = "fortress-rollback"
 version = "0.16.0"
 authors = ["wallstop <wallstop@wallstopstudios.com>"]
 edition = "2021"
-rust-version = "1.86"  # Minimum Supported Rust Version (MSRV) - required by criterion 0.8.1
+rust-version = "1.86" # Minimum Supported Rust Version (MSRV) - required by criterion 0.8.1
 description = "Fortress Rollback (a fork of GGRS) is a fortified, verified P2P rollback networking library for Rust."
 license = "MIT OR Apache-2.0"
 readme = "README.md"
@@ -39,130 +38,82 @@ maintenance = { status = "actively-developed" }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)'] }
-# Allow unknown lints during lint rename transitions (e.g., unchecked_duration_subtraction -> unchecked_time_subtraction in Rust 1.92)
+# Older toolchains do not know lints that were renamed later (`unchecked_time_subtraction`, 1.92).
 unknown_lints = "allow"
-# Allow renamed lints during Rust version transitions
 renamed_and_removed_lints = "allow"
 
-# Defensive programming clippy lints
-# Reference: https://corrode.dev/blog/defensive-programming/
 [lints.clippy]
-# Ensure all public API methods that return values have #[must_use]
 must_use_candidate = "warn"
-# Catch fallible From implementations that should be TryFrom
 fallible_impl_from = "deny"
-# Make clone() calls explicit for readability
 implicit_clone = "warn"
-# Remove unnecessary clone() calls
 redundant_clone = "warn"
-# Use to_owned() for &str instead of to_string() for clarity
 inefficient_to_string = "warn"
 
-# === Additional defensive lints ===
-# No TODOs in production code
 todo = "deny"
-# No unimplemented!() in production code
 unimplemented = "deny"
-# No debug macros in production (emit structured telemetry instead, #1047)
 dbg_macro = "warn"
-# No print statements (emit structured telemetry instead, #1047)
+# Emit structured telemetry instead (#1047).
 print_stdout = "warn"
 print_stderr = "warn"
 
-# === Pedantic lints (enabled selectively) ===
-# Enable pedantic as baseline, then allow noisy ones
 pedantic = { level = "warn", priority = -1 }
-# Allow these commonly noisy pedantic lints
 module_name_repetitions = "allow"
 similar_names = "allow"
 too_many_lines = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
-# These are too strict for this codebase
 if_not_else = "allow"
 match_same_arms = "allow"
 single_match_else = "allow"
 unnested_or_patterns = "allow"
 unreadable_literal = "allow"
 items_after_statements = "allow"
-# Allow precision loss for frame calculations (never exceed mantissa)
 cast_precision_loss = "allow"
-# Allow sign loss for frame index calculations (validated elsewhere)
 cast_sign_loss = "allow"
-# Allow possible truncation (sizes are always within bounds)
 cast_possible_truncation = "allow"
-# Allow lossless casts (clearer intent)
 cast_lossless = "allow"
-# Allow possible wrap for intentional bit manipulation
 cast_possible_wrap = "allow"
-# Allow indexing - we use bounds checking where critical
+# Bounds are checked where it matters.
 indexing_slicing = "allow"
-# Allow needless pass by value for small Copy types
 needless_pass_by_value = "allow"
-# Allow doc markdown flexibility
 doc_markdown = "allow"
-# Allow format string style choice
 uninlined_format_args = "allow"
-# Allow explicit returns for clarity
 needless_return = "allow"
-# Allow wildcard imports in tests
 wildcard_imports = "allow"
-# Allow redundant else for clarity
 redundant_else = "allow"
-# Allow bool comparison for readability
 bool_comparison = "allow"
-# Allow used underscore binding
 used_underscore_binding = "allow"
-# Allow struct field names
 struct_field_names = "allow"
-# Allow needless continue for clarity
 needless_continue = "allow"
-# Allow borrow as ptr patterns
 borrow_as_ptr = "allow"
-# Allow checked conversions style choice
 checked_conversions = "allow"
-# Allow explicit iter loops
 explicit_iter_loop = "allow"
-# Allow manual let else
 manual_let_else = "allow"
-# Allow range plus one patterns
 range_plus_one = "allow"
-# Allow explicit into iter
 explicit_into_iter_loop = "allow"
-# Allow semicolon if nothing returned style
 semicolon_if_nothing_returned = "allow"
-# Allow struct excessive bools (protocol state)
 struct_excessive_bools = "allow"
-# Allow trivially copy pass by ref (API consistency)
 trivially_copy_pass_by_ref = "allow"
-# Allow unchecked time subtraction (validated by our logic)
-# Note: unchecked_duration_subtraction was renamed to unchecked_time_subtraction in Rust 1.92.
 unchecked_time_subtraction = "allow"
 
-# Note: wildcard_enum_match_arm is NOT enabled because internal test code uses wildcards
-# intentionally for internal enums like MessageBody, and we want to allow example code to
-# demonstrate patterns without requiring exhaustive matching.
+# Not enabled on purpose:
+# - wildcard_enum_match_arm: tests use wildcards for internal enums, examples for brevity.
+# - clone_on_ref_ptr: `arc.clone()` is idiomatic.
+# - same_name_method: PCG32's next_u32/next_u64 shadow the RngCore methods.
+# - std_instead_of_core, alloc_instead_of_core: the crate needs std.
+# - assertions_on_result_states, let_underscore_must_use, missing_assert_message,
+#   redundant_type_annotations, tests_outside_test_module, self_named_module_files,
+#   partial_pub_fields: common in tests and their stubs.
+# - decimal_literal_representation, impl_trait_in_params, min_ident_chars: they flag idiomatic code.
 
-# === Defensive programming pattern enforcement ===
-# Warn about unneeded field patterns in struct destructuring
 unneeded_field_pattern = "warn"
-# Warn about functions with too many boolean parameters (4+ by default)
 fn_params_excessive_bools = "warn"
 
-# === No-panic enforcement (for production safety) ===
-# These lints help achieve zero production panics
-# Note: Set to "warn" to allow gradual migration; change to "deny" once codebase is clean
 unwrap_used = "warn"
 expect_used = "warn"
-# Panic macro should only be used in truly unrecoverable situations
 panic = "warn"
-# Indexing can panic; prefer .get() with proper handling
-# (Currently allowed in pedantic section - indexing_slicing = "allow")
 
-# === Nursery lints (experimental but useful) ===
-# Enable nursery as baseline, then allow overly strict ones
 nursery = { level = "warn", priority = -1 }
-# Allow these commonly noisy nursery lints
 significant_drop_tightening = "allow"
 redundant_pub_crate = "allow"
 future_not_send = "allow"
@@ -172,98 +123,37 @@ option_if_let_else = "allow"
 or_fun_call = "allow"
 suboptimal_flops = "allow"
 
-# === Cargo lints (Cargo.toml quality) ===
-# Enable cargo lints for better Cargo.toml hygiene
 cargo = { level = "warn", priority = -1 }
-# Allow multiple crate versions (common in complex dependency trees)
 multiple_crate_versions = "allow"
 
-# === Restriction lints (cherry-picked for safety) ===
-# Note: Restriction lints must be individually enabled, never as a group
-# See: https://doc.rust-lang.org/clippy/lints.html#restriction
-#
-# Safety-critical: Prevent panics and memory issues
-mem_forget = "deny"                         # Memory leaks via std::mem::forget
-exit = "deny"                               # Library should never call std::process::exit
-#
-# String safety
-string_slice = "warn"                       # Track string slicing (can panic on non-char boundaries)
-#
-# Error handling quality
-map_err_ignore = "warn"                     # Preserve error context when mapping errors
-#
-# Code quality and safety
-rest_pat_in_fully_bound_structs = "warn"    # Catch new struct fields (no `..` in patterns)
-verbose_file_reads = "warn"                 # Use fs::read_to_string() instead of File::open + read
-#
-# Smart pointer hygiene
-rc_buffer = "warn"                          # Use Rc<[T]> instead of Rc<Vec<T>>
-rc_mutex = "warn"                           # Use Arc<Mutex<T>> instead of Rc<Mutex<T>>
-#
-# === Additional restriction lints (high-value, low false positive) ===
-# Panic prevention
-if_then_some_else_none = "warn"             # Use .then() or .then_some() for cleaner code
-#
-# Correctness
-empty_drop = "warn"                         # Empty Drop implementations are dead code
-create_dir = "warn"                         # Use create_dir_all() for robustness
-#
-# API consistency
-mutex_atomic = "warn"                       # Use AtomicBool instead of Mutex<bool>
-#
-# Performance and idioms
-string_add = "warn"                         # Use push_str() instead of + for efficiency
-#
-# Documentation hygiene
-unnecessary_safety_comment = "warn"         # Remove spurious // SAFETY: comments
-unnecessary_safety_doc = "warn"             # Remove spurious /// # Safety sections
-#
-# === Additional defensive restriction lints ===
-# Explicit patterns over implicit behavior
-# NOTE: clone_on_ref_ptr is NOT enabled because `arc.clone()` is idiomatic Rust
-# and clearer than `Arc::clone(&arc)` in most contexts. The explicit form is only
-# needed when there's ambiguity about which clone is being called.
-format_push_string = "warn"                 # Use write! instead of format! + push_str
-mixed_read_write_in_expression = "warn"     # Avoid confusing read+write in same expression
-# NOTE: same_name_method is NOT enabled because PCG32's next_u32/next_u64 intentionally
-# shadow the RngCore trait methods for better API ergonomics.
-# NOTE: std_instead_of_core and alloc_instead_of_core are NOT enabled because this crate
-# is std-only and does not aim for no_std compatibility. Enabling these would require
-# changing hundreds of std:: references for no practical benefit.
-#
-# Additional safety-focused lints
-as_underscore = "warn"                      # Explicit type in `as _` conversions
-# NOTE: assertions_on_result_states is NOT enabled because test code frequently uses
-# assert!(result.is_ok()) and assert!(result.is_err()) for clarity in test assertions.
-# NOTE: decimal_literal_representation is NOT enabled because it triggers on common
-# values like 16384, 1000, etc. that are more readable in decimal in context.
-default_union_representation = "warn"       # Require repr(C) on unions for FFI safety
-empty_structs_with_brackets = "warn"        # Use `struct Foo;` not `struct Foo {}`
-error_impl_error = "warn"                   # Custom Error types should impl std::error::Error
-fn_to_numeric_cast_any = "warn"             # Catch function pointer to int casts
-# NOTE: impl_trait_in_params is NOT enabled because `impl AsRef<[u8]>` is idiomatic
-# and clearer than verbose generic parameters for this use case.
-infinite_loop = "warn"                      # Warn on `loop {}` without break
-iter_over_hash_type = "warn"                # Warn about non-deterministic iteration order
-# NOTE: let_underscore_must_use is NOT enabled because test code frequently uses
-# `let _ = expression` to verify code compiles and doesn't panic, and examples
-# ignore channel send results as best practice for documentation examples.
-# NOTE: min_ident_chars is NOT enabled because it triggers on common idiomatic patterns
-# like `let (k, v)`, `Some(s)`, etc. that are clear from context.
-# NOTE: missing_assert_message is NOT enabled because test code uses hundreds of asserts
-# where the context is already clear from the surrounding test function name.
-needless_raw_strings = "warn"               # Don't use r"" when "" works
-# NOTE: partial_pub_fields is NOT enabled because test stubs intentionally mix pub/private
-# fields to match production structs' field visibility.
-# NOTE: redundant_type_annotations is NOT enabled because test code uses explicit
-# type annotations for documentation purposes to show expected types.
-renamed_function_params = "warn"            # Consistent parameter names across impls
-# NOTE: self_named_module_files is NOT enabled because integration tests use the standard
-# tests/*.rs pattern which is clearer than tests/*/mod.rs for this project.
-# NOTE: tests_outside_test_module is NOT enabled because integration tests are in the
-# standard tests/ directory, not inside #[cfg(test)] modules.
-try_err = "warn"                            # Use ? instead of Err(e)?
-undocumented_unsafe_blocks = "warn"         # Require SAFETY comments on unsafe
+mem_forget = "deny" # Memory leaks via std::mem::forget
+exit = "deny" # Library should never call std::process::exit
+string_slice = "warn" # Track string slicing (can panic on non-char boundaries)
+map_err_ignore = "warn" # Preserve error context when mapping errors
+rest_pat_in_fully_bound_structs = "warn" # Catch new struct fields (no `..` in patterns)
+verbose_file_reads = "warn" # Use fs::read_to_string() instead of File::open + read
+rc_buffer = "warn" # Use Rc<[T]> instead of Rc<Vec<T>>
+rc_mutex = "warn" # Use Arc<Mutex<T>> instead of Rc<Mutex<T>>
+if_then_some_else_none = "warn" # Use .then() or .then_some() for cleaner code
+empty_drop = "warn" # Empty Drop implementations are dead code
+create_dir = "warn" # Use create_dir_all() for robustness
+mutex_atomic = "warn" # Use AtomicBool instead of Mutex<bool>
+string_add = "warn" # Use push_str() instead of + for efficiency
+unnecessary_safety_comment = "warn" # Remove spurious // SAFETY: comments
+unnecessary_safety_doc = "warn" # Remove spurious /// # Safety sections
+format_push_string = "warn" # Use write! instead of format! + push_str
+mixed_read_write_in_expression = "warn" # Avoid confusing read+write in same expression
+as_underscore = "warn" # Explicit type in `as _` conversions
+default_union_representation = "warn" # Require repr(C) on unions for FFI safety
+empty_structs_with_brackets = "warn" # Use `struct Foo;` not `struct Foo {}`
+error_impl_error = "warn" # Custom Error types should impl std::error::Error
+fn_to_numeric_cast_any = "warn" # Catch function pointer to int casts
+infinite_loop = "warn" # Warn on `loop {}` without break
+iter_over_hash_type = "warn" # Warn about non-deterministic iteration order
+needless_raw_strings = "warn" # Don't use r"" when "" works
+renamed_function_params = "warn" # Consistent parameter names across impls
+try_err = "warn" # Use ? instead of Err(e)?
+undocumented_unsafe_blocks = "warn" # Require SAFETY comments on unsafe
 
 # cargo-shear: z3 is an optional dependency behind the z3-verification feature.
 # It cannot be a dev-dependency because dev-dependencies cannot be feature-gated.
@@ -292,7 +182,7 @@ violation-census = []
 # and Godot/Emscripten runtime probes. It compiles out of normal builds; unit
 # tests still see it through `cfg(test)`.
 test-probes = []
-# Enable runtime invariant checking in release builds (for debugging production issues)
+# Runtime invariant checks in release builds.
 paranoid = []
 # No-op compatibility marker. Actual Loom builds use RUSTFLAGS="--cfg loom";
 # retaining this name avoids breaking existing development feature lists.
@@ -302,11 +192,9 @@ z3-verification = ["dep:z3"]
 # Enable Z3 with a vendored build (slow - builds Z3 from source, ~30+ minutes)
 # Use this only if you don't have Z3 installed system-wide
 z3-verification-bundled = ["z3-verification", "z3?/vendored"]
-# Enable tokio async runtime integration for async socket adapters
-# Provides TokioUdpSocket for use with async networking code
+# Provides TokioUdpSocket.
 tokio = ["dep:tokio"]
-# Enable fallible JSON serialization for telemetry and metrics (adds serde_json dependency).
-# Provides to_json()/to_json_pretty(), which return Result.
+# Provides to_json()/to_json_pretty() for telemetry and metrics.
 json = ["dep:serde_json"]
 
 [dependencies]
@@ -324,11 +212,8 @@ web-time = "1.1"
 # getrandom itself; its libc dependency already comes through parking_lot.
 getrandom = "0.4.3"
 tracing = "0.1"
-# SmallVec for stack-allocated small vectors (avoids heap allocation for 1-4 players)
+# No heap allocation for 1-4 players.
 smallvec = { version = "1.13", features = ["serde"] }
-# SMT solver for formal verification
-# Only compiled when z3-verification feature is enabled
-# For a vendored build (slow), use z3-verification-bundled instead
 z3 = { version = "0.21", optional = true }
 
 # getrandom needs an explicit JavaScript backend on browser WASM. `web-time`
@@ -337,7 +222,6 @@ z3 = { version = "0.21", optional = true }
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
 getrandom = { version = "0.4.3", features = ["wasm_js"] }
 
-# Loom for concurrency testing - only used when cfg(loom) is set
 [target.'cfg(loom)'.dependencies]
 loom = "0.7"
 
@@ -362,12 +246,10 @@ proptest = "~1.11"
 # and must round-trip losslessly (an ULP shift changes seeded RNG threshold
 # comparisons and breaks replay determinism).
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
-# Benchmarking
 criterion = { version = "0.8", features = ["html_reports"] }
 # Deterministic allocation contracts run in an isolated integration-test process.
 stats_alloc = "0.1.10"
 
-# Benchmarks (using criterion)
 [[bench]]
 name = "input_queue"
 harness = false
@@ -392,7 +274,6 @@ harness = false
 name = "h16p_mesh"
 harness = false
 
-# Profile for benchmarks
 [profile.bench]
 debug = true
 lto = "thin"
@@ -401,7 +282,6 @@ lto = "thin"
 [profile.dev.package."*"]
 opt-level = 1
 
-# === Safety-focused release profile ===
 # Enable overflow checks in release mode for maximum safety
 # This catches integer overflow bugs that would otherwise wrap silently
 [profile.release]
@@ -444,8 +324,7 @@ name = "stats_alloc_contract"
 path = "tests/stats_alloc_contract.rs"
 harness = false
 
-# Loom concurrency tests - isolated from other dev-deps
 [[test]]
 name = "loom_concurrency"
 path = "tests/loom_concurrency.rs"
-required-features = []             # No features required, but only runs under cfg(loom)
+required-features = [] # No features required, but only runs under cfg(loom)

@@ -144,7 +144,6 @@ pub(crate) enum DropControlMessage {
 }
 
 impl DropControlMessage {
-    #[allow(dead_code)]
     fn into_body(self) -> MessageBody {
         match self {
             Self::Prepare(body) => MessageBody::DropPrepare(body),
@@ -2951,7 +2950,6 @@ impl<T: Config> UdpProtocol<T> {
 
     /// No-op unless running: the other states cannot carry an operation from an unbound or
     /// closed connection era.
-    #[allow(dead_code)]
     pub(crate) fn send_drop_control_message(&mut self, message: DropControlMessage) {
         if self.state != ProtocolState::Running {
             return;
@@ -2965,14 +2963,12 @@ impl<T: Config> UdpProtocol<T> {
     }
 
     /// Drains the mailbox and re-arms its full-mailbox diagnostic.
-    #[allow(dead_code)]
     pub(crate) fn take_received_drop_messages(&mut self) -> Drain<'_, DropControlMessage> {
         self.drop_mailbox_warning_sent = false;
         self.received_drop_messages.drain(..)
     }
 
     #[cfg(feature = "hot-join")]
-    #[allow(dead_code)]
     pub(crate) fn send_join_request(&mut self, player_handle: usize) {
         if self.state != ProtocolState::Running {
             return;
@@ -2981,7 +2977,6 @@ impl<T: Config> UdpProtocol<T> {
     }
 
     #[cfg(feature = "hot-join")]
-    #[allow(dead_code)]
     pub(crate) fn send_state_snapshot(&mut self, snapshot: StateSnapshot) {
         if self.state != ProtocolState::Running {
             return;
@@ -2990,7 +2985,6 @@ impl<T: Config> UdpProtocol<T> {
     }
 
     #[cfg(feature = "hot-join")]
-    #[allow(dead_code)]
     pub(crate) fn send_state_snapshot_ack(&mut self, frame: Frame) {
         if self.state != ProtocolState::Running {
             return;
@@ -3044,7 +3038,6 @@ impl<T: Config> UdpProtocol<T> {
     }
 
     #[cfg(feature = "hot-join")]
-    #[allow(dead_code)]
     pub(crate) fn take_pending_join_request(&mut self) -> Option<usize> {
         self.pending_join_request.take()
     }
@@ -3056,13 +3049,11 @@ impl<T: Config> UdpProtocol<T> {
     }
 
     #[cfg(feature = "hot-join")]
-    #[allow(dead_code)]
     pub(crate) fn take_received_snapshot(&mut self) -> Option<StateSnapshot> {
         self.received_snapshot.take()
     }
 
     #[cfg(feature = "hot-join")]
-    #[allow(dead_code)]
     pub(crate) fn take_received_snapshot_ack(&mut self) -> Option<Frame> {
         self.received_snapshot_ack.take()
     }
@@ -3115,7 +3106,6 @@ impl<T: Config> UdpProtocol<T> {
 
     /// See `defer_input_processing`.
     #[cfg(feature = "hot-join")]
-    #[allow(dead_code)]
     pub(crate) fn set_defer_input_processing(&mut self, defer: bool) {
         self.defer_input_processing = defer;
         self.deferred_input_start = None;

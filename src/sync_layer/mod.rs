@@ -353,7 +353,6 @@ impl<T: Config> SyncLayer<T> {
     ///
     /// Note: This function exists for backward compatibility and testing.
     /// The main construction path uses `with_queue_length` via `SessionBuilder`.
-    #[allow(dead_code)]
     #[must_use]
     pub fn new(num_players: usize, max_prediction: usize) -> Self {
         Self::with_queue_length(
@@ -849,7 +848,6 @@ impl<T: Config> SyncLayer<T> {
 
     /// Returns the exact contiguous confirmed-input interval retained for one
     /// player queue.
-    #[allow(dead_code)] // D14 session orchestration consumes this substrate next.
     pub(crate) fn retained_input_range(
         &self,
         handle: PlayerHandle,
@@ -877,7 +875,6 @@ impl<T: Config> SyncLayer<T> {
 
     /// Validates retained overlaps and installs only a sequential missing
     /// suffix for `handle`, bounded by that queue's fixed capacity.
-    #[allow(dead_code)] // D14 session orchestration consumes this substrate next.
     pub(crate) fn install_missing_backfill(
         &mut self,
         handle: PlayerHandle,
@@ -905,7 +902,6 @@ impl<T: Config> SyncLayer<T> {
     /// queue mutation. With the exclusive layer borrow held, the commit pass is
     /// therefore infallible and cannot leave a multi-handle endpoint partially
     /// frozen.
-    #[allow(dead_code)] // D14 session orchestration consumes this substrate next.
     pub(crate) fn freeze_players_at_cuts(
         &mut self,
         cuts: &[(PlayerHandle, Frame)],

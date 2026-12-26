@@ -44,9 +44,7 @@ impl<T: Config> SyncLayer<T> {
     ///
     /// Returns [`InvalidRequestKind::Custom`] with `"seek_to_frame requires a
     /// fresh SyncLayer"` for any other non-fresh layer state.
-    // dead_code: consumed by chunk 5's joiner orchestration.
     #[cfg(feature = "hot-join")]
-    #[allow(dead_code)]
     pub(crate) fn seek_to_frame(&mut self, frame: Frame) -> Result<(), FortressError> {
         if frame.as_i32() < 0 {
             return Err(FortressError::InvalidFrameStructured {
@@ -129,10 +127,7 @@ impl<T: Config> SyncLayer<T> {
     /// (`cell.load()` is `None`), or `frame` is invalid for `get_cell`.
     ///
     /// This is a pure read: no sync-layer state is mutated.
-    // dead_code: consumed by chunk 5's host snapshot orchestration; only the
-    // sync-layer accessor lands in this chunk.
     #[cfg(feature = "hot-join")]
-    #[allow(dead_code)]
     pub(crate) fn capture_snapshot_state(&self, frame: Frame) -> Option<(T::State, Option<u128>)>
     where
         // `cell.load()` clones the saved state out of the cell. `Config::State`
@@ -170,9 +165,7 @@ impl<T: Config> SyncLayer<T> {
     ///
     /// Returns [`InvalidFrameReason::MissingState`] if the cell write is
     /// rejected defensively.
-    // dead_code: consumed by chunk 5's joiner snapshot orchestration.
     #[cfg(feature = "hot-join")]
-    #[allow(dead_code)]
     pub(crate) fn inject_snapshot_state(
         &mut self,
         frame: Frame,

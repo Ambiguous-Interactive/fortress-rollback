@@ -105,45 +105,6 @@ impl<T: Config> SyncLayer<T> {
         queue.set_frozen_value_at(frame);
     }
 
-    /// Unfreezes the input queue for a specific player, the counterpart to
-    /// [`Self::freeze_player`].
-    ///
-    /// After this call, [`Self::add_remote_input`] for `player_handle` is no
-    /// longer silently dropped (the underlying [`InputQueue::add_input`] resumes
-    /// accepting inputs). Used when a previously gracefully-dropped slot is
-    /// reactivated by a hot-joining peer. Callers reactivating a slot at a
-    /// non-zero activation frame typically use
-    /// [`Self::reactivate_player_at_frame`] instead, which also repositions the
-    /// queue.
-    ///
-    /// # Errors
-    /// Returns [`FortressError::InvalidPlayerHandle`] if `player_handle` is out
-    /// of range for this sync layer (same validation as [`Self::freeze_player`]).
-    ///
-    /// [`InputQueue::add_input`]: crate::__internal::InputQueue::add_input
-    // dead_code: consumed by chunk 5's session orchestration; only the sync-layer
-    // primitive lands in this chunk.
-    #[cfg(feature = "hot-join")]
-    #[allow(dead_code)]
-    pub(crate) fn unfreeze_player(
-        &mut self,
-        player_handle: PlayerHandle,
-    ) -> Result<(), FortressError> {
-        if !player_handle.is_valid_player_for(self.num_players) {
-            return Err(FortressError::InvalidPlayerHandle {
-                handle: player_handle,
-                max_handle: PlayerHandle::new(self.num_players.saturating_sub(1)),
-            });
-        }
-        let len = self.input_queues.len();
-        let queue = self
-            .input_queues
-            .get_mut(player_handle.as_usize())
-            .ok_or_else(|| input_queue_oob(player_handle.as_usize(), len))?;
-        queue.unfreeze();
-        Ok(())
-    }
-
     /// Returns whether `player_handle`'s input queue is currently frozen
     /// (repeating its last confirmed input), or `false` for an out-of-range
     /// handle.
@@ -352,9 +313,7 @@ impl<T: Config> SyncLayer<T> {
     /// [`InputQueue::reset_to_frame`] itself (it reports a violation and leaves
     /// the queue unchanged); this method still returns `Ok(())` for a valid
     /// handle, since the per-queue primitive owns frame validation.
-    // dead_code: consumed by chunk 5's host orchestration.
     #[cfg(feature = "hot-join")]
-    #[allow(dead_code)]
     pub(crate) fn reactivate_player_at_frame(
         &mut self,
         player_handle: PlayerHandle,

@@ -31,33 +31,6 @@ fn queue_frozen(sync_layer: &SyncLayer<TestConfig>, handle: usize) -> bool {
         .is_frozen()
 }
 
-/// Test 7: `unfreeze_player` round-trips with `freeze_player`; invalid handle errors.
-#[test]
-fn unfreeze_player_roundtrips_with_freeze_player() {
-    let mut sync_layer = SyncLayer::<TestConfig>::new(2, 8);
-
-    assert!(!queue_frozen(&sync_layer, 0));
-    sync_layer
-        .freeze_player(PlayerHandle::new(0), Frame::NULL)
-        .expect("freeze valid handle");
-    assert!(queue_frozen(&sync_layer, 0));
-
-    sync_layer
-        .unfreeze_player(PlayerHandle::new(0))
-        .expect("unfreeze valid handle");
-    assert!(!queue_frozen(&sync_layer, 0));
-
-    // Invalid handle errors exactly like freeze_player.
-    let result = sync_layer.unfreeze_player(PlayerHandle::new(2));
-    match result {
-        Err(FortressError::InvalidPlayerHandle { handle, max_handle }) => {
-            assert_eq!(handle, PlayerHandle::new(2));
-            assert_eq!(max_handle, PlayerHandle::new(1));
-        },
-        other => panic!("Expected InvalidPlayerHandle error, got {other:?}"),
-    }
-}
-
 /// Test 8: `reactivate_player_at_frame` resets ONLY the target queue;
 /// invalid handle errors.
 #[test]

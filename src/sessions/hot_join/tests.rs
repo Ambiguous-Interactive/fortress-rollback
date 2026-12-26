@@ -8,6 +8,68 @@ use crate::telemetry::InvariantChecker;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 
+/// The two-player snapshot with the default size limit and no exclusions.
+fn capture_snapshot<T: Config>(
+    sync_layer: &SyncLayer<T>,
+    frame: Frame,
+    num_players: usize,
+) -> Result<Option<StateSnapshot>, FortressError>
+where
+    // `capture_snapshot_state` clones the saved state out of its cell.
+    T::State: Clone,
+{
+    capture_snapshot_with_max_wire_bytes(
+        sync_layer,
+        frame,
+        num_players,
+        DEFAULT_HOT_JOIN_MAX_SNAPSHOT_WIRE_BYTES,
+    )
+}
+
+fn capture_snapshot_with_max_wire_bytes<T: Config>(
+    sync_layer: &SyncLayer<T>,
+    frame: Frame,
+    num_players: usize,
+    max_snapshot_wire_bytes: usize,
+) -> Result<Option<StateSnapshot>, FortressError>
+where
+    // `capture_snapshot_state` clones the saved state out of its cell.
+    T::State: Clone,
+{
+    capture_snapshot_with_exclusions(
+        sync_layer,
+        frame,
+        num_players,
+        max_snapshot_wire_bytes,
+        &[],
+        ChecksumBasis::none(),
+    )
+}
+
+fn capture_npeer_snapshot_with_max_wire_bytes<T: Config>(
+    sync_layer: &SyncLayer<T>,
+    frame: Frame,
+    num_players: usize,
+    max_snapshot_wire_bytes: usize,
+    bridge_inputs: Vec<u8>,
+    bridge_statuses: Vec<ConnectionStatus>,
+) -> Result<Option<StateSnapshot>, FortressError>
+where
+    // `capture_snapshot_state` clones the saved state out of its cell.
+    T::State: Clone,
+{
+    capture_npeer_snapshot_with_exclusions(
+        sync_layer,
+        frame,
+        num_players,
+        max_snapshot_wire_bytes,
+        bridge_inputs,
+        bridge_statuses,
+        &[],
+        ChecksumBasis::none(),
+    )
+}
+
 /// A non-trivial state containing a `Vec` so we exercise variable-width
 /// state and the bounded-decode path. Derives the bounds the `hot-join`
 /// `Config::State` requires (and, under `sync-send`, `Send + Sync`, which a
