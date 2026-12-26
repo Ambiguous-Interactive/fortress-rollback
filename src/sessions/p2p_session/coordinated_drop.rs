@@ -173,12 +173,24 @@ impl<T: Config> P2PSession<T> {
 
     /// Whether `handle`'s queued intent must wait for the hot-join snapshot import.
     ///
-    /// Only an explicit intent waits: its participant set needs the certified exclusions the
-    /// snapshot carries. An automatic one never waits, so the snapshot gate cannot delay the
-    /// teardown after a coordinator loss.
+    /// An explicit intent waits: its participant set needs the certified exclusions the snapshot
+    /// carries. An automatic one does not, so the snapshot gate cannot delay the teardown after a
+    /// coordinator loss, unless this joiner still waits for proof of its commit.
     pub(super) fn queued_intent_must_wait_for_snapshot(&self, handle: PlayerHandle) -> bool {
-        !self.coordinated_drop.queued_automatic.contains(&handle)
-            && !self.coordinated_drop_epoch_is_imported()
+        self.coordinated_drop_must_wait_for_snapshot(
+            self.coordinated_drop.queued_automatic.contains(&handle),
+        )
+    }
+
+    /// Whether a removal must wait for the snapshot; see
+    /// [`Self::queued_intent_must_wait_for_snapshot`]. A removal that starts without the snapshot
+    /// reports an empty history, which no survivor can match.
+    fn coordinated_drop_must_wait_for_snapshot(&self, automatic: bool) -> bool {
+        #[cfg(feature = "hot-join")]
+        if self.join_awaits_commit_without_host() {
+            return true;
+        }
+        !automatic && !self.coordinated_drop_epoch_is_imported()
     }
 
     /// Whether an N-peer reactivation this peer takes part in can still widen its membership epoch:
@@ -309,7 +321,9 @@ impl<T: Config> P2PSession<T> {
             // would derive different quorums for one operation.
             #[cfg(feature = "hot-join")]
             {
-                if self.hot_join.endpoint_is_reserved(endpoint) {
+                if self.hot_join.endpoint_is_reserved(endpoint)
+                    || self.hot_join.endpoint_awaits_commit(endpoint)
+                {
                     continue;
                 }
             }
@@ -1698,7 +1712,7 @@ impl<T: Config> P2PSession<T> {
         // A joiner's epoch is not canonical until its snapshot is imported, so an explicit intent
         // waits (#749). An automatic one does not: a coordinator loss must not wait for the
         // snapshot.
-        if !automatic && !self.coordinated_drop_epoch_is_imported() {
+        if self.coordinated_drop_must_wait_for_snapshot(automatic) {
             return self.queue_coordinated_drop_intent(player_handle, automatic);
         }
 
@@ -2027,7 +2041,13 @@ impl<T: Config> P2PSession<T> {
         &self,
         prepare: &DropPrepare,
     ) -> bool {
-        let Some(first_target) = prepare.targets.first() else {
+        self.coordinated_drop_targets_are_one_endpoint(&prepare.targets)
+            && self.coordinated_drop_participants(&prepare.targets) == prepare.participants
+    }
+
+    /// Whether `targets` are exactly the handles of one remote endpoint.
+    pub(super) fn coordinated_drop_targets_are_one_endpoint(&self, targets: &[DropTarget]) -> bool {
+        let Some(first_target) = targets.first() else {
             return false;
         };
         let target_handle = PlayerHandle::new(usize::from(first_target.handle));
@@ -2035,7 +2055,7 @@ impl<T: Config> P2PSession<T> {
         else {
             return false;
         };
-        if prepare.targets.iter().any(|target| {
+        if targets.iter().any(|target| {
             !matches!(
                 self.player_reg
                     .handles
@@ -2057,13 +2077,11 @@ impl<T: Config> P2PSession<T> {
                 )
             })
             .count();
-        if prepare.targets.len() != canonical_targets {
-            return false;
-        }
-        self.coordinated_drop_participants(&prepare.targets) == prepare.participants
+        targets.len() == canonical_targets
     }
 
-    pub(super) fn coordinated_drop_validate_prepare(&self, prepare: &DropPrepare) -> bool {
+    /// Whether a prepare is well formed, whatever this session knows about the membership.
+    pub(super) fn coordinated_drop_prepare_is_canonical(&self, prepare: &DropPrepare) -> bool {
         if prepare.targets.is_empty()
             || prepare.targets.len() > self.num_players
             || prepare.participants.is_empty()
@@ -2087,7 +2105,11 @@ impl<T: Config> P2PSession<T> {
             return false;
         }
         // A forged coordinator must not open a second authority for the same participant set.
-        if prepare.participants.first().copied() != Some(prepare.operation.coordinator) {
+        prepare.participants.first().copied() == Some(prepare.operation.coordinator)
+    }
+
+    pub(super) fn coordinated_drop_validate_prepare(&self, prepare: &DropPrepare) -> bool {
+        if !self.coordinated_drop_prepare_is_canonical(prepare) {
             return false;
         }
         // A participant list that differs from the epoch would let one peer choose who certifies a
@@ -4162,6 +4184,8 @@ impl<T: Config> P2PSession<T> {
             }
             let result = match message {
                 DropControlMessage::Prepare(prepare) => {
+                    #[cfg(feature = "hot-join")]
+                    self.join_on_survivor_evidence(&prepare, source);
                     self.coordinated_drop_accept_prepare(prepare, Some(source))
                 },
                 DropControlMessage::Report(report) => {

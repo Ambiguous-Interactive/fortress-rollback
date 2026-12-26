@@ -2666,6 +2666,12 @@ impl<T: Config> P2PSession<T> {
         let Some(joiner) = self.hot_join.joiner.as_ref() else {
             return;
         };
+        // A join that fails closed before its apply can never finish. Go dark, or the survivors
+        // that reopened the slot wait forever for a joiner that still answers them (#1238).
+        if joiner.applied_frame.is_none() && self.halt_confirmed_ceiling.is_some() {
+            self.leave_unfinished_join();
+            return;
+        }
         if joiner.npeer {
             self.poll_hot_join_joiner_npeer();
             return;
@@ -3214,46 +3220,190 @@ impl<T: Config> P2PSession<T> {
     /// Ends a join that has applied no snapshot when its host, at `addr`, says goodbye. Returns
     /// `true` if that settled the event.
     ///
-    /// A buffered N-peer attempt was acked, so the coordinator may have committed it just before it
-    /// left, and then the survivors count on this joiner. The commit can arrive with the Goodbye or
-    /// shortly after it, so such a joiner first waits a few polls for it (see
-    /// [`Self::expire_commit_grace`]) while the ordinary path queues the coordinator's removal.
+    /// A joiner that holds a buffered attempt does not end here; see
+    /// [`Self::await_commit_without_host`].
     #[cfg(feature = "hot-join")]
     pub(super) fn end_join_on_host_goodbye(&mut self, addr: &T::Address) -> bool {
-        let Some(joiner) = self.hot_join.joiner.as_mut() else {
+        let Some(joiner) = self.hot_join.joiner.as_ref() else {
             return false;
         };
-        if joiner.applied_frame.is_some() || joiner.host_addr != *addr {
-            return false;
-        }
-        if joiner.buffered.is_some() {
-            joiner.commit_grace_polls = Some(NPEER_JOIN_LIFECYCLE_RESENDS);
+        if joiner.applied_frame.is_some() || joiner.buffered.is_some() || joiner.host_addr != *addr
+        {
             return false;
         }
         self.teardown_joiner_terminal();
         true
     }
 
+    /// Starts the wait for a commit when the coordinator, at `addr`, left or timed out while an
+    /// attempt was buffered. The ordinary path queues the coordinator's removal meanwhile.
+    ///
+    /// The attempt was acked, so the coordinator may have committed it just before it died, and
+    /// then the survivors need this joiner's vote to remove the coordinator. The proof is a late
+    /// `JoinCommitted`, or a survivor's removal that names this joiner as a voter
+    /// ([`Self::join_on_survivor_evidence`]). Without either,
+    /// [`Self::expire_commit_grace`] ends the join.
+    #[cfg(feature = "hot-join")]
+    pub(super) fn await_commit_without_host(&mut self, addr: &T::Address) {
+        if self.disconnect_behavior != DisconnectBehavior::ContinueWithout {
+            return;
+        }
+        let now = self.coordinated_drop_now();
+        if let Some(joiner) = self.hot_join.joiner.as_mut() {
+            if joiner.applied_frame.is_none()
+                && joiner.buffered.is_some()
+                && joiner.host_addr == *addr
+            {
+                joiner.commit_wait_started.get_or_insert(now);
+            }
+        }
+    }
+
+    /// Whether this joiner waits for proof of a commit; see [`Self::await_commit_without_host`].
+    #[cfg(feature = "hot-join")]
+    pub(super) fn join_awaits_commit_without_host(&self) -> bool {
+        self.hot_join.joiner.as_ref().is_some_and(|joiner| {
+            joiner.applied_frame.is_none() && joiner.commit_wait_started.is_some()
+        })
+    }
+
+    /// Applies the buffered snapshot when the `prepare` of survivor `source` proves that the join
+    /// committed although this joiner never heard so (#1238).
+    ///
+    /// A survivor counts a joining slot as a voter only once it knows the commit
+    /// ([`Self::coordinated_drop_membership_epoch`]), and only the attempt this joiner acked last,
+    /// the buffered one, can have committed. Only a removal of the coordinator is read: while the
+    /// coordinator lives, its own message settles the join.
+    #[cfg(feature = "hot-join")]
+    pub(super) fn join_on_survivor_evidence(
+        &mut self,
+        prepare: &crate::network::messages::DropPrepare,
+        source: u16,
+    ) {
+        let Some(joiner) = self.hot_join.joiner.as_ref() else {
+            return;
+        };
+        if joiner.torn_down
+            || joiner.applied_frame.is_some()
+            || joiner.buffered.is_none()
+            || self.halt_confirmed_ceiling.is_some()
+        {
+            return;
+        }
+        let removes_host = prepare.targets.iter().any(|target| {
+            self.coordinated_drop_handle_is_join_coordinator(PlayerHandle::new(usize::from(
+                target.handle,
+            )))
+        });
+        if removes_host
+            && prepare.participants.contains(&source)
+            && self.prepare_fits_buffered_snapshot(prepare)
+        {
+            self.apply_buffered_npeer_snapshot();
+        }
+    }
+
+    /// Whether this joiner would admit `prepare` once it applied the buffered snapshot. Checked
+    /// first, because an apply cannot be undone: a stale or malformed prepare proves nothing.
+    ///
+    /// The checks are those of [`Self::coordinated_drop_validate_prepare`], but the voters and the
+    /// generations are the ones that [`Self::apply_buffered_npeer_snapshot`] would install.
+    #[cfg(feature = "hot-join")]
+    fn prepare_fits_buffered_snapshot(
+        &self,
+        prepare: &crate::network::messages::DropPrepare,
+    ) -> bool {
+        let Some(joiner) = self.hot_join.joiner.as_ref() else {
+            return false;
+        };
+        let Some(buffered) = joiner.buffered.as_ref() else {
+            return false;
+        };
+        let Ok(local) = u16::try_from(joiner.local_handle.as_usize()) else {
+            return false;
+        };
+        let snapshot = &buffered.snapshot;
+        let is_target = |handle: u16| prepare.targets.iter().any(|target| target.handle == handle);
+        let mut voters = vec![local]; // alloc-bound: at most one entry per configured player slot.
+        for endpoint in self.player_reg.remotes.values() {
+            let handles = endpoint.handle_slice();
+            let raw = || {
+                handles
+                    .iter()
+                    .filter_map(|handle| u16::try_from(handle.as_usize()).ok())
+            };
+            if endpoint_carries_a_live_slot(handles, &snapshot.bridge_statuses)
+                && !raw().any(|handle| snapshot.certified_dropped.contains(&handle))
+            {
+                voters.extend(raw().min().filter(|handle| !is_target(*handle)));
+            }
+        }
+        voters.sort_unstable();
+        // A live slot may be one generation ahead at the sender, as in
+        // `coordinated_drop_target_generation_acceptable`.
+        let generation_fits = |handle: u16, generation: u16| {
+            snapshot
+                .bridge_statuses
+                .get(usize::from(handle))
+                .is_some_and(|carried| {
+                    let expected = carried.epoch.wrapping_add(u16::from(handle == local));
+                    (handle == local || !carried.disconnected)
+                        && (generation == expected || generation == expected.wrapping_add(1))
+                })
+        };
+        self.coordinated_drop_prepare_is_canonical(prepare)
+            && self.coordinated_drop_targets_are_one_endpoint(&prepare.targets)
+            && prepare.participants == voters
+            && generation_fits(
+                prepare.operation.coordinator,
+                prepare.operation.coordinator_generation,
+            )
+            && prepare
+                .targets
+                .iter()
+                .all(|target| generation_fits(target.handle, target.generation))
+    }
+
+    /// Ends a join that can no longer finish and tells every peer, so that the survivors close the
+    /// slot at once instead of after another disconnect timeout.
+    #[cfg(feature = "hot-join")]
+    fn leave_unfinished_join(&mut self) {
+        if self
+            .hot_join
+            .joiner
+            .as_ref()
+            .is_some_and(|joiner| !joiner.torn_down)
+        {
+            for endpoint in self.player_reg.remotes.values_mut() {
+                endpoint.queue_goodbye(0);
+            }
+        }
+        self.teardown_joiner_terminal();
+    }
+
     /// Tears the joiner down once the coordinator is gone and its commit can no longer be expected:
-    /// the attempt was aborted, or [`JoinerState::commit_grace_polls`] ran out. Returns `true` if it
+    /// the attempt was aborted, or the wait since [`JoinerState::commit_wait_started`] is over. Returns `true` if it
     /// did.
     #[cfg(feature = "hot-join")]
     fn expire_commit_grace(&mut self) -> bool {
+        let now = self.coordinated_drop_now();
         let Some(joiner) = self.hot_join.joiner.as_mut() else {
             return false;
         };
-        let Some(polls_left) = joiner.commit_grace_polls else {
+        let Some(started) = joiner.commit_wait_started else {
             return false;
         };
         if joiner.applied_frame.is_some() {
             return false;
         }
-        if joiner.buffered.is_some() && polls_left > 0 {
-            joiner.commit_grace_polls = Some(polls_left - 1);
+        if joiner.buffered.is_some()
+            && now.saturating_duration_since(started) < NPEER_JOIN_COMMIT_GRACE
+        {
             return false;
         }
         joiner.buffered = None;
-        self.teardown_joiner_terminal();
+        self.enter_fail_closed_disconnect_state_at(self.confirmed_frame_fold());
+        self.leave_unfinished_join();
         true
     }
 

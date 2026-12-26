@@ -184,9 +184,10 @@ Source: `P2PSession::coordinated_drop_membership_epoch` in
 Peers derive the same epoch from shared facts, except during an N-peer reactivation (#1006), where
 each peer changes its epoch when it applies a step itself. The coordinator counts a rejoined slot
 once it commits; a survivor counts it once it receives that commit or closes an unheard reopened
-attempt as committed. A survivor lifts a build-time reservation at its own reopen, and an abort
-re-adds it. Two peers can therefore derive different epochs, normally for a few round trips. A
-survivor that finds no commit evidence keeps the smaller epoch even if the coordinator committed.
+attempt as committed. That also holds for a build-time reservation, which a survivor lifts at its
+own reopen: until the commit, the reopened slot is no voter (#1238). Two peers can therefore derive
+different epochs, normally for a few round trips. A survivor that finds no commit evidence keeps the
+smaller epoch even if the coordinator committed.
 
 When both views have at least three members, that window cannot split the membership. A prepare's
 participant set must equal the receiver's own derivation
