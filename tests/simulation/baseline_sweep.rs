@@ -179,7 +179,7 @@ fn merge_depth_histogram(metrics: &[SessionMetrics]) -> [u64; RollbackDepthHisto
 /// The `p`-quantile (`p` in `(0, 1]`) rollback depth from a merged histogram.
 /// Bucket `i` covers depth `i + 1`; the final bucket (index 16) is reported as
 /// depth 17 (the ">16" catch-all). Returns 0 when no rollbacks were recorded.
-fn depth_percentile(hist: &[u64; RollbackDepthHistogram::BUCKETS], p: f64) -> u32 {
+pub(super) fn depth_percentile(hist: &[u64; RollbackDepthHistogram::BUCKETS], p: f64) -> u32 {
     let total: u64 = hist.iter().copied().fold(0u64, u64::saturating_add);
     if total == 0 {
         return 0;

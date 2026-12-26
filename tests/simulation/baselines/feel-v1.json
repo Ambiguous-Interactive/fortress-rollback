@@ -1,0 +1,78 @@
+[
+  {
+    "row": {
+      "n_players": 2,
+      "rtt_ms": 100,
+      "loss_pct": 1.0,
+      "held_inputs": true,
+      "seeds": 4
+    },
+    "stalls_per_min": 0.0,
+    "waits_per_min": 0.0,
+    "longest_freeze_ms": 0,
+    "start_freeze_ms": 0,
+    "corrections_per_min": 270.0,
+    "correction_depth_p50": 3,
+    "correction_depth_p99": 6,
+    "resimulated_frames_per_sec": 14.890625,
+    "kib_sent_per_sec": 3.9827117919921875,
+    "input_latency_ms": 16
+  },
+  {
+    "row": {
+      "n_players": 3,
+      "rtt_ms": 100,
+      "loss_pct": 1.0,
+      "held_inputs": true,
+      "seeds": 4
+    },
+    "stalls_per_min": 704.375,
+    "waits_per_min": 0.0,
+    "longest_freeze_ms": 64,
+    "start_freeze_ms": 304,
+    "corrections_per_min": 500.00000000000006,
+    "correction_depth_p50": 2,
+    "correction_depth_p99": 4,
+    "resimulated_frames_per_sec": 19.661458333333332,
+    "kib_sent_per_sec": 7.1184132893880205,
+    "input_latency_ms": 16
+  },
+  {
+    "row": {
+      "n_players": 4,
+      "rtt_ms": 100,
+      "loss_pct": 1.0,
+      "held_inputs": true,
+      "seeds": 4
+    },
+    "stalls_per_min": 807.421875,
+    "waits_per_min": 0.0,
+    "longest_freeze_ms": 64,
+    "start_freeze_ms": 544,
+    "corrections_per_min": 714.84375,
+    "correction_depth_p50": 2,
+    "correction_depth_p99": 4,
+    "resimulated_frames_per_sec": 27.0,
+    "kib_sent_per_sec": 11.169635772705078,
+    "input_latency_ms": 16
+  },
+  {
+    "row": {
+      "n_players": 4,
+      "rtt_ms": 50,
+      "loss_pct": 1.0,
+      "held_inputs": true,
+      "seeds": 4
+    },
+    "stalls_per_min": 0.9375,
+    "waits_per_min": 0.0,
+    "longest_freeze_ms": 16,
+    "start_freeze_ms": 304,
+    "corrections_per_min": 690.234375,
+    "correction_depth_p50": 2,
+    "correction_depth_p99": 4,
+    "resimulated_frames_per_sec": 21.24609375,
+    "kib_sent_per_sec": 13.485687255859375,
+    "input_latency_ms": 16
+  }
+]

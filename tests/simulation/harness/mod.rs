@@ -33,7 +33,7 @@ use crate::common::sim_net::{SimNet, SimPayloadMetadata, SimSocket, SimSocketBin
 use crate::common::stubs::{StateStub, StubConfig, StubInput};
 use crate::common::test_clock::TestClock;
 use fortress_rollback::hash::{fnv1a_hash, DeterministicHasher};
-use fortress_rollback::rng::{Pcg32, SeedableRng};
+use fortress_rollback::rng::{Pcg32, Rng, SeedableRng};
 use fortress_rollback::telemetry::CollectingObserver;
 use fortress_rollback::{
     Config, DesyncDetection, EventKind, FortressError, FortressEvent, FortressRequest, Frame,
@@ -432,6 +432,86 @@ pub struct RunOptions {
     /// trace.
     #[serde(default, skip_serializing_if = "is_false")]
     pub drop_journal_poll_probe: bool,
+    /// Author inputs that are held like a player holds a stick or a button,
+    /// instead of a new value on every step. `None` preserves every historical
+    /// run and trace. Mutually exclusive with [`Self::differential`], whose
+    /// reference history assumes the historical inputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_hold: Option<InputHold>,
+}
+
+/// The frame opportunities that brought a running peer no new frame. A match starts before every
+/// player is ready, so its first second is counted apart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FreezeLog {
+    pub start: FreezeTotals,
+    pub play: FreezeTotals,
+    opportunities: u64,
+    run: u64,
+    run_began_at_start: bool,
+}
+
+/// One phase of a [`FreezeLog`]. A freeze belongs to the phase it began in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FreezeTotals {
+    /// Opportunities the session refused because its prediction window was full.
+    pub stalls: u64,
+    /// Most opportunities in a row without a new frame, obeyed waits included.
+    pub longest: u64,
+}
+
+impl FreezeLog {
+    /// The opportunities that count as the start: one second.
+    const START: u64 = 62;
+
+    fn record(&mut self, advanced: bool, stalled: bool) {
+        let starting = self.opportunities < Self::START;
+        self.opportunities += 1;
+        if advanced {
+            self.run = 0;
+            return;
+        }
+        if self.run == 0 {
+            self.run_began_at_start = starting;
+        }
+        self.run += 1;
+        let phase = if self.run_began_at_start {
+            &mut self.start
+        } else {
+            &mut self.play
+        };
+        phase.stalls += u64::from(stalled);
+        phase.longest = phase.longest.max(self.run);
+    }
+}
+
+/// How long the simulated players hold one input, in steps. Each hold draws its
+/// length uniformly from `min_steps..=max_steps`, per seed and per player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputHold {
+    pub min_steps: u32,
+    pub max_steps: u32,
+}
+
+impl InputHold {
+    /// The input word of every step for `peer`. Two holds in a row never repeat
+    /// a word, so every hold really ends in a change.
+    fn words(self, seed: u64, peer: usize, steps: u32) -> Vec<u32> {
+        // One of 8 directions and 4 buttons, as in a typical controller state.
+        const WORDS: u32 = 8 * 16;
+        let stream = u64::try_from(peer).unwrap_or(u64::MAX);
+        let mut rng = Pcg32::new(seed ^ 0x4845_4C44_494E_5055, stream);
+        let steps = usize::try_from(steps).unwrap_or(usize::MAX);
+        let mut words = Vec::with_capacity(steps);
+        let mut word = 0;
+        while words.len() < steps {
+            word = (word + rng.gen_range(1..WORDS)) % WORDS;
+            let hold = rng.gen_range(self.min_steps..self.max_steps + 1);
+            words.extend((0..hold).map(|_| word));
+        }
+        words.truncate(steps);
+        words
+    }
 }
 
 /// Inclusive input-history interval retained by one observer at the receipt
@@ -1382,6 +1462,8 @@ pub struct RunReport {
     pub frame_opportunities: Vec<u64>,
     /// Opportunities suppressed because the `Obey` app model honored a wait.
     pub wait_frames_obeyed: Vec<u64>,
+    /// The frames each peer's player did not get, indexed by peer.
+    pub freezes: Vec<FreezeLog>,
     /// Largest `skip_frames` payload observed from each peer's session.
     pub wait_recommendation_max: Vec<u32>,
     /// Sum of all observed `skip_frames` payloads, before app policy filtering.
@@ -3195,6 +3277,14 @@ pub(crate) fn validate_run_options(
     if let Some(scope) = &options.component_scope {
         scope.validate(n)?;
     }
+    if let Some(hold) = options.input_hold {
+        if options.differential.is_some() {
+            return Err("input_hold and differential are mutually exclusive".to_owned());
+        }
+        if hold.min_steps == 0 || hold.min_steps > hold.max_steps {
+            return Err(format!("invalid input_hold {hold:?}"));
+        }
+    }
     if let Some(pct) = options.pct {
         if options.differential.is_some() {
             return Err("pct and differential drive orders are mutually exclusive".to_owned());
@@ -4063,6 +4153,12 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
     let mut frame_opportunities = vec![0_u64; n];
     let mut skew_targets_seen = vec![0_u64; n];
     let mut wait_frames_obeyed = vec![0_u64; n];
+    let mut freezes = vec![FreezeLog::default(); n];
+    let held_words: Vec<Vec<u32>> = options.input_hold.map_or_else(Vec::new, |hold| {
+        (0..n)
+            .map(|peer| hold.words(schedule.seed, peer, schedule.config.steps))
+            .collect()
+    });
     let mut wait_recommendation_max = vec![0_u32; n];
     let mut wait_recommendation_frames = vec![0_u64; n];
     let mut wait_recommendations_accepted = vec![0_u64; n];
@@ -4871,6 +4967,7 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                     if slot.session.current_state() != SessionState::Running {
                         break;
                     }
+                    let metrics_before = slot.session.metrics();
                     if wait_actuators[i].should_skip(frame_opportunities[i]) {
                         // Obeying a WaitRecommendation: poll/receive this step
                         // (done above) but skip the advance so the ahead peer
@@ -4897,7 +4994,13 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                             }
                         };
                         for handle in slot.session.local_player_handles() {
-                            let nominal = input_for::<I>(input_ordinal, i);
+                            let held = held_words
+                                .get(i)
+                                .and_then(|words| words.get(input_ordinal as usize));
+                            let nominal = held.map_or_else(
+                                || input_for::<I>(input_ordinal, i),
+                                |word| I::from_word(*word, *word, i),
+                            );
                             let actual = differential.map_or(nominal, |differential| {
                                 actual_differential_input(
                                     nominal,
@@ -5018,6 +5121,11 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
                             },
                         }
                     }
+                    let metrics = slot.session.metrics();
+                    freezes[i].record(
+                        metrics.visual_frames > metrics_before.visual_frames,
+                        metrics.stall_count > metrics_before.stall_count,
+                    );
                 }
                 if let Some(drive) = cpu_drives.get_mut(i).and_then(Option::as_mut) {
                     let frames_advanced = slot
@@ -6090,6 +6198,7 @@ fn run_inner_with_final_game_frame_offset<I: SimInput>(
         progress_samples,
         frame_opportunities,
         wait_frames_obeyed,
+        freezes,
         wait_recommendation_max: if schedule.schema_version >= 17 {
             wait_recommendation_max
         } else {
@@ -6341,6 +6450,54 @@ mod tests {
         assert_eq!(drive.evidence.charged_frames, 3);
         assert_eq!(drive.evidence.work_us, 24_000);
         assert_eq!(drive.evidence.remaining_delay_steps, 1);
+    }
+
+    #[test]
+    fn a_freeze_belongs_to_the_phase_it_began_in() {
+        let mut log = FreezeLog::default();
+        for _ in 0..FreezeLog::START - 2 {
+            log.record(true, false);
+        }
+        // Four stalls that begin in the first second, then a frame.
+        for _ in 0..4 {
+            log.record(false, true);
+        }
+        log.record(true, false);
+        // An obeyed wait and two stalls.
+        log.record(false, false);
+        log.record(false, true);
+        log.record(false, true);
+        assert_eq!(
+            log.start,
+            FreezeTotals {
+                stalls: 4,
+                longest: 4
+            }
+        );
+        assert_eq!(
+            log.play,
+            FreezeTotals {
+                stalls: 2,
+                longest: 3
+            }
+        );
+    }
+
+    #[test]
+    fn held_input_words_change_after_every_hold() {
+        let hold = InputHold {
+            min_steps: 3,
+            max_steps: 6,
+        };
+        let words = hold.words(1, 0, 2_000);
+        assert_eq!(words.len(), 2_000);
+        assert_eq!(words, hold.words(1, 0, 2_000));
+        assert_ne!(words, hold.words(1, 1, 2_000), "players differ");
+        assert_ne!(words, hold.words(2, 0, 2_000), "seeds differ");
+        let runs: Vec<usize> = words.chunk_by(|a, b| a == b).map(<[u32]>::len).collect();
+        let (_cut, whole) = runs.split_last().expect("runs");
+        assert_eq!(whole.iter().min(), Some(&3));
+        assert_eq!(whole.iter().max(), Some(&6));
     }
 
     #[test]

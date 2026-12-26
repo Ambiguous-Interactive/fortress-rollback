@@ -227,6 +227,7 @@ fn remap_options(options: &RunOptions, removed: usize, steps: u32) -> RunOptions
         pct: options.pct,
         live_graceful_target: options.live_graceful_target,
         drop_journal_poll_probe: options.drop_journal_poll_probe,
+        input_hold: options.input_hold,
     }
 }
 
@@ -1071,6 +1072,7 @@ mod tests {
             progress_samples: Vec::new(),
             frame_opportunities: Vec::new(),
             wait_frames_obeyed: Vec::new(),
+            freezes: Vec::new(),
             wait_recommendation_max: Vec::new(),
             wait_recommendation_frames: Vec::new(),
             wait_recommendations_accepted: Vec::new(),
@@ -1296,6 +1298,10 @@ mod tests {
             pct: None,
             live_graceful_target: true,
             drop_journal_poll_probe: true,
+            input_hold: Some(super::super::InputHold {
+                min_steps: 2,
+                max_steps: 5,
+            }),
         };
         let (candidate, mapped) = remove_peer(&schedule, &options, 1).expect("can remove peer");
 
@@ -1310,6 +1316,7 @@ mod tests {
         assert_eq!(mapped.disconnect_timeout, Some(Duration::from_secs(90)));
         assert!(mapped.live_graceful_target);
         assert!(mapped.drop_journal_poll_probe);
+        assert_eq!(mapped.input_hold, options.input_hold);
         assert_eq!(mapped.pending_output_probe_link, Some((2, 0)));
         assert_eq!(mapped.receipt_range_probe_target, Some(1));
         assert_eq!(
