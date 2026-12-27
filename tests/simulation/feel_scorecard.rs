@@ -586,22 +586,30 @@ fn trouble_run(row: FeelRow, seed: u64, trouble: Trouble) {
     schedule.events.sort_by_key(|(step, _)| *step);
     let mut options = row.options();
     options.disconnect_timeout = Some(web_time::Duration::from_secs(1));
+    options.probe_confirmed_at = Some(schedule.config.steps - 80);
     let report = run_with_input::<StubInput>(&schedule, &options);
     let context = format!("{row:?}, seed {seed}, {trouble:?}");
-    let slowest = report.final_confirmed[..last].iter().min().unwrap();
-    assert!(
-        *slowest > 380,
-        "{context}: stopped at {:?}",
-        report.final_confirmed
-    );
+    assert_eq!(report.probe_confirmed.len(), row.n_players, "{context}");
+    for (before, after) in report.probe_confirmed[..last]
+        .iter()
+        .zip(&report.final_confirmed)
+    {
+        assert!(*after > before + 30, "{context}: {before} to {after}");
+    }
     for order in &report.peer_dropped_order_by_peer[..last] {
         assert!(
             order.iter().all(|slot| usize::from(*slot) == last),
             "{context}: removed {order:?}"
         );
     }
-    // The removed player may have confirmed last inputs of its own that nobody else received.
     for failure in &report.verdict.failures {
+        // The last player may halt. The others must still be running at the end.
+        if let OracleFailure::EndProgress { peer, .. } | OracleFailure::SessionError { peer, .. } =
+            failure
+        {
+            assert_eq!(*peer, last, "{context}: {failure:?}");
+        }
+        // The removed player may have confirmed last inputs of its own that nobody else received.
         if let OracleFailure::ConfirmedInputDivergence {
             peer, first_author, ..
         }
