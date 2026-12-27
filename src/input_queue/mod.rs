@@ -1,16 +1,7 @@
-//! Input queue management for rollback networking.
+//! Player inputs in a ring, and what to predict for a frame whose input has not arrived.
 //!
-//! This module provides [`InputQueue`] for managing player inputs in a circular buffer,
-//! along with prediction strategies for handling missing inputs during rollback.
-//!
-//! # Prediction Strategies
-//!
-//! Prediction strategies determine what input to use when a player's confirmed input
-//! hasn't arrived yet. The following strategies are available:
-//!
-//! - [`PredictionStrategy`] - Trait for custom prediction strategies
-//! - [`RepeatLastConfirmed`] - Default strategy (repeats last confirmed input)
-//! - [`BlankPrediction`] - Strategy that returns default input
+//! [`InputQueue`] holds one player's inputs. [`PredictionStrategy`] is the trait for a
+//! prediction, with [`RepeatLastConfirmed`] (the default) and [`BlankPrediction`].
 
 mod prediction;
 
@@ -26,56 +17,31 @@ use crate::{
 };
 use std::cmp;
 
-/// The length of the input queue. This describes the number of inputs Fortress Rollback can hold at the same time per player.
+/// The number of inputs a queue holds: 7 under Kani, to keep the proofs tractable.
 ///
-/// For Kani verification, we use a smaller queue (7 elements) to keep verification tractable.
-/// This is sufficient to prove the invariants hold for the circular buffer logic.
-///
-/// # Note
-///
-/// This constant is re-exported in [`__internal`](crate::__internal) for testing and fuzzing.
-/// It is not part of the stable public API.
-///
-/// # Formal Specification Alignment
-/// - **TLA+**: `QUEUE_LENGTH` in `specs/tla/InputQueue.tla` (set to 3 for model checking)
-/// - **Z3**: `INPUT_QUEUE_LENGTH` in `tests/test_z3_verification.rs` (128)
-/// - **Kani**: Uses 7 for tractable verification, production uses 128
-/// - **formal-spec.md**: INV-4 (queue length bounds), INV-5 (index validity)
+/// Re-exported in [`__internal`](crate::__internal) for tests and fuzzing. Not part of the
+/// stable public API.
 #[cfg(kani)]
 pub const INPUT_QUEUE_LENGTH: usize = 7;
 
-/// The length of the input queue. This describes the number of inputs Fortress Rollback can hold at the same time per player.
-/// At 60fps, 128 frames = ~2.1 seconds of input history.
+/// The number of inputs a queue holds by default: about 2.1 s at 60 fps.
 ///
-/// # Note
+/// `QUEUE_LENGTH` in `specs/tla/InputQueue.tla` (3 there), `INPUT_QUEUE_LENGTH` in
+/// `tests/verification/z3.rs`, INV-4 and INV-5 in `docs/specs/formal-spec.md`.
 ///
-/// This constant is re-exported in [`__internal`](crate::__internal) for testing and fuzzing.
-/// It is not part of the stable public API.
-///
-/// # Formal Specification Alignment
-/// - **TLA+**: `QUEUE_LENGTH` in `specs/tla/InputQueue.tla` (set to 3 for model checking)
-/// - **Z3**: `INPUT_QUEUE_LENGTH` in `tests/test_z3_verification.rs` (128)
-/// - **formal-spec.md**: INV-4 requires `0 ≤ q.length ≤ INPUT_QUEUE_LENGTH`
+/// Re-exported in [`__internal`](crate::__internal) for tests and fuzzing. Not part of the
+/// stable public API.
 #[cfg(not(kani))]
 pub const INPUT_QUEUE_LENGTH: usize = 128;
 
-/// The maximum allowed frame delay. Must be less than [`INPUT_QUEUE_LENGTH`] to ensure
-/// the circular buffer doesn't overflow when advancing the queue head.
+/// The largest frame delay for a queue of the default length.
 ///
-/// This constraint was discovered through Kani formal verification of the `add_input` function.
+/// Up to this, the first delayed input fits into the ring
+/// (`z3_proof_frame_delay_prevents_overflow`). Sessions use the limit of their own configured
+/// length.
 ///
-/// # Note
-///
-/// This constant is re-exported in [`__internal`](crate::__internal) for testing and fuzzing.
-/// It is not part of the stable public API.
-///
-/// # Formal Specification Alignment
-/// - **Kani**: `kani_add_input_no_overflow` proof verifies this constraint
-/// - **Z3**: `z3_proof_frame_delay_prevents_overflow` in `tests/test_z3_verification.rs`
-/// - **formal-spec.md**: Ensures SAFE-1 (no buffer overflow) holds
-///
-/// Note: This constant is primarily used for testing. Production code uses
-/// the configurable `max_frame_delay()` method on `InputQueueConfig` or `InputQueue`.
+/// Re-exported in [`__internal`](crate::__internal) for tests and fuzzing. Not part of the
+/// stable public API.
 pub const MAX_FRAME_DELAY: usize = INPUT_QUEUE_LENGTH - 1;
 
 fn circular_index_add(index: usize, offset: usize, modulus: usize) -> Option<usize> {
@@ -96,18 +62,15 @@ fn frame_distance_usize(from: Frame, to: Frame) -> Option<usize> {
     usize::try_from(from.distance_to(to)?).ok()
 }
 
-/// The exact contiguous interval of confirmed inputs still queryable from an
-/// [`InputQueue`]. Both endpoints are inclusive.
+/// The contiguous confirmed inputs that an [`InputQueue`] still holds, both ends included.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RetainedInputRange {
     pub(crate) first: Frame,
     pub(crate) last: Frame,
 }
 
-/// A checked retained-history or backfill operation could not be applied.
-///
-/// Kept internal because the coordinated-drop session layer translates these
-/// storage failures into its public operation failure vocabulary.
+/// Why a retained-history or backfill operation was refused. The coordinated-drop layer turns it
+/// into its own error.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RetainedHistoryError {
     InvalidFrame {
@@ -139,135 +102,83 @@ pub(crate) enum RetainedHistoryError {
     Invariant,
 }
 
-/// `InputQueue` handles inputs for a single player and saves them in a circular array.
-/// Valid inputs are between `head` and `tail`.
+/// The inputs of one player in a ring: storage, input delay, prediction, and the first wrong
+/// prediction. `specs/tla/InputQueue.tla` models it.
 ///
-/// This is the core circular buffer for managing player inputs in rollback networking.
-/// It handles:
-/// - Input storage with configurable queue length
-/// - Frame delay support
-/// - Input prediction when actual inputs haven't arrived
-/// - Tracking of incorrect predictions for rollback
-///
-/// # Note
-///
-/// This type is re-exported in [`__internal`](crate::__internal) for testing and fuzzing.
-/// It is not part of the stable public API.
-///
-/// # Formal Specification
-///
-/// - **TLA+**: `specs/tla/InputQueue.tla`
-/// - **Kani**: `kani_input_queue_proofs` module (invariant verification)
-/// - **Z3**: `tests/test_z3_verification.rs` (circular buffer arithmetic)
+/// Re-exported in [`__internal`](crate::__internal) for tests and fuzzing. Not part of the
+/// stable public API.
 #[derive(Debug, Clone)]
 pub struct InputQueue<T>
 where
     T: Config,
 {
-    /// The head of the queue. The newest `PlayerInput` is saved here
+    /// The slot of the next input. The newest input is one before it.
     head: usize,
-    /// The tail of the queue. The oldest `PlayerInput` still valid is saved here.
+    /// The slot of the oldest input.
     tail: usize,
-    /// The current length of the queue.
     length: usize,
-    /// Denotes if we still are in the first frame, an edge case to be considered by some methods.
+    /// Whether the next input is the first one, so that the frames before it are filled from 0.
     first_frame: bool,
 
-    /// The last frame added by the user
+    /// The frame of the newest input, with the delay applied.
     last_added_frame: Frame,
-    /// The first frame in the queue that is known to be an incorrect prediction
+    /// The first frame that is known to be predicted wrongly.
     first_incorrect_frame: Frame,
-    /// The last frame that has been requested. We make sure to never delete anything after this, as we would throw away important data.
+    /// The last frame that was requested. Nothing from there on may be discarded.
     last_requested_frame: Frame,
 
-    /// The delay in frames by which inputs are sent back to the user. This can be set during initialization.
+    /// The input delay in frames.
     frame_delay: usize,
 
-    /// The player index this queue is for (used for prediction strategy)
+    /// For the prediction strategy.
     player_index: usize,
 
-    /// The length of the input queue (circular buffer).
-    /// This is configurable at construction time. Default is INPUT_QUEUE_LENGTH (128).
+    /// The slots of the ring.
     queue_length: usize,
 
-    /// The configured queue length that input delays are validated against.
-    /// Equal to `queue_length` except in P2P rings, which hold twice as many
-    /// frames (#894); see `SyncLayer::try_for_p2p`.
+    /// The length that input delays are checked against. A P2P ring holds twice as many frames
+    /// (#894); see `SyncLayer::try_for_p2p`.
     configured_length: usize,
 
-    /// Monotonic observation bit for the stable sometimes-state registry:
-    /// retained ring occupancy has reached `configured_length - 1`, the
-    /// boundary a ring of exactly the configured length would fill.
-    /// Observation only; it never participates in queue behavior.
+    /// Whether the ring ever held `configured_length - 1` inputs. For the sometimes-state
+    /// registry only.
     within_one_slot_of_capacity_seen: bool,
 
-    /// Monotonic observation bit: retained ring occupancy has reached
-    /// `queue_length - 1`, one slot below the ring's physical capacity. P2P
-    /// rings hold twice the configured length (#894), so this boundary is
-    /// separate from `within_one_slot_of_capacity_seen`. Observation only; it
-    /// never participates in queue behavior.
+    /// The same for `queue_length - 1`, one below what the ring can hold.
     within_one_slot_of_physical_capacity_seen: bool,
 
-    /// Our cyclic input queue
     inputs: ProofVec<PlayerInput<T::Input>>,
-    /// A pre-allocated prediction we are going to use to return predictions from.
+    /// The open prediction. Its frame is NULL when there is none.
     prediction: PlayerInput<T::Input>,
 
-    /// The last confirmed input for this player. This is deterministic across all peers
-    /// because confirmed inputs are synchronized via the network protocol.
-    /// Used as the basis for predictions to ensure determinism.
+    /// The newest confirmed input, or in a frozen queue the one at the agreed frame. Every peer
+    /// confirms the same inputs, so predictions from the same one agree.
     last_confirmed_input: Option<T::Input>,
 
-    /// One confirmed input at the global rollback-window floor displaced by a
-    /// full recovery batch. The bounded side slot keeps that floor queryable
-    /// for cross-player rollback while the ring holds the arriving batch.
+    /// The input at the rollback-window floor, when a full recovery batch took its slot in the
+    /// ring. Another player's rollback may still ask for it.
     reclaimed_floor_input: Option<PlayerInput<T::Input>>,
 
-    /// Whether this queue is frozen. A frozen queue silently ignores
-    /// [`Self::add_input`] calls, leaving the most recently added input as the
-    /// final confirmed value forever. Used by the session layer to support
-    /// graceful peer drop: when a remote peer disconnects with the
-    /// `ContinueWithout` policy, the dropped peer's queue is frozen so
-    /// remaining peers can keep simulating using the dropped peer's last
+    /// A frozen queue ignores [`Self::add_input`], so a removed player repeats its last
     /// confirmed input.
     frozen: bool,
 }
 
-/// Prediction, retained-history queries, and backfill installation for
-/// [`InputQueue`].
-///
-/// Extracted from `input_queue/mod.rs` as a behavior-preserving module split
-/// (#593). These remain inherent methods on [`InputQueue`].
+/// Predictions, retained history and backfill.
 mod query;
 pub(crate) use query::PredictionCheckpoint;
 
-/// Input admission, queue advancement, and invariants for [`InputQueue`].
-///
-/// Extracted from `input_queue/mod.rs` as a behavior-preserving module split
-/// (#593). These remain inherent methods on [`InputQueue`].
+/// Adding inputs, and the invariants.
 mod admission;
 
 impl<T: Config> InputQueue<T> {
-    /// Creates a new input queue with the default queue length (INPUT_QUEUE_LENGTH).
-    ///
-    /// Note: This function exists for backward compatibility and testing.
-    /// The main construction path uses `with_queue_length` via `SyncLayer::with_queue_length`.
-    ///
-    /// # Returns
-    /// Returns `None` if the default queue length is invalid (should never happen).
+    /// A queue of the default length, for tests. `None` if it cannot be reserved.
     #[must_use]
     pub fn new(player_index: usize) -> Option<Self> {
         Self::with_queue_length(player_index, INPUT_QUEUE_LENGTH)
     }
 
-    /// Creates a new input queue with a custom queue length.
-    ///
-    /// # Arguments
-    /// * `player_index` - The index of the player this queue is for
-    /// * `queue_length` - The size of the circular buffer. Must be at least 2.
-    ///
-    /// # Returns
-    /// Returns `None` if `queue_length < 2` or the requested buffer cannot be reserved.
+    /// A queue of `queue_length` slots. `None` if that is below 2 or cannot be reserved.
     #[must_use]
     pub fn with_queue_length(player_index: usize, queue_length: usize) -> Option<Self> {
         match Self::try_with_queue_length(player_index, queue_length) {
@@ -292,21 +203,15 @@ impl<T: Config> InputQueue<T> {
         Self::try_with_ring_capacity(player_index, queue_length, queue_length)
     }
 
-    /// Creates a queue whose delay limit comes from `configured_length` but
-    /// whose ring holds `ring_capacity` frames (#894; see
-    /// `SyncLayer::try_for_p2p`). `ring_capacity` below `configured_length`
-    /// is raised to it.
+    /// A queue whose delay limit comes from `configured_length`, and whose ring holds
+    /// `ring_capacity` frames, or `configured_length` if that is more (#894; see
+    /// `SyncLayer::try_for_p2p`).
     pub(crate) fn try_with_ring_capacity(
         player_index: usize,
         configured_length: usize,
         ring_capacity: usize,
     ) -> Result<Self, FortressError> {
-        // Return the structured error WITHOUT logging: this fallible constructor
-        // is wrapped by the infallible `with_queue_length`, which reports the
-        // violation. Logging here too would emit duplicate telemetry for the
-        // same invalid input. (Matches `SavedStates::try_new`,
-        // `TimeSync::try_with_config`, and `SyncLayer::try_with_queue_length`,
-        // which all stay silent and let their wrapper report.)
+        // Not reported here: `with_queue_length` reports it, and twice would be noise.
         if configured_length < 2 {
             return Err(InvalidRequestKind::QueueLengthTooSmall {
                 length: configured_length,
@@ -342,37 +247,33 @@ impl<T: Config> InputQueue<T> {
         })
     }
 
-    /// Returns the queue length (size of the circular buffer).
+    /// The slots of the ring.
     pub fn queue_length(&self) -> usize {
         self.queue_length
     }
 
-    /// Returns whether retained ring occupancy has ever reached one slot below
-    /// the configured queue length.
+    /// Whether the ring ever held one input less than the configured length.
     pub(crate) fn within_one_slot_of_capacity_seen(&self) -> bool {
         self.within_one_slot_of_capacity_seen
     }
 
-    /// Returns whether retained ring occupancy has ever reached one slot below
-    /// the ring's physical capacity (`queue_length`).
+    /// Whether the ring ever held one input less than it has slots.
     pub(crate) fn within_one_slot_of_physical_capacity_seen(&self) -> bool {
         self.within_one_slot_of_physical_capacity_seen
     }
 
-    /// Returns the maximum allowed frame delay for this queue: the configured
-    /// queue length minus one. A P2P ring holds more frames than that (#894),
-    /// but the delay limit stays at the configured length.
+    /// The largest input delay: the configured length minus one, although a P2P ring holds more
+    /// (#894).
     pub fn max_frame_delay(&self) -> usize {
         self.configured_length.saturating_sub(1)
     }
 
-    /// Returns the first frame in the queue that is known to be an incorrect prediction.
+    /// The first frame that is known to be predicted wrongly.
     pub fn first_incorrect_frame(&self) -> Frame {
         self.first_incorrect_frame
     }
 
-    /// Checks that `cut` names an input retained by a live queue and can
-    /// therefore be used by a later transactional freeze.
+    /// Checks that a freeze at `cut` can succeed: the queue is live and holds that input.
     pub(crate) fn validate_freeze_at_cut(&self, cut: Frame) -> Result<(), RetainedHistoryError> {
         if !cut.is_valid() {
             return Err(RetainedHistoryError::InvalidFrame { frame: cut });
@@ -385,9 +286,7 @@ impl<T: Config> InputQueue<T> {
             .map_err(|_error| RetainedHistoryError::MissingRetainedInput { frame: cut })
     }
 
-    /// Applies a freeze whose cut was successfully checked by
-    /// [`Self::validate_freeze_at_cut`] without introducing a second fallible
-    /// phase.
+    /// Freezes at a cut that [`Self::validate_freeze_at_cut`] accepted.
     pub(crate) fn freeze_at_prevalidated_cut(&mut self, cut: Frame) {
         let Ok(()) = self.validate_freeze_at_cut(cut) else {
             report_violation!(
@@ -399,9 +298,7 @@ impl<T: Config> InputQueue<T> {
             return;
         };
         let Ok(input) = self.retained_confirmed_input(cut) else {
-            // Unreachable by construction: `validate_freeze_at_cut` succeeded at
-            // the top of this call and nothing mutates the queue in between.
-            // Retained as fail-closed defense.
+            // Cannot happen: the check above succeeded, and nothing changed since.
             report_violation!(
                 ViolationSeverity::Critical,
                 ViolationKind::InputQueue,
@@ -414,30 +311,17 @@ impl<T: Config> InputQueue<T> {
         self.frozen = true;
     }
 
-    /// Discards confirmed frames **before** the given `frame` from the queue.
-    /// All confirmed frames are guaranteed to be synchronized between players,
-    /// so there is no need to save the inputs anymore.
-    ///
-    /// Note: After calling `discard_confirmed_frames(5)`, frames 0-4 are discarded
-    /// and frame 5 becomes the new tail (oldest frame in queue).
+    /// Discards the inputs before `frame`, but never the newest one or what may still be
+    /// requested. Confirmed inputs are the same everywhere, so nobody needs them again.
     pub fn discard_confirmed_frames(&mut self, mut frame: Frame) {
-        // An EMPTY queue holds nothing to discard — return quietly (chunk-N5
-        // noise downgrade, S34 residual 5). A hot-join reactivated queue
-        // (`reset_to_frame`: blanked ring, `length == 0`) is legitimately
-        // empty while the session's confirmed frame still trails the slot's
-        // first post-reactivation input, and every survivor advance in that
-        // window used to land in the offset arm below with an Error-severity
-        // "Discard offset N exceeds queue length 0" violation. Neither arm
-        // below is meaningful on an empty ring: the `frame >=
-        // last_added_frame` arm would fabricate `length = 1` out of a
-        // blanked slot, and the offset arm's `checked_sub(length == 0)`
-        // failure was the reported noise. Skipping is vacuously correct in
-        // every shape (there are no confirmed entries to drop).
+        // Nothing to discard. A reopened queue ([`Self::reset_to_frame`]) is empty while the
+        // confirmed frame still trails its first input, and the arms below would report that or
+        // invent an entry.
         if self.length == 0 {
             return;
         }
 
-        // we only drop frames until the last frame that was requested, otherwise we might delete data still needed
+        // Never discard what may still be requested.
         if !self.last_requested_frame.is_null() {
             frame = cmp::min(frame, self.last_requested_frame);
         }
@@ -448,11 +332,8 @@ impl<T: Config> InputQueue<T> {
             self.reclaimed_floor_input = None;
         }
 
-        // move the tail to "delete inputs", wrap around if necessary
         if frame >= self.last_added_frame {
-            // delete all but most recent - set tail to the position of the most recent input
-            // The most recent input is at (head - 1), so tail should point there
-            // This maintains the circular buffer invariant: length = (head - tail) mod queue_length
+            // Keep only the newest input, one before `head`.
             self.tail = if self.head == 0 {
                 self.queue_length - 1
             } else {
@@ -461,11 +342,8 @@ impl<T: Config> InputQueue<T> {
             self.length = 1;
         } else if let Some(tail_input) = self.inputs.get(self.tail) {
             if frame <= tail_input.frame {
-                // The target frame is at or before the current tail - nothing to delete
-                // (frames before tail don't exist in the queue)
+                // Nothing that old is left.
             } else {
-                // Discard frames from tail up to (but not including) 'frame'
-                // After this, 'frame' becomes the new tail
                 let tail_frame = tail_input.frame;
                 let Some(offset) = frame_distance_usize(tail_frame, frame) else {
                     report_violation!(
@@ -505,28 +383,13 @@ impl<T: Config> InputQueue<T> {
         }
     }
 
-    /// Returns the game input of a single player for a given frame.
-    /// If that input does not exist, returns a prediction instead.
+    /// The input for `requested_frame`, or a prediction from the last confirmed input if it has
+    /// not arrived. Peers with the same confirmed input predict the same. GGPO predicts from the
+    /// last added input, which depends on local timing.
     ///
-    /// # Determinism
-    ///
-    /// When predicting, this method uses `RepeatLastConfirmed` strategy, which returns
-    /// the last confirmed input for this player (or default if none confirmed yet).
-    ///
-    /// This is deterministic because:
-    /// - `last_confirmed_input` is only updated when confirmed inputs arrive
-    /// - Confirmed inputs are synchronized across all peers via the network protocol
-    /// - Therefore all peers have the same `last_confirmed_input` for any given player
-    ///
-    /// This is DIFFERENT from the original GGPO approach of using "last added" input,
-    /// which depended on local timing and caused desyncs.
-    ///
-    /// # Returns
-    /// Returns `None` if called when a prediction error exists or if the requested frame
-    /// is before the oldest frame in the queue. In normal operation, this should not happen.
+    /// `None` if a wrong prediction is still open, or if the frame is older than the queue.
     pub fn input(&mut self, requested_frame: Frame) -> Option<(T::Input, InputStatus)> {
-        // No one should ever try to grab any input when we have a prediction error.
-        // Doing so means that we're just going further down the wrong path.
+        // Going on would only simulate further from a wrong input.
         if !self.first_incorrect_frame.is_null() {
             report_violation!(
                 ViolationSeverity::Error,
@@ -537,7 +400,7 @@ impl<T: Config> InputQueue<T> {
             return None;
         }
 
-        // Remember the last requested frame number for later. We'll need this in add_input() to drop out of prediction mode.
+        // `add_input` ends the prediction with it.
         self.last_requested_frame = requested_frame;
 
         if let Some(input) = self.reclaimed_floor_input {
@@ -546,7 +409,6 @@ impl<T: Config> InputQueue<T> {
             }
         }
 
-        // Verify that we request a frame that still exists
         let tail_input = self.inputs.get(self.tail)?;
         if requested_frame < tail_input.frame {
             report_violation!(
@@ -559,9 +421,7 @@ impl<T: Config> InputQueue<T> {
             return None;
         }
 
-        // We currently don't have a prediction frame
         if self.prediction.frame.as_i32() < 0 {
-            //  If the frame requested is in our range, fetch it out of the queue and return it.
             let Some(mut offset) = frame_distance_usize(tail_input.frame, requested_frame) else {
                 report_violation!(
                     ViolationSeverity::Error,
@@ -586,7 +446,6 @@ impl<T: Config> InputQueue<T> {
                     return None;
                 };
                 offset = index;
-                // Verify circular buffer indexing correctness
                 let input_at_offset = self.inputs.get(offset)?;
                 if input_at_offset.frame != requested_frame {
                     report_violation!(
@@ -602,36 +461,17 @@ impl<T: Config> InputQueue<T> {
                 return Some((input_at_offset.input, InputStatus::Confirmed));
             }
 
-            // The requested frame isn't in the queue. This means we need to return a prediction frame.
-            // Use RepeatLastConfirmed strategy with the synchronized last_confirmed_input.
-            // This is deterministic because last_confirmed_input is only updated when
-            // confirmed inputs arrive, which are synchronized across all peers.
             let predicted_input = RepeatLastConfirmed.predict(
                 requested_frame,
                 self.last_confirmed_input,
                 self.player_index,
             );
-            // A prediction episode always begins at the queue's FIRST MISSING
-            // frame: `last_added_frame + 1`, or frame 0 on a queue that has
-            // never accepted an input (`advance_queue_head` gap-fills a virgin
-            // queue from frame 0, so frame 0 is always its first physical add).
-            // Inputs are added strictly sequentially, so this keeps
-            // `prediction.frame` equal to the next arrival's frame for the
-            // whole episode: every arrival is compared against the episode's
-            // frozen value in `add_input_by_frame`, and no arrival can land
-            // below `prediction.frame`. Entering at `requested_frame` instead
-            // would let a rollback re-simulation that starts above this queue's
-            // missing window (ordinary N>=3 cross-endpoint jitter) skip the
-            // misprediction comparison for every frame in
-            // `[last_added_frame + 1, requested_frame)`, permanently swallowing
-            // rollback for that window (finding F17). Mirrors `AddRemoteInput`
-            // in `specs/tla/InputQueue.tla`, which compares every sequential
-            // arrival unconditionally. Only the episode's frame bookkeeping
-            // starts at the first missing frame; the returned VALUE covers any
-            // requested frame at or beyond it.
-            // The single expression covers the virgin case: `Frame::NULL` is
-            // -1, so `last_added_frame + 1` evaluates to frame 0 — the first
-            // frame a virgin queue physically adds — without overflow.
+            // A prediction starts at the first missing frame, even if a later one was requested.
+            // Then every input that arrives is compared with it. A rollback that begins above
+            // this queue's gap requests such a later frame. Starting there would skip the
+            // comparison for the frames before it, and they would never be corrected (F17).
+            // `AddRemoteInput` in `specs/tla/InputQueue.tla` compares every arrival too.
+            // `Frame::NULL` is -1, so a queue without inputs starts at frame 0.
             let entry_frame = safe_frame_add!(
                 self.last_added_frame,
                 1,
@@ -643,7 +483,6 @@ impl<T: Config> InputQueue<T> {
             };
         }
 
-        // We must be predicting, so we return the prediction frame contents.
         if self.prediction.frame.is_null() {
             report_violation!(
                 ViolationSeverity::Critical,
@@ -656,86 +495,28 @@ impl<T: Config> InputQueue<T> {
         Some((prediction_to_return.input, InputStatus::Predicted))
     }
 
-    /// Freezes this input queue. After this call, [`Self::add_input`] becomes a
-    /// no-op (silently dropping subsequent inputs without advancing the queue),
-    /// and the most recently added input remains the queue's permanent
-    /// confirmed value.
-    ///
-    /// Used by the session layer to support graceful peer drop. The
-    /// `Disconnected` status reported to game code for a frozen player is
-    /// produced by the `connect_status.disconnected` flag at the
-    /// [`crate::sync_layer::SyncLayer`] level, not by this queue. This method
-    /// only stops further mutations to the queue so remaining peers can keep
-    /// reading the last confirmed value deterministically.
+    /// Freezes the queue: [`Self::add_input`] does nothing from now on, and the newest input
+    /// stays the confirmed one. The sync layer, not the queue, reports the player as
+    /// `Disconnected`.
     pub fn freeze(&mut self) {
         self.frozen = true;
     }
 
-    /// Freezes this input queue at a specific **agreed freeze frame**, rolling
-    /// the queue's `last_confirmed_input` back to the value confirmed at
-    /// `freeze_frame` before freezing.
+    /// Freezes the queue with the value confirmed at the agreed `freeze_frame`.
     ///
-    /// # Why this exists (graceful peer drop under packet loss)
+    /// Survivors may have received a removed player's inputs up to different frames. If each
+    /// repeated its own last one, their histories would differ. Every survivor received the
+    /// agreed frame, so its value is the same for all.
     ///
-    /// When a peer drops in an N≥3 full-mesh session using
-    /// `DisconnectBehavior::ContinueWithout`, every survivor freezes the dropped
-    /// slot so it repeats the dropped peer's last good input forever. Without
-    /// coordination, each survivor would repeat *its own* last received input —
-    /// but under packet loss survivors may have received the dropped peer's
-    /// inputs through **different** frames (per-link delivery; a now-terminal
-    /// endpoint never re-supplies them). One survivor freezing at frame 10's
-    /// value while another freezes at frame 8's value yields divergent confirmed
-    /// history — a silent desync.
-    ///
-    /// The session layer computes a single **agreed freeze frame** `F` as the
-    /// global minimum across all peers of each peer's received frame for the
-    /// dropped slot (see `update_player_disconnects` /
-    /// `remote_disconnect_snapshot` in `p2p_session.rs`). Because `F` is a global
-    /// min, every survivor has a confirmed input *at* `F` (each received at least
-    /// through `F`), and that value is identical across survivors. Rolling
-    /// `last_confirmed_input` back to the value at `F` therefore makes every
-    /// survivor repeat the **same** deterministic value. The existing
-    /// `disconnect_frame` rollback then re-simulates any survivor's extra frames
-    /// (`F+1..received`) using that agreed value, converging confirmed history.
-    ///
-    /// # Behavior
-    ///
-    /// While the queue is **not yet frozen**:
-    /// - If `freeze_frame` is [`Frame::NULL`], there is no agreed freeze frame to
-    ///   roll back to — the expected case for a reserved hot-join slot frozen
-    ///   from frame 0 (no confirmed inputs yet) or a peer dropped before any
-    ///   confirmed input. Leave `last_confirmed_input` **unchanged** and freeze
-    ///   **silently**: this is a normal "no agreed frame" signal, *not* a
-    ///   violation (mirroring [`Self::set_frozen_value_at`]'s NULL no-op).
-    /// - If `freeze_frame` is non-NULL and a confirmed input exists at that frame
-    ///   in the ring buffer (via [`Self::confirmed_input`]), set
-    ///   `last_confirmed_input` to that input's value, then freeze.
-    /// - If `freeze_frame` is non-NULL but no confirmed input exists at that frame
-    ///   (e.g. evicted from the ring buffer, or never received), leave
-    ///   `last_confirmed_input` **unchanged** (fail-safe), report a
-    ///   [`ViolationSeverity::Warning`] violation describing the miss, and still
-    ///   freeze. This never panics.
-    ///
-    /// If the queue is already frozen, this is a no-op (mirrors [`Self::freeze`]
-    /// idempotence and avoids mutating an already-settled frozen value).
+    /// Without an input at that frame the value stays and a warning is reported. [`Frame::NULL`]
+    /// means that no frame was agreed (a slot reserved from the start, or a player removed
+    /// before its first input), so it reports nothing. A frozen queue does not change; see
+    /// [`Self::set_frozen_value_at`].
     pub(crate) fn freeze_at(&mut self, freeze_frame: Frame) {
         if self.frozen {
             return;
         }
 
-        // Best-effort initial value-set, then freeze. The convergence guarantee
-        // — rolling the frozen value DOWN to the global-min agreed frame `F` on
-        // the direct-detection / re-adjust paths — is provided separately by
-        // [`Self::set_frozen_value_at`], driven from
-        // `P2PSession::disconnect_player_at_frames`. Here we seed an initial
-        // value and flip the frozen flag.
-        //
-        // `Frame::NULL` is the expected "no agreed freeze frame" case (a reserved
-        // hot-join slot frozen from frame 0; a drop before any confirmed input):
-        // `roll_confirmed_input_to` is already a no-op for it and there is no
-        // value to seed, so freeze silently — not a violation, mirroring
-        // `set_frozen_value_at`. Only a *non-NULL* frame missing from the ring
-        // (evicted or never received) is unexpected and warrants the `Warning`.
         if !freeze_frame.is_null() && !self.roll_confirmed_input_to(freeze_frame) {
             report_violation!(
                 ViolationSeverity::Warning,
@@ -748,44 +529,14 @@ impl<T: Config> InputQueue<T> {
         self.frozen = true;
     }
 
-    /// Rolls an **already-frozen** queue's `last_confirmed_input` to the value
-    /// confirmed at `frame`, if one exists. This is the non-idempotent
-    /// counterpart to [`Self::freeze_at`]: where `freeze_at` only seeds a value
-    /// while transitioning *into* the frozen state (and no-ops once frozen),
-    /// this method intentionally *updates* a queue that is already frozen.
+    /// Moves the value of a frozen queue to the one confirmed at `frame`.
     ///
-    /// # Why this exists (closing the under-loss desync on the direct paths)
+    /// A survivor that detects the loss itself freezes at the last frame it received. The
+    /// survivors then agree on a lower one, and [`Self::freeze_at`] does not change a frozen
+    /// queue. So the session calls this whenever it sets or lowers the slot's `last_frame`.
     ///
-    /// `freeze_at` rolls the frozen value to the agreed freeze frame `F` only on
-    /// the gossip-propagation path, where the session supplies a global-min `F`.
-    /// On the **direct-detection** paths (own-endpoint timeout, `remove_player`),
-    /// the survivor that detected the drop freezes at its OWN locally-received
-    /// frame, which under asymmetric packet loss can be HIGHER than the global
-    /// min. The disconnect machinery later converges every survivor's
-    /// `local_connect_status[handle].last_frame` DOWN to the same global-min `F`
-    /// (`disconnect_player_at_frames` mins it on the re-adjust branch), but
-    /// `freeze_at` is idempotent and would never lower the already-frozen value.
-    ///
-    /// This method is the chokepoint fix: whenever the disconnect machinery
-    /// sets/lowers `status.last_frame` for a frozen handle, the session calls
-    /// this with the new `last_frame`, re-rolling the frozen value to track `F`
-    /// **down**. Because every survivor converges `status.last_frame` to the
-    /// identical global min, and every survivor received the dropped peer's
-    /// input at `F` (`F` is the min, hence `<=` each survivor's received frame),
-    /// the re-rolled value is byte-identical across survivors — closing the
-    /// desync.
-    ///
-    /// # Behavior (fail-safe)
-    ///
-    /// - If the queue is **not** frozen, this is a no-op (it never seeds a value
-    ///   on a live queue; only the freeze transition may do that).
-    /// - If `frame` is [`Frame::NULL`], this is a no-op (no agreed frame yet).
-    /// - If the queue is frozen and a confirmed input exists at `frame`, sets
-    ///   `last_confirmed_input` to that value.
-    /// - If the queue is frozen, `frame` is non-NULL, but no confirmed input
-    ///   exists at `frame` (evicted from the ring buffer, or never received),
-    ///   the value is left **unchanged** (fail-safe) and a
-    ///   [`ViolationSeverity::Warning`] is reported. This never panics.
+    /// Does nothing on a live queue or for [`Frame::NULL`]. Without an input at `frame` the
+    /// value stays and a warning is reported.
     pub(crate) fn set_frozen_value_at(&mut self, frame: Frame) {
         if !self.frozen {
             return;
@@ -803,15 +554,8 @@ impl<T: Config> InputQueue<T> {
         }
     }
 
-    /// Sets `last_confirmed_input` to the value confirmed at `frame`, returning
-    /// whether a confirmed input was found and applied.
-    ///
-    /// Shared lookup helper for [`Self::freeze_at`] and
-    /// [`Self::set_frozen_value_at`]. Returns `false` (leaving
-    /// `last_confirmed_input` unchanged) when `frame` is [`Frame::NULL`] or when
-    /// no confirmed input exists at `frame` (evicted or never received). Never
-    /// panics. The caller decides whether and how to report a violation, since
-    /// the two callers want different wording.
+    /// Sets `last_confirmed_input` to the input at `frame`. Returns whether there was one; the
+    /// callers report a miss in their own words.
     fn roll_confirmed_input_to(&mut self, frame: Frame) -> bool {
         if frame.is_null() {
             return false;
@@ -825,117 +569,44 @@ impl<T: Config> InputQueue<T> {
         }
     }
 
-    /// Returns whether this queue has been frozen via [`Self::freeze`].
+    /// Whether the queue is frozen.
     #[must_use]
     pub fn is_frozen(&self) -> bool {
         self.frozen
     }
 
-    /// Re-freezes a queue that was reopened by [`Self::reset_to_frame`],
-    /// restoring `value` (the caller-captured **pre-reopen**
-    /// `last_confirmed_input`) as the frozen value.
+    /// Freezes the queue with `value`: when a join is aborted, for a drop at a frame that only
+    /// the reactivation floor knows, and for a joiner's empty slots.
     ///
-    /// This is the **abort-path inverse** of `reset_to_frame` for the N-peer
-    /// hot-join survivor: on a coordinator `JoinAborted`, a survivor that
-    /// already reopened the dropped slot at the activation frame `F` must
-    /// return it to the reserved/frozen state, repeating the identical agreed
-    /// value every survivor shares. The value must be captured by the caller
-    /// **before** the reopen: `reset_to_frame` itself preserves
-    /// `last_confirmed_input`, but any real joiner input confirmed by the
-    /// reopened queue before the abort arrives overwrites it (`add_input`
-    /// tracks the latest confirmed input) — restoring whatever the queue
-    /// currently holds could therefore leak the aborted attempt's input into
-    /// the frozen stream, diverging from survivors that never received it.
-    /// The session separately restores the pre-reopen connection status.
-    ///
-    /// [`Self::freeze_at`] cannot be used for this: a frame-targeted re-freeze
-    /// would look up `confirmed_input` in the ring buffer that
-    /// `reset_to_frame` blanked (or that now holds the aborted attempt's
-    /// frames `>= F`), fail, and report a spurious violation for what is a
-    /// deliberate, specified restore. Any post-reopen ring contents become
-    /// unreachable (a frozen disconnected slot is served from
-    /// `last_confirmed_input` past its connection status `last_frame`, and a
-    /// future re-serve repositions the queue through `reset_to_frame` again,
-    /// which re-blanks the ring). Idempotent given the same `value`.
+    /// After an aborted join, `value` must be from before the reopen, because an input of the
+    /// joiner that was confirmed since then replaced it, and other survivors may never have
+    /// received that input. [`Self::freeze_at`] cannot do this: the reset emptied the ring.
     #[cfg(feature = "hot-join")]
     pub(crate) fn refreeze_with_value(&mut self, value: Option<T::Input>) {
         self.last_confirmed_input = value;
         self.frozen = true;
     }
 
-    /// Unfreezes this queue, re-enabling [`Self::add_input`].
-    ///
-    /// This is the counterpart to [`Self::freeze`]. It is used when a slot that
-    /// was gracefully dropped (and therefore frozen, repeating its last
-    /// confirmed input forever) is reactivated by a hot-joining peer: the slot
-    /// must stop auto-confirming the frozen value and resume accepting that
-    /// peer's real inputs.
-    ///
-    /// Unfreezing alone does **not** reposition the queue. Because the queue's
-    /// `last_added_frame` is still whatever it was when the slot froze, the very
-    /// next [`Self::add_input`] would have to be the immediately sequential
-    /// frame. Callers reactivating a slot at a non-zero activation frame should
-    /// therefore follow this with `Self::reset_to_frame`, which both unfreezes
-    /// and repositions the queue to accept inputs from the activation frame
-    /// onward.
+    /// Lets the queue accept inputs again. The next one must still follow `last_added_frame`;
+    /// `Self::reset_to_frame` also moves the queue to another frame.
     #[cfg(feature = "hot-join")]
     pub fn unfreeze(&mut self) {
         self.frozen = false;
     }
 
-    /// Repositions the queue so that its **next accepted input is for game frame
-    /// `frame`**, exactly as if the queue had just finished confirming every
-    /// frame before `frame`.
+    /// Moves the queue so that its next input is the one for `frame`, as if all earlier ones
+    /// were confirmed. A hot-join uses it when a slot is reopened, and for a joiner that starts
+    /// at a snapshot.
     ///
-    /// This is the core hot-join primitive. It is used in two places:
-    /// - On a **host** reactivating a frozen/reserved slot, where
-    ///   `last_confirmed_input` holds the frozen value (the deterministic
-    ///   prediction base for frames `>= frame` until the joiner's real inputs
-    ///   arrive).
-    /// - On a **fresh joiner** layer fast-forwarded to a snapshot's activation
-    ///   frame, where `last_confirmed_input` is `None` (the queue has never seen
-    ///   an input).
+    /// The queue is live and empty afterwards. `last_confirmed_input` stays: on a reopened slot
+    /// it is the frozen value, from which every peer predicts. A new joiner has none.
     ///
-    /// In both cases `last_confirmed_input` is **preserved** — it is the value
-    /// [`Self::input`] predicts with, and clearing it would change the
-    /// deterministic prediction seen by other peers.
-    ///
-    /// # Postconditions (on success, i.e. `frame` is non-negative)
-    /// - [`Self::is_frozen`] returns `false`.
-    /// - The next [`Self::add_input`] whose effective frame (`frame +
-    ///   frame_delay`) equals `frame + frame_delay` is accepted (returns a real
-    ///   frame, not [`Frame::NULL`]); concretely, with the queue's current
-    ///   `frame_delay`, `add_input(input @ frame)` is accepted and subsequent
-    ///   sequential inputs (`frame + 1`, `frame + 2`, …) are accepted too.
-    /// - Until a real input for `frame` arrives, [`Self::input`] for `frame` (or
-    ///   any later frame) returns a prediction built from the preserved
-    ///   `last_confirmed_input` via [`RepeatLastConfirmed`].
-    /// - The circular buffer is realigned so that [`Self::confirmed_input`] —
-    ///   which indexes absolutely as `inputs[f % queue_length]` — keeps working
-    ///   after the reset: once `add_input(input @ frame)` is accepted,
-    ///   `confirmed_input(frame + frame_delay)` returns that input.
-    ///
-    /// # Pre-activation `confirmed_input` surface
-    /// After a reset to `F`, the only confirmed slot that exists before the first
-    /// real input is the phantom predecessor: `confirmed_input(last_added_frame)`
-    /// (i.e. `F + frame_delay - 1`, the frame just before the first accepted
-    /// input) returns the preserved `last_confirmed_input` (the frozen value on a
-    /// reactivated host queue, or `T::Input::default()` if none was preserved) —
-    /// semantically correct for that pre-activation frame. [`Self::confirmed_input`]
-    /// for any frame *below* that returns
+    /// [`Self::confirmed_input`] then knows one earlier frame, the one just before the first
+    /// input. It returns the kept value, or the default input. Any frame below gives
     /// [`InvalidRequestKind::NoConfirmedInput`].
-    /// Callers (the chunk-5 session orchestration) must therefore never request a
-    /// reactivated slot's `confirmed_input` for frames below its activation frame
-    /// minus one.
     ///
-    /// For `frame == 0` with `frame_delay == 0` this reproduces fresh-queue
-    /// behavior: `last_added_frame` becomes [`Frame::NULL`] and `first_frame`
-    /// becomes `true`, so the first-input path of [`Self::add_input`] is taken.
-    ///
-    /// # No-op on invalid input
-    /// `frame` must be non-negative. On a negative or [`Frame::NULL`] frame this
-    /// reports a violation and leaves the queue **unchanged** (it does not
-    /// panic).
+    /// At frame 0 without a delay the next input counts as the first one. A negative frame is
+    /// reported and changes nothing.
     #[cfg(feature = "hot-join")]
     pub(crate) fn reset_to_frame(&mut self, frame: Frame) {
         if frame.as_i32() < 0 {
@@ -948,15 +619,8 @@ impl<T: Config> InputQueue<T> {
             return;
         }
 
-        // `last_added_frame` is the frame stamp of the most recently accepted
-        // input *with frame delay applied*. After this reset the next accepted
-        // input is for game `frame`, so its delayed stamp is `frame +
-        // frame_delay`. `add_input` requires `input.frame + frame_delay ==
-        // last_added_frame + 1` (unless `last_added_frame.is_null()`), so we set
-        // `last_added_frame = frame + frame_delay - 1`. Compute it with checked
-        // arithmetic and bail (leaving the queue unchanged) on overflow, matching
-        // the file's arithmetic-safety idiom. We do this *before* mutating any
-        // field so the early return preserves the queue's prior state.
+        // The next input is stamped `frame + frame_delay` and must follow `last_added_frame`.
+        // Computed first, so that an overflow changes nothing.
         let Some(delayed) = frame.checked_add(self.frame_delay as i32) else {
             report_violation!(
                 ViolationSeverity::Error,
@@ -978,72 +642,35 @@ impl<T: Config> InputQueue<T> {
             return;
         };
 
-        // Re-blank every slot so `input(frame)` predicts cleanly: `input`
-        // errors if the requested frame is before `inputs[tail].frame`, and a
-        // NULL tail-slot frame (slot `tail == 0` below) is always `<=` any
-        // valid requested frame.
+        // `input` refuses frames before the oldest one, and NULL is before every frame.
         for slot in self.inputs.iter_mut() {
             *slot = PlayerInput::blank_input(Frame::NULL);
         }
 
-        // Align the empty circular buffer so the *next* accepted write lands at
-        // the absolute slot `confirmed_input` reads for that frame.
-        // `confirmed_input(f)` indexes absolutely as `inputs[f % queue_length]`;
-        // a normally-filled queue upholds "frame X lives at slot X %
-        // queue_length" because it starts at `head == 0` and advances one slot
-        // per sequential add. The next add here is for the delayed frame `frame
-        // + frame_delay` (== `new_last_added + 1` == `delayed`), so we must place
-        // `head`/`tail` at `delayed % queue_length`. (The previous `head = tail =
-        // 0` broke this: a write for frame F landed at slot 0 but
-        // `confirmed_input(F)` looked at slot `F % queue_length`.)
-        //
-        // `delayed` is known non-negative here: `frame >= 0` (guarded above) and
-        // `self.frame_delay` is a `usize`, so `frame + frame_delay >= 0`. The
-        // `as usize` cast is therefore lossless for the in-range value.
+        // `confirmed_input` reads frame `f` from slot `f % queue_length`, so the next input must
+        // go there. `delayed` is not negative, so the cast is lossless.
         let next_slot = (delayed.as_i32() as usize) % self.queue_length;
         self.head = next_slot;
         self.tail = next_slot;
         self.length = 0;
         self.last_added_frame = new_last_added;
-        // For `frame == 0, frame_delay == 0`, `new_last_added == Frame::NULL`,
-        // which puts the queue back on the fresh-queue first-input path.
         self.first_frame = self.last_added_frame.is_null();
         self.first_incorrect_frame = Frame::NULL;
         self.last_requested_frame = Frame::NULL;
         self.prediction = PlayerInput::blank_input(Frame::NULL);
         self.reclaimed_floor_input = None;
         self.frozen = false;
-        // `last_confirmed_input` is intentionally preserved: it is the
-        // deterministic prediction base (frozen value on a reactivated host
-        // queue, `None` on a fresh joiner queue).
 
-        // Seed the "phantom previous input" slot when the queue is *not* on the
-        // first-input path. `add_input(frame)` routes through
-        // `advance_queue_head`, which (with `first_frame == false`) derives its
-        // expected next frame from the slot just behind `head` — i.e. the
-        // most-recently-added position. With `head == next_slot`, that slot is
-        // `next_slot - 1` (wrapping to `queue_length - 1` when `next_slot == 0`).
-        // The circular-buffer contract `add_input_by_frame` upholds is that this
-        // slot's frame equals `last_added_frame`; without restoring it the
-        // (just-blanked, NULL-framed) slot would make `advance_queue_head`
-        // expect frame 0 and attempt a spurious gap-fill, dropping the input. We
-        // stamp it with `last_added_frame` and the preserved confirmed value.
-        // `input` predicts via `last_confirmed_input`, not this slot, but
-        // `confirmed_input(F - 1)` does read it: a coordinated drop of a
-        // reactivated slot that cuts at `F - 1` digests it, and it must equal
-        // the reactivation floor's frozen value, which captures the same
-        // preserved value (#964).
-        // When `last_added_frame.is_null()` (`first_frame == true`, the frame-0
-        // path) `advance_queue_head` ignores this slot entirely, so we leave it
-        // blank.
+        // `advance_queue_head` takes the next expected frame from the slot before `head`.
+        // Without this entry it would expect frame 0 and drop the input. A coordinated drop that
+        // cuts just before the first input reads the entry too. It must equal the frozen value
+        // of the reactivation floor, which comes from the same input (#964). At frame 0 without
+        // a delay it is not needed.
         if !self.last_added_frame.is_null() {
             let phantom = PlayerInput {
                 frame: self.last_added_frame,
                 input: self.last_confirmed_input.unwrap_or_default(),
             };
-            // Phantom predecessor lives at `head - 1`, wrapping. `next_slot` and
-            // `queue_length` are both valid here, so this is a plain modular
-            // predecessor (no `saturating_sub` masking an out-of-range index).
             let phantom_position = if next_slot == 0 {
                 self.queue_length - 1
             } else {
