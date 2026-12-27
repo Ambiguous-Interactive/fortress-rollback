@@ -2066,7 +2066,7 @@ When enabled, the `Config` and `NonBlockingSocket` traits require their associat
 
 ```toml
 [dependencies]
-fortress-rollback = { version = "0.16", features = ["sync-send"] }
+fortress-rollback = { version = "0.17", features = ["sync-send"] }
 ```
 
 **Without `sync-send`:**
@@ -2110,7 +2110,7 @@ all, so that configuration cannot compile.)
 
 ```toml
 [dependencies]
-fortress-rollback = { version = "0.16", features = ["tokio"] }
+fortress-rollback = { version = "0.17", features = ["tokio"] }
 ```
 
 **Example usage:**
@@ -2160,7 +2160,7 @@ serializer or allocation failures.
 
 ```toml
 [dependencies]
-fortress-rollback = { version = "0.16", features = ["json"] }
+fortress-rollback = { version = "0.17", features = ["json"] }
 ```
 
 **Example usage:**
@@ -2192,7 +2192,7 @@ Enables runtime invariant checking in release builds. Normally, invariant checks
 
 ```toml
 [dependencies]
-fortress-rollback = { version = "0.16", features = ["paranoid"] }
+fortress-rollback = { version = "0.17", features = ["paranoid"] }
 ```
 
 **Use cases:**
@@ -2213,7 +2213,7 @@ joined.
 
 ```toml
 [dependencies]
-fortress-rollback = { version = "0.16", features = ["hot-join"] }
+fortress-rollback = { version = "0.17", features = ["hot-join"] }
 ```
 
 #### `loom`
@@ -2308,15 +2308,15 @@ Most features are independent and can be combined freely. Here's a matrix showin
 ```toml
 # Standard multi-threaded game
 [dependencies]
-fortress-rollback = { version = "0.16", features = ["sync-send"] }
+fortress-rollback = { version = "0.17", features = ["sync-send"] }
 
 # Async server with Tokio
 [dependencies]
-fortress-rollback = { version = "0.16", features = ["sync-send", "tokio"] }
+fortress-rollback = { version = "0.17", features = ["sync-send", "tokio"] }
 
 # Debugging production issues
 [dependencies]
-fortress-rollback = { version = "0.16", features = ["sync-send", "paranoid"] }
+fortress-rollback = { version = "0.17", features = ["sync-send", "paranoid"] }
 
 ```
 

@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-27
+
 ### Changed
 
 - **Breaking:** with three or more machines the game no longer stops 11 to 26 times a second at 100 to 150 ms RTT. It may run `2 * max_prediction` frames past the confirmed frame and keeps one more state than that. The default input queue fits a window of 63, not 127 (#1244).
@@ -986,7 +988,7 @@ ggrs = "0.11"
 
 # After
 [dependencies]
-fortress-rollback = "0.16"
+fortress-rollback = "0.17"
 ```
 
 ### Import Path Change
@@ -1046,7 +1048,8 @@ fn handle_inputs(inputs: &[(MyInput, InputStatus)]) { ... }
 
 For detailed migration instructions, see [docs/migration.md](docs/migration.md).
 
-[Unreleased]: https://github.com/wallstop/fortress-rollback/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/wallstop/fortress-rollback/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/wallstop/fortress-rollback/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/wallstop/fortress-rollback/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/wallstop/fortress-rollback/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/wallstop/fortress-rollback/compare/v0.13.0...v0.14.0
