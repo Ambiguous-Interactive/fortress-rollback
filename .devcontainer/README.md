@@ -470,8 +470,8 @@ npm install --global \
 
 # actionlint (GitHub Actions linter)
 # Use the version and SHA-256 from the Dockerfile (this is the amd64 archive)
-curl --proto '=https' --tlsv1.2 -sSfL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o /tmp/actionlint.tar.gz
-echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  /tmp/actionlint.tar.gz" | sha256sum -c -
+curl --proto '=https' --tlsv1.2 -sSfL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o /tmp/actionlint.tar.gz &&
+echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  /tmp/actionlint.tar.gz" | sha256sum -c - &&
 sudo tar -xzf /tmp/actionlint.tar.gz -C /usr/local/bin actionlint
 rm /tmp/actionlint.tar.gz
 

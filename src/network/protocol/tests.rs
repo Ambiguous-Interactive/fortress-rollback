@@ -10435,6 +10435,27 @@ fn a_batch_showing_half_the_pending_output_limit_is_acknowledged_at_once() {
 // Methods that only tests call. They live here because the package leaves this file out (#1269).
 
 impl<T: Config> UdpProtocol<T> {
+    /// The peer asks for a copy.
+    pub(crate) fn request_input_for_tests(&mut self, request: InputRequest) {
+        self.on_input_request(request);
+    }
+
+    /// When the peer last sent a new input, and a new report.
+    pub(crate) fn seed_last_news_for_tests(&mut self, input: Instant, report: Instant) {
+        self.last_new_input = Some(input);
+        self.last_new_report = Some(report);
+    }
+
+    /// The messages that wait to be sent.
+    pub(crate) fn queued_kinds_for_tests(&self) -> Vec<crate::MessageKind> {
+        self.send_queue.iter().map(Message::kind).collect()
+    }
+
+    /// The peer sends a copy.
+    pub(crate) fn relay_input_for_tests(&mut self, copy: &RelayedInput) {
+        self.on_relayed_input(copy);
+    }
+
     /// Makes the peer look silent without advancing an injected clock.
     pub(crate) fn set_last_recv_time_for_tests(&mut self, at: Instant) {
         self.last_recv_time = at;
@@ -10626,27 +10647,6 @@ impl<T: Config> UdpProtocol<T> {
             .get(handle.as_usize())
             .copied()
             .unwrap_or(Frame::NULL)
-    }
-
-    /// The peer asks for a copy.
-    pub(crate) fn request_input_for_tests(&mut self, request: InputRequest) {
-        self.on_input_request(request);
-    }
-
-    /// When the peer last sent a new input, and a new report.
-    pub(crate) fn seed_last_news_for_tests(&mut self, input: Instant, report: Instant) {
-        self.last_new_input = Some(input);
-        self.last_new_report = Some(report);
-    }
-
-    /// The messages that wait to be sent.
-    pub(crate) fn queued_kinds_for_tests(&self) -> Vec<crate::MessageKind> {
-        self.send_queue.iter().map(Message::kind).collect()
-    }
-
-    /// The peer sends a copy.
-    pub(crate) fn relay_input_for_tests(&mut self, copy: &RelayedInput) {
-        self.on_relayed_input(copy);
     }
 
     /// Direct pending-output length for unit tests that must observe queue

@@ -430,3 +430,26 @@ fn a_player_asks_at_full_speed_when_the_author_has_just_fallen_silent() {
     assert!(!asks(false, true, 200, 0), "its reports still arrive");
     assert!(!asks(false, true, 200, 1500), "silent for long");
 }
+
+/// After ten seconds without a request, a needed copy is asked for at full speed again.
+#[test]
+fn a_long_pause_forgets_useless_requests() {
+    let requests_left = |pause: u64| {
+        let mut session = session(8);
+        for _ in 0..60 {
+            session.sync_layer.advance_frame();
+        }
+        let now = Instant::now();
+        let ago = |seconds| now.checked_sub(Duration::from_secs(seconds)).unwrap();
+        let mut missing = Missing {
+            inputs: Late(Some((ago(20), Frame::new(60)))),
+            asked_at: Some(ago(pause)),
+            useless_requests: 1000,
+            ..Missing::default()
+        };
+        session.recover_from(AUTHOR, &mut missing, now).unwrap();
+        missing.useless_requests
+    };
+    assert_eq!(requests_left(9), 1001);
+    assert_eq!(requests_left(10), 1);
+}

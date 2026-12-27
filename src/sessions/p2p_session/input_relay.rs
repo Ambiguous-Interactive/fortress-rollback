@@ -90,11 +90,14 @@ struct Limit {
 impl Limit {
     fn allows(&mut self, now: Instant, interval: Duration) -> bool {
         let ahead = self.paid_until.saturating_duration_since(now);
-        let allowed = ahead <= interval.saturating_mul(ANSWERS_AT_ONCE - 1);
-        if allowed {
-            self.paid_until = self.paid_until.max(now) + interval;
+        if ahead > interval.saturating_mul(ANSWERS_AT_ONCE - 1) {
+            return false;
         }
-        allowed
+        let Some(paid_until) = self.paid_until.max(now).checked_add(interval) else {
+            return false;
+        };
+        self.paid_until = paid_until;
+        true
     }
 }
 
@@ -355,11 +358,11 @@ impl<T: Config> P2PSession<T> {
             input: again.input || (inputs >= ASK_AFTER && is_far(received)),
             reports: again.reports || (reports >= ASK_AFTER && is_far(reported)),
         };
+        let forgotten = |at| now.saturating_duration_since(at) >= REMEMBER;
+        if missing.asked_at.is_some_and(forgotten) {
+            missing.useless_requests = 0;
+        }
         if !needed.input && !needed.reports {
-            let forgotten = |at| now.saturating_duration_since(at) >= REMEMBER;
-            if missing.asked_at.is_some_and(forgotten) {
-                missing.useless_requests = 0;
-            }
             return Some(());
         }
         // Two machines must agree, if there are two.

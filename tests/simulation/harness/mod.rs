@@ -46,9 +46,11 @@ use oracle::{
     validate_violation_allowlist, HealLiveness, InputFingerprint, Oracle, OracleFailure, Verdict,
     ViolationSignature, ViolationSource, DEFAULT_VIOLATION_ALLOWLIST, POST_HEAL_MIN_ADVANCE,
 };
+#[cfg(feature = "hot-join")]
+use schedule::hot_join_host_for_slot;
 use schedule::{
-    hot_join_host_for_slot, validate_schedule, AppModel, BackgroundNoise, CpuFeedbackPolicy,
-    DropPolicy, FrameModel, SavePolicy, Schedule, ScheduleEvent, WaitRecommendationPolicy,
+    validate_schedule, AppModel, BackgroundNoise, CpuFeedbackPolicy, DropPolicy, FrameModel,
+    SavePolicy, Schedule, ScheduleEvent, WaitRecommendationPolicy,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
