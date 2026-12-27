@@ -234,7 +234,7 @@ pub fn add_spectator(
 ```toml
 # Fortress - just works
 [dependencies]
-fortress-rollback = "0.16"
+fortress-rollback = "0.17"
 ```
 
 **How this works:**
@@ -501,7 +501,7 @@ ChaosConfig::intercontinental() // High-latency stable connection
 
 ## Migration Checklist
 
-- [ ] Update `Cargo.toml`: `ggrs = "0.11"` -> `fortress-rollback = "0.16"`
+- [ ] Update `Cargo.toml`: `ggrs = "0.11"` -> `fortress-rollback = "0.17"`
 - [ ] Update imports: `use ggrs::*` -> `use fortress_rollback::*`
 - [ ] Rename types: `GgrsError` -> `FortressError`, etc.
 - [ ] Add `Ord` + `PartialOrd` to your `Config::Address` type
