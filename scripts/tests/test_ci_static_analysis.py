@@ -34,6 +34,9 @@ RUFF_ACTION = "astral-sh/ruff-action"
 SHELLCHECK_SHA256 = (
     "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198"
 )
+ACTIONLINT_SHA256 = (
+    "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+)
 CARGO_SHEAR_SHA256 = (
     "21ba04662e0eaa6059ca7e1adf48f3bdf1c6656b613b926f3bda0dc6f5b38f82"
 )
@@ -51,6 +54,24 @@ _ACTION_REFERENCE = re.compile(
     r"(?:\s*#\s*(?P<comment>\S.*))?$",
     re.MULTILINE,
 )
+
+# A shell or interpreter that runs what curl or wget prints: `curl … | bash`,
+# `bash <(curl …)`, `bash -c "$(curl …)"`, `eval "$(curl …)"`, `. <(curl …)`.
+_INTERPRETER = r"(?:(?:ba|da|z|k)?sh|python3?|perl|ruby|node|eval|source|\.)"
+_DOWNLOADED_SCRIPT = re.compile(
+    rf"""\b(?:curl|wget)\b(?:'[^']*'|"[^"]*"|[^;&'"\n])*\|&?\s*
+        (?:sudo\s+(?:-\S+\s+)*)?(?:env\s+)?(?:/\S*/)?{_INTERPRETER}(?=[\s;)"']|$)
+      | (?:^|[\s/;&|(]){_INTERPRETER}\s[^;&|\n]*?(?:<\(|\$\(|`)\s*(?:curl|wget)\b""",
+    re.VERBOSE | re.MULTILINE,
+)
+
+
+def _downloaded_scripts(text: str) -> list[str]:
+    """Return each command in ``text`` that runs a script straight from a download."""
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    code = re.sub(r"\\\n\s*", " ", code)
+    code = re.sub(r"\|\s*\n\s*", "| ", code)
+    return [match.group(0).strip() for match in _DOWNLOADED_SCRIPT.finditer(code)]
 
 
 def _assert_sha_pinned(reference: str, action: str) -> None:
@@ -294,6 +315,78 @@ def test_shellcheck_is_warning_denied_and_blocking() -> None:
     assert "git ls-files -z -- '*.sh'" in check["run"]
     assert 'shellcheck --severity=warning "${shell_scripts[@]}"' in check["run"]
     assert check.get("continue-on-error") is not True
+
+
+def test_actionlint_is_a_fixed_checked_release() -> None:
+    steps = _steps(_load_workflow(LINT_WORKFLOW), "validate-yaml")
+    install = _step_by_name(steps, "Install actionlint")
+    assert 'actionlint_version="1.7.12"' in install["run"]
+    assert "curl --fail --location --retry 3" in install["run"]
+    assert ACTIONLINT_SHA256 in install["run"]
+    assert "sha256sum --check" in install["run"]
+    assert install.get("continue-on-error") is not True
+
+    # The devcontainer runs the same release, so local and CI results agree.
+    dockerfile = DEVCONTAINER_DOCKERFILE.read_text(encoding="utf-8")
+    assert 'ACTIONLINT_VERSION="1.7.12"' in dockerfile
+    assert ACTIONLINT_SHA256 in dockerfile
+
+
+def test_nothing_runs_a_script_straight_from_a_download() -> None:
+    tracked = subprocess.run(
+        ["git", "ls-files", "-z", "--", ".github", "*.sh", "*Dockerfile*"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split("\0")
+    files = [
+        REPO_ROOT / name
+        for name in tracked
+        if name.endswith((".yml", ".yaml", ".sh")) or "Dockerfile" in name
+    ]
+    assert LINT_WORKFLOW in files
+    assert DEVCONTAINER_DOCKERFILE in files
+    found = [
+        f"{path.relative_to(REPO_ROOT)}: {command}"
+        for path in files
+        if path.is_file()
+        for command in _downloaded_scripts(path.read_text(encoding="utf-8"))
+    ]
+    assert not found, "Download a fixed release and check its SHA-256:\n" + "\n".join(found)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash <(curl -s https://example.com/x.bash)",
+        "curl -sSf https://example.com/x.sh | sh",
+        "curl -sSf 'https://example.com/x.sh?a&b' | sudo -E bash -s -- -y",
+        "curl -sSf https://example.com/x.sh \\\n  | bash",
+        "curl -sSf https://example.com/x.sh |\n  /usr/bin/python3 -",
+        "wget -qO- https://example.com/x.sh | tee log | bash",
+        'bash -c "$(curl -fsSL https://example.com/x.sh)"',
+        'eval "$(wget -qO- https://example.com/x.sh)"',
+        ". <(curl -s https://example.com/x.sh)",
+    ],
+)
+def test_downloaded_script_scanner_finds_direct_runs(command: str) -> None:
+    assert len(_downloaded_scripts(command)) == 1
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "curl --fail --output x.tar.gz https://example.com/x.tar.gz",
+        "curl -sfL https://example.com/x.tar.gz | sudo tar xz -C /usr/local/bin vale",
+        "curl -s https://example.com/version | python-config",
+        "curl -o x https://example.com/x.sh; bash build.sh",
+        'version="$(curl -s https://example.com/version)"',
+        "# bash <(curl -s https://example.com/x.bash)",
+    ],
+)
+def test_downloaded_script_scanner_accepts_plain_downloads(command: str) -> None:
+    assert _downloaded_scripts(command) == []
 
 
 def test_script_tests_workflow_runs_ai_backend_regression_suite() -> None:

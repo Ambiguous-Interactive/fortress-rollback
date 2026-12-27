@@ -106,11 +106,23 @@ RUN pip3 install --no-cache-dir --break-system-packages \
     printf '%s\n' "${Z3_PACKAGE_DIR}/lib" > /etc/ld.so.conf.d/z3-solver.conf && \
     ldconfig
 
-# Install actionlint (GitHub Actions linter)
-RUN curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-delay 2 --retry-all-errors --max-time 120 https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash \
-      -o /tmp/download-actionlint.bash && \
-    bash /tmp/download-actionlint.bash latest /usr/local/bin && \
-    rm /tmp/download-actionlint.bash && \
+# Install actionlint (GitHub Actions linter): a fixed release, the same one as
+# ci-lint.yml, checked against the digests from its checksums file.
+RUN ACTIONLINT_VERSION="1.7.12" && \
+    ARCH="$(uname -m)" && \
+    if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then \
+        ACTIONLINT_ARCH="arm64"; \
+        ACTIONLINT_SHA256="325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6"; \
+    else \
+        ACTIONLINT_ARCH="amd64"; \
+        ACTIONLINT_SHA256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"; \
+    fi && \
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-delay 2 --retry-all-errors --max-time 120 \
+      "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_${ACTIONLINT_ARCH}.tar.gz" \
+      -o /tmp/actionlint.tar.gz && \
+    printf '%s  %s\n' "${ACTIONLINT_SHA256}" /tmp/actionlint.tar.gz | sha256sum -c - && \
+    tar -xzf /tmp/actionlint.tar.gz -C /usr/local/bin actionlint && \
+    rm /tmp/actionlint.tar.gz && \
     chmod +x /usr/local/bin/actionlint
 
 # Install Vale (prose linter) - architecture aware
