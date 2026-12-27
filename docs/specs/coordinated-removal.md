@@ -329,8 +329,9 @@ A player that joined can count one member more than a survivor whose certificate
 ("Membership epochs during a reactivation"). There the removed player halts as soon as it learns of the
 removal. The word of a player that has just joined counts like that of any other.
 
-**An agreed cut is final.** A report that names an earlier last frame for a player that this session
-removed is corrected to the cut. Otherwise it would block the next join in that slot.
+**An agreed cut is final.** A report that names an earlier last frame for a player that was removed is
+corrected to the cut. Otherwise it would block the next join in that slot. The same holds for a player
+that joined later, which gets the cut with the game state. Before, one wrong frame stopped it.
 
 The simulations let one of 3 to 5 players lie to one or to all others, with 0 to 150 ms RTT and 0 to 5%
 loss, alone, with a crash, or with a join: 3,024 matches with a lie. Before, the victim halted. Now all

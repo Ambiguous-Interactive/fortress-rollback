@@ -123,3 +123,39 @@ fn a_new_player_stops_nobody_with_a_false_report() {
         }
     }
 }
+
+/// One player was removed, and then another one rejoins. The rejoined player took no part in the
+/// removal, so a wrong last frame of the removed player must not stop it.
+#[cfg(feature = "hot-join")]
+#[test]
+fn a_wrong_last_frame_does_not_stop_a_player_that_joins_later() {
+    for n_players in 4..=5 {
+        for (from_step, to_all) in [(150, true), (345, false), (450, false)] {
+            let mut schedule = schedule(n_players, 60, 0.0, 1);
+            schedule.config.input_delay = 0;
+            let kill = ScheduleEvent::PeerKill { peer: 1 };
+            let join = ScheduleEvent::HotJoin { slot: 2 };
+            schedule.events.extend([(100, kill), (300, join)]);
+            let everybody = (0..n_players - 1).collect();
+            let options = RunOptions {
+                withhold: Some(WithholdOptions {
+                    liar: n_players - 1,
+                    victims: if to_all { everybody } else { vec![2] },
+                    from_step,
+                    until_step: u32::MAX,
+                    what: Withheld::NothingButClaimsRemovedEarly(1),
+                    bad_helper: None,
+                }),
+                ..RunOptions::default()
+            };
+            let honest = run(&schedule, &RunOptions::default()).final_confirmed;
+            let confirmed = run(&schedule, &options).final_confirmed;
+            for (player, frame) in confirmed.iter().enumerate() {
+                assert!(
+                    player == 1 || (honest[player] > 500 && *frame + 5 >= honest[player]),
+                    "{n_players} players, from {from_step}: {confirmed:?}, honest: {honest:?}"
+                );
+            }
+        }
+    }
+}

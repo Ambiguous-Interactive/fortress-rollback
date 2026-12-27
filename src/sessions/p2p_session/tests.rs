@@ -35607,7 +35607,7 @@ mod npeer_mesh {
         // corrects such a claim (#1283), so the slot has none here.
         duo.a
             .coordinated_drop
-            .committed
+            .certified_dropped
             .remove(&PlayerHandle::new(2));
         duo.a
             .player_reg
@@ -44049,7 +44049,12 @@ mod npeer_mesh {
 
         // Inject the relay/echo claim into the joiner's B-endpoint cache
         // — the exact bytes an N>=5 fold-pruning relay (or an S32 stale
-        // echo) would deliver; the sticky-disconnected merge keeps it.
+        // echo) would deliver; the sticky-disconnected merge keeps it. An
+        // agreed cut corrects such a claim (#1283), so the slot has none here.
+        c2.session
+            .coordinated_drop
+            .certified_dropped
+            .remove(&PlayerHandle::new(3));
         c2.session
             .player_reg
             .remotes

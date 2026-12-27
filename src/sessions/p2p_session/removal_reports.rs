@@ -32,9 +32,15 @@ impl<T: Config> P2PSession<T> {
     /// Accepts, holds or refutes each report of a removal that the endpoints hold.
     pub(super) fn judge_removal_reports(&mut self) {
         self.judge_held_reports();
-        for (player, fence) in &self.coordinated_drop.committed {
+        // Not only the removals that this session took part in: a player that joined got the others
+        // with the game state.
+        for player in &self.coordinated_drop.certified_dropped {
+            let agreed = self.local_connect_status.get(player.as_usize());
+            let Some(agreed) = agreed.filter(|status| status.disconnected) else {
+                continue;
+            };
             for endpoint in self.player_reg.remotes.values_mut() {
-                endpoint.correct_removal_frame(*player, fence.cut);
+                endpoint.correct_removal_frame(*player, agreed.last_frame);
             }
         }
     }

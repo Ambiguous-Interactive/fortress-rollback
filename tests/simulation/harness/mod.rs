@@ -299,7 +299,9 @@ pub enum Withheld {
     Removals,
     /// Withholds nothing, but reports that this healthy player was removed (#1283).
     NothingButClaimsRemoved(usize),
-    /// The same about every other player at once.
+    /// Reports that this player was removed as early as frame 3. It was removed, but later.
+    NothingButClaimsRemovedEarly(usize),
+    /// Withholds nothing, but reports that every other player was removed.
     NothingButClaimsAllRemoved,
 }
 

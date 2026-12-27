@@ -114,6 +114,21 @@ impl InputPacket {
         }
     }
 
+    /// Reports that `slot` was removed at `frame`.
+    fn claim_removed_at(&mut self, slot: usize, frame: i32) {
+        self.claim_removed(slot);
+        let width = |head: u8| if head == 0x80 { 8 } else { 1 };
+        let mut at = 1;
+        for _ in 0..slot {
+            at += width(self.reports[at]);
+        }
+        let mut report = vec![0x80, 1];
+        report.extend(frame.to_le_bytes());
+        report.extend([0, 0]);
+        let end = at + width(self.reports[at]);
+        self.reports.splice(at..end, report);
+    }
+
     fn join(&self) -> Message {
         fortress_rollback::codec::decode_message(&self.bytes())
             .expect("a valid message")
@@ -224,6 +239,10 @@ impl NonBlockingSocket<SocketAddr> for WithholdSocket {
             },
             Withheld::NothingButClaimsRemoved(slot) => {
                 packet.claim_removed(slot);
+                self.inner.send_to(&packet.join(), addr);
+            },
+            Withheld::NothingButClaimsRemovedEarly(slot) => {
+                packet.claim_removed_at(slot, 3);
                 self.inner.send_to(&packet.join(), addr);
             },
             Withheld::NothingButClaimsAllRemoved => {
